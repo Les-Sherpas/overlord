@@ -1,9 +1,7 @@
-import { queryOptions } from "@tanstack/react-query";
-import { z } from "zod";
+import { type QueryClient, queryOptions } from "@tanstack/react-query";
 import { getApiTodos } from "./client/sdk.gen";
-import { zTodoListed } from "./client/zod.gen";
-import { LOADER_FRESH_MS } from "./snapshot";
-import { todosKey } from "./todos";
+import { LOADER_FRESH_MS, snapshotQuery } from "./snapshot";
+import { todosKey, todosOn } from "./todos";
 
 /** The scout sources whose todos are inbound messages (`crates/overlord/src/api/routes/sources.rs`). */
 export const MESSAGE_SOURCES = [
@@ -19,12 +17,6 @@ const OPEN_LIMIT = 200;
 /** The handled messages read: the most recent ones, for the answered and ignored groups. */
 const CLOSED_LIMIT = 50;
 
-/** Each row's `state` any string: a state a newer overlordd adds is one row, never a page that fails to parse. */
-const zMessagesPage = z.object({
-  items: z.array(zTodoListed.extend({ state: z.string() })),
-  total: z.number(),
-});
-
 /**
  * The messages the Messages page draws: two reads of `GET /api/todos` over the scout sources, the open bands oldest
  * first and the closed band newest first (answered and ignored ones). It hangs under the todos' key root, so the
@@ -35,9 +27,6 @@ export function messagesQuery(project: string) {
     (
       await getApiTodos({
         query: { band, limit, project, sort, source: MESSAGE_SOURCES.join(",") },
-        responseValidator: async (data) => {
-          await zMessagesPage.parseAsync(data);
-        },
         signal,
         throwOnError: true,
       })
@@ -54,4 +43,13 @@ export function messagesQuery(project: string) {
     queryKey: [...todosKey(project), "messages"],
     staleTime: LOADER_FRESH_MS,
   });
+}
+
+/** Warm the Messages page: the snapshot, then, while Vigie is on, the messages; Vigie off, no todo is read. */
+export async function prefetchMessages(queryClient: QueryClient, project: string): Promise<void> {
+  await queryClient.prefetchQuery(snapshotQuery(project));
+  const snapshot = queryClient.getQueryData(snapshotQuery(project).queryKey);
+  if (snapshot !== undefined && todosOn(snapshot)) {
+    await queryClient.prefetchQuery(messagesQuery(project));
+  }
 }

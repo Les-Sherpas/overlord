@@ -95,6 +95,24 @@ describe("messageRowOf", () => {
     expect(messageRowOf(todo({ id: "b", sources: [cite("")], text: "hi" })).sender).toBeNull();
   });
 
+  it("links the cited message itself, and never a link that is not http(s)", () => {
+    const cite = (sender: string | null, permalink: string | null) => ({
+      channel: "slack",
+      chat: null,
+      msg_id: "m",
+      msg_ts: 1,
+      permalink,
+      sender,
+    });
+    const both = todo({
+      id: "a",
+      sources: [cite(null, "https://other"), cite("Anna", "https://anna")],
+    });
+    expect(messageRowOf(both).link).toBe("https://anna");
+    const unsafe = todo({ id: "b", sources: [cite("Anna", "javascript:alert(1)")] });
+    expect(messageRowOf(unsafe).link).toBeNull();
+  });
+
   it("falls back to the todo's own channel and recording time when it cites nothing", () => {
     const row = messageRowOf(todo({ channel: "gmail-work", cited_ts: null, id: "a" }));
     expect(row).toMatchObject({

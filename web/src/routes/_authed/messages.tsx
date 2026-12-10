@@ -1,25 +1,16 @@
 import { messageOf } from "@overlord/api/errors";
-import { messagesQuery } from "@overlord/api/messages";
+import { messagesQuery, prefetchMessages } from "@overlord/api/messages";
 import { snapshotQuery } from "@overlord/api/snapshot";
 import { todosOn } from "@overlord/api/todos";
 import { readVocab } from "@overlord/api/vocab";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { viewSearch } from "@overlord/core/table/view";
-import { type QueryClient, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { QueryWait } from "@/components/RouteError";
 import { TodosOff } from "@/features/inbox/TodosOff";
 import { MESSAGES_VIEW, MessagesPage } from "@/features/messages/MessagesPage";
 import { useTableRoute } from "@/features/table/route";
-
-/** Warm the snapshot, then, while Vigie is on, the messages: Vigie off, no todo is read, not even to warm the page. */
-async function prefetchMessages(queryClient: QueryClient, project: string): Promise<void> {
-  await queryClient.prefetchQuery(snapshotQuery(project));
-  const snapshot = queryClient.getQueryData(snapshotQuery(project).queryKey);
-  if (snapshot !== undefined && todosOn(snapshot)) {
-    await queryClient.prefetchQuery(messagesQuery(project));
-  }
-}
 
 /** The table's view in the URL, so a view is a link. */
 export const Route = createFileRoute("/_authed/messages")({

@@ -61,7 +61,12 @@ function excerptOf(todo: TodoListed, sender: string | null): string {
   return separator === null ? todo.text : rest.slice(separator[0].length);
 }
 
-/** The row of one todo: its first cited message gives the sender, the thread and the link. */
+/** A message's link only when it is http(s): a `javascript:` or `data:` permalink from a scout never becomes a link. */
+export function webLink(url: string | null): string | null {
+  return url !== null && /^https?:\/\//iu.test(url) ? url : null;
+}
+
+/** The row of one todo: its first cited message gives the sender, the thread and the link (another message's link only when it has none). */
 export function messageRowOf(todo: TodoListed): MessageRow {
   const cited = todo.sources.find((s) => s.sender !== null) ?? todo.sources[0];
   const sender = cited?.sender === "" ? null : (cited?.sender ?? null);
@@ -70,7 +75,9 @@ export function messageRowOf(todo: TodoListed): MessageRow {
     chat: cited?.chat ?? null,
     excerpt: excerptOf(todo, sender),
     id: todo.id,
-    link: todo.sources.find((s) => s.permalink !== null)?.permalink ?? null,
+    link:
+      webLink(cited?.permalink ?? null) ??
+      webLink(todo.sources.find((s) => webLink(s.permalink) !== null)?.permalink ?? null),
     sender,
     sentTs: todo.cited_ts ?? todo.created_ts,
     state: messageStateOf(todo),
