@@ -18,18 +18,20 @@ export const MESSAGE_STATE_LABELS: Readonly<Record<MessageState, string>> = {
 /** The follow-up kinds that carry a reply to the sender: once one is done, the message was answered. */
 const REPLY_KINDS: readonly string[] = ["decision", "commitment", "done"];
 
-/** A message's state from the todo that holds it (`state` is Vigie's, any string for a newer one's). */
-export function messageStateOf(todo: Pick<TodoListed, "state" | "followups">): MessageState {
+/**
+ * A message's state from the todo that holds it: answered once done or a reply went out; ignored once the server put it
+ * in the closed band otherwise (noise, cancelled, stale, postponed, or a closed state a newer Vigie adds); else to answer.
+ */
+export function messageStateOf(
+  todo: Pick<TodoListed, "state" | "followups" | "band">,
+): MessageState {
   if (todo.state === "done") {
     return "answered";
   }
   if (todo.followups.some((f) => f.state === "done" && REPLY_KINDS.includes(f.kind))) {
     return "answered";
   }
-  if (todo.state === "noise" || todo.state === "cancelled" || todo.state === "stale") {
-    return "ignored";
-  }
-  return "answer";
+  return todo.band === "closed" ? "ignored" : "answer";
 }
 
 /** One inbound message waiting on the user, as the Messages page draws it. */
@@ -49,18 +51,20 @@ export type MessageRow = {
   readonly unseen: boolean;
 };
 
-/** The text under a title, without the sender it often opens with ("Anna: …"). */
+/** The text under a title, without the sender it often opens with ("Anna: …"), only when a separator follows the name. */
 function excerptOf(todo: TodoListed, sender: string | null): string {
-  if (sender !== null && todo.text.startsWith(sender)) {
-    return todo.text.slice(sender.length).replace(/^\s*[:·—-]\s*/u, "");
+  if (sender === null || sender === "" || !todo.text.startsWith(sender)) {
+    return todo.text;
   }
-  return todo.text;
+  const rest = todo.text.slice(sender.length);
+  const separator = /^\s*[:·—-]\s*/u.exec(rest);
+  return separator === null ? todo.text : rest.slice(separator[0].length);
 }
 
 /** The row of one todo: its first cited message gives the sender, the thread and the link. */
 export function messageRowOf(todo: TodoListed): MessageRow {
   const cited = todo.sources.find((s) => s.sender !== null) ?? todo.sources[0];
-  const sender = cited?.sender ?? null;
+  const sender = cited?.sender === "" ? null : (cited?.sender ?? null);
   return {
     channel: cited?.channel ?? todo.channel,
     chat: cited?.chat ?? null,

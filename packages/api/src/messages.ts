@@ -14,13 +14,16 @@ export const MESSAGE_SOURCES = [
   "imessage",
 ] as const;
 
-/** The open backlog read: every message that still waits on the user or is in hand, oldest first. */
+/** The open backlog read: the messages that still wait on the user or are in hand, oldest first, at most this many. */
 const OPEN_LIMIT = 200;
 /** The handled messages read: the most recent ones, for the answered and ignored groups. */
 const CLOSED_LIMIT = 50;
 
 /** Each row's `state` any string: a state a newer overlordd adds is one row, never a page that fails to parse. */
-const zMessagesPage = z.object({ items: z.array(zTodoListed.extend({ state: z.string() })) });
+const zMessagesPage = z.object({
+  items: z.array(zTodoListed.extend({ state: z.string() })),
+  total: z.number(),
+});
 
 /**
  * The messages the Messages page draws: two reads of `GET /api/todos` over the scout sources, the open bands oldest
@@ -38,14 +41,15 @@ export function messagesQuery(project: string) {
         signal,
         throwOnError: true,
       })
-    ).data.items;
+    ).data;
   return queryOptions({
     queryFn: async ({ signal }) => {
       const [open, closed] = await Promise.all([
         read("needs,hand,later", "-age", OPEN_LIMIT, signal),
         read("closed", "age", CLOSED_LIMIT, signal),
       ]);
-      return { closed, open };
+      // Past `OPEN_LIMIT` the newest open ones are not read: `openTotal` lets the page say how many it shows.
+      return { closed: closed.items, open: open.items, openTotal: open.total };
     },
     queryKey: [...todosKey(project), "messages"],
     staleTime: LOADER_FRESH_MS,

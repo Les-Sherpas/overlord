@@ -110,6 +110,7 @@ function Page({
       project="/test/workspace"
       view={view}
       waiting={waiting}
+      waitingTotal={waiting.length}
     />
   );
 }

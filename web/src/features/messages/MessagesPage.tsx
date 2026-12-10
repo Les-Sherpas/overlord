@@ -30,6 +30,7 @@ export const MESSAGES_VIEW: View = {
  */
 export function MessagesPage({
   waiting,
+  waitingTotal,
   handled,
   error,
   project,
@@ -40,6 +41,8 @@ export function MessagesPage({
   hrefOf,
 }: {
   readonly waiting: readonly TodoListed[];
+  /** How many messages wait in all; above `waiting.length` the newest ones were not read. */
+  readonly waitingTotal: number;
   readonly handled: readonly TodoListed[];
   readonly open: (link: PanelLink) => void;
   readonly error: string | null;
@@ -80,7 +83,14 @@ export function MessagesPage({
             Couldn't read the messages: {error}
           </p>
         )}
-        {list.body}
+        {waitingTotal > waiting.length ? (
+          <p className="text-xs text-muted-foreground">
+            Showing the {waiting.length} oldest of {waitingTotal} open messages: answer or set some
+            aside to see the newer ones.
+          </p>
+        ) : null}
+        {/* A failed read with nothing to show says so alone, not also "No message to answer". */}
+        {error !== null && rows.length === 0 ? null : list.body}
       </div>
     </WorkspacePage>
   );

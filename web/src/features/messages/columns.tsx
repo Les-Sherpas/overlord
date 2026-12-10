@@ -42,10 +42,10 @@ export function messageColumns({ now }: { readonly now: number }): Col<MessageRo
       size: 56,
     },
     {
-      accessorFn: (r) => `${r.sender ?? ""} ${r.chat ?? ""} ${r.title}`,
+      accessorFn: (r) => `${r.sender ?? ""} ${r.chat ?? ""} ${r.title} ${r.excerpt}`,
       cell: ({ row }) => {
         const r = row.original;
-        const where = [r.sender, r.chat].filter((p) => p !== null).join(" · ");
+        const where = [r.sender, r.chat].filter((p) => p !== null && p !== "").join(" · ");
         return (
           <span className="flex min-w-0 flex-col gap-0.5">
             <span className="flex min-w-0 items-center gap-2">

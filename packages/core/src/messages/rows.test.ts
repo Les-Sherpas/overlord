@@ -43,16 +43,13 @@ describe("messageStateOf", () => {
     expect(messageStateOf(todo({ followups: calendar, id: "b" }))).toBe("answer");
   });
 
-  it("is ignored for noise, cancelled and stale, and to answer for the rest", () => {
-    for (const state of ["noise", "cancelled", "stale"]) {
-      expect(messageStateOf(todo({ id: state, state: state as TodoListed["state"] }))).toBe(
-        "ignored",
-      );
+  it("is ignored once in the closed band unanswered, whatever the state, and to answer in the open bands", () => {
+    for (const state of ["noise", "cancelled", "stale", "postponed", "archived-by-a-newer-vigie"]) {
+      const closed = todo({ band: "closed", id: state, state: state as TodoListed["state"] });
+      expect(messageStateOf(closed)).toBe("ignored");
     }
-    for (const state of ["new", "postponed", "in_progress", "ask", "error"]) {
-      expect(messageStateOf(todo({ id: state, state: state as TodoListed["state"] }))).toBe(
-        "answer",
-      );
+    for (const band of ["needs", "hand", "later"] as const) {
+      expect(messageStateOf(todo({ band, id: band, state: "in_progress" }))).toBe("answer");
     }
   });
 });
@@ -83,6 +80,21 @@ describe("messageRowOf", () => {
     });
   });
 
+  it("keeps the text whole when the sender is only the start of its first word, and drops an empty sender", () => {
+    const cite = (sender: string) => ({
+      channel: "slack",
+      chat: null,
+      msg_id: "m",
+      msg_ts: 1,
+      permalink: null,
+      sender,
+    });
+    expect(messageRowOf(todo({ id: "a", sources: [cite("Ann")], text: "Anna: hi" })).excerpt).toBe(
+      "Anna: hi",
+    );
+    expect(messageRowOf(todo({ id: "b", sources: [cite("")], text: "hi" })).sender).toBeNull();
+  });
+
   it("falls back to the todo's own channel and recording time when it cites nothing", () => {
     const row = messageRowOf(todo({ channel: "gmail-work", cited_ts: null, id: "a" }));
     expect(row).toMatchObject({
@@ -98,9 +110,9 @@ describe("messageRows", () => {
   it("lists to-answer first and each state oldest message first", () => {
     const rows = messageRows([
       todo({ cited_ts: 30, id: "new-answer" }),
-      todo({ cited_ts: 5, id: "answered", state: "done" }),
+      todo({ band: "closed", cited_ts: 5, id: "answered", state: "done" }),
       todo({ cited_ts: 10, id: "old-answer" }),
-      todo({ cited_ts: 1, id: "ignored", state: "noise" }),
+      todo({ band: "closed", cited_ts: 1, id: "ignored", state: "noise" }),
     ]);
     expect(rows.map((r) => r.id)).toEqual(["old-answer", "new-answer", "answered", "ignored"]);
   });

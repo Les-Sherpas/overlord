@@ -65,7 +65,15 @@ const HANDLED = [
   todo({ band: "closed", id: "noise", state: "noise", title: "Newsletter" }),
 ];
 
-function Harness({ error = null }: { readonly error?: string | null }) {
+function Harness({
+  error = null,
+  waiting = WAITING,
+  total = WAITING.length,
+}: {
+  readonly error?: string | null;
+  readonly waiting?: readonly TodoListed[];
+  readonly total?: number;
+}) {
   const [view, setView] = useState(MESSAGES_VIEW);
   return (
     <MessagesPage
@@ -77,17 +85,18 @@ function Harness({ error = null }: { readonly error?: string | null }) {
       open={vi.fn()}
       project="/test/workspace"
       view={view}
-      waiting={WAITING}
+      waiting={waiting}
+      waitingTotal={total}
     />
   );
 }
 
-function renderPage(error: string | null = null) {
+function renderPage(error: string | null = null, waiting = WAITING, total = WAITING.length) {
   window.localStorage.clear();
   render(
     <QueryClientProvider client={new QueryClient()}>
       <SidebarProvider>
-        <Harness error={error} />
+        <Harness error={error} total={total} waiting={waiting} />
       </SidebarProvider>
     </QueryClientProvider>,
   );
@@ -118,8 +127,14 @@ describe("the Messages page", () => {
     expect(screen.queryByText("Newsletter")).toBeNull();
   });
 
-  it("says why the read failed", async () => {
-    renderPage("Vigie did not answer");
+  it("says why the read failed, and not also that nothing waits", async () => {
+    renderPage("Vigie did not answer", [], 0);
     expect((await screen.findByRole("alert")).textContent).toContain("Vigie did not answer");
+    expect(screen.queryByText("No message to answer")).toBeNull();
+  });
+
+  it("says how many open messages it left unread past its limit", async () => {
+    renderPage(null, WAITING, 250);
+    expect(await screen.findByText(/Showing the 2 oldest of 250 open messages/u)).toBeTruthy();
   });
 });

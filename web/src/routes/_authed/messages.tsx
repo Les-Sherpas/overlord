@@ -5,12 +5,21 @@ import { todosOn } from "@overlord/api/todos";
 import { readVocab } from "@overlord/api/vocab";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { viewSearch } from "@overlord/core/table/view";
-import { useQuery } from "@tanstack/react-query";
+import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { QueryWait } from "@/components/RouteError";
 import { TodosOff } from "@/features/inbox/TodosOff";
 import { MESSAGES_VIEW, MessagesPage } from "@/features/messages/MessagesPage";
 import { useTableRoute } from "@/features/table/route";
+
+/** Warm the snapshot, then, while Vigie is on, the messages: Vigie off, no todo is read, not even to warm the page. */
+async function prefetchMessages(queryClient: QueryClient, project: string): Promise<void> {
+  await queryClient.prefetchQuery(snapshotQuery(project));
+  const snapshot = queryClient.getQueryData(snapshotQuery(project).queryKey);
+  if (snapshot !== undefined && todosOn(snapshot)) {
+    await queryClient.prefetchQuery(messagesQuery(project));
+  }
+}
 
 /** The table's view in the URL, so a view is a link. */
 export const Route = createFileRoute("/_authed/messages")({
@@ -18,7 +27,7 @@ export const Route = createFileRoute("/_authed/messages")({
   loaderDeps: ({ search }) => ({ project: search.project }),
   // Warmed, not awaited: the page draws its wait state at once and reads the same query.
   loader: ({ context, deps }) => {
-    void context.queryClient.prefetchQuery(messagesQuery(deps.project));
+    void prefetchMessages(context.queryClient, deps.project);
   },
   component: Messages,
 });
@@ -58,6 +67,7 @@ function Messages() {
       now={now}
       project={project}
       waiting={messages.data?.open ?? []}
+      waitingTotal={messages.data?.openTotal ?? 0}
     />
   );
 }

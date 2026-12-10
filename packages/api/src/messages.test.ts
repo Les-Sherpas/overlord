@@ -23,6 +23,7 @@ describe("messagesQuery", () => {
         ["closed", "age", MESSAGE_SOURCES.join(","), "/p"],
       ]),
     );
+    expect(read.openTotal).toBe(1);
     expect([read.open[0]?.id, read.closed[0]?.id]).toEqual([
       fixture.todos[0]?.id,
       fixture.todos[1]?.id,
