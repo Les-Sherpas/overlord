@@ -58,7 +58,7 @@ export function MessagesPage({
     defaultFolded: ["state:answered", "state:ignored"],
     empty: {
       description:
-        "Messages the scouts find in Slack, Gmail, WhatsApp and iMessage that wait on your reply show here.",
+        "Messages found in Slack, Gmail, WhatsApp and iMessage that wait on your reply show here.",
       icon: <MailCheckIcon />,
       title: "No message to answer",
     },
