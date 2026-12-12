@@ -233,8 +233,10 @@ pub struct MergeHead {
 }
 
 /// How long the guard waits for `guard merge-head`: overlordd reads GitHub three times for it, far past a db read's
-/// [`PROBE_TIMEOUT`], and only a called session's `gh pr merge` asks.
-pub const MERGE_HEAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// [`PROBE_TIMEOUT`], and only a called session's `gh pr merge` asks. It stays well under the omp hook's deadline for
+/// the whole `overlord guard check` (`JSON_VERB_TIMEOUT_MS` in `extension/lib/overlord.ts`): a hook that times out first
+/// refuses the merge with its generic reason instead of overlordd's.
+pub const MERGE_HEAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The argv of `overlord guard merge-head` for `repo#pr` on `head` (none: the pull request's head now).
 pub fn merge_head_argv(key: &str, repo: &str, pr: i64, head: Option<&str>) -> Vec<String> {
@@ -480,6 +482,31 @@ mod tests {
         assert_eq!(
             facts.repos,
             ["/code/other", "/code/overlord", "/wt/open"].map(str::to_owned)
+        );
+    }
+
+    /// `JSON_VERB_TIMEOUT_MS` of the extension's `lib/overlord.ts`, in milliseconds.
+    fn hook_deadline() -> std::time::Duration {
+        let source = include_str!("../../../../extension/lib/overlord.ts");
+        let ms = source
+            .lines()
+            .find_map(|l| l.strip_prefix("const JSON_VERB_TIMEOUT_MS = "))
+            .and_then(|v| v.strip_suffix(';'))
+            .map(|v| v.replace('_', ""))
+            .expect("extension/lib/overlord.ts declares `const JSON_VERB_TIMEOUT_MS = <ms>;`");
+        std::time::Duration::from_millis(
+            ms.parse()
+                .expect("JSON_VERB_TIMEOUT_MS is whole milliseconds"),
+        )
+    }
+
+    #[test]
+    fn merge_head_answers_before_the_hook_deadline_with_room_for_the_rest_of_guard_check() {
+        let hook = hook_deadline();
+        assert!(
+            MERGE_HEAD_TIMEOUT + std::time::Duration::from_secs(10) <= hook,
+            "MERGE_HEAD_TIMEOUT {MERGE_HEAD_TIMEOUT:?} must leave 10 s of the hook's {hook:?} (JSON_VERB_TIMEOUT_MS) for \
+             the rest of `guard check`, or a slow GitHub refuses the merge with the hook's generic reason"
         );
     }
 }

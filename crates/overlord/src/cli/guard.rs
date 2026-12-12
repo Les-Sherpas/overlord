@@ -125,6 +125,11 @@ async fn guard_merge_head(mut ctx: Ctx) -> Result<Output, Error> {
         .args
         .str("head")
         .map(|h| js_trim(h).to_ascii_lowercase());
+    if let Some(head) = head.as_deref().filter(|h| !crate::sha::is_sha_abbrev(h)) {
+        return Err(Error::refused(format!(
+            "guard merge-head: --head {head:?} is no commit sha: give 7 to 40 hex digits, as --match-head-commit pins"
+        )));
+    }
     let session = proven_spawned(&k.caller);
     let slot = slot_of_pr(&k.db(), &k.key, &repo, pr)?;
     let refusal = match slot {

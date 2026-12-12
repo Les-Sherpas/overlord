@@ -761,9 +761,11 @@ when the reviewer marks it `--severe` (`src/merge/followup.rs`). A call lasts
 at the called session's `gh pr merge` (the guard asks overlordd, `overlord guard merge-head`, for the head its
 `--match-head-commit` pins): against its base's tip, its tree holds no file, keeps less than half of the base's files
 that are not images, or loses every root entry of a protected pattern the base has (`Cargo.toml`, `crates`,
-`packaging`, `.git*`). Trees are read from GitHub (`git/trees/<sha>?recursive=1`), three reads per check and never in
-a pass; a tree that cannot be read refuses. The refusal names the counts and the pull request's `+/−` and how to
-rebuild the head. Deleting images, or less than half of the rest, passes: a cleanup is not a wipe. `merge
+`packaging`, `.git*`): deleting every `.git*` entry at the root (`.github`, `.gitignore`, `.gitleaks.toml`…) is
+refused, keeping one passes. Trees are read from GitHub (`git/trees/<sha>?recursive=1`), three reads per check and
+never in a pass; a tree that cannot be read refuses, and `--head` must be 7 to 40 hex digits. The refusal names the
+counts and the pull request's `+/−` and how to rebuild the head. Deleting images, or less than half of the rest,
+passes: a cleanup is not a wipe. `merge
 allow-mass-deletion --slot --reason` (the main session on the user's word, or the user) lets every head of one slot
 through, logged as a `mass-deletion-allowed` event (`src/merge/mass_deletion.rs`).
 
