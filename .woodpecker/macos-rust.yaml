@@ -51,4 +51,4 @@ steps:
       RUSTFLAGS: -A linker_messages
     commands:
       - . .woodpecker/scripts/macos-env.sh
-      - cargo nextest run --locked -p overlord-db --no-capture -E 'test(three_files) | test(zz_diag)'
+      - cargo nextest run --locked -p overlord-db --no-capture --no-fail-fast -E 'test(zz_diag) | test(three_files)'
