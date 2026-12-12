@@ -372,6 +372,64 @@ pub fn slots_of_slug(db: &Db, key: &str, slug: &str) -> Result<Vec<Slot>, Error>
     slots_where(db, "workspace=?1 AND slug=?2", &[&key, &slug])
 }
 
+/// The event a live slot logs when its work ticket goes to another session; its detail is `from <old> to <new>`.
+pub const HOLDER_MOVED: &str = "holder-moved";
+
+/// A live slot that followed its work ticket to another session ([`move_live_slots`]), and who held it before.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MovedSlot {
+    pub from: String,
+    pub slot: Slot,
+}
+
+/// Give `slug`'s live slots (ordered … expired) to `session`, the ticket's new holder, each logging [`HOLDER_MOVED`]: a
+/// slot's session is who updates, marks ready and merges it, and whom its notices reach. Merged and cancelled slots keep
+/// the session that held them. Joins the caller's transaction.
+pub fn move_live_slots(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    session: &str,
+    now: f64,
+) -> Result<Vec<MovedSlot>, Error> {
+    db.atomically(|| {
+        let held = slots_where(
+            db,
+            "workspace=?1 AND slug=?2 AND session<>?3 AND state IN ('ordered','preparing','ready','called','expired')",
+            &[&key, &slug, &session],
+        )?;
+        let mut moved = Vec::with_capacity(held.len());
+        for s in held {
+            db.conn().execute(
+                "UPDATE merge_slot SET session=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
+                params![session, now, key, s.slot_no],
+            )?;
+            let from = if s.session.is_empty() {
+                "nobody"
+            } else {
+                s.session.as_str()
+            };
+            event(
+                db,
+                key,
+                s.slot_no,
+                now,
+                HOLDER_MOVED,
+                &format!("from {from} to {session}"),
+            )?;
+            moved.push(MovedSlot {
+                from: s.session.clone(),
+                slot: Slot {
+                    session: session.to_owned(),
+                    updated_ts: now,
+                    ..s
+                },
+            });
+        }
+        Ok(moved)
+    })
+}
+
 /// The workspace's slots merged ahead of their review whose verdict is not yet acted on.
 pub fn async_pending_slots(db: &Db, key: &str) -> Result<Vec<Slot>, Error> {
     slots_where(
@@ -2397,6 +2455,40 @@ pub async fn tell_orchestrator_on(
     )
     .await?;
     Ok(false)
+}
+
+/// Tell the orchestrator, from `sender`, each slot that followed its ticket to a new session ([`move_live_slots`]): a
+/// called one's call notice went to the old session, so it is revoked and called again for the new one.
+pub async fn tell_slots_moved(
+    db: &std::sync::Mutex<Db>,
+    notify: &dyn Notify,
+    moved: &[MovedSlot],
+    sender: Option<&str>,
+) {
+    for MovedSlot { from, slot } in moved {
+        let to = &slot.session;
+        let from = if from.is_empty() { "nobody" } else { from };
+        let recall = if slot.state == SlotState::Called {
+            format!(
+                " Its call notice went to {from}: `merge revoke` it; once {to} marks it ready again, call it again."
+            )
+        } else {
+            String::new()
+        };
+        let body = format!(
+            "Slot {} of `{}` moved from {from} to {to} with its ticket: {to} now updates, marks ready and merges it.{recall}",
+            slot.label(),
+            slot.slug,
+        );
+        if let Err(e) = tell_orchestrator(db, notify, slot, sender, &body).await {
+            tracing::info!(
+                "merge {}: slot {} moved: orchestrator not told: {}",
+                slot.workspace,
+                slot.label(),
+                e.message()
+            );
+        }
+    }
 }
 
 /// Tell the slot's session `body` about it as `[<slug>] merge slot: #452 owner/repo#n`, from `sender` (overlord when

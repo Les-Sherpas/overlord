@@ -554,7 +554,8 @@ pub fn write_main(
         )
         .optional()?;
     // Tickets follow the name, not the row: those of the old main session, and of a worker giving the name up, become
-    // the main row's. Their constraint settles once that row is renamed or inserted, so it waits for the commit.
+    // the main row's, with their live merge slots. Their constraint settles once that row is renamed or inserted, so it
+    // waits for the commit.
     conn.pragma_update(None, "defer_foreign_keys", true)?;
     if let Some(old) = had.as_deref()
         && old != main
@@ -562,6 +563,11 @@ pub fn write_main(
         conn.execute(
             "UPDATE subjects SET session=?1 WHERE workspace=?2 AND session=?3",
             rusqlite::params![main, key, old],
+        )?;
+        conn.execute(
+            "UPDATE merge_slot SET session=?1, updated_ts=?4 WHERE workspace=?2 AND session=?3
+               AND state IN ('ordered','preparing','ready','called','expired')",
+            rusqlite::params![main, key, old, now],
         )?;
     }
     if had.as_deref() != Some(main) {

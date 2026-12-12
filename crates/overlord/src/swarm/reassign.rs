@@ -66,12 +66,13 @@ async fn stop_holder(
 }
 
 /// The new session's start prompt ([`start_prompt`]), stored for the supervisor's pass to type once the session is
-/// idle: where the work is and how to take it up.
+/// idle: where the work is, the merge slots that came with it, and how to take it up.
 fn store_start(
     s: &Swarm,
     key: &str,
     found: &TicketRecord,
     to: ReassignTo<'_>,
+    moved: &[MovedSlot],
 ) -> Result<(), Error> {
     let slug = found.slug.as_str();
     let from = found.session.as_deref().unwrap_or_default();
@@ -96,7 +97,8 @@ fn store_start(
         ),
         String::new(),
         format!(
-            "Your directory: {dir}. Your session runs in it once this ticket starts. Keep its branch and commits: read `git log` and `git status` there before changing anything."
+            "Your directory: {dir}. Your session runs in it once this ticket starts. Keep its branch and commits: read `git log` and `git status` there before changing anything.{}",
+            slots_note(moved)
         ),
         format!(
             "Your {ticket} is this prompt. Message the main session only with a `QUESTION:` or `BLOCKED:` line (brief rule `ask`); Overlord reads when it is done."
@@ -106,6 +108,21 @@ fn store_start(
     ]
     .join("\n");
     set_pending(&db, key, slug, &start_prompt(slug, title, &body))
+}
+
+/// What the start prompt says of the live merge slots that moved with the ticket: nothing when none did.
+fn slots_note(moved: &[MovedSlot]) -> String {
+    if moved.is_empty() {
+        return String::new();
+    }
+    let slots: Vec<String> = moved
+        .iter()
+        .map(|m| format!("{} ({})", m.slot.label(), m.slot.state.as_str()))
+        .collect();
+    format!(
+        " Its merge slots are now yours: {}. Update, mark ready and merge them (`merge_update`); never order another for the same pull request.",
+        slots.join(", ")
+    )
 }
 
 /// Stop the agent of the session holding `slug` (SIGTERM, then wait until the host reports no session in its home),
@@ -156,15 +173,21 @@ pub async fn reassign_subject(
     // it where it is until the start prompt is stored.
     mark_starting(&s.db(), key, to.session, slug, s.now())?;
     let assigned = tickets::assign(&s.db(), key, slug, to.session, s.now());
-    let stored = assigned.and_then(|_| store_start(s, key, &found, to));
+    let stored = assigned.and_then(|a| {
+        store_start(s, key, &found, to, &a.moved_slots)?;
+        Ok(a.moved_slots)
+    });
     let cleared = clear_starting(&s.db(), key, to.session, slug);
-    stored?;
+    let moved = stored?;
     cleared?;
+    tell_slots_moved(&s.db, s.notify.as_ref(), &moved, None).await;
+    let slots: Vec<i64> = moved.iter().map(|m| m.slot.slot_no).collect();
     Ok(json!({
         "slug": slug,
         "from": from,
         "to": to.session,
         "stopped": stopped,
         "worktree": found.worktree,
+        "slots": slots,
     }))
 }
