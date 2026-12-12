@@ -16,6 +16,8 @@ use super::overrides::{ModelOverride, ModelOverrideView, overrides_of};
 use super::stored::stored_int;
 use super::workspaces::{assert_workspace, list_workspaces};
 use crate::config::stored::CAPACITY_SCALE_IN;
+use crate::merge::slots::Slot;
+use crate::merge::train::Train;
 use crate::profile::Profile;
 
 /// The default idle minutes before scale-in; a workspace's `capacity.scale-in` setting overrides it.
@@ -536,16 +538,18 @@ pub fn add_worker(db: &Db, key: &str, s: NewSession<'_>, now: f64) -> Result<Ses
 
 /// The main session `init_workspace` records with its workspace row: on a recorded workspace whose main session has
 /// another name, the main row is renamed in place (same row, new name, `session_file` cleared), as a new main session replaces
-/// the old one, and the old name is no longer a session. A worker holding the new name gives it up. On a connection,
-/// inside `init_workspace`'s transaction.
+/// the old one, and the old name is no longer a session. A worker holding the new name gives it up. Inside
+/// `init_workspace`'s transaction. Returns the trains the rename ended, each with the slots it carried
+/// ([`crate::merge::train::end_trains_shadowed_in`]).
 pub fn write_main(
-    conn: &rusqlite::Connection,
+    db: &Db,
     key: &str,
     main: &str,
     pane: Option<&str>,
     home: Option<&str>,
     now: f64,
-) -> rusqlite::Result<()> {
+) -> Result<Vec<(Train, Vec<Slot>)>, Error> {
+    let conn = db.conn();
     let had: Option<String> = conn
         .query_row(
             "SELECT name FROM sessions WHERE workspace=? AND main=1",
@@ -554,14 +558,39 @@ pub fn write_main(
         )
         .optional()?;
     // Tickets follow the name, not the row: those of the old main session, and of a worker giving the name up, become
-    // the main row's. Their constraint settles once that row is renamed or inserted, so it waits for the commit.
+    // the main row's, with their live merge slots and the open trains it drives. The same agent goes on under the new
+    // name, so a call it was given stands. Their constraint settles once that row is renamed or inserted, so it waits
+    // for the commit.
     conn.pragma_update(None, "defer_foreign_keys", true)?;
+    let mut ended = Vec::new();
     if let Some(old) = had.as_deref()
         && old != main
     {
         conn.execute(
             "UPDATE subjects SET session=?1 WHERE workspace=?2 AND session=?3",
             rusqlite::params![main, key, old],
+        )?;
+        conn.execute(
+            "UPDATE merge_slot SET session=?1, updated_ts=?4 WHERE workspace=?2 AND session=?3
+               AND state IN ('ordered','preparing','ready','called','expired')",
+            rusqlite::params![main, key, old, now],
+        )?;
+        // One declared train per driver per base: where the new name already declares one, the old name's cannot
+        // follow, and no session would drive it under the old name.
+        ended = crate::merge::train::end_trains_shadowed_in(
+            db,
+            key,
+            old,
+            main,
+            &format!(
+                "the main session {old} became {main}, who already declares a train on this base"
+            ),
+            now,
+        )?;
+        conn.execute(
+            "UPDATE merge_train SET driver=?1, updated_ts=?4 WHERE workspace=?2 AND driver=?3
+               AND state IN ('assembling','live')",
+            rusqlite::params![main, key, old, now],
         )?;
     }
     if had.as_deref() != Some(main) {
@@ -587,7 +616,7 @@ pub fn write_main(
             )?;
         }
     }
-    Ok(())
+    Ok(ended)
 }
 
 /// Retire a worker: refused while it holds open tickets, unless `keep_subjects` (the workspace is stopping, so its

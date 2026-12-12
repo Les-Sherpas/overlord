@@ -147,4 +147,9 @@ follow-up, and every board read are kept; they read a slot instead of a ticket.
 - The guard cannot see a rebase: "rebase only once called" is the brief's rule, as before.
 - An expired call requeues only when its session marks the slot ready again; the pass tells it, and the plan
   shows `expired` with that reason.
+- A slot's session is its ticket's: `subject assign`, `subject reassign` and the main session's rename move the
+  ticket's live slots (ordered … expired) and the open trains the old session drove for them to the new session, in
+  the same transaction. Assign and reassign log `holder-moved` in the slot's history, revoke a called slot (its notice
+  went to the old session; the new one marks it ready again) and tell the orchestrator. The rename keeps a call: the
+  same agent goes on under the new name. Merged and cancelled slots keep the session that held them.
 - A slot ordered early holds no pull request: `merge plan` must keep reading it, and the panel must show it.

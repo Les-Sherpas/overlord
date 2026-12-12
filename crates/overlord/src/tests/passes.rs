@@ -534,7 +534,7 @@ async fn a_session_the_host_stopped_restarting_is_told_to_the_main_session_once(
     let fx = Fx::new();
     fx.session("Ann");
     fx.session("Bob");
-    let why = "exited 1, 8 times in a row within 60 s of its start";
+    let why = "exited 1, 8 times in a row, never ready for 60 s";
     fx.host.failed("Ann", Some(why));
     let mut pass = ReconcilePass::new(fx.exec());
     for t in [100.0, 160.0, 220.0] {
@@ -546,7 +546,7 @@ async fn a_session_the_host_stopped_restarting_is_told_to_the_main_session_once(
     assert_eq!(sent[0].0, "Lead");
     assert_eq!(
         head(&sent[0]),
-        "[session-liveness] Ann's agent keeps dying at start: not restarted"
+        "[session-liveness] Ann's agent keeps dying: not restarted"
     );
     assert!(body(&sent[0]).contains(why), "{}", body(&sent[0]));
     assert!(body(&sent[0]).contains("session_restart"));
@@ -559,6 +559,58 @@ async fn a_session_the_host_stopped_restarting_is_told_to_the_main_session_once(
     fx.at(T0 + 340.0);
     pass.run(&fx.swarm).await.unwrap();
     assert_eq!(fx.told.sent().len(), 2);
+}
+
+/// The main session cannot read its own failure: it is tried once, never retried nor logged every minute, and the
+/// panel's banner says it while it lasts, gone once the session runs again.
+#[tokio::test]
+async fn a_failed_main_session_is_tried_once_and_shown_on_the_panel_until_it_runs_again() {
+    let fx = Fx::new();
+    fx.host.child("Lead");
+    let why = "exited 1, 8 times in a row, never ready for 60 s";
+    fx.host.failed("Lead", Some(why));
+    fx.told.refuse(Some("Lead is not running"));
+    let mut pass = ReconcilePass::new(fx.exec());
+    for t in [100.0, 160.0, 220.0] {
+        fx.at(T0 + t);
+        pass.run(&fx.swarm).await.unwrap();
+    }
+    assert_eq!(
+        *fx.told.tries.lock().unwrap(),
+        1,
+        "tried once, not every pass"
+    );
+    let alerts = crate::store::host_alerts::live(&fx.db(), T0 + 220.0).unwrap();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert_eq!(
+        alerts[0].what,
+        format!("Lead, the main session of {KEY}, is not restarted")
+    );
+    assert!(alerts[0].why.contains(why), "{}", alerts[0].why);
+    assert!(
+        alerts[0].why.contains("overlord restart"),
+        "{}",
+        alerts[0].why
+    );
+    assert_eq!(alerts[0].since, T0 + 100.0, "one episode, renewed");
+    // Renewed each pass: it outlives a pass's gap, and lapses a few rounds after overlordd stops renewing it.
+    assert_eq!(alerts[0].expires, Some(T0 + 220.0 + 180.0));
+
+    fx.host.failed("Lead", None);
+    fx.at(T0 + 280.0);
+    pass.run(&fx.swarm).await.unwrap();
+    assert_eq!(
+        crate::store::host_alerts::live(&fx.db(), T0 + 280.0).unwrap(),
+        []
+    );
+    // Failed anew: a new episode, tried once more.
+    fx.host.failed("Lead", Some(why));
+    fx.at(T0 + 340.0);
+    pass.run(&fx.swarm).await.unwrap();
+    assert_eq!(*fx.told.tries.lock().unwrap(), 2);
+    let alerts = crate::store::host_alerts::live(&fx.db(), T0 + 340.0).unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].since, T0 + 340.0);
 }
 
 #[tokio::test]

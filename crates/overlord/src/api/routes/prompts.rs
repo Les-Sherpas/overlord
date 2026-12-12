@@ -23,10 +23,14 @@ use crate::api::gate::{audited, read};
 use crate::api::http::{Params, param};
 use crate::api::schema::{self, Project};
 use crate::api::{ApiError, Call, Reply, Shared, Target, ok};
+use crate::cli::tools::{Tool, for_role, tools};
+use crate::omp::OVERLORD_SERVER;
 use crate::profile::Profile;
 use crate::store::sessions::{ListOptions, ListScope, sessions};
 use crate::store::workspaces::assert_workspace;
-use crate::swarm::assembly::{Block, Source, assembly, role_values};
+use crate::swarm::assembly::{
+    Assembly, Block, Generated, Source, assembly, role_values, tool_role,
+};
 use crate::swarm::brief_notice::brief_version;
 use crate::swarm::part_edit::{
     BlastRadius, By, Confirm, EditError, NewPart, NewRule, PartOp, Promote, RulePatch, RuledBlock,
@@ -34,8 +38,8 @@ use crate::swarm::part_edit::{
 };
 use crate::swarm::parts::{
     Kind, Part, RuleView, Scope, base_moved, block_hash, effective_doc, effective_prose,
-    forked_from, load_layer, part, part_revision, repo_parts, revisions, rule_views,
-    workspace_parts,
+    forked_from, load_layer, part, part_revision, repo_parts, revisions, rule_places_peers,
+    rule_views, workspace_parts,
 };
 use crate::swarm::rebrief::{RebriefOut, rebrief_after_write};
 use crate::swarm::rules::rule_hash;
@@ -325,7 +329,7 @@ fn summary(db: &Db, key: &str, p: &Part) -> Result<schema::PartSummaryV1, Error>
                         .count(),
                     off: views.iter().filter(|v| !v.active).count(),
                     with_example_pair: views.iter().filter(|v| has_pair(&v.rule.examples)).count(),
-                    generated: 0,
+                    generated: views.iter().filter(|v| rule_places_peers(&v.rule)).count(),
                 },
                 lines,
             )
@@ -411,6 +415,7 @@ fn rule_v1(p: &Part, v: &RuleView, values: &Values) -> schema::RuleV1 {
             .row
             .as_ref()
             .map_or(schema::RulePlaceV1::Shipped, |r| place_v1(&r.place)),
+        generated: rule_places_peers(&v.rule).then_some(schema::GeneratedV1::Peers),
     }
 }
 
@@ -487,7 +492,77 @@ fn part_v1(db: &Db, key: &str, p: &Part) -> Result<schema::PartV1, Error> {
     })
 }
 
-fn role_v1(db: &Db, key: &str, role: Profile) -> Result<schema::RoleV1, Error> {
+const fn generated_v1(g: Generated) -> schema::GeneratedV1 {
+    match g {
+        Generated::Fixed => schema::GeneratedV1::Fixed,
+        Generated::Peers => schema::GeneratedV1::Peers,
+    }
+}
+
+/// What overlord's MCP server gives `role`'s sessions: its instructions, and the tools they see (the to-do, scout and
+/// notify ones only while Vigie is on, `vigie`).
+struct ServerTexts<'a> {
+    instructions: &'static str,
+    tools: Vec<&'a Tool>,
+}
+
+impl<'a> ServerTexts<'a> {
+    fn of(catalogue: &'a [Tool], role: Profile, vigie: bool) -> ServerTexts<'a> {
+        let r = tool_role(role);
+        ServerTexts {
+            instructions: r.instructions(),
+            tools: for_role(catalogue, r, vigie).collect(),
+        }
+    }
+}
+
+/// The texts overlord writes for a role, in its reading order: the server's ahead of the prompt file, then those the
+/// prompt file's assembly marks (none when it does not render).
+fn generated_layers(
+    server: &ServerTexts<'_>,
+    a: Option<&Assembly>,
+) -> Vec<schema::GeneratedLayerV1> {
+    let mut out = vec![
+        schema::GeneratedLayerV1 {
+            what: schema::GeneratedV1::McpInstructions,
+            at: schema::GeneratedAtV1::BeforeStack,
+            size: server.instructions.lines().count(),
+        },
+        schema::GeneratedLayerV1 {
+            what: schema::GeneratedV1::Tools,
+            at: schema::GeneratedAtV1::BeforeStack,
+            size: server.tools.len(),
+        },
+    ];
+    for piece in a.iter().flat_map(|a| &a.pieces) {
+        let (what, at) = match (piece.generated, &piece.source) {
+            (Some(Generated::Fixed), _) => {
+                (schema::GeneratedV1::Fixed, schema::GeneratedAtV1::First)
+            }
+            (Some(Generated::Peers), Source::Rule { part, id, .. }) => (
+                schema::GeneratedV1::Peers,
+                schema::GeneratedAtV1::Rule {
+                    part: part.clone(),
+                    rule: id.clone(),
+                },
+            ),
+            _ => continue,
+        };
+        out.push(schema::GeneratedLayerV1 {
+            what,
+            at,
+            size: piece.text.lines().count(),
+        });
+    }
+    out
+}
+
+fn role_v1(
+    db: &Db,
+    key: &str,
+    role: Profile,
+    server: &ServerTexts<'_>,
+) -> Result<schema::RoleV1, Error> {
     let vocab = vocabulary(db, key)?;
     let mut stack = Vec::new();
     for (at, inc) in role_stack(db, key, role)?.into_iter().enumerate() {
@@ -503,6 +578,13 @@ fn role_v1(db: &Db, key: &str, role: Profile) -> Result<schema::RoleV1, Error> {
         });
     }
     let (stack_edited, shipped_stack_moved) = stack_state(db, key, role)?;
+    // A prompt that does not render (any refusal: a template, a part gone) is the role's to say; an internal failure is
+    // the request's.
+    let (a, prompt_error) = match assembly(db, key, role) {
+        Ok(a) => (Some(a), None),
+        Err(e) if e.is_refusal() => (None, Some(e.message().to_owned())),
+        Err(e) => return Err(e),
+    };
     Ok(schema::RoleV1 {
         role,
         word: word(&vocab, role.term(), Say::ONE),
@@ -516,6 +598,8 @@ fn role_v1(db: &Db, key: &str, role: Profile) -> Result<schema::RoleV1, Error> {
             .filter(|s| role_of(s.main, s.profile) == role)
             .map(|s| s.name)
             .collect(),
+        generated: generated_layers(server, a.as_ref()),
+        prompt_error,
     })
 }
 
@@ -673,7 +757,7 @@ async fn part_write(
     tag = "settings",
     params(Project),
     responses(
-        (status = 200, description = "Every role, its stack of parts in reading order, and its sessions", body = schema::RolesV1),
+        (status = 200, description = "Every role, its stack of parts in reading order, the texts overlord writes for it, and its sessions", body = schema::RolesV1),
         (status = 400, description = "The query does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 409, description = "No such workspace", body = schema::Error)
@@ -685,9 +769,18 @@ async fn roles_read(
 ) -> Result<Reply, ApiError> {
     let db = call.deps.db();
     assert_workspace(&db, &project)?;
+    let catalogue = tools(&call.deps.env)?;
+    let vigie = crate::vigie::config::enabled(&call.deps.env)?;
     let roles = Profile::ALL
         .into_iter()
-        .map(|role| role_v1(&db, &project, role))
+        .map(|role| {
+            role_v1(
+                &db,
+                &project,
+                role,
+                &ServerTexts::of(catalogue, role, vigie),
+            )
+        })
         .collect::<Result<_, _>>()?;
     ok(schema::RolesV1 { roles })
 }
@@ -698,7 +791,7 @@ async fn roles_read(
     tag = "settings",
     params(("role" = Profile, Path), Project),
     responses(
-        (status = 200, description = "What a session of the role reads of overlord's prompt, rendered for a stand-in session: the whole prompt file and its pieces in order, each with where it comes from and what a write edits to change it", body = schema::AssemblyV1),
+        (status = 200, description = "What a session of the role reads of overlord's texts, rendered for a stand-in session: the whole prompt file, and in reading order overlord's MCP server instructions and tools for the role then the prompt file's pieces, each with where it comes from, what a write edits to change it, and whether overlord generated it", body = schema::AssemblyV1),
         (status = 400, description = "The path or the query does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 409, description = "No such workspace, or the role's prompt does not render", body = schema::Error)
@@ -711,51 +804,71 @@ async fn role_assembly(
 ) -> Result<Reply, ApiError> {
     let db = call.deps.db();
     assert_workspace(&db, &project)?;
+    let catalogue = tools(&call.deps.env)?;
+    let server = ServerTexts::of(
+        catalogue,
+        role,
+        crate::vigie::config::enabled(&call.deps.env)?,
+    );
     let a = assembly(&db, &project, role)?;
-    let parts = a
-        .pieces
-        .into_iter()
-        .map(|piece| {
-            let (source, editable) = match piece.source {
-                Source::Fixed => (schema::SourceV1::OverlordFixed, None),
-                Source::Block { part, block } => {
-                    let block = match block {
-                        Block::Header => schema::BlockNameV1::Header,
-                        Block::Footer => schema::BlockNameV1::Footer,
-                        Block::Body => schema::BlockNameV1::Body,
-                    };
-                    (
-                        schema::SourceV1::OverlordBlock {
-                            part: part.clone(),
-                            block,
-                        },
-                        Some(schema::EditRefV1 {
-                            part,
-                            block: Some(block),
-                            rule: None,
-                        }),
-                    )
-                }
-                Source::Rule { part, id, origin } => (
-                    schema::SourceV1::OverlordRule {
+    let mut parts = vec![schema::PartTextV1 {
+        source: schema::SourceV1::OverlordMcpInstructions {
+            server: OVERLORD_SERVER.to_owned(),
+        },
+        text: server.instructions.to_owned(),
+        editable: None,
+        generated: Some(schema::GeneratedV1::McpInstructions),
+    }];
+    parts.extend(server.tools.iter().map(|t| schema::PartTextV1 {
+        source: schema::SourceV1::OverlordTool {
+            server: OVERLORD_SERVER.to_owned(),
+            name: t.name.clone(),
+        },
+        text: t.description.clone(),
+        editable: None,
+        generated: Some(schema::GeneratedV1::Tools),
+    }));
+    parts.extend(a.pieces.into_iter().map(|piece| {
+        let (source, editable) = match piece.source {
+            Source::Fixed => (schema::SourceV1::OverlordFixed, None),
+            Source::Block { part, block } => {
+                let block = match block {
+                    Block::Header => schema::BlockNameV1::Header,
+                    Block::Footer => schema::BlockNameV1::Footer,
+                    Block::Body => schema::BlockNameV1::Body,
+                };
+                (
+                    schema::SourceV1::OverlordBlock {
                         part: part.clone(),
-                        id: id.clone(),
-                        origin: origin_v1(origin),
+                        block,
                     },
                     Some(schema::EditRefV1 {
                         part,
-                        block: None,
-                        rule: Some(id),
+                        block: Some(block),
+                        rule: None,
                     }),
-                ),
-            };
-            schema::PartTextV1 {
-                source,
-                text: piece.text,
-                editable,
+                )
             }
-        })
-        .collect();
+            Source::Rule { part, id, origin } => (
+                schema::SourceV1::OverlordRule {
+                    part: part.clone(),
+                    id: id.clone(),
+                    origin: origin_v1(origin),
+                },
+                Some(schema::EditRefV1 {
+                    part,
+                    block: None,
+                    rule: Some(id),
+                }),
+            ),
+        };
+        schema::PartTextV1 {
+            source,
+            text: piece.text,
+            editable: editable.filter(|_| piece.generated.is_none()),
+            generated: piece.generated.map(generated_v1),
+        }
+    }));
     ok(schema::AssemblyV1 {
         exact: schema::AssemblyExactV1::OverlordOnly,
         role,

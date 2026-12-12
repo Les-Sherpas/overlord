@@ -364,6 +364,11 @@ pub fn slot_event_entry(
             Tier::Milestone,
             format!("{slot} no longer waits for {}.", detail.trim()),
         ),
+        "holder-moved" => (
+            Kind::MergeTicket,
+            Tier::Routine,
+            format!("{slot} moved {}.", detail.trim()),
+        ),
         "mass-deletion-allowed" => (
             Kind::MergeTicket,
             Tier::Milestone,

@@ -754,6 +754,67 @@ fn set_is_the_mains_rebriefs_once_and_clear_goes_back() {
     assert_eq!(cleared["version"], json!(3));
 }
 
+/// `rule set` writes through the same guard as Settings: the peers rule is overlord's and read-only (part `peers`, which
+/// `rule set`, on the worker's part, does not edit), and no new rule places its text.
+#[test]
+fn set_refuses_the_peers_rule_and_a_new_rule_placing_its_text() {
+    let c = Cli::new();
+    for (args, said) in [
+        (
+            &["--id", "peers", "--text", "{{ PEERS_START }}\nEdited."][..],
+            "`peers` is no repo rule",
+        ),
+        (
+            &["--new", "--id", "peers", "--text", "Edited."][..],
+            "rule `peers` is in part `peers` and in part `worker`",
+        ),
+        (
+            &["--new", "--id", "relay", "--text", "{{ PEERS_START }}"][..],
+            "rule `relay` of part `worker` would place {{ PEERS_START }}",
+        ),
+    ] {
+        let refused = c.run(MAIN, "set", args);
+        assert_ne!(refused.code, 0, "{args:?}");
+        let out = format!("{}{}", refused.out, refused.err);
+        assert!(out.contains(said), "{said}: {out}");
+    }
+    assert!(
+        !c.run(MAIN, "list", &[]).json()["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "peers" || r["id"] == "relay")
+    );
+}
+
+/// A worker stack that switched the peers rule off before it became read-only does not stop `rule set` on the worker's
+/// other rules.
+#[test]
+fn set_still_amends_a_rule_of_a_stack_saved_with_peers_off() {
+    let c = Cli::new();
+    let saved = json!([
+        { "part": "common", "disabledRules": [] },
+        { "part": "merge", "disabledRules": [] },
+        { "part": "peers", "disabledRules": ["peers"] },
+        { "part": "delivery-basics", "disabledRules": [] },
+        { "part": "delegate-to-omp", "disabledRules": [] },
+        { "part": "worker", "disabledRules": [] },
+    ]);
+    open_db(&c.world)
+        .conn()
+        .execute(
+            "INSERT INTO role_stacks (workspace, role, includes, set_ts) VALUES (?, 'worker', ?, 0)",
+            rusqlite::params![KEY, saved.to_string()],
+        )
+        .unwrap();
+    let set = c.run(
+        MAIN,
+        "set",
+        &["--id", "merge", "--text", "Only the lead merges."],
+    );
+    assert_eq!(set.code, 0, "{} {}", set.out, set.err);
+}
+
 /// An edit of the brief prompt reaches every session's brief at the next rebrief, with the rules' notice; a revert gives
 /// the shipped rules back. The shipped template itself is never touched.
 #[tokio::test]

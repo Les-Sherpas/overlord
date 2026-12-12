@@ -26,6 +26,7 @@ mod ci;
 mod mass_deletion;
 mod plan;
 mod push;
+mod reassign;
 mod train_formation;
 mod train_refusals;
 mod trains;

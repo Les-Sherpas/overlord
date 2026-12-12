@@ -198,7 +198,9 @@ pub(super) async fn launch_main(
         .host
         .open_home(cwd, &main_label(label), main_session)
         .await?;
-    init_workspace(
+    // No train can end here: a rename ends one only when the new main name already declares a train, and `check_main`
+    // refuses a name another session holds.
+    let _ = init_workspace(
         &s.db(),
         key,
         main_session,

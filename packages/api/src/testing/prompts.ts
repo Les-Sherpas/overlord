@@ -199,35 +199,65 @@ export const SAMPLE_ASSEMBLY: AssemblyV1 = {
   parts: [
     {
       editable: null,
+      generated: "mcpInstructions",
+      source: { kind: "overlordMcpInstructions", server: "overlord" },
+      text: "These tools are your overlord verbs: your ticket's notes, title, waits and close, your merge slot.",
+    },
+    {
+      editable: null,
+      generated: "tools",
+      source: { kind: "overlordTool", name: "subject_note", server: "overlord" },
+      text: "Add a milestone note to your ticket's record.",
+    },
+    {
+      editable: null,
+      generated: "tools",
+      source: { kind: "overlordTool", name: "merge_order", server: "overlord" },
+      text: "Order a merge slot as soon as you know your ticket will open a pull request.",
+    },
+    {
+      editable: null,
+      generated: "fixed",
       source: { kind: "overlordFixed" },
       text: "How to read this prompt. omp's instructions come first; what follows is overlord's, in layers.",
     },
     {
       editable: { block: null, part: "common", rule: "session" },
+      generated: null,
       source: { id: "session", kind: "overlordRule", origin: "repo", part: "common" },
       text: '<rule id="session">\nYou are Session, a session of workspace `Copper Field`, run by overlord for Ada.\n</rule>',
     },
     {
       editable: { block: "header", part: "merge", rule: null },
+      generated: null,
       source: { block: "header", kind: "overlordBlock", part: "merge" },
       text: "A pull request merges only through a merge slot.",
     },
     {
       editable: { block: null, part: "worker", rule: "ask" },
+      generated: null,
       source: { id: "ask", kind: "overlordRule", origin: "repo", part: "worker" },
       text: '<rule id="ask">\nNever ask the user anything: decide every reversible choice yourself.\n</rule>',
     },
     {
+      editable: null,
+      generated: "peers",
+      source: { id: "peers", kind: "overlordRule", origin: "repo", part: "worker" },
+      text: '<rule id="peers">\nThe other sessions are omp agents like you. You are Session. Never take another name.\n</rule>',
+    },
+    {
       editable: { block: null, part: "worker", rule: "house-style" },
+      generated: null,
       source: { id: "house-style", kind: "overlordRule", origin: "workspace", part: "worker" },
       text: '<rule id="house-style">\nWrite short sentences.\n</rule>',
     },
     {
       editable: { block: "footer", part: "worker", rule: null },
+      generated: null,
       source: { block: "footer", kind: "overlordBlock", part: "worker" },
       text: "A task reaches you as a prompt: start it.",
     },
   ],
   role: "worker",
-  text: 'How to read this prompt. omp\'s instructions come first; what follows is overlord\'s, in layers.\n\n<rule id="session">\nYou are Session, a session of workspace `Copper Field`, run by overlord for Ada.\n</rule>\n\nA pull request merges only through a merge slot.\n\n<rule id="ask">\nNever ask the user anything: decide every reversible choice yourself.\n</rule>\n\n<rule id="house-style">\nWrite short sentences.\n</rule>\n\nA task reaches you as a prompt: start it.\n',
+  text: 'How to read this prompt. omp\'s instructions come first; what follows is overlord\'s, in layers.\n\n<rule id="session">\nYou are Session, a session of workspace `Copper Field`, run by overlord for Ada.\n</rule>\n\nA pull request merges only through a merge slot.\n\n<rule id="ask">\nNever ask the user anything: decide every reversible choice yourself.\n</rule>\n\n<rule id="peers">\nThe other sessions are omp agents like you. You are Session. Never take another name.\n</rule>\n\n<rule id="house-style">\nWrite short sentences.\n</rule>\n\nA task reaches you as a prompt: start it.\n',
 };

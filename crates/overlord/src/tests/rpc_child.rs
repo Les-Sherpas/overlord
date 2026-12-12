@@ -16,7 +16,8 @@ use overlord_node_proto::session::{ContextUsage, ImageContent, StreamingBehavior
 use rustix::process::Signal;
 use serde_json::{Value, json};
 use support::{
-    AskAnswer, Asks, Fake, Logs, SESSION, T0, argvs, recorded, sleepers_above, spec, supervisor,
+    AskAnswer, Asks, FAKE_OMP, Fake, Logs, SESSION, T0, argvs, recorded, sleepers_above, spec,
+    supervisor,
 };
 
 fn clock() -> FakeClock {
@@ -264,7 +265,7 @@ async fn a_child_that_keeps_exiting_at_start_is_restarted_with_growing_delays_th
         exits.next().await;
         assert_eq!(argvs(&fake).len(), n + 2);
     }
-    let why = format!("exited 3, {RESTART_CAP} times in a row within 60 s of its start");
+    let why = format!("exited 3, {RESTART_CAP} times in a row, never ready for 60 s");
     assert!(
         logs.has(&format!("rpc: ProbeAgent failed: {why}; not restarted")),
         "{:?}",
@@ -291,6 +292,58 @@ async fn a_child_that_keeps_exiting_at_start_is_restarted_with_growing_delays_th
             .count(),
         2
     );
+}
+
+/// A launch that fails has no uptime of its own: a session that ran a stable minute, then cannot even spawn, must not
+/// read that minute again on every failed spawn and be restarted every second forever.
+#[tokio::test]
+async fn a_session_that_ran_a_stable_minute_then_cannot_spawn_still_stops_at_the_cap() {
+    let fake = Fake::new();
+    let clock = clock();
+    let (sup, logs, mut exits) = supervisor(&fake, &clock, |_| {});
+    let work = fake.root().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let work_text = work.to_string_lossy().into_owned();
+    sup.home(SESSION, &work_text, "probe").await.unwrap();
+    let mut s = spec(&fake);
+    s.cwd = Some(work_text);
+    sup.start(&s).await.unwrap();
+    clock.advance(Duration::from_secs(61));
+    // Its directory gone, every spawn from here on fails before a child exists.
+    std::fs::remove_dir(&work).unwrap();
+    fake.kill(pid_of(&sup).await, Signal::KILL);
+    exits.next().await;
+    assert!(
+        logs.lines()
+            .iter()
+            .any(|l| l.ends_with(", restarting in 1s")),
+        "{:?}",
+        logs.lines()
+    );
+    let refused =
+        format!("omp could not start ({FAKE_OMP}): No such file or directory (os error 2)");
+    for delay in [1_u64, 2, 4, 8, 16, 32] {
+        clock.advance(Duration::from_secs(delay));
+        sup.tick().await;
+        let next = (delay * 2).min(60);
+        assert!(
+            logs.has(&format!("rpc: ProbeAgent {refused}, restarting in {next}s")),
+            "{delay}s: {:?}",
+            logs.lines()
+        );
+    }
+    clock.advance(Duration::from_secs(60));
+    sup.tick().await;
+    let why = format!("{refused}, {RESTART_CAP} times in a row, never ready for 60 s");
+    assert!(
+        logs.has(&format!("rpc: ProbeAgent failed: {why}; not restarted")),
+        "{:?}",
+        logs.lines()
+    );
+    let status = sup.status(SESSION).await.unwrap().status.unwrap();
+    assert!(!status.running);
+    assert_eq!(status.failed.as_deref(), Some(why.as_str()));
+    assert_eq!(argvs(&fake).len(), 1, "only the first launch ever spawned");
 }
 
 #[tokio::test]

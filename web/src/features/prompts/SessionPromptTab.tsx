@@ -1,11 +1,7 @@
 import { sessionStatusQuery } from "@overlord/api/chat/query";
 import { messageOf } from "@overlord/api/errors";
 import { sessionSystemPromptQuery } from "@overlord/api/prompts/finalPrompt";
-import {
-  type PromptPiece,
-  promptRoleOf,
-  sessionPromptView,
-} from "@overlord/core/prompts/finalPrompt";
+import { promptRoleOf, sessionPromptView } from "@overlord/core/prompts/finalPrompt";
 import { useQuery } from "@tanstack/react-query";
 import { InfoIcon, RotateCwIcon } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -19,26 +15,12 @@ import {
   PromptPieceList,
   SizeLine,
   SourceFilter,
+  ToolsLayer,
   useFilteredPieces,
 } from "./PromptPieces";
 import { RoleFinalPrompt } from "./RoleFinalPrompt";
 
 type Shown = "exact" | "role";
-
-/** The tools the model is offered, folded under one line: there are dozens, and each is one piece. */
-function ToolsLayer({ tools }: { readonly tools: readonly PromptPiece[] }) {
-  if (tools.length === 0) {
-    return null;
-  }
-  return (
-    <details className="border-t border-border">
-      <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground">
-        Tools offered · <span className="tabular-nums">{tools.length}</span>
-      </summary>
-      <PromptPieceList pieces={tools} />
-    </details>
-  );
-}
 
 /** The exact prompt `session`'s agent holds, every piece under T0's label. */
 function ExactPrompt({ project, session }: { readonly project: string; readonly session: string }) {
@@ -102,7 +84,7 @@ function ExactPrompt({ project, session }: { readonly project: string; readonly 
         <SourceFilter filter={filter} pieces={pieces} />
       </div>
       <PromptPieceList pieces={view.pieces.filter((piece) => shownSet.has(piece))} />
-      <ToolsLayer tools={view.tools.filter((piece) => shownSet.has(piece))} />
+      <ToolsLayer title="Tools offered" tools={view.tools.filter((piece) => shownSet.has(piece))} />
     </>
   );
 }

@@ -134,21 +134,55 @@ fn connect_foreign_keys_are_enforced() {
     assert!(err.to_string().contains("FOREIGN KEY"), "{err}");
 }
 
-/// This process's open files (`/dev/fd`, less the one listing it). nextest runs each test in its own process.
-fn open_fds() -> usize {
-    std::fs::read_dir("/dev/fd").unwrap().count() - 1
+/// The files this process holds open under `dir`, the test's own. libtest runs the other tests on threads of this
+/// process, opening and closing files of their own at any moment, so a count of every fd would be theirs as much as
+/// ours.
+fn open_files_under(dir: &Path) -> usize {
+    let dir = dir.canonicalize().unwrap();
+    std::fs::read_dir("/dev/fd")
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|fd| fd_is_under(&fd.file_name(), &dir))
+        .count()
+}
+
+/// Linux names the file an fd is open on, a deleted one included (`<path> (deleted)`).
+#[cfg(target_os = "linux")]
+fn fd_is_under(fd: &std::ffi::OsStr, dir: &Path) -> bool {
+    std::fs::read_link(Path::new("/proc/self/fd").join(fd)).is_ok_and(|path| path.starts_with(dir))
+}
+
+/// Elsewhere an fd gives no path without `unsafe`: its file is matched by inode against the files `dir` holds now (a
+/// `stat`, never an open: closing a second fd on a db file would drop SQLite's POSIX locks), so an fd still open on a
+/// file deleted from `dir` goes uncounted there. The inode alone: macOS's `/dev/fd/<n>` reports the open file's inode
+/// but devfs's device, never the file's own, and `dir`'s files share one filesystem, where an inode names one file.
+#[cfg(not(target_os = "linux"))]
+fn fd_is_under(fd: &std::ffi::OsStr, dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(open) = std::fs::metadata(Path::new("/dev/fd").join(fd)) else {
+        return false;
+    };
+    open.is_file()
+        && std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|file| file.ok()?.metadata().ok())
+            .any(|file| file.is_file() && file.ino() == open.ino())
 }
 
 #[test]
 fn a_db_handle_holds_at_most_three_files_and_gives_them_all_back() {
     let w = world();
-    let before = open_fds();
+    let before = open_files_under(w.dir.path());
     let first = Db::open(&w.path, &w.env).unwrap();
-    let one = open_fds();
+    let one = open_files_under(w.dir.path());
+    assert!(
+        one > before,
+        "the first handle's own files are not counted: {one}, {before} before it"
+    );
     let more: Vec<Db> = (0..10)
         .map(|_| Db::open(&w.path, &w.env).unwrap())
         .collect();
-    let added = open_fds() - one;
+    let added = open_files_under(w.dir.path()) - one;
     // state.db, its -wal and its -waiters; the -shm is one per process.
     assert!(
         added <= 30,
@@ -157,7 +191,7 @@ fn a_db_handle_holds_at_most_three_files_and_gives_them_all_back() {
     drop(more);
     drop(first);
     assert_eq!(
-        open_fds(),
+        open_files_under(w.dir.path()),
         before,
         "files left open once every handle closed"
     );

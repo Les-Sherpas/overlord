@@ -366,16 +366,24 @@ fn open_record(db: &Db, key: &str, slug: &str) -> Result<TicketRecord, Error> {
     Ok(r)
 }
 
-/// Give an open ticket to a live session. Only `session` moves (nothing is sent); a head it leaves or becomes starts at
-/// `now`.
-pub fn assign(db: &Db, key: &str, slug: &str, session: &str, now: f64) -> Result<Ticket, Error> {
+/// What [`assign`] did: the ticket as it now reads, and the live merge slots that followed it to the new session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Assigned {
+    pub ticket: Ticket,
+    pub moved_slots: Vec<crate::merge::slots::MovedSlot>,
+}
+
+/// Give an open ticket to a live session; a head it leaves or becomes starts at `now`. Its live merge slots move with
+/// it in the same transaction ([`crate::merge::slots::move_live_slots`]), also when it already is that session's (a slot
+/// left on another session is put back); nothing is sent.
+pub fn assign(db: &Db, key: &str, slug: &str, session: &str, now: f64) -> Result<Assigned, Error> {
     // Checked in the transaction that writes: a session retired meanwhile is seen, or waits for the assignment.
-    db.atomically(|| -> Result<_, Error> {
+    let moved_slots = db.atomically(|| -> Result<_, Error> {
         record_of(db, key, slug)?;
         require_live(db, key, session)?;
         let r = open_record(db, key, slug)?;
         if r.session.as_deref() == Some(session) {
-            return Ok(());
+            return crate::merge::slots::move_live_slots(db, key, slug, session, now);
         }
         leave_session(db, key, &r, now)?;
         db.conn().execute(
@@ -408,9 +416,12 @@ pub fn assign(db: &Db, key: &str, slug: &str, session: &str, now: f64) -> Result
         if is_head(db, key, slug)? {
             stamp_head(db, key, session, now)?;
         }
-        Ok(())
+        crate::merge::slots::move_live_slots(db, key, slug, session, now)
     })?;
-    get(db, key, slug)
+    Ok(Assigned {
+        ticket: get(db, key, slug)?,
+        moved_slots,
+    })
 }
 
 /// Hand an open ticket back: its session cleared, still open (TS `deallocateSubject`).

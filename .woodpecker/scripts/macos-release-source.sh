@@ -4,7 +4,7 @@
 #   tag event      the pushed vX.Y.Z tag, built from the workspace Woodpecker cloned at it; publishes.
 #   manual         the TAG variable (re-runs a failed release, or adds the app to a release cut before this existed),
 #                  built from that tag's own tree (macos-release-tag-tree.sh) whatever the branch the run was started on;
-#                  publishes unless the DRY_RUN variable is set (1). Without TAG it is a dry run of the branch's tree.
+#                  publishes unless the DRY_RUN variable is set (1). macos-release.yaml starts no manual run without TAG.
 #   anything else  (a pull request that touches the release build) a dry run of the checkout: the same build and
 #                  checks under the Cargo.toml version, nothing uploaded, and no release secret exists for it.
 set -euo pipefail

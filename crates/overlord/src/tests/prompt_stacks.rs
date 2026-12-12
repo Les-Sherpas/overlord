@@ -60,6 +60,13 @@ impl Before {
 
 /// A workspace whose db holds `before` in the tables step 87 reads, then runs step 87 and step 89 on it.
 fn migrated(before: &Before) -> Db {
+    let db = migrated_to_87(before);
+    (MIGRATIONS[88])(db.conn()).unwrap();
+    db
+}
+
+/// A workspace whose db holds `before` in the tables step 87 reads, then runs step 87 on it.
+fn migrated_to_87(before: &Before) -> Db {
     let db = testdb();
     init_workspace(&db, KEY, MAIN, 0.0, &WorkspaceFields::default()).unwrap();
     let c = db.conn();
@@ -87,7 +94,6 @@ fn migrated(before: &Before) -> Db {
         .unwrap();
     }
     (MIGRATIONS[86])(c).unwrap();
-    (MIGRATIONS[88])(c).unwrap();
     db
 }
 
@@ -449,21 +455,36 @@ fn an_amendment_of_a_rule_the_repo_dropped_stays_and_is_read_last() {
     assert!(at < stranded, "{brief}");
 }
 
-/// Step 89's revision is a save like the others: restoring the one before it gives back, byte for byte, the layer step
-/// 87 wrote, the peers line in it.
+/// Step 89 keeps the revision before it: that revision holds, byte for byte, the layer step 87 wrote, the peers line in
+/// it. Restoring it is refused since the peers text is overlord's and read-only (#19): the guard names the header.
 #[test]
-fn restoring_the_revision_before_step_89_gives_its_layer_back_byte_for_byte() {
+fn the_revision_before_step_89_holds_its_layer_byte_for_byte_and_its_peers_line_is_not_restored() {
     let mut before = Before::nothing();
     before.overrides.insert(
         "orchestrator",
         "[header]\ntext = \"\"\"\nKeeper of {{ KEY }}; {{ MAIN }} decides.\n\n1. {{ PEERS_START }}\n2. Call slots in order.\n\"\"\"\n"
             .to_owned(),
     );
-    let db = migrated(&before);
+    let db = migrated_to_87(&before);
+    let at_87 = load_layer(&db, KEY, "orchestrator").unwrap();
+    assert!(
+        at_87
+            .header
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("\n1. {{ PEERS_START }}\n")
+    );
+    (MIGRATIONS[88])(db.conn()).unwrap();
     let revs = revisions(&db, KEY, "orchestrator").unwrap();
     assert_eq!(revs.len(), 2);
-    assert_eq!(load_layer(&db, KEY, "orchestrator").unwrap(), revs[1].layer);
-    save_layer(
+    assert_eq!(
+        serde_json::to_string(&revs[0].layer).unwrap(),
+        serde_json::to_string(&at_87).unwrap()
+    );
+    let now = load_layer(&db, KEY, "orchestrator").unwrap();
+    assert_eq!(now, revs[1].layer);
+    let refused = save_layer(
         &db,
         KEY,
         "orchestrator",
@@ -472,19 +493,15 @@ fn restoring_the_revision_before_step_89_gives_its_layer_back_byte_for_byte() {
         Some("restore 1"),
         3.0,
     )
-    .unwrap();
-    let restored = load_layer(&db, KEY, "orchestrator").unwrap();
-    assert_eq!(
-        serde_json::to_string(&restored).unwrap(),
-        serde_json::to_string(&revs[0].layer).unwrap()
-    );
+    .unwrap_err();
     assert!(
-        restored
-            .header
-            .unwrap()
-            .text
-            .contains("\n1. {{ PEERS_START }}\n")
+        refused
+            .message()
+            .contains("the header of part `orchestrator` would place {{ PEERS_START }}"),
+        "{}",
+        refused.message()
     );
+    assert_eq!(load_layer(&db, KEY, "orchestrator").unwrap(), now);
 }
 
 /// A stack from before step 89 with a fork of the merge procedure and a part holding a promoted `peers` rule holds every

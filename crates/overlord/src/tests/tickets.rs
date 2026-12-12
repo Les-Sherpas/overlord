@@ -208,9 +208,9 @@ fn a_closed_ticket_is_never_reopened_nor_moved() {
 fn assign_and_unassign_move_only_the_session() {
     let db = base_db();
     add(&db, "s1", None, T0);
-    let t = tickets::assign(&db, KEY, "s1", "Ann", T0).unwrap();
+    let t = tickets::assign(&db, KEY, "s1", "Ann", T0).unwrap().ticket;
     assert_eq!(t.session.as_deref(), Some("Ann"));
-    let t = tickets::assign(&db, KEY, "s1", "Bob", T0).unwrap();
+    let t = tickets::assign(&db, KEY, "s1", "Bob", T0).unwrap().ticket;
     assert_eq!(t.session.as_deref(), Some("Bob"));
     let t = tickets::unassign(&db, KEY, "s1", T0).unwrap();
     assert_eq!((t.session, t.closed), (None, None));
