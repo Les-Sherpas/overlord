@@ -753,6 +753,36 @@ fn set_is_the_mains_rebriefs_once_and_clear_goes_back() {
     assert_eq!(cleared["version"], json!(3));
 }
 
+/// `rule set` writes through the same guard as Settings: the peers rule is overlord's and read-only, and no new rule
+/// places its text.
+#[test]
+fn set_refuses_the_peers_rule_and_a_new_rule_placing_its_text() {
+    let c = Cli::new();
+    for (args, said) in [
+        (
+            &["--id", "peers", "--text", "{{ PEERS_START }}\nEdited."][..],
+            "rule `peers` of part `worker` holds overlord's generated peers text",
+        ),
+        (
+            &["--new", "--id", "relay", "--text", "{{ PEERS_START }}"][..],
+            "rule `relay` of part `worker` would place {{ PEERS_START }}",
+        ),
+    ] {
+        let refused = c.run(MAIN, "set", args);
+        assert_ne!(refused.code, 0, "{args:?}");
+        let out = format!("{}{}", refused.out, refused.err);
+        assert!(out.contains(said), "{said}: {out}");
+    }
+    let row = c.run(MAIN, "list", &[]).json()["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "peers")
+        .unwrap()
+        .clone();
+    assert_eq!(row["amended"], json!(false));
+}
+
 /// An edit of the brief prompt reaches every session's brief at the next rebrief, with the rules' notice; a revert gives
 /// the shipped rules back. The shipped template itself is never touched.
 #[tokio::test]

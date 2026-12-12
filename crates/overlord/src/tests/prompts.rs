@@ -143,7 +143,27 @@ fn a_template_override_must_keep_its_required_placeholders_and_read_only_known_o
             .unwrap_or_else(|e| panic!("{}: {}", d.id, e.message()));
     }
 
-    let ok = header("{{ KEY }} {{ MAIN }} {{ PEERS_START }} for {{ t_main_session }}");
+    // The peers text is overlord's and read-only: an override keeps the shipped rule placing it, and places it nowhere
+    // else.
+    let moved = header("{{ KEY }} {{ MAIN }} {{ PEERS_START }} for {{ t_main_session }}");
+    let e = prompts::set(&db, KEY, "reviewer", &moved, T0).unwrap_err();
+    assert!(
+        e.message().contains("overlord's generated peers text"),
+        "{}",
+        e.message()
+    );
+    let peers = crate::swarm::parts::repo_part("reviewer")
+        .unwrap()
+        .shipped_doc()
+        .unwrap()
+        .rules
+        .into_iter()
+        .find(|r| r.id == "peers")
+        .unwrap()
+        .body;
+    let ok = format!(
+        "[header]\ntext = '''\n{{{{ KEY }}}} {{{{ MAIN }}}} for {{{{ t_main_session }}}}\n'''\n\n[[rule]]\nid = \"peers\"\ntext = '''\n{peers}\n'''\n"
+    );
     prompts::set(&db, KEY, "reviewer", &ok, T0).unwrap();
     assert_eq!(
         overlord_core::prompt_doc::PromptDoc::parse(

@@ -37,6 +37,7 @@ use crate::profile::{LEAD_PERSONALITY_PROMPT_ID, Profile};
 use crate::swarm::brief::{PromptFields, prompt_values};
 use crate::swarm::parts::{
     COMMON, IDENTITY_RULE, Kind, MERGE, Part, Scope, effective_doc, effective_prose, part,
+    rule_places_peers,
 };
 use crate::swarm::rules::digest;
 
@@ -354,13 +355,9 @@ fn problems_with(
                 p.id
             ));
         }
-        let part_ids: BTreeSet<String> = match p.kind {
-            Kind::Ruled => effective_doc(db, key, p)?
-                .rules
-                .into_iter()
-                .map(|r| r.id)
-                .collect(),
-            Kind::Prose => BTreeSet::new(),
+        let rules = match p.kind {
+            Kind::Ruled => effective_doc(db, key, p)?.rules,
+            Kind::Prose => Vec::new(),
         };
         for off in &inc.disabled_rules {
             if p.id == COMMON && off == IDENTITY_RULE {
@@ -368,11 +365,20 @@ fn problems_with(
                     "rule `{IDENTITY_RULE}` of the common prompt carries the session's identity: no role switches it off"
                 ));
             }
-            if !part_ids.contains(off) {
-                return shape(format!(
-                    "the {role} stack switches off `{off}`, which part `{}` does not read",
-                    p.id
-                ));
+            match rules.iter().find(|r| r.id == *off) {
+                None => {
+                    return shape(format!(
+                        "the {role} stack switches off `{off}`, which part `{}` does not read",
+                        p.id
+                    ));
+                }
+                Some(r) if rule_places_peers(r) => {
+                    return shape(format!(
+                        "rule `{off}` of part `{}` holds overlord's generated peers text: no role switches it off",
+                        p.id
+                    ));
+                }
+                Some(_) => {}
             }
         }
     }

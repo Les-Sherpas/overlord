@@ -139,6 +139,7 @@ describe("the prompts contract", () => {
           shippedStackMoved: false,
           revision: 0,
           liveSessions: ["Ann"],
+          promptError: null,
           generated: [
             { what: "mcpInstructions", at: { at: "beforeStack" }, size: 1 },
             { what: "tools", at: { at: "beforeStack" }, size: 21 },

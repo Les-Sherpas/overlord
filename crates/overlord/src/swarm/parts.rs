@@ -8,6 +8,10 @@
 //!   touched reaches it as is, and one under its edit shows as `base_moved` (the hash the row was written against).
 //! - A workspace part has no shipped text: its layer over an empty part is all it is.
 //! - Every save writes the layer and appends one revision holding it, in one transaction.
+//! - Overlord's peers text (`{{ PEERS_START }}`) is generated and read-only: a save that changes the rule placing it, or
+//!   places it anywhere else, is refused ([`peers_touches`]), whichever path writes the layer.
+
+use std::collections::BTreeSet;
 
 use overlord_core::Error;
 use overlord_core::json::js_trim;
@@ -21,6 +25,81 @@ use rusqlite::{OptionalExtension as _, params};
 use crate::profile::{LEAD_PERSONALITY_PROMPT_ID, Profile};
 use crate::prompts::{DEFS, PromptDef, Reach};
 use crate::swarm::rules::{digest, rule_hash};
+
+/// The placeholder whose value is overlord's peers text (`swarm::peers`).
+pub const PEERS_PLACEHOLDER: &str = "PEERS_START";
+
+/// Whether `template` places overlord's peers text: a mention quoted in `{% raw %}` or the bare word does not.
+pub fn places_peers(template: &str) -> bool {
+    !overlord_core::template::known_placeholders(
+        template,
+        &BTreeSet::from([PEERS_PLACEHOLDER.to_owned()]),
+    )
+    .is_empty()
+}
+
+/// Whether `rule` places overlord's peers text, in its body or an example: such a rule is generated, read-only.
+pub fn rule_places_peers(rule: &Rule) -> bool {
+    places_peers(&rule.body) || rule.examples.iter().any(|e| places_peers(&e.text))
+}
+
+/// One touch of overlord's peers text by a workspace layer: what the layer holds there (so a changed touch is a new
+/// one), and the refusal naming it.
+pub type PeersTouch = (String, String);
+
+/// What `layer`, the workspace's over `part`, does to overlord's peers text: a row over the shipped rule placing it
+/// (any edit of it, switching it off included), and a workspace text placing it (a rule's text or example, a block).
+pub fn peers_touches(part: &str, layer: &Layer) -> Result<BTreeSet<PeersTouch>, Error> {
+    let shipped = match repo_part(part) {
+        Some(p) if p.kind == Kind::Ruled => p.shipped_doc()?.rules,
+        _ => Vec::new(),
+    };
+    let mut out = BTreeSet::new();
+    for r in &layer.rules {
+        let held = format!(
+            "rule {:?}",
+            (&r.id, &r.text, &r.examples, r.active, r.when, &r.place)
+        );
+        if shipped.iter().any(|s| s.id == r.id && rule_places_peers(s)) {
+            out.insert((
+                held.clone(),
+                format!(
+                    "rule `{}` of part `{part}` holds overlord's generated peers text: it is read-only (delete drops \
+                     a workspace edit of it)",
+                    r.id
+                ),
+            ));
+        }
+        if r.text.as_deref().is_some_and(places_peers)
+            || r.examples.iter().flatten().any(|e| places_peers(&e.text))
+        {
+            out.insert((
+                held,
+                format!(
+                    "rule `{}` of part `{part}` would place {{{{ PEERS_START }}}}, overlord's generated peers text: \
+                     only its shipped rule carries it",
+                    r.id
+                ),
+            ));
+        }
+    }
+    for (name, block) in [
+        ("header", &layer.header),
+        ("footer", &layer.footer),
+        ("text", &layer.body),
+    ] {
+        if let Some(b) = block.as_ref().filter(|b| places_peers(&b.text)) {
+            out.insert((
+                format!("{name} {:?}", b.text),
+                format!(
+                    "the {name} of part `{part}` would place {{{{ PEERS_START }}}}, overlord's generated peers text: \
+                     only its shipped rule carries it"
+                ),
+            ));
+        }
+    }
+    Ok(out)
+}
 
 /// The common prompt: in every stack, first.
 pub const COMMON: &str = "common";
@@ -367,7 +446,8 @@ pub fn load_layer(db: &Db, key: &str, part: &str) -> Result<Layer, Error> {
 pub const BY_MIGRATION: &str = "migration";
 
 /// Replace workspace `key`'s layer over `part` with `layer` and append the revision holding it, in one transaction.
-/// The revision's number.
+/// The revision's number. Refused when `layer` touches overlord's peers text in a way the saved one does not
+/// ([`peers_touches`]): a touch saved before stays as it is until removed.
 pub fn save_layer(
     db: &Db,
     key: &str,
@@ -377,6 +457,10 @@ pub fn save_layer(
     note: Option<&str>,
     now: f64,
 ) -> Result<i64, Error> {
+    let before = peers_touches(part, &load_layer(db, key, part)?)?;
+    if let Some(touch) = peers_touches(part, layer)?.difference(&before).next() {
+        return Err(Error::refused(touch.1.clone()));
+    }
     let snapshot = serde_json::to_string(layer).map_err(Error::internal)?;
     db.atomically(|| -> Result<i64, Error> {
         let c = db.conn();
@@ -654,8 +738,8 @@ mod tests {
     use overlord_db::{Db, testdb};
 
     use super::{
-        Kind, Scope, base_moved, effective_doc, layer_for, load_layer, part, prose_layer_for,
-        repo_part, repo_parts, revisions, save_layer,
+        Kind, Scope, base_moved, effective_doc, layer_for, load_layer, part, places_peers,
+        prose_layer_for, repo_part, repo_parts, revisions, save_layer,
     };
     use crate::profile::Profile;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
@@ -668,6 +752,21 @@ mod tests {
         init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
         init_workspace(&db, "/other", "Other", T0, &WorkspaceFields::default()).unwrap();
         db
+    }
+
+    /// The peers text is overlord's wherever a template places it, and only there: a mention quoted on purpose or the
+    /// bare word is not.
+    #[test]
+    fn a_template_places_the_peers_text_only_through_its_placeholder() {
+        for (template, places) in [
+            ("{{ PEERS_START }}", true),
+            ("1. {{PEERS_START}}\n2. Call slots.", true),
+            ("{% raw %}{{ PEERS_START }}{% endraw %}", false),
+            ("PEERS_START names the rule", false),
+            ("{{ MAIN }} decides.", false),
+        ] {
+            assert_eq!(places_peers(template), places, "{template}");
+        }
     }
 
     #[test]

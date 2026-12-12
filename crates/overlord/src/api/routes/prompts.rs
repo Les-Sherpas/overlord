@@ -29,7 +29,7 @@ use crate::profile::Profile;
 use crate::store::sessions::{ListOptions, ListScope, sessions};
 use crate::store::workspaces::assert_workspace;
 use crate::swarm::assembly::{
-    Assembly, Block, Generated, Source, assembly, places_peers, role_values, tool_role,
+    Assembly, Block, Generated, Source, assembly, role_values, tool_role,
 };
 use crate::swarm::brief_notice::brief_version;
 use crate::swarm::part_edit::{
@@ -38,8 +38,8 @@ use crate::swarm::part_edit::{
 };
 use crate::swarm::parts::{
     Kind, Part, RuleView, Scope, base_moved, block_hash, effective_doc, effective_prose,
-    forked_from, load_layer, part, part_revision, repo_parts, revisions, rule_views,
-    workspace_parts,
+    forked_from, load_layer, part, part_revision, repo_parts, revisions, rule_places_peers,
+    rule_views, workspace_parts,
 };
 use crate::swarm::rebrief::{RebriefOut, rebrief_after_write};
 use crate::swarm::rules::rule_hash;
@@ -329,7 +329,7 @@ fn summary(db: &Db, key: &str, p: &Part) -> Result<schema::PartSummaryV1, Error>
                         .count(),
                     off: views.iter().filter(|v| !v.active).count(),
                     with_example_pair: views.iter().filter(|v| has_pair(&v.rule.examples)).count(),
-                    generated: views.iter().filter(|v| places_peers(&v.rule.body)).count(),
+                    generated: views.iter().filter(|v| rule_places_peers(&v.rule)).count(),
                 },
                 lines,
             )
@@ -415,7 +415,7 @@ fn rule_v1(p: &Part, v: &RuleView, values: &Values) -> schema::RuleV1 {
             .row
             .as_ref()
             .map_or(schema::RulePlaceV1::Shipped, |r| place_v1(&r.place)),
-        generated: places_peers(&v.rule.body).then_some(schema::GeneratedV1::Peers),
+        generated: rule_places_peers(&v.rule).then_some(schema::GeneratedV1::Peers),
     }
 }
 
@@ -517,8 +517,11 @@ impl<'a> ServerTexts<'a> {
 }
 
 /// The texts overlord writes for a role, in its reading order: the server's ahead of the prompt file, then those the
-/// prompt file's assembly marks.
-fn generated_layers(server: &ServerTexts<'_>, a: &Assembly) -> Vec<schema::GeneratedLayerV1> {
+/// prompt file's assembly marks (none when it does not render).
+fn generated_layers(
+    server: &ServerTexts<'_>,
+    a: Option<&Assembly>,
+) -> Vec<schema::GeneratedLayerV1> {
     let mut out = vec![
         schema::GeneratedLayerV1 {
             what: schema::GeneratedV1::McpInstructions,
@@ -531,7 +534,7 @@ fn generated_layers(server: &ServerTexts<'_>, a: &Assembly) -> Vec<schema::Gener
             size: server.tools.len(),
         },
     ];
-    for piece in &a.pieces {
+    for piece in a.iter().flat_map(|a| &a.pieces) {
         let (what, at) = match (piece.generated, &piece.source) {
             (Some(Generated::Fixed), _) => {
                 (schema::GeneratedV1::Fixed, schema::GeneratedAtV1::First)
@@ -575,6 +578,7 @@ fn role_v1(
         });
     }
     let (stack_edited, shipped_stack_moved) = stack_state(db, key, role)?;
+    let a = assembly(db, key, role);
     Ok(schema::RoleV1 {
         role,
         word: word(&vocab, role.term(), Say::ONE),
@@ -588,7 +592,8 @@ fn role_v1(
             .filter(|s| role_of(s.main, s.profile) == role)
             .map(|s| s.name)
             .collect(),
-        generated: generated_layers(server, &assembly(db, key, role)?),
+        generated: generated_layers(server, a.as_ref().ok()),
+        prompt_error: a.err().map(|e| e.message().to_owned()),
     })
 }
 

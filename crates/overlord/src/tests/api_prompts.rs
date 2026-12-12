@@ -797,13 +797,25 @@ async fn a_roles_generated_texts_are_listed_in_reading_order_and_read_only() {
             Method::PUT,
             "/parts/worker/rules/ask",
             json!({ "text": "Ask {{ MAIN }}. {{ PEERS_START }}" }),
-            "rule `ask` would place {{ PEERS_START }}",
+            "rule `ask` of part `worker` would place {{ PEERS_START }}",
         ),
         (
             Method::POST,
             "/parts/worker/rules",
             json!({ "id": "house-style", "text": "{{ PEERS_START }}" }),
-            "rule `house-style` places {{ PEERS_START }}",
+            "rule `house-style` of part `worker` would place {{ PEERS_START }}",
+        ),
+        (
+            Method::POST,
+            "/parts/worker/rules",
+            json!({ "id": "house-style", "text": "Write short.", "examples": [{ "kind": "pass", "text": "{{PEERS_START}}" }] }),
+            "rule `house-style` of part `worker` would place {{ PEERS_START }}",
+        ),
+        (
+            Method::PUT,
+            "/parts/worker/blocks/header",
+            json!({ "text": "Read this. {{ PEERS_START }}" }),
+            "the header of part `worker` would place {{ PEERS_START }}",
         ),
     ] {
         let mut body = body;
@@ -818,4 +830,166 @@ async fn a_roles_generated_texts_are_listed_in_reading_order_and_read_only() {
         assert!(res.error().contains(said), "{said}: {}", res.error());
     }
     assert_eq!(a.get("/parts/worker").await["part"]["revision"], json!(0));
+
+    let off = a
+        .ok(
+            Method::POST,
+            "/roles/worker/stack/preview",
+            Some(json!({ "includes": [
+                { "part": "common" },
+                { "part": "merge" },
+                { "part": "worker", "disabledRules": ["peers"] },
+            ] })),
+        )
+        .await;
+    assert!(
+        off["problems"].as_array().unwrap().iter().any(|p| p["detail"]
+            .as_str()
+            .unwrap()
+            .contains("rule `peers` of part `worker` holds overlord's generated peers text: no role switches it off")),
+        "{}",
+        off["problems"]
+    );
+}
+
+/// A workspace edit of the peers rule saved before it became read-only, as part `worker`'s layer and its revision 1.
+fn legacy_peers_edit(a: &Api) {
+    use overlord_core::prompt_layer::{Layer, Origin, Place, RuleLayer};
+    let row = RuleLayer {
+        id: "peers".to_owned(),
+        origin: Origin::Repo,
+        text: Some("{{ PEERS_START }}\nOld edit.".to_owned()),
+        active: true,
+        examples: None,
+        when: None,
+        place: Place::Shipped,
+        base_after: None,
+        base_hash: None,
+        told_hash: None,
+        set_ts: T0,
+    };
+    let db = a.f.open_db();
+    db.conn()
+        .execute(
+            "INSERT INTO part_rules (workspace, part, id, origin, text, active, set_ts) VALUES (?, 'worker', 'peers', 'repo', ?, 1, ?)",
+            rusqlite::params![KEY, row.text, T0],
+        )
+        .unwrap();
+    let layer = Layer {
+        rules: vec![row],
+        ..Layer::default()
+    };
+    db.conn()
+        .execute(
+            "INSERT INTO part_revisions (workspace, part, rev, snapshot, by, ts) VALUES (?, 'worker', 1, ?, 'user', ?)",
+            rusqlite::params![KEY, serde_json::to_string(&layer).unwrap(), T0],
+        )
+        .unwrap();
+}
+
+/// A peers edit saved before stays as it is while the part's other rules are edited; it cannot be changed, its delete
+/// works, and a restore that would bring it back is refused.
+#[tokio::test]
+async fn a_peers_edit_saved_before_stays_until_deleted_and_no_restore_brings_it_back() {
+    let a = api();
+    legacy_peers_edit(&a);
+    let confirm = |revision: i64| json!({ "revision": revision, "roles": ["worker"] });
+    let added = a
+        .ok(
+            Method::POST,
+            "/parts/worker/rules",
+            Some(json!({ "id": "house-style", "text": "Write short.", "confirm": confirm(1) })),
+        )
+        .await;
+    assert_eq!(added["revision"], json!(2));
+    let changed = a
+        .call(
+            Method::PUT,
+            "/parts/worker/rules/peers",
+            Some(json!({ "text": "{{ PEERS_START }}\nNew edit.", "confirm": confirm(2) })),
+        )
+        .await;
+    assert_eq!(
+        changed.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        changed.text
+    );
+    assert!(
+        changed
+            .error()
+            .contains("holds overlord's generated peers text"),
+        "{}",
+        changed.error()
+    );
+    let deleted = a
+        .ok(
+            Method::DELETE,
+            "/parts/worker/rules/peers",
+            Some(json!({ "confirm": confirm(2) })),
+        )
+        .await;
+    assert_eq!(deleted["revision"], json!(3));
+    assert!(!a.assembly("worker").await.contains("Old edit."));
+    let restored = a
+        .call(
+            Method::POST,
+            "/parts/worker/restore",
+            Some(json!({ "rev": 1, "confirm": confirm(3) })),
+        )
+        .await;
+    assert_eq!(
+        restored.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        restored.text
+    );
+    assert!(
+        restored
+            .error()
+            .contains("holds overlord's generated peers text"),
+        "{}",
+        restored.error()
+    );
+    assert_eq!(a.get("/parts/worker").await["part"]["revision"], json!(3));
+}
+
+/// One role whose prompt does not render (a workspace text written around the checks) leaves the roles list whole: that
+/// role says why and lists only the texts outside its prompt file.
+#[tokio::test]
+async fn a_role_whose_prompt_does_not_render_leaves_the_roles_list_whole() {
+    let a = api();
+    a.f.open_db()
+        .conn()
+        .execute(
+            "INSERT INTO part_rules (workspace, part, id, origin, text, active, set_ts) VALUES (?, 'sweeper', 'broken', 'workspace', '{{ NOPE }}', 1, ?)",
+            rusqlite::params![KEY, T0],
+        )
+        .unwrap();
+    let roles = a.get("/roles").await;
+    let role = |name: &str| {
+        roles["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["role"] == name)
+            .unwrap()
+            .clone()
+    };
+    let sweeper = role("sweeper");
+    assert!(
+        sweeper["promptError"].as_str().unwrap().contains("NOPE"),
+        "{}",
+        sweeper["promptError"]
+    );
+    assert_eq!(
+        ids(&sweeper["generated"], "what"),
+        ["mcpInstructions", "tools"]
+    );
+    let worker = role("worker");
+    assert!(worker["promptError"].is_null());
+    assert_eq!(
+        ids(&worker["generated"], "what"),
+        ["mcpInstructions", "tools", "fixed", "peers"]
+    );
 }

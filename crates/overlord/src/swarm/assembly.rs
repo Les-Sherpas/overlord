@@ -7,12 +7,10 @@
 //! with `{{ PEERS_START }}` ([`Generated`]); outside it, its MCP server's instructions and verb tools for the role
 //! (`cli::tools`, [`tool_role`]), which omp shows the model ahead of the prompt file.
 
-use std::collections::BTreeSet;
-
 use overlord_core::Error;
 use overlord_core::prompt_doc::PromptDoc;
 use overlord_core::prompt_layer::Origin;
-use overlord_core::template::{Values, known_placeholders, render};
+use overlord_core::template::{Values, render};
 use overlord_db::Db;
 
 use crate::cli::tools::Role as ToolRole;
@@ -21,28 +19,20 @@ use crate::store::sessions::main_name;
 use crate::store::workspaces::{read_workspace, workspace_label};
 use crate::swarm::brief::{PromptFields, prompt_values};
 use crate::swarm::launch::{fixed_for, render_brief, render_session_prompt};
-use crate::swarm::parts::{Kind, effective_doc, effective_prose, part};
+use crate::swarm::parts::{Kind, effective_doc, effective_prose, part, rule_places_peers};
 use crate::swarm::stack::{RenderedPart, role_stack};
 use crate::vocab::{Vocabulary, vocabulary};
 
 /// The name a role's prompt is rendered for when no session of it is meant: the main session renders as itself.
 pub const STAND_IN: &str = "Session";
 
-/// The placeholder whose value is overlord's peers text (`swarm::peers`).
-pub const PEERS_PLACEHOLDER: &str = "PEERS_START";
-
 /// A text of the prompt file overlord writes for a role's sessions: read-only, no setting edits it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Generated {
     /// The fixed section, first in the prompt file: how to read it, and the brief's version.
     Fixed,
-    /// The peers text, which a rule places with `{{ PEERS_START }}`.
+    /// The peers text, which a rule places with `{{ PEERS_START }}` (`parts::rule_places_peers`).
     Peers,
-}
-
-/// Whether `template` places overlord's peers text: a rule that does is generated, read-only.
-pub fn places_peers(template: &str) -> bool {
-    !known_placeholders(template, &BTreeSet::from([PEERS_PLACEHOLDER.to_owned()])).is_empty()
 }
 
 /// The tools' role of `role`'s sessions: the lead is the main session.
@@ -206,7 +196,7 @@ pub fn assembly(db: &Db, key: &str, role: Profile) -> Result<Assembly, Error> {
                             },
                         },
                         text: text.trim_end().to_owned(),
-                        generated: places_peers(&rule.body).then_some(Generated::Peers),
+                        generated: rule_places_peers(rule).then_some(Generated::Peers),
                     });
                 }
                 if !doc.footer.is_empty() {
@@ -240,7 +230,7 @@ pub fn assembly(db: &Db, key: &str, role: Profile) -> Result<Assembly, Error> {
 mod tests {
     use overlord_db::{Db, testdb};
 
-    use super::{Generated, Source, assembly, places_peers};
+    use super::{Generated, Source, assembly};
     use crate::profile::Profile;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
 
@@ -271,21 +261,6 @@ mod tests {
             let text: String = a.text.split_whitespace().collect();
             let joined: String = pieces.split_whitespace().collect();
             assert_eq!(joined, text, "{role}: the pieces hold the whole text");
-        }
-    }
-
-    /// The peers text is overlord's wherever a template places it, and only there: a mention quoted on purpose or the
-    /// bare word is not.
-    #[test]
-    fn a_template_places_the_peers_text_only_through_its_placeholder() {
-        for (template, places) in [
-            ("{{ PEERS_START }}", true),
-            ("1. {{PEERS_START}}\n2. Call slots.", true),
-            ("{% raw %}{{ PEERS_START }}{% endraw %}", false),
-            ("PEERS_START names the rule", false),
-            ("{{ MAIN }} decides.", false),
-        ] {
-            assert_eq!(places_peers(template), places, "{template}");
         }
     }
 
