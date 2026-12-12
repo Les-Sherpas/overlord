@@ -490,10 +490,7 @@ async fn a_promoted_rule_moves_into_a_new_shared_part_the_chosen_roles_read() {
         "{reviewer}"
     );
     let worker = a.assembly("worker").await;
-    assert_eq!(
-        worker.matches("<rule id=\"speed-over-history\">").count(),
-        1
-    );
+    assert_eq!(worker.matches("<rule id=\"agent-native-code\">").count(), 1);
 
     let empty = a
         .ok(

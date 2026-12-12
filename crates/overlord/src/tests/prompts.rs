@@ -114,6 +114,15 @@ fn a_template_override_must_keep_its_required_placeholders_and_read_only_known_o
     .unwrap_err();
     assert!(e.message().contains("{{ KEY }}"), "{}", e.message());
     assert!(e.message().contains("{{ MAIN }}"), "{}", e.message());
+    let e = prompts::set(
+        &db,
+        KEY,
+        "peers",
+        "[[rule]]\nid = \"peers\"\ntext = \"Mine.\"\n",
+        T0,
+    )
+    .unwrap_err();
+    assert!(e.message().contains("{{ PEERS_START }}"), "{}", e.message());
 
     let unknown = header("{{ KEY }} {{ MAIN }} {{ nope }}");
     let e = prompts::set(&db, KEY, "reviewer", &unknown, T0).unwrap_err();

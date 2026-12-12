@@ -223,7 +223,7 @@ fn old_prompt(
     for id in parts.iter().filter(|id| !own_of(role, id)) {
         text.push('\n');
         text.push_str(&old_ruled(
-            &PromptDoc::parse(&before.text("merge")).unwrap(),
+            &PromptDoc::parse(&before.text(id)).unwrap(),
             &head,
         ));
     }
@@ -375,6 +375,33 @@ fn every_role_reads_what_it_read_before_parts_after_its_overrides_and_amendments
     ];
     let db = migrated(&before);
     assert_same_for_every_role(&db, &before);
+    let orchestrator = revisions(&db, KEY, "orchestrator").unwrap();
+    assert_eq!(
+        orchestrator
+            .iter()
+            .map(|r| r.by.as_str())
+            .collect::<Vec<_>>(),
+        ["migration", "migration"],
+        "step 87 wrote the override, step 89 took its peers line out"
+    );
+    assert!(
+        !orchestrator[1]
+            .layer
+            .header
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("PEERS_START")
+    );
+    assert!(
+        orchestrator[0]
+            .layer
+            .header
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("1. {{ PEERS_START }}")
+    );
     for part in [
         "merge",
         "lead-system",
@@ -420,4 +447,42 @@ fn an_amendment_of_a_rule_the_repo_dropped_stays_and_is_read_last() {
         .find("<rule id=\"retired-rule\">\nKeep the changelog short, Ada.\n</rule>")
         .unwrap();
     assert!(at < stranded, "{brief}");
+}
+
+/// Step 89's revision is a save like the others: restoring the one before it gives back, byte for byte, the layer step
+/// 87 wrote, the peers line in it.
+#[test]
+fn restoring_the_revision_before_step_89_gives_its_layer_back_byte_for_byte() {
+    let mut before = Before::nothing();
+    before.overrides.insert(
+        "orchestrator",
+        "[header]\ntext = \"\"\"\nKeeper of {{ KEY }}; {{ MAIN }} decides.\n\n1. {{ PEERS_START }}\n2. Call slots in order.\n\"\"\"\n"
+            .to_owned(),
+    );
+    let db = migrated(&before);
+    let revs = revisions(&db, KEY, "orchestrator").unwrap();
+    assert_eq!(revs.len(), 2);
+    assert_eq!(load_layer(&db, KEY, "orchestrator").unwrap(), revs[1].layer);
+    save_layer(
+        &db,
+        KEY,
+        "orchestrator",
+        &revs[0].layer,
+        "user",
+        Some("restore 1"),
+        3.0,
+    )
+    .unwrap();
+    let restored = load_layer(&db, KEY, "orchestrator").unwrap();
+    assert_eq!(
+        serde_json::to_string(&restored).unwrap(),
+        serde_json::to_string(&revs[0].layer).unwrap()
+    );
+    assert!(
+        restored
+            .header
+            .unwrap()
+            .text
+            .contains("\n1. {{ PEERS_START }}\n")
+    );
 }

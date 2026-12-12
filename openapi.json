@@ -15245,7 +15245,7 @@
         ],
         "responses": {
           "200": {
-            "description": "A copy of the shared part as the role reads it (`<id>-<role>`), the role's own, read in the part's place; the answer names the copy",
+            "description": "A copy of the shared part as the role reads it (`<id>-<role>`), the role's own, read right before its own parts (in the part's place when the part was read there); the answer names the copy",
             "content": {
               "application/json": {
                 "schema": {
@@ -17986,7 +17986,7 @@
       },
       "ForkBodyV1": {
         "type": "object",
-        "description": "The role a shared part is forked for: it reads the copy, its own, in the part's place",
+        "description": "The role a shared part is forked for: it reads the copy, its own, right before its own parts",
         "required": [
           "role",
           "confirm"

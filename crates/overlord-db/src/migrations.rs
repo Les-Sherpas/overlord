@@ -3624,6 +3624,362 @@ fn prompt_layers(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch("DROP TABLE rule_amendments;")
 }
 
+/// The role parts that read `{{ PEERS_START }}` before step 89: the shared part Peers now places it, so their `peers`
+/// rule went.
+const PEERS_LEFT: [&str; 5] = [
+    "worker",
+    "documentalist",
+    "reviewer",
+    "orchestrator",
+    "sweeper",
+];
+
+/// The worker's rules step 89 moved to a shared part, and that part.
+const MOVED_RULES: [(&str, &str); 4] = [
+    ("gate", "delivery-basics"),
+    ("pr-titles", "delivery-basics"),
+    ("speed-over-history", "delivery-basics"),
+    ("delegate-to-omp", "delegate-to-omp"),
+];
+
+/// The shared parts step 89 added to each role's shipped stack, in the order it reads them, right before its own parts.
+const ADDED_PARTS: [(&str, &[&str]); 6] = [
+    ("lead", &["delegate-to-omp"]),
+    ("worker", &["peers", "delivery-basics", "delegate-to-omp"]),
+    ("documentalist", &["peers"]),
+    ("reviewer", &["peers", "delivery-basics"]),
+    ("orchestrator", &["peers", "delivery-basics"]),
+    ("sweeper", &["peers"]),
+];
+
+/// The note of each revision step 89 writes.
+const SHARED_PARTS_NOTE: &str = "the shared parts Peers, Delivery basics and Delegate to omp took their rules out of the role parts";
+
+/// Now, as the revisions' `ts` holds it: seconds since the epoch.
+const NOW_SQL: &str = "(julianday('now') - 2440587.5) * 86400.0";
+
+/// Whether `line` is the peers rule's placeholder alone: `{{ PEERS_START }}`, or a step `N. {{ PEERS_START }}`.
+fn is_peers_line(line: &str) -> bool {
+    let line = line.trim_end();
+    let rest = match line.split_once(". ") {
+        Some((n, rest)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => rest,
+        _ => line,
+    };
+    rest == "{{ PEERS_START }}"
+}
+
+/// `text` without its peers lines ([`is_peers_line`]), every other line as it was; `None` when it has none.
+fn without_peers_lines(text: &str) -> Option<String> {
+    if !text.split('\n').any(is_peers_line) {
+        return None;
+    }
+    Some(
+        text.split('\n')
+            .filter(|l| !is_peers_line(l))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// `workspace`'s layer over `part`, read from its rows as the renderer reads it then (step 89's own copy: a step never
+/// changes, the renderer may).
+fn read_layer(
+    c: &Connection,
+    workspace: &str,
+    part: &str,
+) -> rusqlite::Result<overlord_core::prompt_layer::Layer> {
+    use overlord_core::prompt_layer::{BlockLayer, Layer, Origin, Place, RuleLayer, RuleWhen};
+    let bad =
+        |what: String| step_error(std::io::Error::other(format!("{workspace} {part}: {what}")));
+    let mut layer = Layer::default();
+    let blocks = c
+        .prepare(
+            "SELECT block, text, base_hash, set_ts FROM part_blocks WHERE workspace=? AND part=?",
+        )?
+        .query_map([workspace, part], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                BlockLayer {
+                    text: r.get(1)?,
+                    base_hash: r.get(2)?,
+                    set_ts: r.get(3)?,
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (name, block) in blocks {
+        match name.as_str() {
+            "header" => layer.header = Some(block),
+            "footer" => layer.footer = Some(block),
+            "body" => layer.body = Some(block),
+            other => return Err(bad(format!("block {other}"))),
+        }
+    }
+    let rows = c
+        .prepare(
+            "SELECT id, origin, text, active, examples, when_flag, after, base_after, base_hash, told_hash, set_ts
+               FROM part_rules WHERE workspace=? AND part=? ORDER BY id",
+        )?
+        .query_map([workspace, part], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<String>>(8)?,
+                r.get::<_, Option<String>>(9)?,
+                r.get::<_, f64>(10)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (
+        id,
+        origin,
+        text,
+        active,
+        examples,
+        when,
+        after,
+        base_after,
+        base_hash,
+        told_hash,
+        set_ts,
+    ) in rows
+    {
+        let origin = Origin::parse(&origin).ok_or_else(|| bad(format!("{id}: origin {origin}")))?;
+        let examples = examples
+            .map(|e| serde_json::from_str(&e))
+            .transpose()
+            .map_err(|e| bad(format!("{id}: examples: {e}")))?;
+        let when = when
+            .map(|w| RuleWhen::parse(&w).ok_or_else(|| bad(format!("{id}: when {w}"))))
+            .transpose()?;
+        layer.rules.push(RuleLayer {
+            origin,
+            text,
+            active: active == 1,
+            examples,
+            when,
+            place: Place::from_column(after),
+            base_after: base_after.map(|b| Place::from_column(Some(b))),
+            base_hash,
+            told_hash,
+            set_ts,
+            id,
+        });
+    }
+    Ok(layer)
+}
+
+/// Append `workspace`'s revision of `part` holding its layer as its rows now read.
+fn append_part_revision(c: &Connection, workspace: &str, part: &str) -> rusqlite::Result<()> {
+    let snapshot = serde_json::to_string(&read_layer(c, workspace, part)?).map_err(step_error)?;
+    c.execute(
+        &format!(
+            "INSERT INTO part_revisions (workspace, part, rev, snapshot, by, note, ts)
+             SELECT ?1, ?2, coalesce(max(rev), 0) + 1, ?3, 'migration', ?4, {NOW_SQL}
+               FROM part_revisions WHERE workspace = ?1 AND part = ?2"
+        ),
+        rusqlite::params![workspace, part, snapshot, SHARED_PARTS_NOTE],
+    )?;
+    Ok(())
+}
+
+/// Step 89, over each workspace's layers and stacks; a layer or stack it leaves as it was keeps its rows and revisions:
+/// - a role part's `peers` row goes (Peers is Overlord's part now), and a line of its own text that is only the peers
+///   placeholder ([`is_peers_line`]) goes with it, so the session does not read the peers rule twice; a rule of the
+///   workspace's own left blank goes, a repo rule left blank is switched off;
+/// - a worker row of a rule that moved ([`MOVED_RULES`]) moves to its new part's layer as the edit of a repo rule,
+///   read in the rule's shipped place; one the new part's layer already has is dropped;
+/// - a stack the workspace set gets the parts the shipped one gained ([`ADDED_PARTS`]) right before the role's own,
+///   and a moved rule it switched off stays off on its new part; `peers` switched off anywhere is dropped.
+///
+/// Each layer and stack it changes gets one revision by `migration`, so the one before it still holds what it was.
+fn shared_parts(c: &Connection) -> rusqlite::Result<()> {
+    let workspaces: Vec<String> = c
+        .prepare("SELECT key FROM workspaces ORDER BY key")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for ws in workspaces.iter().map(String::as_str) {
+        let mut changed: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        for part in PEERS_LEFT {
+            if c.execute(
+                "DELETE FROM part_rules WHERE workspace=? AND part=? AND id='peers'",
+                [ws, part],
+            )? > 0
+            {
+                changed.insert(part);
+            }
+            let blocks: Vec<(String, String)> = c
+                .prepare("SELECT block, text FROM part_blocks WHERE workspace=? AND part=?")?
+                .query_map([ws, part], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            for (block, text) in blocks {
+                if let Some(new) = without_peers_lines(&text) {
+                    c.execute(
+                        "UPDATE part_blocks SET text=? WHERE workspace=? AND part=? AND block=?",
+                        [new.as_str(), ws, part, block.as_str()],
+                    )?;
+                    changed.insert(part);
+                }
+            }
+            let rules: Vec<(String, String, String)> = c
+                .prepare(
+                    "SELECT id, origin, text FROM part_rules WHERE workspace=? AND part=? AND text IS NOT NULL",
+                )?
+                .query_map([ws, part], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            for (id, origin, text) in rules {
+                let Some(new) = without_peers_lines(&text) else {
+                    continue;
+                };
+                let args = [ws, part, id.as_str()];
+                if !new.trim().is_empty() {
+                    c.execute(
+                        "UPDATE part_rules SET text=?1 WHERE workspace=?2 AND part=?3 AND id=?4",
+                        [new.as_str(), args[0], args[1], args[2]],
+                    )?;
+                } else if origin == "workspace" {
+                    c.execute(
+                        "DELETE FROM part_rules WHERE workspace=? AND part=? AND id=?",
+                        args,
+                    )?;
+                } else {
+                    c.execute(
+                        "UPDATE part_rules SET text=NULL, active=0 WHERE workspace=? AND part=? AND id=?",
+                        args,
+                    )?;
+                }
+                changed.insert(part);
+            }
+        }
+        for (id, to) in MOVED_RULES {
+            let moved = c.execute(
+                "UPDATE OR IGNORE part_rules SET part=?, origin='repo', after=NULL, base_after=NULL
+                  WHERE workspace=? AND part='worker' AND id=?",
+                [to, ws, id],
+            )?;
+            let dropped = c.execute(
+                "DELETE FROM part_rules WHERE workspace=? AND part='worker' AND id=?",
+                [ws, id],
+            )?;
+            if moved + dropped > 0 {
+                changed.insert("worker");
+            }
+            if moved > 0 {
+                changed.insert(to);
+            }
+        }
+        for part in changed {
+            append_part_revision(c, ws, part)?;
+        }
+        shared_parts_stacks(c, ws)?;
+    }
+    Ok(())
+}
+
+/// Step 89 over the stacks workspace `ws` set ([`shared_parts`]).
+fn shared_parts_stacks(c: &Connection, ws: &str) -> rusqlite::Result<()> {
+    use serde_json::{Value, json};
+    let stacks: Vec<(String, String)> = c
+        .prepare("SELECT role, includes FROM role_stacks WHERE workspace=? ORDER BY role")?
+        .query_map([ws], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (role, includes) in stacks {
+        let Some(added) = ADDED_PARTS
+            .iter()
+            .find(|(r, _)| *r == role)
+            .map(|(_, a)| *a)
+        else {
+            continue;
+        };
+        let own: &[&str] = if role == "lead" {
+            &["lead-system", "lead-personality"]
+        } else {
+            &[role.as_str()]
+        };
+        let before: Vec<Value> = serde_json::from_str(&includes).map_err(step_error)?;
+        let mut list = before.clone();
+        let mut moved_off: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+        for inc in &mut list {
+            let part = inc
+                .get("part")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let Some(off) = inc.get_mut("disabledRules").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            off.retain(|r| {
+                let id = r.as_str().unwrap_or_default();
+                if id == "peers" && part != "peers" {
+                    return false;
+                }
+                match MOVED_RULES.iter().find(|(m, _)| *m == id) {
+                    Some((_, to)) if part == "worker" => {
+                        moved_off.entry(to).or_default().push(r.clone());
+                        false
+                    }
+                    _ => true,
+                }
+            });
+            if off.is_empty()
+                && let Some(o) = inc.as_object_mut()
+            {
+                o.remove("disabledRules");
+            }
+        }
+        let part_of = |v: &Value| v.get("part").and_then(Value::as_str).map(str::to_owned);
+        for p in added {
+            if list.iter().any(|v| part_of(v).as_deref() == Some(*p)) {
+                continue;
+            }
+            let at = list
+                .iter()
+                .position(|v| part_of(v).is_some_and(|x| own.contains(&x.as_str())))
+                .unwrap_or(list.len());
+            list.insert(at, json!({ "part": p }));
+        }
+        for (to, ids) in moved_off {
+            if let Some(o) = list
+                .iter_mut()
+                .find(|v| part_of(v).as_deref() == Some(to))
+                .and_then(Value::as_object_mut)
+            {
+                let off = o.entry("disabledRules").or_insert_with(|| json!([]));
+                if let Some(off) = off.as_array_mut() {
+                    off.extend(
+                        ids.into_iter()
+                            .filter(|id| !off.contains(id))
+                            .collect::<Vec<_>>(),
+                    );
+                }
+            }
+        }
+        if list == before {
+            continue;
+        }
+        let json = serde_json::to_string(&list).map_err(step_error)?;
+        c.execute(
+            "UPDATE role_stacks SET includes=? WHERE workspace=? AND role=?",
+            [json.as_str(), ws, role.as_str()],
+        )?;
+        c.execute(
+            &format!(
+                "INSERT INTO role_stack_revisions (workspace, role, rev, includes, by, ts)
+                 SELECT ?1, ?2, coalesce(max(rev), 0) + 1, ?3, 'migration', {NOW_SQL}
+                   FROM role_stack_revisions WHERE workspace = ?1 AND role = ?2"
+            ),
+            [ws, role.as_str(), json.as_str()],
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{croner_schedule, edit_table_sql, jinja_tags, rename_placeholders};
