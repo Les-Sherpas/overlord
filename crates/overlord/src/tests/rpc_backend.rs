@@ -65,13 +65,18 @@ async fn on_runtime_returns_each_ops_answer_and_each_refusal_of_the_inner_backen
                 .await
                 .unwrap_err(),
         ),
-        ("watch", rpc.watch("A", None).await.map(drop).unwrap_err()),
     ] {
         assert_eq!(
             refusal.message(),
             format!("the fake session host does not answer {op}")
         );
     }
+    // Its watch answers with a hello, as the session host's does.
+    let mut watch = rpc.watch("A", None).await.unwrap();
+    assert!(matches!(
+        watch.next().await,
+        Some(crate::rpc::watch::WatchFrame::Hello { pid: 501, .. })
+    ));
     assert_eq!(
         rpc.quiesce(Duration::from_secs(5)).await.unwrap(),
         Quiet {

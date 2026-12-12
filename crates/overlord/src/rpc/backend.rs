@@ -97,6 +97,11 @@ pub trait Backend: Send + Sync + fmt::Debug {
             )))
         })
     }
+    /// The node `node` was revoked: cut its uplink now, with the sessions placed on it. Nothing to do for a backend
+    /// that knows no node.
+    fn unlink(&self, node: &overlord_node_proto::NodeId) {
+        let _ = node;
+    }
     /// An upgrade's restart: wait for the quiet point (no tool call running), at most `bound`, then stop every child,
     /// keeping it for the next start; no child starts after it. Refused by a backend that hosts no child.
     fn quiesce(&self, bound: Duration) -> BoxFuture<'_, Quiet> {

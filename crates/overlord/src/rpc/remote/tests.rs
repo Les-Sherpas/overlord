@@ -24,6 +24,7 @@ use super::{RemoteBackend, Routed};
 use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
 use crate::node::link::Links;
+use crate::node::placed::AfterStop;
 use crate::node::uplink::{Dial, Probe, Uplink, UplinkConfig, UplinkSender};
 use crate::node::wire::Wire;
 use crate::rpc::agent_commands::AgentCommand;
@@ -136,6 +137,18 @@ async fn play(mut uplink: Uplink, host: FakeHost) {
             }
             Body::Stop(stop) => {
                 host.stop(&stop.session).await.unwrap();
+                // As the node does once no child runs: the placement waits on it.
+                let seq = seqs.entry(stop.session.clone()).or_default();
+                *seq += 1;
+                sender
+                    .send(Body::Event(EventBody {
+                        session: stop.session,
+                        seq: *seq,
+                        event: SessionEvent::Status {
+                            status: SessionStatus::not_running(None),
+                        },
+                    }))
+                    .unwrap();
             }
             _ => {}
         }
@@ -270,6 +283,8 @@ async fn a_node_s_session_starts_reports_takes_messages_and_stops_as_a_local_one
     assert!(!backend.status("A").await.unwrap().known);
     let node_rpc = Arc::clone(&rig.node_rpc);
     until(|| node_rpc.lock().unwrap().calls.last().map(String::as_str) == Some("stop A")).await;
+    let links = Arc::clone(&rig.links);
+    until(|| links.placed.get("A").is_none()).await;
     assert_eq!(
         rig.node_rpc.lock().unwrap().calls,
         [
@@ -332,14 +347,54 @@ async fn a_stop_for_relaunch_keeps_the_placement_and_the_next_start_spawns_on_th
     let links = Arc::clone(&rig.links);
     until(|| links.placed.get("A").and_then(|p| p.status).is_some()).await;
     assert_eq!(rig.routed.stop_for_relaunch("A").await.unwrap(), None);
+    until(|| links.placed.get("A").is_some_and(|p| p.stopping.is_none())).await;
     let placed = rig.links.placed.get("A").unwrap();
-    assert_eq!((placed.status, placed.node_name.as_str()), (None, LAPTOP));
+    assert_eq!(placed.node_name, LAPTOP);
+    assert!(!placed.status.unwrap().running);
     rig.routed.start(&SpawnSpec::blank("A")).await.unwrap();
     let node_rpc = Arc::clone(&rig.node_rpc);
     until(|| node_rpc.lock().unwrap().calls.len() == 5).await;
     assert_eq!(
         rig.node_rpc.lock().unwrap().calls,
         ["home A", "start A", "stop A", "home A", "start A"]
+    );
+    rig.node.abort();
+}
+
+#[tokio::test]
+async fn a_start_inside_the_stop_window_is_refused_until_the_node_reports_the_child_stopped() {
+    let rig = rig().await;
+    rig.routed.place("A", LAPTOP, "folders/a").await.unwrap();
+    rig.routed.home("A", "/w", "a").await.unwrap();
+    rig.routed.start(&SpawnSpec::blank("A")).await.unwrap();
+    let links = Arc::clone(&rig.links);
+    until(|| links.placed.get("A").and_then(|p| p.status).is_some()).await;
+    // The node took the stop and waits for the turn to end: its child still runs.
+    rig.links.placed.stopping("A", AfterStop::Keep);
+    let refused = rig.routed.start(&SpawnSpec::blank("A")).await.unwrap_err();
+    assert!(refused.message().contains("is stopping"), "{refused:?}");
+    let refused = rig
+        .routed
+        .place("A", LAPTOP, "folders/a")
+        .await
+        .unwrap_err();
+    assert!(refused.message().contains("is stopping"), "{refused:?}");
+    rig.node_sender
+        .send(Body::Event(EventBody {
+            session: "A".to_owned(),
+            seq: 1,
+            event: SessionEvent::Status {
+                status: SessionStatus::not_running(None),
+            },
+        }))
+        .unwrap();
+    until(|| links.placed.get("A").is_some_and(|p| p.stopping.is_none())).await;
+    rig.routed.start(&SpawnSpec::blank("A")).await.unwrap();
+    let node_rpc = Arc::clone(&rig.node_rpc);
+    until(|| node_rpc.lock().unwrap().calls.len() == 4).await;
+    assert_eq!(
+        rig.node_rpc.lock().unwrap().calls,
+        ["home A", "start A", "home A", "start A"]
     );
     rig.node.abort();
 }

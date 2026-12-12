@@ -83,6 +83,21 @@ impl HostingOptions {
             access: Some(access),
         })
     }
+
+    /// A node's (`overlord daemon --node`): the node's state dir's store, the system clock, an `info` event per log
+    /// line, and no db: a form a child raises is cancelled at once (the node has no ask store; carrying forms to the
+    /// central is a later layer), and each child keeps the access its spec stored.
+    pub fn for_node(env: &Env) -> Result<HostingOptions, Error> {
+        Ok(HostingOptions {
+            store: StateDir::resolve(env)?.session_host_store(),
+            env: env.clone(),
+            clock: Arc::new(SystemClock),
+            asks: None,
+            log: Arc::new(|line: &str| tracing::info!("{line}")),
+            processes: Arc::new(OsProcesses),
+            access: None,
+        })
+    }
 }
 
 /// overlordd's children, from its boot to its stop.

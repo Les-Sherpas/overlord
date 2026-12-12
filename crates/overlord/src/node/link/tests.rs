@@ -19,7 +19,7 @@ use overlord_node_proto::{
     NodeId, SendBody, SendMessage, decode,
 };
 
-use super::{ANSWER_MAX_BYTES, HANDSHAKES_MAX, LOAD_STALE, Links};
+use super::{ANSWER_MAX_BYTES, HANDSHAKES_MAX, LIVE_CHECK, LOAD_STALE, Links};
 use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
 use crate::node::registry::revoke;
@@ -198,6 +198,80 @@ async fn another_key_or_a_revoked_node_is_refused_unauthenticated() {
         matches!(&first.body, Body::Error(e) if e.code == ErrorCode::VersionUnsupported && e.majors == [MAJOR]),
         "{first:?}"
     );
+}
+
+/// `identity` linked, with its hello and a load: online.
+async fn online(central: &Central, identity: &NodeIdentity) -> NodeEnd {
+    let (mut node, _) = NodeEnd::answer(central.connect(), identity).await;
+    node.send("n1", 1, Body::Hello(hello(vec![MAJOR])));
+    assert_eq!(node.ack().await, 1);
+    node.send("n2", 2, Body::Load(load()));
+    assert_eq!(node.ack().await, 2);
+    node
+}
+
+#[tokio::test]
+async fn a_revoked_node_is_cut_and_forgotten_with_its_sessions_and_takes_no_more_work() {
+    let (central, identity) = central();
+    let mut node = online(&central, &identity).await;
+    central
+        .links
+        .placed
+        .place("S", identity.node(), LAPTOP, "folders/S")
+        .unwrap();
+    // Revoked in the registry by another process: the central reads it within LIVE_CHECK.
+    revoke(&central.db.lock().unwrap(), LAPTOP, 200.0).unwrap();
+    central.clock.advance(LIVE_CHECK);
+    assert_eq!(node.wire.rx.recv().await, None, "the uplink is cut");
+    assert_eq!(central.links.live(), Vec::new());
+    assert_eq!(central.links.node_named(LAPTOP), None);
+    assert_eq!(central.links.placed.get("S"), None);
+    let refused = central
+        .links
+        .call(
+            identity.node(),
+            Body::Send(SendBody {
+                session: "S".to_owned(),
+                message: SendMessage::Abort,
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message().contains("node_unavailable"),
+        "{refused:?}"
+    );
+    let (_, first) = NodeEnd::answer(central.connect(), &identity).await;
+    assert!(
+        matches!(&first.body, Body::Error(e) if e.code == ErrorCode::Unauthenticated),
+        "its next connection is refused: {first:?}"
+    );
+
+    // `node revoke` on overlordd unlinks at once.
+    let (second, identity) = self::central();
+    let mut node = online(&second, &identity).await;
+    second.links.unlink(identity.node());
+    assert_eq!(node.wire.rx.recv().await, None, "the uplink is cut at once");
+    assert_eq!(second.links.live(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_node_enrolled_again_under_a_revoked_name_is_the_one_the_name_reaches() {
+    let (central, revoked) = central();
+    let mut old = online(&central, &revoked).await;
+    revoke(&central.db.lock().unwrap(), LAPTOP, 200.0).unwrap();
+    let again = enrolled(&central.db.lock().unwrap());
+    assert_ne!(again.node(), revoked.node());
+    let _new = online(&central, &again).await;
+    assert_eq!(
+        old.wire.rx.recv().await,
+        None,
+        "the revoked node's uplink is cut"
+    );
+    let named = central.links.node_named(LAPTOP).unwrap();
+    assert_eq!(named.id, *again.node());
+    assert!(named.online);
+    assert_eq!(central.links.live().len(), 1);
 }
 
 #[tokio::test]

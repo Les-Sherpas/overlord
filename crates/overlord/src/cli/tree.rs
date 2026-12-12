@@ -698,6 +698,22 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
             ("revoke", db_verb("Revoke a node: its public keys are deleted, so its next connection is refused, and a pending code stops redeeming. The name may enroll again under a new id. Main session only. Prints {revoked, id}.", vec![
                 Opt::positional("name").help("the node's name as `node list` shows it"),
             ])),
+            ("spawn", db_verb("Start a session on a node, then address it by name like any session. With a prompt, its first message once its agent is ready. Main session only.\n\nThe node must be online, as the node list shows. The session gets its home in its replica under the node's home and starts on the node's own omp, with none of the central's environment. Prints {session, node, replica, prompted}.", vec![
+                Opt::positional("node").help("the node's name as `node list` shows it, e.g. laptop-work-fpwffdbk"),
+                Opt::positional("session").help("the session's name, unique on this central"),
+                Opt::string("replica").help("where it runs on the node, relative to the node's home; default folders/<session>"),
+                Opt::string("model").help("its model, provider/id; default the node's omp default"),
+                Opt::string("prompt").help("its first message, sent once its agent is ready (within 120 s)"),
+            ])),
+            ("send", db_verb("Send a session on a node a message: a prompt queued after its turn, or as a notice one of overlord's notices (the node's omp mesh, as overlord). Main session only. Prints {sent, node}.", vec![
+                Opt::positional("session").help("the session's name, as `node sessions` lists it"),
+                Opt::positional("text").help("the message to send, as the user would type it"),
+                Opt::flag("notice").help("as a notice from overlord, not a user's prompt"),
+            ])),
+            ("stop", db_verb("Stop a session on a node at its quiet point (its turn ended; killed after 60 s). Main session only. Prints {stopped, node}.", vec![
+                Opt::positional("session").help("the session's name, as `node sessions` lists it"),
+            ])),
+            ("sessions", db_verb("List the sessions placed on nodes: [{session, node, running, status (working, idle, blocked), pid, file, cwd}], as their nodes report them. Main session only.", vec![])),
             ("join", bare_verb("On the machine that becomes a node: enroll it with a central, from the one-time code `node enroll` printed there. Generates the node's Ed25519 key pair, redeems the code with its public key at <central>/node/v1/enroll, and writes the node's identity (its id, the central, the key) to the state dir, 0600; the private key never leaves it. Then `overlord daemon --node <central>` runs the node. Prints {node, central, identity, run}.", vec![
                 Opt::positional("central").help("the central's URL, as this machine reaches it: https://… on the tailnet, http://… on a trusted network"),
                 Opt::positional("code").help("the one-time code `overlord node enroll <name>` printed on the central (15 minutes, single use)"),

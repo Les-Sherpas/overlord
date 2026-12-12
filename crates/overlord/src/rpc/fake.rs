@@ -16,7 +16,7 @@ use super::agent_commands::AgentCommand;
 use super::backend::{Backend, BoxFuture, WatchStream};
 use super::protocol::{Foreground, StatusReply};
 use super::supervisor::Quiet;
-use super::watch::WatchCursor;
+use super::watch::{Queue, WatchCursor, WatchFrame};
 use overlord_node_proto::session::{
     AskReply, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior,
 };
@@ -79,6 +79,8 @@ pub struct FakeRpc {
     pub refuse_start: bool,
     /// Every `prompt` errs with this text, as an agent that took none (a turn began, or no answer came).
     pub prompt_error: Option<String>,
+    /// Each watch of a session's child, by session: what a test sends on one, the watch yields.
+    pub watchers: BTreeMap<String, Vec<tokio::sync::mpsc::UnboundedSender<WatchFrame>>>,
     pids: u32,
 }
 
@@ -101,6 +103,7 @@ impl FakeRpc {
             lose_move: false,
             refuse_start: false,
             prompt_error: None,
+            watchers: BTreeMap::new(),
             pids: 500,
         }
     }
@@ -506,12 +509,28 @@ impl Backend for FakeHost {
     ) -> BoxFuture<'a, ()> {
         self.reply("answer", |_| Err(unanswered("answer")))
     }
+    /// A `hello`, then whatever the test sends on the child's watchers (`FakeRpc::watchers`); refused when the child
+    /// does not run.
     fn watch<'a>(
         &'a self,
-        _session: &'a str,
+        session: &'a str,
         _after: Option<WatchCursor>,
     ) -> BoxFuture<'a, WatchStream> {
-        self.reply("watch", |_| Err(unanswered("watch")))
+        self.reply("watch", |r| {
+            let child = r.running(session)?;
+            let hello = WatchFrame::Hello {
+                pid: child.pid,
+                busy: child.settled != Some(true),
+                queue: Queue::default(),
+                session: child.session.clone(),
+                from: 0,
+            };
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            // The receiver is alive: the send cannot fail.
+            let _ = tx.send(hello);
+            r.watchers.entry(session.to_owned()).or_default().push(tx);
+            Ok(WatchStream::new(rx, Box::new(())))
+        })
     }
 }
 
@@ -555,7 +574,7 @@ mod tests {
         );
         assert_eq!(
             host.watch("A", None).await.unwrap_err().message(),
-            "the fake session host does not answer watch"
+            "rpc A is not running"
         );
         assert_eq!(
             host.rpc().calls,

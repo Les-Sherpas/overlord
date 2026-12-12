@@ -105,3 +105,33 @@ fn a_session_other_than_the_main_one_never_enrolls_or_revokes_a_node() {
     let (_, nodes) = s.as_session("", &["node", "list"]);
     assert_eq!(nodes, json!([]));
 }
+
+#[test]
+fn a_session_host_that_knows_no_node_refuses_every_node_session_verb_and_lists_none() {
+    let s = Suite::new();
+    s.as_session("Lead", &["node", "enroll", LAPTOP]);
+    let (code, nodes) = s.as_session("Lead", &["node", "list"]);
+    assert_eq!(code, 0, "{nodes}");
+    assert_eq!(nodes[0]["online"], json!(false), "it never linked: {nodes}");
+    assert_eq!(nodes[0]["load"], json!(null));
+    let (code, sessions) = s.as_session("Lead", &["node", "sessions"]);
+    assert_eq!((code, sessions), (0, json!([])));
+    let (code, refused) = s.as_session("Lead", &["node", "spawn", LAPTOP, "Remote"]);
+    assert_ne!(code, 0);
+    assert!(
+        refused
+            .to_string()
+            .contains("runs sessions on this machine only"),
+        "{refused}"
+    );
+    for args in [
+        &["node", "send", "Ann", "hi"][..],
+        &["node", "stop", "Ann"][..],
+    ] {
+        let (code, refused) = s.as_session("Lead", args);
+        assert_ne!(code, 0, "{args:?}");
+        assert!(refused.to_string().contains("runs on no node"), "{refused}");
+    }
+    let (code, refused) = s.as_session("Ann", &["node", "sessions"]);
+    assert_ne!(code, 0, "{refused}");
+}

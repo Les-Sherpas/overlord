@@ -111,6 +111,19 @@ pub fn node_name(db: &Db, node: &NodeId) -> Result<Option<String>, Error> {
         .optional()?)
 }
 
+/// Whether `node` is enrolled and not revoked: what its uplink stays linked by.
+pub fn is_live(db: &Db, node: &NodeId) -> Result<bool, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT 1 FROM nodes WHERE id=?1 AND enrolled_ts IS NOT NULL AND revoked_ts IS NULL",
+            [&node.0],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
 /// Every node, revoked ones included, oldest issue first.
 pub fn list(db: &Db) -> Result<Vec<NodeView>, Error> {
     let mut stmt = db.conn().prepare(

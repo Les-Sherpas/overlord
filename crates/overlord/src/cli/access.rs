@@ -185,6 +185,10 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "node enroll"
         | "node list"
         | "node revoke"
+        | "node spawn"
+        | "node send"
+        | "node stop"
+        | "node sessions"
         | "panel-read" => Access::Main,
 
         // A cron's job runs with any payload it is given.

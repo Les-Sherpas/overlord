@@ -9,7 +9,7 @@ use overlord_node_proto::session::SessionStatus;
 use overlord_node_proto::{EventBody, NodeId, SessionEvent};
 use serde_json::{Map, Value, json};
 
-use super::PlacedSessions;
+use super::{AfterStop, PlacedSessions};
 use crate::rpc::watch::{Queue, WatchFrame};
 
 fn laptop() -> NodeId {
@@ -199,12 +199,22 @@ fn only_the_central_places_a_session_and_a_node_s_event_of_another_is_dropped() 
         ),
     );
     assert_eq!(placed.get("A").unwrap().status, None);
+    placed.event(
+        &laptop(),
+        "laptop",
+        event(
+            1,
+            SessionEvent::Status {
+                status: status(7, true),
+            },
+        ),
+    );
     assert!(
         placed
             .place("A", &other, "box", "folders/a")
             .unwrap_err()
             .message()
-            .contains("on node laptop already")
+            .contains("runs on node laptop already")
     );
     assert!(placed.home("A", "/w", "a home"));
     assert!(placed.rename("A", "renamed"));
@@ -218,4 +228,107 @@ fn only_the_central_places_a_session_and_a_node_s_event_of_another_is_dropped() 
     assert_eq!(placed.all().len(), 1);
     placed.forget("A");
     assert_eq!(placed.get("A"), None);
+}
+
+fn not_running(seq: u64) -> EventBody {
+    event(
+        seq,
+        SessionEvent::Status {
+            status: SessionStatus::not_running(Some(status(7, true))),
+        },
+    )
+}
+
+#[test]
+fn a_retry_spawn_never_replaces_a_placement_whose_spawn_may_be_in_flight() {
+    let placed = PlacedSessions::default();
+    let other = NodeId("nd_box".to_owned());
+    placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
+    // The laptop took the spawn (or may have): no status yet.
+    let refused = placed.place("A", &other, "box", "folders/a").unwrap_err();
+    assert!(
+        refused.message().contains("has not reported it yet"),
+        "{refused:?}"
+    );
+    assert_eq!(placed.get("A").unwrap().node, laptop());
+    // The node refused the spawn frame: nothing runs, and the session may go elsewhere.
+    placed.not_started("A");
+    placed.place("A", &other, "box", "folders/a").unwrap();
+    assert_eq!(placed.get("A").unwrap().node, other);
+
+    // The node reports the child not running: replaced.
+    placed.event(&other, "box", not_running(1));
+    placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
+    assert_eq!(placed.get("A").unwrap().node, laptop());
+}
+
+#[test]
+fn a_session_stopping_is_neither_placed_again_until_its_node_reports_it_stopped() {
+    let placed = PlacedSessions::default();
+    let other = NodeId("nd_box".to_owned());
+    placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
+    placed.event(
+        &laptop(),
+        "laptop",
+        event(
+            1,
+            SessionEvent::Status {
+                status: status(7, true),
+            },
+        ),
+    );
+    assert!(placed.stopping("A", AfterStop::Forget));
+    // The node acknowledged the stop but its child still runs (the quiet wait): no new placement anywhere.
+    for node in [laptop(), other.clone()] {
+        let refused = placed.place("A", &node, "n", "folders/a").unwrap_err();
+        assert!(refused.message().contains("is stopping"), "{refused:?}");
+    }
+    placed.event(
+        &laptop(),
+        "laptop",
+        event(
+            2,
+            SessionEvent::Status {
+                status: status(7, false),
+            },
+        ),
+    );
+    assert!(placed.get("A").is_some(), "still running: still placed");
+    placed.event(&laptop(), "laptop", not_running(3));
+    assert_eq!(placed.get("A"), None, "a stop forgets once stopped");
+    placed.place("A", &other, "box", "folders/a").unwrap();
+
+    // A stop for a relaunch keeps the placement once stopped, ready for its next start.
+    placed.event(
+        &other,
+        "box",
+        event(
+            1,
+            SessionEvent::Status {
+                status: status(8, true),
+            },
+        ),
+    );
+    placed.stopping("A", AfterStop::Keep);
+    placed.event(&other, "box", not_running(2));
+    let view = placed.get("A").unwrap();
+    assert_eq!((view.node, view.stopping), (other, None));
+    assert!(!view.status.unwrap().running);
+
+    // A stop that never reached the node leaves the session as it was.
+    placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
+    placed.stopping("A", AfterStop::Forget);
+    placed.stop_failed("A");
+    assert_eq!(placed.get("A").unwrap().stopping, None);
+}
+
+#[test]
+fn a_revoked_node_s_sessions_are_no_longer_placed() {
+    let placed = PlacedSessions::default();
+    let other = NodeId("nd_box".to_owned());
+    placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
+    placed.place("B", &other, "box", "folders/b").unwrap();
+    placed.forget_node(&laptop());
+    assert_eq!(placed.get("A"), None);
+    assert!(placed.get("B").is_some());
 }
