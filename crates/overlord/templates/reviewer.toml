@@ -34,8 +34,8 @@ text = '''
 [[rule]]
 id = "workspace-dir"
 text = '''
-- You start in the workspace's directory. Read other repositories through `gh` or a scratch clone under `/tmp`; never
-  touch a session's worktree or the shared checkout.
+- You start in the workspace's directory. Read other repositories through `gh` or a scratch clone under `$TMPDIR` (rule
+  `scratch`); never touch a session's worktree or the shared checkout.
 '''
 
 [[rule]]
