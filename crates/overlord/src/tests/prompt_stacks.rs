@@ -487,19 +487,24 @@ fn restoring_the_revision_before_step_89_gives_its_layer_back_byte_for_byte() {
     );
 }
 
-/// A stack with a fork of the merge procedure from before step 89 holds every invariant after it: the shared parts the
-/// step adds go before the fork, which is the role's own, so its own parts stay together.
+/// A stack from before step 89 with a fork of the merge procedure and a part holding a promoted `peers` rule holds every
+/// invariant after it: the shared parts the step adds go before the fork, which is the role's own, so its own parts stay
+/// together; the promoted `peers` goes, so no rule id is read twice.
 #[test]
-fn a_forked_stack_holds_its_invariants_after_step_89() {
+fn a_workspace_stack_holds_its_invariants_after_step_89() {
     use crate::swarm::stack::{check_stack, role_stack};
     let db = testdb();
     init_workspace(&db, KEY, MAIN, 0.0, &WorkspaceFields::default()).unwrap();
     db.conn()
         .execute_batch(&format!(
             "INSERT INTO parts (workspace, id, title, scope, role, kind, forked_from, forked_rev, created_ts)
-               VALUES ('{KEY}', 'merge-worker', 'Merge for worker', 'local', 'worker', 'ruled', 'merge', 0, 1);
+               VALUES ('{KEY}', 'merge-worker', 'Merge for worker', 'local', 'worker', 'ruled', 'merge', 0, 1),
+                      ('{KEY}', 'my-peers', 'My peers', 'shared', NULL, 'ruled', NULL, NULL, 1);
+             INSERT INTO part_rules (workspace, part, id, origin, text, active, set_ts)
+               VALUES ('{KEY}', 'my-peers', 'peers', 'workspace', '{{{{ PEERS_START }}}}', 1, 1),
+                      ('{KEY}', 'my-peers', 'mine', 'workspace', 'Mine.', 1, 1);
              INSERT INTO role_stacks (workspace, role, includes, base_hash, set_ts)
-               VALUES ('{KEY}', 'worker', '[{{\"part\":\"common\"}},{{\"part\":\"merge-worker\"}},{{\"part\":\"worker\"}}]', 's', 1);"
+               VALUES ('{KEY}', 'worker', '[{{\"part\":\"common\"}},{{\"part\":\"my-peers\"}},{{\"part\":\"merge-worker\"}},{{\"part\":\"worker\"}}]', 's', 1);"
         ))
         .unwrap();
     (MIGRATIONS[88])(db.conn()).unwrap();
@@ -508,6 +513,7 @@ fn a_forked_stack_holds_its_invariants_after_step_89() {
         stack.iter().map(|i| i.part.as_str()).collect::<Vec<_>>(),
         [
             "common",
+            "my-peers",
             "peers",
             "delivery-basics",
             "delegate-to-omp",
@@ -516,4 +522,53 @@ fn a_forked_stack_holds_its_invariants_after_step_89() {
         ]
     );
     check_stack(&db, KEY, Profile::Worker, &stack).unwrap();
+    let (text, _) = new_prompt(&db, Profile::Worker, "QuietWolf", None);
+    assert_eq!(
+        text.matches("You are QuietWolf. Never take another name.")
+            .count(),
+        1
+    );
+}
+
+/// A role layer that switched its repo `peers` rule off before step 89 reads the shipped Peers after it: the row goes,
+/// since Peers is Overlord's part, read once by every role but the main session. A layer that carried the peers line in
+/// its own text (the full-text overrides step 87 turned into a header with every repo rule off) read it there before and
+/// reads it from Peers now: once either way.
+#[test]
+fn a_peers_rule_switched_off_before_step_89_is_read_from_peers_once() {
+    let mut before = Before::nothing();
+    before.overrides.insert(
+        "orchestrator",
+        "[header]\ntext = \"\"\"\nKeeper of {{ KEY }}; {{ MAIN }} decides.\n\n1. {{ PEERS_START }}\n2. Call slots in order.\n\"\"\"\n"
+            .to_owned(),
+    );
+    let db = testdb();
+    init_workspace(&db, KEY, MAIN, 0.0, &WorkspaceFields::default()).unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO part_rules (workspace, part, id, origin, text, active, set_ts)
+             VALUES (?, 'reviewer', 'peers', 'repo', NULL, 0, 1)",
+            [KEY],
+        )
+        .unwrap();
+    (MIGRATIONS[88])(db.conn()).unwrap();
+    let (reviewer, _) = new_prompt(&db, Profile::Reviewer, "Rev", Some("2"));
+    assert_eq!(
+        reviewer
+            .matches("You are Rev. Never take another name.")
+            .count(),
+        1
+    );
+    let db = migrated(&before);
+    let (orchestrator, _) = new_prompt(&db, Profile::Orchestrator, "Orca", None);
+    assert_eq!(
+        orchestrator
+            .matches("You are Orca. Never take another name.")
+            .count(),
+        1
+    );
+    assert!(
+        !orchestrator.contains("1. Your overlord verbs"),
+        "{orchestrator}"
+    );
 }

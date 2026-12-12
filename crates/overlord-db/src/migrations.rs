@@ -3812,7 +3812,8 @@ fn append_part_revision(c: &Connection, workspace: &str, part: &str) -> rusqlite
 ///   shadows none of it;
 /// - a role part's `peers` row goes (Peers is Overlord's part, read by every role but the main session), and a line of
 ///   its own text that is only the peers placeholder ([`is_peers_line`]) goes with it, so the session does not read the
-///   peers rule twice; a rule of the workspace's own left blank goes, a repo rule left blank is switched off;
+///   peers rule twice; a rule of the workspace's own left blank goes, a repo rule left blank is switched off. A part
+///   the workspace made is held to the same, so a `peers` rule promoted into it is not read beside Peers;
 /// - a worker row of a rule that moved ([`MOVED_RULES`]) moves to its new part's layer as the edit of a repo rule,
 ///   placed where the workspace placed it when that is among the new part's rules, else in its shipped place; one the
 ///   new part's layer already has is dropped;
@@ -3829,8 +3830,14 @@ fn shared_parts(c: &Connection) -> rusqlite::Result<()> {
         .collect::<rusqlite::Result<_>>()?;
     for ws in workspaces.iter().map(String::as_str) {
         let renames = rename_shadowed_parts(c, ws)?;
+        let mut peers_readers: Vec<String> = PEERS_LEFT.iter().map(|p| (*p).to_owned()).collect();
+        peers_readers.extend(
+            c.prepare("SELECT id FROM parts WHERE workspace=? ORDER BY id")?
+                .query_map([ws], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+        );
         let mut changed: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-        for part in PEERS_LEFT {
+        for part in peers_readers.iter().map(String::as_str) {
             if c.execute(
                 "DELETE FROM part_rules WHERE workspace=? AND part=? AND id='peers'",
                 [ws, part],

@@ -3623,7 +3623,7 @@ fn prompt_rows(c: &Connection) -> Vec<String> {
 /// `gate` or `delegate-to-omp` moves to its new part, kept after a rule of that part, else in its shipped place; a row
 /// placed after a rule its part lost is placed after the rule before it; a role part's `peers` row goes, and so does a
 /// line of its own text that is only the peers placeholder, while a line that merely mentions it stays; a workspace part
-/// named `peers` takes a free id; a stack the workspace set gains the new parts before the role's own parts, a fork
+/// named `peers` takes a free id, and a `peers` rule promoted into a workspace part goes; a stack the workspace set gains the new parts before the role's own parts, a fork
 /// included, a moved rule switched off staying off on its new part. A layer or stack it does not change keeps its rows
 /// and revisions; a changed one gains one revision by `migration`, the one before it intact; a second run changes
 /// nothing.
@@ -3642,12 +3642,15 @@ fn step_89_moves_the_workspaces_edits_with_the_rules_the_shared_parts_took() {
            ('/a', 'orchestrator', 'peers', 'repo', NULL, 0, NULL, 'workspace-dir', NULL, 8),
            ('/a', 'orchestrator', 'plan', 'repo', NULL, 0, NULL, 'peers', NULL, 8),
            ('/a', 'peers', 'house', 'workspace', 'House.', 1, NULL, NULL, NULL, 12),
+           ('/a', 'my-peers', 'peers', 'workspace', '{{ PEERS_START }}', 1, NULL, NULL, NULL, 13),
+           ('/a', 'my-peers', 'theirs', 'workspace', 'Ours: {{ PEERS_START }} stays.', 1, NULL, NULL, NULL, 13),
            ('/a', 'reviewer', 'zz-only-peers', 'workspace', '1. {{ PEERS_START }}', 1, NULL, NULL, NULL, 9),
            ('/a', 'lead-system', 'quiet', 'repo', 'Quiet.', 1, NULL, NULL, 'h-quiet', 10),
            ('/b', 'worker', 'memory', 'repo', 'Recall.', 1, NULL, NULL, 'h-mem', 11);
          INSERT INTO parts (workspace, id, title, scope, role, kind, forked_from, forked_rev, created_ts) VALUES
            ('/a', 'merge-worker', 'Merge for worker', 'local', 'worker', 'ruled', 'merge', 0, 1),
-           ('/a', 'peers', 'Our peers', 'shared', NULL, 'ruled', NULL, NULL, 1);
+           ('/a', 'peers', 'Our peers', 'shared', NULL, 'ruled', NULL, NULL, 1),
+           ('/a', 'my-peers', 'My peers', 'shared', NULL, 'ruled', NULL, NULL, 1);
          INSERT INTO part_blocks (workspace, part, block, text, base_hash, set_ts) VALUES
            ('/a', 'orchestrator', 'header', 'Mine.\n\n1. {{ PEERS_START }}\n2. Call.\n   1. {{ PEERS_START }} indented\n', NULL, 8),
            ('/a', 'orchestrator', 'footer', '', NULL, 8);
@@ -3657,6 +3660,7 @@ fn step_89_moves_the_workspaces_edits_with_the_rules_the_shared_parts_took() {
            ('/a', 'reviewer', 1, '{\"before\":\"reviewer\"}', 'user', NULL, 1),
            ('/a', 'lead-system', 1, '{\"before\":\"lead-system\"}', 'user', NULL, 1),
            ('/a', 'peers', 1, '{\"before\":\"peers\"}', 'user', NULL, 1),
+           ('/a', 'my-peers', 1, '{\"before\":\"my-peers\"}', 'user', NULL, 1),
            ('/b', 'worker', 1, '{\"before\":\"b\"}', 'user', NULL, 1);
          INSERT INTO role_stacks (workspace, role, includes, base_hash, set_ts) VALUES
            ('/a', 'worker', '[{\"part\":\"common\"},{\"part\":\"merge-worker\"},{\"part\":\"worker\",\"disabledRules\":[\"gate\",\"peers\",\"memory\"]}]', 's', 1),
@@ -3688,6 +3692,7 @@ fn step_89_moves_the_workspaces_edits_with_the_rules_the_shared_parts_took() {
             "delivery-basics gate repo My gate. 1 - ^ h-gate 3.0",
             "delivery-basics pr-titles repo - 0 gate gate h-pr 4.0",
             "lead-system quiet repo Quiet. 1 - - h-quiet 10.0",
+            "my-peers theirs workspace Ours: {{ PEERS_START }} stays. 1 - - - 13.0",
             "orchestrator plan repo - 0 - workspace-dir - 8.0",
             "peers-own house workspace House. 1 - - - 12.0",
             "worker zz-mine workspace Mine: see {{ PEERS_START }} above. 1 agent-native-code - - 7.0",
@@ -3708,6 +3713,7 @@ fn step_89_moves_the_workspaces_edits_with_the_rules_the_shared_parts_took() {
             "/a delegate-to-omp 1:migration",
             "/a delivery-basics 1:migration",
             "/a lead-system 1:user",
+            "/a my-peers 1:user,2:migration",
             "/a orchestrator 1:migration,2:migration",
             "/a peers-own 1:user",
             "/a reviewer 1:user,2:migration",
