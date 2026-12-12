@@ -2,6 +2,21 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.9.0](https://github.com/Les-Sherpas/overlord/compare/v10.8.0...v10.9.0) (2026-12-12)
+
+
+### Features
+
+* **nodes:** reach a session placed on a node through the session host ([#5](https://github.com/Les-Sherpas/overlord/issues/5)) ([c20fdab](https://github.com/Les-Sherpas/overlord/commit/c20fdabe8fcf221f42852852335a7944b86e95b7))
+* **nodes:** run a session on a node from the central ([#8](https://github.com/Les-Sherpas/overlord/issues/8)) ([5c2928f](https://github.com/Les-Sherpas/overlord/commit/5c2928fc862dcc0b171c2140f1fa061845d5f7ae))
+* **nodes:** run overlordd as a node of a central, linked by its uplink ([#4](https://github.com/Les-Sherpas/overlord/issues/4)) ([eea7580](https://github.com/Les-Sherpas/overlord/commit/eea758038758927e9b2f75503a82771a06d7cf88))
+
+
+### Bug Fixes
+
+* **nodes:** uplink ping deadlines, wss-only centrals, capped seq window, frames off the node loop ([#11](https://github.com/Les-Sherpas/overlord/issues/11)) ([3c09a7e](https://github.com/Les-Sherpas/overlord/commit/3c09a7e9bf8dd1de7a02d785bda992a0ad3a5ce8))
+* **settings:** marketplace summary says disabled plugins' MCP servers off ([#9](https://github.com/Les-Sherpas/overlord/issues/9)) ([da70212](https://github.com/Les-Sherpas/overlord/commit/da7021219dc876ddb07ad246ad35509738121b98))
+
 ## [10.8.0](https://github.com/Les-Sherpas/overlord/compare/caf56bd632cafcf9f80414b4f19be601a14a7dc7...v10.8.0) (2026-12-12)
 
 
