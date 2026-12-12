@@ -1,0 +1,73 @@
+//! The central's two node routes, outside `/api` and its bearer gate: a node holds no token of the user's, it proves
+//! itself by the one-time code (`POST /node/v1/enroll`) and then by its key on every connection
+//! (`GET /node/v1/uplink`, a WebSocket).
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::extract::ws::WebSocketUpgrade;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use overlord_node_proto::MAJOR;
+use overlord_node_proto::enroll::{EnrollReply, EnrollRequest};
+use serde_json::json;
+
+use super::enroll;
+use super::wire::axum_wire;
+use crate::api::Shared;
+
+/// The node routes over `deps`: its db, its clock and its [`super::link::Links`].
+pub fn router(deps: Shared) -> Router {
+    Router::new()
+        .route("/node/v1/enroll", post(enroll_node))
+        .route("/node/v1/uplink", get(uplink))
+        .with_state(deps)
+}
+
+fn answer(status: StatusCode, body: &serde_json::Value) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/json")],
+        body.to_string(),
+    )
+        .into_response()
+}
+
+/// Redeem a one-time code with the node's public key: `200 {node}`, `400` for a body that is no enroll request of this
+/// major, `403` for a code or key the registry refuses.
+async fn enroll_node(State(deps): State<Shared>, body: Bytes) -> Response {
+    let request: EnrollRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(e) => {
+            return answer(
+                StatusCode::BAD_REQUEST,
+                &json!({ "error": format!("not an overlord-node/{MAJOR} enroll request: {e}") }),
+            );
+        }
+    };
+    if request.v != MAJOR {
+        return answer(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": format!("major {}; the central speaks {MAJOR}", request.v) }),
+        );
+    }
+    let redeemed = enroll::redeem(&deps.db(), &request.code, &request.public_key, deps.now());
+    match redeemed {
+        Ok(node) => {
+            tracing::info!("node {} enrolled", node.0);
+            answer(
+                StatusCode::OK,
+                &serde_json::to_value(EnrollReply { node }).unwrap_or_default(),
+            )
+        }
+        Err(e) => answer(StatusCode::FORBIDDEN, &json!({ "error": e.message() })),
+    }
+}
+
+/// A node's uplink: the challenge, then its frames ([`super::link::Links::serve`]).
+async fn uplink(State(deps): State<Shared>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.on_upgrade(move |socket| async move {
+        deps.nodes.serve(&deps.db, axum_wire(socket)).await;
+    })
+}

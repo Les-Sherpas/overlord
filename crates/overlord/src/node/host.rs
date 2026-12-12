@@ -1,0 +1,103 @@
+//! What a node says of its machine: the `hello` facts placement reads (os, arch, cpus, memory, free disk, tools) and
+//! each `load`. Read from the host itself ([`HostProbe`]).
+
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use overlord_core::Env;
+use overlord_node_proto::{HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps};
+use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+
+use super::uplink::Probe;
+use crate::doctor::host::which_on_path;
+
+/// The tools a node looks for on its `PATH` and reports in `hello`: what placement matches a task's needs against.
+pub const TOOLS: [&str; 11] = [
+    "brew",
+    "bun",
+    "cargo",
+    "docker",
+    "gh",
+    "git",
+    "node",
+    "omp",
+    "python3",
+    "swift",
+    "xcodebuild",
+];
+
+/// The node's sessions whose child runs now, by name.
+pub type RunningSessions = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
+/// The host's own reading.
+pub struct HostProbe {
+    env: Env,
+    /// Where the node keeps its replicas: the disk whose free space it reports.
+    home: PathBuf,
+    sessions: RunningSessions,
+}
+
+impl fmt::Debug for HostProbe {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostProbe")
+            .field("home", &self.home)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HostProbe {
+    pub fn new(env: Env, home: PathBuf, sessions: RunningSessions) -> HostProbe {
+        HostProbe {
+            env,
+            home,
+            sessions,
+        }
+    }
+
+    fn memory() -> (u64, u64) {
+        let kind = RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram());
+        System::new_with_specifics(kind)
+            .ok()
+            .map_or((0, 0), |system| {
+                (system.total_memory(), system.available_memory())
+            })
+    }
+
+    fn disk_free(&self) -> u64 {
+        rustix::fs::statvfs(&self.home).map_or(0, |fs| fs.f_bavail.saturating_mul(fs.f_frsize))
+    }
+}
+
+impl Probe for HostProbe {
+    fn hello(&self) -> HelloBody {
+        let cpus = std::thread::available_parallelism()
+            .map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX));
+        HelloBody {
+            majors: vec![MAJOR],
+            caps: NodeCaps { nodes: 1 },
+            host: HostFacts {
+                os: std::env::consts::OS.to_owned(),
+                arch: std::env::consts::ARCH.to_owned(),
+                cpus,
+                memory_total_bytes: HostProbe::memory().0,
+                disk_free_bytes: self.disk_free(),
+                tools: TOOLS
+                    .iter()
+                    .filter(|tool| which_on_path(&self.env, tool).is_some())
+                    .map(|tool| (*tool).to_owned())
+                    .collect(),
+            },
+        }
+    }
+
+    fn load(&self) -> LoadBody {
+        LoadBody {
+            sessions: (self.sessions)(),
+            load_average: System::load_average().map_or(0.0, |load| load.one),
+            memory_free_bytes: HostProbe::memory().1,
+            disk_free_bytes: self.disk_free(),
+            queue_len: 0,
+        }
+    }
+}

@@ -145,6 +145,8 @@ pub struct ApiDeps {
     pub mcp_analytics: Option<Arc<posthog::mcp::McpAnalytics>>,
     /// The user's open terminals (`api::routes::terminals`); overlordd ends them as it stops.
     pub terminals: Arc<crate::terminal::Terminals>,
+    /// The nodes' uplinks (`/node/v1/uplink`, distributed Overlord): who is connected, and what they last said.
+    pub nodes: Arc<crate::node::link::Links>,
 }
 
 impl std::fmt::Debug for ApiDeps {
@@ -183,6 +185,7 @@ impl ApiDeps {
                 ))),
             ),
         ));
+        let nodes = crate::node::link::Links::new(Arc::clone(&swarm.clock));
         ApiDeps {
             terminals,
             started_ts,
@@ -204,6 +207,7 @@ impl ApiDeps {
             mcp_probes,
             mcp_logins,
             mcp_analytics: None,
+            nodes,
         }
     }
 
@@ -319,6 +323,7 @@ pub fn serve_app(deps: ApiDeps, commit: Option<&str>) -> Router {
         .route("/healthz", health)
         .merge(crate::lavish::proxy::router(Arc::clone(&deps)))
         .merge(crate::plugins::frame::router(Arc::clone(&deps)))
+        .merge(crate::node::http::router(Arc::clone(&deps)))
         .merge(router(Arc::clone(&deps)))
         .fallback(move |req: Request| async move { static_files::serve(&deps, req).await })
 }
@@ -334,6 +339,7 @@ pub fn daemon_app(
     footprint_running: Option<routes::panel::FootprintRunning>,
     lavish: Arc<Lavish>,
     mcp_analytics: Option<Arc<posthog::mcp::McpAnalytics>>,
+    nodes: Arc<crate::node::link::Links>,
 ) -> Result<(Router, Arc<crate::terminal::Terminals>), Error> {
     let dir = overlord_core::state::StateDir::resolve(&swarm.env)?;
     let api_token = token::ensure_api_token(&dir)?;
@@ -345,6 +351,7 @@ pub fn daemon_app(
     deps.web_dist = web_dist;
     deps.lavish = lavish;
     deps.mcp_analytics = mcp_analytics;
+    deps.nodes = nodes;
     deps.seams.panel.footprint_running = footprint_running;
     deps.seams.health = HealthCheck(Arc::new(crate::omp::ready));
     let terminals = Arc::clone(&deps.terminals);

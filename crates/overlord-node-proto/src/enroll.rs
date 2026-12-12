@@ -49,3 +49,26 @@ pub struct EnrollRequest {
 pub struct EnrollReply {
     pub node: NodeId,
 }
+
+/// The first message of an uplink, central to node, before any frame: the challenge the node signs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(title = "overlord-node/1 challenge offer")]
+pub struct ChallengeOffer {
+    /// The protocol's major: 1 in this contract.
+    #[schemars(range(min = 1, max = 1))]
+    pub v: u32,
+    pub challenge: Challenge,
+}
+
+/// The node's answer to a [`ChallengeOffer`]: who it says it is, and its signature over
+/// [`Challenge::signed_bytes`] for that node. The central answers with an `ack` frame naming the last frame of the
+/// node it took (the node's outbox replays after it), or an `unauthenticated` `error` frame, and closes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(title = "overlord-node/1 challenge answer")]
+pub struct ChallengeAnswer {
+    /// The protocol's major: 1 in this contract.
+    #[schemars(range(min = 1, max = 1))]
+    pub v: u32,
+    pub node: NodeId,
+    pub signature: Signature,
+}

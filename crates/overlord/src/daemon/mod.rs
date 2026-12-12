@@ -286,6 +286,7 @@ fn api_router(
     footprint_running: Option<crate::api::routes::panel::FootprintRunning>,
     lavish: Arc<crate::lavish::Lavish>,
     mcp_analytics: Option<Arc<posthog::mcp::McpAnalytics>>,
+    nodes: Arc<crate::node::link::Links>,
 ) -> Result<(axum::Router, Arc<crate::terminal::Terminals>), Error> {
     (rt.open_swarm)()
         .and_then(|swarm| {
@@ -296,6 +297,7 @@ fn api_router(
                 footprint_running,
                 lavish,
                 mcp_analytics,
+                nodes,
             )
         })
         .map_err(|e| {
@@ -554,12 +556,14 @@ async fn serve(
         let tables = JobTables::compose(tables)?;
         let listener = listen(&env).await?;
         let lavish = Arc::new(crate::lavish::Lavish::new(&env, Arc::clone(&clock)));
+        let nodes = crate::node::link::Links::new(Arc::clone(&clock));
         let (router, terminals) = api_router(
             &rt,
             commit.as_deref(),
             parts.footprint_running.clone(),
             Arc::clone(&lavish),
             mcp_analytics,
+            nodes,
         )?;
         terminals.reap_orphans();
         let (daemon, consumers) = compose_loops(&rt, parts, tables, &scheduler)?;

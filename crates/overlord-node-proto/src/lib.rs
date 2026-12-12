@@ -566,7 +566,7 @@ pub fn decode_value(value: Value) -> Result<Frame, Refusal> {
 }
 
 /// The JSON Schemas `contract/node/v1/` commits, by file name: the envelope, one per body, then enrollment's request
-/// and reply, which travel before any frame.
+/// and reply, then the uplink's challenge offer and answer: these travel before any frame.
 pub fn schemas() -> Vec<(String, Value)> {
     let to_value = |schema: Schema| serde_json::to_value(schema).unwrap_or(Value::Null);
     let mut files = vec![(
@@ -599,6 +599,14 @@ pub fn schemas() -> Vec<(String, Value)> {
     files.push((
         "enroll-reply.schema.json".to_owned(),
         to_value(schemars::schema_for!(enroll::EnrollReply)),
+    ));
+    files.push((
+        "challenge-offer.schema.json".to_owned(),
+        to_value(schemars::schema_for!(enroll::ChallengeOffer)),
+    ));
+    files.push((
+        "challenge-answer.schema.json".to_owned(),
+        to_value(schemars::schema_for!(enroll::ChallengeAnswer)),
     ));
     files
 }

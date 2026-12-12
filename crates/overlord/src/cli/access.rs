@@ -49,6 +49,8 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "guard process-queueing"
         | "guard process-cancel"
         | "client enroll"
+        // It enrolls the machine it runs on as a node of a central: it never reaches this machine's overlordd.
+        | "node join"
         // It GETs from overlordd as the client's own token proves it.
         | "api get"
         // They ask overlordd, which has omp run the MCP OAuth logins, as the client's own token proves it.

@@ -698,6 +698,10 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
             ("revoke", db_verb("Revoke a node: its public keys are deleted, so its next connection is refused, and a pending code stops redeeming. The name may enroll again under a new id. Main session only. Prints {revoked, id}.", vec![
                 Opt::positional("name").help("the node's name as `node list` shows it"),
             ])),
+            ("join", bare_verb("On the machine that becomes a node: enroll it with a central, from the one-time code `node enroll` printed there. Generates the node's Ed25519 key pair, redeems the code with its public key at <central>/node/v1/enroll, and writes the node's identity (its id, the central, the key) to the state dir, 0600; the private key never leaves it. Then `overlord daemon --node <central>` runs the node. Prints {node, central, identity, run}.", vec![
+                Opt::positional("central").help("the central's URL, as this machine reaches it: https://… on the tailnet, http://… on a trusted network"),
+                Opt::positional("code").help("the one-time code `overlord node enroll <name>` printed on the central (15 minutes, single use)"),
+            ])),
         ])),
         ("config", group("settings: every runtime setting, and how each one changes", vec![
             ("get", keyed_verb("Read every runtime setting: its id, value, where it lives, whether a change applies live or at restart, and the verb that changes it; secrets read null.", vec![])),
