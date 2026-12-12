@@ -10,7 +10,9 @@
 # the tag's push webhook starts this. Triggers:
 #   tag      the release tag. Publishes.
 #   manual   Run pipeline with the variable TAG=vX.Y.Z (re-run a failed build, or add the app to an older release), or
-#            DRY_RUN=1 beside it to build and check without publishing.
+#            DRY_RUN=1 beside it to build and check without publishing. A manual run without TAG does not start this
+#            workflow (`evaluate`), so a run started for another workflow mints no token here; a pull request is the
+#            dry run of a branch's tree.
 #   pull_request that changes what the build reads: the same build and checks, nothing uploaded.
 # Only the `gh_app_id` and `gh_app_pem` repository secrets (events tag and manual; the GitHub App
 # les-sherpas-woodpecker-ci) write to GitHub, and only the mint step holds them (AGENTS.md "CI"): it runs before any
@@ -30,6 +32,7 @@ when:
   - event: tag
     ref: refs/tags/v*.*.*
   - event: manual
+    evaluate: 'TAG != ""'
   - event: pull_request
     path:
       include:
