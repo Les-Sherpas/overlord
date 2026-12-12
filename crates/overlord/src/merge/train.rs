@@ -1189,10 +1189,10 @@ pub fn attach_in(
 }
 
 /// The open trains that follow `slot` to its new session (`slot.session`) when its ticket moved from `from`: the train
-/// whose own slot it is, else the train `from` declared on its base and has not attached, when `slot` is the one slot of
-/// `from` there that can become its pull request (no train carries it, and `from` keeps no other uncarried live slot
-/// on that base). A train the new session already declares on that base stays `from`'s: one declared train per driver
-/// per base. Returns the ids moved. Runs inside the caller's transaction, after the slot's own move.
+/// whose own slot it is, else the train `from` declared on its base and has not attached, when `slot` is the one meant
+/// to become its pull request ([`is_train_candidate`]). A train the new session already declares on that base stays
+/// `from`'s: one declared train per driver per base. Returns the ids moved. Runs inside the caller's transaction, after
+/// the slot's own move.
 pub fn move_driver_in(
     db: &Db,
     key: &str,
@@ -1205,13 +1205,7 @@ pub fn move_driver_in(
     let train = match own {
         Some(t) => Some(t),
         None => match assembling_of(db, key, &slot.repo, &slot.base, from)? {
-            Some(t)
-                if t.slot_no.is_none()
-                    && carrying_slot(db, key, slot.slot_no)?.is_none()
-                    && !other_train_slot(db, key, from, slot)? =>
-            {
-                Some(t)
-            }
+            Some(t) if t.slot_no.is_none() && is_train_candidate(db, key, from, slot)? => Some(t),
             _ => None,
         },
     };
@@ -1229,19 +1223,67 @@ pub fn move_driver_in(
     })
 }
 
-/// Whether `from` holds another live slot on `slot`'s base that no train carries: one that could be the pull request
-/// of the train `from` declared there as well as `slot`.
-fn other_train_slot(db: &Db, key: &str, from: &str, slot: &Slot) -> Result<bool, Error> {
-    let n: i64 = db.conn().query_row(
-        "SELECT COUNT(*) FROM merge_slot s
-          WHERE s.workspace=?1 AND lower(s.repo)=lower(?2) AND s.base=?3 AND s.session=?4 AND s.slot_no<>?5
-            AND s.state IN ('ordered','preparing','ready','called','expired')
-            AND NOT EXISTS (SELECT 1 FROM merge_train_member m
-                             WHERE m.workspace=s.workspace AND m.slot_no=s.slot_no AND m.ended_ts IS NULL)",
-        params![key, slot.repo, slot.base, from, slot.slot_no],
-        |r| r.get(0),
-    )?;
-    Ok(n > 0)
+/// Whether `slot` is the one slot that becomes the pull request of the train `from` declared on its base: among the
+/// live slots on that base no train carries, held by `from` or of `slot`'s ticket, the one on branch `train/<slug>`
+/// (its pending link's or its pull request's, the branch brief rule `merge-train` builds on; the lowest number if
+/// several are), else the only one. The set counts the ticket's slots whether moved yet or not, so the answer never
+/// depends on the order a ticket's slots move in.
+fn is_train_candidate(db: &Db, key: &str, from: &str, slot: &Slot) -> Result<bool, Error> {
+    let rows: Vec<(i64, bool)> = db
+        .conn()
+        .prepare(
+            "SELECT s.slot_no,
+                    EXISTS (SELECT 1 FROM task_links l
+                             WHERE l.workspace=s.workspace AND l.slot_no=s.slot_no AND l.branch='train/' || s.slug)
+               FROM merge_slot s
+              WHERE s.workspace=?1 AND lower(s.repo)=lower(?2) AND s.base=?3 AND (s.session=?4 OR s.slug=?5)
+                AND s.state IN ('ordered','preparing','ready','called','expired')
+                AND NOT EXISTS (SELECT 1 FROM merge_train_member m
+                                 WHERE m.workspace=s.workspace AND m.slot_no=s.slot_no AND m.ended_ts IS NULL)
+              ORDER BY s.slot_no",
+        )?
+        .query_map(
+            params![key, slot.repo, slot.base, from, slot.slug],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    let chosen = match rows.iter().find(|(_, on_train)| *on_train) {
+        Some((n, _)) => Some(*n),
+        None => match rows.as_slice() {
+            [(n, _)] => Some(*n),
+            _ => None,
+        },
+    };
+    Ok(chosen == Some(slot.slot_no))
+}
+
+/// End the trains `from` declares (`assembling`) on a base where `to` declares one too, each with `note`: what a rename
+/// of `from` to `to` cannot hand over (one declared train per driver per base), and what would otherwise stay under a
+/// name no session holds. What they carry is ready again on its own head ([`end_train`]). Must run inside the caller's
+/// transaction: outside one, each train's end would commit on its own.
+pub fn end_trains_shadowed_in(
+    db: &Db,
+    key: &str,
+    from: &str,
+    to: &str,
+    note: &str,
+    now: f64,
+) -> Result<Vec<(Train, Vec<Slot>)>, Error> {
+    let ids: Vec<i64> = db
+        .conn()
+        .prepare(
+            "SELECT o.id FROM merge_train o
+              WHERE o.workspace=?1 AND o.driver=?2 AND o.state='assembling'
+                AND EXISTS (SELECT 1 FROM merge_train n
+                             WHERE n.workspace=o.workspace AND n.repo=o.repo AND n.base=o.base AND n.driver=?3
+                               AND n.state='assembling')
+              ORDER BY o.id",
+        )?
+        .query_map(params![key, from, to], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    ids.into_iter()
+        .map(|id| end_train(db, key, id, note, now))
+        .collect()
 }
 
 /// What a declaration records: the base, the session that drives the train, the slots it carries (in the order the
@@ -1303,7 +1345,7 @@ pub fn declare_train(
 }
 
 /// End the train `id`: every slot it carries is `ready` again on its own head, and its row says `ended` with `note`.
-/// Refused for a train that already ended or merged. Returns the slots the train had.
+/// Refused for a train that already ended or merged. Returns the slots the train had. Joins the caller's transaction.
 pub fn end_train(
     db: &Db,
     key: &str,
@@ -1311,7 +1353,7 @@ pub fn end_train(
     note: &str,
     now: f64,
 ) -> Result<(Train, Vec<Slot>), Error> {
-    db.tx(|_| {
+    db.atomically(|| {
         let Some(row) = train_of_id(db, key, id)? else {
             return Err(Error::refused(format!("no merge train {id}")));
         };

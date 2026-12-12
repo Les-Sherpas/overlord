@@ -2518,6 +2518,126 @@ pub async fn tell_slots_moved(
     }
 }
 
+/// Tell each moved slot's new session that the slot is now its own, and its old session that it no longer is
+/// ([`move_live_slots`]): what `subject assign` sends, whose old session goes on running. A session no live row holds
+/// is told nothing ([`tell_holder`]).
+pub async fn tell_moved_holders(
+    db: &std::sync::Mutex<Db>,
+    notify: &dyn Notify,
+    moved: &[MovedSlot],
+) {
+    for MovedSlot {
+        from,
+        slot,
+        revoked,
+        trains,
+    } in moved
+    {
+        let to = &slot.session;
+        let ids: Vec<String> = trains.iter().map(i64::to_string).collect();
+        let (yours, theirs) = if ids.is_empty() {
+            (String::new(), String::new())
+        } else {
+            (
+                format!(" You now drive merge train {} too.", ids.join(", ")),
+                format!(" {to} now drives merge train {} too.", ids.join(", ")),
+            )
+        };
+        let (again, recalled) = if *revoked {
+            (
+                " Its call was revoked: once your gate is green on its head, `merge_update` it with `ready` to be called again.",
+                " Its call was revoked: never merge it.",
+            )
+        } else {
+            ("", "")
+        };
+        let shown_from = if from.is_empty() { "nobody" } else { from };
+        let new = format!(
+            "Slot {} of `{}` is yours now: it came from {shown_from} with its ticket. You update, mark ready and merge it.{again}{yours}",
+            slot.label(),
+            slot.slug,
+        );
+        let old = format!(
+            "Slot {} of `{}` moved to {to} with its ticket: {to} now updates, marks ready and merges it, not you.{recalled}{theirs}",
+            slot.label(),
+            slot.slug,
+        );
+        let left = Slot {
+            session: from.clone(),
+            ..slot.clone()
+        };
+        for (holder, body) in [(slot, new), (&left, old)] {
+            if let Err(e) = tell_worker(db, notify, holder, None, &body).await {
+                tracing::info!(
+                    "merge {}: slot {} moved: {} not told: {}",
+                    holder.workspace,
+                    holder.label(),
+                    holder.session,
+                    e.message()
+                );
+            }
+        }
+    }
+}
+
+/// Tell each merge train a main session's rename ended ([`super::train::end_trains_shadowed_in`]) to the session of
+/// every slot it carried, ready again on its own head, and to the orchestrator.
+pub async fn tell_trains_ended_by_rename(
+    db: &std::sync::Mutex<Db>,
+    notify: &dyn Notify,
+    key: &str,
+    main: &str,
+    ended: &[(super::train::Train, Vec<Slot>)],
+) {
+    for (train, carried) in ended {
+        for s in carried {
+            let body = format!(
+                "Slot {} (`{}`) was carried by the merge train `{}`, which ended: {} became the main session {main}, \
+                 who already declares a train on {} {}.\n\nIt is ready again on its own head and merges on its own call.",
+                s.label(),
+                s.name(),
+                train.name(),
+                train.driver,
+                train.repo,
+                train.base,
+            );
+            if let Err(e) = tell_worker(db, notify, s, None, &body).await {
+                tracing::info!(
+                    "merge {key}: train {} ended by the main rename: {} not told: {}",
+                    train.id,
+                    s.session,
+                    e.message()
+                );
+            }
+        }
+        let back = if carried.is_empty() {
+            "It carried no slot.".to_owned()
+        } else {
+            let labels: Vec<String> = carried.iter().map(Slot::label).collect();
+            format!(
+                "Back in the queue on their own heads: {}.",
+                labels.join(", ")
+            )
+        };
+        let body = format!(
+            "The main session {old} is now {main}, who already declares a merge train on {repo} {base}: {old}'s train {id} \
+             there could not follow the name, so it ended. {back}",
+            old = train.driver,
+            repo = train.repo,
+            base = train.base,
+            id = train.id,
+        );
+        let subject = format!("merge train {}", train.name());
+        if let Err(e) = tell_orchestrator_on(db, notify, key, &subject, None, &body).await {
+            tracing::info!(
+                "merge {key}: train {} ended by the main rename: orchestrator not told: {}",
+                train.id,
+                e.message()
+            );
+        }
+    }
+}
+
 /// Tell the slot's session `body` about it as `[<slug>] merge slot: #452 owner/repo#n`, from `sender` (overlord when
 /// none): [`tell_holder`]. True when told.
 pub async fn tell_worker(
