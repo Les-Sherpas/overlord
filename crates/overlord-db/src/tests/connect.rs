@@ -172,7 +172,11 @@ fn a_db_handle_holds_at_most_three_files_and_gives_them_all_back() {
     let w = world();
     let before = open_files_under(w.dir.path());
     let first = Db::open(&w.path, &w.env).unwrap();
-    let one = open_fds();
+    let one = open_files_under(w.dir.path());
+    assert!(
+        one > before,
+        "the first handle's own files are not counted: {one}, {before} before it"
+    );
     let more: Vec<Db> = (0..10)
         .map(|_| Db::open(&w.path, &w.env).unwrap())
         .collect();
