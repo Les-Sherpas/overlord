@@ -1190,10 +1190,9 @@ pub fn attach_in(
 
 /// The open trains that follow `slot` to its new session (`slot.session`) when its ticket moved from `from`: the train
 /// whose own slot it is, else the train `from` declared on its base and has not attached, when `slot` is the one meant
-/// to become its pull request: its branch is `train/<slug>` and no train carries it. Any other slot leaves that train
-/// where it is, so which train moves never depends on the order a ticket's slots move in. A train the new session
-/// already declares on that base stays `from`'s: one declared train per driver per base. Returns the ids moved. Runs
-/// inside the caller's transaction, after the slot's own move.
+/// to become its pull request ([`is_train_candidate`]). A train the new session already declares on that base stays
+/// `from`'s: one declared train per driver per base. Returns the ids moved. Runs inside the caller's transaction, after
+/// the slot's own move.
 pub fn move_driver_in(
     db: &Db,
     key: &str,
@@ -1206,13 +1205,7 @@ pub fn move_driver_in(
     let train = match own {
         Some(t) => Some(t),
         None => match assembling_of(db, key, &slot.repo, &slot.base, from)? {
-            Some(t)
-                if t.slot_no.is_none()
-                    && carrying_slot(db, key, slot.slot_no)?.is_none()
-                    && on_train_branch(db, key, slot)? =>
-            {
-                Some(t)
-            }
+            Some(t) if t.slot_no.is_none() && is_train_candidate(db, key, from, slot)? => Some(t),
             _ => None,
         },
     };
@@ -1230,21 +1223,44 @@ pub fn move_driver_in(
     })
 }
 
-/// Whether `slot`'s head branch (its pending link, or its pull request's) is `train/<slug>`: the branch a driver builds
-/// its train on (brief rule `merge-train`).
-fn on_train_branch(db: &Db, key: &str, slot: &Slot) -> Result<bool, Error> {
-    let n: i64 = db.conn().query_row(
-        "SELECT COUNT(*) FROM task_links WHERE workspace=?1 AND slot_no=?2 AND branch=?3",
-        params![key, slot.slot_no, format!("train/{}", slot.slug)],
-        |r| r.get(0),
-    )?;
-    Ok(n > 0)
+/// Whether `slot` is the one slot that becomes the pull request of the train `from` declared on its base: among the
+/// live slots on that base no train carries, held by `from` or of `slot`'s ticket, the one on branch `train/<slug>`
+/// (its pending link's or its pull request's, the branch brief rule `merge-train` builds on; the lowest number if
+/// several are), else the only one. The set counts the ticket's slots whether moved yet or not, so the answer never
+/// depends on the order a ticket's slots move in.
+fn is_train_candidate(db: &Db, key: &str, from: &str, slot: &Slot) -> Result<bool, Error> {
+    let rows: Vec<(i64, bool)> = db
+        .conn()
+        .prepare(
+            "SELECT s.slot_no,
+                    EXISTS (SELECT 1 FROM task_links l
+                             WHERE l.workspace=s.workspace AND l.slot_no=s.slot_no AND l.branch='train/' || s.slug)
+               FROM merge_slot s
+              WHERE s.workspace=?1 AND lower(s.repo)=lower(?2) AND s.base=?3 AND (s.session=?4 OR s.slug=?5)
+                AND s.state IN ('ordered','preparing','ready','called','expired')
+                AND NOT EXISTS (SELECT 1 FROM merge_train_member m
+                                 WHERE m.workspace=s.workspace AND m.slot_no=s.slot_no AND m.ended_ts IS NULL)
+              ORDER BY s.slot_no",
+        )?
+        .query_map(
+            params![key, slot.repo, slot.base, from, slot.slug],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    let chosen = match rows.iter().find(|(_, on_train)| *on_train) {
+        Some((n, _)) => Some(*n),
+        None => match rows.as_slice() {
+            [(n, _)] => Some(*n),
+            _ => None,
+        },
+    };
+    Ok(chosen == Some(slot.slot_no))
 }
 
 /// End the trains `from` declares (`assembling`) on a base where `to` declares one too, each with `note`: what a rename
 /// of `from` to `to` cannot hand over (one declared train per driver per base), and what would otherwise stay under a
-/// name no session holds. What they carry is ready again on its own head ([`end_train`]). Joins the caller's
-/// transaction.
+/// name no session holds. What they carry is ready again on its own head ([`end_train`]). Must run inside the caller's
+/// transaction: outside one, each train's end would commit on its own.
 pub fn end_trains_shadowed_in(
     db: &Db,
     key: &str,

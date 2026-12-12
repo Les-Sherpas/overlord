@@ -43,15 +43,12 @@ impl Suite {
         ran
     }
 
-    /// Ann's slots #1 and #2 of `fix-one` ordered, her train slot #3 of `fix-two` ordered on `train/fix-two`, and a
-    /// train she declared on the base carrying #1 and #2: its id.
-    fn declared_train(&self) -> i64 {
+    /// Ann's slots #1 and #2 of `fix-one` ordered, her train slot #3 of `fix-two` ordered with `train_slot` flags, and
+    /// a train she declared on the base carrying #1 and #2: its id.
+    fn declared_train(&self, train_slot: &[&str]) -> i64 {
         let first = self.order("fix-one", &["--areas", "crates/a"]).slot();
         let second = self.order("fix-one", &["--areas", "crates/b"]).slot();
-        assert_eq!(
-            self.order("fix-two", &["--branch", "train/fix-two"]).slot(),
-            3
-        );
+        assert_eq!(self.order("fix-two", train_slot).slot(), 3);
         let declared = self.train(
             Some(ANN),
             "declare",
@@ -235,7 +232,7 @@ fn a_reassigned_ticket_moves_its_live_slots_to_the_new_session_and_leaves_finish
 fn a_train_declared_for_a_moved_slot_follows_it_and_the_new_sessions_attach_adopts_it() {
     let s = Suite::new();
     s.with_bob();
-    let id = s.declared_train();
+    let id = s.declared_train(&[]);
 
     s.assign_to("fix-two", BOB);
 
@@ -259,7 +256,7 @@ fn a_train_declared_for_a_moved_slot_follows_it_and_the_new_sessions_attach_adop
 fn a_live_train_whose_own_slot_moved_is_driven_by_the_new_session() {
     let s = Suite::new();
     s.with_bob();
-    let id = s.declared_train();
+    let id = s.declared_train(&[]);
     s.carried_ready_and_train_opened();
     assert_eq!(s.attach(3, 20).code, 0);
     assert_eq!(s.driver_of(id), (ANN.to_owned(), TrainState::Live));
@@ -288,7 +285,7 @@ fn a_live_train_whose_own_slot_moved_is_driven_by_the_new_session() {
 fn of_several_moved_slots_the_one_on_the_train_branch_takes_the_declared_train() {
     let s = Suite::new();
     s.with_bob();
-    let id = s.declared_train();
+    let id = s.declared_train(&["--branch", "train/fix-two"]);
     assert_eq!(
         s.order("fix-two", &["--branch", "feat/fix-two-docs"])
             .slot(),
@@ -309,10 +306,38 @@ fn of_several_moved_slots_the_one_on_the_train_branch_takes_the_declared_train()
         .collect();
     assert_eq!(driving.len(), 1, "{told:?}");
     assert!(driving[0].contains("Slot #3 of `fix-two`"), "{driving:?}");
+    let new = s.told(&format!("prompt {BOB} [fix-two] merge slot: #3 "));
+    assert!(
+        new.iter()
+            .any(|t| t.ends_with(&format!("You now drive merge train {id} too."))),
+        "{new:?}"
+    );
+    let old = s.told(&format!("prompt {ANN} [fix-two] merge slot: #3 "));
+    assert!(
+        old.iter()
+            .any(|t| t.ends_with(&format!("Bob now drives merge train {id} too."))),
+        "{old:?}"
+    );
 }
 
 #[test]
-fn a_declared_train_stays_with_its_driver_when_no_moved_slot_is_on_the_train_branch() {
+fn of_several_moved_slots_none_on_the_train_branch_none_takes_the_declared_train() {
+    let s = Suite::new();
+    s.with_bob();
+    let id = s.declared_train(&[]);
+    assert_eq!(s.order("fix-two", &[]).slot(), 4);
+
+    s.assign_to("fix-two", BOB);
+
+    assert_eq!(
+        (s.slot(3).session, s.slot(4).session),
+        (BOB.to_owned(), BOB.to_owned())
+    );
+    assert_eq!(s.driver_of(id), (ANN.to_owned(), TrainState::Assembling));
+}
+
+#[test]
+fn a_declared_train_stays_with_its_driver_when_it_keeps_another_slot_that_could_carry_it() {
     let s = Suite::new();
     s.with_bob();
     s.order("fix-one", &[]);
@@ -336,7 +361,7 @@ fn a_declared_train_stays_with_its_driver_when_no_moved_slot_is_on_the_train_bra
 fn a_declared_train_stays_with_its_driver_when_the_new_session_declares_one_on_the_base() {
     let s = Suite::new();
     s.with_bob();
-    let id = s.declared_train();
+    let id = s.declared_train(&[]);
     let bobs = s.order("fix-one", &[]).slot();
     let declared = s.train(
         Some(MAIN),
@@ -413,5 +438,13 @@ fn renaming_the_main_session_to_a_driver_on_the_same_base_ends_its_old_train_and
              {main_train} there could not follow the name, so it ended. Back in the queue on their own heads: #{mains}."
         ))),
         "{told:?}"
+    );
+    let holder = s.told(&format!("prompt {ANN} [fix-one] merge slot: #{mains} "));
+    assert!(
+        holder.iter().any(|t| t.ends_with(&format!(
+            "was carried by the merge train `{REPO} (assembling)`, which ended: {MAIN} became the main session {ANN}, \
+             who already declares a train on {REPO} main.\n\nIt is ready again on its own head and merges on its own call."
+        ))),
+        "{holder:?}"
     );
 }
