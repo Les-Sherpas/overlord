@@ -406,6 +406,13 @@ impl Backend for FakeHost {
             Ok(None)
         })
     }
+    fn stop_for_relaunch<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
+        self.reply("stop_for_relaunch", |r| {
+            r.calls.push(format!("stopForRelaunch {session}"));
+            r.sessions.remove(session);
+            Ok(None)
+        })
+    }
     fn status<'a>(&'a self, session: &'a str) -> BoxFuture<'a, StatusReply> {
         self.reply("status", |r| {
             r.status_reads += 1;

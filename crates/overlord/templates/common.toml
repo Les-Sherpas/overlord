@@ -19,6 +19,8 @@ id = "scratch"
 text = '''
 Scratch files (a pull request body, a commit message, a patch, an exported `GIT_INDEX_FILE`, a throwaway clone) go
 under `$TMPDIR`, never a fixed `/tmp/...` path: each {{ t_session }} has its own `$TMPDIR` (also `$TMP` and `$TEMP`),
-which no other one writes to. A crash or an overlord restart keeps it; it is deleted when your {{ t_session }} is
-stopped (closed, retired or relaunched): keep nothing there you need afterwards.
+which no other one writes to. It stays as long as your conversation does: a crash, an overlord restart and any
+relaunch that resumes your conversation (a restart, a model change) keep it. It is deleted only when your
+{{ t_session }} ends (closed, retired, its {{ t_ticket }} closed) or restarts on a fresh conversation: keep nothing
+there you need afterwards.
 '''

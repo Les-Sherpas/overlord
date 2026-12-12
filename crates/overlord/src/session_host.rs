@@ -97,8 +97,11 @@ pub trait SessionHost: Send + Sync + std::fmt::Debug {
     ) -> BoxFuture<'a, Home>;
     /// Start the session of `pane` as its own supervised process.
     fn start<'a>(&'a self, pane: &'a str, launch: &'a Launch) -> BoxFuture<'a, ()>;
-    /// Stop the session of `pane` and close its home; the host's error message, or `None`.
+    /// Stop the session of `pane` and close its home, as the session ends; the host's error message, or `None`.
     fn stop<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>>;
+    /// Stop the session of `pane` to start it again on the same session file: what the host keeps for the session
+    /// (its temp directory) stays; the host's error message, or `None`.
+    fn stop_for_relaunch<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>>;
     /// Submit `text` to the session of `pane`.
     fn prompt<'a>(&'a self, pane: &'a str, text: &'a str) -> BoxFuture<'a, ()>;
     /// The pane, or `None` when the host knows no such home.
@@ -223,6 +226,10 @@ impl SessionHost for RpcHost {
 
     fn stop<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>> {
         self.backend.stop(pane)
+    }
+
+    fn stop_for_relaunch<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>> {
+        self.backend.stop_for_relaunch(pane)
     }
 
     fn prompt<'a>(&'a self, pane: &'a str, text: &'a str) -> BoxFuture<'a, ()> {

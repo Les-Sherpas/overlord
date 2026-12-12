@@ -134,6 +134,9 @@ impl Backend for Bare {
     fn stop<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<String>> {
         nothing()
     }
+    fn stop_for_relaunch<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<String>> {
+        nothing()
+    }
     fn status<'a>(&'a self, _: &'a str) -> BoxFuture<'a, StatusReply> {
         nothing()
     }

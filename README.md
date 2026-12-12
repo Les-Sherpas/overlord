@@ -367,8 +367,9 @@ spec, the session file it runs and its last child's pid. One daemon hosts a stat
 (`session-host.json.lock`); a second one refuses to start.
 
 Each child gets its own temp directory as `TMPDIR`, `TMP` and `TEMP`: `$OVERLORD_STATE_DIR/session-tmp/<session>.<random>`,
-mode 0700 under a root of mode 0700, so sessions never overwrite each other's scratch files. It outlives a crash and a
-daemon restart; a stop of the session (its close, its retirement, a relaunch) deletes it, and the daemon's start deletes
+mode 0700 under a root of mode 0700, so sessions never overwrite each other's scratch files. It outlives a crash, a
+daemon restart and any relaunch on the same session file (`main restart`, a model change); the end of the session (its
+close, its retirement, its ticket's close, a restart on a fresh session) deletes it, and the daemon's start deletes
 those no kept session owns once they are an hour old.
 
 At its start the daemon reads that file, stops any child a previous daemon left running, drops the forms those children

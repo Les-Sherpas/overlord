@@ -236,7 +236,7 @@ pub async fn resume_main(s: &Swarm, key: &str, how: Resume) -> Result<Value, Err
     }
     let workspace = read_workspace(&s.db(), key)?;
     let cwd = workspace_cwd(key, workspace.cwd.as_deref(), s.state_dir()?.path())?;
-    if let Some(refused) = s.host.stop(&main).await? {
+    if let Some(refused) = s.host.stop_for_relaunch(&main).await? {
         return Err(Error::refused(format!(
             "{main}'s running child could not be stopped: {refused}"
         )));
