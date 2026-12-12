@@ -2,6 +2,19 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.8.0](https://github.com/Les-Sherpas/overlord/compare/caf56bd632cafcf9f80414b4f19be601a14a7dc7...v10.8.0) (2026-12-12)
+
+
+### Features
+
+* **settings:** marketplaces get their own page ([#6](https://github.com/Les-Sherpas/overlord/issues/6)) ([88eee08](https://github.com/Les-Sherpas/overlord/commit/88eee08f3882d1313b661e2184897833a8007a79))
+
+
+### Bug Fixes
+
+* **merge:** mass-deletion guard answers before the hook deadline and checks --head ([#3](https://github.com/Les-Sherpas/overlord/issues/3)) ([63e0c07](https://github.com/Les-Sherpas/overlord/commit/63e0c07a0101df060c090635919f34f5a5e5bf6d))
+* **sessions:** keep a session's TMPDIR across a relaunch on its conversation ([#2](https://github.com/Les-Sherpas/overlord/issues/2)) ([32867f9](https://github.com/Les-Sherpas/overlord/commit/32867f9a3d26c7290df09bce06d5a77056c5e505))
+
 ## [10.7.0](https://github.com/Les-Sherpas/overlord-archive/compare/v10.6.0...v10.7.0) (2026-12-12)
 
 
