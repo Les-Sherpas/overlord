@@ -25,9 +25,9 @@ use overlord_node_proto::enroll::{Challenge, ChallengeAnswer, ChallengeOffer};
 use overlord_node_proto::{
     AckBody, Body, ErrorBody, ErrorCode, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId, decode,
 };
-use tokio::sync::Semaphore;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
+use tokio::sync::{Notify, Semaphore};
 
 use super::placed::PlacedSessions;
 use super::wire::Wire;
@@ -44,6 +44,9 @@ pub const CALL_WITHIN: Duration = Duration::from_secs(30);
 pub const HANDSHAKES_MAX: usize = 16;
 /// The longest challenge answer the central reads: a node id and a signature fit well within it.
 pub const ANSWER_MAX_BYTES: usize = 1024;
+/// How often the central reads a linked node's registry row: a node revoked by any path (the verb, another process
+/// on the db) is cut and refused within it.
+pub const LIVE_CHECK: Duration = Duration::from_secs(5);
 /// How many frame ids of a node the central remembers, to refuse one replayed with another `seq`.
 const RECENT_IDS: usize = 4096;
 /// The largest message the central reads on an uplink: a frame carries at most one agent event, which the agent's
@@ -99,6 +102,8 @@ struct Conn {
     tx: UnboundedSender<String>,
     /// Which connection of the node it is: a replaced one stops at its next message.
     generation: u64,
+    /// Notified to end the connection now: the node was revoked, or a newer connection replaced this one.
+    closed: Arc<Notify>,
 }
 
 /// One node as the central knows it.
@@ -232,9 +237,24 @@ impl Links {
             .collect()
     }
 
-    /// The node named `name`, when it connected since the central started.
+    /// The node named `name`, when it connected since the central started. A name is one live node's
+    /// ([`registry`]): a revoked node's link is dropped ([`Links::unlink`]), and a node of the same name linking
+    /// drops any other of that name.
     pub fn node_named(&self, name: &str) -> Option<LiveNode> {
         self.live().into_iter().find(|node| node.name == name)
+    }
+
+    /// Forget `node` and cut its connection now, with every session placed on it: it was revoked. Its calls waiting
+    /// for an answer fail `node_unavailable`; its next connection is refused at the challenge, its keys being gone.
+    pub fn unlink(&self, node: &NodeId) {
+        let link = self.nodes().remove(node);
+        if let Some(conn) = link.as_ref().and_then(|link| link.conn.as_ref()) {
+            conn.closed.notify_one();
+        }
+        if link.is_some() {
+            self.placed.forget_node(node);
+            tracing::info!("node {} unlinked: revoked", node.0);
+        }
     }
 
     /// Send `body` to `node` and wait for the node to take it: `Ok` once it acknowledged the frame (it took it; what
@@ -311,14 +331,29 @@ impl Links {
         };
         drop(handshake);
         let generation = self.next_generation();
+        let closed = Arc::new(Notify::new());
+        let others: Vec<NodeId> = self
+            .nodes()
+            .iter()
+            .filter(|(id, link)| **id != node && link.name == name)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for other in &others {
+            // The registry gave this node the name: a node that held it before was revoked.
+            self.unlink(other);
+        }
         {
             let mut nodes = self.nodes();
             let link = nodes.entry(node.clone()).or_default();
             link.name.clone_from(&name);
-            link.conn = Some(Conn {
+            let replaced = link.conn.replace(Conn {
                 tx: wire.tx.clone(),
                 generation,
+                closed: Arc::clone(&closed),
             });
+            if let Some(replaced) = replaced {
+                replaced.closed.notify_one();
+            }
             link.waiting.clear();
             // Only a `hello` goes ahead of frames still to come, and a connection's hello is its own: one an earlier
             // connection left ahead is forgotten, so a node that restarted and numbers again from the ack reuses no
@@ -328,10 +363,27 @@ impl Links {
             self.send_on(link, &node, Body::Ack(AckBody { through }));
         }
         tracing::info!("node {name} ({}) linked", node.0);
-        while let Some(text) = wire.rx.recv().await {
-            match self.take(&node, generation, &text) {
-                Next::Go => {}
-                Next::Close => break,
+        let mut check = self.clock.sleep(LIVE_CHECK);
+        loop {
+            tokio::select! {
+                () = closed.notified() => break,
+                () = &mut check => {
+                    let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+                    let live = registry::is_live(&db, &node);
+                    drop(db);
+                    if matches!(live, Ok(false)) {
+                        self.unlink(&node);
+                        break;
+                    }
+                    check = self.clock.sleep(LIVE_CHECK);
+                }
+                text = wire.rx.recv() => {
+                    let Some(text) = text else { break };
+                    match self.take(&node, generation, &text) {
+                        Next::Go => {}
+                        Next::Close => break,
+                    }
+                }
             }
         }
         let mut nodes = self.nodes();

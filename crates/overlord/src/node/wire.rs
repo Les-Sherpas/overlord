@@ -36,7 +36,7 @@ impl Wire {
 pub fn axum_wire(socket: WebSocket) -> Wire {
     let (mine, theirs) = Wire::pair();
     let Wire { tx, mut rx } = theirs;
-    let (mut sink, mut stream) = socket.split();
+    let (mut sink, stream) = socket.split();
     tokio::spawn(async move {
         while let Some(text) = rx.recv().await {
             if sink.send(Message::Text(text.into())).await.is_err() {
@@ -45,20 +45,45 @@ pub fn axum_wire(socket: WebSocket) -> Wire {
         }
         let _ = sink.close().await;
     });
-    tokio::spawn(async move {
-        while let Some(Ok(message)) = stream.next().await {
-            match message {
-                Message::Text(text) => {
-                    if tx.send(text.to_string()).is_err() {
-                        break;
-                    }
-                }
-                Message::Close(_) => break,
-                Message::Binary(_) | Message::Ping(_) | Message::Pong(_) => {}
-            }
-        }
-    });
+    tokio::spawn(read_into(stream, tx, |message| match message {
+        Message::Text(text) => Read::Text(text.to_string()),
+        Message::Close(_) => Read::Close,
+        Message::Binary(_) | Message::Ping(_) | Message::Pong(_) => Read::Other,
+    }));
     mine
+}
+
+/// What one message of a socket is to its wire.
+enum Read {
+    Text(String),
+    Close,
+    Other,
+}
+
+/// Hand each text message of `stream` on `tx` until the stream ends or closes, or until whoever holds the wire drops
+/// it (`tx` closed): the stream is dropped then, so a socket whose peer never closes (one refused in its challenge, a
+/// client that never answered) does not linger.
+async fn read_into<S, M, E>(mut stream: S, tx: UnboundedSender<String>, read: fn(M) -> Read)
+where
+    S: futures_util::Stream<Item = Result<M, E>> + Unpin,
+{
+    loop {
+        tokio::select! {
+            () = tx.closed() => break,
+            message = stream.next() => match message {
+                Some(Ok(message)) => match read(message) {
+                    Read::Text(text) => {
+                        if tx.send(text).is_err() {
+                            break;
+                        }
+                    }
+                    Read::Other => {}
+                    Read::Close => break,
+                },
+                Some(Err(_)) | None => break,
+            },
+        }
+    }
 }
 
 /// The node's connection to the central's uplink at `url` (`ws://` or `wss://`, `/node/v1/uplink`).
@@ -68,7 +93,7 @@ pub async fn dial(url: &str) -> Result<Wire, Error> {
         .map_err(|e| Error::Unavailable(format!("uplink {url}: {e}")))?;
     let (mine, theirs) = Wire::pair();
     let Wire { tx, mut rx } = theirs;
-    let (mut sink, mut stream) = socket.split();
+    let (mut sink, stream) = socket.split();
     tokio::spawn(async move {
         while let Some(text) = rx.recv().await {
             if sink
@@ -81,18 +106,66 @@ pub async fn dial(url: &str) -> Result<Wire, Error> {
         }
         let _ = sink.close().await;
     });
-    tokio::spawn(async move {
-        while let Some(Ok(message)) = stream.next().await {
-            match message {
-                tungstenite::Message::Text(text) => {
-                    if tx.send(text.to_string()).is_err() {
-                        break;
-                    }
-                }
-                tungstenite::Message::Close(_) => break,
-                _ => {}
-            }
-        }
-    });
+    tokio::spawn(read_into(stream, tx, |message| match message {
+        tungstenite::Message::Text(text) => Read::Text(text.to_string()),
+        tungstenite::Message::Close(_) => Read::Close,
+        _ => Read::Other,
+    }));
     Ok(mine)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use tokio::sync::mpsc::unbounded_channel;
+
+    use super::{Read, read_into};
+
+    /// A socket's read half, as a stream of messages the test sends.
+    fn socket() -> (
+        tokio::sync::mpsc::UnboundedSender<Result<&'static str, ()>>,
+        impl futures_util::Stream<Item = Result<&'static str, ()>> + Unpin,
+    ) {
+        let (tx, mut rx) = unbounded_channel();
+        (
+            tx,
+            futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx)),
+        )
+    }
+
+    fn read(message: &'static str) -> Read {
+        match message {
+            "close" => Read::Close,
+            "ping" => Read::Other,
+            text => Read::Text(text.to_owned()),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_reader_hands_text_on_and_ends_with_the_wire_or_a_close() {
+        let (peer, stream) = socket();
+        let (tx, mut rx) = unbounded_channel();
+        let reader = tokio::spawn(read_into(stream, tx, read));
+        peer.send(Ok("ping")).unwrap();
+        peer.send(Ok("hello")).unwrap();
+        assert_eq!(rx.recv().await.as_deref(), Some("hello"));
+        // Whoever held the wire dropped it: the reader ends and drops the socket's read half, though the peer is
+        // silent and never closes.
+        drop(rx);
+        reader.await.unwrap();
+        assert!(peer.is_closed(), "the socket's read half is gone");
+
+        let (peer, stream) = socket();
+        let (tx, mut rx) = unbounded_channel();
+        let reader = tokio::spawn(read_into(stream, tx, read));
+        peer.send(Ok("close")).unwrap();
+        reader.await.unwrap();
+        assert_eq!(rx.recv().await, None, "a close ends the wire");
+        let (peer, stream) = socket();
+        let (tx, mut rx) = unbounded_channel();
+        let reader = tokio::spawn(read_into(stream, tx, read));
+        peer.send(Err(())).unwrap();
+        reader.await.unwrap();
+        assert_eq!(rx.recv().await, None, "a failure ends the wire");
+    }
 }

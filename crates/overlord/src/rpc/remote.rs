@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use overlord_core::Error;
 use overlord_node_proto::session::{AskReply, ImageContent, SpawnSpec, StreamingBehavior};
-use overlord_node_proto::{Body, SendBody, SendMessage, SpawnBody, StopBody, StopMode};
+use overlord_node_proto::{Body, NodeId, SendBody, SendMessage, SpawnBody, StopBody, StopMode};
 use serde_json::Value;
 
 use super::agent_commands::AgentCommand;
@@ -28,7 +28,7 @@ use super::protocol::{Foreground, StatusReply};
 use super::supervisor::Quiet;
 use super::watch::WatchCursor;
 use crate::node::link::{Links, LiveNode};
-use crate::node::placed::PlacedView;
+use crate::node::placed::{AfterStop, PlacedView};
 
 /// How long a `stop` lets the node wait for the session's turn to end before it kills the child.
 pub const STOP_DEADLINE_SECS: u32 = 60;
@@ -111,10 +111,14 @@ fn check_replica(replica: &str) -> Result<(), Error> {
 }
 
 impl RemoteBackend {
-    /// `stop` to `session`'s node, at the quiet point.
-    async fn stop_child(&self, session: &str) -> Result<(), Error> {
+    /// `stop` to `session`'s node, at the quiet point; `after` says what becomes of the placement once the node
+    /// reports the child not running. Marked stopping before the frame leaves: the node's last status may come
+    /// before its ack is read.
+    async fn stop_child(&self, session: &str, after: AfterStop) -> Result<(), Error> {
         let placed = self.placed(session)?;
-        self.links
+        self.links.placed.stopping(session, after);
+        let sent = self
+            .links
             .call(
                 &placed.node,
                 Body::Stop(StopBody {
@@ -123,7 +127,11 @@ impl RemoteBackend {
                     deadline_secs: STOP_DEADLINE_SECS,
                 }),
             )
-            .await
+            .await;
+        if sent.is_err() {
+            self.links.placed.stop_failed(session);
+        }
+        sent
     }
 }
 
@@ -164,6 +172,12 @@ impl Backend for RemoteBackend {
         Box::pin(async move {
             let session = &spec.session;
             let placed = self.placed(session)?;
+            if placed.stopping.is_some() {
+                return Err(Error::refused(format!(
+                    "rpc {session} is stopping on node {}: start it again once its node reports it stopped",
+                    placed.node_name
+                )));
+            }
             if let Some(status) = placed.status.as_ref().filter(|s| s.running) {
                 return Err(Error::refused(format!(
                     "rpc {session} is still running on node {} (pid {})",
@@ -180,7 +194,8 @@ impl Backend for RemoteBackend {
                 plugin_dirs: Vec::new(),
                 ..spec.clone()
             };
-            self.links
+            let sent = self
+                .links
                 .call(
                     &placed.node,
                     Body::Spawn(SpawnBody {
@@ -189,14 +204,20 @@ impl Backend for RemoteBackend {
                         spec,
                     }),
                 )
-                .await
+                .await;
+            // A refusal is the node's `error` naming the frame: it did not take it. Any other failure leaves the
+            // spawn possibly under way, so the placement waits for the node's status.
+            if let Err(Error::Refused { .. }) = &sent {
+                self.links.placed.not_started(session);
+            }
+            sent
         })
     }
 
+    /// The placement goes once the node reports the child not running.
     fn stop<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
-            self.stop_child(session).await?;
-            self.links.placed.forget(session);
+            self.stop_child(session, AfterStop::Forget).await?;
             Ok(None)
         })
     }
@@ -205,24 +226,31 @@ impl Backend for RemoteBackend {
     /// `stop` has no relaunch mode: the node ends the child as for a stop.
     fn stop_for_relaunch<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
-            self.stop_child(session).await?;
-            self.links.placed.stopped(session);
+            self.stop_child(session, AfterStop::Keep).await?;
             Ok(None)
         })
     }
 
+    /// A session stopping for good is no longer known here, as a local session once stopped.
     fn status<'a>(&'a self, session: &'a str) -> BoxFuture<'a, StatusReply> {
         Box::pin(async move {
-            Ok(match self.links.placed.get(session) {
-                Some(placed) => StatusReply {
-                    known: true,
-                    status: placed.status,
+            Ok(
+                match self
+                    .links
+                    .placed
+                    .get(session)
+                    .filter(|p| p.stopping != Some(AfterStop::Forget))
+                {
+                    Some(placed) => StatusReply {
+                        known: true,
+                        status: placed.status,
+                    },
+                    None => StatusReply {
+                        known: false,
+                        status: None,
+                    },
                 },
-                None => StatusReply {
-                    known: false,
-                    status: None,
-                },
-            })
+            )
         })
     }
 
@@ -342,6 +370,10 @@ impl Backend for RemoteBackend {
 
     fn place<'a>(&'a self, session: &'a str, node: &'a str, replica: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move { self.place_now(session, node, replica) })
+    }
+
+    fn unlink(&self, node: &NodeId) {
+        self.links.unlink(node);
     }
 }
 
@@ -542,6 +574,10 @@ impl Backend for Routed {
             }
             self.remote.place_now(session, node, replica)
         })
+    }
+
+    fn unlink(&self, node: &NodeId) {
+        self.remote.unlink(node);
     }
 }
 

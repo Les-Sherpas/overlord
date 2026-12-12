@@ -25,6 +25,15 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use crate::rpc::backend::WatchStream;
 use crate::rpc::watch::{Queue, WatchFrame};
 
+/// What becomes of a placement once its node reports its child stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterStop {
+    /// A stop: the session is no longer placed.
+    Forget,
+    /// A stop for a relaunch: it stays placed for its next start, on the same node and replica.
+    Keep,
+}
+
 /// One placed session.
 #[derive(Debug)]
 struct Placed {
@@ -34,6 +43,8 @@ struct Placed {
     cwd: Option<String>,
     label: String,
     status: Option<SessionStatus>,
+    /// A stop the central sent: it ends when the node reports the child not running.
+    stopping: Option<AfterStop>,
     /// The `seq` of the last event taken.
     events_through: u64,
     watchers: Vec<UnboundedSender<WatchFrame>>,
@@ -50,6 +61,7 @@ impl Placed {
             cwd: None,
             label: String::new(),
             status: None,
+            stopping: None,
             events_through: 0,
             watchers: Vec::new(),
             watch_seq: 0,
@@ -83,6 +95,8 @@ pub struct PlacedView {
     pub label: String,
     /// Its child's status, from the node's last `status` event; `None` before the first.
     pub status: Option<SessionStatus>,
+    /// A stop the central sent, until the node reports the child not running.
+    pub stopping: Option<AfterStop>,
 }
 
 /// Every session placed on a node, by name.
@@ -105,10 +119,13 @@ impl PlacedSessions {
             cwd: placed.cwd.clone(),
             label: placed.label.clone(),
             status: placed.status.clone(),
+            stopping: placed.stopping,
         }
     }
 
-    /// `session` runs on `node` from now on, in `replica`; a session placed already is refused.
+    /// `session` runs on `node` from now on, in `replica`. A placement is replaced only once its node reported its
+    /// child not running: while its spawn may be in flight (no status yet), it runs, or it is stopping, the session
+    /// would run on two nodes, one of them out of reach.
     pub fn place(
         &self,
         session: &str,
@@ -118,10 +135,22 @@ impl PlacedSessions {
     ) -> Result<(), Error> {
         let mut sessions = self.sessions();
         if let Some(placed) = sessions.get(session) {
-            return Err(Error::refused(format!(
-                "session {session} is placed on node {} already",
-                placed.node_name
-            )));
+            let on = &placed.node_name;
+            let why = match (placed.stopping, &placed.status) {
+                (Some(_), _) => Some(format!(
+                    "session {session} is stopping on node {on}: place it again once its node reports it stopped"
+                )),
+                (None, Some(status)) if status.running => {
+                    Some(format!("session {session} runs on node {on} already"))
+                }
+                (None, Some(_)) => None,
+                (None, None) => Some(format!(
+                    "session {session} is placed on node {on}, which has not reported it yet (its spawn may be under way): `overlord node stop {session}` first"
+                )),
+            };
+            if let Some(why) = why {
+                return Err(Error::refused(why));
+            }
         }
         sessions.insert(
             session.to_owned(),
@@ -172,12 +201,45 @@ impl PlacedSessions {
         }
     }
 
-    /// `session`'s child stopped and the session stays placed for its next start: its status is gone and its watchers
-    /// are reset.
-    pub fn stopped(&self, session: &str) {
+    /// Every session placed on `node` is no longer placed: the node was revoked.
+    pub fn forget_node(&self, node: &NodeId) {
+        let mut sessions = self.sessions();
+        let gone: Vec<String> = sessions
+            .iter()
+            .filter(|(_, placed)| &placed.node == node)
+            .map(|(session, _)| session.clone())
+            .collect();
+        for session in gone {
+            if let Some(mut placed) = sessions.remove(&session) {
+                placed.reset("the session's node was revoked");
+            }
+        }
+    }
+
+    /// The central sends `session`'s node a stop: until the node reports the child not running, the session is
+    /// neither placed again nor started; then `after` says what becomes of it. False when it is not placed.
+    pub fn stopping(&self, session: &str, after: AfterStop) -> bool {
+        let mut sessions = self.sessions();
+        let Some(placed) = sessions.get_mut(session) else {
+            return false;
+        };
+        placed.stopping = Some(after);
+        true
+    }
+
+    /// The stop never reached `session`'s node: it stays as it was.
+    pub fn stop_failed(&self, session: &str) {
         if let Some(placed) = self.sessions().get_mut(session) {
-            placed.status = None;
-            placed.reset("the session stopped");
+            placed.stopping = None;
+        }
+    }
+
+    /// `session`'s node refused its spawn: no child runs, and the session may be placed again.
+    pub fn not_started(&self, session: &str) {
+        if let Some(placed) = self.sessions().get_mut(session)
+            && placed.status.is_none()
+        {
+            placed.status = Some(SessionStatus::not_running(None));
         }
     }
 
@@ -206,6 +268,11 @@ impl PlacedSessions {
                 let before = placed.status.as_ref().and_then(|s| s.pid);
                 if before.is_some() && (!status.running || status.pid != before) {
                     placed.reset("the session's child stopped or changed");
+                }
+                if !status.running && placed.stopping.take() == Some(AfterStop::Forget) {
+                    placed.reset("the session stopped");
+                    sessions.remove(&body.session);
+                    return;
                 }
                 placed.status = Some(status);
             }

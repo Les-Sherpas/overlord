@@ -5,7 +5,8 @@
 //! `rpc::remote` drives.
 //!
 //! Node side (`overlord daemon --node <central-url>`, [`run`]): the node's identity and its enrollment ([`identity`],
-//! `overlord node join`), its uplink with its outbox ([`uplink`]) and what it says of its machine ([`host`]).
+//! `overlord node join`), its uplink with its outbox ([`uplink`]), what it says of its machine ([`host`]) and the
+//! sessions it runs for the central ([`session`]).
 //!
 //! Both: a connection's messages as a channel pair ([`wire`]).
 
@@ -17,6 +18,7 @@ pub mod link;
 pub mod placed;
 pub mod registry;
 pub mod run;
+pub mod session;
 pub mod uplink;
 pub mod wire;
 

@@ -84,6 +84,33 @@ pub struct SessionStatus {
     pub composer_predictions: bool,
 }
 
+impl SessionStatus {
+    /// No child runs: `last` with its child gone, or a status of nothing when there was none.
+    pub fn not_running(last: Option<SessionStatus>) -> SessionStatus {
+        let last = last.unwrap_or(SessionStatus {
+            running: false,
+            ready: false,
+            session: None,
+            settled: None,
+            pid: None,
+            argv: Vec::new(),
+            asking: false,
+            cwd: None,
+            context: None,
+            compacting: false,
+            composer_predictions: false,
+        });
+        SessionStatus {
+            running: false,
+            ready: false,
+            settled: None,
+            asking: false,
+            compacting: false,
+            ..last
+        }
+    }
+}
+
 /// `get_state`'s `contextUsage`: what the session holds against the model's window.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ContextUsage {

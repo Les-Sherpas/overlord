@@ -1,17 +1,20 @@
 //! `overlord daemon --node <central-url>`: overlordd as a node of a central (docs/design/distributed-overlord,
-//! README section 3). No API, no board, no loops of its own: the node keeps its uplink to the central up and does the
-//! work the central sends it. The central is the one `node join` enrolled this machine with.
+//! README section 3). No API, no board, no loops of its own: the node keeps its uplink to the central up and runs the
+//! sessions the central sends it on its own session host. The central is the one `node join` enrolled this machine
+//! with.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use overlord_core::clock::SystemClock;
 use overlord_core::state::StateDir;
 use overlord_core::{Clock, Env, Error};
 
-use super::host::HostProbe;
+use super::host::{HostProbe, RunningSessions};
 use super::identity::NodeIdentity;
+use super::session::NodeSessions;
 use super::uplink::{Uplink, UplinkConfig, WsDial};
+use crate::rpc::hosting::{Hosting, HostingOptions};
 
 /// Where a node keeps its replicas: `OVERLORD_NODE_HOME`, else `~/.overlord/home` (decision D5's layout, the same
 /// relative paths as the central's).
@@ -40,7 +43,11 @@ pub fn identity_for(env: &Env, central: &str) -> Result<NodeIdentity, Error> {
     Ok(identity)
 }
 
-/// Run the node until SIGTERM or SIGINT.
+/// How often the node reads its sessions' statuses and reports those that changed.
+pub const POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Run the node until SIGTERM or SIGINT: its session host (its own children, in its own state dir, resumed at its
+/// start and stopped, kept, at its end) runs the central's frames ([`NodeSessions`]).
 pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     // Two TLS providers are built in; the uplink's client takes this one.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -55,28 +62,45 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         identity.central(),
         home.display()
     );
-    let probe = HostProbe::new(env.clone(), home, Arc::new(Vec::new));
+    let hosting = Hosting::load(HostingOptions::for_node(&env)?).await?;
+    let sessions: Arc<OnceLock<Arc<NodeSessions>>> = Arc::default();
+    let running: RunningSessions = {
+        let sessions = Arc::clone(&sessions);
+        Arc::new(move || sessions.get().map_or_else(Vec::new, |s| s.running()))
+    };
+    let probe = HostProbe::new(env.clone(), home.clone(), running);
     let mut uplink = Uplink::connect(
         config,
         Arc::new(identity),
         Arc::new(WsDial),
         Arc::new(probe),
-        clock,
+        Arc::clone(&clock),
     );
+    let node = NodeSessions::new(
+        Arc::clone(&hosting.rpc),
+        home,
+        Arc::new(uplink.sender()),
+        Arc::clone(&clock),
+    );
+    let _ = sessions.set(Arc::clone(&node));
+    hosting.resume();
     let stop = crate::daemon::signals()?;
     tokio::pin!(stop);
+    let mut tick = clock.sleep(POLL_EVERY);
     loop {
         tokio::select! {
             () = &mut stop => break,
+            () = &mut tick => {
+                node.poll().await;
+                tick = clock.sleep(POLL_EVERY);
+            }
             frame = uplink.recv() => {
                 let Some(frame) = frame else { break };
-                tracing::warn!(
-                    "overlordd: node: the central's {} frame is not one this node runs yet",
-                    frame.body.frame_type().as_str()
-                );
+                node.handle(frame).await;
             }
         }
     }
+    hosting.close().await;
     tracing::info!("overlordd: node stopped");
     Ok(())
 }
