@@ -43,15 +43,9 @@ text = '''
 '''
 
 [[rule]]
-id = "peers"
-text = '''
-1. {{ PEERS_START }}
-'''
-
-[[rule]]
 id = "plan"
 text = '''
-2. Each turn, `merge_plan`: every live slot by repository and base (`<owner/repo>#<base>`) in the order overlord would call them, with
+1. Each turn, `merge_plan`: every live slot by repository and base (`<owner/repo>#<base>`) in the order overlord would call them, with
    state, size, areas, what it waits for, and the slots callable now. `merge_status` (`json: true`) adds head, verdict,
    files and age.
 '''
@@ -59,7 +53,7 @@ text = '''
 [[rule]]
 id = "decide"
 text = '''
-3. Per base, decide what is called next. The plan's order is the default (called, then ready, small before large, then
+2. Per base, decide what is called next. The plan's order is the default (called, then ready, small before large, then
    oldest; a ready slot whose areas meet an earlier ready or called one's waits behind it; a slot with no pull request
    never holds a ready one back). Deviate when you know better, never against overlord's refusals:
    - `merge_call` refuses a slot that is not `ready`, whose head moved since, whose head has no approving verdict (a low-risk head is callable without one), whose `depends` slots have not merged, that rides a
@@ -84,7 +78,7 @@ text = '''
 [[rule]]
 id = "trains"
 text = '''
-4. Merge trains: when two or more slots of a base touch the same areas and would wait on or conflict with each other,
+3. Merge trains: when two or more slots of a base touch the same areas and would wait on or conflict with each other,
    aggregate them, even before their pull requests exist: pick the landing order and a driver (the holder of the last
    slot, or the most central), `merge_train_declare` (`repo`, `base`, `driver`, `slots` once each, in order), and message
    the driver `TRAIN <owner/repo>#<base>: #a, #b, #c` (slot numbers). The driver's side is the merge procedure's step 8;
@@ -101,14 +95,14 @@ text = '''
 [[rule]]
 id = "trouble"
 text = '''
-5. A called slot whose holder reports trouble: answer by message; `merge_extend` while the work moves, `merge_revoke`
+4. A called slot whose holder reports trouble: answer by message; `merge_extend` while the work moves, `merge_revoke`
    (`reason`) when it is stuck or would block its base; its holder marks it ready again. An expired call is the same.
 '''
 
 [[rule]]
 id = "red-ci"
 text = '''
-6. Red CI is yours to chase: no session ever idles with a red check unless {{ MAIN }} told you to hold that one.
+5. Red CI is yours to chase: no session ever idles with a red check unless {{ MAIN }} told you to hold that one.
    - Overlord tells you each check that fails on a live slot's pull request head, once per head and check:
      `[merge] #<n> CI red <owner/repo>#<pr> head <sha>: <check> <link>`, with the failed step and its log from the first line
      that says it failed (else its end; read by overlord from Woodpecker; you never need its token) and the same facts as JSON. Message the slot's holder
@@ -126,6 +120,6 @@ text = '''
 
 [footer]
 text = '''
-7. Then stop. A message from {{ MAIN }} is the only other thing you act on: do what it asks within these rules and answer
+6. Then stop. A message from {{ MAIN }} is the only other thing you act on: do what it asks within these rules and answer
    by message.
 '''

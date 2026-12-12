@@ -3594,3 +3594,194 @@ fn step_87_turns_amendments_and_overrides_into_each_workspaces_layer() {
     .unwrap();
     assert_eq!(snapshot["rules"].as_array().unwrap().len(), 3);
 }
+
+/// Every row of the tables step 89 reads, one string each, for comparing a db before and after a run.
+fn prompt_rows(c: &Connection) -> Vec<String> {
+    [
+        "SELECT 'rule ' || workspace || ' ' || part || ' ' || id || ' ' || origin || ' ' || coalesce(text, '-') || ' '
+                || active || ' ' || coalesce(after, '-') || ' ' || coalesce(base_after, '-') || ' '
+                || coalesce(base_hash, '-') || ' ' || set_ts FROM part_rules",
+        "SELECT 'block ' || workspace || ' ' || part || ' ' || block || ' ' || text FROM part_blocks",
+        "SELECT 'rev ' || workspace || ' ' || part || ' ' || rev || ' ' || by || ' ' || snapshot FROM part_revisions",
+        "SELECT 'stack ' || workspace || ' ' || role || ' ' || includes FROM role_stacks",
+        "SELECT 'stack-rev ' || workspace || ' ' || role || ' ' || rev || ' ' || coalesce(includes, '-')
+           FROM role_stack_revisions",
+    ]
+    .iter()
+    .flat_map(|sql| {
+        c.prepare(&format!("{sql} ORDER BY 1"))
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    })
+    .collect()
+}
+
+/// Step 89: the rules the shared parts took out of the role parts take the workspace's edits along. A worker edit of
+/// `gate` or `delegate-to-omp` moves to its new part, kept after a rule of that part, else in its shipped place; a row
+/// placed after a rule its part lost is placed after the rule before it; a role part's `peers` row goes, and so does a
+/// line of its own text that is only the peers placeholder, while a line that merely mentions it stays; a workspace part
+/// named `peers` takes a free id, and a `peers` rule promoted into a workspace part goes; a stack the workspace set gains the new parts before the role's own parts, a fork
+/// included, a moved rule switched off staying off on its new part. A layer or stack it does not change keeps its rows
+/// and revisions; a changed one gains one revision by `migration`, the one before it intact; a second run changes
+/// nothing.
+#[test]
+fn step_89_moves_the_workspaces_edits_with_the_rules_the_shared_parts_took() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..88]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/a', 0, 0), ('/b', 0, 0);
+         INSERT INTO part_rules (workspace, part, id, origin, text, active, after, base_after, base_hash, set_ts) VALUES
+           ('/a', 'worker', 'gate', 'repo', 'My gate.', 1, 'merge', 'agent-native-code', 'h-gate', 3),
+           ('/a', 'worker', 'pr-titles', 'repo', NULL, 0, 'gate', 'merge', 'h-pr', 4),
+           ('/a', 'worker', 'delegate-to-omp', 'repo', 'Delegate, {{ MAIN }}.', 1, NULL, NULL, 'h-omp', 5),
+           ('/a', 'worker', 'peers', 'repo', 'My peers.', 1, NULL, NULL, 'h-peers', 6),
+           ('/a', 'worker', 'zz-mine', 'workspace', 'Mine: see {{ PEERS_START }} above.', 1, 'gate', NULL, NULL, 7),
+           ('/a', 'orchestrator', 'peers', 'repo', NULL, 0, NULL, 'workspace-dir', NULL, 8),
+           ('/a', 'orchestrator', 'plan', 'repo', NULL, 0, NULL, 'peers', NULL, 8),
+           ('/a', 'peers', 'house', 'workspace', 'House.', 1, NULL, NULL, NULL, 12),
+           ('/a', 'my-peers', 'peers', 'workspace', '{{ PEERS_START }}', 1, NULL, NULL, NULL, 13),
+           ('/a', 'my-peers', 'theirs', 'workspace', 'Ours: {{ PEERS_START }} stays.', 1, NULL, NULL, NULL, 13),
+           ('/a', 'reviewer', 'zz-only-peers', 'workspace', '1. {{ PEERS_START }}', 1, NULL, NULL, NULL, 9),
+           ('/a', 'lead-system', 'quiet', 'repo', 'Quiet.', 1, NULL, NULL, 'h-quiet', 10),
+           ('/b', 'worker', 'memory', 'repo', 'Recall.', 1, NULL, NULL, 'h-mem', 11);
+         INSERT INTO parts (workspace, id, title, scope, role, kind, forked_from, forked_rev, created_ts) VALUES
+           ('/a', 'merge-worker', 'Merge for worker', 'local', 'worker', 'ruled', 'merge', 0, 1),
+           ('/a', 'peers', 'Our peers', 'shared', NULL, 'ruled', NULL, NULL, 1),
+           ('/a', 'my-peers', 'My peers', 'shared', NULL, 'ruled', NULL, NULL, 1);
+         INSERT INTO part_blocks (workspace, part, block, text, base_hash, set_ts) VALUES
+           ('/a', 'orchestrator', 'header', 'Mine.\n\n1. {{ PEERS_START }}\n2. Call.\n   1. {{ PEERS_START }} indented\n', NULL, 8),
+           ('/a', 'orchestrator', 'footer', '', NULL, 8);
+         INSERT INTO part_revisions (workspace, part, rev, snapshot, by, note, ts) VALUES
+           ('/a', 'worker', 1, '{\"before\":\"worker\"}', 'migration', NULL, 1),
+           ('/a', 'orchestrator', 1, '{\"before\":\"orchestrator\"}', 'migration', NULL, 1),
+           ('/a', 'reviewer', 1, '{\"before\":\"reviewer\"}', 'user', NULL, 1),
+           ('/a', 'lead-system', 1, '{\"before\":\"lead-system\"}', 'user', NULL, 1),
+           ('/a', 'peers', 1, '{\"before\":\"peers\"}', 'user', NULL, 1),
+           ('/a', 'my-peers', 1, '{\"before\":\"my-peers\"}', 'user', NULL, 1),
+           ('/b', 'worker', 1, '{\"before\":\"b\"}', 'user', NULL, 1);
+         INSERT INTO role_stacks (workspace, role, includes, base_hash, set_ts) VALUES
+           ('/a', 'worker', '[{\"part\":\"common\"},{\"part\":\"merge-worker\"},{\"part\":\"worker\",\"disabledRules\":[\"gate\",\"peers\",\"memory\"]}]', 's', 1),
+           ('/a', 'sweeper', '[{\"part\":\"common\",\"disabledRules\":[\"voice\"]},{\"part\":\"merge\"},{\"part\":\"peers\"},{\"part\":\"sweeper\"}]', 's', 1),
+           ('/a', 'lead', '[{\"part\":\"common\"},{\"part\":\"delegate-to-omp\"},{\"part\":\"lead-system\"},{\"part\":\"lead-personality\"}]', 's', 1);
+         INSERT INTO role_stack_revisions (workspace, role, rev, includes, by, ts) VALUES
+           ('/a', 'worker', 1, 'w', 'user', 1), ('/a', 'lead', 1, 'l', 'user', 1);",
+    )
+    .unwrap();
+    let before = prompt_rows(&c);
+    migrate(&c, &MIGRATIONS[..89]).unwrap();
+    let rows = |sql: &str| -> Vec<String> {
+        c.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert_eq!(
+        rows(
+            "SELECT part || ' ' || id || ' ' || origin || ' ' || coalesce(text, '-') || ' ' || active || ' '
+                    || coalesce(after, '-') || ' ' || coalesce(base_after, '-') || ' ' || coalesce(base_hash, '-')
+                    || ' ' || set_ts
+               FROM part_rules WHERE workspace = '/a' ORDER BY part, id"
+        ),
+        [
+            "delegate-to-omp delegate-to-omp repo Delegate, {{ MAIN }}. 1 - ^ h-omp 5.0",
+            "delivery-basics gate repo My gate. 1 - ^ h-gate 3.0",
+            "delivery-basics pr-titles repo - 0 gate gate h-pr 4.0",
+            "lead-system quiet repo Quiet. 1 - - h-quiet 10.0",
+            "my-peers theirs workspace Ours: {{ PEERS_START }} stays. 1 - - - 13.0",
+            "orchestrator plan repo - 0 - workspace-dir - 8.0",
+            "peers-own house workspace House. 1 - - - 12.0",
+            "worker zz-mine workspace Mine: see {{ PEERS_START }} above. 1 agent-native-code - - 7.0",
+        ]
+    );
+    assert_eq!(
+        rows(
+            "SELECT text FROM part_blocks WHERE workspace = '/a' AND part = 'orchestrator' AND block = 'header'"
+        ),
+        ["Mine.\n\n2. Call.\n   1. {{ PEERS_START }} indented\n"]
+    );
+    assert_eq!(
+        rows(
+            "SELECT workspace || ' ' || part || ' ' || group_concat(rev || ':' || by, ',')
+               FROM (SELECT * FROM part_revisions ORDER BY workspace, part, rev) GROUP BY workspace, part ORDER BY 1"
+        ),
+        [
+            "/a delegate-to-omp 1:migration",
+            "/a delivery-basics 1:migration",
+            "/a lead-system 1:user",
+            "/a my-peers 1:user,2:migration",
+            "/a orchestrator 1:migration,2:migration",
+            "/a peers-own 1:user",
+            "/a reviewer 1:user,2:migration",
+            "/a worker 1:migration,2:migration",
+            "/b worker 1:user",
+        ]
+    );
+    let snapshot = |part: &str, rev: i64| -> serde_json::Value {
+        serde_json::from_str(
+            &rows(&format!(
+                "SELECT snapshot FROM part_revisions WHERE workspace = '/a' AND part = '{part}' AND rev = {rev}"
+            ))[0],
+        )
+        .unwrap()
+    };
+    for part in ["worker", "orchestrator", "reviewer"] {
+        assert_eq!(
+            snapshot(part, 1),
+            serde_json::json!({ "before": part }),
+            "{part}: the revision before stays"
+        );
+    }
+    let worker = snapshot("worker", 2);
+    assert_eq!(
+        worker["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["zz-mine"]
+    );
+    assert_eq!(
+        snapshot("orchestrator", 2)["header"]["text"],
+        serde_json::json!("Mine.\n\n2. Call.\n   1. {{ PEERS_START }} indented\n")
+    );
+    assert_eq!(
+        snapshot("delivery-basics", 1)["rules"][0]["place"],
+        serde_json::json!("shipped")
+    );
+    assert_eq!(snapshot("reviewer", 2)["rules"], serde_json::json!([]));
+    assert_eq!(
+        rows(
+            "SELECT role || ' ' || includes FROM role_stacks WHERE workspace = '/a' ORDER BY role"
+        ),
+        [
+            "lead [{\"part\":\"common\"},{\"part\":\"delegate-to-omp\"},{\"part\":\"lead-system\"},\
+             {\"part\":\"lead-personality\"}]",
+            "sweeper [{\"part\":\"common\",\"disabledRules\":[\"voice\"]},{\"part\":\"merge\"},{\"part\":\"peers-own\"},\
+             {\"part\":\"peers\"},{\"part\":\"sweeper\"}]",
+            "worker [{\"part\":\"common\"},{\"part\":\"peers\"},\
+             {\"part\":\"delivery-basics\",\"disabledRules\":[\"gate\"]},{\"part\":\"delegate-to-omp\"},\
+             {\"part\":\"merge-worker\"},{\"part\":\"worker\",\"disabledRules\":[\"memory\"]}]",
+        ]
+    );
+    assert_eq!(
+        rows(
+            "SELECT role || ' ' || rev || ' ' || by || ' ' || coalesce(includes, '-') FROM role_stack_revisions
+              WHERE workspace = '/a' AND NOT (rev = 1 AND by = 'user') ORDER BY role, rev"
+        ),
+        rows(
+            "SELECT role || ' ' || CASE role WHEN 'worker' THEN 2 ELSE 1 END || ' migration ' || includes FROM role_stacks
+              WHERE workspace = '/a' AND role <> 'lead' ORDER BY role"
+        ),
+        "a changed stack gains a revision holding it; the unchanged main session's one keeps its own"
+    );
+    assert_ne!(before, prompt_rows(&c));
+    let after = prompt_rows(&c);
+    MIGRATIONS[88](&c).unwrap();
+    assert_eq!(prompt_rows(&c), after, "a second run changes nothing");
+}

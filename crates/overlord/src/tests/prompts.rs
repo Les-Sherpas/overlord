@@ -113,10 +113,18 @@ fn a_template_override_must_keep_its_required_placeholders_and_read_only_known_o
     )
     .unwrap_err();
     assert!(e.message().contains("{{ KEY }}"), "{}", e.message());
-    assert!(e.message().contains("{{ PEERS_START }}"), "{}", e.message());
     assert!(e.message().contains("{{ MAIN }}"), "{}", e.message());
+    let e = prompts::set(
+        &db,
+        KEY,
+        "peers",
+        "[[rule]]\nid = \"peers\"\ntext = \"Mine.\"\n",
+        T0,
+    )
+    .unwrap_err();
+    assert!(e.message().contains("{{ PEERS_START }}"), "{}", e.message());
 
-    let unknown = header("{{ KEY }} {{ MAIN }} {{ PEERS_START }} {{ nope }}");
+    let unknown = header("{{ KEY }} {{ MAIN }} {{ nope }}");
     let e = prompts::set(&db, KEY, "reviewer", &unknown, T0).unwrap_err();
     assert!(e.message().contains("nope"), "{}", e.message());
 
@@ -152,7 +160,7 @@ fn a_template_override_must_keep_its_required_placeholders_and_read_only_known_o
         "{}",
         e.message()
     );
-    let peers = crate::swarm::parts::repo_part("reviewer")
+    let peers = crate::swarm::parts::repo_part("peers")
         .unwrap()
         .shipped_doc()
         .unwrap()
@@ -162,12 +170,12 @@ fn a_template_override_must_keep_its_required_placeholders_and_read_only_known_o
         .unwrap()
         .body;
     let ok = format!(
-        "[header]\ntext = '''\n{{{{ KEY }}}} {{{{ MAIN }}}} for {{{{ t_main_session }}}}\n'''\n\n[[rule]]\nid = \"peers\"\ntext = '''\n{peers}\n'''\n"
+        "[header]\ntext = '''\nHow {{{{ MAIN }}}}'s {{{{ t_session_many }}}} reach each other.\n'''\n\n[[rule]]\nid = \"peers\"\ntext = '''\n{peers}\n'''\n"
     );
-    prompts::set(&db, KEY, "reviewer", &ok, T0).unwrap();
+    prompts::set(&db, KEY, "peers", &ok, T0).unwrap();
     assert_eq!(
         overlord_core::prompt_doc::PromptDoc::parse(
-            &prompts::state_of(&db, KEY, "reviewer").unwrap().text
+            &prompts::state_of(&db, KEY, "peers").unwrap().text
         )
         .unwrap(),
         overlord_core::prompt_doc::PromptDoc::parse(&ok).unwrap()
@@ -425,7 +433,7 @@ fn the_verbs_show_the_override_over_the_default_and_only_the_user_writes() {
         .iter()
         .find(|p| p["id"] == "worker")
         .unwrap();
-    assert_eq!(worker["rules"]["total"], 15);
+    assert_eq!(worker["rules"]["total"], 10);
     assert_eq!(worker["rules"]["withExamplePair"], 1);
 
     let (code, out, err) = cli.run(

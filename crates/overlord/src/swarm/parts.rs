@@ -112,6 +112,12 @@ pub fn peers_touches(part: &str, layer: &Layer) -> Result<BTreeSet<PeersTouch>, 
 pub const COMMON: &str = "common";
 /// The merge procedure.
 pub const MERGE: &str = "merge";
+/// The peers rule: how a session reaches its verbs and the other sessions. Every stack but the main session's.
+pub const PEERS: &str = "peers";
+/// What every pull request is held to: the worker's, reviewer's and orchestrator's stacks.
+pub const DELIVERY_BASICS: &str = "delivery-basics";
+/// What Overlord leaves to omp: the main session's and the worker's stacks.
+pub const DELEGATE_TO_OMP: &str = "delegate-to-omp";
 /// The rule of the common prompt that carries the session's identity: no role switches it off.
 pub const IDENTITY_RULE: &str = "session";
 
@@ -169,11 +175,11 @@ impl Part {
     }
 }
 
-/// The scope of a part the binary ships: the common prompt and the merge procedure are shared, every other is its
-/// role's own.
+/// The scope of a part the binary ships: the common prompt, the merge procedure, peers, delivery basics and delegate to
+/// omp are shared, every other is its role's own.
 fn repo_scope(id: &str) -> Option<Scope> {
     match id {
-        COMMON | MERGE => Some(Scope::Shared),
+        COMMON | MERGE | PEERS | DELIVERY_BASICS | DELEGATE_TO_OMP => Some(Scope::Shared),
         LEAD_PERSONALITY_PROMPT_ID => Some(Scope::Local(Profile::Lead)),
         _ => Profile::ALL
             .into_iter()
@@ -802,7 +808,7 @@ mod tests {
         };
         let touches = |r| {
             peers_touches(
-                "worker",
+                "peers",
                 &Layer {
                     rules: vec![r],
                     ..Layer::default()
@@ -843,6 +849,9 @@ mod tests {
             [
                 ("common".into(), Scope::Shared, Kind::Ruled),
                 ("merge".into(), Scope::Shared, Kind::Ruled),
+                ("peers".into(), Scope::Shared, Kind::Ruled),
+                ("delivery-basics".into(), Scope::Shared, Kind::Ruled),
+                ("delegate-to-omp".into(), Scope::Shared, Kind::Ruled),
                 (
                     "lead-system".into(),
                     Scope::Local(Profile::Lead),
@@ -934,7 +943,7 @@ mod tests {
         target.rules[0].body = "Edited ask.".into();
         let first = layer_for(&worker, &Layer::default(), &target, T0).unwrap();
         save_layer(&db, KEY, "worker", &first, "user", None, T0).unwrap();
-        target.rules[1].body = "Edited peers.".into();
+        target.rules[1].body = "Edited ticket.".into();
         let second = layer_for(
             &worker,
             &load_layer(&db, KEY, "worker").unwrap(),
@@ -943,9 +952,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(second.rule("ask").unwrap().set_ts, T0);
-        assert_eq!(second.rule("peers").unwrap().set_ts, T0 + 5.0);
-        assert_eq!(second.rule("peers").unwrap().origin, Origin::Repo);
-        assert_eq!(second.rule("peers").unwrap().place, Place::Shipped);
+        assert_eq!(second.rule("ticket").unwrap().set_ts, T0 + 5.0);
+        assert_eq!(second.rule("ticket").unwrap().origin, Origin::Repo);
+        assert_eq!(second.rule("ticket").unwrap().place, Place::Shipped);
         assert!(!base_moved(&worker, &second).unwrap());
         let mut stale = second;
         stale.rules[0].base_hash = Some("an older text".into());

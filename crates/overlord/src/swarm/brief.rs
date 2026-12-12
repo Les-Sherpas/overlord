@@ -1,8 +1,9 @@
-//! The prompts a session starts on: the fixed section on how to read them, the common prompt every session reads first,
-//! the merge procedure every session but the main one and a documentalist reads next, then its profile's (the worker's,
-//! a standing profile's, the main session's Lead System then Lead Personality); the one value set they all render with,
-//! their render through [`overlord_core::prompt_doc`], their write into the one prompt file the agent appends, and the
-//! refusal of an unrendered notice body. The templates are embedded (`crates/overlord/templates/`).
+//! The prompts a session starts on: the fixed section on how to read them, then the parts of its role's stack
+//! (`swarm::stack`): the common prompt, the shared parts its role reads (merge procedure, peers, delivery basics,
+//! delegate to omp), then its profile's (the worker's, a standing profile's, the main session's Lead System then Lead
+//! Personality); the one value set they all render with, their render through [`overlord_core::prompt_doc`], their
+//! write into the one prompt file the agent appends, and the refusal of an unrendered notice body. The templates are
+//! embedded (`crates/overlord/templates/`).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -34,6 +35,17 @@ pub const LEAD_PERSONALITY_TEMPLATE: &str = include_str!("../../templates/lead-p
 /// The merge procedure (`templates/merge.toml`): who orders, calls and merges a pull request, and a ticket session's
 /// steps. Every session but the main one and a documentalist reads it after the common prompt.
 pub const MERGE_TEMPLATE: &str = include_str!("../../templates/merge.toml");
+
+/// The peers rule (`templates/peers.toml`): its one rule places `{{ PEERS_START }}`. Every session but the main one
+/// reads it.
+pub const PEERS_TEMPLATE: &str = include_str!("../../templates/peers.toml");
+
+/// What every pull request is held to (`templates/delivery-basics.toml`): `gate`, `pr-titles`,
+/// `speed-over-history`. Read by the worker, who delivers, and the reviewer and orchestrator, who hold it to them.
+pub const DELIVERY_BASICS_TEMPLATE: &str = include_str!("../../templates/delivery-basics.toml");
+
+/// What Overlord leaves to omp (`templates/delegate-to-omp.toml`): read by the main session and the worker.
+pub const DELEGATE_TO_OMP_TEMPLATE: &str = include_str!("../../templates/delegate-to-omp.toml");
 
 /// A profile's template.
 pub const fn profile_brief_template(profile: Profile) -> &'static str {

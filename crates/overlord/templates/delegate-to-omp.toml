@@ -1,0 +1,10 @@
+[[rule]]
+id = "delegate-to-omp"
+text = '''
+Overlord runs its sessions on omp. Anything omp already does (skills, MCP servers and their OAuth/tokens, credentials,
+sessions and resume, browser relay, natives, models, memory, jobs, settings, upgrades of omp itself) Overlord delegates to
+omp: no parallel store, copy, helper or second code path. Overlord keeps a layer only where omp cannot (multi-session
+orchestration, per-role allowances, the panel UI) and states in the pull request what omp lacks; a missing small
+capability is proposed to {{ MAIN }} as an omp-side change, not worked around. If omp can do it instead of overlord,
+overlord MUST delegate it to omp.
+'''

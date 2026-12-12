@@ -211,20 +211,24 @@ mod tests {
                 "Read first by the main session, sessions, documentalists, reviewers, the orchestrator and the sweeper.",
             ),
             (
+                "delivery-basics",
+                "Read by sessions, reviewers and the orchestrator, after the Common prompt, the Merge procedure and the Peers.",
+            ),
+            (
                 "merge",
                 "Read by sessions, reviewers, the orchestrator and the sweeper, after the Common prompt.",
             ),
             (
                 "orchestrator",
-                "Read by the orchestrator, after the Common prompt and the Merge procedure.",
+                "Read by the orchestrator, after the Common prompt, the Merge procedure, the Peers and the Delivery basics.",
             ),
             (
                 "documentalist",
-                "Read by documentalists, after the Common prompt.",
+                "Read by documentalists, after the Common prompt and the Peers.",
             ),
             (
                 "lead-personality",
-                "Read by the main session, after the Common prompt and the Lead System.",
+                "Read by the main session, after the Common prompt, the Delegate to omp and the Lead System.",
             ),
         ] {
             let note = note(&rows, id);

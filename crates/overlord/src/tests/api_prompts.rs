@@ -147,11 +147,25 @@ async fn the_roles_list_each_shipped_stack_its_readers_and_its_sessions() {
         .find(|r| r["role"] == "worker")
         .unwrap()
         .clone();
-    assert_eq!(ids(&worker["stack"], "part"), ["common", "merge", "worker"]);
+    assert_eq!(
+        ids(&worker["stack"], "part"),
+        [
+            "common",
+            "merge",
+            "peers",
+            "delivery-basics",
+            "delegate-to-omp",
+            "worker"
+        ]
+    );
     assert_eq!(worker["stack"][0]["position"], json!(1));
     assert_eq!(worker["stack"][0]["usedBy"], json!(6));
     assert_eq!(worker["stack"][1]["usedBy"], json!(4));
-    assert_eq!(worker["stack"][2]["scope"], json!("local"));
+    assert_eq!(worker["stack"][2]["usedBy"], json!(5));
+    assert_eq!(worker["stack"][3]["usedBy"], json!(3));
+    assert_eq!(worker["stack"][4]["usedBy"], json!(2));
+    assert_eq!(worker["stack"][4]["scope"], json!("shared"));
+    assert_eq!(worker["stack"][5]["scope"], json!("local"));
     assert_eq!(worker["stackEdited"], json!(false));
     assert_eq!(worker["revision"], json!(0));
     assert_eq!(strings(&worker["liveSessions"]), ["Ann", "Bob"]);
@@ -185,7 +199,7 @@ async fn a_parts_rules_read_in_order_each_as_a_template_and_rendered_for_a_stand
     let list = a.get("/parts/worker/rules").await;
     assert_eq!(ids(&list["rules"], "id"), worker_ids());
     assert_eq!(list["version"], json!(1));
-    let peers = a.rule("worker", "peers").await;
+    let peers = a.rule("peers", "peers").await;
     assert_eq!(peers["origin"], json!("repo"));
     assert_eq!(peers["edited"], json!(false));
     assert_eq!(peers["active"], json!(true));
@@ -217,14 +231,14 @@ async fn a_parts_rules_read_in_order_each_as_a_template_and_rendered_for_a_stand
 #[tokio::test]
 async fn a_rule_edit_rebriefs_tells_the_ticket_holder_and_its_delete_gives_the_shipped_text_back() {
     let a = api();
-    let repo = a.rule("worker", "speed-over-history").await["template"].clone();
-    let change = json!({ "op": "editRule", "rule": "speed-over-history", "text": "Only {{ MAIN }} merges." });
+    let repo = a.rule("worker", "memory").await["template"].clone();
+    let change = json!({ "op": "editRule", "rule": "memory", "text": "Only {{ MAIN }} merges." });
     let confirm = a.confirm("worker", change).await;
     assert_eq!(confirm, json!({ "revision": 0, "roles": ["worker"] }));
     let set = a
         .ok(
             Method::PUT,
-            "/parts/worker/rules/speed-over-history",
+            "/parts/worker/rules/memory",
             Some(json!({ "text": "Only {{ MAIN }} merges.", "confirm": confirm })),
         )
         .await;
@@ -235,7 +249,7 @@ async fn a_rule_edit_rebriefs_tells_the_ticket_holder_and_its_delete_gives_the_s
     );
     assert_eq!(a.told(), ["Ann"]);
     assert!(a.ann_brief().contains("Only Lead merges."));
-    let rule = a.rule("worker", "speed-over-history").await;
+    let rule = a.rule("worker", "memory").await;
     assert_eq!(rule["edited"], json!(true));
     assert_eq!(rule["text"], json!("Only Lead merges."));
     assert_eq!(rule["repoTemplate"], repo);
@@ -251,7 +265,7 @@ async fn a_rule_edit_rebriefs_tells_the_ticket_holder_and_its_delete_gives_the_s
         (
             Some("web:user"),
             "part.rule.edit",
-            Some("worker/speed-over-history"),
+            Some("worker/memory"),
             "ok",
             Some("23 bytes")
         )
@@ -260,13 +274,13 @@ async fn a_rule_edit_rebriefs_tells_the_ticket_holder_and_its_delete_gives_the_s
     let dropped = a
         .ok(
             Method::DELETE,
-            "/parts/worker/rules/speed-over-history",
+            "/parts/worker/rules/memory",
             Some(json!({ "confirm": { "revision": 1, "roles": ["worker"] } })),
         )
         .await;
     assert_eq!(dropped["revision"], json!(2));
     assert_eq!(dropped["briefs"]["version"], json!(3));
-    let back = a.rule("worker", "speed-over-history").await;
+    let back = a.rule("worker", "memory").await;
     assert_eq!(back["edited"], json!(false));
     assert_eq!(back["template"], repo);
     assert!(!a.ann_brief().contains("Only Lead merges."));
@@ -377,7 +391,8 @@ async fn a_change_bringing_an_id_collision_previews_as_a_problem_and_its_write_i
     assert_eq!(a.get("/parts/merge").await["part"]["revision"], json!(0));
 }
 
-/// A shared part forked for one role: the role reads its own copy in the part's place, the other roles the part.
+/// A shared part forked for one role: the role reads its own copy with its own parts, so its brief stays one text; the
+/// other roles read the part.
 #[tokio::test]
 async fn a_fork_gives_one_role_its_own_copy_in_place_and_leaves_the_others_on_the_shared_part() {
     let a = api();
@@ -397,7 +412,14 @@ async fn a_fork_gives_one_role_its_own_copy_in_place_and_leaves_the_others_on_th
     assert_eq!(worker["role"], json!("worker"));
     assert_eq!(
         ids(&worker["stack"], "part"),
-        ["common", "merge-worker", "worker"]
+        [
+            "common",
+            "peers",
+            "delivery-basics",
+            "delegate-to-omp",
+            "merge-worker",
+            "worker"
+        ]
     );
     assert_eq!(worker["stackEdited"], json!(true));
     let copy = a.get("/parts/merge-worker").await;
@@ -446,32 +468,29 @@ async fn a_promoted_rule_moves_into_a_new_shared_part_the_chosen_roles_read() {
             Method::POST,
             "/parts",
             Some(json!({
-                "id": "delivery-basics",
-                "title": "Delivery basics",
+                "id": "house-rules",
+                "title": "House rules",
                 "roles": [{ "role": "worker", "position": 3 }, { "role": "reviewer", "position": 3 }],
-                "from": { "part": "worker", "rules": ["speed-over-history"] },
+                "from": { "part": "worker", "rules": ["agent-native-code"] },
                 "confirm": confirm,
             })),
         )
         .await;
-    assert_eq!(made["part"], json!("delivery-basics"));
-    let part = a.get("/parts/delivery-basics").await;
-    assert_eq!(ids(&part["rules"], "id"), ["speed-over-history"]);
+    assert_eq!(made["part"], json!("house-rules"));
+    let part = a.get("/parts/house-rules").await;
+    assert_eq!(ids(&part["rules"], "id"), ["agent-native-code"]);
     assert_eq!(part["rules"][0]["origin"], json!("workspace"));
     assert_eq!(ids(&part["part"]["usedBy"], "role"), ["worker", "reviewer"]);
-    let source = a.rule("worker", "speed-over-history").await;
+    let source = a.rule("worker", "agent-native-code").await;
     assert_eq!(source["active"], json!(false));
     assert_eq!(source["origin"], json!("repo"));
     let reviewer = a.assembly("reviewer").await;
     assert!(
-        reviewer.contains("<rule id=\"speed-over-history\">"),
+        reviewer.contains("<rule id=\"agent-native-code\">"),
         "{reviewer}"
     );
     let worker = a.assembly("worker").await;
-    assert_eq!(
-        worker.matches("<rule id=\"speed-over-history\">").count(),
-        1
-    );
+    assert_eq!(worker.matches("<rule id=\"agent-native-code\">").count(), 1);
 
     let empty = a
         .ok(
@@ -504,7 +523,7 @@ async fn a_promoted_rule_moves_into_a_new_shared_part_the_chosen_roles_read() {
     assert_eq!(gone["part"], json!("house"));
     assert_eq!(
         ids(&a.get("/roles").await["roles"][5]["stack"], "part"),
-        ["common", "merge", "sweeper"]
+        ["common", "merge", "peers", "sweeper"]
     );
     let again = a.call(Method::GET, "/parts/house", None).await;
     assert_eq!(again.status, StatusCode::NOT_FOUND, "{}", again.text);
@@ -587,6 +606,7 @@ async fn a_stack_switches_a_common_rule_off_for_one_role_and_resets_to_the_shipp
     let stack = json!([
         { "part": "common", "disabledRules": ["voice"] },
         { "part": "merge" },
+        { "part": "peers" },
         { "part": "sweeper" },
     ]);
     let blast = a
@@ -617,7 +637,7 @@ async fn a_stack_switches_a_common_rule_off_for_one_role_and_resets_to_the_shipp
             Method::PUT,
             "/roles/sweeper/stack",
             Some(json!({
-                "includes": [{ "part": "common", "disabledRules": ["session"] }, { "part": "merge" }, { "part": "sweeper" }],
+                "includes": [{ "part": "common", "disabledRules": ["session"] }, { "part": "merge" }, { "part": "peers" }, { "part": "sweeper" }],
                 "confirm": { "revision": 1, "roles": ["sweeper"] },
             })),
         )
@@ -716,7 +736,7 @@ async fn a_roles_generated_texts_are_listed_in_reading_order_and_read_only() {
     assert_eq!(worker["generated"][2]["at"], json!({ "at": "first" }));
     assert_eq!(
         worker["generated"][3]["at"],
-        json!({ "at": "rule", "part": "worker", "rule": "peers" })
+        json!({ "at": "rule", "part": "peers", "rule": "peers" })
     );
     assert_eq!(
         ids(&role("lead")["generated"], "what"),
@@ -766,7 +786,7 @@ async fn a_roles_generated_texts_are_listed_in_reading_order_and_read_only() {
         "a setting's text names what edits it"
     );
 
-    assert_eq!(a.rule("worker", "peers").await["generated"], json!("peers"));
+    assert_eq!(a.rule("peers", "peers").await["generated"], json!("peers"));
     assert!(a.rule("worker", "ask").await["generated"].is_null());
     let summaries = a.get("/parts").await;
     let counts = |id: &str| {
@@ -778,7 +798,32 @@ async fn a_roles_generated_texts_are_listed_in_reading_order_and_read_only() {
             .unwrap()["counts"]["generated"]
             .clone()
     };
-    assert_eq!((counts("worker"), counts("merge")), (json!(1), json!(0)));
+    assert_eq!(
+        (counts("peers"), counts("worker"), counts("merge")),
+        (json!(1), json!(0), json!(0))
+    );
+
+    let peers_confirm = a
+        .confirm(
+            "peers",
+            json!({ "op": "addRule", "id": "house-style", "text": "Write short." }),
+        )
+        .await;
+    let res = a
+        .call(
+            Method::PUT,
+            "/parts/peers/rules/peers",
+            Some(json!({ "active": false, "confirm": peers_confirm })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", res.text);
+    assert!(
+        res.error()
+            .contains("rule `peers` of part `peers` holds overlord's generated peers text"),
+        "{}",
+        res.error()
+    );
+    assert_eq!(a.get("/parts/peers").await["part"]["revision"], json!(0));
 
     let confirm = a
         .confirm(
@@ -787,12 +832,6 @@ async fn a_roles_generated_texts_are_listed_in_reading_order_and_read_only() {
         )
         .await;
     for (method, path, body, said) in [
-        (
-            Method::PUT,
-            "/parts/worker/rules/peers",
-            json!({ "active": false }),
-            "rule `peers` of part `worker` holds overlord's generated peers text",
-        ),
         (
             Method::PUT,
             "/parts/worker/rules/ask",
@@ -839,7 +878,10 @@ async fn a_roles_generated_texts_are_listed_in_reading_order_and_read_only() {
                 "includes": [
                     { "part": "common" },
                     { "part": "merge" },
-                    { "part": "worker", "disabledRules": ["peers"] },
+                    { "part": "peers", "disabledRules": ["peers"] },
+                    { "part": "delivery-basics" },
+                    { "part": "delegate-to-omp" },
+                    { "part": "worker" },
                 ],
                 "confirm": { "revision": 0, "roles": ["worker"] },
             })),
@@ -848,7 +890,7 @@ async fn a_roles_generated_texts_are_listed_in_reading_order_and_read_only() {
     assert_eq!(off.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", off.text);
     assert!(
         off.error().contains(
-            "rule `peers` of part `worker` holds overlord's generated peers text: the worker stack cannot switch it off"
+            "rule `peers` of part `peers` holds overlord's generated peers text: the worker stack cannot switch it off"
         ),
         "{}",
         off.error()
@@ -858,7 +900,13 @@ async fn a_roles_generated_texts_are_listed_in_reading_order_and_read_only() {
             Method::PUT,
             "/roles/worker/stack",
             Some(json!({
-                "includes": [{ "part": "common" }, { "part": "merge" }],
+                "includes": [
+                    { "part": "common" },
+                    { "part": "merge" },
+                    { "part": "delivery-basics" },
+                    { "part": "delegate-to-omp" },
+                    { "part": "worker" },
+                ],
                 "confirm": { "revision": 0, "roles": ["worker"] },
             })),
         )
@@ -872,21 +920,24 @@ async fn a_roles_generated_texts_are_listed_in_reading_order_and_read_only() {
     assert!(
         dropped
             .error()
-            .contains("rule `peers` of part `worker` holds overlord's generated peers text"),
+            .contains("rule `peers` of part `peers` holds overlord's generated peers text"),
         "{}",
         dropped.error()
     );
 }
 
-/// A worker stack that switched the peers rule off before it became read-only stays as it is: the worker's other rules
-/// and its stack are still edited, and only a new switch-off is refused.
+/// A worker stack that switched the peers rule (part `peers`) off before it became read-only stays as it is: the worker's
+/// other rules and its stack are still edited, and only a new switch-off is refused.
 #[tokio::test]
 async fn a_stack_saved_with_peers_off_keeps_working_and_only_a_new_switch_off_is_refused() {
     let a = api();
     let saved = json!([
         { "part": "common", "disabledRules": [] },
         { "part": "merge", "disabledRules": [] },
-        { "part": "worker", "disabledRules": ["peers"] },
+        { "part": "peers", "disabledRules": ["peers"] },
+        { "part": "delivery-basics", "disabledRules": [] },
+        { "part": "delegate-to-omp", "disabledRules": [] },
+        { "part": "worker", "disabledRules": [] },
     ]);
     a.f.open_db()
         .conn()
@@ -899,7 +950,7 @@ async fn a_stack_saved_with_peers_off_keeps_working_and_only_a_new_switch_off_is
     let rule = a
         .ok(
             Method::PUT,
-            "/parts/worker/rules/speed-over-history",
+            "/parts/worker/rules/memory",
             Some(json!({ "text": "Only {{ MAIN }} merges.", "confirm": { "revision": 0, "roles": ["worker"] } })),
         )
         .await;
@@ -920,7 +971,14 @@ async fn a_stack_saved_with_peers_off_keeps_working_and_only_a_new_switch_off_is
         Some(json!({ "includes": kept, "confirm": confirm })),
     )
     .await;
-    let shipped = json!([{ "part": "common" }, { "part": "merge" }, { "part": "worker" }]);
+    let shipped = json!([
+        { "part": "common" },
+        { "part": "merge" },
+        { "part": "peers" },
+        { "part": "delivery-basics" },
+        { "part": "delegate-to-omp" },
+        { "part": "worker" },
+    ]);
     let reset = a
         .ok(
             Method::POST,
@@ -934,7 +992,7 @@ async fn a_stack_saved_with_peers_off_keeps_working_and_only_a_new_switch_off_is
     );
 }
 
-/// A workspace edit of the peers rule saved before it became read-only, as part `worker`'s layer and its revision 1.
+/// A workspace edit of the peers rule saved before it became read-only, as part `peers`'s layer and its revision 1.
 fn legacy_peers_edit(a: &Api) {
     use overlord_core::prompt_layer::{Layer, Origin, Place, RuleLayer};
     let row = RuleLayer {
@@ -953,7 +1011,7 @@ fn legacy_peers_edit(a: &Api) {
     let db = a.f.open_db();
     db.conn()
         .execute(
-            "INSERT INTO part_rules (workspace, part, id, origin, text, active, set_ts) VALUES (?, 'worker', 'peers', 'repo', ?, 1, ?)",
+            "INSERT INTO part_rules (workspace, part, id, origin, text, active, set_ts) VALUES (?, 'peers', 'peers', 'repo', ?, 1, ?)",
             rusqlite::params![KEY, row.text, T0],
         )
         .unwrap();
@@ -963,7 +1021,7 @@ fn legacy_peers_edit(a: &Api) {
     };
     db.conn()
         .execute(
-            "INSERT INTO part_revisions (workspace, part, rev, snapshot, by, ts) VALUES (?, 'worker', 1, ?, 'user', ?)",
+            "INSERT INTO part_revisions (workspace, part, rev, snapshot, by, ts) VALUES (?, 'peers', 1, ?, 'user', ?)",
             rusqlite::params![KEY, serde_json::to_string(&layer).unwrap(), T0],
         )
         .unwrap();
@@ -975,11 +1033,16 @@ fn legacy_peers_edit(a: &Api) {
 async fn a_peers_edit_saved_before_stays_until_deleted_and_no_restore_brings_it_back() {
     let a = api();
     legacy_peers_edit(&a);
-    let confirm = |revision: i64| json!({ "revision": revision, "roles": ["worker"] });
+    let confirm = |revision: i64| {
+        json!({
+            "revision": revision,
+            "roles": ["worker", "documentalist", "reviewer", "orchestrator", "sweeper"],
+        })
+    };
     let added = a
         .ok(
             Method::POST,
-            "/parts/worker/rules",
+            "/parts/peers/rules",
             Some(json!({ "id": "house-style", "text": "Write short.", "confirm": confirm(1) })),
         )
         .await;
@@ -987,7 +1050,7 @@ async fn a_peers_edit_saved_before_stays_until_deleted_and_no_restore_brings_it_
     let changed = a
         .call(
             Method::PUT,
-            "/parts/worker/rules/peers",
+            "/parts/peers/rules/peers",
             Some(json!({ "text": "{{ PEERS_START }}\nNew edit.", "confirm": confirm(2) })),
         )
         .await;
@@ -1007,7 +1070,7 @@ async fn a_peers_edit_saved_before_stays_until_deleted_and_no_restore_brings_it_
     let deleted = a
         .ok(
             Method::DELETE,
-            "/parts/worker/rules/peers",
+            "/parts/peers/rules/peers",
             Some(json!({ "confirm": confirm(2) })),
         )
         .await;
@@ -1016,7 +1079,7 @@ async fn a_peers_edit_saved_before_stays_until_deleted_and_no_restore_brings_it_
     let restored = a
         .call(
             Method::POST,
-            "/parts/worker/restore",
+            "/parts/peers/restore",
             Some(json!({ "rev": 1, "confirm": confirm(3) })),
         )
         .await;
@@ -1033,7 +1096,7 @@ async fn a_peers_edit_saved_before_stays_until_deleted_and_no_restore_brings_it_
         "{}",
         restored.error()
     );
-    assert_eq!(a.get("/parts/worker").await["part"]["revision"], json!(3));
+    assert_eq!(a.get("/parts/peers").await["part"]["revision"], json!(3));
 }
 
 /// One role whose prompt does not render (a workspace text written around the checks) leaves the roles list whole: that

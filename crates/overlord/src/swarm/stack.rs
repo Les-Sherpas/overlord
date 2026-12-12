@@ -3,13 +3,16 @@
 //! The shipped stacks (the binary's default, `shipped_stack`):
 //!
 //! ```text
-//! Main session   Common → Lead System → Lead Personality
-//! Worker         Common → Merge → Worker
-//! Documentalist  Common → Documentalist
-//! Reviewer       Common → Merge → Reviewer
-//! Orchestrator   Common → Merge → Orchestrator
-//! Sweeper        Common → Merge → Sweeper
+//! Main session   Common → Delegate to omp → Lead System → Lead Personality
+//! Worker         Common → Merge → Peers → Delivery basics → Delegate to omp → Worker
+//! Documentalist  Common → Peers → Documentalist
+//! Reviewer       Common → Merge → Peers → Delivery basics → Reviewer
+//! Orchestrator   Common → Merge → Peers → Delivery basics → Orchestrator
+//! Sweeper        Common → Merge → Peers → Sweeper
 //! ```
+//!
+//! Each rule a part cites by id (``rule `gate` ``) is one its readers' stacks hold: Delivery basics is shared so the
+//! merge procedure's and the orchestrator's citations of its rules resolve, Delegate to omp so the Lead System's does.
 //!
 //! A workspace may set its own (`role_stacks`); without a row a role reads the shipped one. A session's prompt file is
 //! the fixed section, then each part of its stack rendered with the one value set (`brief::prompt_values`), one line
@@ -36,8 +39,8 @@ use serde::{Deserialize, Serialize};
 use crate::profile::{LEAD_PERSONALITY_PROMPT_ID, Profile};
 use crate::swarm::brief::{PromptFields, prompt_values};
 use crate::swarm::parts::{
-    COMMON, IDENTITY_RULE, Kind, MERGE, Part, Scope, effective_doc, effective_prose, part,
-    rule_places_peers,
+    COMMON, DELEGATE_TO_OMP, DELIVERY_BASICS, IDENTITY_RULE, Kind, MERGE, PEERS, Part, Scope,
+    effective_doc, effective_prose, part, rule_places_peers,
 };
 use crate::swarm::rules::digest;
 
@@ -59,25 +62,27 @@ impl Include {
     }
 }
 
-/// The stack the binary ships for `role`: Common, the merge procedure but for the main session and a documentalist
-/// (the main session never merges, a documentalist never opens the delivery cycle), then the role's own parts.
+/// The stack the binary ships for `role`: Common, the shared parts the role reads, then the role's own parts. The main
+/// session never merges and a documentalist never opens the delivery cycle: neither reads the merge procedure or
+/// delivery basics; the sweeper opens no pull request and reads no delivery basics; the main session's peers are its
+/// Lead System's.
 pub fn shipped_stack(role: Profile) -> Vec<Include> {
-    let mut stack = vec![Include::of(COMMON)];
-    match role {
-        Profile::Lead => {
-            stack.extend([
-                Include::of(Profile::Lead.prompt_id()),
-                Include::of(LEAD_PERSONALITY_PROMPT_ID),
-            ]);
-            return stack;
-        }
-        Profile::Documentalist => {}
-        Profile::Worker | Profile::Reviewer | Profile::Orchestrator | Profile::Sweeper => {
-            stack.push(Include::of(MERGE));
-        }
-    }
-    stack.push(Include::of(role.prompt_id()));
-    stack
+    let shared: &[&str] = match role {
+        Profile::Lead => &[DELEGATE_TO_OMP],
+        Profile::Worker => &[MERGE, PEERS, DELIVERY_BASICS, DELEGATE_TO_OMP],
+        Profile::Documentalist => &[PEERS],
+        Profile::Reviewer | Profile::Orchestrator => &[MERGE, PEERS, DELIVERY_BASICS],
+        Profile::Sweeper => &[MERGE, PEERS],
+    };
+    let own: &[&str] = match role {
+        Profile::Lead => &[Profile::Lead.prompt_id(), LEAD_PERSONALITY_PROMPT_ID],
+        _ => &[role.prompt_id()],
+    };
+    std::iter::once(COMMON)
+        .chain(shared.iter().copied())
+        .chain(own.iter().copied())
+        .map(Include::of)
+        .collect()
 }
 
 /// The role a session reads the stack of: the main session's is the Lead's, a bare session's the worker's.
@@ -729,8 +734,8 @@ mod tests {
     use overlord_db::{Db, testdb};
 
     use super::{
-        Include, PartChange, RenderedPart, brief_text, check_part_change, check_stack, readers_of,
-        role_stack, session_text, shipped_stack,
+        Include, PartChange, ProblemKind, RenderedPart, brief_text, check_part_change, check_stack,
+        readers_of, role_stack, session_text, shipped_stack, stack_problems,
     };
     use crate::profile::Profile;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
@@ -771,15 +776,35 @@ mod tests {
         }
         assert_eq!(
             ids(&shipped_stack(Profile::Lead)),
-            ["common", "lead-system", "lead-personality"]
+            [
+                "common",
+                "delegate-to-omp",
+                "lead-system",
+                "lead-personality"
+            ]
+        );
+        assert_eq!(
+            ids(&shipped_stack(Profile::Worker)),
+            [
+                "common",
+                "merge",
+                "peers",
+                "delivery-basics",
+                "delegate-to-omp",
+                "worker"
+            ]
         );
         assert_eq!(
             ids(&shipped_stack(Profile::Documentalist)),
-            ["common", "documentalist"]
+            ["common", "peers", "documentalist"]
+        );
+        assert_eq!(
+            ids(&shipped_stack(Profile::Reviewer)),
+            ["common", "merge", "peers", "delivery-basics", "reviewer"]
         );
         assert_eq!(
             ids(&shipped_stack(Profile::Sweeper)),
-            ["common", "merge", "sweeper"]
+            ["common", "merge", "peers", "sweeper"]
         );
         assert_eq!(
             readers_of(&db, KEY, "merge").unwrap(),
@@ -790,6 +815,35 @@ mod tests {
                 Profile::Sweeper
             ]
         );
+    }
+
+    /// A rule a shipped part cites by id is one its reader's stack reads: the shared parts carry the worker's rules the
+    /// merge procedure, the orchestrator and the Lead System cite. Left: the merge procedure's citations of Delivery
+    /// basics for the sweeper, which reads no delivery basics, and the Lead System's pointer at the worker's `ask`.
+    #[test]
+    fn every_shipped_stack_reads_the_rules_its_parts_cite() {
+        let db = world();
+        for role in Profile::ALL {
+            let dangling: Vec<String> = stack_problems(&db, KEY, role, &shipped_stack(role))
+                .unwrap()
+                .into_iter()
+                .map(|p| {
+                    assert_eq!(p.kind(), ProblemKind::DanglingRef, "{role}: {}", p.detail);
+                    p.detail
+                })
+                .collect();
+            let expected: &[&str] = match role {
+                Profile::Lead => {
+                    &["part `lead-system` cites rule `ask`, which the lead stack does not read"]
+                }
+                Profile::Sweeper => &[
+                    "part `merge` cites rule `gate`, which the sweeper stack does not read",
+                    "part `merge` cites rule `pr-titles`, which the sweeper stack does not read",
+                ],
+                _ => &[],
+            };
+            assert_eq!(dangling, expected, "{role}");
+        }
     }
 
     #[test]

@@ -1,0 +1,5 @@
+[[rule]]
+id = "peers"
+text = '''
+{{ PEERS_START }}
+'''

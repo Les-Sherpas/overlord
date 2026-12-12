@@ -184,7 +184,8 @@ pub enum PartOp {
     },
     /// A shipped part as shipped: its layer emptied, as a new revision.
     Reset,
-    /// A copy of a shared part, local to `role`, which reads it in the part's place.
+    /// A copy of a shared part, local to `role`, which reads it right before its own parts: in the part's place when the
+    /// part was read there.
     Fork {
         role: Profile,
     },
@@ -642,12 +643,21 @@ fn fork(db: &Db, key: &str, p: &Part, role: Profile, by: &By<'_>) -> Result<Done
         str::to_owned,
     );
     let revision = save_layer(db, key, &id, &layer, by.by, Some(&note), by.now)?;
-    if let Some(inc) = stack.get_mut(at) {
-        *inc = Include {
+    stack.remove(at);
+    let own = stack
+        .iter()
+        .map(|i| part(db, key, &i.part).map(|q| q.own_of(role)))
+        .collect::<Result<Vec<bool>, Error>>()?;
+    // The copy is the role's own: it joins the role's own parts, so the brief stays one text. A shared part read right
+    // before them is copied in place.
+    let to = own.iter().position(|o| *o).unwrap_or(at);
+    stack.insert(
+        to,
+        Include {
             part: id.clone(),
             disabled_rules: Vec::new(),
-        };
-    }
+        },
+    );
     save_stack(db, key, role, Some(&stack), by.by, by.now)?;
     Ok(Done { part: id, revision })
 }
@@ -1279,7 +1289,11 @@ mod tests {
     fn a_rule_switched_off_that_another_part_cites_warns_of_a_dangling_reference() {
         let db = world();
         let mut stack = role_stack(&db, KEY, Profile::Worker).unwrap();
-        stack[2].disabled_rules = vec!["gate".into()];
+        let at = stack
+            .iter()
+            .position(|i| i.part == "delivery-basics")
+            .unwrap();
+        stack[at].disabled_rules = vec!["gate".into()];
         let blast = preview_stack(&db, KEY, Profile::Worker, Some(&stack), &BY).unwrap();
         let dangling: Vec<_> = blast
             .problems
@@ -1415,14 +1429,14 @@ mod tests {
                 id: "after".into(),
                 title: "After".into(),
                 kind: Kind::Ruled,
-                roles: vec![(Profile::Worker, 4)],
+                roles: vec![(Profile::Worker, 7)],
             },
             &BY,
         )
         .unwrap();
         let mut stack = role_stack(&db, KEY, Profile::Worker).unwrap();
-        assert_eq!(stack[3].part, "after");
-        stack[3].disabled_rules = vec!["nope".into()];
+        assert_eq!(stack[6].part, "after");
+        stack[6].disabled_rules = vec!["nope".into()];
         save_stack(&db, KEY, Profile::Worker, Some(&stack), "test", T0).unwrap();
         let said = "rule `slot-roles` is in part `merge` and in part `worker`, both in the worker stack: a rule id \
                     names one rule of a session's prompt, so give one of them another id";

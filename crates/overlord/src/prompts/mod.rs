@@ -23,8 +23,9 @@ use overlord_db::Db;
 
 use crate::profile::{LEAD_PERSONALITY_PROMPT_ID, Profile};
 use crate::swarm::brief::{
-    BRIEF_TEMPLATE, COMMON_TEMPLATE, DOCUMENTALIST_TEMPLATE, LEAD_PERSONALITY_TEMPLATE,
-    LEAD_SYSTEM_TEMPLATE, MERGE_TEMPLATE, PromptFields, profile_brief_template, prompt_values,
+    BRIEF_TEMPLATE, COMMON_TEMPLATE, DELEGATE_TO_OMP_TEMPLATE, DELIVERY_BASICS_TEMPLATE,
+    DOCUMENTALIST_TEMPLATE, LEAD_PERSONALITY_TEMPLATE, LEAD_SYSTEM_TEMPLATE, MERGE_TEMPLATE,
+    PEERS_TEMPLATE, PromptFields, profile_brief_template, prompt_values,
 };
 use crate::swarm::parts::part;
 use crate::swarm::stack::role_stack;
@@ -152,7 +153,7 @@ const STACK_PLACEHOLDERS: &[Placeholder] = &[
     ),
 ];
 
-const PROFILE_REQUIRED: &[&str] = &["KEY", "MAIN", "PEERS_START"];
+const PROFILE_REQUIRED: &[&str] = &["KEY", "MAIN"];
 
 /// Every prompt the binary ships, in the order Settings lists them.
 pub const DEFS: &[PromptDef] = &[
@@ -175,6 +176,45 @@ pub const DEFS: &[PromptDef] = &[
         summary: "Who orders a merge slot, who calls it, and the steps from the order to the merge.",
         kind: Kind::Template,
         default: MERGE_TEMPLATE,
+        placeholders: STACK_PLACEHOLDERS,
+        required: &[],
+        words: true,
+        reach: Reach::Briefs,
+        sample: sample_stack,
+        ruled: true,
+    },
+    PromptDef {
+        id: "peers",
+        title: "Peers",
+        summary: "How a session reaches its overlord verbs and the other sessions, whom it may message, how notices reach it, its name and, for a ticket session, how its tickets reach it. Overlord writes it; every session but the main one reads it.",
+        kind: Kind::Template,
+        default: PEERS_TEMPLATE,
+        placeholders: STACK_PLACEHOLDERS,
+        required: &["PEERS_START"],
+        words: true,
+        reach: Reach::Briefs,
+        sample: sample_stack,
+        ruled: true,
+    },
+    PromptDef {
+        id: "delivery-basics",
+        title: "Delivery basics",
+        summary: "What every pull request is held to: the local gate, the Conventional Commit title, and code over history. The worker follows it; the reviewer and the orchestrator hold pull requests to it.",
+        kind: Kind::Template,
+        default: DELIVERY_BASICS_TEMPLATE,
+        placeholders: STACK_PLACEHOLDERS,
+        required: &[],
+        words: true,
+        reach: Reach::Briefs,
+        sample: sample_stack,
+        ruled: true,
+    },
+    PromptDef {
+        id: "delegate-to-omp",
+        title: "Delegate to omp",
+        summary: "What Overlord leaves to omp and builds only where omp cannot. Read by the main session and the worker.",
+        kind: Kind::Template,
+        default: DELEGATE_TO_OMP_TEMPLATE,
         placeholders: STACK_PLACEHOLDERS,
         required: &[],
         words: true,
@@ -211,11 +251,11 @@ pub const DEFS: &[PromptDef] = &[
     PromptDef {
         id: "worker",
         title: "Worker",
-        summary: "A worker session's rules: the other sessions, its tickets, its worktree, how it merges and what it never does.",
+        summary: "A worker session's own rules: its tickets, its worktree, how it merges and what it never does.",
         kind: Kind::Template,
         default: BRIEF_TEMPLATE,
         placeholders: STACK_PLACEHOLDERS,
-        required: &["MAIN", "PEERS_START"],
+        required: &["MAIN"],
         words: true,
         reach: Reach::Briefs,
         sample: sample_stack,
@@ -228,7 +268,7 @@ pub const DEFS: &[PromptDef] = &[
         kind: Kind::Template,
         default: DOCUMENTALIST_TEMPLATE,
         placeholders: STACK_PLACEHOLDERS,
-        required: &["MAIN", "PEERS_START"],
+        required: &["MAIN"],
         words: true,
         reach: Reach::Briefs,
         sample: sample_stack,
@@ -1073,12 +1113,13 @@ mod tests {
         assert_eq!(
             count("worker"),
             Some(RuleCount {
-                total: 15,
+                total: 10,
                 with_example_pair: 1
             })
         );
         assert_eq!(count("common").map(|c| c.total), Some(3));
-        assert_eq!(count("reviewer").map(|c| c.total), Some(6));
+        assert_eq!(count("reviewer").map(|c| c.total), Some(5));
+        assert_eq!(count("delivery-basics").map(|c| c.total), Some(3));
         assert_eq!(count("lead-personality"), None);
         assert_eq!(count("voice"), None);
         assert_eq!(super::def("worker").unwrap().rule_count("not toml ["), None);

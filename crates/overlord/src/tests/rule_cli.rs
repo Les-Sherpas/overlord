@@ -696,15 +696,16 @@ fn list_and_show_read_the_briefs_rules() {
         merge,
         json!({ "added": false, "amended": false, "base_moved": false, "file": "worker.toml", "id": "merge" })
     );
-    let raw = c.run(MAIN, "show", &["--id", "peers", "--raw"]).json();
+    let raw = c.run(MAIN, "show", &["--id", "ask", "--raw"]).json();
     assert!(
-        raw["text"].as_str().unwrap().contains("{{ PEERS_START }}"),
+        raw["text"].as_str().unwrap().contains("{{ t_ticket }}"),
         "{raw}"
     );
     assert_eq!(raw["raw"], json!(true));
-    let shown = c.run(MAIN, "show", &["--id", "peers"]).json();
+    let shown = c.run(MAIN, "show", &["--id", "ask"]).json();
+    let shown = shown["text"].as_str().unwrap();
     assert!(
-        shown["text"].as_str().unwrap().contains("You are Agent"),
+        shown.contains("ABSOLUTE RULE") && !shown.contains("{{"),
         "{shown}"
     );
     let missing = c.run(MAIN, "show", &["--id", "nope"]);
@@ -753,15 +754,19 @@ fn set_is_the_mains_rebriefs_once_and_clear_goes_back() {
     assert_eq!(cleared["version"], json!(3));
 }
 
-/// `rule set` writes through the same guard as Settings: the peers rule is overlord's and read-only, and no new rule
-/// places its text.
+/// `rule set` writes through the same guard as Settings: the peers rule is overlord's and read-only (part `peers`, which
+/// `rule set`, on the worker's part, does not edit), and no new rule places its text.
 #[test]
 fn set_refuses_the_peers_rule_and_a_new_rule_placing_its_text() {
     let c = Cli::new();
     for (args, said) in [
         (
             &["--id", "peers", "--text", "{{ PEERS_START }}\nEdited."][..],
-            "rule `peers` of part `worker` holds overlord's generated peers text",
+            "`peers` is no repo rule",
+        ),
+        (
+            &["--new", "--id", "peers", "--text", "Edited."][..],
+            "rule `peers` is in part `peers` and in part `worker`",
         ),
         (
             &["--new", "--id", "relay", "--text", "{{ PEERS_START }}"][..],
@@ -773,14 +778,13 @@ fn set_refuses_the_peers_rule_and_a_new_rule_placing_its_text() {
         let out = format!("{}{}", refused.out, refused.err);
         assert!(out.contains(said), "{said}: {out}");
     }
-    let row = c.run(MAIN, "list", &[]).json()["rules"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["id"] == "peers")
-        .unwrap()
-        .clone();
-    assert_eq!(row["amended"], json!(false));
+    assert!(
+        !c.run(MAIN, "list", &[]).json()["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "peers" || r["id"] == "relay")
+    );
 }
 
 /// A worker stack that switched the peers rule off before it became read-only does not stop `rule set` on the worker's
@@ -791,7 +795,10 @@ fn set_still_amends_a_rule_of_a_stack_saved_with_peers_off() {
     let saved = json!([
         { "part": "common", "disabledRules": [] },
         { "part": "merge", "disabledRules": [] },
-        { "part": "worker", "disabledRules": ["peers"] },
+        { "part": "peers", "disabledRules": ["peers"] },
+        { "part": "delivery-basics", "disabledRules": [] },
+        { "part": "delegate-to-omp", "disabledRules": [] },
+        { "part": "worker", "disabledRules": [] },
     ]);
     open_db(&c.world)
         .conn()

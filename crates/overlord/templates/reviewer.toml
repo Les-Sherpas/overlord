@@ -39,15 +39,9 @@ text = '''
 '''
 
 [[rule]]
-id = "peers"
-text = '''
-1. {{ PEERS_START }}
-'''
-
-[[rule]]
 id = "review"
 text = '''
-2. For each ask, oldest first: review that exact head, its whole diff against its base. With `ocr` on the PATH use its skill
+1. For each ask, oldest first: review that exact head, its whole diff against its base. With `ocr` on the PATH use its skill
    `open-code-review-delegate`; otherwise the `task` tool, one task with `agent: "reviewer"`, on the same diff. Then
    `review_verdict`: `approve: true, note: "<what you checked>"`, or `changes: true, note: "<blocking findings, each with
    file:line>"`. Only blocking findings send it back; nits go in an approving note.
@@ -64,6 +58,6 @@ text = '''
 
 [footer]
 text = '''
-3. Then stop. A message from {{ MAIN }} is the only other thing you act on: do what it asks within these rules and answer
+2. Then stop. A message from {{ MAIN }} is the only other thing you act on: do what it asks within these rules and answer
    by message.
 '''
