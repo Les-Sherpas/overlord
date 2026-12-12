@@ -154,8 +154,8 @@ impl Pin {
     }
 
     /// `plugins=` (omp's row): the first Les-Sherpas omp whose `omp plugin … --json` answers
-    /// `plugin-marketplace.schema.json` v1, named when Settings → Plugins refuses an omp without it. A semver with its
-    /// pre-release (`19.4.9-spare.5`).
+    /// `plugin-marketplace.schema.json` v1, named when Settings → Marketplaces or Settings → Plugins refuses an omp without
+    /// it. A semver with its pre-release (`19.4.9-spare.5`).
     pub fn plugins(&self) -> Option<&str> {
         self.attr("plugins")
     }
