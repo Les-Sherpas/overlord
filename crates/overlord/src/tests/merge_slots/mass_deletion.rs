@@ -159,3 +159,35 @@ fn a_mass_deletion_the_main_session_allows_is_marked_ready_called_and_merged() {
     assert_eq!(called.code, 0, "{}{}", called.out, called.err);
     assert_eq!(merge_head(&s, ANN, HEAD2), None);
 }
+
+#[test]
+fn the_merge_guard_refuses_a_head_that_is_no_commit_sha_before_reading_github() {
+    let s = Suite::new();
+    let slot = s.ready("fix-one", 10, SHA, &[]);
+    assert_eq!(s.approve(MAIN, SHA).code, 0);
+    assert_eq!(s.call(slot).code, 0);
+    let long = "a".repeat(41);
+    for head in ["../../contents", "abc12", long.as_str(), "1234567g"] {
+        let argv = [
+            "guard",
+            "merge-head",
+            "--project",
+            KEY,
+            "--repo",
+            REPO,
+            "--pr",
+            "10",
+            "--head",
+            head,
+        ];
+        let ran = s.post_verb(ANN, &argv, "/work/checkout", None);
+        assert_eq!(ran.code, 1, "{head}: {}{}", ran.out, ran.err);
+        assert_eq!(
+            ran.error(),
+            format!(
+                "guard merge-head: --head {head:?} is no commit sha: give 7 to 40 hex digits, as \
+                 --match-head-commit pins"
+            )
+        );
+    }
+}
