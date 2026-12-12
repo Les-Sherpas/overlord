@@ -1,0 +1,135 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+//! The node's loop on the fake session host (`rpc::fake`): a frame slow to run holds neither the poll nor the stop.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use overlord_core::clock::FakeClock;
+use overlord_node_proto::session::SpawnSpec;
+use overlord_node_proto::{Body, EventBody, Frame, FrameId, NodeId, SpawnBody};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+use super::{FrameSource, POLL_EVERY, serve};
+use crate::node::session::{NodeSessions, Outgoing};
+use crate::node::uplink::OutboxFull;
+use crate::rpc::fake::{FakeHost, FakeRpc};
+
+impl FrameSource for UnboundedReceiver<Frame> {
+    fn next_frame(&mut self) -> impl Future<Output = Option<Frame>> + Send {
+        self.recv()
+    }
+}
+
+/// What the node sent the central, in order.
+#[derive(Debug, Default)]
+struct Sent(Mutex<Vec<Body>>);
+
+impl Outgoing for Sent {
+    fn send(&self, body: Body) -> Result<u64, OutboxFull> {
+        let mut sent = self.0.lock().unwrap();
+        sent.push(body);
+        Ok(u64::try_from(sent.len()).unwrap())
+    }
+}
+
+impl Sent {
+    /// The sessions the node sent an event of.
+    fn sessions(&self) -> Vec<String> {
+        let mut sessions: Vec<String> = self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|body| match body {
+                Body::Event(EventBody { session, .. }) => Some(session.clone()),
+                _ => None,
+            })
+            .collect();
+        sessions.dedup();
+        sessions
+    }
+}
+
+async fn until(mut ready: impl FnMut() -> bool) {
+    for _ in 0..1_000 {
+        if ready() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("never ready");
+}
+
+fn spawn_frame(session: &str) -> Frame {
+    let mut spec = SpawnSpec::blank(session);
+    spec.model = Some("m".to_owned());
+    Frame::new(
+        FrameId("c1".to_owned()),
+        1,
+        NodeId("nd_laptop".to_owned()),
+        Body::Spawn(SpawnBody {
+            replica: format!("folders/{}", session.to_lowercase()),
+            ticket: None,
+            spec,
+        }),
+    )
+}
+
+#[tokio::test]
+async fn a_stop_during_a_spawn_that_never_starts_ends_the_node_at_once_and_the_poll_runs_meanwhile()
+{
+    let rpc = Arc::new(Mutex::new(FakeRpc::new()));
+    rpc.lock().unwrap().hang_start = true;
+    // B: a session the node's host resumed at its start, which the poll reports.
+    rpc.lock().unwrap().child("B");
+    let clock = FakeClock::new(1_000.0);
+    let home = tempfile::tempdir().unwrap();
+    let sent = Arc::new(Sent::default());
+    let node = NodeSessions::new(
+        Arc::new(FakeHost::of(Arc::clone(&rpc))),
+        home.path().to_owned(),
+        Arc::<Sent>::clone(&sent),
+        Arc::new(clock.clone()),
+    );
+    let (frames, frames_rx) = unbounded_channel();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = {
+        let clock = clock.clone();
+        tokio::spawn(async move {
+            serve(
+                node,
+                frames_rx,
+                async {
+                    let _ = stopped.await;
+                },
+                &clock,
+            )
+            .await;
+        })
+    };
+
+    frames.send(spawn_frame("A")).unwrap();
+    until(|| rpc.lock().unwrap().calls.iter().any(|c| c == "start A")).await;
+    let reads = rpc.lock().unwrap().status_reads;
+    until(|| clock.sleepers() > 0).await;
+    clock.advance(POLL_EVERY);
+    until(|| rpc.lock().unwrap().status_reads > reads).await;
+    until(|| sent.sessions() == ["B"]).await;
+    assert_eq!(
+        sent.sessions(),
+        ["B"],
+        "the poll reported B while A's spawn runs, and left A to its spawn"
+    );
+
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), serving)
+        .await
+        .expect("SIGTERM during a spawn that never ends: the node stops at once")
+        .unwrap();
+}

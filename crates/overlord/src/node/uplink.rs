@@ -229,13 +229,21 @@ pub trait Dial: Send + Sync + fmt::Debug {
     fn dial<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Wire>;
 }
 
-/// A WebSocket to the central.
-#[derive(Debug, Default)]
-pub struct WsDial;
+/// A WebSocket to the central, pinged on `clock` ([`super::wire::node_wire`]).
+#[derive(Debug)]
+pub struct WsDial {
+    clock: Arc<dyn Clock>,
+}
+
+impl WsDial {
+    pub fn new(clock: Arc<dyn Clock>) -> WsDial {
+        WsDial { clock }
+    }
+}
 
 impl Dial for WsDial {
     fn dial<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Wire> {
-        Box::pin(super::wire::dial(url))
+        Box::pin(super::wire::dial(url, Arc::clone(&self.clock)))
     }
 }
 

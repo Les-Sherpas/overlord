@@ -325,12 +325,15 @@ mod identity {
         );
         assert!(uplink_url("c.ts.net").is_err());
         let identity = NodeIdentity::new(
-            "http://c:1",
+            "http://localhost:1",
             overlord_node_proto::NodeId("nd_1".into()),
             &generate_key().unwrap(),
         )
         .unwrap();
-        assert_eq!(identity.uplink_url().unwrap(), "ws://c:1/node/v1/uplink");
+        assert_eq!(
+            identity.uplink_url().unwrap(),
+            "ws://localhost:1/node/v1/uplink"
+        );
         let dir = tempfile::tempdir().unwrap();
         let missing = NodeIdentity::load(&dir.path().join("none.json")).unwrap_err();
         assert!(
@@ -347,6 +350,46 @@ mod identity {
                 b"not a key"
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn a_plain_http_central_is_refused_unless_it_is_on_the_loopback() {
+        for loopback in [
+            "http://127.0.0.1:7380",
+            "http://127.8.9.10",
+            "http://[::1]:7380/",
+            "http://LOCALHOST:7380",
+        ] {
+            assert!(
+                uplink_url(loopback).unwrap().starts_with("ws://"),
+                "{loopback}"
+            );
+        }
+        for remote in [
+            "http://c.ts.net",
+            "http://100.64.0.7:7380",
+            "http://[fd7a:115c:a1e0::1]:7380",
+            "http://localhost.c.ts.net",
+            "http://127.0.0.1.c.ts.net",
+            "http://127.0.0.1@c.ts.net",
+        ] {
+            let refused = uplink_url(remote).unwrap_err();
+            assert!(
+                refused.message().contains("https://"),
+                "{remote}: {}",
+                refused.message()
+            );
+        }
+        let identity = NodeIdentity::new(
+            "http://c.ts.net",
+            overlord_node_proto::NodeId("nd_1".into()),
+            &generate_key().unwrap(),
+        )
+        .unwrap();
+        assert!(
+            identity.uplink_url().is_err(),
+            "an identity enrolled over plain http elsewhere does not link"
         );
     }
 
