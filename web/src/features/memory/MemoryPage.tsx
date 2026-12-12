@@ -1,20 +1,27 @@
-import type { MemoryRow } from "@overlord/api/client/types.gen";
+import type { MemoryRow, MemoryPage as Page } from "@overlord/api/client/types.gen";
+import { MEMORY_PAGE } from "@overlord/api/memory/query";
 import type { Vocab } from "@overlord/api/vocab";
+import type { MemoryFilter } from "@overlord/core/memory/routeSearch";
 import {
+  countLine,
   excerpt,
+  filterWords,
   RANGES,
   type RangeId,
+  rowSourceLabel,
   SOURCE_ORDER,
+  scoreDetail,
   scoreLine,
   sourceLabel,
+  unavailableSentence,
 } from "@overlord/core/memory/rows";
-import { useMemoryPage } from "@overlord/core/memory/useMemoryPage";
+import { type MemoryPageModel, useMemoryPage } from "@overlord/core/memory/useMemoryPage";
 import { useNow } from "@overlord/core/now";
-import type { PanelLink } from "@overlord/core/panel/context";
-import { agoPast, LOCALE, msOf } from "@overlord/core/time";
-import { Link } from "@tanstack/react-router";
-import { BrainIcon, SearchIcon, Trash2Icon, XIcon } from "lucide-react";
-import { useState } from "react";
+import { type PanelLink, ticketLink } from "@overlord/core/panel/context";
+import { agoOrDay, LOCALE, msOf } from "@overlord/core/time";
+import { cn } from "cn";
+import { BrainIcon, SearchIcon, Trash2Icon, TriangleAlertIcon, XIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -27,49 +34,66 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { PageHeader } from "@/features/shell/PageHeader";
 import { TableEmpty } from "@/features/table/TableEmpty";
 import { WorkspacePage } from "@/features/workspace/Page";
 import { followInApp } from "@/lib/links";
 
-/** One memory row: its source and reference, when it was written, its text cut with an expander, and how it ranked. */
+/** A text control drawn at its text, hit at 44px on touch by an invisible `after` (the row above and below are never reached). */
+const TAP =
+  "relative w-fit text-xs text-muted-foreground underline-offset-4 hover:underline pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:top-1/2 pointer-coarse:after:h-11 pointer-coarse:after:min-w-11 pointer-coarse:after:-translate-y-1/2";
+
+/** A busy control stays focusable (`aria-disabled`, not `disabled`) and at full contrast, its spinner saying it works. */
+const BUSY = "aria-busy:cursor-progress aria-disabled:not-aria-busy:opacity-50";
+
+/**
+ * One memory row: its source, its task or reference, when it was written, its text cut with an expander and, for a
+ * search hit, how it ranked in words (the numbers behind a Why). A row that cannot be deleted says why behind a tap.
+ */
 function MemoryRowView({
   row,
   project,
+  vocab,
   now,
   onDelete,
+  open: go,
+  hrefOf,
 }: {
   readonly row: MemoryRow;
   readonly project: string;
+  readonly vocab: Vocab;
   readonly now: number;
   readonly onDelete: (row: MemoryRow) => void;
+  readonly open: (link: PanelLink) => void;
+  readonly hrefOf: (link: PanelLink) => string;
 }) {
   const [open, setOpen] = useState(false);
+  const [why, setWhy] = useState<"scores" | "kept" | null>(null);
   const { shown, cut } = excerpt(row.text);
   const scores = scoreLine(row);
+  const kept = row.deletable ? null : row.undeletableReason;
+  const at = msOf(row.ts);
+  const toggleWhy = (next: "scores" | "kept") => setWhy(why === next ? null : next);
+  const task = row.subject === null ? null : ticketLink(row.subject, project);
   return (
     <li className="flex flex-col gap-2 border-b px-4 py-3 last:border-b-0">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        {row.rank === null ? null : (
-          <span className="font-medium text-foreground tabular-nums">#{row.rank}</span>
-        )}
-        <Badge variant="secondary">{row.source}</Badge>
-        {row.subject === null ? null : (
-          <Link
-            className="font-mono text-foreground underline-offset-4 hover:underline"
-            search={{ project, task: row.subject }}
-            to="/tasks"
+        <Badge variant="secondary">{rowSourceLabel(row.source, vocab)}</Badge>
+        {task === null ? (
+          <span className="min-w-0 font-mono max-sm:break-all sm:truncate">{row.reference}</span>
+        ) : (
+          <a
+            className={cn(TAP, "font-mono text-foreground")}
+            href={hrefOf(task)}
+            onClick={(event) => followInApp(event, () => go(task))}
           >
             {row.subject}
-          </Link>
+          </a>
         )}
-        <span className="min-w-0 truncate font-mono">{row.reference}</span>
-        <time
-          dateTime={new Date(msOf(row.ts)).toISOString()}
-          title={new Date(msOf(row.ts)).toLocaleString(LOCALE)}
-        >
-          {agoPast(msOf(row.ts), now)}
+        <time dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString(LOCALE)}>
+          {agoOrDay(Math.min(at, now), now)}
         </time>
         <span className="ml-auto">
           {row.deletable ? (
@@ -85,46 +109,158 @@ function MemoryRowView({
           ) : null}
         </span>
       </div>
-      <p className="text-sm break-words whitespace-pre-wrap">{open ? row.text : shown}</p>
-      {cut ? (
-        <button
-          className="w-fit text-xs text-muted-foreground underline-offset-4 hover:underline"
-          onClick={() => setOpen(!open)}
-          type="button"
-        >
-          {open ? "Show less" : "Show all"}
-        </button>
+      <p className="max-w-[75ch] text-sm break-words whitespace-pre-wrap">
+        {open ? row.text : shown}
+      </p>
+      {cut || kept !== null ? (
+        <div className="flex flex-wrap gap-x-4 gap-y-1">
+          {cut ? (
+            <button
+              aria-expanded={open}
+              className={TAP}
+              onClick={() => setOpen(!open)}
+              type="button"
+            >
+              {open ? "Show less" : "Show all"}
+            </button>
+          ) : null}
+          {kept === null ? null : (
+            <button
+              aria-expanded={why === "kept"}
+              className={TAP}
+              onClick={() => toggleWhy("kept")}
+              type="button"
+            >
+              Why it stays
+            </button>
+          )}
+        </div>
       ) : null}
       {scores === null ? null : (
-        <p className="text-2xs text-muted-foreground tabular-nums">{scores}</p>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <p className="text-2xs text-muted-foreground tabular-nums">{scores}</p>
+          <button
+            aria-expanded={why === "scores"}
+            className={cn(TAP, "text-2xs")}
+            onClick={() => toggleWhy("scores")}
+            type="button"
+          >
+            Why
+          </button>
+        </div>
       )}
+      {why === "scores" ? (
+        <p className="text-2xs text-muted-foreground tabular-nums">{scoreDetail(row)}</p>
+      ) : null}
+      {why === "kept" ? <p className="text-2xs text-muted-foreground">{kept}</p> : null}
     </li>
+  );
+}
+
+/** The server's reason the page can't list, in its config terms, behind a Details tap under the plain sentence. */
+function ReasonDetails({ reason }: { readonly reason: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span className="mt-2 flex flex-col items-center gap-1">
+      <button aria-expanded={open} className={TAP} onClick={() => setOpen(!open)} type="button">
+        Details
+      </button>
+      {open ? <span className="text-xs text-subtle-foreground">{reason}</span> : null}
+    </span>
+  );
+}
+
+/** A failed read's Retry: it stays where it is, busy, while the retry runs, so focus never leaves it. */
+function RetryButton({
+  retrying,
+  onRetry,
+  size,
+}: {
+  readonly retrying: boolean;
+  readonly onRetry: () => void;
+  readonly size?: "sm";
+}) {
+  return (
+    <Button
+      aria-busy={retrying}
+      className={cn("shrink-0", BUSY)}
+      disabled={retrying}
+      focusableWhenDisabled
+      onClick={onRetry}
+      size={size}
+      variant="outline"
+    >
+      {retrying ? <Spinner aria-hidden="true" /> : null}
+      Retry
+    </Button>
+  );
+}
+
+/** Why a read failed, announced; while a retry runs it says so instead, so a failure that comes back is heard again. */
+function FailureText({
+  failure,
+  retrying,
+}: {
+  readonly failure: string;
+  readonly retrying: boolean;
+}) {
+  return (
+    <>
+      <span role="alert">{retrying ? "" : failure}</span>
+      {retrying ? <span role="status">Trying again…</span> : null}
+    </>
   );
 }
 
 /**
  * The Memory page: what the workspace's local memory holds. A search box ranks rows as `overlord memory search` does
- * (each hit shows the scores that placed it); without a search they list newest first. Sources and a time range
- * narrow either. A retained row can be deleted after a confirmation; rows indexed from a ticket, note, pin or
- * transcript show why they stay. While `memory.backend` is off or hindsight, the page says so instead of listing.
+ * (each hit says in words how it ranked); without a search they list newest first, a page at a time. Sources and a
+ * time range narrow either; the count line names those that hold. The search, sources and range are the route's
+ * `filter`, changed through `onFilter`. A retained row can be deleted after a confirmation; rows indexed from a ticket,
+ * note, pin or transcript say why they stay. While `memory.backend` is off or hindsight, the page says so instead.
  */
 export function MemoryPage({
   project,
   vocab,
   open,
   hrefOf,
+  filter,
+  onFilter,
 }: {
   readonly project: string;
   readonly vocab: Vocab;
   readonly open: (link: PanelLink) => void;
   readonly hrefOf: (link: PanelLink) => string;
+  readonly filter: MemoryFilter;
+  readonly onFilter: (next: MemoryFilter) => void;
 }) {
   const nowMs = useNow();
-  const m = useMemoryPage(project, () => Date.now());
-  const [deleteFailure, setDeleteFailure] = useState<string | null>(null);
+  const m = useMemoryPage(project, () => Date.now(), filter, onFilter);
+  const searchBox = useRef<HTMLInputElement>(null);
+  const chips = useRef<HTMLDivElement>(null);
   const { page } = m;
   const unavailable = page !== undefined && page.backend !== "local";
   const settings: PanelLink = { search: { project, section: "sessions" }, to: "/settings" };
+  const showClear = m.draft !== "" || m.searched !== "";
+  // On a phone the chips scroll sideways: a filter the page opens with (Back, a link) is brought into view. "Any time"
+  // is pressed when nothing narrows, so it is not one.
+  useEffect(() => {
+    const row = chips.current;
+    const pressed = row?.querySelectorAll('[aria-pressed="true"]:not([data-default])');
+    const last = pressed?.[pressed.length - 1];
+    if (row === null || row === undefined || last === undefined) {
+      return;
+    }
+    // 48px: past the row's 2rem fading edge.
+    const over = last.getBoundingClientRect().right - (row.getBoundingClientRect().right - 48);
+    if (over > 0) {
+      row.scrollLeft += over;
+    }
+  }, []);
+  const clearFilters = () => {
+    m.clearFilters();
+    chips.current?.querySelector<HTMLElement>("button")?.focus();
+  };
   return (
     <WorkspacePage hrefOf={hrefOf} open={open} project={project} vocab={vocab}>
       <div className="flex min-h-full flex-col gap-4">
@@ -140,61 +276,89 @@ export function MemoryPage({
                 Change in Settings
               </a>
             }
-            description={page.reason}
+            description={
+              <>
+                {unavailableSentence(page.backend)}
+                {page.reason === null ? null : <ReasonDetails reason={page.reason} />}
+              </>
+            }
             icon={<BrainIcon />}
             title={page.backend === "off" ? "Memory is off" : "Memory lives in Hindsight"}
           />
         ) : (
           <>
             <form
-              className="flex flex-wrap items-center gap-2"
+              className="flex items-center gap-2"
               onSubmit={(event) => {
                 event.preventDefault();
                 m.submit();
               }}
             >
-              <div className="relative min-w-56 flex-1">
+              <div className="relative min-w-0 flex-1">
                 <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   aria-label="Search memory"
-                  className="pl-8"
+                  className={cn(
+                    "pl-8 [&::-webkit-search-cancel-button]:appearance-none",
+                    showClear && "pr-9",
+                  )}
+                  enterKeyHint="search"
                   onChange={(event) => m.setDraft(event.target.value)}
-                  placeholder="Search by keyword and meaning"
+                  placeholder="Search memory"
+                  ref={searchBox}
+                  type="search"
                   value={m.draft}
                 />
+                {showClear ? (
+                  <Button
+                    aria-label="Clear search"
+                    className="absolute top-1/2 right-0.5 -translate-y-1/2"
+                    onClick={() => {
+                      m.clear();
+                      searchBox.current?.focus();
+                    }}
+                    size="icon-xs"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <XIcon />
+                  </Button>
+                ) : null}
               </div>
-              <Button type="submit">Search</Button>
-              {m.searched === "" ? null : (
-                <Button onClick={m.clear} type="button" variant="ghost">
-                  <XIcon />
-                  Clear
-                </Button>
-              )}
+              <Button className="shrink-0" type="submit">
+                Search
+              </Button>
             </form>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            {/* On a phone both groups share one row that scrolls sideways under the edge padding, its right edge
+                fading (Inbox's filter bar): the first row stays within the first screen. */}
+            <div
+              className="relative flex flex-wrap items-center gap-x-4 gap-y-2 max-sm:-mx-4 max-sm:-my-1 max-sm:flex-nowrap max-sm:gap-x-2 max-sm:overflow-x-auto max-sm:px-4 max-sm:py-1 max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%_-_2rem),transparent)] max-sm:[scrollbar-width:none]"
+              ref={chips}
+            >
               <ToggleGroup
                 aria-label="Source"
+                className="shrink-0"
                 multiple
-                onValueChange={(next) => {
-                  for (const source of SOURCE_ORDER) {
-                    if (next.includes(source) !== m.sources.includes(source)) {
-                      m.toggleSource(source);
-                    }
-                  }
-                }}
+                onValueChange={(next) => m.setSources(SOURCE_ORDER.filter((s) => next.includes(s)))}
                 size="sm"
                 spacing={1}
                 value={[...m.sources]}
                 variant="button"
               >
                 {SOURCE_ORDER.map((source) => (
-                  <ToggleGroupItem key={source} value={source}>
+                  <ToggleGroupItem
+                    className="pointer-coarse:h-11 pointer-coarse:min-w-11"
+                    key={source}
+                    value={source}
+                  >
                     {sourceLabel(source, vocab)}
                   </ToggleGroupItem>
                 ))}
               </ToggleGroup>
+              <span aria-hidden="true" className="h-5 w-px shrink-0 bg-border sm:hidden" />
               <ToggleGroup
                 aria-label="Time range"
+                className="shrink-0"
                 onValueChange={(next) => m.setRange((next[0] as RangeId | undefined) ?? "any")}
                 size="sm"
                 spacing={1}
@@ -202,65 +366,53 @@ export function MemoryPage({
                 variant="button"
               >
                 {RANGES.map((range) => (
-                  <ToggleGroupItem key={range.id} value={range.id}>
-                    {range.label}
+                  <ToggleGroupItem
+                    className="pointer-coarse:h-11 pointer-coarse:min-w-11"
+                    data-default={range.id === "any" ? "" : undefined}
+                    key={range.id}
+                    value={range.id}
+                  >
+                    <span className="max-sm:sr-only">{range.label}</span>
+                    <span aria-hidden="true" className="sm:hidden">
+                      {range.short}
+                    </span>
                   </ToggleGroupItem>
                 ))}
               </ToggleGroup>
             </div>
-            {m.failure === null ? null : (
-              <p className="text-sm text-destructive" role="alert">
-                {m.failure}
-              </p>
-            )}
-            {page === undefined ? null : (
-              <>
-                <p className="text-xs text-muted-foreground tabular-nums">
-                  {page.query === ""
-                    ? `${page.total} of ${page.docs} rows, newest first`
-                    : `${page.rows.length} hits for “${page.query}” among ${page.docs} rows`}
-                  {page.vector === null || page.vector === "used"
-                    ? ""
-                    : ` · meaning ${page.vector}`}
-                  {page.rerank === null || page.rerank === "used" ? "" : ` · rerank ${page.rerank}`}
+            {page === undefined ? (
+              m.failure === null ? (
+                <p className="text-sm text-muted-foreground" role="status">
+                  Loading memory…
                 </p>
-                <p className="text-xs text-muted-foreground">
-                  Only retained rows can be deleted. The other rows are indexed from their own
-                  record: the next index pass would write them again.
-                </p>
-                {page.rows.length === 0 ? (
-                  <TableEmpty
-                    description={
-                      page.query === ""
-                        ? "No row matches these filters."
-                        : "Nothing in memory matches this search under these filters."
-                    }
-                    icon={<BrainIcon />}
-                    title="No rows"
-                  />
-                ) : (
-                  <ul aria-label="Memory rows" className="rounded-lg border bg-card">
-                    {page.rows.map((row) => (
-                      <MemoryRowView
-                        key={row.id}
-                        now={nowMs}
-                        project={project}
-                        onDelete={(r) => {
-                          setDeleteFailure(null);
-                          m.ask(r);
-                        }}
-                        row={row}
-                      />
-                    ))}
-                  </ul>
-                )}
-              </>
+              ) : (
+                <TableEmpty
+                  action={<RetryButton onRetry={m.retry} retrying={m.retrying} />}
+                  description={<FailureText failure={m.failure} retrying={m.retrying} />}
+                  icon={<TriangleAlertIcon />}
+                  title="Couldn't read memory"
+                />
+              )
+            ) : (
+              <MemoryList
+                clearFilters={clearFilters}
+                hrefOf={hrefOf}
+                m={m}
+                open={open}
+                page={page}
+                project={project}
+                vocab={vocab}
+                nowMs={nowMs}
+              />
             )}
           </>
         )}
       </div>
+      <p aria-live="polite" className="sr-only" role="status">
+        {m.notice}
+      </p>
       <AlertDialog
-        onOpenChange={(next) => (next ? undefined : m.ask(null))}
+        onOpenChange={(next) => (next || m.deleting ? undefined : m.ask(null))}
         open={m.asking !== null}
       >
         <AlertDialogContent>
@@ -275,22 +427,146 @@ export function MemoryPage({
               {excerpt(m.asking.text, 200).shown}
             </p>
           )}
-          {deleteFailure === null ? null : (
+          {m.deleteFailure === null ? null : (
             <p className="text-sm text-destructive" role="alert">
-              {deleteFailure}
+              {m.deleteFailure}
             </p>
           )}
+          {/* While the delete runs both stay focusable, so focus never leaves the open dialog; the dialog refuses to
+              close and the hook refuses a second delete. */}
           <AlertDialogFooter>
-            <AlertDialogCancel>Keep it</AlertDialogCancel>
+            <AlertDialogCancel aria-disabled={m.deleting} className={BUSY}>
+              Keep it
+            </AlertDialogCancel>
             <Button
-              onClick={() => void m.confirmDelete().then(setDeleteFailure)}
+              aria-busy={m.deleting}
+              className={BUSY}
+              disabled={m.deleting}
+              focusableWhenDisabled
+              onClick={() => void m.confirmDelete()}
               variant="destructive"
             >
+              {m.deleting ? <Spinner aria-hidden="true" /> : null}
               Delete row
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
     </WorkspacePage>
+  );
+}
+
+/**
+ * The read's answer: the count line (the filters that hold named in it, a spinner while a new read runs), a failure
+ * to retry, the rows and Show more; "No rows" with Clear filters when nothing matches.
+ */
+function MemoryList({
+  m,
+  page,
+  project,
+  vocab,
+  nowMs,
+  open,
+  hrefOf,
+  clearFilters,
+}: {
+  readonly m: MemoryPageModel;
+  readonly page: Page;
+  readonly project: string;
+  readonly vocab: Vocab;
+  readonly nowMs: number;
+  readonly open: (link: PanelLink) => void;
+  readonly hrefOf: (link: PanelLink) => string;
+  readonly clearFilters: () => void;
+}) {
+  const { rows } = m;
+  const none = rows.length === 0 && !m.loading;
+  const filters = filterWords(m.sources, m.range, vocab);
+  return (
+    <>
+      {/* Under "No rows" the count adds nothing to read, so it is only heard. */}
+      <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-1", none && "sr-only")}>
+        <p
+          aria-live="polite"
+          className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums"
+          role="status"
+        >
+          {m.loading ? (
+            <>
+              <Spinner aria-hidden="true" className="size-3" />
+              Searching…
+            </>
+          ) : none ? (
+            "No rows found"
+          ) : (
+            countLine(page, rows.length, filters)
+          )}
+        </p>
+        {m.filtered && !none ? (
+          <button className={TAP} onClick={clearFilters} type="button">
+            Clear filters
+          </button>
+        ) : null}
+      </div>
+      {m.failure === null ? null : (
+        <div className="flex items-center gap-3 text-sm text-destructive">
+          <p>
+            <FailureText failure={m.failure} retrying={m.retrying} />
+          </p>
+          <RetryButton onRetry={m.retry} retrying={m.retrying} size="sm" />
+        </div>
+      )}
+      {rows.length === 0 ? (
+        <TableEmpty
+          action={
+            m.filtered ? (
+              <Button onClick={clearFilters} variant="outline">
+                Clear filters
+              </Button>
+            ) : undefined
+          }
+          description={
+            filters === null
+              ? page.query === ""
+                ? "Memory holds no row yet."
+                : "Nothing in memory matches this search."
+              : page.query === ""
+                ? `No row matches ${filters}.`
+                : `Nothing in memory matches this search under ${filters}.`
+          }
+          icon={<BrainIcon />}
+          title="No rows"
+        />
+      ) : (
+        <>
+          <ul aria-busy={m.loading} aria-label="Memory rows" className="rounded-lg border bg-card">
+            {rows.map((row) => (
+              <MemoryRowView
+                hrefOf={hrefOf}
+                key={row.id}
+                now={nowMs}
+                onDelete={m.ask}
+                open={open}
+                project={project}
+                row={row}
+                vocab={vocab}
+              />
+            ))}
+          </ul>
+          {m.hasMore ? (
+            <Button
+              aria-busy={m.loadingMore}
+              className="w-full"
+              disabled={m.loadingMore}
+              onClick={m.loadMore}
+              variant="outline"
+            >
+              {m.loadingMore ? <Spinner aria-hidden="true" /> : null}
+              Show {Math.min(MEMORY_PAGE, page.total - rows.length)} more
+            </Button>
+          ) : null}
+        </>
+      )}
+    </>
   );
 }
