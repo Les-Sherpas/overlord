@@ -2,7 +2,8 @@
 # linux-apt.yaml, which depends on this workflow, then publishes it to apt.sherpas.com. See
 # .woodpecker/scripts/linux-release-deb.sh for what it builds and from which tree. Triggers follow macos-release: the
 # release tag, or a manual run with the variable TAG=vX.Y.Z (a tag cut before packaging/linux/ existed builds from its
-# own source with this checkout's packaging; DRY_RUN=1 beside it builds and attaches nothing).
+# own source with this checkout's packaging; DRY_RUN=1 beside it builds and attaches nothing). A manual run without TAG
+# does not start it (`evaluate`), so a run started for another workflow mints no token here.
 # Two repository secrets, events tag and manual: `gh_app_id` and `gh_app_pem` (the GitHub App les-sherpas-woodpecker-ci),
 # only in the two mint steps (AGENTS.md "CI"): a token reading this repository before the build, which runs with no token,
 # and one writing it after, for the upload, minted only when there is a deb to attach. The upload runs the copy of
@@ -16,6 +17,7 @@ when:
   - event: tag
     ref: refs/tags/v*.*.*
   - event: manual
+    evaluate: 'TAG != ""'
 
 variables:
   - &github_app

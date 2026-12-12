@@ -136,8 +136,9 @@ locally) and `Overlord-X.Y.Z.zip` (`packaging/macos/build-app.sh`) and attaches 
 `.woodpecker/linux-homebrew-tap.yaml` (it `depends_on` it) ships the zip, the tarball and the checksums to the Homebrew tap (`Les-Sherpas/homebrew-tap`), so the tap never runs before the zip is attached. A release that already carries its tarball keeps it: a re-run
 adds only the app. To re-run a failed release or add the app to an older one, Run pipeline on the repository in
 Woodpecker with the variable `TAG=vX.Y.Z` (`DRY_RUN=1` beside it builds and checks without uploading, and prints the
-tap's cask without touching the tap). `DRY_RUN=1` on a manual run of `linux-release-please` prepares the release and
-takes no action.
+tap's cask without touching the tap); a manual run without `TAG` starts none of the build and publish workflows.
+`DRY_RUN=1` on a manual run of `linux-release-please` from `main` prepares the release and takes no action; a manual run
+on another branch does not start it.
 
 ### Upgrade overlord
 
@@ -1023,7 +1024,7 @@ Two more Linux workflows are not part of the pull-request gate: `linux-release-p
 The Mac runs two workflows, kept off the per-pull-request path because it has two VM slots. `macos-rust.yaml`
 (`size: small`) builds
 (`CARGO_BUILD_WARNINGS=deny`) and tests the workspace on macOS on each push to `main`. `macos-release.yaml` is the
-release build (`size: large`): on a `vX.Y.Z` tag, a manual run, and a pull request that touches what it reads (`packaging/release/`,
+release build (`size: large`): on a `vX.Y.Z` tag, a manual run with `TAG`, and a pull request that touches what it reads (`packaging/release/`,
 `packaging/macos/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `crates/overlord-app/`, itself), where it builds and
 checks without uploading. The VM image has no Homebrew, and its rustup under `/opt/rust` is not the workflows':
 `macos-tools.sh` installs a sha256-pinned rustup, the toolchain `rust-toolchain.toml` pins, cargo-nextest and `gh`
