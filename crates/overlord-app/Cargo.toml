@@ -1,0 +1,11 @@
+[package]
+name = "overlord-app"
+description = "Overlord.app's main executable: execs the bundle's bash launcher (packaging/macos/build-app.sh)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

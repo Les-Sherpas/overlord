@@ -1,0 +1,589 @@
+//! The ticket store under the light ticket model (layer 10, design "Ticket model"):
+//! a ticket (TS "subject", table `subjects`) has no state, status, progress, role or pipeline. `closed_ts` is its only
+//! lifecycle fact: null while open, set once by [`close`] and never cleared, so a closed ticket is never reopened
+//! (every session move refuses one). A session's queue is its open tickets ordered by `created_ts`, then slug
+//! ([`open_of_session`]); its head is the first.
+//!
+//! Not ported: the state machine (`setState`, `startSubject`, the claim, `after` and its release), the ship and PR
+//! columns (13a's merge tables), the readiness, ETA and progress writers, the role and coordinator columns.
+
+use overlord_core::Error;
+use overlord_core::json::repr;
+use overlord_core::levels::{Level, parse_level};
+use overlord_core::state::iso;
+use overlord_db::Db;
+use overlord_db::ids::next_id;
+use rusqlite::{OptionalExtension as _, Row};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::sessions::require_live;
+use super::workspaces::assert_workspace;
+
+/// The columns [`TicketRecord`] reads, in its field order.
+const COLUMNS: &str = "slug, id, title, body, session, level, repo, worktree, branch, opened_by, created_ts, closed_ts, started_ts";
+
+/// The queue order: oldest first, the slug breaking a tie.
+const FIFO: &str = "created_ts, slug";
+
+/// A ticket as every verb prints it: its row and its session's place, in this key order.
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
+pub struct Ticket {
+    pub slug: String,
+    /// The workspace's id for it (`overlord_db::ids`); the slug stays the key. None for a row from before ids.
+    #[schema(required = true)]
+    pub id: Option<String>,
+    pub title: String,
+    pub body: String,
+    #[schema(required = true)]
+    pub session: Option<String>,
+    #[schema(required = true)]
+    pub pane: Option<String>,
+    #[schema(required = true)]
+    pub home: Option<String>,
+    #[schema(required = true)]
+    pub tab: Option<String>,
+    /// The user's criticity level (`NONE` until set): a label, not a status.
+    pub level: Level,
+    /// The clone it works in (12a's dispatch writes it).
+    #[schema(required = true)]
+    pub repo: Option<String>,
+    #[schema(required = true)]
+    pub worktree: Option<String>,
+    #[schema(required = true)]
+    pub branch: Option<String>,
+    #[schema(required = true)]
+    pub created: Option<String>,
+    /// When it was closed; null while open.
+    #[schema(required = true)]
+    pub closed: Option<String>,
+}
+
+/// What deleting a ticket answers: its slug.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct TicketRemoved {
+    pub removed: String,
+}
+
+/// A ticket's row, as the store reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TicketRecord {
+    pub slug: String,
+    pub id: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub session: Option<String>,
+    pub level: String,
+    pub repo: Option<String>,
+    pub worktree: Option<String>,
+    pub branch: Option<String>,
+    pub opened_by: Option<String>,
+    pub created_ts: f64,
+    pub closed_ts: Option<f64>,
+    /// When it became its session's running ticket after its creation: its start prompt sent
+    /// (`swarm::start::mark_started`), the ticket ahead of it gone, or it handed to the session ([`assign`]). None while
+    /// it has been its session's running ticket since it was created.
+    pub started_ts: Option<f64>,
+}
+
+impl TicketRecord {
+    /// Open: `closed_ts` is null.
+    pub fn is_open(&self) -> bool {
+        self.closed_ts.is_none()
+    }
+
+    /// When it started on its session: [`TicketRecord::started_ts`], else its creation.
+    pub fn started(&self) -> f64 {
+        self.started_ts.unwrap_or(self.created_ts)
+    }
+
+    fn of(r: &Row<'_>) -> rusqlite::Result<TicketRecord> {
+        Ok(TicketRecord {
+            slug: r.get(0)?,
+            id: r.get(1)?,
+            title: r.get(2)?,
+            body: r.get(3)?,
+            session: r.get(4)?,
+            level: r.get(5)?,
+            repo: r.get(6)?,
+            worktree: r.get(7)?,
+            branch: r.get(8)?,
+            opened_by: r.get(9)?,
+            created_ts: r.get(10)?,
+            closed_ts: r.get(11)?,
+            started_ts: r.get(12)?,
+        })
+    }
+}
+
+/// What [`add`] records; `title` and `body` default to empty.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NewTicket<'a> {
+    pub slug: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+    /// The session it is given to: the newest of that session's queue. None waits for the main session to assign it.
+    pub session: Option<&'a str>,
+    pub repo: Option<&'a str>,
+    pub worktree: Option<&'a str>,
+    pub branch: Option<&'a str>,
+    /// The session whose dispatch opened it.
+    pub opened_by: Option<&'a str>,
+}
+
+/// What a close leaves: the closed ticket, who closed it and why (`closed by <by>`, or the facts the self-close loop
+/// read), and whether it was its holder's head (it had a holder and none of the holder's open tickets sorted before it).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Closed {
+    pub ticket: Ticket,
+    pub by: String,
+    pub why: String,
+    pub was_head: bool,
+}
+
+fn no_subject(key: &str, slug: &str) -> Error {
+    Error::refused(format!(
+        "no subject {} in workspace {}",
+        repr(slug),
+        repr(key)
+    ))
+}
+
+fn closed_refusal(slug: &str) -> Error {
+    Error::refused(format!(
+        "{slug} is closed: a closed ticket never reopens; dispatch a new one"
+    ))
+}
+
+/// The ticket's row, refused when there is none.
+pub fn record_of(db: &Db, key: &str, slug: &str) -> Result<TicketRecord, Error> {
+    db.conn()
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM subjects WHERE workspace=? AND slug=?"),
+            [key, slug],
+            TicketRecord::of,
+        )
+        .optional()?
+        .ok_or_else(|| no_subject(key, slug))
+}
+
+type Place = (Option<String>, Option<String>, Option<String>);
+
+/// The ticket as verbs print it: the row with its session's pane, home and tab.
+fn ticket_of(db: &Db, key: &str, r: TicketRecord) -> Result<Ticket, Error> {
+    let place: Place = match &r.session {
+        Some(session) => db
+            .conn()
+            .query_row(
+                "SELECT pane, home, NULL FROM sessions WHERE workspace=? AND name=?",
+                [key, session.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?
+            .unwrap_or_default(),
+        None => (None, None, None),
+    };
+    Ok(Ticket {
+        created: iso(Some(r.created_ts)),
+        closed: iso(r.closed_ts),
+        slug: r.slug,
+        id: r.id,
+        title: r.title,
+        body: r.body,
+        session: r.session,
+        pane: place.0,
+        home: place.1,
+        tab: place.2,
+        level: parse_level(&r.level)?,
+        repo: r.repo,
+        worktree: r.worktree,
+        branch: r.branch,
+    })
+}
+
+/// One ticket, refused when there is none.
+pub fn get(db: &Db, key: &str, slug: &str) -> Result<Ticket, Error> {
+    let r = record_of(db, key, slug)?;
+    ticket_of(db, key, r)
+}
+
+fn tickets_where(
+    db: &Db,
+    key: &str,
+    sql: &str,
+    params: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<Ticket>, Error> {
+    let mut stmt = db
+        .conn()
+        .prepare(&format!("SELECT {COLUMNS} FROM subjects {sql}"))?;
+    let rows = stmt
+        .query_map(params, TicketRecord::of)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter().map(|r| ticket_of(db, key, r)).collect()
+}
+
+/// Every ticket of the workspace: the open ones in queue order (`created_ts`, slug), then the closed ones by close.
+pub fn list(db: &Db, key: &str) -> Result<Vec<Ticket>, Error> {
+    assert_workspace(db, key)?;
+    tickets_where(
+        db,
+        key,
+        "WHERE workspace=? ORDER BY closed_ts IS NOT NULL, COALESCE(closed_ts, created_ts), slug",
+        &[&key],
+    )
+}
+
+/// A session's queue: its open tickets, oldest first (`created_ts`, then slug). The first is its head.
+pub fn open_of_session(db: &Db, key: &str, session: &str) -> Result<Vec<Ticket>, Error> {
+    tickets_where(
+        db,
+        key,
+        &format!("WHERE workspace=? AND session=? AND closed_ts IS NULL ORDER BY {FIFO}"),
+        &[&key, &session],
+    )
+}
+
+/// Whether the ticket is its holder's head: open, held, and no open ticket of its session sorts before it.
+pub fn is_head(db: &Db, key: &str, slug: &str) -> Result<bool, Error> {
+    let r = record_of(db, key, slug)?;
+    let Some(session) = r.session.as_deref().filter(|_| r.is_open()) else {
+        return Ok(false);
+    };
+    let before: i64 = db.conn().query_row(
+        "SELECT COUNT(*) FROM subjects WHERE workspace=?1 AND session=?2 AND closed_ts IS NULL
+           AND (created_ts < ?3 OR (created_ts = ?3 AND slug < ?4))",
+        rusqlite::params![key, session, r.created_ts, slug],
+        |row| row.get(0),
+    )?;
+    Ok(before == 0)
+}
+
+/// `session`'s head (its running ticket) starts at `now`: the one ahead of it went, or it was just handed over.
+fn stamp_head(db: &Db, key: &str, session: &str, now: f64) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE subjects SET started_ts=?1
+          WHERE workspace=?2 AND slug=(SELECT slug FROM subjects
+                                        WHERE workspace=?2 AND session=?3 AND closed_ts IS NULL
+                                        ORDER BY created_ts, slug LIMIT 1)",
+        rusqlite::params![now, key, session],
+    )?;
+    Ok(())
+}
+
+/// Take `slug` off its session: the session's next ticket becomes its head when `slug` was.
+fn leave_session(db: &Db, key: &str, r: &TicketRecord, now: f64) -> Result<(), Error> {
+    let Some(session) = r.session.as_deref() else {
+        return Ok(());
+    };
+    let was_head = is_head(db, key, &r.slug)?;
+    db.conn().execute(
+        "UPDATE subjects SET session=NULL WHERE workspace=? AND slug=? AND closed_ts IS NULL",
+        [key, r.slug.as_str()],
+    )?;
+    if was_head {
+        stamp_head(db, key, session, now)?;
+    }
+    Ok(())
+}
+
+/// A new ticket, open. With a session (live, not retired) it joins that session's queue as its newest; without one it
+/// waits for the main session to assign it. Takes the workspace's next id.
+pub fn add(db: &Db, key: &str, t: &NewTicket<'_>, now: f64) -> Result<Ticket, Error> {
+    add_with(db, key, t, now, |_| Ok(()))
+}
+
+/// [`add`], with `also` run in the ticket's own transaction: what must land with the ticket or not at all (the
+/// `ticket.opened` event of `dispatch --todo`).
+pub fn add_with(
+    db: &Db,
+    key: &str,
+    t: &NewTicket<'_>,
+    now: f64,
+    also: impl FnOnce(&rusqlite::Connection) -> Result<(), Error>,
+) -> Result<Ticket, Error> {
+    assert_workspace(db, key)?;
+    let session = t.session.filter(|a| !a.is_empty());
+    if let Some(session) = session {
+        require_live(db, key, session)?;
+    }
+    let exists = db
+        .conn()
+        .query_row(
+            "SELECT slug FROM subjects WHERE workspace=? AND slug=?",
+            [key, t.slug],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .is_some();
+    if exists {
+        return Err(Error::refused(format!(
+            "subject {} already exists in workspace {}",
+            repr(t.slug),
+            repr(key)
+        )));
+    }
+    db.tx(|conn| -> Result<(), Error> {
+        let id = next_id(db, key)?;
+        conn.execute(
+            "INSERT INTO subjects (workspace, slug, id, title, body, session, repo, worktree, branch,
+               opened_by, created_ts) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            rusqlite::params![
+                key,
+                t.slug,
+                id,
+                t.title,
+                t.body,
+                session,
+                t.repo,
+                t.worktree.filter(|w| !w.is_empty()),
+                t.branch,
+                t.opened_by,
+                now
+            ],
+        )?;
+        let mut made = overlord_core::ticket_history::NewEntry::new(
+            now,
+            overlord_core::ticket_history::Kind::Created,
+            overlord_core::ticket_history::Tier::Milestone,
+            "Task created.",
+            "created",
+        );
+        if let Some(by) = t.opened_by.filter(|by| !by.is_empty()) {
+            made = made.by(by);
+        }
+        crate::store::history::append(conn, key, t.slug, &made)?;
+        also(conn)
+    })?;
+    get(db, key, t.slug)
+}
+
+/// The open ticket, refused when it is closed.
+fn open_record(db: &Db, key: &str, slug: &str) -> Result<TicketRecord, Error> {
+    let r = record_of(db, key, slug)?;
+    if !r.is_open() {
+        return Err(closed_refusal(slug));
+    }
+    Ok(r)
+}
+
+/// Give an open ticket to a live session. Only `session` moves (nothing is sent); a head it leaves or becomes starts at
+/// `now`.
+pub fn assign(db: &Db, key: &str, slug: &str, session: &str, now: f64) -> Result<Ticket, Error> {
+    // Checked in the transaction that writes: a session retired meanwhile is seen, or waits for the assignment.
+    db.atomically(|| -> Result<_, Error> {
+        record_of(db, key, slug)?;
+        require_live(db, key, session)?;
+        let r = open_record(db, key, slug)?;
+        if r.session.as_deref() == Some(session) {
+            return Ok(());
+        }
+        leave_session(db, key, &r, now)?;
+        db.conn().execute(
+            "UPDATE subjects SET session=?
+              WHERE workspace=? AND slug=? AND closed_ts IS NULL",
+            rusqlite::params![session, key, slug],
+        )?;
+        let (text, kind) = match r.session.as_deref() {
+            Some(from) => (
+                format!("Reassigned from {from} to {session}."),
+                overlord_core::ticket_history::Kind::Reassigned,
+            ),
+            None => (
+                format!("Assigned to {session}."),
+                overlord_core::ticket_history::Kind::Dispatched,
+            ),
+        };
+        crate::store::history::append(
+            db.conn(),
+            key,
+            slug,
+            &overlord_core::ticket_history::NewEntry::new(
+                now,
+                kind,
+                overlord_core::ticket_history::Tier::Milestone,
+                &text,
+                format!("assign:{now}:{session}"),
+            ),
+        )?;
+        if is_head(db, key, slug)? {
+            stamp_head(db, key, session, now)?;
+        }
+        Ok(())
+    })?;
+    get(db, key, slug)
+}
+
+/// Hand an open ticket back: its session cleared, still open (TS `deallocateSubject`).
+pub fn unassign(db: &Db, key: &str, slug: &str, now: f64) -> Result<Ticket, Error> {
+    let r = open_record(db, key, slug)?;
+    db.atomically(|| -> Result<_, Error> {
+        leave_session(db, key, &r, now)?;
+        if let Some(from) = r.session.as_deref() {
+            crate::store::history::append(
+                db.conn(),
+                key,
+                slug,
+                &overlord_core::ticket_history::NewEntry::new(
+                    now,
+                    overlord_core::ticket_history::Kind::Reassigned,
+                    overlord_core::ticket_history::Tier::Milestone,
+                    &format!("Taken off {from}; waiting for a session."),
+                    format!("unassign:{now}"),
+                ),
+            )?;
+        }
+        Ok(())
+    })?;
+    // The watcher has no one to watch; a later assign re-arms it.
+    crate::watcher::store::pause(db, key, slug)?;
+    get(db, key, slug)
+}
+
+/// When the ticket `s` (a `subjects` row under that alias) last merged a pull request: the newest `merged`,
+/// `merged-outside` or `merged-in-train` event of any of its `merged` merge slots; NULL while none merged. What the
+/// supervisor's idle nudge (`supervisor::tickets`) and a closing ticket's final state read.
+pub const MERGED_TS_SQL: &str = "(SELECT MAX(e.ts) FROM merge_slot q JOIN merge_event e
+     ON e.workspace=q.workspace AND e.slot_no=q.slot_no AND e.kind IN ('merged','merged-outside','merged-in-train')
+   WHERE q.workspace=s.workspace AND q.slug=s.slug AND q.state='merged')";
+
+/// Close an open ticket for good: `closed_ts` set once, never cleared. Refused on a closed one. `why` is what the
+/// close records (`subject close`: `closed by <by>`; 13a's loop: the facts it read); no notice is mailed. Joins the
+/// caller's transaction when one is open.
+pub fn close(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    by: &str,
+    why: &str,
+    now: f64,
+) -> Result<Closed, Error> {
+    let r = record_of(db, key, slug)?;
+    if !r.is_open() {
+        return Err(Error::refused(format!(
+            "{slug} is already closed: a closed ticket never reopens; dispatch a new one"
+        )));
+    }
+    let write = || -> Result<bool, Error> {
+        let was_head = is_head(db, key, slug)?;
+        let changed = db.conn().execute(
+            "UPDATE subjects SET closed_ts=? WHERE workspace=? AND slug=? AND closed_ts IS NULL",
+            rusqlite::params![now, key, slug],
+        )?;
+        // A closed ticket's watcher stops, and its state becomes the close's: no mid-turn reading outlives it.
+        crate::watcher::store::pause(db, key, slug)?;
+        crate::watcher::store::finalize(db, key, slug, by, now)?;
+        if changed != 1 {
+            return Err(Error::refused(format!(
+                "{slug} is already closed: a closed ticket never reopens; dispatch a new one"
+            )));
+        }
+        let mut closed = overlord_core::ticket_history::NewEntry::new(
+            now,
+            overlord_core::ticket_history::Kind::Closed,
+            overlord_core::ticket_history::Tier::Milestone,
+            &format!("Closed by {by}."),
+            "closed",
+        );
+        if why != format!("closed by {by}") {
+            closed = closed.detail(why);
+        }
+        crate::store::history::append(db.conn(), key, slug, &closed)?;
+        if let Some(session) = r.session.as_deref().filter(|_| was_head) {
+            stamp_head(db, key, session, now)?;
+        }
+        Ok(was_head)
+    };
+    // Joins the caller's transaction (`subject close --note` records the note in the same one).
+    let was_head = db.atomically(write)?;
+    Ok(Closed {
+        ticket: get(db, key, slug)?,
+        by: by.to_owned(),
+        why: why.to_owned(),
+        was_head,
+    })
+}
+
+/// Delete a ticket. Refused while it is open and held: its session may be working it. Checked in the transaction that
+/// deletes, so a ticket assigned meanwhile is seen.
+pub fn remove(db: &Db, key: &str, slug: &str) -> Result<Value, Error> {
+    db.tx(|_| {
+        let r = record_of(db, key, slug)?;
+        if let Some(session) = r.session.as_deref().filter(|_| r.is_open()) {
+            return Err(Error::refused(format!(
+                "{slug} is {session}'s open ticket: deallocate or close it first"
+            )));
+        }
+        delete_ticket_rows(db, key, slug)?;
+        Ok(json!({ "removed": slug }))
+    })
+}
+
+/// Every row a deleted ticket leaves: its `subjects` row, its history and its watcher. A slug is free again once its
+/// row is gone, so a history that outlived it would read as the next ticket of that slug's own (and its fixed-source
+/// "created" and "closed" entries would shadow the new ones). Every delete of a ticket goes through here.
+fn delete_ticket_rows(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
+    db.conn().execute(
+        "DELETE FROM subjects WHERE workspace=? AND slug=?",
+        [key, slug],
+    )?;
+    db.conn().execute(
+        "DELETE FROM ticket_history WHERE workspace=? AND slug=?",
+        [key, slug],
+    )?;
+    crate::watcher::store::forget(db, key, slug)
+}
+
+/// Delete a ticket, taking it off its session first when an open one is held: its session cleared exactly as
+/// [`unassign`] clears it, then the row removed, in one transaction. The web's "Delete now" is the do-what-I-mean
+/// surface whose confirm warns first; `subject rm` keeps [`remove`]'s guard.
+pub fn remove_deallocating(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    now: f64,
+) -> Result<TicketRemoved, Error> {
+    db.tx(|_| {
+        let r = record_of(db, key, slug)?;
+        if r.is_open() {
+            leave_session(db, key, &r, now)?;
+        }
+        delete_ticket_rows(db, key, slug)?;
+        Ok(TicketRemoved {
+            removed: slug.to_owned(),
+        })
+    })
+}
+
+/// The longest ticket title `dispatch` and `subject set-title` accept: three lines in the Task column are unreadable.
+pub const TITLE_MAX: usize = 60;
+
+/// A ticket title that fits the Task column, or a refusal naming the limit and where the detail goes.
+pub fn checked_title(title: &str) -> Result<&str, Error> {
+    let length = title.chars().count();
+    if length > TITLE_MAX {
+        return Err(Error::refused(format!(
+            "--title is {length} characters, the limit is {TITLE_MAX} (aim for 40): name the thing in a few words and move the detail to the body"
+        )));
+    }
+    Ok(title)
+}
+
+/// Rename a ticket: the short sentence the panel and its start prompt show.
+pub fn set_title(db: &Db, key: &str, slug: &str, title: &str) -> Result<Ticket, Error> {
+    record_of(db, key, slug)?;
+    db.conn().execute(
+        "UPDATE subjects SET title=? WHERE workspace=? AND slug=?",
+        [title, key, slug],
+    )?;
+    get(db, key, slug)
+}
+
+/// The user's criticity level on a ticket.
+pub fn set_level(db: &Db, key: &str, slug: &str, level: Level) -> Result<Ticket, Error> {
+    record_of(db, key, slug)?;
+    db.conn().execute(
+        "UPDATE subjects SET level=? WHERE workspace=? AND slug=?",
+        [level.as_str(), key, slug],
+    )?;
+    get(db, key, slug)
+}

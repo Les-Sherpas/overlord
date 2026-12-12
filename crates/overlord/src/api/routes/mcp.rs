@@ -1,0 +1,310 @@
+//! `POST /api/mcp`: a session's overlord verbs as MCP tools (Streamable HTTP, JSON answers only, stateless). One
+//! JSON-RPC message per request: `initialize`, `ping`, `tools/list` (the caller's role's tools, `cli::tools`) and
+//! `tools/call`, which builds the verb's argv and runs it as the session through the dispatcher `POST /api/verb` uses:
+//! its access class and its gates decide, and the tool's text is the verb's stdout. A notification answers 202. `GET`
+//! and `DELETE` answer 405 (`Allow: POST`): the server holds no session to end and opens no server-to-client stream.
+//! Audited as `mcp.call`, target the tool; the other JSON-RPC methods write no row. Each `tools/call` is also reported
+//! to PostHog MCP Analytics while it is on (`telemetry::mcp_analytics`). omp reaches it through the
+//! `overlord` entry of `mcp.json` (`crate::omp::managed_entry`).
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::Response;
+use axum::routing::get;
+use serde_json::{Map, Value};
+
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use crate::api::extract::RawBody;
+use crate::api::gate::{BodyCap, audited};
+use crate::api::http::{ApiError, ok};
+use crate::api::{Call, Principal, Reply, Shared, Target, schema};
+use crate::caller;
+use crate::cli::tools::{ListedTool, Role, Tool, for_role, tools};
+use crate::cli::{Inputs, Invocation};
+use crate::telemetry::mcp_analytics;
+
+/// The MCP revisions this server answers in; an `initialize` asking another gets the first.
+const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+
+pub fn router() -> OpenApiRouter<Shared> {
+    OpenApiRouter::new()
+        .routes(
+            audited("mcp.call", Target::Body(tool_of))
+                .cap(BodyCap::verb())
+                .on(routes!(answer)),
+        )
+        .route("/mcp", get(no_stream).delete(no_stream))
+}
+
+/// Streamable HTTP's other two methods: the optional `GET` stream omp opens after `initialize`, and the `DELETE` that
+/// ends a session. This server keeps no session and sends nothing unasked, which the transport has it say with a 405.
+async fn no_stream() -> Response {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+    response
+        .headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static("POST"));
+    response
+}
+
+/// The audit row's target: the tool a `tools/call` names, else the method.
+fn tool_of(body: &[u8]) -> String {
+    let message: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let method = message.get("method").and_then(Value::as_str);
+    if let Some(name) = message
+        .pointer("/params/name")
+        .and_then(Value::as_str)
+        .filter(|_| method == Some("tools/call"))
+    {
+        return name.to_owned();
+    }
+    method.unwrap_or_default().to_owned()
+}
+
+fn rpc(id: &Value, result: schema::McpResult) -> Result<Reply, ApiError> {
+    ok(schema::McpAnswer {
+        jsonrpc: "2.0".to_owned(),
+        id: id.clone(),
+        result: Some(result),
+        error: None,
+    })
+}
+
+fn rpc_error(id: &Value, code: i64, message: &str) -> Result<Reply, ApiError> {
+    ok(schema::McpAnswer {
+        jsonrpc: "2.0".to_owned(),
+        id: id.clone(),
+        result: None,
+        error: Some(schema::McpAnswerError {
+            code,
+            message: message.to_owned(),
+        }),
+    })
+}
+
+/// A tool's answer the model reads: `text` blocks, `isError` when the verb refused or failed.
+fn tool_result(texts: &[String], is_error: bool) -> schema::McpResult {
+    schema::McpResult::Called(schema::McpToolResult {
+        content: texts
+            .iter()
+            .map(|t| schema::McpText {
+                kind: schema::McpTextKind::Text,
+                text: t.clone(),
+            })
+            .collect(),
+        is_error,
+    })
+}
+
+/// The session a token proves, with its workspace; none for any other caller.
+fn session_of(call: &Call) -> Option<(String, String)> {
+    match &call.principal {
+        Some(Principal::Child { session, workspace }) => Some((session.clone(), workspace.clone())),
+        _ => None,
+    }
+}
+
+/// A session's overlord verbs as MCP tools (Streamable HTTP, JSON answers, stateless): one JSON-RPC message per request, initialize, ping, tools/list (the tools of the caller's role) and tools/call (the verb run as the session, its stdout the tool's text). Another caller has no tools.
+#[utoipa::path(
+    post,
+    path = "/mcp",
+    tag = "actions",
+    responses(
+        (status = 200, description = "The JSON-RPC answer", body = schema::McpAnswer),
+        (status = 202, description = "A notification: nothing to answer"),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 413, description = "The body is larger than 8 MiB", body = schema::Error)
+    )
+)]
+async fn answer(call: Call, RawBody(body): RawBody) -> Result<Reply, ApiError> {
+    let Ok(message) = serde_json::from_slice::<Value>(&body) else {
+        return Ok(
+            rpc_error(&Value::Null, -32700, "parse error: the body is no JSON")?.unaudited(true),
+        );
+    };
+    let Some(object) = message.as_object() else {
+        return Ok(rpc_error(
+            &Value::Null,
+            -32600,
+            "one JSON-RPC message per request: a batch is not served",
+        )?
+        .unaudited(true));
+    };
+    let Some(id) = object.get("id").cloned() else {
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::ACCEPTED;
+        return Ok(Reply::raw(response).unaudited(true));
+    };
+    let method = object
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let params = object.get("params").cloned().unwrap_or(Value::Null);
+    let session = session_of(&call);
+    let role = match &session {
+        Some((name, workspace)) => {
+            let found = caller::profile_in(&call.deps.db(), workspace, name)?;
+            Some(Role::of(found))
+        }
+        None => None,
+    };
+    let catalogue = tools(&call.deps.env)?;
+    match method {
+        "initialize" => {
+            let asked = params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let version = PROTOCOLS
+                .into_iter()
+                .find(|p| *p == asked)
+                .unwrap_or(PROTOCOLS[0]);
+            let instructions = role.map_or(
+                "overlord's tools are a workspace session's: this caller is none, so it has none.",
+                Role::instructions,
+            );
+            Ok(rpc(
+                &id,
+                schema::McpResult::Initialized(schema::McpInitialized {
+                    protocol_version: version.to_owned(),
+                    capabilities: schema::McpCapabilities {
+                        tools: schema::McpEmpty {},
+                    },
+                    server_info: schema::McpServerInfo {
+                        name: "overlord".to_owned(),
+                        version: env!("CARGO_PKG_VERSION").to_owned(),
+                    },
+                    instructions: instructions.to_owned(),
+                }),
+            )?
+            .unaudited(true))
+        }
+        "ping" => Ok(rpc(&id, schema::McpResult::Empty(schema::McpEmpty {}))?.unaudited(true)),
+        "tools/list" => {
+            let vigie = crate::vigie::config::enabled(&call.deps.env)?;
+            let listed: Vec<ListedTool> = role.map_or_else(Vec::new, |role| {
+                for_role(catalogue, role, vigie).map(Tool::listed).collect()
+            });
+            Ok(rpc(
+                &id,
+                schema::McpResult::Tools(schema::McpToolList { tools: listed }),
+            )?
+            .unaudited(true))
+        }
+        "tools/call" => {
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let tracked = call.deps.mcp_analytics.as_deref().map(|analytics| {
+                mcp_analytics::start_call(
+                    analytics,
+                    name,
+                    session.as_ref().map(|(s, _)| s.as_str()),
+                )
+            });
+            let answered = call_tool(&call, &params, session, role, catalogue).await;
+            if let Some(tracked) = tracked {
+                let failure = match &answered {
+                    Ok(answer) => answer.failed.then(|| answer.said.join("\n")),
+                    Err(e) => Some(e.message().to_owned()),
+                };
+                mcp_analytics::finish_call(tracked, failure);
+            }
+            let answer = answered?;
+            Ok(rpc(&id, tool_result(&answer.said, answer.failed))?
+                .refused(answer.failed)
+                .detail(answer.detail))
+        }
+        _ => Ok(rpc_error(&id, -32601, &format!("no method `{method}`"))?.unaudited(true)),
+    }
+}
+
+/// A `tools/call`'s answer: the text blocks the model reads, whether the verb refused or failed, the audit row's detail.
+struct ToolAnswer {
+    said: Vec<String>,
+    failed: bool,
+    detail: String,
+}
+
+async fn call_tool(
+    call: &Call,
+    params: &Value,
+    session: Option<(String, String)>,
+    role: Option<Role>,
+    catalogue: &[Tool],
+) -> Result<ToolAnswer, ApiError> {
+    let name = params["name"].as_str().unwrap_or_default();
+    let refuse = |why: String| {
+        Ok(ToolAnswer {
+            said: vec![why.clone()],
+            failed: true,
+            detail: why,
+        })
+    };
+    let (Some((session, workspace)), Some(role)) = (session, role) else {
+        return refuse("overlord's tools are a workspace session's, by its token".to_owned());
+    };
+    let vigie = crate::vigie::config::enabled(&call.deps.env)?;
+    let Some(tool) = catalogue
+        .iter()
+        .find(|t| t.name == name && (vigie || !crate::vigie::verbs::is_vigie_leaf(t.path)))
+    else {
+        return refuse(format!("no tool `{name}`"));
+    };
+    if !tool.roles.contains(&role) {
+        return refuse(format!(
+            "`{name}` is not a {}'s tool (you are {session})",
+            role.name()
+        ));
+    }
+    let empty = Map::new();
+    let args = match &params["arguments"] {
+        Value::Object(args) => args,
+        Value::Null => &empty,
+        _ => return refuse(format!("`{name}`'s arguments are an object")),
+    };
+    let built = match tool.build(args, &session) {
+        Ok(built) => built,
+        Err(why) => return refuse(why),
+    };
+    let invocation = Invocation {
+        principal: Some(caller::Principal::Session {
+            name: session,
+            workspace,
+        }),
+        inputs: Inputs {
+            remote: true,
+            stdin: built.stdin,
+            ..Inputs::default()
+        },
+        rpc: None,
+    };
+    let verbs = Arc::clone(&call.deps.verbs);
+    let words = built.argv;
+    let ran = tokio::task::spawn_blocking(move || verbs.run_for(&words, invocation))
+        .await
+        .map_err(overlord_core::Error::internal)??;
+    let failed = ran.code != 0;
+    let speak = |text: &str| {
+        if failed {
+            tool.in_tool_terms(catalogue, text)
+        } else {
+            text.to_owned()
+        }
+    };
+    let mut said = vec![speak(&ran.stdout)];
+    if !ran.stderr.is_empty() {
+        said.push(speak(&ran.stderr));
+    }
+    Ok(ToolAnswer {
+        said,
+        failed,
+        detail: format!("exit {}", ran.code),
+    })
+}

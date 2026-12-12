@@ -1,0 +1,40 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "probe",
+  "version": "1.0.0",
+  "description": "Checks the plugin API: the permissions it was allowed and refused, live topics, storage and settings.",
+  "repository": "https://github.com/Les-Sherpas/overlord",
+  "extensions": {
+    "com.les-sherpas.overlord": {
+      "contract": {
+        "major": 1,
+        "minor": 0
+      },
+      "screens": [
+        {
+          "id": "probe",
+          "title": "Probe",
+          "icon": "puzzle",
+          "entry": "web/index.html",
+          "placement": "resident",
+          "order": 110,
+          "fill": false
+        }
+      ],
+      "permissions": [
+        {
+          "kind": "sessions.read"
+        }
+      ],
+      "settings": [
+        {
+          "key": "note",
+          "type": "text",
+          "title": "Probe note",
+          "default": "hello",
+          "max": 40
+        }
+      ]
+    }
+  }
+}

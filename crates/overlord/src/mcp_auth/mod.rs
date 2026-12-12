@@ -1,0 +1,29 @@
+//! MCP OAuth logins, which are omp's: its credential store (`agent.db`), its refresh when it connects a server, its
+//! login flow. Overlord holds no token, and speaks to omp only through omp's typed RPC (`omp_mcp`). [`http_servers`]
+//! reads the HTTP servers of `<agent dir>/mcp.json`; [`ask_omp`] says whether each connects, as omp says it;
+//! [`McpLogins`] has omp run a login in the background ([`OmpLogin`]) and relays the redirect a browser on another
+//! machine could not deliver; [`McpLoginsPass`] asks omp every [`pass::CHECK_EVERY_SECONDS`] seconds, so a token omp
+//! renews never lapses between two sessions and a login that died gets a Keep in mind note; [`reload_sessions`] tells
+//! running sessions `/mcp reload` once a login completed; [`McpProbes`] keeps omp's last answer on each server so
+//! Settings never waits on omp. `/api/mcp-auth/*` and `overlord mcp-auth` are the surfaces.
+
+mod config;
+mod login;
+mod omp_mcp;
+mod pass;
+mod probe;
+
+pub use config::{
+    HttpServer, McpOAuth, http_servers, mcp_config_file, sends_own_authorization,
+    strip_legacy_token_headers,
+};
+pub use login::{
+    LoginEnd, LoginRunner, LoginView, McpLogins, Redirect, RelayRefusal, StartedLogin,
+};
+#[cfg(test)]
+pub(crate) use omp_mcp::omp_tested;
+pub use omp_mcp::{OmpLogin, Probe, ask as ask_omp};
+pub use pass::{McpLoginsPass, expired_title, keep_login_pins, reload_sessions};
+pub use probe::{
+    Answer, FRESH_FOR, LoginState, McpProbes, PROBE_BOUND, ServerState, Standing, probe,
+};

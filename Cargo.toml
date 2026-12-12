@@ -1,0 +1,176 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+# package.json's version: `overlord version` reads `[workspace.package] version` first, so the number stays the same
+# across the campaign.
+version = "10.7.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.100"
+
+[workspace.dependencies]
+overlord-core = { path = "crates/overlord-core" }
+overlord-db = { path = "crates/overlord-db" }
+overlord-node-proto = { path = "crates/overlord-node-proto" }
+overlord-testkit = { path = "crates/overlord-testkit" }
+serde = { version = "1", features = ["derive"] }
+# preserve_order: object keys print in insertion order, as JSON.stringify prints them.
+serde_json = { version = "1", features = ["preserve_order"] }
+jiff = "1"
+# Signals and process groups, the terminal's width, safe wrappers: no unsafe in our code.
+rustix = { version = "1", features = ["fs", "process", "termios", "system"] }
+rusqlite = { version = "0.43", features = ["bundled", "backup"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "sync", "process", "net", "signal", "io-util"] }
+# `ws`: the web panel's terminal tabs speak to their PTY over a WebSocket on the API's own listener (`api::routes::terminals`).
+axum = { version = "0.8.9", features = ["ws"] }
+# The web panel's terminal tabs: a PTY whose child is a session leader with the PTY as its controlling terminal
+# (setsid, TIOCSCTTY), which our code cannot do with `unsafe` forbidden; on rustix, async on tokio (`terminal::pty`).
+pty-process = { version = "0.5.4", features = ["async"] }
+# The API's CORS, per-route body caps and the SPA bundle (`api::router`, `api::static_files`).
+tower-http = { version = "0.7.1", features = ["cors", "limit", "fs"] }
+# The API's OpenAPI document, generated from the handlers' `#[utoipa::path]` and the types they read and answer.
+utoipa = { version = "6.0.0", features = ["preserve_order", "preserve_path_order"] }
+utoipa-axum = "0.3.0"
+# A session token's own reads (`api::session_reads`): the path's session name, percent-decoded; already in the lock
+# through url.
+percent-encoding = "2"
+# A body that does not fit its type names where (`api::extract`); already in the lock through axum.
+serde_path_to_error = "0.1"
+# The `plugins=` of omp's pin checked as a semver with its pre-release, `19.4.9-spare.3` (`tool_pins::read`); already in
+# the lock.
+semver = "1"
+# A query's pairs, its first value of a key kept, decoded into a route's type (`api::extract`); already in the lock
+# through axum.
+serde_urlencoded = "0.7"
+# The `Stream` trait an SSE body is built from (`Body::from_stream`); already in the lock through axum.
+futures-core = { version = "0.3", default-features = false }
+# `join_all`: the tick asks a workspace's sessions' statuses at once; already in the lock through reqwest.
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+# The RPC's newline framing (`overlord_core::lines`): `AnyDelimiterCodec` under a wrapper that never errors on content.
+tokio-util = { version = "0.7.20", default-features = false, features = ["codec"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
+url = "2"
+regex = "1"
+# `titleKey`: NFKD of a todo title before its marks are dropped (todo/dedupe.rs).
+unicode-normalization = "0.1"
+# The guard's code rules need lookaround (`overlord_core::guard::rules::code`).
+fancy-regex = "0.20"
+tempfile = "3"
+# The self-upgrade's LaunchAgent template check: plists compared as launchd reads them (`upgrade::run`).
+plist = { version = "1.10", default-features = false }
+# The guard's shell parser front end (`overlord_core::guard::shell`). Exact pin: its 0.x releases break nearly every time.
+brush-parser = "=0.5.0"
+# `models.yml`, which setup writes and omp reads (`overlord::models_file`); no default encoding detection.
+yaml-rust2 = { version = "0.13", default-features = false }
+# Fuzzy ranking of the model picker and `@file` mentions. Exact pin: its 0.x minors break often.
+frizbee = "=0.13.0"
+# JSON Schema validation: a plugin's manifest block at load (`overlord::plugins`) and API answers against the OpenAPI
+# document (overlord's tests). Pinned: its 0.x minors change the API. No remote `$ref` resolution, no TLS.
+jsonschema = { version = "=0.64.1", default-features = false }
+# The plugin contract's JSON Schemas (`contract/plugin/v1/`), generated from the manifest and bridge types; already in
+# the lock through rmcp.
+schemars = { version = "1", features = ["derive"] }
+# fake-agent's blob store for persisted images (test doubles only).
+sha2 = "0.11"
+base64 = "0.22"
+# `overlord_core::template`: Jinja under `UndefinedBehavior::Strict`, for every text overlord writes for an agent.
+minijinja = { version = "3.1.0", default-features = false, features = ["builtins", "debug"] }
+# `overlord_core::cli`: the verb tree as a runtime-built `Command` (builder API), its parsing, help and usage errors.
+clap = { version = "4.6.10", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "string", "wrap_help"] }
+# The cron trigger (`overlord::cron::trigger`): crontab expressions on the Europe/Paris wall clock, through jiff.
+croner = { version = "5.0.1", default-features = false, features = ["std", "jiff"] }
+# Shell quoting: POSIX `sh` words.
+shlex = "2.0.1"
+# The local memory's embedder and reranker (ONNX on the CPU). Exact pin: its minors change model enums and options. No
+# default features: no image models, rustls not native TLS, and the ONNX Runtime linkage chosen per target by the
+# overlord crate.
+fastembed = { version = "=7.8.0", default-features = false, features = ["hf-hub-rustls-tls", "fancy-regex"] }
+# fastembed's ONNX Runtime binding, named by the overlord crate on Linux only, for `init_from` (the library loaded from
+# an existing path). The exact version fastembed pins.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "std"] }
+# JS `Number#toString` (`overlord_core::json::js_number`): Ryū's shortest digits, laid out as ECMAScript prints them.
+ryu-js = "1.0.4"
+# The secrets store and backups: binary age files to one X25519 recipient, as `age-encryption` wrote them.
+age = "0.13"
+# Backups' archive: tar.gz, as node-tar wrote it.
+tar = "0.4"
+flate2 = "1"
+# `overlord gcp exec`'s RS256: already built for rustls (reqwest's TLS), with the feature rustls enables, so nothing
+# new compiles.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+# overlordd's OpenTelemetry (`telemetry::otel`): the SDK and its OTLP exporters over HTTP (protobuf or JSON, on
+# reqwest's rustls) and gRPC (tonic, plaintext). No openssl.
+opentelemetry = { version = "0.33", default-features = false, features = ["trace", "metrics", "logs"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "metrics", "logs"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "metrics", "logs", "http-proto", "http-json", "grpc-tonic", "reqwest-blocking-client", "reqwest-rustls"] }
+# Overlord's logging (`telemetry::subscriber`): `tracing` events and spans, one subscriber per process whose `fmt`
+# layer writes the stamped line; spans and (with `otel.logs`) log records go to the SDK above through the two bridges.
+tracing = { version = "0.1.44", default-features = false, features = ["std", "attributes"] }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "fmt", "registry"] }
+tracing-opentelemetry = { version = "0.34.0", default-features = false }
+opentelemetry-appender-tracing = { version = "0.33.1", default-features = false }
+# The host's measured CPU and memory (`processes::measure`): Mach's `host_processor_info` and `host_statistics64`
+# behind a safe API, as our code denies `unsafe`. Only the `system` part, which also reads processes (argv, working
+# directory) and the host's RAM.
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+# `github.graphql` (`plugins::github`): a plugin's document is parsed so only one query operation reaches GitHub.
+graphql-parser = "0.4"
+# The self-upgrade's GitHub token in the Keychain (`upgrade::release`), read without spawning `security`; macOS
+# only, already in the lock through rustls.
+security-framework = { version = "3.7", default-features = false }
+# overlordd's PostHog MCP Analytics (`telemetry::mcp_analytics`): each `/api/mcp` tool call as a `$mcp_tool_call`
+# event. The SDK's manual API only, as `/api/mcp` is hand-rolled JSON-RPC; reqwest's rustls, no openssl.
+posthog = { version = "1.20", default-features = false, features = ["mcp", "tls"] }
+# The SDK's MCP types (`CallToolResult`, `Implementation`) its manual API takes; built for posthog already.
+rmcp = { version = "3.7", default-features = false }
+# The gRPC exporter's metadata (`MetadataMap::from_headers`); already built for tonic and reqwest.
+http = "1"
+# The web app's passkeys (`overlord::api::auth::passkey`): WebAuthn registration and authentication, on RustCrypto
+# (no OpenSSL). `danger-allow-state-serialisation`: a ceremony's state waits in its `web_challenges` row between the
+# options and the answer. Exact pin: its 0.x minors change the stored types.
+webauthn-rs = { version = "=0.6.2", default-features = false, features = ["danger-allow-state-serialisation"] }
+# Its option types, already in the lock through it: the registration's options ask for a discoverable passkey, which
+# passkey autofill needs (webauthn-rs's own passkey options discourage one).
+webauthn-rs-proto = { version = "=0.6.2", default-features = false }
+# The passkey tests' software authenticator (dev only): the browser's side of both ceremonies, on the same crypto.
+webauthn-authenticator-rs = { version = "=0.6.2", default-features = false, features = ["softpasskey"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Every unwrap and every expect in non-test code is a crash path: name the invariant, or handle the error.
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+# Slice indexing must prove bounds in the surrounding code.
+indexing_slicing = "warn"
+
+# Casts that silently truncate or wrap: convert with try_from and handle the failure.
+as_conversions = "warn"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+
+# Pedantic lints that only fight this codebase's style.
+module_name_repetitions = "allow"
+too_many_lines = "allow"
+struct_field_names = "allow"
+
+# Public-API lints: the lib crates are internal to this workspace and never
+# published, so no external caller exists to break on a new variant, a
+# discarded return value or an undocumented error.
+exhaustive_enums = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+
+# Backups' gzip (deflate and its CRC-32) is slow unoptimized: its crates build optimized in dev and test builds too.
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3

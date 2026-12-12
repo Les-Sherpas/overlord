@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "command": "upgrade",
+  "ok": true,
+  "dryRun": false,
+  "upgrades": [
+    {
+      "plugin": "ours@m",
+      "scope": "user",
+      "from": "1.0.0",
+      "to": "2.0.0",
+      "change": "upgrade"
+    }
+  ]
+}

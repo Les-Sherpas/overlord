@@ -1,0 +1,8 @@
+node_modules/
+dist/
+test-results/
+.tanstack/
+storybook-static/
+*storybook.log
+__screenshots__/
+coverage/

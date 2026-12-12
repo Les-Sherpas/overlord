@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "command": "uninstall",
+  "ok": true,
+  "dryRun": false,
+  "plugin": "ours@m",
+  "removed": [
+    {
+      "scope": "user",
+      "version": "2.0.0"
+    }
+  ]
+}

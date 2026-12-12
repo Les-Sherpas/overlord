@@ -1,0 +1,795 @@
+//! The baseline verb tree: every verb of the TS CLI at `798de05a`, in TS order, with its options and help text, as
+//! `overlord <path> -h` prints them. Generated once from the TS objects, then maintained by hand: a layer that changes
+//! a verb's options edits it here. Every handler starts as a stub (`Handler::Stub`); each verb's
+//! module sets its handler in `super::registry`, which refuses to build while any leaf is still a stub.
+//!
+//! Leaf kinds follow the TS CLI's: `bare_verb` opens no db (`bareVerb`, and the raw leaves that print their own
+//! output: `doctor`, `secret get|env|…`), `db_verb` opens it (`verb`), `keyed_verb` also resolves the
+//! workspace and prepends `--project` (`keyedVerb`).
+
+use overlord_core::Env;
+use overlord_core::cli::argv::Opt;
+use overlord_core::cli::{Command, Group};
+use overlord_core::compare::compare_strings;
+
+use super::{Verb, bare_verb, db_verb, group, group_of, keyed_verb, quiet_group};
+use crate::jobs::actions::JOB_ACTIONS;
+
+// Parameter docs shared by every verb that takes the same thing, so one concept reads the same in every tool.
+const TICKET_SLUG: &str = "the ticket's slug, the [<slug>] opening its prompt, as `subject_list` shows it; e.g. main-session-tools";
+const SESSION_NAME: &str = "a session's name as `session_list` shows it, e.g. WobblyNoether-3f9a";
+const TICKET_TITLE_HELP: &str = include_str!("../../templates/ticket-title.md");
+const SLOT: &str = "the merge slot's number, as `merge_order` printed it (`#452` is 452)";
+const REPO: &str = "the repository as owner/name, e.g. acme/app";
+const PR_NUMBER: &str = "the pull request's number, e.g. 971";
+const PIN_ID: &str = "the pin's id as `pin_list` shows it, e.g. EY";
+const RULE_ID: &str = "the rule's id as `rule_list` shows it, e.g. pr-titles";
+const KEEP_KINDS: [&str; 3] = ["decision", "user-only", "irreversible"];
+const KEEP_KIND: &str = "which of the three kinds the note is: `decision` (a decision with a safe default, already taken), `user-only` (only the user can do it: a sign-in, a credential, a call) or `irreversible` (a deploy, release, deletion, money or a message sent as the user: waits for their go, and the sweeper never acts on it or closes it)";
+const LEVEL: &str = "how urgent it is for the user: CRITICAL, HIGH, MEDIUM, LOW or NONE";
+
+/// `job enqueue --type`'s choices: the declared actions, sorted (TS read the registry's keys; layer 11 Decision 3).
+fn job_types() -> Vec<&'static str> {
+    let mut types = JOB_ACTIONS.to_vec();
+    types.sort_by(|a, b| compare_strings(a, b));
+    types
+}
+
+/// `backup`'s group help names the target, read when the tree is built: `backup.target`
+/// (`overlordd.json`, else `$OVERLORD_BACKUP_TARGET`; `config::daemon::configured_backup_target`). With none, or an
+/// unreadable settings file, it says so (the tree must build).
+fn backup_help(env: &Env) -> String {
+    match crate::config::daemon::configured_backup_target(env) {
+        Ok(Some(target)) => {
+            format!("backup: overlord's state and agent dir, encrypted, to {target}")
+        }
+        _ => "backup: overlord's state and agent dir, encrypted, to backup.target (not set)"
+            .to_owned(),
+    }
+}
+
+/// `config set|unset`'s help names the main-session-only prefixes as TS builds it from `MAIN_ONLY`: `merge.*, upgrade.*, …`.
+fn main_only_list() -> String {
+    overlord_core::main_only::MAIN_ONLY
+        .iter()
+        .map(|(prefix, _)| format!("{prefix}*"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `scout`'s group: Vigie owns the scouts, and these verbs run on it.
+fn scout() -> Command<Verb> {
+    let commands = vec![
+        (
+            "enable",
+            keyed_verb(
+                "switch one source on: vigied scans it on that source's schedule",
+                vec![
+                    Opt::string("source")
+                        .required()
+                        .choices(["slack", "gmail-work", "gmail-perso", "whatsapp", "imessage"])
+                        .help("the scout source"),
+                ],
+            ),
+        ),
+        (
+            "disable",
+            keyed_verb(
+                "switch one source off: its schedule goes, what it already read stays",
+                vec![
+                    Opt::string("source")
+                        .required()
+                        .choices(["slack", "gmail-work", "gmail-perso", "whatsapp", "imessage"])
+                        .help("the scout source"),
+                ],
+            ),
+        ),
+        (
+            "sources",
+            keyed_verb(
+                "the sources Settings → Scout lists: Slack and both Gmails until one is added or removed, and every running one",
+                vec![],
+            ),
+        ),
+        (
+            "add",
+            keyed_verb(
+                "main session or the user: list a source on Settings → Scout; its scout stays off until enabled",
+                vec![Opt::string("source").required().choices([
+                    "slack",
+                    "gmail-work",
+                    "gmail-perso",
+                    "whatsapp",
+                    "imessage",
+                ])],
+            ),
+        ),
+        (
+            "remove",
+            keyed_verb(
+                "main session or the user: take a source off Settings → Scout, turning it off first when it is on",
+                vec![Opt::string("source").required().choices([
+                    "slack",
+                    "gmail-work",
+                    "gmail-perso",
+                    "whatsapp",
+                    "imessage",
+                ])],
+            ),
+        ),
+        (
+            "show",
+            keyed_verb(
+                "one source's scans, its schedule's last firing and its cursors",
+                vec![
+                    Opt::string("source")
+                        .required()
+                        .choices(["slack", "gmail-work", "gmail-perso", "whatsapp", "imessage"])
+                        .help("the scout source"),
+                ],
+            ),
+        ),
+        // `scan-now|scan-start|scan-end|cursor|unseen|ack|fetch` cut: overlordd's `scout.scan` job runs the whole
+        // scan, and `cron run --name scout-scan:<source>` fires one now.
+        (
+            "prefilter-report",
+            keyed_verb(
+                "the Slack pre-filter's shadow log, summed: what it would drop, and the findings it would have lost; and per source, the todos the user marked noise",
+                vec![Opt::string("since").help("ISO instant to count from; default the whole log")],
+            ),
+        ),
+    ];
+    group(
+        "scout: Vigie's scouts, one per source switched on; its findings are todos",
+        commands,
+    )
+}
+
+/// The whole TS tree, every handler a stub.
+pub(super) fn baseline(env: &Env) -> Group<Verb> {
+    group_of("overlord: the swarm's db, sessions, schedules and job queue", vec![
+        ("version", bare_verb("the installed version and commit (the running tree's version.json) and the newest release of Les-Sherpas/overlord, with its notes", vec![
+            Opt::flag("no-fetch").help("report the last release check instead of asking GitHub"),
+        ])),
+        ("upgrade", bare_verb("hand a release of Les-Sherpas/overlord to the upgrade job: the LaunchAgent on macOS, which downloads it, restarts overlord on it, and rolls back unless overlordd answers as it; overlord-upgrade.service on an apt server, which installs it with apt", vec![
+            Opt::string("ref").default_str("latest").help("latest, or a release version (X.Y.Z or vX.Y.Z)"),
+            Opt::flag("check").help("resolve and report only; hands nothing off"),
+            Opt::flag("cancel").help("stop an armed upgrade before overlordd hands it off"),
+            Opt::flag("rollback").help("hand the job a return to the previous version"),
+            Opt::string("apply").help("the upgrade job's own step, outside the core job: install release <X.Y.Z> or rollback here, now"),
+            Opt::string("install").help("the installer's step: install the release tarball <file> into <root>/versions/<X.Y.Z> and link bin/ through current; restarts nothing"),
+            Opt::string("sums").help("with --install: the release's SHA256SUMS (default: SHA256SUMS beside the tarball)"),
+            Opt::string("root").help("with --install: the runtime root (default OVERLORD_ROOT, else ~/.local/share/overlord)"),
+            Opt::flag("activate").help("with --install: point current at it, and previous at the version current named"),
+        ])),
+        ("workspaces", db_verb("db: list workspaces, key and name (admin; no rows)", vec![])),
+        ("init", keyed_verb("db: record a workspace and its main session (idempotent)", vec![
+            Opt::string("main").required(),
+            Opt::string("pane").help("main session home (its name on the session host)"),
+            Opt::string("name").help("human name, unique across workspaces"),
+        ])),
+        ("rename", keyed_verb("db: set the workspace's human name", vec![
+            Opt::string("name").required(),
+        ])),
+        ("session", group("db: sessions", vec![
+            ("add", keyed_verb("record or update a session (clears retired): a worker, a standing profile, or with no --profile a bare session on the common prompt alone", vec![
+                Opt::string("name").required(),
+                Opt::string("pane"),
+                Opt::string("home"),
+                Opt::string("tab").help("older rows: the session's tab in the main session's home"),
+                Opt::string("brief"),
+                Opt::string("profile").choices(["worker", "documentalist", "reviewer"]).help("the profile prompt it reads after the common prompt; none: a bare session"),
+            ])),
+            ("list", keyed_verb("List the workspace's worker sessions, each with whether it is idle and whether it is a scale-in candidate.\n\nThe main session and the standing reviewer and orchestrator sessions are not listed (`status` has them).", vec![
+                Opt::flag("all").help("include retired sessions"),
+                Opt::flag("idle").help("idle sessions only"),
+                Opt::flag("scaleIn").help("scale-in candidates only"),
+            ])),
+            ("retire", keyed_verb("Mark a session retired in the db only, leaving its home and brief in place.\n\nTo scale a session in (close its home, delete its brief, retire it) use `retire` instead. Refused for the main session and for a session that holds a ticket.", vec![
+                Opt::string("name").required().help(SESSION_NAME),
+            ])),
+            ("set-model", keyed_verb("Switch a live session's agent to another model in place, keeping its session file and conversation; the model is recorded for it.\n\nThe agent is stopped and relaunched on the new model. Main session or the user only. Refused for a retired session, a model the catalog lacks, and a reviewer or orchestrator in the middle of its work unless `force`.", vec![
+                Opt::string("name").required().help(SESSION_NAME),
+                Opt::string("model").required().help("the model as the catalog names it, e.g. openrouter/google/gemini-4-argon"),
+                Opt::flag("force").help("relaunch a reviewer or orchestrator even in the middle of its work"),
+            ])),
+            ("restart", keyed_verb("Relaunch a session whose agent died, on its recorded session file and model.\n\nThis is how a session restarts: never kill a process by name or pattern. Your own agent restarts with `main_restart`. Main session or the user only. Refused while the session's agent still runs (switch its model with `session_set_model` instead), for a retired session, and for one with no session file recorded.", vec![
+                Opt::string("name").required().help(SESSION_NAME),
+                Opt::string("model").help("a model to relaunch it on, validated and recorded; default the model it ran on, recording nothing"),
+            ])),
+        ])),
+        ("subject", group("db: subjects", vec![
+            ("add", keyed_verb("new ticket, open, with --session given to that session, else waiting for the main session to assign it", vec![
+                Opt::string("slug").required(),
+                Opt::string("title").default_str(""),
+                Opt::string("session"),
+            ])),
+            ("wait", keyed_verb("Declare what your ticket waits on before it can go on, then end your turn: overlord sends you a notice once every fact in `on` holds, and no idle nudge meanwhile.\n\nUse it for a wait overlord can see (the main session's answer, another pull request merged or live), never for your own pull request's merge. A new wait replaces the ticket's previous one; `clear` drops it. Facts: `main` (the main session's next message, or the user's notice), `merged:<owner/repo>#<n>` (that pull request merged), `live:<owner/repo>#<n>` (its merge commit runs where it ships) or `live:<sha>` (a acme/app commit runs). A pull request URL or a bare `#<n>` of your own repository works too. Refused: no fact given, a `merged:<sha>` (a sha is never merged: wait on `live:<sha>`), a sha GitHub does not have, or a ticket you do not hold or that is closed. Returns the ticket's waits.", vec![
+                Opt::string("session").help("whose wait: default the session this caller runs as; another only as the main session or the user"),
+                Opt::string("slug").required().help(TICKET_SLUG),
+                Opt::strings("on").help("one fact per value, every one must hold: main, merged:<owner/repo>#<n>, live:<owner/repo>#<n> or live:<sha>; e.g. [\"merged:acme/app#971\"]"),
+                Opt::flag("clear").help("drop the ticket's wait instead of declaring one"),
+            ])),
+            ("note", keyed_verb("Add a milestone note to your ticket's record: a decision made, a pull request opened, a blocker hit, a fix verified, what you checked and what you did not.\n\nThe note is shown with the ticket (`subject_show`) and on the panel's timeline; it is sent to nobody and never parsed, so a question or a blocker goes to the main session as a message instead. Refused unless the caller holds the ticket. Returns the note.", vec![
+                Opt::string("slug").required().help(TICKET_SLUG),
+                Opt::string("text").required().help("the note, plain text or Markdown: one or two lines naming the milestone, extra context after a blank line; pull requests as #<n>, commands and hashes in backticks"),
+            ])),
+            // Layer 10, the light ticket model: the only lifecycle verb.
+            ("close", keyed_verb("Close a ticket for good once its work is done: its last pull request merged, or it needs none. A closed ticket never reopens, and the session holding it ends with it.\n\nCall it as your session's last act; follow-up work is a new ticket the main session dispatches. Run by the ticket's session, the main session or the user; refused for anyone else, and for a ticket already closed. Returns the closed slug.", vec![
+                Opt::string("slug").required().help(TICKET_SLUG),
+                Opt::string("note").help("what was done and checked, and what was not, kept on the ticket"),
+            ])),
+            ("assign", keyed_verb("give a subject to a session: state assigned; an unresolved --after refuses unless forced", vec![
+                Opt::string("slug").required(),
+                Opt::string("session").required(),
+                Opt::flag("force").help("the main session's override: assign it although its --after is not done"),
+            ])),
+            ("reassign", keyed_verb("Give a ticket and its worktree to another session: the holder's agent is stopped, then the new session starts on the ticket's prompt.\n\nUse it when the holding session is stuck or gone. Main session or the user only. Refused when `to` already holds the ticket or is retired. Returns the handoff.", vec![
+                Opt::string("slug").required().help(TICKET_SLUG),
+                Opt::string("to").required().help(SESSION_NAME),
+                Opt::string("reason").help("why, quoted in the new session's prompt"),
+            ])),
+            ("set-title", keyed_verb("Rename a ticket: the short title the panel and the notices show for it.\n\nRun by the ticket's session, the main session or the user; refused for anyone else. Returns the ticket.", vec![
+                Opt::string("slug").required().help(TICKET_SLUG),
+                Opt::string("title").required().max_chars(crate::store::tickets::TITLE_MAX).help(TICKET_TITLE_HELP),
+            ])),
+            ("set-level", keyed_verb("the ticket's criticity level: CRITICAL, HIGH, MEDIUM, LOW or NONE", vec![
+                Opt::string("slug").required(),
+                Opt::string("level").required().choices(["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"]).help("the emergency level: CRITICAL, HIGH, MEDIUM, LOW or NONE"),
+            ])),
+            ("deallocate", keyed_verb("hand a ticket back: its session cleared, still open", vec![
+                Opt::string("slug").required(),
+            ])),
+            ("rm", keyed_verb("delete a ticket; refused while its session holds it open", vec![
+                Opt::string("slug").required(),
+            ])),
+            ("list", keyed_verb("List the workspace's tickets: open ones first, oldest first, then closed ones.\n\nEach row has the slug, title, holding session, level, repository, branch, pull request and open/close times. `subject_show` gives one ticket's waits and notes.", vec![])),
+            ("show", keyed_verb("Read one ticket: its record (title, body, session, repository, branch, pull request, times), its waits and its notes, and its watcher summary when there is one.\n\nUse it before acting on a ticket you did not open, or to read what another session noted.", vec![
+                Opt::string("slug").required().help(TICKET_SLUG),
+            ])),
+            ("aside", keyed_verb("the panel's ticket menu: steer goes into the session's turn, rename asks it by notice to retitle its ticket; close, pause, delete send the main session a notice opening with one fixed line to act on", vec![
+                Opt::string("slug").required(),
+                Opt::string("action").required().choices(crate::swarm::aside::ASIDE_ACTIONS),
+                Opt::string("text").help("steer only: what to tell the session"),
+            ])),
+        ])),
+        ("ask", group("the main session's asks to the user, by the id their [ask <id>] message names", vec![
+            ("show", keyed_verb("Read one of your asks to the user by its id: the whole form, its state (open, answered, dismissed, withdrawn, gone), when it was asked and settled and by whom, and the answer's form data.\n\nThe id is your `ask` tool call's `toolu_…` id, the one an `[ask <id>]` message names: when such a message leaves you unsure which question it settles, read the ask here before acting; the id, never which ask is newest, says which one it is. Readable by the session that asked, the main session and the user; refused for anyone else, and for an unknown id.", vec![
+                Opt::string("id").required().help("the ask's id: its `ask` tool call's id, as [ask <id>] names it, e.g. toolu_01AbC"),
+            ])),
+            ("list", keyed_verb("List a session's asks to the user, open first, then newest first: each one's id, state, when it was asked and the start of its form's text.\n\nThe excerpt only helps you spot an ask: `ask_show` with its id says what it asked. Readable by the session that asked, the main session and the user.", vec![
+                Opt::string("session").help("whose asks: default the session this caller runs as (for the user, the main session); another only as the main session or the user"),
+                Opt::int("limit").default_int(20).help("at most this many asks; default 20"),
+            ])),
+        ])),
+        ("merge", group("merge slots: a session orders one as soon as it knows it will open a PR, attaches the PR, marks it ready; the orchestrator calls it; the session merges it; everyone reads the board", vec![
+            ("order", keyed_verb("Order a merge slot as soon as you know your ticket will open a pull request, before you write it: you get its number (`#452`) at once and go on working.\n\nThe orchestrator plans around ordered slots. The slot links the task to its repository now, and the pull request on its `branch` attaches itself once it opens (overlordd looks every minute and tells you); `merge_attach` is only for a pull request on another branch. One slot per pull request. Name the ticket by `slug` (or `id`). Run by the ticket's session, or the main session on its behalf; refused for another session's ticket. The repository's name and default branch are read off GitHub now. Returns the slot, state `ordered`.", vec![
+                Opt::string("id").help("the ticket's id, as `subject_show` shows it, e.g. CL; or give `slug`"),
+                Opt::string("slug").help("the ticket's slug, e.g. main-session-tools; or give `id`"),
+                Opt::string("repo").help("the repository as owner/name, e.g. acme/app (the CLI defaults to its checkout's origin)"),
+                Opt::string("base").help("the branch the pull request merges into, e.g. main; default: the repository's default branch; the attached pull request's own base replaces it"),
+                Opt::string("branch").help("the head branch the pull request will have, e.g. feat/my-task; its open pull request attaches itself to the slot; default: the branch your worktree is on when it is a checkout of `repo`, else feat/<slug>"),
+                Opt::strings("areas").help("a path prefix the pull request expects to touch, one per value, e.g. [\"crates/overlord/src/merge\"]; the orchestrator keeps slots whose areas meet apart"),
+                Opt::string("size").choices(["small", "medium", "large"]).help("the pull request's rough size; default medium; small ones are called first"),
+                Opt::int("eta-minutes").help("roughly how many minutes until the pull request is ready, e.g. 90"),
+                Opt::strings("depends").help("a slot number this one must land after, one per value, e.g. [\"451\"]"),
+                Opt::string("note").help("one line the orchestrator reads with the slot"),
+            ])),
+            ("attach", keyed_verb("Attach a pull request to your merge slot by hand: only for one on another branch than the slot's, since overlordd attaches the open pull request of the slot's branch itself. Its head is read off GitHub and its review is asked while your gate runs.\n\nThe slot goes `preparing`; once your gate is green, mark it ready with `merge_update`. Run by the slot's session or the main session. Refused when the pull request is not open, belongs to another ticket (make it this ticket's with a `Ticket: <slug>` line in its body, or push it from a branch your worktree checked out), already rides another slot, or, on a repository that squashes, has a title that is no Conventional Commit header (retitle it, then attach again); also when the slot holds another pull request (`merge_cancel` it and order a new one) or is called. Returns the slot.", vec![
+                Opt::int("slot").required().help(SLOT),
+                Opt::int("pr").required().help(PR_NUMBER),
+                Opt::string("reviewer").help("a pool reviewer the review waits for, as `reviewer_show` lists it, never the ticket's own session; default the pull request's reviewer, else the idlest pool reviewer"),
+            ])),
+            ("update", keyed_verb("Change your merge slot: mark it `ready` once your gate is green on the attached head and your push landed, give its new `head` after a push, or change what the orchestrator plans with.\n\n`ready` is refused while a check on the attached head is red or still running: the refusal names each check and its link, you fix, push and `merge_update` the `head`, then mark it ready again. A ready slot whose head turns red goes back to `preparing` on its own. After `ready`, end your turn: the orchestrator calls the slot, and `ready` also requeues a call that expired. A new `head` sends the slot back to `preparing`; a head whose patch is unchanged (a plain rebase) keeps its review verdict, any other change needs a new one. `areas` and `depends` replace the slot's lists. Run by the slot's session or the main session. Refused when nothing is named, for `ready` or `head` before a pull request is attached, for a `head` that is no commit sha or is not the pull request's head on GitHub (push first), and for any change but `ready` while the slot is called. Returns the slot.", vec![
+                Opt::int("slot").required().help(SLOT),
+                Opt::flag("ready").help("the gate is green on the attached head and the push landed: the slot may be called"),
+                Opt::string("head").help("the pull request's new head after a push: its sha, e.g. 4f2c1ab9d3e5f60718293a4b5c6d7e8f90a1b2c3; a short one is completed from GitHub"),
+                Opt::string("ci-override").help("with `ready`, why the slot is ready although checks on its head are red: a CI outage, a check this pull request cannot affect; refused while a check still runs; covers the checks red now and no other; logged on the slot and told to the main session and the orchestrator"),
+                Opt::strings("areas").clearable().help("replaces the path prefixes the pull request touches, one per value; an empty list (`[]`) clears them"),
+                Opt::string("size").choices(["small", "medium", "large"]).help("the pull request's rough size"),
+                Opt::int("eta-minutes").help("roughly how many minutes until the pull request is ready"),
+                Opt::strings("depends").clearable().help("replaces the slot numbers this one must land after, one per value; an empty list (`[]`) clears them"),
+                Opt::string("note").help("one line the orchestrator reads with the slot"),
+            ])),
+            ("cancel", keyed_verb("Cancel your merge slot when its pull request will not merge after all: the slot leaves the queue and the orchestrator is told.\n\nRun by the slot's session or the main session; refused for a slot that merged or was already cancelled. Returns the slot.", vec![
+                Opt::int("slot").required().help(SLOT),
+                Opt::string("note").help("why, for the orchestrator"),
+            ])),
+            ("status", keyed_verb("Read the merge board: every live slot by repository and base, in calling order, with its number, state (ordered, preparing, ready, called, expired), its place in the plan, pull request, session, ticket, review and call deadline.\n\nUse it to see where your slot stands, or before acting on a call that failed.", vec![
+                Opt::flag("json").help("return the machine-readable JSON (with train ids) instead of the table"),
+                Opt::string("repo").help("only this repository's slots, as owner/name"),
+            ])),
+            ("plan", keyed_verb("Read the order the orchestrator calls slots in: every live slot with what it waits for, and the slots callable now.", vec![
+                Opt::flag("json").help("return the machine-readable JSON instead of the table"),
+            ])),
+            ("call", keyed_verb("Call a ready merge slot: its session may then rebase and merge its pull request until the call expires, and is told how (the `gh` account, the merge method, the squash subject).\n\nOrchestrator only. Refused unless the slot is ready with a pull request attached, `merge.auto-merge` allows it (`yes`; under `ask` only once the user approved it with `merge_approve`; never under `no`), its head is still the pull request's, its review approved that head (or it is low-risk), every slot it depends on merged, and no called slot of its base touches the same files; a slot carried by a train is called through the train's own slot. Returns the slot.", vec![
+                Opt::int("slot").required().help(SLOT),
+                Opt::int("ttl-minutes").help("how many minutes the call lasts, 5 to 1440; default the workspace's call length setting, 45 unless changed"),
+            ])),
+            ("approve", keyed_verb("Approve the call of a ready merge slot, as the user answers the question `merge.auto-merge: ask` raised: the orchestrator is then told it may call it.\n\nRun by the main session, on the user's word, or by the user. Refused unless `merge.auto-merge` is `ask` and the slot is ready. The approval covers the slot's current head and one call: a new head, or a call that ended, needs a new one. Returns the slot.", vec![
+                Opt::int("slot").required().help(SLOT),
+            ])),
+            ("allow-mass-deletion", keyed_verb("Let a merge slot land a head whose tree deletes the repository: no file left, under half of the base's non-image files, or `Cargo.toml`, `crates`, `packaging` or every `.git*` root entry gone. Such a head is otherwise refused at `merge_update` `ready`, at the call and at `gh pr merge`.\n\nRun by the main session, on the user's word, or by the user; never by the slot's session. Covers every head of the slot. The reason is logged in the slot's history and told to its session and the orchestrator. Returns the slot.", vec![
+                Opt::int("slot").required().help(SLOT),
+                Opt::string("reason").required().help("what the user said: why this pull request deletes most of the repository"),
+            ])),
+            ("waive", keyed_verb("Drop a dependency a merge slot waits on, so it may be called before that slot merges: a cycle, a holder that stalled, or one its session set by mistake.\n\nRun by the orchestrator, the main session or the user. The reason is logged in the slot's history and told to its session. Returns the slot.", vec![
+                Opt::int("slot").required().help("the slot that waits, as `merge_order` printed it (`#452` is 452)"),
+                Opt::int("dependency").help("the slot number to drop from its depends; default all of them"),
+                Opt::string("reason").required().help("why the slot may land first; logged and told to its session"),
+            ])),
+            ("revoke", keyed_verb("Take a merge slot's call back: its session is told not to merge and why.\n\nRun by the orchestrator, the main session or the user. The session fixes what held the slot, then marks it ready again. Returns the slot.", vec![
+                Opt::int("slot").required().help(SLOT),
+                Opt::string("reason").required().help("why, in the words its session reads"),
+            ])),
+            ("extend", keyed_verb("Renew a called slot's deadline from now, telling its session how long it has left.\n\nOrchestrator only. Returns the slot.", vec![
+                Opt::int("slot").required().help(SLOT),
+                Opt::int("ttl-minutes").help("how many minutes from now, 5 to 1440; default the workspace's call length setting, 45 unless changed"),
+            ])),
+            ("admin", group("`--admin`: the user's ladder. A session requests (`request`); the main session, on the user's word, gives the yes (`ask`); a yes is ended with `revoke`; `status` reads the level and every live yes. The levels, and the main-only setting that picks one, are Settings → Merge", vec![
+                ("ask", keyed_verb("Give a session the user's yes for an admin merge, only on the user's word. Under ask every time it covers one pull request, under ask once until revoked and ask once its repository; under on and off there is nothing to give and it refuses.", vec![
+                    Opt::string("repo").required().help("owner/name of the pull request, e.g. Les-Sherpas/overlord"),
+                    Opt::int("pr").required().help("the pull request's number, e.g. 971"),
+                    Opt::string("session").required().help("the session that may merge with it"),
+                ])),
+                ("request", keyed_verb("Ask the main session for an admin merge yes on your pull request. It gives you nothing; the yes arrives from the main session.", vec![
+                    Opt::string("repo").required().help("owner/name of the pull request, e.g. Les-Sherpas/overlord"),
+                    Opt::int("pr").required().help("the pull request's number, e.g. 971"),
+                ])),
+                ("revoke", keyed_verb("End an admin merge yes for a repository: drop your own; the main session names whose, or ends every session's.", vec![
+                    Opt::string("repo").required().help("owner/name, e.g. Les-Sherpas/overlord"),
+                    Opt::string("session").help("whose yes to end; default: the caller's own (the main session and the user: every session's)"),
+                ])),
+                ("status", keyed_verb("Read the admin merge level, its window and every live yes: who it is for, which repository and pull request, and when it lapses.", vec![
+                    Opt::flag("json").help("print the machine-readable JSON instead of the table"),
+                ])),
+            ])),
+            ("push", group("a plain `git push` to a protected branch (main, master, the default): the user's ladder, as `admin`. A session requests (`request`); the main session, on the user's word, gives the yes (`ask`); a yes is ended with `revoke`; `status` reads the level and every live yes. A force push and a branch deletion stay refused at every level. The levels, and the main-only setting that picks one (`guard.push`), are Settings → Merge", vec![
+                ("ask", keyed_verb("Give a session the user's yes to push to a protected branch, only on the user's word. It covers that branch of that repository for that session: under ask every time one push, under ask once until revoked the window, under ask once until the user revokes it; under on and off there is nothing to give and it refuses.", vec![
+                    Opt::string("repo").required().help("owner/name of the repository, e.g. Les-Sherpas/skills"),
+                    Opt::string("branch").required().help("the branch's short name, e.g. main"),
+                    Opt::string("session").required().help("the session that may push with it"),
+                ])),
+                ("request", keyed_verb("Ask the main session for a yes to `git push` to a protected branch. It gives you nothing; the yes arrives from the main session.", vec![
+                    Opt::string("repo").required().help("owner/name of the repository, e.g. Les-Sherpas/skills"),
+                    Opt::string("branch").required().help("the branch's short name, e.g. main"),
+                ])),
+                ("revoke", keyed_verb("End a push yes for a repository: drop your own; the main session names whose, or ends every session's.", vec![
+                    Opt::string("repo").required().help("owner/name, e.g. Les-Sherpas/skills"),
+                    Opt::string("branch").help("end only the yeses on this branch; default: every branch of the repository"),
+                    Opt::string("session").help("whose yes to end; default: the caller's own (the main session and the user: every session's)"),
+                ])),
+                ("status", keyed_verb("Read the push level, its window and every live yes: who it is for, which repository and branch, and when it lapses.", vec![
+                    Opt::flag("json").help("print the machine-readable JSON instead of the table"),
+                ])),
+            ])),
+            ("train", group("merge trains: one PR carries several slots, one call merges them all; a train may be declared from slots before any PR exists", vec![
+                ("declare", keyed_verb("Declare a merge train on a repository's base from slots, before any of their pull requests exists: one pull request will carry them all, in order, and one call merge them.\n\nNone of the carried slots is called on its own. When the driver attaches the train's pull request (its body starting with a `Carries #<a>, #<b>` line) to its own slot, that slot becomes this train; `merge_train_add` puts more on it by its `id`. Run by the orchestrator, the main session or the driver. Returns the train with its id.", vec![
+                    Opt::string("repo").help("the repository as owner/name, e.g. acme/app (the CLI defaults to its checkout's origin)"),
+                    Opt::string("base").help("the branch the train merges into, e.g. main; default: the repository's default branch"),
+                    Opt::string("driver").help("the session building the train branch; default: this caller"),
+                    Opt::strings("slots").help("a slot to carry, one per value, in the order the train merges them, e.g. [\"451\", \"452\"]"),
+                    Opt::string("note").help("one line on why the train is declared, shown with it"),
+                ])),
+                ("end", keyed_verb("End a merge train that will not merge: every slot it carried is ready again on its own head, keeping its verdict.\n\nName the train by its own `slot` or by its `id`. Run by its driver, the orchestrator or the main session; refused for a train already ended or merged. Overlord ends a declared train itself once its driver retired.", vec![
+                    Opt::int("slot").help("the train's own slot, once its pull request is attached"),
+                    Opt::int("id").help("the train's id, as `merge_status` with `json` shows it"),
+                    Opt::string("note").required().help("why it is ended, for its driver and the orchestrator"),
+                ])),
+                ("add", keyed_verb("Put a slot on a merge train: its carried head is read off GitHub again, and its session and the driver are told.\n\nName the train by its own `slot` or a declared train's `id`. Run by its driver, the orchestrator or the main session; refused for a train already ended or merged, and for a carried pull request that is not open. Returns the train.", vec![
+                    Opt::int("slot").help("the train's own slot; omit it and name a declared train by `id`"),
+                    Opt::int("id").help("a declared train's id, when it has no slot of its own yet"),
+                    Opt::int("carried").required().help("the slot to carry"),
+                ])),
+                ("drop", keyed_verb("Take a slot off a merge train when it cannot be fixed on the train: it is ready again on its own head, keeping its verdict; then remove its commits from the train branch.\n\nName the train by its own `slot` or a declared train's `id`. Run by its driver, the orchestrator or the main session; refused for a train already ended or merged.", vec![
+                    Opt::int("slot").help("the train's own slot; omit it and name a declared train by `id`"),
+                    Opt::int("id").help("a declared train's id, when it has no slot of its own yet"),
+                    Opt::int("carried").required().help("the carried slot to take off"),
+                    Opt::string("note").required().help("why it is off the train, for its session"),
+                ])),
+            ])),
+        ])),
+        ("review", group("review: a verdict on one head of a pull request, which a merge slot's call waits for", vec![
+            ("verdict", keyed_verb("Record your review verdict on one exact head of a pull request: approve it, or ask for changes with the findings in `note`.\n\nThe merge slot's call waits on an approving verdict for its current head; a later head whose patch is unchanged (a plain rebase) keeps it, any other change needs a new one. Changes tell the slot's session to fix, push and mark the slot ready again. Run by the pull request's reviewer, or the main session; refused for the session that holds the ticket (nobody reviews their own work), without exactly one of `approve` or `changes`, for `changes` without a `note`, for `severe` without `changes`, and for a `sha` that is not the full 40-hex head. Returns the verdict.", vec![
+                Opt::string("repo").required().help(REPO),
+                Opt::int("pr").required().help(PR_NUMBER),
+                Opt::string("sha").required().help("the full 40-hex head sha this verdict is about"),
+                Opt::flag("approve").help("the head may be called to merge"),
+                Opt::flag("changes").help("the head may not merge: its session fixes it, pushes, and marks its slot ready again"),
+                Opt::flag("severe").help("with `changes`, on a head that merged before its review: the findings are a defect a revert must undo, so overlord also opens a revert pull request"),
+                Opt::string("note").help("the findings, or what was checked; required with `changes`"),
+                Opt::string("id").help("the ticket's short id, for a pull request no slot holds yet, e.g. CL"),
+            ])),
+        ])),
+        ("table", keyed_verb("Read the workspace's board: its tickets and sessions as a Markdown table.\n\nUse it for an overview of who holds what; `subject_show` gives one ticket in full.", vec![
+            Opt::flag("all").help("include closed tickets"),
+            Opt::flag("json").help("return the machine-readable JSON (workspace, tickets, sessions) instead of Markdown"),
+        ])),
+        ("doctor", bare_verb("replay check and shadow diff of a COPY of overlord.db (facts slice 1): --seed seeds new rows, --repair rebuilds the shadow tables; --host checks this Mac's tools", vec![
+            Opt::string("db").help("the overlord.db copy to check; the live db is refused"),
+            Opt::flag("host").help("check this Mac's tools against packaging/pins.lock and the provider instead; exits 1 when a hard tool is missing or too old"),
+            Opt::flag("fix").help("with --host: install the pinned version of each tool that is missing, too old or another version"),
+            Opt::string("tool").help("with --fix: only this tool"),
+            Opt::flag("json").help("every diff, not the first 20"),
+            Opt::flag("repair").help("rebuild the shadow tables from the log when the replay check fails"),
+            Opt::flag("seed").help("append a seed for each row with no fact yet"),
+        ])),
+        ("panel-read", keyed_verb("the panel's whole read in one process: table --json --all, status, todo list --json --all, cron list, panel.usage-reset", vec![])),
+        ("id", keyed_verb("what an id names in this workspace, new or old: kind, key and title of each hit", vec![
+            Opt::string("id").required(),
+        ])),
+        ("create", keyed_verb("bootstrap a workspace: the main session as an rpc child in its directory, and SIZE worker sessions (0: the main session alone)", vec![
+            Opt::int("size").required(),
+            Opt::string("model").required(),
+            Opt::string("name").help("human name of the new workspace, --project is its key"),
+            Opt::string("repo").help("the repository it works on, the main session's directory and dispatch's default clone: a path, owner/name, or a name under ~/code/{perso,work}; default none (its own directory under the state dir, and every dispatch names --repo)"),
+        ])),
+        ("spawn", keyed_verb("Add one worker session to the workspace: named, given a home and a brief, recorded, and its agent started.\n\n`dispatch` spawns a session for each ticket by itself; spawn one ahead only to hand a ticket to it with `to`. Main session or the user only. Returns the new session's name.", vec![
+            Opt::string("model").help("the model it runs on; default the workspace's own"),
+        ])),
+        ("wait-joined", keyed_verb("Wait until the named sessions have started, checking every 5 seconds, up to `timeout` seconds.", vec![
+            Opt::positional("names").many().help("the sessions' names as `session_list` shows them, e.g. [\"WobblyNoether-3f9a\"]"),
+            Opt::int("timeout").default_int(60).help("seconds to wait for them to start; default 60"),
+        ])),
+        ("retire", keyed_verb("Scale a session in: close its home, delete its brief and mark it retired.\n\nMain session or the user only. Refused for the main session, for a session already retired, and for one that still holds a ticket (close or reassign it first).", vec![
+            Opt::string("name").required().help(SESSION_NAME),
+        ])),
+        ("status", keyed_verb("Read the workspace's session map: the main session, the standing reviewer and orchestrator sessions and every worker, each with its home, idle flag and join time, plus each scout source's scans.", vec![])),
+        ("dispatch", keyed_verb("Send a new ticket to a fresh session and record it, and that session ends with it.\n\n`profile` picks the session: `worker` (the default) is for code, fixes, features and anything that changes a repository: it gets its own worktree and branch `feat/<slug>` and delivers through a pull request. `documentalist` is for reports, documents, lavish artifacts, research, audits, design drafts and answers to \"show me\": it gets a scratch directory, no worktree, branch or pull request, iterates with the user and commits, pushes and merges nothing. To turn a documentalist's work into a change, dispatch a `worker` ticket with `follows` naming it.\n\n`body` is the ticket's Markdown: goal, files or links, what done means, what is not allowed. `follows` names the ticket this one continues: its summary, notes, pull request and session file are handed over. Main session or the user only. Refused for a slug already used, a `to` session of the other profile or one that holds another open ticket, a body with unrendered placeholders, and a worker ticket in a workspace with no repository unless `repo` names one. Returns the ticket and its session.", vec![
+            Opt::string("to").help("an existing session of the same profile holding no open ticket; default none: a new session is spawned for the ticket"),
+            Opt::string("profile").choices(["worker", "documentalist"]).help("the session that works the ticket: worker (default) delivers a change to a repository through a pull request; documentalist produces a report, document, research, audit or artifact and never delivers"),
+            Opt::string("follows").help("the slug of the ticket this one continues: its last watcher summary, notes, pull request and session file ride in the start prompt"),
+            Opt::string("slug").required().help("the new ticket's slug: lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit; it names the branch feat/<slug> and the worktree directory, e.g. fix-panel-scroll"),
+            Opt::string("title").required().max_chars(crate::store::tickets::TITLE_MAX).help(TICKET_TITLE_HELP),
+            Opt::string("bodyFile").required().help(format!("the ticket's body in Markdown{}", crate::cli::tools::FILE_HELP_SUFFIX)),
+            Opt::string("repo").help("the clone the ticket works in: a path, owner/name, or a name under ~/code/{perso,work}; default the workspace's repository"),
+            Opt::strings("todo").help("a todo id the ticket carries, one per value: linked, the todo follows the ticket's state"),
+        ])),
+        ("restart", keyed_verb("start the main session of a running workspace on a fresh session, as an rpc child in its directory (exit 2 while its child still runs, unless --force)", vec![
+            Opt::string("model").required().help("the model it starts on; recorded for the workspace"),
+            Opt::string("main").help("main session name, when several candidates exist"),
+            Opt::flag("force").help("stop its running child first"),
+        ])),
+        ("main", group("the main session's own agent", vec![
+            ("restart", keyed_verb("Restart your own agent once your current turn ends, on the same session file: your conversation, model and directory carry over, and mcp.json and the prompts are read again, so a newly configured MCP server loads.\n\nCall it, then end your turn: it returns at once, the restart follows, and a notice tells you when it is done. With `mcp_only` it does not restart but sends your agent `/mcp reload`, which reads mcp.json again and rebinds the MCP tools in the same process. Main session or the user only. Refused when you have no session file on disk yet (the agent writes one with its first answer).", vec![
+                Opt::flag("mcpOnly").help("do not restart: once the turn ends, send the running agent `/mcp reload`, which reads mcp.json again and rebinds its tools"),
+            ])),
+        ])),
+        ("reinject", keyed_verb("rewrite every session's brief: a changed one is a notice to the sessions holding a ticket and rides on an idle session's next dispatch", vec![])),
+        ("stop", keyed_verb("stop the workspace's sessions but the main session, delete briefs", vec![
+            Opt::flag("closeWorking").help("close sessions mid-subject"),
+        ])),
+        ("restore", db_verb("bring every workspace's sessions back after a restart (overlordd runs it first)", vec![])),
+        // Light ticket model: no progress notes; `pass-now` cut (`cron run --name supervisor-pass` fires the row).
+        ("supervisor", group("supervisor: overlordd's minute pass (incidents, pushes, replies), a scheduled job", vec![
+            ("show", keyed_verb("the last pass and what the supervisor-pass row did last", vec![])),
+            ("tickets", keyed_verb("Read every open ticket's facts as ages (agent live, last reply, pull request, READY) and the push overlordd sends next for each.\n\nUse it to spot a stalled ticket before acting on it.", vec![])),
+        ])),
+        ("scout", scout()),
+        ("reviewer", group("reviewer: the pool that takes every merge slot's review; an idle reviewer gets the oldest waiting one, a review pinned to a reviewer goes to it whatever it holds; overlordd keeps it at `reviewers.pool_size`", vec![
+            ("show", keyed_verb("Read the review pool: each reviewer, idle or reviewing and what, and the review requests waiting for a reviewer, oldest first, each with the minutes it has waited.", vec![])),
+        ])),
+        ("todo", group("the scout's triage list: findings the panel reads", vec![
+            ("add", keyed_verb("record a finding; prints its id", vec![
+                Opt::string("title").required().max_chars(crate::vigie::verbs::TITLE_MAX).help(format!("one line naming the finding, at most {} characters: what the folded panel row shows", crate::vigie::verbs::TITLE_MAX)),
+                Opt::string("text").required().help("the finding, one paragraph, as the scout wrote it; the same text as another todo's is refused"),
+                Opt::strings("from").help("the message it rests on, one value per message, repeatable; the first one becomes the todo's source. A value is key=value pairs separated by `;`, channel and id required: channel=<gmail-work|gmail-perso|slack|whatsapp|imessage>;id=<message id>[;permalink=<url>][;sender=<name>][;date=<ISO 8601 instant>][;chat=<WhatsApp JID|iMessage chat id>]. Slack: channel=slack;id=C0123ABCD:1765012345.123456;permalink=https://acme.slack.com/archives/C0123ABCD/p1765012345123456;sender=Ann;date=2026-12-06T09:30:00Z"),
+                Opt::string("source").choices(["gmail-work", "gmail-perso", "slack", "whatsapp", "imessage", "panel"]).help("only for a writer with no message: panel, the user's own hand; refused for a session"),
+            ])),
+            ("state", keyed_verb("the main session closes a todo it recorded: done, stale or cancelled, with --note; journalled, so Undo takes it back", vec![
+                Opt::string("id").required().help("the todo's id, as `todo add` printed it"),
+                Opt::string("state").required().choices(["done", "stale", "cancelled"]).help("done: settled; stale: no longer relevant; cancelled: recorded by mistake"),
+                Opt::string("note").required().help("why, one line the user reads on the row"),
+            ])),
+            ("list", keyed_verb("live rows, the most pressing level first then the oldest", vec![
+                Opt::flag("all").help("every band, closed rows included (the panel's page reads it)"),
+                Opt::strings("band").help("only these bands: needs, hand, later, closed; default needs,hand"),
+                Opt::strings("source").help("only todos a message of these channels cites (or whose own source is one)"),
+                Opt::strings("level").choices(["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"]).help("only these levels"),
+                Opt::strings("state").choices(["new", "in_progress", "ask", "error", "done", "stale", "cancelled", "noise", "postponed"]).help("only these states"),
+                Opt::string("q").help("words, matched as prefixes over titles, texts and the cited messages"),
+                Opt::string("sort").help("comma-separated keys, `-` for descending: level, age, state, source, title (default level,-age)"),
+                Opt::int("limit").help("at most this many rows; default every one"),
+                Opt::flag("json").help("the panel's shape: id, title, text, source, sources, state, level, postponed_until, note, recorded_by, created_ts, state_ts, seen_ts, band, unseen"),
+            ])),
+            ("postpone", keyed_verb("hide until --for elapses; forever never surfaces", vec![
+                Opt::string("id").required(),
+                Opt::string("for").required().choices(["1h", "1d", "1w", "1m", "forever"]).help("1h, 1d, 1w, 1m (30 days), forever"),
+            ])),
+            ("set-title", keyed_verb("rename a todo: the one line the folded panel row shows", vec![
+                Opt::string("id").required(),
+                Opt::string("title").required().help("one line naming the finding, at most 60 characters"),
+            ])),
+            ("set-state", keyed_verb("move a todo to a triage state; error and ask need --note", vec![
+                Opt::string("id").required(),
+                Opt::string("state").required().choices(["done", "stale", "cancelled", "noise", "in_progress", "ask", "error", "new"]).help("new: back to not started; noise: the scout was wrong, it was never a todo (closed; counted per source by `scout prefilter-report`)"),
+                Opt::string("note").help("why it errored, or what was asked"),
+            ])),
+            ("undo", keyed_verb("revert a todo's last change (state, note, postpone window, level); again redoes; nothing sent is recalled", vec![
+                Opt::string("id").required(),
+            ])),
+            ("hand-off", keyed_verb("hand a todo to the main session: one notice to it with the whole finding, then in progress", vec![
+                Opt::string("id").required(),
+            ])),
+            ("link", keyed_verb("link a todo to a ticket after its dispatch: the todo follows the ticket's state", vec![
+                Opt::string("id").required(),
+                Opt::string("slug").required(),
+            ])),
+            ("unlink", keyed_verb("remove a todo's link to a ticket", vec![
+                Opt::string("id").required(),
+                Opt::string("slug").required(),
+            ])),
+            ("reply-draft", keyed_verb("draft replies to the todo's newest cited message in the user's voice; prints the target and every draft", vec![
+                Opt::string("id").required(),
+                Opt::int("draft").help("revise this draft id (needs --instruction)"),
+                Opt::string("instruction").help("the change request for --draft, at most 500 characters"),
+            ])),
+            ("reply-decide", keyed_verb("yes sends the draft on its channel (or copies it when overlord can't send there); no declines it", vec![
+                Opt::int("draft").required(),
+                Opt::string("decision").required().choices(["yes", "no"]),
+            ])),
+            ("followups", keyed_verb("the follow-ups the scout proposed with a todo: yes/no answers, calendar changes and commitments", vec![
+                Opt::string("id").required().help("the todo's id"),
+            ])),
+            ("followup-draft", keyed_verb("User only: draft their answer to a yes/no follow-up, their refusal of a commitment (--answer no), or once its todo is done the message telling its person so (--answer done), in the user's voice; nothing is sent", vec![
+                Opt::int("id").required().help("the follow-up's id"),
+                Opt::string("answer").required().choices(["yes", "no", "done"]),
+                Opt::string("comment").help("a commitment's refusal: why, in the user's words"),
+            ])),
+            ("followup-send", keyed_verb("User only: send the answer they confirmed on the message's channel (or copy it when overlord can't send there), then close the todo: done, or cancelled for a refused commitment; a done reply (--answer yes) leaves it done", vec![
+                Opt::int("id").required().help("the follow-up's id"),
+                Opt::string("answer").required().choices(["yes", "no"]),
+                Opt::string("body").required().help("the answer as the user confirmed it"),
+            ])),
+            ("followup-accept", keyed_verb("User only: accept a commitment: send a very short acknowledgement in the user's voice at once, then put the todo in progress, flagged committed", vec![
+                Opt::int("id").required().help("the follow-up's id"),
+            ])),
+            ("followup-lookup", keyed_verb("User only: have overlord find the event a calendar update or delete acts on", vec![
+                Opt::int("id").required().help("the follow-up's id"),
+            ])),
+            ("followup-apply", keyed_verb("User only: have overlord make the calendar change they confirmed", vec![
+                Opt::int("id").required().help("the follow-up's id"),
+                Opt::flag("notify").help("send the guests Google's update; without it nobody is mailed"),
+            ])),
+            ("followup-dismiss", keyed_verb("User only: set a follow-up aside", vec![
+                Opt::int("id").required().help("the follow-up's id"),
+            ])),
+            ("resolve-chats", keyed_verb("find the chat of every WhatsApp/iMessage citation that has none (dry run without --apply)", vec![
+                Opt::flag("apply").help("write the chats found"),
+            ])),
+            ("set-level", keyed_verb("main session only: change a todo's emergency level", vec![
+                Opt::string("id").required().help("the todo's id, as `todo add` or `todo list` printed it, e.g. Dy"),
+                Opt::string("level").required().choices(["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"]).help("the emergency level: CRITICAL, HIGH, MEDIUM, LOW or NONE"),
+            ])),
+            ("reset", keyed_verb("back the db up, delete every todo, and set the channels back to --since (dry run without --yes)", vec![
+                Opt::string("since").required().help("ISO 8601 instant the channels resume from"),
+                Opt::string("channels").required().help("comma-separated: gmail-work,gmail-perso,slack,whatsapp,imessage"),
+                Opt::flag("yes").help("do it; without it the counts print and nothing changes"),
+            ])),
+        ])),
+        ("pin", group("pin: what the user will need later (a link, a command, a decision), kept at hand by the main session", vec![
+            ("add", keyed_verb("Pin one thing the user will need later on their panel: a Keep in mind note (a decision you took, a command they will run, a link they will want), or with `doc` a document you wrote for them.\n\nA decision you take goes here, never into a question to the user. `title` is required: one line of plain text of at most 80 characters, what the panel shows while the note is collapsed; a call without one is refused. `text` is a note's optional Markdown body of at most 1200 characters: a few bullets or numbered steps (what, why now, what the user must do, what happens after), each fact once, no headline since `title` is it; the command goes in `cmd`, links in `link`. A note ends when its `until` holds, when it expires, or when the user marks it done: with no `until` it expires after 24h, with a `pr:` condition after 30 days, with a `ticket:` or `todo:` condition only when that closes; `expires` sets the expiry. Without `until`, the note takes the one it names: the one open pull request it links or cites as `owner/repo#n`, else the one open ticket it links (an artifact's or a task's panel link) or cites by slug; check the returned `until` and set your own when that is not what ends it. With `doc` (an absolute path to a file you wrote for them) it lands under Documents, `title` its name, and it ends when its `until` holds (by default the open ticket whose worktree holds the file), when the file goes or after 7 days. Main session only. Refused: a call without `title`, a document with `text`, `cmd` or `link`, a file outside the directories the user's panel opens, a document already pinned (same title or same content: rename it with `pin_edit`), a `todo:` condition naming no todo. Returns the pin with its id.", vec![
+                Opt::string("title").required().max_chars(crate::pins::TITLE_MAX).help(format!("one line of plain text, at most {} characters, shown while the note is collapsed, e.g. `Revoke the SubmitQueue tokens`; with `doc`, the document's name", crate::pins::TITLE_MAX)),
+                Opt::string("text").max_chars(crate::pins::NOTE_MAX).help(format!("a note's Markdown body, newlines allowed, at most {} characters, e.g. `- the trial ended today\\n- after: the queue stops`; not with `doc`", crate::pins::NOTE_MAX)),
+                Opt::strings("link").help("an http(s) URL, e.g. https://github.com/acme/app/pull/971; one value per link"),
+                Opt::string("cmd").help("one command (one line) the user can copy and run, e.g. `overlord upgrade`"),
+                Opt::string("level").default_str("NONE").choices(["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"]).help(LEVEL),
+                Opt::string("until").help("what ends the pin: `pr:<owner>/<repo>#<n>` (that pull request merged or closed), `ticket:<slug>` (that ticket closed) or `todo:<id>` (that todo closed); e.g. pr:acme/app#971, ticket:main-session-tools, todo:Dy. Without it the pin takes the condition its links and text name, else the note expires (see `expires`)"),
+                Opt::string("expires").help("ends after this long: a whole number and a unit, `30m`, `18h` or `7d`, from 1 minute to 30 days; default 24h with no `until`, 30d with a `pr:` one, none with a `ticket:` or `todo:` one"),
+                Opt::string("doc").help("an absolute path to a file you wrote for the user, under a directory their panel opens, e.g. /path/to/worktree/docs/reports/y.md; `title` is then its name"),
+                Opt::string("keepKind").choices(KEEP_KINDS).help(KEEP_KIND),
+            ])),
+            ("list", keyed_verb("List the pins still to do, most urgent level first, then newest: a pin whose end already holds (expired, its ticket closed, its pull request merged or closed, its document gone) is left out.\n\nEach pin has its id, title, text, command, level, links, condition, document and expiry.", vec![
+                Opt::flag("all").help("include done pins"),
+            ])),
+            ("edit", keyed_verb("Rewrite an open pin: only the fields given change.\n\n`link` replaces every link; an empty `text` drops the body, an empty `cmd` the command and an empty `until` the condition (the note then expires after 24h, or 30 days for one a pull request ended); `expires` counts from now. A document has no `text`. Main session only. Refused for a done pin, and for a document's `text`, `cmd` or `link` (pin the document again instead). Returns the pin.", vec![
+                Opt::string("id").required().help(PIN_ID),
+                Opt::string("title").max_chars(crate::pins::TITLE_MAX).help(format!("the new title: one line of plain text, at most {} characters", crate::pins::TITLE_MAX)),
+                Opt::string("text").max_chars(crate::pins::NOTE_MAX).help(format!("a note's new Markdown body, newlines allowed, at most {} characters; empty drops it", crate::pins::NOTE_MAX)),
+                Opt::strings("link").help("an http(s) URL, e.g. https://github.com/acme/app/pull/971; given, the values replace every link of the pin"),
+                Opt::string("cmd").help("one command (one line) the user can copy and run; empty drops it"),
+                Opt::string("level").choices(["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"]).help(LEVEL),
+                Opt::string("until").help("what ends the note: `pr:<owner>/<repo>#<n>`, `ticket:<slug>` or `todo:<id>` (e.g. pr:acme/app#971); empty drops the condition"),
+                Opt::string("expires").help("ends this long from now: a whole number and a unit, `30m`, `18h` or `7d`, from 1 minute to 30 days"),
+                Opt::string("keepKind").choices(KEEP_KINDS).help(KEEP_KIND),
+            ])),
+            ("resolve", keyed_verb("Close a note whose end condition you verified, recording the evidence on it. The sweeper's only way to close a note.\n\nSweeper only. Refused for a note of kind `irreversible` (it waits for the user's go), for one titled `waiting on you…`, for a decision, a document and a job's pin, for empty evidence and for a pin already done. A note you cannot verify is left alone, never closed. Returns the pin.", vec![
+                Opt::string("id").required().help(PIN_ID),
+                Opt::string("evidence").required().help(format!("what you checked and what it showed, at most {} characters, e.g. the pull request it waits on reads MERGED", crate::pins::NOTE_MAX)),
+            ])),
+            ("done", keyed_verb("Mark a pin done, on the user's word only: they told you in chat that they did it or that it no longer matters.\n\nA pin otherwise ends by itself when its `until` holds or it expires, or when the user checks it on their panel; never close one because you think it is handled. Main session only. Refused for a pin already done. Returns the pin.", vec![
+                Opt::string("id").required().help(PIN_ID),
+                Opt::flag("panel").help("the panel's d key: the user marked it done"),
+            ])),
+            ("undone", keyed_verb("Open a done pin again, its condition and expiry as they were.\n\nMain session only, or the panel's undo. Refused for a pin that is not done, that has expired, or whose document another open pin now holds. Returns the pin.", vec![
+                Opt::string("id").required().help(PIN_ID),
+                Opt::flag("panel").help("the panel's undo: the user brought it back"),
+            ])),
+        ])),
+        ("memory", group("the workspace's memory, by memory.backend: local (in-process keyword and meaning index), hindsight (its bank) or off", vec![
+            ("init", keyed_verb("local: index the workspace's records now and embed them; hindsight: create or update its bank", vec![])),
+            ("retain", keyed_verb("Store a decision or a fact a later ticket will need in the workspace's memory.\n\nNever a secret, never progress: progress goes in a ticket note. The text is plain text (one item) or a JSON list of objects, each with its own `content`. Refused when memory is off for the workspace. Returns the stored document ids.", vec![
+                Opt::string("file").default_str("-").help(format!("the text to store, or a JSON list of items{}", crate::cli::tools::FILE_HELP_SUFFIX)),
+                Opt::string("documentId").help("an upsert key: a later retain with the same id replaces this document"),
+                Opt::string("context").help("what the text is about, one line, e.g. decision on the dispatch lock"),
+                Opt::strings("tag").help("a tag to recall it by, one per value, e.g. [\"decision\"]"),
+                Opt::flag("wait").help("return once the text is searchable by meaning (local: embedded; hindsight: extracted), not before"),
+            ])),
+            ("recall", keyed_verb("Ask the workspace's memory for the facts relevant to a question: past decisions and what earlier tickets found.\n\nUse it before deciding something an earlier ticket may have settled. Refused when memory is off for the workspace. Returns the matching facts, most relevant first.", vec![
+                Opt::string("query").required().help("what to ask the memory, in words: a question or topics, e.g. why dispatch takes a per-repo lock"),
+                Opt::strings("tag").help("only memories stored with any of these tags, e.g. [\"decision\"]"),
+                Opt::int("maxTokens").default_int(2048).help("the most tokens of facts to return; default 2048"),
+            ])),
+            ("search", keyed_verb("local memory only: a recall that shows why each hit ranked where it did (keyword rank and BM25, meaning rank and cosine, the fused score, the rerank score)", vec![
+                Opt::string("query").required().help("what to ask the memory, in words: a question or topics"),
+                Opt::int("limit").default_int(10).help("the most hits to show, at most 20; default 10"),
+            ])),
+        ])),
+        ("cron", group("schedules: each firing queues a job", vec![
+            ("add", keyed_verb("create or replace a schedule", vec![
+                Opt::string("name").required(),
+                Opt::string("schedule").required().help("crontab, Europe/Paris; several joined by ';'; weekday 0 or 7 = Sunday, 1 = Monday (POSIX)"),
+                Opt::string("action").required().help("job type it queues"),
+                Opt::string("args").default_str("{}").help("JSON object, merged into the job payload with the workspace key"),
+            ])),
+            ("list", keyed_verb("List the workspace's schedules with their next run, Vigie's included while Vigie is on.", vec![])),
+            ("enable", keyed_verb("enable a schedule", vec![
+                Opt::string("name").required(),
+            ])),
+            ("disable", keyed_verb("disable a schedule", vec![
+                Opt::string("name").required(),
+            ])),
+            ("rm", keyed_verb("delete a schedule", vec![
+                Opt::string("name").required(),
+            ])),
+            ("run", keyed_verb("queue the schedule's job now, outside its schedule", vec![
+                Opt::string("name").required(),
+            ])),
+        ])),
+        ("job", group("the job queue", vec![
+            ("stats", db_verb("queued, pending, dead counts and the last error of each failing job", vec![])),
+            ("dead", db_verb("dead jobs, newest first", vec![
+                Opt::int("limit").default_int(20),
+            ])),
+            ("requeue", db_verb("put a dead job back on the queue", vec![
+                Opt::string("id").required(),
+            ])),
+            ("untrack", db_verb("stop a queued or running process being counted against the processing queue, without killing it", vec![
+                Opt::string("id").required(),
+            ])),
+            ("enqueue", keyed_verb("queue a job of --type with stdin's JSON payload (key added)", vec![
+                Opt::string("type").required().choices(job_types()),
+            ])),
+        ])),
+        ("backup", group(backup_help(env), vec![
+            ("run", db_verb("back up now, in this shell (overlordd runs it hourly)", vec![])),
+            ("list", db_verb("archives on the target, newest first", vec![])),
+            ("status", db_verb("last run, last success, last failure", vec![])),
+            ("restore", db_verb("decrypt and unpack an archive into an empty directory; touches nothing live", vec![
+                Opt::string("source").flag_name("--from").required().help("archive path, local or host:/path"),
+                Opt::string("to").required().help("directory to unpack into (absent or empty)"),
+                Opt::string("identity").help("age identity file (default $SOPS_AGE_KEY_FILE, else sops' keys.txt)"),
+            ])),
+        ])),
+        ("plugin", group("plugin: tools for plugin authors", vec![
+            ("check", bare_verb("Check a plugin folder: its plugin.json against Agent Plugins 1.0.0 and its Overlord block against the plugin contract's schema, and that every screen's entry is a file inside web/. Prints {dir, ok, name, version, state, errors: [{pointer, message}]} with each problem as a JSON pointer into plugin.json; exits 1 unless the plugin is ok.", vec![
+                Opt::positional("dir").help("the plugin's folder, the one holding plugin.json"),
+            ])),
+        ])),
+        ("api", group("api: a session's read-only look at overlordd's API, for a live check after a deploy", vec![
+            ("get", bare_verb("GET one of overlordd's reads as yourself (your client token: a session's reads the live-check list) and print it", vec![
+                Opt::string("project").help("workspace key the read names; default: $OVERLORD_KEY, the workspace this session was started in"),
+                Opt::positional("path").help("e.g. /api/snapshot or /sessions/<you>/transcript"),
+            ])),
+        ])),
+        ("client", group("overlordd's clients: where this CLI reaches overlordd, and the token it proves itself with", vec![
+            ("enroll", db_verb("on overlordd's host: a new token of the user's for one client, written with overlordd's URL to the client file (0600; ~/.config/overlord/client.json), never printed", vec![
+                Opt::string("name").required().help("the client, e.g. its host name: names the token in the audit and the panel"),
+                Opt::string("url").help("the URL that client reaches overlordd at; default OVERLORD_URL, else overlordd's loopback port"),
+                Opt::string("file").help("where to write the client file; default ~/.config/overlord/client.json"),
+            ])),
+        ])),
+        ("node", group("nodes: the machines that run sessions for this central (distributed Overlord)", vec![
+            ("enroll", db_verb("Issue a one-time enrollment code for a node: valid 15 minutes, redeemed once by the node with the public key it generates.\n\nA name still waiting for its node gets a new code in place of the earlier one; an enrolled name is refused until revoked. Main session only. Prints {node, code, expires_ts}: the code is the user's to type on the node.", vec![
+                Opt::positional("name").help("the node's name, its host name: lowercase letters, digits and -, e.g. laptop-work-fpwffdbk"),
+                Opt::string("mimic-instance").help("the Mimic hub instance the node's model calls go through (its name; the key stays on the node)"),
+            ])),
+            ("list", db_verb("List every node, revoked ones included: {id, name, state (pending, enrolled or revoked), mimic_instance, issued_ts, code_expires_ts, enrolled_ts, revoked_ts, keys}. Main session only.", vec![])),
+            ("revoke", db_verb("Revoke a node: its public keys are deleted, so its next connection is refused, and a pending code stops redeeming. The name may enroll again under a new id. Main session only. Prints {revoked, id}.", vec![
+                Opt::positional("name").help("the node's name as `node list` shows it"),
+            ])),
+        ])),
+        ("config", group("settings: every runtime setting, and how each one changes", vec![
+            ("get", keyed_verb("Read every runtime setting: its id, value, where it lives, whether a change applies live or at restart, and the verb that changes it; secrets read null.", vec![])),
+            ("set", keyed_verb(&format!("Change one runtime setting that no dedicated verb covers, by its id from `config_get`.\n\nMain session only for {}; a setting a dedicated verb changes is refused naming that verb, and a secret setting is refused unless the main session sets one of the secrets overlord reads itself with the user's authorization (`overlord secret authorize`, one per change, 15 minutes between changes); the user sets any other from a shell. Returns the setting, never its value.", main_only_list()), vec![
+                Opt::string("id").required().help("the setting's id as `config_get` lists it, e.g. capacity.scale-in"),
+                Opt::string("value").help("the new value; empty clears a free-text one"),
+                Opt::flag("stdin").help("read the value from stdin instead (a secret setting)"),
+            ])),
+            ("unset", keyed_verb(&format!("give a setting its default back (the row's `default`); main session only as for set: {}; on one of the secrets overlord reads itself, it clears the secret, under the same authorization and cooldown as set", main_only_list()), vec![
+                Opt::string("id").required().help("the setting's id as `config get` lists it"),
+            ])),
+            ("models", keyed_verb("the catalog's models (what each provider of models.yml serves), sorted, as the settings page's model picker lists them", vec![])),
+        ])),
+        ("secret", quiet_group("secret: the host's secrets, sealed in overlord.db; only get and env print a value, and only to a pipe", vec![
+            ("list", db_verb("the key, and every stored or referenced secret: hint, set / rotated / by / last read, consumers; never a value", vec![
+                Opt::flag("json").help("print JSON"),
+            ])),
+            ("set", db_verb("read the value on stdin (one trailing newline stripped; from a terminal, prompted without echo), seal it and store it; never in argv", vec![
+                Opt::string("scope").required().choices(["perso", "work"]).help("perso or work: the list a ${VAR} comes from"),
+                Opt::positional("name").help("the secret's name: A-Z, 0-9 and _; the value is read from stdin (one trailing newline stripped; from a terminal, prompted without echo), never from argv"),
+            ])),
+            ("get", bare_verb("the value on stdout, no trailing newline; refused to a terminal (exit 2); exit 1 when not set", vec![
+                Opt::string("scope").required().choices(["perso", "work"]).help("perso or work: the list a ${VAR} comes from"),
+                Opt::positional("name").help("the secret's name: A-Z, 0-9 and _"),
+            ])),
+            ("env", bare_verb("one `export NAME='…'` line per secret, for eval; refused to a terminal (exit 2); exit 1 when one is not set", vec![
+                Opt::string("scope").required().choices(["perso", "work"]).help("perso or work: the list a ${VAR} comes from"),
+                Opt::strings("env").flag_name("--env").help("a secret to export; repeat for more"),
+                Opt::flag("all").help("every secret of the scope"),
+            ])),
+            ("rm", db_verb("delete a secret; its history stays", vec![
+                Opt::string("scope").required().choices(["perso", "work"]).help("perso or work: the list a ${VAR} comes from"),
+                Opt::positional("name").help("the secret's name: A-Z, 0-9 and _"),
+            ])),
+            ("import", db_verb("bring a sops file in (sops -d through a pipe): per key added / unchanged / differs / unreadable / skipped; a stored value is kept unless --overwrite", vec![
+                Opt::string("scope").required().choices(["perso", "work"]).help("perso or work: the list a ${VAR} comes from"),
+                Opt::positional("file").help("the sops file"),
+                Opt::flag("overwrite").help("replace a differing or unreadable stored value"),
+            ])),
+            ("history", db_verb("the journal, newest first: import / set / rotate / delete, when, by whom, the hint after; never a value", vec![
+                Opt::string("scope").choices(["perso", "work"]).help("perso or work"),
+                Opt::positional("name").optional().help("the secret's name: A-Z, 0-9 and _"),
+                Opt::flag("json").help("print JSON"),
+            ])),
+            ("authorize", db_verb("let the main session make ONE change to one of the secrets overlord reads itself, through `config set` (or with --clear, `config unset`) of its `secret.<scope>.<NAME>` row; the change spends it, it lapses after 30 minutes, and changes made that way wait 15 minutes between them", vec![
+                Opt::string("scope").required().choices(["perso", "work"]).help("perso or work: the list a ${VAR} comes from"),
+                Opt::positional("name").help("the secret's name: one overlord reads itself (`secret list`)"),
+                Opt::flag("clear").help("authorize clearing it instead of setting it"),
+            ])),
+            ("audit", db_verb("every change the main session made or tried through `config set|unset`, newest first: when, which secret, applied or refused and why, who authorized it; never a value", vec![
+                Opt::flag("json").help("print JSON"),
+            ])),
+        ])),
+        ("rule", group("db: the session rules, and the main session's amendments", vec![
+            ("list", keyed_verb("List every session rule of the brief: its id, its file, whether this workspace amended or added it, and whether the repo's text moved under an amendment.", vec![])),
+            ("show", keyed_verb("Read one session rule's text as a session reads it, rendered: this workspace's amendment, else the repo's.\n\nWith `raw`, the template as written, placeholders and `{% if %}` tags kept: the text `rule_set` takes.", vec![
+                Opt::string("id").required().help(RULE_ID),
+                Opt::flag("raw").help("return the template as written, placeholders and {% if %} tags kept"),
+            ])),
+            ("set", keyed_verb("Replace one session rule's text for this workspace, or with `new` add a rule the repo lacks before the brief's last rule; every session's brief is rewritten and re-sent.\n\nThe main session or the user (Settings → Prompts → Rules). Refused for an id that is no rule (unless `new`), `new` on an id the repo has, empty text, text carrying `<rule>` tags, and a template naming a placeholder the brief does not fill.", vec![
+                Opt::string("id").required().help("the rule to replace, as `rule_list` shows it; with `new`, the id of the one to add: lowercase words, dots for a role's rules"),
+                Opt::string("text").required().help("the rule's body as a template, with no <rule> tags"),
+                Opt::flag("new").help("add a rule the repo lacks, before the brief's last rule"),
+            ])),
+            ("clear", keyed_verb("Drop this workspace's amendment of a session rule, so the repo's text shows again; every session's brief is rewritten.\n\nThe main session or the user (Settings → Prompts → Rules). Returns whether there was an amendment.", vec![
+                Opt::string("id").required().help(RULE_ID),
+            ])),
+        ])),
+        ("prompt", group("db: the default system prompts overlord ships, and the user's overrides of them (Settings → Prompts)", vec![
+            ("list", keyed_verb("every prompt: whether it runs its shipped default or an override, whether the default changed under an override, and where a change reaches", vec![])),
+            ("show", keyed_verb("the text that runs for one prompt, as written (placeholders kept): the user's override, else the shipped default", vec![
+                Opt::string("id").required().help("the prompt (`overlord prompt list`)"),
+                Opt::flag("default").help("the shipped default, whatever is overridden"),
+            ])),
+            ("set", keyed_verb("User only: override one prompt with this text; a brief's change rewrites every session's brief", vec![
+                Opt::string("id").required().help("the prompt (`overlord prompt list`)"),
+                Opt::string("text").help("the new text"),
+                Opt::flag("stdin").help("read the new text from stdin instead of --text"),
+            ])),
+            ("unset", keyed_verb("User only: revert one prompt, its shipped default running again", vec![
+                Opt::string("id").required().help("the prompt (`overlord prompt list`)"),
+            ])),
+        ])),
+        ("brief", keyed_verb("your prompt as overlordd last wrote it (the common prompt, the merge procedure when you read it, then your brief): re-read it when a notice says it changed", vec![
+            Opt::string("session").help("User only: the session whose brief to print (a session prints its own)"),
+        ])),
+        ("voice", keyed_verb("How to speak for the user: fixed rules for acting on someone's behalf, then the user's own voice text. The text is Settings → Prompts → Voice, a neutral default until they write one, read again on every call.\n\nCall it before any message to the outside world in the user's name (chat, e-mail, a comment or review posted as them, a reply draft) and follow its output. Not for messages to other sessions, notes, commits or pull request text.", vec![])),
+        ("whoami", keyed_verb("the session this caller runs as, its profile and whether it is the main session (what the merge guard asks)", vec![])),
+        ("notify", db_verb("send one ntfy push to the user (scout.json ntfy); exit 1 unless sent", vec![
+            Opt::string("title").required().help("the push notification's title, one short line"),
+            Opt::string("message").required().help("the push notification's text"),
+        ])),
+        ("notify-sync", db_verb("fold the user's 👍/👎 verdicts from the ntfy topic into the notification log, as overlordd does every 5 min", vec![])),
+    ])
+}

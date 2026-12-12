@@ -1,0 +1,601 @@
+//! The supervisor's child side against the in-process fake agent: the frames an agent reports (logged, relayed,
+//! ignored), its dialogs, a start that never gets ready, a child that will not die, its stderr, the restart backoff, the
+//! extensions it loads and the state it reports.
+
+use crate::tests::rpc_support as support;
+
+use std::time::Duration;
+
+use crate::rpc::agent_commands::AgentCommand;
+use crate::rpc::supervisor::{COMMAND_TIMEOUT, KILL_TIMEOUT, READY_TIMEOUT, STOP_TIMEOUT};
+use crate::rpc::{Supervisor, WatchFrame};
+use overlord_core::FakeClock;
+use overlord_node_proto::session::{ContextUsage, ImageContent, StreamingBehavior};
+use rustix::process::Signal;
+use serde_json::{Value, json};
+use support::{
+    AskAnswer, Asks, Fake, Logs, SESSION, T0, argvs, recorded, sleepers_above, spec, supervisor,
+};
+
+fn clock() -> FakeClock {
+    FakeClock::new(T0)
+}
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+async fn pid_of(sup: &Supervisor) -> u32 {
+    sup.foreground(SESSION).await.unwrap().unwrap().pid
+}
+
+/// Two `get_state` round trips: the child has read, and answered after, every line written before the first.
+async fn synced(sup: &Supervisor) {
+    sup.status(SESSION).await.unwrap();
+    sup.status(SESSION).await.unwrap();
+}
+
+fn responses(fake: &Fake) -> Vec<(String, bool)> {
+    recorded(fake)
+        .into_iter()
+        .filter(|e| e["type"] == "extension_ui_response")
+        .map(|e| {
+            (
+                e["id"].as_str().unwrap().to_owned(),
+                e["cancelled"] == json!(true),
+            )
+        })
+        .collect()
+}
+
+fn kinds(frames: &[WatchFrame]) -> Vec<String> {
+    frames
+        .iter()
+        .map(|frame| match frame {
+            WatchFrame::Hello { .. } => "hello".to_owned(),
+            WatchFrame::Event { event, .. } => event["type"].as_str().unwrap().to_owned(),
+            WatchFrame::Reset { reason } => format!("reset: {reason}"),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn frames_the_agent_reports_are_logged_relayed_or_ignored_by_what_they_are() {
+    let fake = Fake::new();
+    let (sup, logs, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let pid = pid_of(&sup).await;
+    let mut watch = sup.watch(SESSION, None).await.unwrap();
+    let frames = [
+        json!({ "type": "prompt_result", "status": "aborted", "error": "boom" }),
+        json!({ "type": "prompt_result", "status": "completed" }),
+        json!({ "type": "prompt_result", "status": 5 }),
+        json!({ "type": "notice", "level": "error", "message": "disk full" }),
+        json!({ "type": "notice", "level": "info", "message": "hi" }),
+        json!({ "type": "extension_error", "extensionPath": "/x.ts", "event": "turn_end", "error": "bad" }),
+    ];
+    for frame in &frames {
+        fake.processes.emit(pid, frame);
+    }
+    for junk in ["", "not json", "[1]", r#"{"no":"type"}"#] {
+        fake.processes.emit_raw(pid, junk);
+    }
+    fake.processes.emit(pid, &json!({ "type": "marker" }));
+    let mut got = Vec::new();
+    while kinds(&got).last().is_none_or(|last| last != "marker") {
+        got.push(watch.next().await.unwrap());
+    }
+    assert_eq!(
+        kinds(&got),
+        [
+            "hello",
+            "prompt_result",
+            "prompt_result",
+            "prompt_result",
+            "notice",
+            "notice",
+            "marker"
+        ]
+    );
+    let lines = logs.lines();
+    for said in [
+        "rpc: ProbeAgent prompt aborted: boom",
+        "rpc: ProbeAgent notice: disk full",
+        "rpc: ProbeAgent extension_error: /x.ts on turn_end: bad",
+    ] {
+        assert!(lines.iter().any(|l| l == said), "{said}: {lines:?}");
+    }
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains("prompt completed") || l.contains("prompt ?") || l.contains("hi")),
+        "{lines:?}"
+    );
+    drop(watch);
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_dialog_is_kept_withdrawn_defaulted_or_ignored_by_its_method() {
+    let fake = Fake::new();
+    let (asks, mut raised) = Asks::new(AskAnswer::Keep);
+    let sink = std::sync::Arc::clone(&asks);
+    let (sup, _, _) = supervisor(&fake, &clock(), |o| o.asks = Some(sink));
+    sup.start(&spec(&fake)).await.unwrap();
+    let pid = pid_of(&sup).await;
+    let dialog = |id: &str, method: &str| json!({ "type": "extension_ui_request", "id": id, "method": method });
+    fake.processes.emit(
+        pid,
+        &json!({ "type": "extension_ui_request", "id": "f1", "method": "form", "html": "<form></form>" }),
+    );
+    let ask = raised.recv().await.unwrap();
+    assert_eq!(
+        (ask.request.as_str(), ask.html.as_str()),
+        ("f1", "<form></form>")
+    );
+    assert!(sup.status(SESSION).await.unwrap().status.unwrap().asking);
+    fake.processes.emit(
+        pid,
+        &json!({ "type": "extension_ui_request", "id": "c1", "method": "cancel", "targetId": "f1" }),
+    );
+    synced(&sup).await;
+    assert!(!sup.status(SESSION).await.unwrap().status.unwrap().asking);
+    assert_eq!(
+        *asks.withdrawn.lock().unwrap(),
+        [(SESSION.to_owned(), pid, "f1".to_owned())]
+    );
+    // A presentation update asks nothing; every dialog that waits for an answer gets its default at once.
+    fake.processes.emit(pid, &dialog("p1", "setStatus"));
+    for (id, method) in [
+        ("s1", "select"),
+        ("i1", "input"),
+        ("e1", "editor"),
+        ("k1", "confirm"),
+        ("a1", "ask"),
+    ] {
+        fake.processes.emit(pid, &dialog(id, method));
+    }
+    fake.processes.emit(
+        pid,
+        &json!({ "type": "extension_ui_request", "method": "confirm" }),
+    );
+    synced(&sup).await;
+    assert_eq!(
+        responses(&fake),
+        [
+            ("s1", true),
+            ("i1", true),
+            ("e1", true),
+            ("k1", true),
+            ("a1", true)
+        ]
+        .map(|(id, cancelled)| (id.to_owned(), cancelled))
+    );
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_form_with_no_ask_sink_is_cancelled_at_once() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let pid = pid_of(&sup).await;
+    fake.processes.emit(
+        pid,
+        &json!({ "type": "extension_ui_request", "id": "f1", "method": "form", "html": "<form></form>" }),
+    );
+    synced(&sup).await;
+    assert_eq!(responses(&fake), [("f1".to_owned(), true)]);
+    assert!(!sup.status(SESSION).await.unwrap().status.unwrap().asking);
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_child_that_never_sends_ready_fails_the_start_at_the_ready_timeout_and_backs_off() {
+    let fake = Fake::new().with("FAKE_AGENT_NO_READY", "1");
+    let clock = clock();
+    let (sup, logs, mut exits) = supervisor(&fake, &clock, |_| {});
+    let before = clock.sleepers();
+    let starting = tokio::spawn({
+        let sup = sup.clone();
+        let spec = spec(&fake);
+        async move { sup.start(&spec).await }
+    });
+    sleepers_above(&clock, before).await;
+    clock.advance(READY_TIMEOUT);
+    let err = starting.await.unwrap().unwrap_err();
+    assert_eq!(err.message(), "rpc ProbeAgent: no ready frame in 60s");
+    exits.next().await;
+    assert!(
+        logs.has("rpc: ProbeAgent start failed: no ready frame in 60s, restarting in 1s"),
+        "{:?}",
+        logs.lines()
+    );
+    let status = sup.status(SESSION).await.unwrap().status.unwrap();
+    assert!(!status.running && !status.ready);
+}
+
+#[tokio::test]
+async fn a_child_that_exits_before_ready_fails_the_start_with_its_code_and_stderr() {
+    let fake = Fake::new().with("FAKE_AGENT_EXIT_ON_START", "3");
+    let (sup, logs, mut exits) = supervisor(&fake, &clock(), |_| {});
+    let mut s = spec(&fake);
+    s.restore = Some(fake.session_text());
+    let err = sup.start(&s).await.unwrap_err();
+    assert!(err.message().contains("exited 3"), "{err}");
+    exits.next().await;
+    assert!(
+        logs.has("rpc: ProbeAgent stderr: fake agent: exiting 3 before ready"),
+        "{:?}",
+        logs.lines()
+    );
+    assert!(
+        logs.has("rpc: ProbeAgent exited 3, restarting in 1s"),
+        "{:?}",
+        logs.lines()
+    );
+}
+
+#[tokio::test]
+async fn a_start_with_nothing_to_restart_it_on_is_dropped_when_its_child_exits_before_ready() {
+    let fake = Fake::new().with("FAKE_AGENT_EXIT_ON_START", "3");
+    let (sup, logs, mut exits) = supervisor(&fake, &clock(), |_| {});
+    let err = sup.start(&spec(&fake)).await.unwrap_err();
+    assert!(err.message().contains("exited 3"), "{err}");
+    exits.next().await;
+    assert!(
+        logs.has("rpc: ProbeAgent not restarted: nothing to start it on"),
+        "{:?}",
+        logs.lines()
+    );
+    assert!(!sup.status(SESSION).await.unwrap().known);
+}
+
+#[tokio::test]
+async fn stop_kills_a_child_that_ignores_sigterm_once_the_stop_timeout_passes() {
+    let fake = Fake::new().with("FAKE_AGENT_IGNORE_SIGNALS", "term");
+    let clock = clock();
+    let (sup, _, _) = supervisor(&fake, &clock, |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let pid = pid_of(&sup).await;
+    let before = clock.sleepers();
+    let stopping = tokio::spawn({
+        let sup = sup.clone();
+        async move { sup.stop(SESSION).await }
+    });
+    sleepers_above(&clock, before).await;
+    assert!(fake.processes.alive(pid));
+    assert!(!stopping.is_finished());
+    clock.advance(STOP_TIMEOUT);
+    assert_eq!(stopping.await.unwrap().unwrap(), None);
+    assert!(!fake.processes.alive(pid));
+}
+
+#[tokio::test]
+async fn stop_names_a_child_that_outlives_sigterm_and_sigkill() {
+    let fake = Fake::new().with("FAKE_AGENT_IGNORE_SIGNALS", "all");
+    let clock = clock();
+    let (sup, _, _) = supervisor(&fake, &clock, |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let pid = pid_of(&sup).await;
+    let before = clock.sleepers();
+    let stopping = tokio::spawn({
+        let sup = sup.clone();
+        async move { sup.stop(SESSION).await }
+    });
+    sleepers_above(&clock, before).await;
+    clock.advance(STOP_TIMEOUT);
+    sleepers_above(&clock, before).await;
+    clock.advance(KILL_TIMEOUT);
+    assert_eq!(
+        stopping.await.unwrap().unwrap(),
+        Some("ProbeAgent did not exit within 30s after SIGTERM".to_owned())
+    );
+    assert!(fake.processes.alive(pid));
+    fake.processes.emit(pid, &json!({ "type": "marker" }));
+}
+
+#[tokio::test]
+async fn the_last_stderr_lines_are_logged_when_the_child_exits_and_a_load_failure_at_once() {
+    let fake = Fake::new();
+    let (sup, logs, mut exits) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let pid = pid_of(&sup).await;
+    fake.processes.emit_stderr(pid, "warming up");
+    fake.processes.emit_stderr(pid, "   ");
+    fake.processes
+        .emit_stderr(pid, "Failed to load extension /x.ts: boom");
+    logs.until("rpc: ProbeAgent Failed to load extension /x.ts: boom")
+        .await;
+    fake.kill(pid, Signal::KILL);
+    exits.next().await;
+    assert!(
+        logs.has("rpc: ProbeAgent stderr: warming up | Failed to load extension /x.ts: boom"),
+        "{:?}",
+        logs.lines()
+    );
+}
+
+#[tokio::test]
+async fn a_crash_after_a_stable_minute_restarts_at_the_base_delay_not_a_doubled_one() {
+    let fake = Fake::new();
+    let clock = clock();
+    let (sup, _, mut exits) = supervisor(&fake, &clock, |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    fake.kill(pid_of(&sup).await, Signal::KILL);
+    exits.next().await;
+    clock.advance(ms(1000));
+    sup.tick().await;
+    assert_eq!(argvs(&fake).len(), 2);
+    // Up for a minute: the next crash is a first one again, not the second in a row (2 s).
+    clock.advance(Duration::from_secs(60));
+    fake.kill(pid_of(&sup).await, Signal::KILL);
+    exits.next().await;
+    clock.advance(ms(999));
+    sup.tick().await;
+    assert_eq!(argvs(&fake).len(), 2);
+    clock.advance(ms(1));
+    sup.tick().await;
+    assert_eq!(argvs(&fake).len(), 3);
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_restart_delay_doubles_to_a_minute_and_stays_there() {
+    let fake = Fake::new();
+    let clock = clock();
+    let (sup, _, mut exits) = supervisor(&fake, &clock, |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    let mut started = 1;
+    for delay in [1, 2, 4, 8, 16, 32, 60, 60] {
+        fake.kill(pid_of(&sup).await, Signal::KILL);
+        exits.next().await;
+        clock.advance(Duration::from_secs(delay).saturating_sub(ms(1)));
+        sup.tick().await;
+        assert_eq!(argvs(&fake).len(), started, "{delay}s: started early");
+        clock.advance(ms(1));
+        sup.tick().await;
+        started += 1;
+        assert_eq!(argvs(&fake).len(), started, "{delay}s: not started on time");
+    }
+    sup.stop(SESSION).await.unwrap();
+}
+
+async fn logged_extensions(fake: &Fake, last: &str) -> Logs {
+    let (sup, logs, _) = supervisor(fake, &clock(), |_| {});
+    sup.start(&spec(fake)).await.unwrap();
+    logs.until(last).await;
+    sup.stop(SESSION).await.unwrap();
+    logs
+}
+
+#[tokio::test]
+async fn the_extensions_the_child_runs_are_logged_and_the_missing_ones_named_with_what_is_lost() {
+    let all = Fake::new().with(
+        "FAKE_AGENT_COMMANDS",
+        "overlord-ask,other-ext,overlord-merge-guard,skill:x,overlord-processes,overlord-ticket-card,overlord-peers",
+    );
+    let logs = logged_extensions(
+        &all,
+        "rpc: ProbeAgent extensions loaded: overlord-ask, overlord-merge-guard, overlord-processes, overlord-ticket-card, overlord-peers",
+    )
+    .await;
+    assert!(!logs.lines().iter().any(|l| l.contains("MISSING")));
+    let some = Fake::new().with("FAKE_AGENT_COMMANDS", "overlord-ask,overlord-peers");
+    let logs = logged_extensions(
+        &some,
+        "rpc: ProbeAgent extension MISSING overlord-ticket-card (no ticket cards)",
+    )
+    .await;
+    for line in [
+        "rpc: ProbeAgent extensions loaded: overlord-ask, overlord-peers",
+        "rpc: ProbeAgent extension MISSING overlord-merge-guard (no merge guard)",
+        "rpc: ProbeAgent extension MISSING overlord-processes (no processing queue)",
+    ] {
+        assert!(logs.has(line), "{line}: {:?}", logs.lines());
+    }
+    assert!(
+        !logs
+            .lines()
+            .iter()
+            .any(|l| l.contains("MISSING overlord-ask"))
+    );
+    let none = Fake::new();
+    let logs = logged_extensions(
+        &none,
+        "rpc: ProbeAgent extension MISSING overlord-peers (no peer names, no busy-switch veto)",
+    )
+    .await;
+    assert!(!logs.lines().iter().any(|l| l.contains("extensions loaded")));
+}
+
+#[tokio::test]
+async fn a_child_that_never_lists_its_commands_is_logged_as_unknown_after_the_command_timeout() {
+    let fake = Fake::new().with("FAKE_AGENT_HANG_COMMANDS", "1");
+    let clock = clock();
+    let (sup, logs, _) = supervisor(&fake, &clock, |_| {});
+    let before = clock.sleepers();
+    sup.start(&spec(&fake)).await.unwrap();
+    sleepers_above(&clock, before).await;
+    clock.advance(COMMAND_TIMEOUT);
+    logs.until("rpc: ProbeAgent extensions unknown: rpc ProbeAgent get_available_commands: no answer within 30s")
+        .await;
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn status_reports_the_context_usage_and_the_compaction_the_agent_states() {
+    let fake = Fake::new()
+        .with(
+            "FAKE_AGENT_CONTEXT",
+            r#"{"tokens":1200,"contextWindow":200000,"percent":0.6}"#,
+        )
+        .with("FAKE_AGENT_COMPACTING", "1");
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let status = sup.status(SESSION).await.unwrap().status.unwrap();
+    assert_eq!(
+        status.context,
+        Some(ContextUsage {
+            tokens: Some(1200),
+            context_window: 200_000,
+            percent: 0.6
+        })
+    );
+    assert!(status.compacting);
+    sup.stop(SESSION).await.unwrap();
+    let unusable = Fake::new().with(
+        "FAKE_AGENT_CONTEXT",
+        r#"{"tokens":1,"contextWindow":0,"percent":3.0}"#,
+    );
+    let (sup, _, _) = supervisor(&unusable, &clock(), |_| {});
+    sup.start(&spec(&unusable)).await.unwrap();
+    let status = sup.status(SESSION).await.unwrap().status.unwrap();
+    assert_eq!((status.context, status.compacting), (None, false));
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn status_says_composer_predictions_only_for_a_child_whose_ready_frame_does() {
+    let stock = Fake::new();
+    let (sup, _, _) = supervisor(&stock, &clock(), |_| {});
+    sup.start(&spec(&stock)).await.unwrap();
+    assert!(
+        !sup.status(SESSION)
+            .await
+            .unwrap()
+            .status
+            .unwrap()
+            .composer_predictions
+    );
+    sup.stop(SESSION).await.unwrap();
+    let fork = Fake::new().with("FAKE_AGENT_COMPOSER_PREDICTIONS", "1");
+    let (sup, _, _) = supervisor(&fork, &clock(), |_| {});
+    sup.start(&spec(&fork)).await.unwrap();
+    assert!(
+        sup.status(SESSION)
+            .await
+            .unwrap()
+            .status
+            .unwrap()
+            .composer_predictions
+    );
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_command_the_child_never_answers_fails_at_the_command_timeout_and_a_compact_goes_through()
+{
+    let fake = Fake::new().with("FAKE_AGENT_HANG_COMMANDS", "1");
+    let clock = clock();
+    let (sup, _, _) = supervisor(&fake, &clock, |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let compact = sup
+        .command(
+            SESSION,
+            &AgentCommand::Compact {
+                custom_instructions: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(compact, json!({ "summary": "s" }));
+    let before = clock.sleepers();
+    let asking = tokio::spawn({
+        let sup = sup.clone();
+        async move {
+            sup.command(SESSION, &AgentCommand::GetAvailableCommands)
+                .await
+        }
+    });
+    sleepers_above(&clock, before).await;
+    clock.advance(COMMAND_TIMEOUT);
+    let err = asking.await.unwrap().unwrap_err();
+    assert_eq!(
+        err.message(),
+        "rpc ProbeAgent get_available_commands: no answer within 30s"
+    );
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_restart_whose_cwd_is_gone_starts_in_the_home_the_host_remembers() {
+    let fake = Fake::new();
+    let clock = clock();
+    let (sup, logs, mut exits) = supervisor(&fake, &clock, |_| {});
+    let home = fake.root().to_string_lossy().into_owned();
+    sup.home(SESSION, &home, "probe").await.unwrap();
+    let worktree = fake.root().join("worktree");
+    std::fs::create_dir(&worktree).unwrap();
+    let worktree_text = worktree.to_string_lossy().into_owned();
+    let mut s = spec(&fake);
+    s.cwd = Some(worktree_text.clone());
+    sup.start(&s).await.unwrap();
+    assert_eq!(
+        sup.status(SESSION).await.unwrap().status.unwrap().cwd,
+        Some(worktree_text.clone())
+    );
+    fake.kill(pid_of(&sup).await, Signal::KILL);
+    exits.next().await;
+    std::fs::remove_dir(&worktree).unwrap();
+    clock.advance(ms(1000));
+    sup.tick().await;
+    assert!(
+        logs.has(&format!(
+            "rpc: {SESSION}: {worktree_text} is gone; starting in its home {home}"
+        )),
+        "{:?}",
+        logs.lines()
+    );
+    let status = sup.status(SESSION).await.unwrap().status.unwrap();
+    assert!(status.running);
+    assert_eq!(status.cwd, Some(home));
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_prompt_carries_its_pictures_and_its_streaming_behavior_to_the_agent() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let image = ImageContent {
+        data: "aGk=".to_owned(),
+        mime_type: "image/png".to_owned(),
+    };
+    sup.prompt(
+        SESSION,
+        "look",
+        Some(StreamingBehavior::FollowUp),
+        std::slice::from_ref(&image),
+    )
+    .await
+    .unwrap();
+    sup.prompt(SESSION, "plain", None, &[]).await.unwrap();
+    sup.stop(SESSION).await.unwrap();
+    let prompts: Vec<Value> = recorded(&fake)
+        .into_iter()
+        .filter(|e| e["type"] == "prompt")
+        .collect();
+    assert_eq!(prompts[0]["images"], json!([image.to_json()]));
+    assert_eq!(prompts[0]["streamingBehavior"], "followUp");
+    assert!(prompts[1].get("images").is_none());
+    assert!(prompts[1].get("streamingBehavior").is_none());
+}
+
+#[tokio::test]
+async fn stopping_a_home_that_never_started_drops_it() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    assert_eq!(sup.stop(SESSION).await.unwrap(), None);
+    assert!(sup.homes().await.unwrap().is_empty());
+    assert_eq!(sup.stop("Nobody").await.unwrap(), None);
+}

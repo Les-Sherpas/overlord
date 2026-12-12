@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StopBody",
+  "description": "`stop`: end a session.",
+  "type": "object",
+  "properties": {
+    "session": {
+      "type": "string"
+    },
+    "mode": {
+      "$ref": "#/$defs/StopMode"
+    },
+    "deadline_secs": {
+      "description": "How long a `quiet` stop waits for the turn to end before it kills the child.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "session",
+    "mode",
+    "deadline_secs"
+  ],
+  "$defs": {
+    "StopMode": {
+      "description": "How `stop` ends a session.",
+      "oneOf": [
+        {
+          "description": "Once the turn ended and no tool call runs; killed at the deadline.",
+          "type": "string",
+          "const": "quiet"
+        },
+        {
+          "description": "Now.",
+          "type": "string",
+          "const": "kill"
+        }
+      ]
+    }
+  }
+}

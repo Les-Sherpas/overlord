@@ -1,0 +1,122 @@
+[package]
+name = "overlord"
+description = "The overlord binary: every CLI verb, and `overlord daemon`"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "overlord"
+path = "src/main.rs"
+
+[dependencies]
+overlord-core = { workspace = true, features = ["rt"] }
+overlord-node-proto.workspace = true
+frizbee.workspace = true
+overlord-db.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+axum.workspace = true
+tower-http.workspace = true
+utoipa.workspace = true
+utoipa-axum.workspace = true
+percent-encoding.workspace = true
+serde_path_to_error.workspace = true
+semver.workspace = true
+serde_urlencoded.workspace = true
+# `GET /agents/{id}/events`: its Server-Sent Events body is a `Stream` (`api::events`).
+futures-core.workspace = true
+futures-util.workspace = true
+# kill(2) for the session host's children and orphans.
+rustix.workspace = true
+# The web panel's terminal tabs (`terminal::pty`).
+pty-process.workspace = true
+# The secrets store's seal and open.
+age.workspace = true
+# HMAC and signatures (`api::auth`, Slack's request check), and base64 (`api::auth::base64url`).
+aws-lc-rs.workspace = true
+base64.workspace = true
+# The API's input checks, the guard's and the scans' patterns.
+regex.workspace = true
+# The todo list's `titleKey` (todo/dedupe.rs): NFKD before the marks go.
+unicode-normalization.workspace = true
+tempfile.workspace = true
+# The self-upgrade's LaunchAgent template check: comments and layout ignored (`upgrade::run`).
+plist.workspace = true
+# The cron trigger: crontab expressions on the Europe/Paris wall clock.
+croner.workspace = true
+shlex.workspace = true
+# The cron trigger's Europe/Paris offsets; a Gmail `Date` header (`channels::gmail_mcp`).
+jiff.workspace = true
+# Backups: the tar.gz archive, its SHA-256, the archive stamp's UTC day.
+tar.workspace = true
+flate2.workspace = true
+sha2.workspace = true
+# overlordd's OpenTelemetry SDK and OTLP exporters (`telemetry::otel`).
+opentelemetry.workspace = true
+opentelemetry_sdk.workspace = true
+opentelemetry-otlp.workspace = true
+# `/api/mcp`'s tool calls to PostHog MCP Analytics (`telemetry::mcp_analytics`).
+posthog.workspace = true
+rmcp.workspace = true
+# Logging: `tracing` events and spans, the process's one subscriber (`telemetry::subscriber`) and its two bridges to
+# the SDK (spans, log records).
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-opentelemetry.workspace = true
+opentelemetry-appender-tracing.workspace = true
+http.workspace = true
+# The processing pool's measured host load and RAM (`processes`), the session host's orphan check
+# (`rpc::supervisor::store`), the dead gates' processes (`merge::orphans`).
+sysinfo.workspace = true
+# A plugin's GitHub document is parsed before it is sent (`plugins::github`).
+graphql-parser.workspace = true
+# The web app's passkey ceremonies (`api::auth::passkey`).
+webauthn-rs.workspace = true
+webauthn-rs-proto.workspace = true
+# The setup's provider address check (`api::setup`).
+url.workspace = true
+reqwest.workspace = true
+# `models.yml`, which setup writes and omp reads (`models_file`).
+yaml-rust2.workspace = true
+# A plugin's manifest block, checked against its generated schema (`plugins::manifest`); tests/it/api_support checks every
+# 2xx JSON answer against the OpenAPI document's schema for it.
+jsonschema.workspace = true
+schemars.workspace = true
+# The local memory's embeddings and rerank (`memory::local_model`): ONNX models on the CPU, in-process. The ONNX
+# Runtime linkage is per target below.
+fastembed.workspace = true
+toml = "1"
+
+# The self-upgrade's Keychain read (`upgrade::release`).
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework.workspace = true
+# ONNX Runtime linked in: pyke's prebuilt macOS arm64 build, fetched at build time.
+fastembed = { workspace = true, features = ["ort-download-binaries-rustls-tls"] }
+
+# Linux loads ONNX Runtime at run time (`memory::local_model`): pyke's prebuilt one needs glibc 2.38, past Debian
+# bookworm's; Microsoft's release build (glibc 2.28) ships beside the binary in the image. `ort` is named only for
+# `init_from`, which loads a library from an existing path instead of panicking on a missing one.
+[target.'cfg(target_os = "linux")'.dependencies]
+fastembed = { workspace = true, features = ["ort-load-dynamic"] }
+ort.workspace = true
+
+[dev-dependencies]
+overlord-testkit.workspace = true
+# Its test dbs skip the fsync per commit (`unsynced`): a dev-dependency feature, never in `cargo build`'s binary.
+overlord-db = { workspace = true, features = ["unsynced"] }
+# The API tests send requests in-process (`ServiceExt::oneshot`); already built for axum.
+tower = { version = "0.5", default-features = false, features = ["util"] }
+# `start_paused`: the shutdown grace elapses on tokio's paused clock, not a real one.
+tokio = { workspace = true, features = ["test-util"] }
+# The telemetry tests' in-memory exporters.
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
+# `tests/it/auth_support`: the software authenticator a test signs in with.
+webauthn-authenticator-rs.workspace = true
+
+[lints]
+workspace = true

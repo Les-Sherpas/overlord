@@ -1,0 +1,13 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "noEmit": false,
+    "emitDeclarationOnly": true,
+    "rootDir": "src/client",
+    "outDir": "node_modules/.tsbuild/client",
+    "tsBuildInfoFile": "node_modules/.tsbuild/client.tsbuildinfo",
+    "exactOptionalPropertyTypes": false
+  },
+  "include": ["src/client"]
+}

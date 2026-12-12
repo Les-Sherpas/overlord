@@ -1,0 +1,531 @@
+//! Send a `[slug]` ticket to a session and record it.
+//!
+//! One session per ticket: a dispatch with no `--to` spawns a fresh worker session for the ticket, and `--to` names
+//! only a session that holds no open ticket. A ticket is never queued behind another on a session. The ticket records
+//! the dispatch body as its own; `--follows` appends the handoff of the ticket it follows (`swarm::handoff`).
+
+use std::path::Path;
+
+use overlord_core::Error;
+use overlord_core::exec::Exec;
+use overlord_core::github::{origin_repo_of, repo_name};
+use overlord_core::json::{repr, slice_utf16};
+use rusqlite::OptionalExtension as _;
+use serde_json::{Map, Value, json};
+
+use super::Swarm;
+use super::brief_notice::{Notice, brief_notice, notice_delivered};
+use super::fresh::{between_tickets, fresh_for_ticket};
+use super::handoff::handoff;
+use super::panes::session_dir;
+use super::repo::{clone_of, workspace_repo};
+use super::sessions_life::{retire, spawn_ticket_session};
+use super::start::{clear_starting, mark_starting, set_pending, start_prompt, undelivered};
+use super::worktree::{Worktree, discard_worktree, subject_worktree};
+use crate::merge::policy::gh_account;
+use crate::profile::Profile;
+use crate::store::sessions::{require_live, session_load};
+use crate::store::tickets::{NewTicket, Ticket, add_with};
+use crate::store::workspaces::read_workspace;
+
+/// What a dispatch sends.
+#[derive(Debug, Clone, Copy)]
+pub struct Dispatch<'a> {
+    /// A session holding no open ticket to start it on; none spawns a fresh one.
+    pub to: Option<&'a str>,
+    pub slug: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+    /// The clone the ticket works in (`clone_of`); none, the workspace's repository.
+    pub repo: Option<&'a str>,
+    /// Todos the ticket carries (ids or unique prefixes), linked once it is recorded.
+    pub todos: &'a [String],
+    /// The session dispatching (the main session); none from the user's shell or the panel.
+    pub opened_by: Option<&'a str>,
+    /// The ticket this one follows: its handoff rides at the end of the start prompt.
+    pub follows: Option<&'a str>,
+    /// The profile of the session that works it: the worker (the default) delivers through a pull request; the
+    /// documentalist produces an artifact and has no worktree, branch or pull request.
+    pub profile: Profile,
+}
+
+/// The dispatch line naming the `gh` account that sees the ticket's repository; empty when no account is known.
+fn gh_line(s: &Swarm, exec: &dyn Exec, key: &str, clone: &str) -> Result<String, Error> {
+    let Some(github) = origin_repo_of(exec, Path::new(clone)) else {
+        return Ok(String::new());
+    };
+    let repo = repo_name(&github);
+    let Some(account) = gh_account(&s.db(), key, &repo)? else {
+        return Ok(String::new());
+    };
+    // The account switch is named, never run: the line forbids it.
+    let switch = ["gh", "auth", "switch"].join(" ");
+    Ok(format!(
+        "`gh` on `{repo}` runs as {account}: start every `gh` call there with `GH_TOKEN=$(gh auth token -u {account})`, and never `{switch}`.\n\n"
+    ))
+}
+
+/// Every refusal a dispatch can meet before anything is sent: its slug and its clone once checked. The todo ids are
+/// Vigie's: [`resolved_todos`] checks them.
+fn validate(s: &Swarm, exec: &dyn Exec, key: &str, d: &Dispatch<'_>) -> Result<String, Error> {
+    let cwd = {
+        let db = s.db();
+        let exists: Option<i64> = db
+            .conn()
+            .query_row(
+                "SELECT 1 AS one FROM subjects WHERE workspace=? AND slug=?",
+                [key, d.slug],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_some() {
+            return Err(Error::refused(format!(
+                "subject {} already exists in workspace {}: pick another slug",
+                repr(d.slug),
+                repr(key)
+            )));
+        }
+        read_workspace(&db, key)?.cwd
+    };
+    // A worker's repo that resolves to no clone, or to several, or none at all, sends nothing. A documentalist needs
+    // none: it only reads the one it is given, or the workspace's.
+    let repo = match d.repo {
+        None => workspace_repo(exec, cwd.as_deref()),
+        Some(given) => Some(clone_of(exec, &s.env, given)?),
+    };
+    if !d.profile.delivers() {
+        return Ok(repo.unwrap_or_default());
+    }
+    let Some(repo) = repo else {
+        return Err(Error::refused(format!(
+            "workspace {key} names no repository: pass --repo <path|owner/name|name> for the clone this ticket works in"
+        )));
+    };
+    Ok(repo)
+}
+
+/// The ids Vigie holds `given` (ids or unique prefixes, old ids too) under, each asked of `GET /v1/todos/{id}` and
+/// listed once: an unknown one refuses the dispatch before anything is sent, and so do todo ids while Vigie is off.
+async fn resolved_todos(s: &Swarm, key: &str, given: &[String]) -> Result<Vec<String>, Error> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in given {
+        let todo = crate::vigie::verbs::todo(
+            &s.env,
+            &crate::vigie::client::Caller::Service,
+            key,
+            crate::vigie::verbs::bare_todo(id),
+        )
+        .await
+        .map_err(|e| match e {
+            Error::NotFound(message) => Error::refused(message),
+            other => other,
+        })?;
+        let found = todo
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::internal("Vigie's to-do carries no id"))?;
+        if !ids.iter().any(|known| known == found) {
+            ids.push(found.to_owned());
+        }
+    }
+    Ok(ids)
+}
+
+/// Where a documentalist's ticket runs: the session's own scratch directory under overlord's state, no branch and no
+/// worktree. `repo` (empty when none) is the clone it may read in place.
+fn scratch_place(s: &Swarm, to: &str, repo: &str) -> Result<Worktree, Error> {
+    Ok(Worktree {
+        base: String::new(),
+        branch: String::new(),
+        path: session_dir(to, s.state_dir()?.path())?
+            .to_string_lossy()
+            .into_owned(),
+        repo: repo.to_owned(),
+    })
+}
+
+/// Whether `worktree` is a scratch directory ([`scratch_place`]): it has no branch.
+fn is_scratch(worktree: &Worktree) -> bool {
+    worktree.branch.is_empty()
+}
+
+/// Remove a worker's worktree and branch; a scratch directory is the session's own and stays.
+fn discard(exec: &dyn Exec, worktree: &Worktree) {
+    if !is_scratch(worktree) {
+        discard_worktree(exec, worktree);
+    }
+}
+
+/// The prompt's head: a rewritten brief's notice (the rules before the work they govern), then the directory the
+/// session runs in once the ticket starts.
+fn compose_head(
+    s: &Swarm,
+    exec: &dyn Exec,
+    key: &str,
+    worktree: &Worktree,
+    notice: &str,
+) -> Result<String, Error> {
+    if is_scratch(worktree) {
+        let reads = if worktree.repo.is_empty() {
+            String::new()
+        } else {
+            format!(" The repository to read is `{}`.", worktree.repo)
+        };
+        return Ok(format!(
+            "{notice}Your directory: `{}`, a scratch directory of your own: no repository, no branch, no worktree. Read repositories in place, read only; write your drafts here.{reads} Nothing in this ticket is committed, pushed or merged.\n\n",
+            worktree.path
+        ));
+    }
+    let base = Path::new(&worktree.repo)
+        .file_name()
+        .map_or_default(|n| n.to_string_lossy().into_owned());
+    Ok(format!(
+        "{notice}Your directory: `{}` (repository `{base}`, branch {}). Your session runs in it once this ticket starts. Never touch `{}`, the shared checkout: nobody edits it.\n\n{}",
+        worktree.path,
+        worktree.branch,
+        worktree.repo,
+        gh_line(s, exec, key, &worktree.repo)?
+    ))
+}
+
+/// Whether a `move_session` error proves the session did not move: refused before `/move` was sent (not running, a
+/// form held, mid-turn), or after its cwd was read back elsewhere. Any other error (a timeout, a dropped link) leaves
+/// the move unknown.
+fn surely_unmoved(e: &Error) -> bool {
+    let m = e.message();
+    ["is not running", "holds a form", "mid-turn", "did not take"]
+        .iter()
+        .any(|w| m.contains(w))
+}
+
+/// Take `to` home, out of a worktree it may run in: whether it went, so the worktree can go.
+async fn go_home(s: &Swarm, to: &str, pane: &str, worktree: &str) -> bool {
+    let moved = match s.state_dir().and_then(|d| session_dir(to, d.path())) {
+        Ok(home) => s.host.move_session(pane, &home.to_string_lossy()).await,
+        Err(e) => Err(e),
+    };
+    match moved {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::info!("dispatch: {to} may stay in {worktree}: {}", e.message());
+            false
+        }
+    }
+}
+
+/// Whether `to` can start a ticket now: it runs, is idle, and holds no other open ticket.
+async fn ready_now(s: &Swarm, key: &str, to: &str, pane: &str, slug: &str) -> bool {
+    if !between_tickets(&s.db(), key, to, slug).unwrap_or(false) {
+        return false;
+    }
+    matches!(
+        s.host.status(pane).await,
+        Ok(Some(p)) if p.status.as_deref() == Some("idle")
+    )
+}
+
+/// Send a ticket to a session and record it. The worktree first; then the session: `--to`'s, which must hold no other
+/// open ticket, else a freshly spawned one. When the session can start the ticket now, it is moved into that worktree
+/// and prompted with its [`start_prompt`]. When it
+/// cannot yet (a spawned session still booting), the ticket's text waits in the ticket (`swarm::start`) and the
+/// supervisor's pass starts it. The session is marked starting (`swarm::start::mark_starting`) from before the move
+/// until the prompt was tried or the text stored, and on every error. A failed move or context leaves no worktree, and
+/// no session this dispatch spawned.
+pub async fn dispatch(
+    s: &Swarm,
+    exec: &dyn Exec,
+    key: &str,
+    d: &Dispatch<'_>,
+) -> Result<Value, Error> {
+    let repo = validate(s, exec, key, d)?;
+    let todos = if d.todos.is_empty() {
+        Vec::new()
+    } else {
+        crate::vigie::config::require_enabled(&s.env)?;
+        resolved_todos(s, key, d.todos).await?
+    };
+    if let Some(to) = d.to {
+        let db = s.db();
+        let held = session_load(&db, key, to, s.now())?
+            .session
+            .profile
+            .unwrap_or(Profile::Worker);
+        if held != d.profile {
+            return Err(Error::refused(format!(
+                "{to} is a {held} session and this ticket is for a {} one: dispatch with no --to for a fresh session",
+                d.profile
+            )));
+        }
+        require_live(&db, key, to)?;
+        if !between_tickets(&db, key, to, d.slug)? {
+            return Err(Error::refused(format!(
+                "{to} holds another open ticket: a session holds one ticket. Dispatch with no --to for a fresh session"
+            )));
+        }
+    }
+    let handoff = match d.follows {
+        Some(follows) => handoff(&s.db(), key, follows, s.now())?,
+        None => String::new(),
+    };
+    dispatch_assigned(s, exec, key, d, &repo, &todos, &handoff).await
+}
+
+/// A dispatch from its worktree on.
+async fn dispatch_assigned(
+    s: &Swarm,
+    exec: &dyn Exec,
+    key: &str,
+    d: &Dispatch<'_>,
+    repo: &str,
+    todos: &[String],
+    handoff: &str,
+) -> Result<Value, Error> {
+    // A worker's worktree first, then the prompt: a body naming a directory that does not exist yet would send a
+    // session nowhere. A documentalist has none: it works in its own scratch directory, and reads the repository in
+    // place.
+    let worktree = if d.profile.delivers() {
+        Some(subject_worktree(
+            exec,
+            &s.env,
+            repo,
+            d.slug,
+            d.repo.is_some(),
+        )?)
+    } else {
+        None
+    };
+    let (to, spawned) = match d.to {
+        Some(to) => (to.to_owned(), false),
+        None => match spawn_ticket_session(s, key, None, d.profile).await {
+            Ok(spawned) => (spawned.name, true),
+            Err(e) => {
+                if let Some(worktree) = &worktree {
+                    discard_worktree(exec, worktree);
+                }
+                return Err(e);
+            }
+        },
+    };
+    let worktree = match worktree {
+        Some(worktree) => worktree,
+        None => scratch_place(s, &to, repo)?,
+    };
+    let out = dispatch_to(s, exec, key, d, &to, &worktree, todos, handoff).await;
+    if out.is_err() && spawned {
+        // Nothing was sent to it: the session this dispatch spawned ends with it.
+        if let Err(e) = retire(s, key, &to).await {
+            tracing::info!("dispatch {key} {}: {to} stays: {}", d.slug, e.message());
+        }
+    }
+    out
+}
+
+/// The dispatch of `d` onto `to`, from its worktree on.
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_to(
+    s: &Swarm,
+    exec: &dyn Exec,
+    key: &str,
+    d: &Dispatch<'_>,
+    to: &str,
+    worktree: &Worktree,
+    todos: &[String],
+    handoff: &str,
+) -> Result<Value, Error> {
+    let prepared = || -> Result<_, Error> {
+        let session = session_load(&s.db(), key, to, s.now())?.session;
+        let notice = brief_notice(&s.db(), key, to)?;
+        let head = compose_head(
+            s,
+            exec,
+            key,
+            worktree,
+            &notice
+                .as_ref()
+                .map_or_else(String::new, |n| format!("{}\n\n", n.text)),
+        )?;
+        Ok((session.pane, notice, head))
+    };
+    let (pane, notice, head) = match prepared() {
+        Ok(p) => p,
+        Err(e) => {
+            discard(exec, worktree);
+            return Err(e);
+        }
+    };
+    let pane = pane.as_deref();
+    // Before the move: the minute pass leaves a session marked starting where it is (`swarm::start`), so it never
+    // takes this one home between the move and the ticket's record.
+    if let Err(e) = mark_starting(&s.db(), key, to, d.slug, s.now()) {
+        discard(exec, worktree);
+        return Err(e);
+    }
+    let started = start(
+        s,
+        exec,
+        key,
+        d,
+        to,
+        worktree,
+        pane,
+        notice.as_ref(),
+        &head,
+        todos,
+        handoff,
+    )
+    .await;
+    let cleared = clear_starting(&s.db(), key, to, d.slug);
+    let out = started?;
+    cleared?;
+    Ok(out)
+}
+
+/// Nothing reached the agent: it goes home, and the worktree and branch go too, so the same dispatch can run again. A
+/// session that cannot leave keeps its worktree: its session runs there.
+async fn undo(s: &Swarm, exec: &dyn Exec, to: &str, moved: Option<&str>, worktree: &Worktree) {
+    let home = match moved {
+        Some(pane) => go_home(s, to, pane, &worktree.path).await,
+        None => true,
+    };
+    if home {
+        discard(exec, worktree);
+    }
+}
+
+/// The ticket's record: the ticket, the `ticket.opened` event that links its todos in Vigie, the brief notice it carried
+/// as delivered. The ticket goes first,
+/// the one step that can be refused.
+fn record(
+    s: &Swarm,
+    key: &str,
+    to: &str,
+    d: &Dispatch<'_>,
+    worktree: &Worktree,
+    notice: Option<&Notice>,
+    todos: &[String],
+) -> Result<Ticket, Error> {
+    let db = s.db();
+    // The links are Vigie's: `ticket.opened` lands with the ticket, in its transaction, or not at all.
+    let new = NewTicket {
+        slug: d.slug,
+        title: d.title,
+        body: d.body,
+        session: Some(to),
+        repo: Some(worktree.repo.as_str()).filter(|r| !r.is_empty()),
+        worktree: (!is_scratch(worktree)).then_some(worktree.path.as_str()),
+        branch: Some(worktree.branch.as_str()).filter(|b| !b.is_empty()),
+        opened_by: d.opened_by,
+    };
+    let subject = add_with(&db, key, &new, s.now(), |conn| {
+        if !todos.is_empty() {
+            crate::vigie::outbox::ticket_opened(conn, &s.env, s.now(), key, d.slug, todos)?;
+        }
+        Ok(())
+    })?;
+    if let Some(notice) = notice {
+        notice_delivered(&db, key, to, Some(notice))?;
+    }
+    Ok(subject)
+}
+
+/// A dispatch from its [`mark_starting`] on: the move, the ticket's record and its prompt. Every error leaves the
+/// session at home and no worktree, but a session that cannot leave one it may run in.
+#[allow(clippy::too_many_arguments)]
+async fn start(
+    s: &Swarm,
+    exec: &dyn Exec,
+    key: &str,
+    d: &Dispatch<'_>,
+    to: &str,
+    worktree: &Worktree,
+    pane: Option<&str>,
+    notice: Option<&Notice>,
+    head: &str,
+    todos: &[String],
+    handoff: &str,
+) -> Result<Value, Error> {
+    // Started now: a worker is moved into its worktree before anything is typed, and a move that does not take leaves
+    // it where it was, so nothing goes out and the worktree goes too. A documentalist is already in its own directory.
+    let moved = match pane {
+        Some(pane) if ready_now(s, key, to, pane, d.slug).await => {
+            fresh_for_ticket(s, key, to, Some(pane), d.slug).await;
+            if !is_scratch(worktree)
+                && let Err(e) = s.host.move_session(pane, &worktree.path).await
+            {
+                if !surely_unmoved(&e) && !go_home(s, to, pane, &worktree.path).await {
+                    return Err(Error::refused(format!(
+                        "{to}'s move into {} may have taken ({}), and it could not be taken home. Nothing sent; the worktree stays, since the session may run in it: move the session home, remove the worktree and its branch, then dispatch again",
+                        worktree.path,
+                        e.message()
+                    )));
+                }
+                discard(exec, worktree);
+                return Err(Error::refused(format!(
+                    "{to} could not be moved into {}: {}. Nothing sent, and the worktree is removed: dispatch again",
+                    worktree.path,
+                    e.message()
+                )));
+            }
+            Some(pane)
+        }
+        _ => None,
+    };
+    let body = async {
+        let context = s
+            .hooks
+            .context_block(key, &format!("{}\n{}", d.title, slice_utf16(d.body, 500)))
+            .await?;
+        Ok::<_, Error>(format!("{head}{}{handoff}{context}", d.body))
+    }
+    .await;
+    let body = match body {
+        Ok(body) => body,
+        Err(e) => {
+            undo(s, exec, to, moved, worktree).await;
+            return Err(e);
+        }
+    };
+    let text = start_prompt(d.slug, d.title, &body);
+    let subject = match record(s, key, to, d, worktree, notice, todos) {
+        Ok(subject) => subject,
+        Err(e) => {
+            undo(s, exec, to, moved, worktree).await;
+            return Err(e);
+        }
+    };
+    // Not started now, or a prompt refused (a turn began in between): it waits, and the minute pass starts it. A lost
+    // answer may hide a delivered prompt, so that one never waits: a second start would drop the first's session.
+    let tried = match moved {
+        Some(pane) => Some(s.host.prompt(pane, &text).await),
+        None => None,
+    };
+    let started = matches!(tried, Some(Ok(())));
+    let waits = match &tried {
+        Some(Ok(())) => false,
+        Some(Err(e)) => {
+            tracing::info!(
+                "dispatch {key} {}: {to}: the start {}: {}",
+                d.slug,
+                if undelivered(e) {
+                    "waits"
+                } else {
+                    "may have taken"
+                },
+                e.message()
+            );
+            undelivered(e)
+        }
+        None => true,
+    };
+    if waits {
+        set_pending(&s.db(), key, d.slug, &text)?;
+    }
+    let mut out = Map::new();
+    out.insert("subject".to_owned(), serde_json::to_value(subject)?);
+    out.insert("started".to_owned(), started.into());
+    out.insert("session".to_owned(), to.into());
+    if !todos.is_empty() {
+        out.insert("todos".to_owned(), json!(todos));
+    }
+    Ok(Value::Object(out))
+}

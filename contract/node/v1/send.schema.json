@@ -1,0 +1,197 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SendBody",
+  "description": "`send`: something for a session's agent.",
+  "type": "object",
+  "properties": {
+    "session": {
+      "type": "string"
+    },
+    "message": {
+      "$ref": "#/$defs/SendMessage"
+    }
+  },
+  "required": [
+    "session",
+    "message"
+  ],
+  "$defs": {
+    "SendMessage": {
+      "description": "What `send` delivers.",
+      "oneOf": [
+        {
+          "description": "One of overlordd's notices: the node tells it on its local omp mesh as `overlord`, as the central does.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notice"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ]
+        },
+        {
+          "description": "A user's message; `behavior` queues it into a running turn.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "prompt"
+            },
+            "text": {
+              "type": "string"
+            },
+            "behavior": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StreamingBehavior"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "images": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ImageContent"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ]
+        },
+        {
+          "description": "The answer to form `request` that child `pid` raised.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ask_reply"
+            },
+            "pid": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "request": {
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/AskReply"
+            }
+          },
+          "required": [
+            "kind",
+            "pid",
+            "request",
+            "reply"
+          ]
+        },
+        {
+          "description": "Abort the running turn.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "abort"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "StreamingBehavior": {
+      "description": "How a prompt joins a running turn (the agent's `streamingBehavior`): now (`steer`) or once it would stop\n(`followUp`).",
+      "type": "string",
+      "enum": [
+        "steer",
+        "followUp"
+      ]
+    },
+    "ImageContent": {
+      "description": "The agent's `ImageContent`: a picture a prompt carries, base64 in `data`.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "image"
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mimeType": {
+          "enum": [
+            "image/png",
+            "image/jpeg",
+            "image/gif",
+            "image/webp"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data",
+        "mimeType"
+      ],
+      "additionalProperties": false
+    },
+    "AskReply": {
+      "description": "A host's answer to a form: a cancellation, or the submitted values by control name.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "cancelled": {
+              "const": true
+            }
+          },
+          "required": [
+            "cancelled"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "required": [
+            "data"
+          ]
+        }
+      ]
+    }
+  }
+}

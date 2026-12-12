@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 420" width="720" height="420" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" role="img" aria-label="Calibration: what the claim promised against what was left">
+<rect width="720" height="420" fill="#ffffff"/>
+<text x="64" y="22" font-size="15" font-weight="600" fill="#1f2933">Calibration: what the claim promised against what was left</text>
+<text x="64" y="38" fill="#7b8794">a bar under the dashed line means the ticket had more clock left than its claim said</text>
+<line x1="64" x2="696" y1="364" y2="364" stroke="#e4e7eb"/><text x="56" y="368" text-anchor="end" fill="#7b8794">0%</text><line x1="64" x2="696" y1="284" y2="284" stroke="#e4e7eb"/><text x="56" y="288" text-anchor="end" fill="#7b8794">25%</text><line x1="64" x2="696" y1="204" y2="204" stroke="#e4e7eb"/><text x="56" y="208" text-anchor="end" fill="#7b8794">50%</text><line x1="64" x2="696" y1="124" y2="124" stroke="#e4e7eb"/><text x="56" y="128" text-anchor="end" fill="#7b8794">75%</text><line x1="64" x2="696" y1="44" y2="44" stroke="#e4e7eb"/><text x="56" y="48" text-anchor="end" fill="#7b8794">100%</text><text x="64" y="382" text-anchor="middle" fill="#7b8794">0%</text><text x="222" y="382" text-anchor="middle" fill="#7b8794">25%</text><text x="380" y="382" text-anchor="middle" fill="#7b8794">50%</text><text x="538" y="382" text-anchor="middle" fill="#7b8794">75%</text><text x="696" y="382" text-anchor="middle" fill="#7b8794">100%</text><text x="380" y="408" text-anchor="middle" fill="#1f2933">progress claimed (tenths)</text><text transform="translate(16 204) rotate(-90)" text-anchor="middle" fill="#1f2933">share of the wall clock really left</text><rect x="68" y="54.58" width="55.2" height="309.42" fill="#2f6f8f" fill-opacity="0.8"/>
+<text x="95.6" y="52" text-anchor="middle" fill="#1f2933">MAE 0.06</text>
+<text x="95.6" y="64" text-anchor="middle" fill="#7b8794">n=18</text><rect x="131.2" y="64.82" width="55.2" height="299.18" fill="#2f6f8f" fill-opacity="0.8"/>
+<text x="158.8" y="52" text-anchor="middle" fill="#1f2933">MAE 0.09</text>
+<text x="158.8" y="64" text-anchor="middle" fill="#7b8794">n=87</text><rect x="194.4" y="72.24" width="55.2" height="291.76" fill="#2f6f8f" fill-opacity="0.8"/>
+<text x="222" y="54.24" text-anchor="middle" fill="#1f2933">MAE 0.16</text>
+<text x="222" y="67.24" text-anchor="middle" fill="#7b8794">n=86</text><rect x="257.6" y="87.35" width="55.2" height="276.65" fill="#2f6f8f" fill-opacity="0.8"/>
+<text x="285.2" y="69.35" text-anchor="middle" fill="#1f2933">MAE 0.21</text>
+<text x="285.2" y="82.35" text-anchor="middle" fill="#7b8794">n=97</text><rect x="320.8" y="102.39" width="55.2" height="261.61" fill="#2f6f8f" fill-opacity="0.8"/>
+<text x="348.4" y="84.39" text-anchor="middle" fill="#1f2933">MAE 0.25</text>
+<text x="348.4" y="97.39" text-anchor="middle" fill="#7b8794">n=77</text><rect x="384" y="109.77" width="55.2" height="254.23" fill="#2f6f8f" fill-opacity="0.8"/>
+<text x="411.6" y="91.77" text-anchor="middle" fill="#1f2933">MAE 0.33</text>
+<text x="411.6" y="104.77" text-anchor="middle" fill="#7b8794">n=89</text><rect x="447.2" y="134.13" width="55.2" height="229.87" fill="#2f6f8f" fill-opacity="0.8"/>
+<text x="474.8" y="116.13" text-anchor="middle" fill="#1f2933">MAE 0.38</text>
+<text x="474.8" y="129.13" text-anchor="middle" fill="#7b8794">n=121</text><rect x="510.4" y="153.93" width="55.2" height="210.07" fill="#2f6f8f" fill-opacity="0.8"/>
+<text x="538" y="135.93" text-anchor="middle" fill="#1f2933">MAE 0.41</text>
+<text x="538" y="148.93" text-anchor="middle" fill="#7b8794">n=140</text><rect x="573.6" y="180.28" width="55.2" height="183.72" fill="#2f6f8f" fill-opacity="0.8"/>
+<text x="601.2" y="162.28" text-anchor="middle" fill="#1f2933">MAE 0.42</text>
+<text x="601.2" y="175.28" text-anchor="middle" fill="#7b8794">n=274</text><rect x="636.8" y="268.49" width="55.2" height="95.51" fill="#2f6f8f" fill-opacity="0.8"/>
+<text x="664.4" y="250.49" text-anchor="middle" fill="#1f2933">MAE 0.25</text>
+<text x="664.4" y="263.49" text-anchor="middle" fill="#7b8794">n=715</text>
+<path d="M64 44 L696 364" stroke="#b5651d" stroke-width="2" stroke-dasharray="6 4" fill="none"/>
+<text x="392.64" y="187.6" text-anchor="middle" fill="#b5651d">calibrated: left = 1 − claimed</text>
+</svg>

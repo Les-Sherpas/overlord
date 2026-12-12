@@ -1,0 +1,9 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ESNext", "WebWorker"],
+    "types": ["node", "bun-types"],
+    "exactOptionalPropertyTypes": false
+  },
+  "include": ["openapi-ts.config.ts", "scripts"]
+}

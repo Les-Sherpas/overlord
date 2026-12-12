@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HelloBody",
+  "description": "`hello`: who the node is and what it can do.",
+  "type": "object",
+  "properties": {
+    "majors": {
+      "description": "The majors the node speaks; the central refuses it with `version_unsupported` when it speaks none of them.",
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
+      }
+    },
+    "caps": {
+      "$ref": "#/$defs/NodeCaps"
+    },
+    "host": {
+      "$ref": "#/$defs/HostFacts"
+    }
+  },
+  "required": [
+    "majors",
+    "caps",
+    "host"
+  ],
+  "$defs": {
+    "NodeCaps": {
+      "description": "Feature levels of the node's overlordd.",
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "description": "The node feature's level: 1.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "nodes"
+      ]
+    },
+    "HostFacts": {
+      "description": "The node's machine, as placement reads it.",
+      "type": "object",
+      "properties": {
+        "os": {
+          "description": "Rust's `std::env::consts::OS`: `macos`, `linux`.",
+          "type": "string"
+        },
+        "arch": {
+          "description": "Rust's `std::env::consts::ARCH`: `aarch64`, `x86_64`.",
+          "type": "string"
+        },
+        "cpus": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "memory_total_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "disk_free_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tools": {
+          "description": "The tools found on the node (`brew`, `xcodebuild`): the capabilities placement matches a task's needs against.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "os",
+        "arch",
+        "cpus",
+        "memory_total_bytes",
+        "disk_free_bytes",
+        "tools"
+      ]
+    }
+  }
+}

@@ -1,0 +1,38 @@
+<!doctype html>
+<html data-theme="overlord">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pick a plan</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5.5.19/daisyui.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5.5.19/themes.css">
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.2.4/dist/index.global.js"></script>
+</head>
+<body class="bg-base-200 text-base-content min-h-screen p-4">
+<main class="mx-auto flex max-w-2xl flex-col gap-4">
+  <h1 class="text-2xl font-bold">Which plan do we ship?</h1>
+  <div class="grid gap-4 md:grid-cols-2">
+    <div class="card card-border bg-base-100 min-w-0">
+      <div class="card-body">
+        <h2 class="card-title">Starter</h2>
+        <span class="badge badge-soft badge-success">Cheapest</span>
+        <p class="text-sm text-base-content/70">One seat, no export.</p>
+      </div>
+    </div>
+    <div class="card card-border bg-base-100 min-w-0">
+      <div class="card-body">
+        <h2 class="card-title">Pro</h2>
+        <span class="badge badge-soft badge-warning">Costs more</span>
+        <p class="text-sm text-base-content/70">Ten seats, invoice export.</p>
+      </div>
+    </div>
+  </div>
+  <form data-lavish-question="plan" class="flex flex-col gap-3"
+    onsubmit="event.preventDefault(); const choice = new FormData(event.currentTarget).get('plan'); if (choice) window.lavish.queuePrompt('Use the ' + choice + ' plan', { tag: 'choice', text: 'Plan: ' + choice, element: event.currentTarget, data: { question: 'plan', answer: choice } });">
+    <label class="label cursor-pointer justify-start gap-3"><input type="radio" name="plan" value="Starter" class="radio radio-primary"> Starter</label>
+    <label class="label cursor-pointer justify-start gap-3"><input type="radio" name="plan" value="Pro" class="radio radio-primary"> Pro</label>
+    <button type="submit" class="btn btn-primary w-fit">Queue this answer</button>
+  </form>
+</main>
+</body>
+</html>

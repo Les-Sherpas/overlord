@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 420" width="720" height="420" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" role="img" aria-label="Share of the ticket's clock spent at 90% or more, by pull request size">
+<rect width="720" height="420" fill="#ffffff"/>
+<text x="64" y="22" font-size="15" font-weight="600" fill="#1f2933">Share of the ticket's clock spent at 90% or more, by pull request size</text>
+<text x="64" y="38" fill="#7b8794">size is the most lines the ticket's pull request changed on any head</text>
+<line x1="64" x2="696" y1="364" y2="364" stroke="#e4e7eb"/><text x="56" y="368" text-anchor="end" fill="#7b8794">0%</text><line x1="64" x2="696" y1="284" y2="284" stroke="#e4e7eb"/><text x="56" y="288" text-anchor="end" fill="#7b8794">25%</text><line x1="64" x2="696" y1="204" y2="204" stroke="#e4e7eb"/><text x="56" y="208" text-anchor="end" fill="#7b8794">50%</text><line x1="64" x2="696" y1="124" y2="124" stroke="#e4e7eb"/><text x="56" y="128" text-anchor="end" fill="#7b8794">75%</text><line x1="64" x2="696" y1="44" y2="44" stroke="#e4e7eb"/><text x="56" y="48" text-anchor="end" fill="#7b8794">100%</text><rect x="104" y="248.85" width="130.67" height="115.15" fill="#2f6f8f" fill-opacity="0.8"/>
+<text x="169.33" y="240.85" text-anchor="middle" fill="#1f2933">36%</text>
+<text x="169.33" y="382" text-anchor="middle" fill="#1f2933">smallest third</text>
+<text x="169.33" y="398" text-anchor="middle" fill="#7b8794">3–298 lines · n=20</text><rect x="314.67" y="224.55" width="130.67" height="139.45" fill="#2f6f8f" fill-opacity="0.8"/>
+<text x="380" y="216.55" text-anchor="middle" fill="#1f2933">44%</text>
+<text x="380" y="382" text-anchor="middle" fill="#1f2933">middle third</text>
+<text x="380" y="398" text-anchor="middle" fill="#7b8794">323–878 lines · n=20</text><rect x="525.33" y="168.33" width="130.67" height="195.67" fill="#2f6f8f" fill-opacity="0.8"/>
+<text x="590.67" y="160.33" text-anchor="middle" fill="#1f2933">61%</text>
+<text x="590.67" y="382" text-anchor="middle" fill="#1f2933">largest third</text>
+<text x="590.67" y="398" text-anchor="middle" fill="#7b8794">1013–32385 lines · n=21</text>
+</svg>

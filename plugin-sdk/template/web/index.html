@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Hello</title>
+    <style>
+      main {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 16px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      p {
+        margin: 0;
+        color: var(--muted-foreground);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Hello from <span id="workspace">…</span></h1>
+      <p>Edit web/main.js, save, and the tab reloads.</p>
+    </main>
+    <script type="module" src="main.js"></script>
+  </body>
+</html>

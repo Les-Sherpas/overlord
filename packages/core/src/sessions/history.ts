@@ -1,0 +1,308 @@
+/**
+ * A ticket's history as the panel reads it: its entries newest first, folded by kind and grouped by day, plus the
+ * headless hook over the history read. A routine run (a dispatch, a wait released, a merge ticket granted) folds into
+ * one row until it is opened; a block says how long it lasted.
+ */
+
+import type { HistoryEntry } from "@overlord/api/history/api";
+import { historyEntries, ticketHistoryQuery } from "@overlord/api/history/api";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { instant, LOCALE, spanShort } from "../time";
+
+/** A summary revision's data: what added, what dropped, and the progress before and after. */
+export type SummaryPatch = {
+  readonly add: readonly string[];
+  readonly del: readonly string[];
+  readonly progress: readonly [number, number];
+};
+
+/** A pull request an entry names. */
+export type PrRef = { readonly repo: string; readonly pr: number };
+
+function record(data: unknown): Record<string, unknown> | null {
+  return typeof data === "object" && data !== null ? (data as Record<string, unknown>) : null;
+}
+
+/** A summary entry's patch, null for a summary whose data this build does not read. */
+export function summaryPatch(e: HistoryEntry): SummaryPatch | null {
+  const data = record(e.data);
+  const patch = record(data?.patch);
+  const progress = data?.progress;
+  if (
+    patch === null ||
+    !Array.isArray(patch.add) ||
+    !Array.isArray(patch.del) ||
+    !Array.isArray(progress) ||
+    progress.length !== 2
+  ) {
+    return null;
+  }
+  return {
+    add: patch.add.map(String),
+    del: patch.del.map(String),
+    progress: [Number(progress[0]), Number(progress[1])],
+  };
+}
+
+/** The pull request an entry names, null for one that names none. */
+export function prOf(e: HistoryEntry): PrRef | null {
+  const data = record(e.data);
+  if (data === null || typeof data.repo !== "string" || typeof data.pr !== "number") {
+    return null;
+  }
+  return { pr: data.pr, repo: data.repo };
+}
+
+/** A block's words for what it waits on (`the user's answer`), empty for one whose data names none. */
+export function waitsOn(e: HistoryEntry): string {
+  const on = record(e.data)?.on;
+  return typeof on === "string" ? on : "";
+}
+
+/** A marker's tone: neutral, warning, done. */
+export type MarkerTone = "neutral" | "ok" | "warn";
+
+/** The tone of an entry's marker: a block warns, a merge or a close is done; the rest is neutral. */
+export function markerTone(e: HistoryEntry): MarkerTone {
+  switch (e.kind) {
+    case "blocked":
+      return "warn";
+    case "closed":
+    case "pr_merged":
+      return "ok";
+    case "merge_ticket":
+      return e.text.toLowerCase().includes("revoked") ? "warn" : "neutral";
+    default:
+      return "neutral";
+  }
+}
+
+/** The word each kind reads as in an entry's meta line. */
+const KIND_LABEL: Readonly<Record<string, string>> = {
+  blocked: "Blocked",
+  closed: "Closed",
+  created: "Created",
+  dispatched: "Started",
+  merge_ticket: "Merge ticket",
+  note: "Note",
+  pr_merged: "Merged",
+  pr_opened: "Pull request",
+  reassigned: "Reassigned",
+  review: "Review",
+  summary: "Summary revised",
+  unblocked: "Unblocked",
+};
+
+/** A kind's word ("Summary revised"), the kind itself for one this build does not know. */
+export function kindLabel(kind: string): string {
+  return KIND_LABEL[kind] ?? kind;
+}
+
+/** A summary revision's progress move (`94% → 99%`), empty for an entry that is not one. */
+export function progressDelta(e: HistoryEntry): string {
+  const patch = e.kind === "summary" ? summaryPatch(e) : null;
+  if (patch === null) {
+    return "";
+  }
+  const pct = (v: number) => `${Math.round(v * 100)}%`;
+  return `${pct(patch.progress[0])} → ${pct(patch.progress[1])}`;
+}
+
+/** One row of a day: one entry, or a routine run of two or more folded into one row the reader opens in place. */
+export type HistoryRow =
+  | { readonly kind: "entry"; readonly entry: HistoryEntry; readonly key: string }
+  | {
+      readonly kind: "run";
+      readonly entries: readonly HistoryEntry[];
+      /** What the run holds, oldest first (`Started, Merge ticket`). */
+      readonly kinds: string;
+      readonly span: string;
+      readonly key: string;
+    };
+
+/** One calendar day of the history (`2026-12-08`) and its rows, newest first. */
+export type HistoryDay = {
+  readonly day: string;
+  readonly key: string;
+  readonly rows: readonly HistoryRow[];
+};
+
+/** The calendar day an instant falls on in the reader's zone, `2026-12-08`. */
+export function dayOf(at: string): string {
+  const ms = instant(at);
+  return ms === null ? "" : new Date(ms).toLocaleDateString("en-CA");
+}
+
+/** A day's header: `Today, Tue 8 Dec`, `Yesterday, Sun 6 Dec`, `Fri 7 Dec 2027`. */
+export function dayLabel(day: string, now: number): string {
+  const ms = Date.parse(`${day}T12:00:00`);
+  if (!Number.isFinite(ms)) {
+    return day;
+  }
+  const date = new Date(ms);
+  const words = date.toLocaleDateString(LOCALE, {
+    day: "numeric",
+    month: "short",
+    weekday: "short",
+    ...(date.getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" }),
+  });
+  if (day === dayOf(new Date(now).toISOString())) {
+    return `Today, ${words}`;
+  }
+  return day === dayOf(new Date(now - 86_400_000).toISOString()) ? `Yesterday, ${words}` : words;
+}
+
+/** A time of day as the reader's zone writes it, `16:30`. */
+export function clockOf(at: string): string {
+  const ms = instant(at);
+  return ms === null
+    ? ""
+    : new Date(ms).toLocaleTimeString(LOCALE, {
+        hour: "2-digit",
+        hourCycle: "h23",
+        minute: "2-digit",
+      });
+}
+
+/**
+ * How long a block lasted (`48s`, `12m`): from its entry to the release that answered it, or to `now` while none did.
+ * Empty for an entry that is not a block (a release with no block is not drawn with a span).
+ */
+export function blockSpan(e: HistoryEntry, entries: readonly HistoryEntry[], now: number): string {
+  if (e.kind !== "blocked") {
+    return "";
+  }
+  const from = instant(e.at);
+  if (from === null) {
+    return "";
+  }
+  const mine = blockOn(e);
+  const release = entries.findLast(
+    (other) =>
+      other.kind === "unblocked" &&
+      (instant(other.at) ?? 0) >= from &&
+      (mine === "" || other.text.includes(mine) || waitsOn(other) === mine),
+  );
+  return spanShort((release === undefined ? now : (instant(release.at) ?? now)) - from);
+}
+
+/** A block's words for what it waits on, from its own text (`Waiting on the user's answer.`), empty for none. */
+function blockOn(e: HistoryEntry): string {
+  const on = waitsOn(e);
+  if (on !== "") {
+    return on;
+  }
+  const match = /^Waiting on (.+)\.$/u.exec(e.text);
+  return match?.[1] ?? "";
+}
+
+/**
+ * The loaded entries by day, newest first: within a day, a run of two or more routine entries folds into one row (its
+ * key `run:<newest id>`); a milestone, or a routine entry alone, stands as its own row.
+ */
+export function historyDays(entries: readonly HistoryEntry[]): readonly HistoryDay[] {
+  const days: { day: string; key: string; rows: HistoryRow[] }[] = [];
+  let run: HistoryEntry[] = [];
+  const flush = () => {
+    const rows = days.at(-1)?.rows;
+    const newest = run[0];
+    if (rows !== undefined && newest !== undefined) {
+      if (run.length === 1) {
+        rows.push({ entry: newest, key: `e:${newest.id}`, kind: "entry" });
+      } else {
+        rows.push({
+          entries: run,
+          key: `run:${newest.id}`,
+          kind: "run",
+          kinds: [...new Set(run.map((r) => kindLabel(r.kind)).reverse())].join(", "),
+          span: `${clockOf(run[run.length - 1]?.at ?? newest.at)}–${clockOf(newest.at)}`,
+        });
+      }
+    }
+    run = [];
+  };
+  for (const e of entries) {
+    const at = dayOf(e.at);
+    if (at !== days.at(-1)?.day) {
+      flush();
+      days.push({ day: at, key: `d:${at}`, rows: [] });
+    }
+    if (e.tier === "routine") {
+      run.push(e);
+      continue;
+    }
+    flush();
+    days.at(-1)?.rows.push({ entry: e, key: `e:${e.id}`, kind: "entry" });
+  }
+  flush();
+  return days;
+}
+
+/** How many milestone entries the loaded pages hold. */
+export function milestoneCount(entries: readonly HistoryEntry[]): number {
+  return entries.filter((e) => e.tier === "milestone").length;
+}
+
+export type TicketHistory = {
+  readonly entries: readonly HistoryEntry[];
+  /** Whether the oldest loaded page is the ticket's first: the story's start. */
+  readonly atStart: boolean;
+  readonly loading: boolean;
+  /** Set when a read failed (the first, an older page, or the re-read of a moved head): the list keeps what it holds. */
+  readonly error: Error | null;
+  /** Reads again what failed: the older page, else the pages already loaded. */
+  readonly retry: () => void;
+  /** Reads the older page; a no-op at the start, and after a failure until `retry`. */
+  readonly older: () => void;
+  readonly loadingOlder: boolean;
+};
+
+/**
+ * The open ticket's history, its newest page first. When the snapshot's `history_head` moves, the loaded pages are
+ * read again in place (the data stays on screen meanwhile), so an appended entry shows without the list reloading.
+ */
+export function useTicketHistory(
+  project: string,
+  slug: string,
+  head: number | undefined,
+  enabled = true,
+): TicketHistory {
+  const query = useInfiniteQuery({ ...ticketHistoryQuery(project, slug), enabled });
+  const readAt = useRef(head);
+  const { refetch } = query;
+  useEffect(() => {
+    if (readAt.current !== head) {
+      readAt.current = head;
+      void refetch();
+    }
+  }, [head, refetch]);
+  const { entries, atStart } = historyEntries(query.data);
+  return {
+    atStart,
+    entries,
+    error: query.error,
+    loading: query.isPending,
+    loadingOlder: query.isFetchingNextPage,
+    older: () => {
+      if (query.hasNextPage && !query.isFetchingNextPage && !query.isError) {
+        void query.fetchNextPage();
+      }
+    },
+    retry: () => {
+      void (query.isFetchNextPageError ? query.fetchNextPage() : query.refetch());
+    },
+  };
+}
+
+/**
+ * The entries a live update prepended: those newer than `newestSeen`, the newest id the reader's previous draw held.
+ * Ids grow with each append, so an older page read at the end of the list is never counted. None on a first draw
+ * (`newestSeen` null), so opening a panel never counts as news.
+ */
+export function freshEntries(
+  entries: readonly HistoryEntry[],
+  newestSeen: number | null,
+): readonly HistoryEntry[] {
+  return newestSeen === null ? [] : entries.filter((e) => e.id > newestSeen);
+}

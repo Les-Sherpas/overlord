@@ -1,0 +1,533 @@
+//! The slots pass's train step (`settle_trains`): each round, each train with carried slots is read off GitHub once, and
+//! each slot it carries is read and settled against it.
+//!
+//! - The train merged (its own slot `merged`, or its call ended and its pull request merged anyway): a carried slot
+//!   whose changes the merged train's commit holds is `merged` (`merged-in-train`) and its pull request is closed on
+//!   GitHub with "Merged in #<train>"; its row remembers the commit that landed it (`landed_sha`), so a carriage whose
+//!   own pull request stays open still reads as landed. One the merge does not hold is never closed: it goes back to
+//!   `ready` on its own head. Whether a merge holds a carriage's changes is [`gh::holds_changes`]'s answer, never a bare
+//!   head-sha comparison: a train merged by squash or rebase rewrites the commit GitHub compares against, so its
+//!   carriages would read as left behind (the incident of train PR #322).
+//! - The train's call ended and its pull request closed unmerged: what it carried is `ready` again.
+//! - A train declared and never attached whose driver retired: ended, what it carried ready again (`end_abandoned`).
+//! - The train still open: a carried pull request that gained commits is told once to the train's session and the
+//!   orchestrator, unless the train's head already holds them (then its row records the new head); one merged or
+//!   closed outside its train settles as any outside merge or close.
+
+use std::sync::Arc;
+
+use overlord_core::Error;
+use overlord_core::exec::Exec;
+use overlord_core::github::PrState;
+
+use super::gh::{PrView, close_pr_with_comment, holds_changes, holds_commit};
+use super::pass::pr_now;
+use super::slots::{
+    Slot, SlotState, count_events, event, event_logged, slot_of_no, tell_orchestrator, tell_worker,
+};
+use super::train::{
+    Member, TrainState, active_members, carried_left_behind, carried_merged,
+    carried_settled_outside, dissolve_in, driver_retired, end_member, end_train, merged_in,
+    open_trains_of, pr_list, refresh_head,
+};
+use crate::sha::short;
+use crate::swarm::Swarm;
+
+async fn told_orchestrator(s: &Swarm, train: &Slot, what: &str, body: &str) {
+    if let Err(e) = tell_orchestrator(&s.db, s.notify.as_ref(), train, None, body).await {
+        tracing::warn!(
+            "overlordd: trains {}: {}: {what}: orchestrator not told: {}",
+            train.workspace,
+            train.label(),
+            e.message()
+        );
+    }
+}
+
+async fn told_worker(s: &Swarm, t: &Slot, what: &str, body: &str) {
+    if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), t, None, body).await {
+        tracing::warn!(
+            "overlordd: trains {}: {}: {what}: its session not told: {}",
+            t.workspace,
+            t.label(),
+            e.message()
+        );
+    }
+}
+
+/// Whether the merged train holds the carried pull request `m` (its current head `carried_head`): see
+/// [`holds_changes`]. `None` (logged) when GitHub cannot say.
+async fn train_holds(
+    exec: &Arc<dyn Exec>,
+    m: &Member,
+    merge_sha: &str,
+    carried_head: &str,
+    train_head: &str,
+    account: Option<&str>,
+    pr: i64,
+) -> Option<bool> {
+    let (reader, repo, pr, sha, head, train_head, who) = (
+        Arc::clone(exec),
+        m.repo.clone(),
+        pr,
+        merge_sha.to_owned(),
+        carried_head.to_owned(),
+        train_head.to_owned(),
+        account.map(str::to_owned),
+    );
+    let answer = tokio::task::spawn_blocking(move || {
+        holds_changes(
+            reader.as_ref(),
+            &repo,
+            pr,
+            &head,
+            &train_head,
+            &sha,
+            who.as_deref(),
+        )
+    })
+    .await
+    .map_err(Error::internal)
+    .and_then(|r| r);
+    match answer {
+        Ok(holds) => Some(holds),
+        Err(e) => {
+            tracing::warn!(
+                "overlordd: trains: {}: compared next round: {}",
+                m.name(),
+                e.message()
+            );
+            None
+        }
+    }
+}
+
+/// Close the carried pull request `m` names with "Merged in #<train>". True once GitHub shows it closed or merged; a
+/// failure is recorded on its log and told to the orchestrator the third time, then tried again next round.
+async fn close_carried(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    key: &str,
+    m: &Member,
+    train: &Slot,
+    view: &PrView,
+    account: Option<&str>,
+) -> bool {
+    if view.state != PrState::Open {
+        return true;
+    }
+    let (Some(_), Ok(number)) = (m.pr, u64::try_from(m.pr.unwrap_or(0))) else {
+        tracing::warn!("overlordd: trains: {}: no pull request to close", m.name());
+        return false;
+    };
+    // Closing is a write: it never runs as whichever account happens to be active.
+    if account.is_none() {
+        tracing::warn!(
+            "overlordd: trains: {}: no gh account to close it with: set github.accounts",
+            m.name()
+        );
+        return false;
+    }
+    let (reader, repo, who) = (Arc::clone(exec), m.repo.clone(), account.map(str::to_owned));
+    let comment = format!("Merged in #{}", m.train_pr.unwrap_or_default());
+    let closed = tokio::task::spawn_blocking(move || {
+        close_pr_with_comment(reader.as_ref(), &repo, number, &comment, who.as_deref())
+    })
+    .await
+    .map_err(Error::internal)
+    .and_then(|r| r);
+    let Err(e) = closed else {
+        return true;
+    };
+    tracing::warn!(
+        "overlordd: trains: {}: not closed, tried again next round: {}",
+        m.name(),
+        e.message()
+    );
+    let failures = {
+        let db = s.db();
+        event(
+            &db,
+            key,
+            m.slot_no,
+            s.now(),
+            "carried-close-failed",
+            e.message(),
+        )
+        .and_then(|()| count_events(&db, key, m.slot_no, "carried-close-failed"))
+    };
+    if failures.is_ok_and(|n| n == CLOSE_FAILURES_TOLD) {
+        told_orchestrator(
+            s,
+            train,
+            "close failed",
+            &format!(
+                "`{}` merged without GitHub letting overlord close `{}` ({}): close it by hand with the comment \
+                 \"Merged in #{}\"; overlord keeps trying.",
+                m.train_name(),
+                m.name(),
+                e.message(),
+                m.train_pr.unwrap_or_default()
+            ),
+        )
+        .await;
+    }
+    false
+}
+
+/// How many failed closes of one carried pull request are told to the orchestrator.
+const CLOSE_FAILURES_TOLD: i64 = 3;
+
+/// `m` stays open: its current head is not in the merged train. Its slot is `ready` again; both sides are told.
+async fn leave_behind(s: &Swarm, key: &str, train: &Slot, m: &Member, head: &str, now: f64) {
+    let name = m.name();
+    let train_name = m.train_name();
+    let left = carried_left_behind(&s.db(), key, m, head, now);
+    match left {
+        Ok(Some(back)) => {
+            let head = short(head);
+            told_worker(
+                s,
+                &back,
+                "left behind",
+                &format!(
+                    "`{train_name}` merged without `{name}`'s head ({head}), so `{name}` stays open. Its slot is \
+                     ready again: keep working it; it merges on its own call."
+                ),
+            )
+            .await;
+            told_orchestrator(
+                s,
+                train,
+                "left behind",
+                &format!(
+                    "`{train_name}` merged without `{name}`'s head ({head}): `{name}` stays open and ready."
+                ),
+            )
+            .await;
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!("overlordd: trains {key}: {name}: {}", e.message()),
+    }
+}
+
+/// The carried pull request `m` was merged (`merged`) or closed unmerged on GitHub, not by its train: its slot settles
+/// as any outside merge or close, its row ends, and the train's session and the orchestrator are told.
+async fn settle_outside(s: &Swarm, key: &str, train: &Slot, m: &Member, merged: bool, now: f64) {
+    let name = m.name();
+    let train_name = m.train_name();
+    let settled = carried_settled_outside(&s.db(), key, m, merged, now);
+    match settled {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            tracing::warn!("overlordd: trains {key}: {name}: {}", e.message());
+            return;
+        }
+    }
+    let how = if merged { "merged" } else { "closed unmerged" };
+    let then = if merged {
+        "its commits are in the base already"
+    } else {
+        "the train branch may hold its commits: remove them from the branch if they must not merge, or `merge_train_drop` leaves it as it is"
+    };
+    let body = format!("`{name}` was {how} outside its train `{train_name}`: {then}.");
+    if !merged {
+        told_worker(s, train, "carried outside", &body).await;
+    }
+    told_orchestrator(s, train, "carried outside", &body).await;
+}
+
+/// Settle one carried slot against its train's slot and the train's pull request as read this round.
+async fn settle_member(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    key: &str,
+    m: &Member,
+    train: &Slot,
+    train_view: Option<&PrView>,
+    now: f64,
+) {
+    let Ok(Some(carried)) = slot_of_no(&s.db(), key, m.slot_no) else {
+        tracing::warn!("overlordd: trains {key}: {} has no slot", m.name());
+        return;
+    };
+    // A slot that left the train (dropped, dissolved, cancelled) has nothing to settle here.
+    let Ok(Some(_)) = super::train::carrying_slot(&s.db(), key, m.slot_no) else {
+        return;
+    };
+    let Some(pr) = m.pr else {
+        // Ordered before its pull request exists: nothing to read until the session attaches it.
+        return;
+    };
+    let Some((view, account)) = pr_now(s, exec, &carried).await else {
+        return;
+    };
+    let name = m.name();
+    let train_name = m.train_name();
+    let ended = matches!(train.state, SlotState::Expired);
+    let train_merged = train.state == SlotState::Merged
+        || (ended && train_view.is_some_and(|v| v.state == PrState::Merged));
+    if train_merged {
+        let Some((train_head, sha)) = train_view
+            .filter(|v| v.state == PrState::Merged)
+            .and_then(|v| Some((v.head.as_str(), v.merge_sha.as_deref()?)))
+        else {
+            return;
+        };
+        // The train's row is `merged` once its pull request is: what a carriage's `landed_sha` hangs off, and what makes
+        // the panel draw one whose own pull request stays open as landed.
+        if let Err(e) = merged_in(&s.db(), key, train, now) {
+            tracing::warn!("overlordd: trains {key}: {train_name}: {}", e.message());
+            return;
+        }
+        // Whatever the slot's state and however many rounds the close took: a carried pull request is closed or counted
+        // merged only while the merged train's commit holds its changes.
+        if view.state != PrState::Merged {
+            match train_holds(exec, m, sha, &view.head, train_head, account.as_deref(), pr).await {
+                Some(true) => {}
+                Some(false) if view.state == PrState::Open => {
+                    leave_behind(s, key, train, m, &view.head, now).await;
+                    return;
+                }
+                Some(false) => {
+                    settle_outside(s, key, train, m, false, now).await;
+                    return;
+                }
+                None => return,
+            }
+        }
+        if !close_carried(s, exec, key, m, train, &view, account.as_deref()).await {
+            return;
+        }
+        if let Err(e) = carried_merged(&s.db(), key, m, sha, now) {
+            tracing::warn!("overlordd: trains {key}: {name}: {}", e.message());
+            return;
+        }
+        tracing::info!("overlordd: trains {key}: {name} merged in {train_name}");
+        if let Err(e) = end_member(&s.db(), key, m, "merged", now) {
+            tracing::warn!("overlordd: trains {key}: {name}: {}", e.message());
+        }
+        return;
+    }
+    match view.state {
+        PrState::Merged | PrState::Closed => {
+            settle_outside(s, key, train, m, view.state == PrState::Merged, now).await;
+        }
+        PrState::Open => {
+            if view.head == m.head_sha
+                || event_logged(&s.db(), key, m.slot_no, "carried-head-moved", &view.head)
+                    .unwrap_or(true)
+            {
+                return;
+            }
+            if let Some(train_view) = train_view
+                && holds_commit(
+                    exec.as_ref(),
+                    &m.repo,
+                    &view.head,
+                    &train_view.head,
+                    account.as_deref(),
+                )
+                .unwrap_or(false)
+            {
+                // The train's session already merged the new commits in: the row follows.
+                if let Err(e) = refresh_head(&s.db(), key, train, m.slot_no, &view.head, now) {
+                    tracing::warn!("overlordd: trains {key}: {name}: {}", e.message());
+                }
+                return;
+            }
+            if let Err(e) = event(
+                &s.db(),
+                key,
+                m.slot_no,
+                now,
+                "carried-head-moved",
+                &view.head,
+            ) {
+                tracing::warn!("overlordd: trains {key}: {name}: {}", e.message());
+                return;
+            }
+            let head = short(&view.head);
+            let body = format!(
+                "`{name}`, carried by `{train_name}`, has new commits ({head}) the train branch does not hold. Merge \
+                 them into the train branch and push; or `merge_train_drop` it. If the train merges without them, \
+                 `{name}` stays open on its own slot."
+            );
+            told_worker(s, train, "carried head moved", &body).await;
+            told_orchestrator(s, train, "carried head moved", &body).await;
+        }
+    }
+}
+
+/// A train whose call ended and whose pull request then closed unmerged: what it carried is `ready` again.
+async fn dissolve_closed(s: &Swarm, key: &str, train: &Slot, members: &[Member], now: f64) {
+    let dissolved = {
+        let db = s.db();
+        db.tx(|_| dissolve_in(&db, key, train, "its train's pull request was closed", now))
+    };
+    if let Err(e) = dissolved {
+        tracing::warn!(
+            "overlordd: trains {key}: {}: {}",
+            train.label(),
+            e.message()
+        );
+        return;
+    }
+    let slots: Vec<i64> = members.iter().map(|m| m.slot_no).collect();
+    told_orchestrator(
+        s,
+        train,
+        "dissolved",
+        &format!(
+            "slot {}'s pull request was closed unmerged: what it carried ({}) is ready again on its own heads.",
+            train.label(),
+            pr_list(&slots)
+        ),
+    )
+    .await;
+    for m in members {
+        let back = slot_of_no(&s.db(), key, m.slot_no).ok().flatten();
+        if let Some(back) = back.filter(|t| t.state == SlotState::Ready) {
+            let body = format!(
+                "slot {} (`{}`) was carried by slot {}, which closed unmerged: your slot is ready again on its own \
+                 head and merges on its own call.",
+                back.label(),
+                back.name(),
+                train.label()
+            );
+            told_worker(s, &back, "dissolved", &body).await;
+        }
+    }
+}
+
+/// A train declared and never attached whose driver's session retired (its task closed): nothing will finish it, so
+/// overlord ends it, what it carried is ready again on its own head, and the orchestrator and each carried session are
+/// told. A driver only gone for now (a crash being restarted) keeps its train: the panel flags it stale.
+async fn end_abandoned(s: &Swarm, key: &str, now: f64) {
+    let trains = match open_trains_of(&s.db(), key) {
+        Ok(trains) => trains,
+        Err(e) => {
+            tracing::warn!("overlordd: trains {key}: {}", e.message());
+            return;
+        }
+    };
+    for train in trains
+        .into_iter()
+        .filter(|t| t.state == TrainState::Assembling)
+    {
+        match driver_retired(&s.db(), key, &train.driver) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                tracing::warn!("overlordd: trains {key}: {}: {}", train.name(), e.message());
+                continue;
+            }
+        }
+        let note = format!(
+            "its driver {} retired before it attached the train's pull request",
+            train.driver
+        );
+        let (ended, back) = match end_train(&s.db(), key, train.id, &note, now) {
+            Ok(done) => done,
+            Err(e) => {
+                tracing::warn!("overlordd: trains {key}: {}: {}", train.name(), e.message());
+                continue;
+            }
+        };
+        tracing::info!("overlordd: trains {key}: {} ended: {note}", ended.name());
+        let slots: Vec<i64> = back.iter().map(|s| s.slot_no).collect();
+        let carried = if slots.is_empty() {
+            "nothing".to_owned()
+        } else {
+            pr_list(&slots)
+        };
+        let named = ended.driver_slot();
+        told_orchestrator(
+            s,
+            &named,
+            "abandoned",
+            &format!(
+                "The merge train `{}` declared by {} was ended: {note}. What it carried ({carried}) is ready again on \
+                 its own heads.",
+                ended.name(),
+                ended.driver,
+            ),
+        )
+        .await;
+        for t in &back {
+            let body = format!(
+                "slot {} (`{}`) was carried by the merge train `{}`, which overlord ended: {note}. Your slot is ready \
+                 again on its own head and merges on its own call.",
+                t.label(),
+                t.name(),
+                ended.name()
+            );
+            told_worker(s, t, "abandoned", &body).await;
+        }
+    }
+}
+
+/// Settle every carried slot of `key`'s trains against GitHub and its train's slot, after ending the declared trains
+/// nothing will finish.
+pub(super) async fn settle_trains(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now: f64) {
+    end_abandoned(s, key, now).await;
+    let members = match active_members(&s.db(), key) {
+        Ok(members) => members,
+        Err(e) => {
+            tracing::warn!("overlordd: trains {key}: {}", e.message());
+            return;
+        }
+    };
+    let mut trains: Vec<Vec<Member>> = Vec::new();
+    for m in members {
+        // A carriage of a declared train (no pull request yet) has nothing to settle against: it waits for its train's
+        // pull request, and the panel reads it through its train's row.
+        if m.train_pr.is_none() {
+            continue;
+        }
+        match trains.last_mut() {
+            Some(last)
+                if last
+                    .first()
+                    .is_some_and(|f| f.repo == m.repo && f.train_id == m.train_id) =>
+            {
+                last.push(m);
+            }
+            _ => trains.push(vec![m]),
+        }
+    }
+    for group in trains {
+        let Some(first) = group.first() else {
+            continue;
+        };
+        // The train's own slot by its id, whatever its state: a merged one is exactly what its carriages settle on.
+        let train = {
+            let db = s.db();
+            super::train::train_of_id(&db, key, first.train_id).and_then(|t| match t {
+                Some(t) => super::train::train_slot(&db, key, &t),
+                None => Ok(None),
+            })
+        };
+        let Ok(Some(train)) = train else {
+            tracing::warn!(
+                "overlordd: trains {key}: {} has no slot",
+                first.train_name()
+            );
+            continue;
+        };
+        let train_view = pr_now(s, exec, &train).await.map(|(view, _)| view);
+        let ended = train.state == SlotState::Expired;
+        if ended
+            && train_view
+                .as_ref()
+                .is_some_and(|v| v.state == PrState::Closed)
+        {
+            dissolve_closed(s, key, &train, &group, now).await;
+            continue;
+        }
+        for m in &group {
+            settle_member(s, exec, key, m, &train, train_view.as_ref(), now).await;
+        }
+    }
+}

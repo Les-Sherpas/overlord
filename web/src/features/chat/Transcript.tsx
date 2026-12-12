@@ -1,0 +1,380 @@
+import type { PendingAsk } from "@overlord/core/asks/reply";
+import type { ChatState, Spoken, ToolGroup, Turn } from "@overlord/core/chat/fold";
+import { OpenRowsContext, openRows } from "@overlord/core/chat/openRows";
+import type { Sent } from "@overlord/core/chat/outbox";
+import { useTranscriptModel } from "@overlord/core/chat/useTranscriptModel";
+import type { Act } from "@overlord/core/panel/actions";
+import {
+  MOTION_DURATION_S,
+  MOTION_EASE,
+  MOTION_EASE_MOVE,
+  MOTION_FAST_S,
+} from "@overlord/core/tokens/motion";
+import { cn } from "cn";
+import { ArrowDownIcon, ArrowUpToLineIcon, MessagesSquareIcon } from "lucide-react";
+import { AnimatePresence, m } from "motion/react";
+import type { ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useReading } from "@/features/reading/reading";
+import { TableEmpty } from "@/features/table/TableEmpty";
+import { scrollBehavior } from "@/lib/motion";
+import { AskCard } from "./AskCard";
+import { FLASH } from "./Cited";
+import { CiteSelection } from "./CiteSelection";
+import { Group } from "./Group";
+import { Message } from "./Message";
+import { Navigator } from "./navigator/Navigator";
+import { TicketCard } from "./TicketCard";
+import { Unsent } from "./Unsent";
+import { useStickToBottom } from "./useStickToBottom";
+
+/**
+ * How much a turn pulls up under the one before it, so the one-line rows behind the conversation sit close: 4 px
+ * (`-mt-7` against the log's 32 px gap) between two of them, 12 px (`-mt-5`) between one and prose. A message of the user's
+ * keeps the full gap.
+ */
+function pullUp(turns: readonly Turn[], i: number): string {
+  const [before, turn] = [turns[i - 1], turns[i]];
+  if (before === undefined || turn === undefined) {
+    return "";
+  }
+  const a = edge(before, "end");
+  const b = edge(turn, "start");
+  if (a === "bubble" || b === "bubble") {
+    return "";
+  }
+  return a === "meta" && b === "meta" ? "-mt-7" : a === "meta" || b === "meta" ? "-mt-5" : "";
+}
+
+/** What touches the gap at one `side` of a turn: a one-line row, the user's message, or the session's prose. */
+function edge(turn: Turn, side: "start" | "end"): "meta" | "bubble" | "prose" {
+  if (turn.kind === "one") {
+    const { role } = turn.row.entry;
+    return role === "notice" || role === "irc" ? "meta" : "bubble";
+  }
+  const row = side === "start" ? turn.rows[0] : turn.rows.at(-1);
+  return row?.kind === "group" ? "meta" : "prose";
+}
+
+/** A floating button's way in (fade, scale 0.96 to 1, a 4 px rise) and out (shorter, half the distance). */
+const FLOAT = {
+  animate: { opacity: 1, scale: 1, y: 0 },
+  exit: {
+    opacity: 0,
+    scale: 0.98,
+    transition: { duration: MOTION_FAST_S, ease: MOTION_EASE_MOVE },
+    y: 2,
+  },
+  initial: { opacity: 0, scale: 0.96, y: 4 },
+  transition: { duration: MOTION_DURATION_S, ease: MOTION_EASE },
+} as const;
+
+/** Room left above a reply the view goes back to: the log's own top padding. */
+const ABOVE = 24;
+
+/** The last of `turns`, in order, whose top has reached `edge`: the one holding the view's top edge. */
+function turnAt(turns: readonly HTMLElement[], edge: number): HTMLElement | undefined {
+  let lo = 0;
+  let hi = turns.length - 1;
+  let at = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if ((turns[mid]?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY) <= edge) {
+      at = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return turns[at];
+}
+
+/**
+ * The session reply the view reads inside, when it is taller than the view and its start has scrolled out above: the turn
+ * holding the view's top edge (`rows` holds the log's turns, in order), then its reply across that edge. `slack` is the
+ * room the log keeps below its rows for the floating buttons while they show: a view that follows the end sits that much
+ * higher, so the reply still counts while its end is within `slack` of the view's middle, and the buttons don't flicker
+ * on and off as their room comes and goes.
+ */
+export function replyAbove(log: HTMLElement, rows: HTMLElement, slack = 0): HTMLElement | null {
+  const edge = log.getBoundingClientRect().top;
+  const turns = rows.querySelectorAll<HTMLElement>(":scope > *");
+  const turn = turnAt([...turns], edge);
+  for (const reply of turn?.querySelectorAll<HTMLElement>("[data-reply]") ?? []) {
+    const box = reply.getBoundingClientRect();
+    if (box.top < edge && box.bottom > edge + log.clientHeight / 2 - slack) {
+      return box.height > log.clientHeight ? reply : null;
+    }
+  }
+  return null;
+}
+
+type TranscriptProps = {
+  readonly session: string;
+  /** The workspace whose facts a ticket card reads. */
+  readonly project: string;
+  readonly state: ChatState;
+  /** What the user sent that the agent has not echoed yet: drawn after the conversation, in the order sent. */
+  readonly sent: readonly Sent[];
+  readonly resend: (cid: string) => void;
+  readonly dismiss: (cid: string) => void;
+  /**
+   * What an empty conversation says under its title, centred in the log: an invitation when the session takes messages,
+   * a plain fact when it can't.
+   */
+  readonly empty: string;
+  /** The conversation is still being read: an empty log is not yet an empty conversation, so it shows a wait. */
+  readonly loading: boolean;
+  /** Every group drawn open. */
+  readonly details: boolean;
+  /** The asks overlordd keeps for the user: a card whose call is among them takes their answer. */
+  readonly asks: readonly PendingAsk[];
+  /** The panel's actions: an answer goes through them, with their toasts. */
+  readonly act: (a: Act) => void;
+  /** How many messages the user has sent from this chat: each new one brings the view back to the end, following it. */
+  readonly sends: number;
+};
+
+/**
+ * The conversation: persisted entries, then the messages streaming live. A tool line and its result are one folded
+ * call; a result whose call is out of view is drawn alone. Each run of thinking and calls between two messages folds
+ * into one group, open when the user opened it, else when `details` is on; the session's groups, replies, asks and
+ * ticket cards between two messages to it draw as one turn. An ask draws as its card, answerable while `asks` holds
+ * its row; the message that answers it is the card's to show, so it is not drawn again. Rows are memoised: a streamed
+ * token redraws the live row.
+ */
+export function Transcript({
+  session,
+  project,
+  state,
+  sent,
+  resend,
+  dismiss,
+  empty,
+  loading,
+  details,
+  asks,
+  act,
+  sends,
+}: TranscriptProps) {
+  const { hidden, outcomes, pendingByCall, streaming, turns } = useTranscriptModel(state, asks);
+  // An empty log reads as an empty conversation only once the transcript has been read; before that any absence is a wait.
+  const blank = turns.length === 0 && sent.length === 0;
+  // Rows the user opened or closed themself, at every depth, under the `details` they were chosen with: flipping it forgets them all.
+  const open = useMemo(() => openRows(details), [details]);
+  /** A row the navigator can jump to, tinted a moment when it does. */
+  const anchored = (key: string, node: ReactNode, className?: string) => (
+    <div className={cn(FLASH, className)} data-nav-key={key} key={key}>
+      {node}
+    </div>
+  );
+  /**
+   * One row of the session's turn: a folded group, an ask's card, a ticket card, or what it said. The turn's first row
+   * `opens` it: a group's line or a reply carries the turn's start.
+   */
+  const sessionRow = (row: Spoken | ToolGroup, i: number) => {
+    if (row.kind === "group") {
+      return <Group group={row} key={row.key} opens={i === 0} />;
+    }
+    const { entry } = row;
+    if (entry.role === "ask") {
+      const call = entry.call?.id ?? "";
+      return anchored(
+        row.key,
+        <AskCard
+          act={act}
+          session={session}
+          answer={outcomes.answers.get(call)}
+          followed={outcomes.followed.has(call)}
+          html={entry.text}
+          pending={pendingByCall.get(call)}
+          project={project}
+        />,
+      );
+    }
+    if (entry.role === "card" && entry.card !== undefined) {
+      return anchored(row.key, <TicketCard card={entry.card} project={project} />);
+    }
+    return anchored(
+      row.key,
+      <Message
+        session={session}
+        entry={entry}
+        opens={i === 0}
+        streaming={entry.key != null && streaming.has(entry.key)}
+      />,
+    );
+  };
+  const { minimapLook, navigator, width } = useReading();
+
+  const view = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLDivElement>(null);
+  // The floating buttons, while they show.
+  const bar = useRef<HTMLDivElement>(null);
+  // The jump button shows while the user reads above the end, the view no longer following it.
+  const { away, scrollToEnd } = useStickToBottom(view, content);
+  // Sending a message always brings the view back to the end and follows the reply.
+  const sendsSeen = useRef(sends);
+  useEffect(() => {
+    if (sends !== sendsSeen.current) {
+      sendsSeen.current = sends;
+      scrollToEnd();
+    }
+  }, [sends, scrollToEnd]);
+  // The long reply the user reads inside, its start out of view: the way back to it shows.
+  const [inside, setInside] = useState<HTMLElement | null>(null);
+  // The floating buttons show while the user reads above the bottom or inside a long reply; the log keeps room for them.
+  const floating = away || inside !== null;
+  // The navigator's own button, bottom left, while the pane is too narrow for its column: room kept for it too.
+  const [navButton, setNavButton] = useState(false);
+  const padded = floating || navButton;
+
+  return (
+    <OpenRowsContext.Provider value={open}>
+      <div className="relative flex min-h-0 flex-1 flex-col" ref={frame}>
+        <div
+          // A log: additions are announced once the turn settles, never per streamed token.
+          aria-busy={state.busy}
+          aria-label="Conversation"
+          // The reading column (docs/research/chat-readability.md): the rows fill the pane by default (Fluid); a capped
+          // width centres them at the measure, so a side panel opening narrows the margins before the lines.
+          className="@container min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset scrollbar-thin sm:px-6 text-(length:--chat-text) leading-(--chat-leading) *:mx-auto *:w-full *:max-w-(--measure)"
+          role="log"
+          onScroll={(event) => {
+            const rows = content.current;
+            setInside(
+              rows === null
+                ? null
+                : replyAbove(event.currentTarget, rows, bar.current?.offsetHeight ?? 0),
+            );
+          }}
+          ref={view}
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling log takes the arrow keys and Page Up/Down when focused.
+          tabIndex={0}
+        >
+          {/* The log's rows: the view follows them as they come and grow (`useStickToBottom`). */}
+          <div
+            // Its bottom padding grows by the floating buttons' height while they show (their 12 px offset, a `sm`
+            // button: 28 px, 44 px on a coarse pointer, and the 12 px left between them and the last row), so the log's
+            // end is never under them, nor under the navigator's button, the same size at the same offset.
+            className="flex h-max min-h-full flex-col gap-8 pt-6 pb-6 data-floating:pb-13 pointer-coarse:data-floating:pb-17"
+            data-floating={padded ? "" : undefined}
+            ref={content}
+            role="none"
+          >
+            {blank && loading ? (
+              <div
+                aria-busy="true"
+                aria-label="Loading the conversation"
+                className="flex flex-col gap-6"
+                role="status"
+              >
+                <Skeleton className="h-10 w-2/5 self-end" />
+                <Skeleton className="h-24 w-4/5" />
+                <Skeleton className="h-16 w-3/5" />
+              </div>
+            ) : blank ? (
+              <TableEmpty
+                description={empty}
+                icon={<MessagesSquareIcon aria-hidden />}
+                title="No messages yet"
+              />
+            ) : (
+              turns.map((turn, i) =>
+                turn.kind === "one" ? (
+                  hidden(turn.row.entry) ? null : (
+                    anchored(
+                      turn.row.key,
+                      <Message session={session} entry={turn.row.entry} />,
+                      pullUp(turns, i),
+                    )
+                  )
+                ) : (
+                  <section
+                    className={cn("flex min-w-0 flex-col gap-3", pullUp(turns, i))}
+                    key={turn.key}
+                  >
+                    {turn.rows.map(sessionRow)}
+                  </section>
+                ),
+              )
+            )}
+            {sent.map((one) => (
+              <Unsent
+                dismiss={dismiss}
+                key={one.cid}
+                resend={resend}
+                sent={one}
+                session={session}
+              />
+            ))}
+          </div>
+        </div>
+        <CiteSelection frame={frame} log={view} />
+        <AnimatePresence>
+          {navigator === "off" ? null : (
+            <Navigator
+              fluid={width === "fluid"}
+              frame={frame}
+              key="navigator"
+              session={session}
+              hidden={hidden}
+              log={view}
+              look={minimapLook}
+              mode={navigator}
+              onButton={setNavButton}
+              project={project}
+              streaming={streaming}
+              turns={turns}
+            />
+          )}
+        </AnimatePresence>
+        {/* Each button fades and scales in over `MOTION_DURATION_S` and out faster; opacity alone for a reader who asked for less motion. The bar is out of the log's flow, so none of it moves the scroll. */}
+        <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 gap-2" ref={bar}>
+          <AnimatePresence initial={false}>
+            {inside === null ? null : (
+              <m.div {...FLOAT} key="start">
+                <Button
+                  className="rounded-md shadow-md pointer-coarse:h-11"
+                  onClick={() => {
+                    const log = view.current;
+                    if (log !== null) {
+                      const edge = log.getBoundingClientRect().top;
+                      log.scrollTo({
+                        behavior: scrollBehavior(),
+                        top: log.scrollTop + inside.getBoundingClientRect().top - edge - ABOVE,
+                      });
+                    }
+                  }}
+                  size="sm"
+                  title="Back to the start of this reply"
+                  variant="outline"
+                >
+                  <ArrowUpToLineIcon aria-hidden="true" data-icon="inline-start" />
+                  Start of reply
+                </Button>
+              </m.div>
+            )}
+            {away ? (
+              <m.div {...FLOAT} key="latest">
+                <Button
+                  className="rounded-md shadow-md pointer-coarse:h-11"
+                  onClick={() => scrollToEnd(scrollBehavior())}
+                  size="sm"
+                  title="Jump to the latest message and follow it"
+                  variant="outline"
+                >
+                  <ArrowDownIcon aria-hidden="true" data-icon="inline-start" />
+                  Latest
+                </Button>
+              </m.div>
+            ) : null}
+          </AnimatePresence>
+        </div>
+      </div>
+    </OpenRowsContext.Provider>
+  );
+}

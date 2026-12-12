@@ -1,0 +1,160 @@
+POST /api/todos/{id}/hand-off the `state` response property const value `in_progress` was removed for the status `200`
+POST /api/todos/{id}/hand-off added the new `in_progress` enum value to the `state` response property for the response status `200`
+POST /api/files/resolve request body became required
+POST /api/sessions/{id}/titles request body became required
+POST /api/auth/login added the new required request property `credential`
+POST /api/auth/register added the new required request property `credential`
+POST /api/processes/{id}/cancel removed the required property `gate` from the response with the `200` status
+POST /api/processes/{id}/force removed the required property `gate` from the response with the `200` status
+POST /api/processes/{id}/untrack removed the required property `gate` from the response with the `200` status
+GET /api/sessions added the new `orchestrator` enum value to the `items/profile` response property for the response status `200`
+GET /api/sessions added the new `lead` enum value to the `items/profile` response property for the response status `200`
+GET /api/sessions/{id}/status added the new `orchestrator` enum value to the `profile` response property for the response status `200`
+GET /api/sessions/{id}/status added the new `lead` enum value to the `profile` response property for the response status `200`
+GET /api/sessions added the new `documentalist` enum value to the `items/profile` response property for the response status `200`
+GET /api/sessions/{id}/status added the new `documentalist` enum value to the `profile` response property for the response status `200`
+GET /api/role-access added the new `documentalist` enum value to the `sessions/items/role` response property for the response status `200`
+GET /api/merge API path removed without deprecation
+POST /api/merge/{repo}/{pr}/dequeue API path removed without deprecation
+POST /api/merge/{repo}/{pr}/move API path removed without deprecation
+POST /api/merge/{repo}/{pr}/pin API path removed without deprecation
+POST /api/merge/{repo}/{pr}/unpin API path removed without deprecation
+POST /api/merge/{repo}/{pr}/yield API path removed without deprecation
+GET /api/processes removed the required property `entries/items/gate` from the response with the `200` status
+GET /api/mimic added the new `not-configured` enum value to the `status` response property for the response status `200`
+GET /api/mimic removed the required property `delegated` from the response with the `200` status
+GET /api/mimic removed the required property `tier` from the response with the `200` status
+POST /api/setup/models/anthropic API path removed without deprecation
+POST /api/setup/models/mimic added required request body
+POST /api/setup/models/mimic added the new `refused` enum value to the `mimic` response property for the response status `200`
+POST /api/setup/models/mimic added the new `unconfigured` enum value to the `mimic` response property for the response status `200`
+POST /api/setup/models/mimic added the new `unreachable` enum value to the `mimic` response property for the response status `200`
+POST /api/setup/models/provider API path removed without deprecation
+GET /api/setup/preflight added the new `refused` enum value to the `mimic` response property for the response status `200`
+GET /api/setup/preflight added the new `unconfigured` enum value to the `mimic` response property for the response status `200`
+GET /api/setup/preflight added the new `unreachable` enum value to the `mimic` response property for the response status `200`
+POST /api/messages API path removed without deprecation
+GET /api/snapshot removed the required property `signals` from the response with the `200` status
+GET /api/tickets removed the required property `items/last_reply` from the response with the `200` status
+GET /api/tickets removed the required property `items/last_reply_id` from the response with the `200` status
+GET /api/tickets removed the required property `items/thread_id` from the response with the `200` status
+GET /api/tickets removed the required property `items/unread_reply` from the response with the `200` status
+POST /api/tickets/{slug}/deallocate removed the required property `last_reply` from the response with the `200` status
+POST /api/tickets/{slug}/deallocate removed the required property `last_reply_id` from the response with the `200` status
+POST /api/tickets/{slug}/deallocate removed the required property `thread_id` from the response with the `200` status
+POST /api/tickets/{slug}/deallocate removed the required property `unread_reply` from the response with the `200` status
+POST /api/todos/{id}/hand-off removed the required property `message_id` from the response with the `200` status
+POST /api/todos/{id}/hand-off removed the required property `rang` from the response with the `200` status
+POST /api/workspaces removed the required property `inbox` from the response with the `200` status
+GET /api/tickets added the new `merge_call` enum value to the `items/waiting/kind` response property for the response status `200`
+GET /api/tickets added the new `merge_called` enum value to the `items/waiting/kind` response property for the response status `200`
+GET /api/tickets added the new `merge_expired` enum value to the `items/waiting/kind` response property for the response status `200`
+GET /api/tickets added the new `merge_preparing` enum value to the `items/waiting/kind` response property for the response status `200`
+GET /api/tickets added the new `closed` enum value to the `items/pr_state/kind` response property for the response status `200`
+GET /api/skills removed the required property `skills/items/files` from the response with the `200` status
+GET /api/skills removed the required property `skills/items/shipped` from the response with the `200` status
+GET /api/sessions added the new `sweeper` enum value to the `items/profile` response property for the response status `200`
+GET /api/sessions/{id}/status added the new `sweeper` enum value to the `profile` response property for the response status `200`
+POST /api/auth/login/options the response property `timeout` became optional for the status `200`
+POST /api/auth/register/options the response property `attestation` became optional for the status `200`
+POST /api/auth/register/options the response property `authenticatorSelection` became optional for the status `200`
+POST /api/auth/register/options the response property `authenticatorSelection/residentKey` became optional for the status `200`
+POST /api/auth/register/options the response property `excludeCredentials` became optional for the status `200`
+POST /api/auth/register/options the response property `extensions` became optional for the status `200`
+POST /api/auth/register/options the response property `extensions/credProps` became optional for the status `200`
+POST /api/auth/register/options the response property `extensions/credentialProtectionPolicy` became optional for the status `200`
+POST /api/auth/register/options the response property `extensions/enforceCredentialProtectionPolicy` became optional for the status `200`
+POST /api/auth/register/options the response property `extensions/uvm` became optional for the status `200`
+POST /api/auth/register/options the response property `timeout` became optional for the status `200`
+POST /api/mcp widened 'additionalProperties' of the `result` response property from `schema` to `true` for the status `200`
+POST /api/mcp added `#/components/schemas/McpInitialized, #/components/schemas/McpToolList, #/components/schemas/McpToolResult, #/components/schemas/McpEmpty` to the `result` response property `oneOf` list for the response status `200`
+POST /api/mcp the `result` response's property `type` changed from `object` to `any` for status `200`
+GET /api/mcp-auth/servers the response property `servers/items/error` became nullable for the status `200`
+GET /api/mcp-auth/servers added the new `checking` enum value to the `servers/items/state` response property for the response status `200`
+POST /api/pins/{id}/done added `#/components/schemas/UntilView, subschema #2` to the `until` response property `oneOf` list for the response status `200`
+POST /api/pins/{id}/undone added `#/components/schemas/UntilView, subschema #2` to the `until` response property `oneOf` list for the response status `200`
+GET /api/processes the response property `entries/items/ticket/id` became nullable for the status `200`
+GET /api/processes added `#/components/schemas/FootprintStatus, subschema #2` to the `entries/items/footprint` response property `oneOf` list for the response status `200`
+GET /api/processes added `#/components/schemas/LoadBy, subschema #2` to the `entries/items/loadBy` response property `oneOf` list for the response status `200`
+POST /api/processes/{id}/cancel the response property `ticket/id` became nullable for the status `200`
+POST /api/processes/{id}/cancel added `#/components/schemas/FootprintStatus, subschema #2` to the `footprint` response property `oneOf` list for the response status `200`
+POST /api/processes/{id}/cancel added `#/components/schemas/LoadBy, subschema #2` to the `loadBy` response property `oneOf` list for the response status `200`
+POST /api/processes/{id}/force the response property `ticket/id` became nullable for the status `200`
+POST /api/processes/{id}/force added `#/components/schemas/FootprintStatus, subschema #2` to the `footprint` response property `oneOf` list for the response status `200`
+POST /api/processes/{id}/force added `#/components/schemas/LoadBy, subschema #2` to the `loadBy` response property `oneOf` list for the response status `200`
+POST /api/processes/{id}/untrack the response property `ticket/id` became nullable for the status `200`
+POST /api/processes/{id}/untrack added `#/components/schemas/FootprintStatus, subschema #2` to the `footprint` response property `oneOf` list for the response status `200`
+POST /api/processes/{id}/untrack added `#/components/schemas/LoadBy, subschema #2` to the `loadBy` response property `oneOf` list for the response status `200`
+GET /api/sessions/{id}/events added `subschema #1, subschema #2` to the response body `anyOf` list for the response status `200`
+GET /api/sessions/{id}/status added `#/components/schemas/Context, subschema #2` to the `context` response property `oneOf` list for the response status `200`
+GET /api/sessions/{id}/tree widened 'additionalProperties' of the response body from `schema` to `true` for the status `200`
+GET /api/settings removed the required property `rows/items/applies` from the response with the `200` status
+GET /api/settings removed the required property `rows/items/changed` from the response with the `200` status
+GET /api/settings removed the required property `rows/items/control` from the response with the `200` status
+GET /api/settings removed the required property `rows/items/id` from the response with the `200` status
+GET /api/settings removed the required property `rows/items/label` from the response with the `200` status
+GET /api/settings removed the required property `rows/items/note` from the response with the `200` status
+GET /api/settings removed the required property `rows/items/section` from the response with the `200` status
+GET /api/settings removed the required property `rows/items/source` from the response with the `200` status
+GET /api/settings removed the required property `rows/items/tab` from the response with the `200` status
+GET /api/settings removed the required property `rows/items/value` from the response with the `200` status
+GET /api/settings removed the required property `rows/items/visible` from the response with the `200` status
+GET /api/tickets removed the required property `items/body` from the response with the `200` status
+GET /api/tickets removed the required property `items/branch` from the response with the `200` status
+GET /api/tickets removed the required property `items/closed` from the response with the `200` status
+GET /api/tickets removed the required property `items/created` from the response with the `200` status
+GET /api/tickets removed the required property `items/home` from the response with the `200` status
+GET /api/tickets removed the required property `items/id` from the response with the `200` status
+GET /api/tickets removed the required property `items/level` from the response with the `200` status
+GET /api/tickets removed the required property `items/pane` from the response with the `200` status
+GET /api/tickets removed the required property `items/pr_state` from the response with the `200` status
+GET /api/tickets removed the required property `items/repo` from the response with the `200` status
+GET /api/tickets removed the required property `items/session` from the response with the `200` status
+GET /api/tickets removed the required property `items/slug` from the response with the `200` status
+GET /api/tickets removed the required property `items/tab` from the response with the `200` status
+GET /api/tickets removed the required property `items/title` from the response with the `200` status
+POST /api/tickets/{slug}/deallocate widened 'additionalProperties' of the response body from `schema` to `true` for the status `200`
+POST /api/upgrade widened 'additionalProperties' of the response body from `schema` to `true` for the status `200`
+POST /api/upgrade/cancel widened 'additionalProperties' of the response body from `schema` to `true` for the status `200`
+POST /api/upgrade/cancel added `subschema #1, subschema #2, subschema #3` to the response body `oneOf` list for the response status `200`
+POST /api/upgrade/cancel the response's body `type` changed from `object` to `any` for status `200`
+GET /api/usage/status added `#/components/schemas/Status, subschema #2` to the `status` response property `oneOf` list for the response status `200`
+POST /api/vigie/events the response body was restructured into a oneOf, so a field that was previously guaranteed may no longer be present
+GET /api/role-access removed the required property `skillSources` from the response with the `200` status
+POST /api/skill-sources API path removed without deprecation
+POST /api/skill-sources/refresh API path removed without deprecation
+POST /api/skill-sources/remove API path removed without deprecation
+GET /api/skills removed the required property `sources` from the response with the `200` status
+POST /api/skills API removed without deprecation
+POST /api/skills/remove API path removed without deprecation
+GET /api/voice API path removed without deprecation
+POST /api/voice/option API path removed without deprecation
+POST /api/voice/model/download API path removed without deprecation
+POST /api/voice/model/remove API path removed without deprecation
+POST /api/voice/transcribe API path removed without deprecation
+POST /api/voice/clean API path removed without deprecation
+GET /api/snapshot removed the required property `allOf[#/components/schemas/PanelRead]/status/oneOf[#/components/schemas/SwarmStatus]/merge_lanes` from the response with the `200` status
+GET /api/snapshot added the new `merge_awaits_user` enum value to the `allOf[#/components/schemas/PanelRead]/table/subjects/items/allOf[subschema #2]/waiting/kind` response property for the response status `200`
+GET /api/snapshot added the new `base_busy` enum value to the `allOf[#/components/schemas/PanelRead]/table/subjects/items/allOf[subschema #2]/waiting/kind` response property for the response status `200`
+GET /api/tickets added the new `merge_awaits_user` enum value to the `items/allOf[subschema #2]/waiting/kind` response property for the response status `200`
+GET /api/tickets added the new `base_busy` enum value to the `items/allOf[subschema #2]/waiting/kind` response property for the response status `200`
+GET /api/settings added the new `Plugins` enum value to the `sections/items` response property for the response status `200`
+GET /api/settings added the new `Plugins` enum value to the `tabs/items/groups/items` response property for the response status `200`
+GET /api/plugins removed the required property `marketplace` from the response with the `200` status
+POST /api/plugins/install added `subschema #2` to the response body `oneOf` list for the response status `200`
+POST /api/plugins/marketplaces added `subschema #2` to the response body `oneOf` list for the response status `200`
+DELETE /api/plugins/{id} added `subschema #2` to the response body `oneOf` list for the response status `200`
+POST /api/plugins/{id}/enabled added `subschema #2` to the response body `oneOf` list for the response status `200`
+POST /api/plugins/{id}/upgrade added `subschema #2` to the response body `oneOf` list for the response status `200`
+POST /api/plugins/install added `subschema #1, subschema #2, subschema #3` to the response body `oneOf` list for the response status `200`
+POST /api/plugins/marketplaces added `subschema #1, subschema #2, subschema #3` to the response body `oneOf` list for the response status `200`
+DELETE /api/plugins/{id} added `subschema #1, subschema #2, subschema #3` to the response body `oneOf` list for the response status `200`
+POST /api/plugins/{id}/enabled added `subschema #1, subschema #2, subschema #3` to the response body `oneOf` list for the response status `200`
+POST /api/plugins/{id}/upgrade added `subschema #1, subschema #2, subschema #3` to the response body `oneOf` list for the response status `200`
+POST /api/plugins/install added `subschema #1, subschema #3` to the response body `oneOf` list for the response status `200`
+POST /api/plugins/marketplaces added `subschema #1, subschema #3` to the response body `oneOf` list for the response status `200`
+DELETE /api/plugins/{id} added `subschema #1, subschema #3` to the response body `oneOf` list for the response status `200`
+POST /api/plugins/{id}/enabled added `subschema #1, subschema #3` to the response body `oneOf` list for the response status `200`
+POST /api/plugins/{id}/upgrade added `subschema #1, subschema #3` to the response body `oneOf` list for the response status `200`
+GET /api/tickets removed the required property `items/allOf[subschema #2]/pr_state` from the response with the `200` status
+GET /api/snapshot removed the required property `allOf[#/components/schemas/PanelRead]/table/subjects/items/allOf[subschema #2]/pr_state` from the response with the `200` status

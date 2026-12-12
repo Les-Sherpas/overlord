@@ -1,0 +1,127 @@
+{
+  "$schema": "../web/node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true, "root": ".." },
+  "files": { "includes": ["**", "!**/src/client", "!**/src/node/*.gen.ts", "!**/node_modules"] },
+  "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2, "lineWidth": 100 },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "complexity": {
+        "noExcessiveCognitiveComplexity": "on",
+        "noExcessiveLinesPerFunction": "on",
+        "useMaxParams": "on"
+      },
+      "nursery": { "noFloatingPromises": "on", "noMisusedPromises": "on" },
+      "preset": "recommended",
+      "style": {
+        "noExcessiveLinesPerFile": "on",
+        "noTernary": "off",
+        // The packages hold no browser, router or stylesheet code: a platform arrives through `@overlord/api`'s
+        // `configureApi`, a view through `web/`. `tsc` (no DOM lib) fails the same violations a second way.
+        "noRestrictedImports": {
+          "level": "error",
+          "options": {
+            "paths": {
+              "react-dom": "packages/* hold no DOM: render in web/.",
+              "react-native": "packages/* stay platform-neutral: no native imports either.",
+              "react-router": "packages/* hold no router: routes live in web/.",
+              "motion": "packages/* hold no animation library: it lives in web/."
+            },
+            "patterns": [
+              {
+                "group": ["react-dom/*", "react-native/*", "react-native-*", "expo", "expo-*"],
+                "message": "packages/* hold no DOM or native renderer: render in web/ (or the native app)."
+              },
+              {
+                "group": [
+                  "@tanstack/react-router",
+                  "@tanstack/router-*",
+                  "@tanstack/react-router/*"
+                ],
+                "message": "packages/* hold no router: routes live in web/."
+              },
+              {
+                "group": [
+                  "tailwindcss",
+                  "tailwindcss/*",
+                  "tailwind-*",
+                  "@tailwindcss/*",
+                  "tw-*",
+                  "clsx",
+                  "tailwind-merge",
+                  "class-variance-authority",
+                  "cn"
+                ],
+                "message": "packages/* hold no CSS framework: design tokens are data here, Tailwind consumes them in web/."
+              },
+              {
+                "group": ["@/*", "@/**", "**/web/src/**", "web/*"],
+                "message": "packages/* never import from web/: the dependency runs web -> packages."
+              },
+              {
+                "group": [
+                  "@base-ui/*",
+                  "@shadcn/*",
+                  "lucide-react",
+                  "next-themes",
+                  "streamdown",
+                  "shiki",
+                  "shiki/*"
+                ],
+                "message": "packages/* hold no UI library: view code lives in web/."
+              }
+            ]
+          }
+        },
+        "noRestrictedGlobals": {
+          "level": "error",
+          "options": {
+            "deniedGlobals": {
+              "window": "No DOM in packages/*: pass what you need in through an adapter (`ApiPlatform`).",
+              "document": "No DOM in packages/*: pass what you need in through an adapter (`ApiPlatform`).",
+              "localStorage": "No browser storage in packages/*: inject a store.",
+              "sessionStorage": "No browser storage in packages/*: inject a store.",
+              "navigator": "No DOM in packages/*: pass what you need in through an adapter.",
+              "location": "No DOM in packages/*: pass what you need in through an adapter.",
+              "history": "No DOM in packages/*.",
+              "EventSource": "No transport in packages/*: open streams through `openEventStream` (`@overlord/api/stream`).",
+              "HTMLElement": "No DOM in packages/*.",
+              "Element": "No DOM in packages/*.",
+              "Node": "No DOM in packages/*.",
+              "Document": "No DOM in packages/*.",
+              "KeyboardEvent": "No DOM in packages/*: take a plain event shape.",
+              "MouseEvent": "No DOM in packages/*: take a plain event shape.",
+              "matchMedia": "No DOM in packages/*.",
+              "requestAnimationFrame": "No DOM in packages/*.",
+              "getComputedStyle": "No DOM in packages/*.",
+              "IntersectionObserver": "No DOM in packages/*.",
+              "ResizeObserver": "No DOM in packages/*.",
+              "MutationObserver": "No DOM in packages/*.",
+              "Worker": "No worker in packages/*: the platform spawns it.",
+              "process": "No Node in packages/*: they run on a phone too.",
+              "Buffer": "No Node in packages/*: they run on a phone too."
+            }
+          }
+        }
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["**/*.test.ts", "**/src/testing/**"],
+      "linter": {
+        "rules": {
+          "complexity": { "noExcessiveLinesPerFunction": "off" },
+          "style": { "noRestrictedGlobals": "off" }
+        }
+      }
+    },
+    {
+      "includes": ["**/openapi-ts.config.ts", "**/scripts/**", "**/tools/**"],
+      "linter": {
+        "rules": { "style": { "noRestrictedGlobals": "off", "noRestrictedImports": "off" } }
+      }
+    }
+  ],
+  "assist": { "enabled": true, "actions": { "source": { "organizeImports": "on" } } }
+}

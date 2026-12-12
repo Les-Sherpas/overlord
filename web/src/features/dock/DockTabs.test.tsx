@@ -1,0 +1,144 @@
+import { configureApi } from "@overlord/api/client";
+import type { PluginsView } from "@overlord/api/plugins/query";
+import { serve } from "@overlord/api/testing/fakeOverlordd";
+import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { pluginRoutes } from "@overlord/api/testing/plugins";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeAll, describe, expect, it } from "vitest";
+import { webPlatform } from "@/platform";
+import { DockProvider, useDock } from "./DockProvider";
+import { DockTabs } from "./DockTabs";
+
+const screen2 = (id: string, title: string, placement: "resident" | "launcher") => ({
+  fill: false,
+  icon: "puzzle" as const,
+  id,
+  order: 10,
+  placement,
+  title,
+});
+const VIEW: PluginsView = {
+  overlord_version: "10.1.0",
+  plugins_enabled: true,
+  plugins: [
+    {
+      components: { mcp_servers: [], skills: [] },
+      description: null,
+      enabled: true,
+      grant: "granted",
+      grant_key: "key-p",
+      id: "p@m",
+      name: "p",
+      shown: true,
+      source: { kind: "marketplace", marketplace: "m" },
+      permissions: [],
+      screens: [screen2("main", "Board", "resident"), screen2("more", "Extra", "launcher")],
+      settings: [],
+      state: { kind: "ok" },
+      version: "1.0.0",
+    },
+  ],
+};
+
+function Setters() {
+  const dock = useDock();
+  return (
+    <>
+      <button
+        onClick={() => dock.screens.setBadge("screen:p@m/main", { count: 3, label: "cards" })}
+        type="button"
+      >
+        badge
+      </button>
+      <button onClick={() => dock.screens.setSubtitle("screen:p@m/main", "Today")} type="button">
+        subtitle
+      </button>
+      <output data-testid="tabs">{dock.tabs.join(",")}</output>
+    </>
+  );
+}
+
+async function renderStrip() {
+  const root = createRootRoute({
+    component: () => (
+      <DockProvider main={null} project="/w" workspace="w">
+        <DockTabs edge="fold" />
+        <Setters />
+      </DockProvider>
+    ),
+  });
+  const router = createRouter({
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+    routeTree: root,
+  });
+  await router.load();
+  render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+}
+
+beforeAll(() => {
+  configureApi(webPlatform, new QueryClient());
+});
+
+describe("the strip with plugin screens", () => {
+  it("lists a resident screen after Brief, with its icon and no ×, and a launcher screen only in the + menu", async () => {
+    serve({ ...pluginRoutes(VIEW), "GET /api/snapshot": () => fixture });
+    await renderStrip();
+    const board = await screen.findByRole("tab", { name: /Board/u });
+    expect(board.querySelector("svg")).not.toBeNull();
+    expect(screen.queryByTitle(/Close Board/u)).toBeNull();
+    expect(board.getAttribute("aria-keyshortcuts")).toBeNull();
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Brief", "Board"]);
+    expect(screen.queryByRole("tab", { name: "Extra" })).toBeNull();
+  });
+
+  it("opens a launcher screen from the + menu as a closable tab, and closing it brings the entry back", async () => {
+    serve({ ...pluginRoutes(VIEW), "GET /api/snapshot": () => fixture });
+    await renderStrip();
+    await userEvent.click(await screen.findByRole("button", { name: "Open a screen" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Extra" }));
+    const extra = await screen.findByRole("tab", { name: "Extra" });
+    expect(extra.getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("button", { name: "Open a screen" })).toBeNull();
+    await userEvent.click(screen.getByTitle(/Close Extra/u));
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "Extra" })).toBeNull());
+    expect(screen.getByRole("button", { name: "Open a screen" })).toBeTruthy();
+  });
+
+  it("shows the badge a frame set, with its words for a screen reader, and the sub-title as the tab's tooltip", async () => {
+    serve({ ...pluginRoutes(VIEW), "GET /api/snapshot": () => fixture });
+    await renderStrip();
+    const board = await screen.findByRole("tab", { name: /Board/u });
+    await userEvent.click(screen.getByRole("button", { name: "badge" }));
+    await userEvent.click(screen.getByRole("button", { name: "subtitle" }));
+    expect(within(board).getByText(/3 cards/u)).toBeTruthy();
+    expect(board.getAttribute("title")).toBe("Board · Today");
+  });
+
+  it("keeps the strip as before while overlordd lists no plugin", async () => {
+    serve({
+      ...pluginRoutes({
+        overlord_version: "10.1.0",
+        plugins_enabled: true,
+        plugins: [],
+      }),
+      "GET /api/snapshot": () => fixture,
+    });
+    await renderStrip();
+    expect(screen.getByRole("tab", { name: "Brief" })).toBeTruthy();
+    expect(screen.getByTestId("tabs").textContent).toBe("brief");
+  });
+});

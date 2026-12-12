@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DenyBody",
+  "description": "`deny`: the user refused the request; its command never runs.",
+  "type": "object",
+  "properties": {
+    "request": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "request"
+  ]
+}

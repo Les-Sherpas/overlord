@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ArtifactBody",
+  "description": "`artifact`: a piece of a bundle or file the central asked for; `sha256` is the digest of the whole artifact.",
+  "type": "object",
+  "properties": {
+    "sha256": {
+      "$ref": "#/$defs/Sha256"
+    },
+    "total_bytes": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "offset": {
+      "description": "Where this piece starts in the artifact.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "data": {
+      "description": "The piece, base64.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "sha256",
+    "total_bytes",
+    "offset",
+    "data"
+  ],
+  "$defs": {
+    "Sha256": {
+      "description": "A SHA-256 digest: 64 lowercase hexadecimal digits.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

@@ -1,0 +1,346 @@
+//! Growing and shrinking the swarm: `spawn`, `wait-joined`, `create`, `retire`.
+//!
+//! Light ticket model: a session has no dispatch role (`--role` is gone, and with it the role procedure and the
+//! Coordinator/Researcher switches), and a ticket has no Coordinator, so `retire` has no attachment to check.
+
+use std::time::Duration;
+
+use overlord_core::Error;
+use overlord_core::exec::Exec;
+use overlord_core::placement::SpawnRequest;
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use utoipa::ToSchema;
+
+use super::Swarm;
+use super::launch::{Starting, launch_for, start_session};
+use super::names::pick_name;
+use super::panes::{close_home, kebab};
+use super::placement::place_ticket_session;
+use super::repo::{clone_of, workspace_cwd};
+use super::spawn::{LaunchOptions, LaunchProfile, Named, name_and_launch, spawnable};
+use crate::profile::Profile;
+use crate::session_host::Home;
+use crate::store::sessions::{
+    ListOptions, NewSession, add_session, list_sessions, main_session, refuse_retiring_main,
+    retire_worker, session_load,
+};
+use crate::store::workspaces::{
+    Workspace, WorkspaceFields, check_name, init_workspace, list_workspaces, workspace_label,
+};
+
+/// Seconds `wait-joined` waits by default.
+pub const JOIN_TIMEOUT: i64 = 60;
+const JOIN_POLL: Duration = Duration::from_secs(5);
+const MAIN_LABEL: &str = "🧭 main";
+
+/// The main session's home label: `🧭 main · <name>`, or `🧭 main` for a workspace with no name.
+pub fn main_label(workspace_name: Option<&str>) -> String {
+    match workspace_name.filter(|n| !n.is_empty()) {
+        Some(name) => format!("{MAIN_LABEL} · {name}"),
+        None => MAIN_LABEL.to_owned(),
+    }
+}
+
+/// A ticket session's home label: `<its profile's icon> <workspace> · <kebab name>`.
+pub fn session_label(profile: Profile, workspace: &Workspace, name: &str) -> String {
+    format!(
+        "{} {} · {}",
+        profile.icon(),
+        workspace_label(&workspace.key, workspace.name.as_deref()),
+        kebab(name)
+    )
+}
+
+/// One spawned session, in TS's key order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct Spawned {
+    pub brief: String,
+    pub name: String,
+    pub pane: String,
+    pub home: String,
+}
+
+/// Name one worker session, open its home, write its brief, record it, start the agent on it. The model is
+/// `model` when given, else the workspace's own: a session never inherits the agent's configured default.
+pub async fn spawn_session(s: &Swarm, key: &str, model: Option<&str>) -> Result<Spawned, Error> {
+    spawn_ticket_session(s, key, model, Profile::Worker).await
+}
+
+/// [`spawn_session`] for a ticket session of `profile` (the worker or the documentalist).
+pub async fn spawn_ticket_session(
+    s: &Swarm,
+    key: &str,
+    model: Option<&str>,
+    profile: Profile,
+) -> Result<Spawned, Error> {
+    let workspace = spawnable(s, key)?;
+    // No node registry yet (plan T2): no node, no replica, and a ticket that names no target, estimate or tool.
+    place_ticket_session(&s.db(), key, &SpawnRequest::default(), &[], &[])?;
+    let chosen = model.map_or_else(|| workspace.model.clone(), str::to_owned);
+    let Named { name, launched } = name_and_launch(
+        s,
+        |name| LaunchOptions {
+            profile: LaunchProfile::Session(profile),
+            instance: None,
+            key: key.to_owned(),
+            name: name.to_owned(),
+            label: session_label(profile, &workspace.workspace, name),
+            model: Some(chosen.clone()),
+            cwd: None,
+            workspace: Some(workspace.workspace.clone()),
+        },
+        |name, home, brief| {
+            add_session(
+                &s.db(),
+                key,
+                NewSession {
+                    name,
+                    profile: Some(profile),
+                    pane: Some(&home.pane),
+                    home: Some(&home.home),
+                    brief: Some(brief),
+                    model: Some(&chosen),
+                    ..NewSession::default()
+                },
+                s.now(),
+            )
+        },
+    )
+    .await?;
+    tracing::info!(
+        "spawned {name} in {} ({}) for {key}",
+        launched.home.pane,
+        launched.home.home
+    );
+    Ok(Spawned {
+        brief: launched.brief,
+        name,
+        pane: launched.home.pane,
+        home: launched.home.home,
+    })
+}
+
+/// A session that has not joined, with the pane the db records.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct NotJoined {
+    pub name: String,
+    #[schema(required = true)]
+    pub pane: Option<String>,
+}
+
+/// `wait-joined`'s answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Joined {
+    pub joined: Vec<String>,
+    pub not_joined: Vec<NotJoined>,
+}
+
+/// Wait until each named session has joined (its row is written as its child is started), or `timeout` seconds pass.
+pub async fn wait_joined(
+    s: &Swarm,
+    key: &str,
+    names: &[String],
+    timeout: i64,
+) -> Result<Joined, Error> {
+    let deadline = s.now() + f64::from(i32::try_from(timeout).unwrap_or(i32::MAX));
+    loop {
+        let sessions = list_sessions(&s.db(), key, s.now(), ListOptions::default())?;
+        let find = |n: &str| sessions.iter().find(|a| a.name == n);
+        let missing: Vec<&String> = names
+            .iter()
+            .filter(|n| find(n).is_none_or(|a| a.joined_ts.is_none()))
+            .collect();
+        if missing.is_empty() || s.now() >= deadline {
+            return Ok(Joined {
+                joined: names
+                    .iter()
+                    .filter(|n| !missing.contains(n))
+                    .cloned()
+                    .collect(),
+                not_joined: missing
+                    .iter()
+                    .map(|n| NotJoined {
+                        name: (*n).clone(),
+                        pane: find(n).and_then(|a| a.pane.clone()),
+                    })
+                    .collect(),
+            });
+        }
+        s.clock.sleep(JOIN_POLL).await;
+    }
+}
+
+/// What `create` asks for.
+#[derive(Debug, Clone, Copy)]
+pub struct CreateSpec<'a> {
+    pub size: i64,
+    pub model: &'a str,
+    pub name: Option<&'a str>,
+    pub repo: Option<&'a str>,
+}
+
+/// Open the main session's home in `cwd`, labelled for the workspace `label` names, record it as `key`'s main session
+/// on `model`, and start its child as the lead: how `create` and `restart` both launch a main session. `name` is the
+/// workspace's name to record (`None` keeps the recorded one). `restore` is the session file its conversation resumes.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn launch_main(
+    s: &Swarm,
+    key: &str,
+    cwd: &str,
+    main_session: &str,
+    model: &str,
+    label: Option<&str>,
+    name: Option<&str>,
+    restore: Option<&str>,
+) -> Result<Home, Error> {
+    let home = s
+        .host
+        .open_home(cwd, &main_label(label), main_session)
+        .await?;
+    init_workspace(
+        &s.db(),
+        key,
+        main_session,
+        s.now(),
+        &WorkspaceFields {
+            pane: Some(&home.pane),
+            model: Some(model),
+            home: Some(&home.home),
+            cwd: Some(cwd),
+            name,
+        },
+    )?;
+    let launch = launch_for(
+        s,
+        key,
+        &Starting {
+            name: main_session,
+            profile: Some(Profile::Lead),
+            main: true,
+            model: Some(model.to_owned()).filter(|m| !m.is_empty()),
+            cwd: Some(cwd.to_owned()),
+            restore: restore.map(str::to_owned),
+            ..Starting::default()
+        },
+    )?;
+    start_session(s, &home.pane, &launch).await?;
+    Ok(home)
+}
+
+/// What `create` made: the main session, the sessions started, and which of them joined within the wait.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct CreatedWorkspace {
+    pub main: String,
+    pub sessions: Vec<Spawned>,
+    pub joined: Vec<String>,
+    pub not_joined: Vec<NotJoined>,
+}
+
+/// Bootstrap a workspace: the main session's name, her rpc home in its directory (the clone `repo` names, else its
+/// own directory under the state dir), the db, her child started (no session, no brief), then SIZE sessions and their
+/// joins (none for 0: the main session starts the ones it wants).
+pub async fn create(
+    s: &Swarm,
+    exec: &dyn Exec,
+    key: &str,
+    spec: &CreateSpec<'_>,
+) -> Result<CreatedWorkspace, Error> {
+    if spec.size < 0 {
+        return Err(Error::refused("size must be an integer ≥ 0"));
+    }
+    let state = s.state_dir()?;
+    {
+        let db = s.db();
+        if let Some(existing) = list_workspaces(&db)?.into_iter().find(|r| r.key == key) {
+            let named = existing
+                .name
+                .filter(|n| !n.is_empty())
+                .map_or_else(String::new, |n| format!(" ({n})"));
+            return Err(Error::refused(format!(
+                "workspace {key} already exists{named}: `overlord restart` starts its main session again"
+            )));
+        }
+        check_name(&db, key, spec.name)?;
+    }
+    let cwd = match spec.repo {
+        None => workspace_cwd(key, None, state.path())?,
+        Some(repo) => clone_of(exec, &s.env, repo)?,
+    };
+    let main_session = pick_name(&s.db(), &*s.random)?;
+    launch_main(
+        s,
+        key,
+        &cwd,
+        &main_session,
+        spec.model,
+        spec.name,
+        spec.name,
+        None,
+    )
+    .await?;
+    s.hooks.on_create(key).await?;
+    let mut sessions = Vec::new();
+    for _ in 0..spec.size {
+        sessions.push(spawn_session(s, key, None).await?);
+    }
+    let names: Vec<String> = sessions.iter().map(|a| a.name.clone()).collect();
+    let joined = wait_joined(s, key, &names, JOIN_TIMEOUT).await?;
+    Ok(CreatedWorkspace {
+        main: main_session,
+        sessions,
+        joined: joined.joined,
+        not_joined: joined.not_joined,
+    })
+}
+
+/// Scale in one agent: close its home, delete its brief. Only a session whose tickets are
+/// all closed; the main session closes or reassigns each first, explicitly.
+pub async fn retire(s: &Swarm, key: &str, name: &str) -> Result<Value, Error> {
+    refuse_retiring_main(&s.db(), key, name)?;
+    let session = session_load(&s.db(), key, name, s.now())?;
+    if session.session.retired_ts.is_some() {
+        return Err(Error::refused(format!("{name} is already retired")));
+    }
+    if !session.idle {
+        return Err(Error::refused(format!(
+            "{name} still holds {}: close or reassign each one first",
+            session.open_subjects
+        )));
+    }
+    let steps = retire_home(
+        s,
+        key,
+        session.session.pane.as_deref(),
+        session.session.brief.as_deref(),
+    )
+    .await?;
+    retire_worker(&s.db(), key, name, s.now(), false)?;
+    Ok(json!({ "name": name, "steps": steps }))
+}
+
+/// The session-side half of a retirement, for a session or a special role: close its home, delete its brief. The
+/// caller checks it may go, and updates its own rows after.
+pub async fn retire_home(
+    s: &Swarm,
+    key: &str,
+    pane: Option<&str>,
+    brief: Option<&str>,
+) -> Result<Map<String, Value>, Error> {
+    let mut steps = Map::new();
+    let main_home = main_session(&s.db(), key)?.home;
+    steps.insert(
+        "home_close".to_owned(),
+        close_home(s.host.as_ref(), pane, main_home.as_deref())
+            .await?
+            .into(),
+    );
+    if let Some(brief) = brief.filter(|b| !b.is_empty()) {
+        match std::fs::remove_file(brief) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    steps.insert("brief".to_owned(), "deleted".into());
+    Ok(steps)
+}

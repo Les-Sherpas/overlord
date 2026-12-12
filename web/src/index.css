@@ -1,0 +1,320 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+@import "@fontsource-variable/jetbrains-mono";
+@import "@fontsource-variable/jetbrains-mono/wght-italic.css";
+
+@import "./tokens.css";
+
+/* Nerd Font glyphs (powerline, Seti, devicons, codicons, octicons) from Symbols Nerd Font Mono, MIT, subset to those
+   private-use ranges. Fetched only when such a glyph is drawn.
+   Source: ryanoasis/nerd-fonts, NerdFontsSymbolsOnly release, SymbolsNerdFontMono-Regular.ttf;
+   licence in assets/fonts/LICENSE-symbols-nerd-font.txt. Rebuild:
+   pyftsubset <input> --unicodes=U+E0A0-E0D7,E5FA-E6B7,E700-E8EF,EA60-EC1E,F400-F533 --flavor=woff2 --no-hinting */
+@font-face {
+  font-family: "Nerd Symbols Subset";
+  src: url("./assets/fonts/symbols-nerd-font-mono-subset.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+E0A0-E0D7, U+E5FA-E6B7, U+E700-E8EF, U+EA60-EC1E, U+F400-F533;
+}
+
+@custom-variant dark (&:is(.dark *));
+
+/* Terminal console design system. Every colour, shadow, radius, font, motion duration and layer is data in
+   packages/core/src/tokens, rendered to tokens.css (`bun run scripts/tokens.ts`); this file holds the rules built on
+   them. */
+
+@theme {
+  --animate-progress-slide: progress-slide 1.4s ease-in-out infinite;
+  --animate-chip-out: chip-out var(--motion-duration) var(--ease-out) forwards;
+  --animate-notify-nudge: notify-nudge var(--motion-slow) var(--ease-out);
+  --animate-notify-drain: notify-drain linear forwards;
+  --animate-notify-tilt: notify-tilt var(--motion-slow) var(--ease-out);
+  --animate-sweeper-bob: sweeper-bob 1.2s ease-in-out infinite;
+  @keyframes sweeper-bob {
+    50% {
+      translate: 0 -2px;
+    }
+  }
+  @keyframes sweep-card {
+    0%,
+    60%,
+    100% {
+      box-shadow: 0 0 0 0 transparent;
+    }
+    30% {
+      box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-primary) 55%, transparent);
+    }
+  }
+  @keyframes notify-nudge {
+    30% {
+      translate: 0 2px;
+    }
+  }
+  @keyframes notify-drain {
+    from {
+      scale: 1 1;
+    }
+    to {
+      scale: 0 1;
+    }
+  }
+  @keyframes notify-tilt {
+    30% {
+      translate: 0 -2px;
+      rotate: -8deg;
+    }
+    60% {
+      rotate: 6deg;
+    }
+  }
+  @keyframes chip-out {
+    to {
+      opacity: 0;
+      translate: 0 -4px;
+    }
+  }
+  @keyframes progress-slide {
+    from {
+      translate: -100% 0;
+    }
+    to {
+      translate: 300% 0;
+    }
+  }
+}
+
+:root[data-reading-size="xs"] {
+  --chat-size: calc(0.875rem / 1.2);
+}
+:root[data-reading-size="s"] {
+  --chat-size: calc(0.9375rem / 1.2);
+}
+:root[data-reading-size="l"] {
+  --chat-size: calc(1.125rem / 1.2);
+}
+:root[data-reading-size="xl"] {
+  --chat-size: calc(1.25rem / 1.2);
+}
+:root[data-reading-width="narrow"] {
+  --measure-em: 32;
+}
+:root[data-reading-width="wide"] {
+  --measure-em: 44;
+}
+/* Denser than the default: a shorter line and paragraphs set 0.5 em apart, no blank line between them. */
+:root[data-reading-spacing="tight"] {
+  --chat-leading: 1.4;
+  --chat-para: 0.5em;
+}
+/* WCAG 1.4.12's own figures: line height 1.5× and over, paragraphs 2 em apart. */
+:root[data-reading-spacing="relaxed"] {
+  --chat-leading: 1.8;
+  --chat-para: 2em;
+}
+/* Mono, the default, is drawn at an x-height of 0.5 em (JetBrains Mono is 0.55): about 12px at the default size, so a
+   36 em measure holds 66 characters, as Geist did. It alone sets ligatures; every other face keeps them off, as the
+   rest of the UI does. */
+:root[data-reading-font="geist"] {
+  --reading-font: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --reading-ligatures: none;
+  --reading-adjust: none;
+}
+/* Another face keeps Geist's x-height (0.53 em), so it reads at the same size and swapping in does not jump. */
+:root[data-reading-font="atkinson"] {
+  --reading-ligatures: none;
+  --reading-font:
+    "Atkinson Hyperlegible Next Variable", "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --reading-adjust: ex-height 0.53;
+}
+:root[data-reading-font="literata"] {
+  --reading-font: "Literata Variable", Charter, Georgia, serif;
+  --reading-ligatures: none;
+  --reading-adjust: ex-height 0.53;
+}
+/* A long code line wraps inside its block instead of scrolling; anywhere, since code has few break points. */
+:root[data-reading-code="wrap"] .reading pre[data-slot="code-block"] {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The chat page: its log, queue and composer. By default (Width: Fluid) there is no cap: the text fills the column beside
+   the navigator and the right pane, tables too, and code blocks and tables scroll inside their own box. A capped width
+   (Narrow, Normal, Wide) sets the measure in characters of the chat size: 36 em is 64–67 characters a line in Geist.
+   Tables may grow right of the measure to 56 em, never past the pane; code stops at the measure. Outside the chat no
+   measure is set, and `max-w-(--measure)` is none. The log reserves the navigator's column on its left (`--nav-reserve`,
+   set by the navigator); the message box does the same whatever the width. */
+.reading {
+  --measure: none;
+  --wide: 100cqi;
+  --prose-link: var(--reading-link);
+  --prose-code: var(--reading-code);
+}
+:root[data-reading-width] .reading {
+  --measure: calc(var(--chat-text) * var(--measure-em));
+  --measure-wide: calc(var(--chat-text) * 56);
+  --wide: min(var(--measure-wide), 100cqi, (100cqi + var(--measure)) / 2);
+}
+:root:not([data-reading-width]) .reading [role="log"] {
+  padding-left: var(--nav-reserve, 0px);
+}
+@media (min-width: 40rem) {
+  :root:not([data-reading-width]) .reading [role="log"] {
+    padding-left: max(1.5rem, var(--nav-reserve, 0px));
+  }
+}
+/* Fluid: no cap on the text, and tables may fill the column too. The log reserves the navigator's column on its left
+   (`--nav-reserve`, set by the navigator); the message box does the same whatever the width. */
+:root[data-reading-width="fluid"] .reading {
+  --measure: none;
+  --wide: 100cqi;
+}
+:root[data-reading-width="fluid"] .reading [role="log"] {
+  padding-left: var(--nav-reserve, 0px);
+}
+@media (min-width: 40rem) {
+  :root[data-reading-width="fluid"] .reading [role="log"] {
+    padding-left: max(1.5rem, var(--nav-reserve, 0px));
+  }
+}
+/* The chat's paper: the page area under it, header included. */
+[data-slot="sidebar-inset"]:has(.reading) {
+  background-color: var(--reading);
+}
+
+@utility chat-face {
+  font-family: var(--reading-font);
+  font-size-adjust: var(--reading-adjust);
+  font-variant-ligatures: var(--reading-ligatures);
+  font-feature-settings: normal;
+}
+
+@utility z-float {
+  z-index: var(--z-float);
+}
+@utility z-pane-popover {
+  z-index: var(--z-pane-popover);
+}
+@utility z-chrome {
+  z-index: var(--z-chrome);
+}
+@utility z-overlay {
+  z-index: var(--z-overlay);
+}
+/* A rail label (an item's word, its count, a group's title): folded to the icon rail it leaves the flow outright, so the
+   item lays out nothing but its icon — no hidden sibling keeps the square off centre and no margin pulls anything over
+   its neighbour. Unfolding is immediate; the rail's own width travels on `--motion-slow`. */
+@utility rail-fade {
+  :where(.group[data-collapsible="icon"]) & {
+    display: none;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring;
+  }
+  body {
+    @apply bg-background text-foreground antialiased selection:bg-(--selection);
+  }
+  /* The UI face is the mono: chrome, tables, labels and numbers set in one grid, like a terminal. `font-sans` is the
+     opt-in for prose (the chat's reading column sets `--reading-font` itself). Tabular figures and no ligatures keep
+     columns and ids aligned. */
+  html {
+    @apply font-mono;
+    font-variant-ligatures: none;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "calt" 0;
+  }
+  /* The caret is a block in the accent, like a terminal's cursor; a field that does not support the shape keeps a bar. */
+  input,
+  textarea,
+  [contenteditable="true"] {
+    caret-color: var(--primary);
+    caret-shape: block;
+  }
+  /* Scrollbars are thin rules on the chrome's own colours, not the platform's slabs. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+  /* macOS rubber-band scrolling drags a scroller's content past its edge,
+     sticky headers included: no inner scroller bounces. Only real scrollers:
+     on a clipping element (`truncate` is `overflow: hidden`) this would stop
+     the wheel from reaching the list behind it. The page itself keeps the
+     browser's pull-to-refresh on a phone. */
+  #root,
+  [data-slot="table-container"],
+  .overflow-y-auto,
+  .overflow-auto {
+    overscroll-behavior: none;
+  }
+  /* A scroller is the containing block of what it scrolls. Otherwise an absolute
+     descendant whose nearest positioned ancestor sits outside it (every
+     `sr-only` label not in a `relative` box) lays out unclipped against that
+     ancestor: the ones past the fold stretch an outer scroller instead, so a
+     transcript read back from its top made the page area under the chat scroll
+     away at the wheel. Base layer: a `sticky`, `absolute` or `fixed` scroller
+     keeps its own position. */
+  [data-slot="table-container"],
+  .overflow-y-auto,
+  .overflow-x-auto,
+  .overflow-auto {
+    position: relative;
+  }
+}
+
+/* A touch screen: header controls grow to a finger's 44px, and a field's text to 16px, under which iOS Safari zooms
+   the page on focus into it. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"], [type="radio"], [type="range"]),
+  textarea:not([data-chat-text]),
+  select {
+    font-size: 1rem;
+  }
+}
+
+/* Movement is decoration; a state change is not. For a reader who asked for less motion, slides, scales and smooth
+   scrolls collapse, while colour and opacity still fade and a spinner still turns, slowly, to say work is running. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-property: color, background-color, border-color, outline-color, opacity !important;
+  }
+  .animate-spin {
+    animation-duration: 2s !important;
+    animation-iteration-count: infinite !important;
+  }
+}
+
+/* The cats' name tags follow the theme (`@spare-cycles/cats` reads this variable). */
+[data-cats-strip] {
+  --cats-tag-color: var(--muted-foreground);
+}
+
+/* While the sweeper is in a turn, each Keep in mind card takes its turn lighting up, top to bottom. Reduced motion
+   keeps the ring: it moves nothing. */
+[data-sweeping="true"] > li > * {
+  animation: sweep-card 2.4s ease-in-out infinite;
+}
+[data-sweeping="true"] > li:nth-child(2) > * {
+  animation-delay: 0.2s;
+}
+[data-sweeping="true"] > li:nth-child(3) > * {
+  animation-delay: 0.4s;
+}
+[data-sweeping="true"] > li:nth-child(4) > * {
+  animation-delay: 0.6s;
+}
+[data-sweeping="true"] > li:nth-child(5) > * {
+  animation-delay: 0.8s;
+}
+[data-sweeping="true"] > li:nth-child(n + 6) > * {
+  animation-delay: 1s;
+}

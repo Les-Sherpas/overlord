@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "command": "install",
+  "ok": false,
+  "error": {
+    "code": "PLUGIN_ALREADY_INSTALLED",
+    "message": "Plugin \"ours@m\" is already installed. Use force option to reinstall."
+  }
+}

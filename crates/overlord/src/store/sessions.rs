@@ -1,0 +1,809 @@
+//! The workspace's sessions: every agent child overlord runs, one `sessions` row each, whatever its profile. The main
+//! session (`main = 1`, profile `lead`) is the workspace's main session; a worker holds tickets; a standing profile's session
+//! (reviewer, orchestrator) is the only live one of its instance. A worker's load and idleness are computed by
+//! query: its open tickets (`subjects.closed_ts IS NULL`), its queue, oldest first. `gone_ts` is the pane-gone
+//! debounce (#628): the reconcile and alert passes record each read through [`record_pane_read`], readers ask
+//! [`pane_gone`].
+
+use overlord_core::Error;
+use overlord_core::json::repr;
+use overlord_core::state::iso;
+use overlord_db::Db;
+use rusqlite::OptionalExtension as _;
+use serde::{Serialize, Serializer};
+
+use super::overrides::{ModelOverride, ModelOverrideView, overrides_of};
+use super::stored::stored_int;
+use super::workspaces::{assert_workspace, list_workspaces};
+use crate::config::stored::CAPACITY_SCALE_IN;
+use crate::profile::Profile;
+
+/// The default idle minutes before scale-in; a workspace's `capacity.scale-in` setting overrides it.
+pub const SCALE_IN_MINUTES: i64 = 30;
+/// How long a session's pane must read absent before it counts as gone. Every upgrade restarts the session host,
+/// and its panes come back within seconds: a single absent read is that restart, not a dead session.
+pub const GONE_SECONDS: f64 = 60.0;
+
+/// One `sessions` row.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Session {
+    pub workspace: String,
+    pub name: String,
+    pub profile: Option<Profile>,
+    pub main: bool,
+    /// What a standing profile's session is one of: a reviewer's slot.
+    pub instance: Option<String>,
+    pub pane: Option<String>,
+    pub home: Option<String>,
+    pub brief: Option<String>,
+    /// Its own model; none runs the workspace's.
+    pub model: Option<String>,
+    pub session_file: Option<String>,
+    pub created_ts: f64,
+    pub joined_ts: Option<f64>,
+    pub last_activity_ts: Option<f64>,
+    pub retired_ts: Option<f64>,
+    pub gone_ts: Option<f64>,
+    pub idle_ts: f64,
+    pub scan_start_ts: Option<f64>,
+    pub scan_end_ts: Option<f64>,
+}
+
+const COLUMNS: &str = "workspace, name, profile, main, instance, pane, home, brief, model, session_file, created_ts, \
+                       joined_ts, last_activity_ts, retired_ts, gone_ts, idle_ts, scan_start_ts, scan_end_ts";
+
+fn session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
+    let profile: Option<String> = r.get(2)?;
+    Ok(Session {
+        workspace: r.get(0)?,
+        name: r.get(1)?,
+        profile: profile.as_deref().and_then(Profile::parse),
+        main: r.get(3)?,
+        instance: r.get(4)?,
+        pane: r.get(5)?,
+        home: r.get(6)?,
+        brief: r.get(7)?,
+        model: r.get(8)?,
+        session_file: r.get(9)?,
+        created_ts: r.get(10)?,
+        joined_ts: r.get(11)?,
+        last_activity_ts: r.get(12)?,
+        retired_ts: r.get(13)?,
+        gone_ts: r.get(14)?,
+        idle_ts: r.get(15)?,
+        scan_start_ts: r.get(16)?,
+        scan_end_ts: r.get(17)?,
+    })
+}
+
+/// Whose sessions a listing keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListScope {
+    /// The worker and documentalist sessions: the ones that hold tickets.
+    TicketSessions,
+    /// Every profile, the standing ones included.
+    Every,
+    /// One profile's sessions.
+    Only(Profile),
+}
+
+/// Which rows the listing keeps: retired ones are history, the main session is listed only when asked, and a scope
+/// keeps the sessions of its profiles only. The default lists the live ticket sessions.
+#[derive(Debug, Clone, Copy)]
+pub struct ListOptions {
+    pub include_retired: bool,
+    pub scope: ListScope,
+    pub include_main: bool,
+}
+
+impl Default for ListOptions {
+    fn default() -> ListOptions {
+        ListOptions {
+            include_retired: false,
+            scope: ListScope::TicketSessions,
+            include_main: false,
+        }
+    }
+}
+
+/// A listed session with what the listing computes beside its row: its open tickets, whether it is idle and since
+/// when, whether it is a scale-in candidate, and its provider fallback.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionLoad {
+    pub session: Session,
+    /// The slugs of its open tickets, space-separated, in queue order (`created_ts`, then slug).
+    pub open_subjects: String,
+    pub idle: bool,
+    pub idle_since: Option<String>,
+    pub scale_in: bool,
+    /// The provider fallback it runs under right now: a temporary move for one ticket, its own model untouched.
+    pub fallback: Option<ModelOverride>,
+}
+
+/// A listed session reads as its row.
+impl std::ops::Deref for SessionLoad {
+    type Target = Session;
+
+    fn deref(&self) -> &Session {
+        &self.session
+    }
+}
+
+/// How the CLI and the API print one listed session.
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct LoadView<'a> {
+    name: &'a str,
+    #[schema(required = true)]
+    profile: Option<Profile>,
+    main: bool,
+    #[schema(required = true)]
+    pane: Option<&'a str>,
+    #[schema(required = true)]
+    home: Option<&'a str>,
+    #[schema(required = true)]
+    tab: Option<&'a str>,
+    #[schema(required = true)]
+    brief: Option<&'a str>,
+    #[schema(required = true)]
+    model: Option<&'a str>,
+    #[schema(required = true)]
+    joined: Option<String>,
+    #[schema(required = true)]
+    last_activity: Option<String>,
+    #[schema(required = true)]
+    retired: Option<String>,
+    open_subjects: &'a str,
+    idle: bool,
+    #[schema(required = true)]
+    idle_since: Option<&'a str>,
+    scale_in: bool,
+    #[schema(required = true)]
+    fallback: Option<ModelOverrideView>,
+}
+
+/// A listed session's schema is its `LoadView`'s: the two serialize alike.
+impl utoipa::PartialSchema for SessionLoad {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        <LoadView<'static> as utoipa::PartialSchema>::schema()
+    }
+}
+
+impl utoipa::ToSchema for SessionLoad {
+    fn schemas(
+        schemas: &mut Vec<(
+            String,
+            utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
+        )>,
+    ) {
+        <LoadView<'static> as utoipa::ToSchema>::schemas(schemas);
+    }
+}
+
+impl Serialize for SessionLoad {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let s = &self.session;
+        LoadView {
+            name: &s.name,
+            profile: s.profile,
+            main: s.main,
+            pane: s.pane.as_deref(),
+            home: s.home.as_deref(),
+            tab: None,
+            brief: s.brief.as_deref(),
+            model: s.model.as_deref(),
+            joined: iso(s.joined_ts),
+            last_activity: iso(s.last_activity_ts),
+            retired: iso(s.retired_ts),
+            open_subjects: &self.open_subjects,
+            idle: self.idle,
+            idle_since: self.idle_since.as_deref(),
+            scale_in: self.scale_in,
+            fallback: self.fallback.as_ref().map(ModelOverrideView::from),
+        }
+        .serialize(serializer)
+    }
+}
+
+/// What `add_session` records; an omitted field keeps the recorded value.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NewSession<'a> {
+    pub name: &'a str,
+    pub profile: Option<Profile>,
+    pub main: bool,
+    pub instance: Option<&'a str>,
+    pub pane: Option<&'a str>,
+    pub home: Option<&'a str>,
+    pub brief: Option<&'a str>,
+    /// The model it starts on.
+    pub model: Option<&'a str>,
+}
+
+fn no_session(key: &str, name: &str) -> Error {
+    Error::refused(format!(
+        "no session {} in workspace {}",
+        repr(name),
+        repr(key)
+    ))
+}
+
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "minutes × 60 as seconds: far below 2^53"
+)]
+fn seconds(minutes: i64) -> f64 {
+    minutes.saturating_mul(60) as f64
+}
+
+/// The rows `opts` keeps, without their load, in creation order.
+pub fn sessions(db: &Db, key: &str, opts: ListOptions) -> Result<Vec<Session>, Error> {
+    let sql = format!(
+        "SELECT {COLUMNS} FROM sessions WHERE workspace=?1 {} {} {} ORDER BY created_ts, name",
+        if opts.include_retired {
+            ""
+        } else {
+            "AND retired_ts IS NULL"
+        },
+        if opts.include_main { "" } else { "AND main=0" },
+        match opts.scope {
+            ListScope::Every => "",
+            ListScope::TicketSessions => "AND profile IN ('worker','documentalist')",
+            ListScope::Only(_) => "AND profile=?2",
+        },
+    );
+    let mut stmt = db.conn().prepare(&sql)?;
+    let rows = match opts.scope {
+        ListScope::Only(p) => stmt.query_map(rusqlite::params![key, p.name()], session_row)?,
+        ListScope::Every | ListScope::TicketSessions => {
+            stmt.query_map(rusqlite::params![key], session_row)?
+        }
+    }
+    .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// The workspace's standing sessions (`Profile::STANDING` order, each profile's by instance); a profile never
+/// spawned has none.
+pub fn standing_sessions(db: &Db, key: &str) -> Result<Vec<Session>, Error> {
+    let mut stmt = db.conn().prepare(&format!(
+        "SELECT {COLUMNS} FROM sessions WHERE workspace=? AND profile=? AND retired_ts IS NULL ORDER BY instance"
+    ))?;
+    let mut out = Vec::new();
+    for p in Profile::STANDING {
+        let rows = stmt
+            .query_map(rusqlite::params![key, p.name()], session_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        out.extend(rows);
+    }
+    Ok(out)
+}
+
+/// Sessions with load and idleness. `idle`: holds no open ticket and is not retired. `idle_since`: the latest of its
+/// tickets' close (or creation, for one never closed), its join and its registration. `scale_in`: idle for the
+/// workspace's `capacity.scale-in` minutes or more.
+pub fn list_sessions(
+    db: &Db,
+    key: &str,
+    now: f64,
+    opts: ListOptions,
+) -> Result<Vec<SessionLoad>, Error> {
+    let rows = sessions(db, key, opts)?;
+    let scale_in = seconds(stored_int(db, key, CAPACITY_SCALE_IN, SCALE_IN_MINUTES)?);
+    let mut stmt = db.conn().prepare(
+        "SELECT COUNT(*) FILTER (WHERE closed_ts IS NULL),
+                group_concat(slug, ' ' ORDER BY created_ts, slug) FILTER (WHERE closed_ts IS NULL),
+                MAX(COALESCE(closed_ts, created_ts))
+           FROM subjects WHERE workspace=? AND session=?",
+    )?;
+    let mut out = Vec::with_capacity(rows.len());
+    for session in rows {
+        let (held, open, last): (i64, Option<String>, Option<f64>) = stmt
+            .query_row(rusqlite::params![key, session.name], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+        let idle_since = session
+            .created_ts
+            .max(session.joined_ts.unwrap_or(0.0))
+            .max(last.unwrap_or(0.0));
+        let idle = held == 0 && session.retired_ts.is_none();
+        out.push(SessionLoad {
+            session,
+            open_subjects: open.unwrap_or_default(),
+            idle,
+            idle_since: if idle { iso(Some(idle_since)) } else { None },
+            scale_in: idle && now - idle_since >= scale_in,
+            fallback: None,
+        });
+    }
+    for (name, over) in overrides_of(db, key)? {
+        if let Some(row) = out.iter_mut().find(|r| r.session.name == name) {
+            row.fallback = Some(over);
+        }
+    }
+    Ok(out)
+}
+
+pub fn read_session(db: &Db, key: &str, name: &str) -> Result<Option<Session>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM sessions WHERE workspace=? AND name=?"),
+            [key, name],
+            session_row,
+        )
+        .optional()?)
+}
+
+/// True when `key` has a session named `name` that is not retired: membership only, whatever runs in its home.
+pub fn is_member(db: &Db, key: &str, name: &str) -> Result<bool, Error> {
+    Ok(read_session(db, key, name)?.is_some_and(|s| s.retired_ts.is_none()))
+}
+
+/// The session named `name`, in `key` or in any workspace; none when none; refused when two workspaces hold the name.
+pub fn find_session(db: &Db, name: &str, key: Option<&str>) -> Result<Option<Session>, Error> {
+    let keys = match key {
+        Some(key) => vec![key.to_owned()],
+        None => list_workspaces(db)?.into_iter().map(|w| w.key).collect(),
+    };
+    let mut found = Vec::new();
+    for k in &keys {
+        if let Some(s) = read_session(db, k, name)? {
+            found.push(s);
+        }
+    }
+    if found.len() > 1 {
+        let workspaces: Vec<&str> = found.iter().map(|s| s.workspace.as_str()).collect();
+        return Err(Error::refused(format!(
+            "{} is in {}: name the project",
+            repr(name),
+            workspaces.join(" and ")
+        )));
+    }
+    Ok(found.into_iter().next())
+}
+
+/// The workspace's main session; refused when the workspace has none.
+pub fn main_session(db: &Db, key: &str) -> Result<Session, Error> {
+    assert_workspace(db, key)?;
+    db.conn()
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM sessions WHERE workspace=? AND main=1"),
+            [key],
+            session_row,
+        )
+        .optional()?
+        .ok_or_else(|| {
+            Error::refused(format!(
+                "workspace {} has no main session: run `overlord init`",
+                repr(key)
+            ))
+        })
+}
+
+/// The name of the workspace's main session.
+pub fn main_name(db: &Db, key: &str) -> Result<String, Error> {
+    main_session(db, key).map(|s| s.name)
+}
+
+/// The workspace whose main session `name` is; none when it is no workspace's.
+pub fn workspace_of_main(db: &Db, name: &str) -> Result<Option<String>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT workspace FROM sessions WHERE main=1 AND name=? ORDER BY workspace LIMIT 1",
+            [name],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// The live session of `profile` for `instance` (a standing profile's), or none.
+pub fn by_instance(
+    db: &Db,
+    key: &str,
+    profile: Profile,
+    instance: Option<&str>,
+) -> Result<Option<Session>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            &format!(
+                "SELECT {COLUMNS} FROM sessions WHERE workspace=? AND profile=? AND instance IS ?
+                   AND retired_ts IS NULL"
+            ),
+            rusqlite::params![key, profile.name(), instance],
+            session_row,
+        )
+        .optional()?)
+}
+
+/// Refused unless `name` is a worker or a bare session of the workspace; the row.
+fn worker(db: &Db, key: &str, name: &str) -> Result<Session, Error> {
+    match read_session(db, key, name)? {
+        Some(s) if s.main => Err(Error::refused(format!(
+            "{} is the main session of {}, not a worker",
+            repr(name),
+            repr(key)
+        ))),
+        Some(s) if s.profile.is_none_or(Profile::is_ticket_session) => Ok(s),
+        _ => Err(no_session(key, name)),
+    }
+}
+
+/// Refused when `name` is the workspace's main session: it is never retired.
+pub fn refuse_retiring_main(db: &Db, key: &str, name: &str) -> Result<(), Error> {
+    match read_session(db, key, name)? {
+        Some(s) if s.main => Err(Error::refused(format!(
+            "{} is the main session of {}: it is never retired",
+            repr(name),
+            repr(key)
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Refused unless the worker exists.
+pub fn assert_session(db: &Db, key: &str, name: &str) -> Result<(), Error> {
+    worker(db, key, name).map(drop)
+}
+
+/// Refused unless the worker exists and is not retired.
+pub fn require_live(db: &Db, key: &str, name: &str) -> Result<(), Error> {
+    if worker(db, key, name)?.retired_ts.is_some() {
+        return Err(Error::refused(format!("session {} is retired", repr(name))));
+    }
+    Ok(())
+}
+
+/// One worker or bare session with its load; refused unless it exists.
+pub fn session_load(db: &Db, key: &str, name: &str, now: f64) -> Result<SessionLoad, Error> {
+    assert_session(db, key, name)?;
+    list_sessions(
+        db,
+        key,
+        now,
+        ListOptions {
+            include_retired: true,
+            scope: ListScope::Every,
+            include_main: false,
+        },
+    )?
+    .into_iter()
+    .find(|w| w.session.name == name)
+    .ok_or_else(|| {
+        Error::internal(format!(
+            "session {name} exists but is missing from its own listing"
+        ))
+    })
+}
+
+/// Record or update a session, joined as of its first record (written just before its child starts): omitted fields keep their
+/// stored value; clears `retired_ts`. A name another profile
+/// holds is refused.
+pub fn add_session(db: &Db, key: &str, s: NewSession<'_>, now: f64) -> Result<(), Error> {
+    assert_workspace(db, key)?;
+    if let Some(have) = read_session(db, key, s.name)?
+        && (have.profile != s.profile || have.main != s.main)
+    {
+        return Err(Error::refused(format!(
+            "{} is already a session of {} as {}",
+            repr(s.name),
+            repr(key),
+            have.profile.map_or("a bare session", Profile::name)
+        )));
+    }
+    db.tx(|conn| {
+        conn.execute(
+            "INSERT INTO sessions (workspace, name, profile, main, instance, pane, home, brief, model, created_ts, joined_ts)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?)
+             ON CONFLICT(workspace, name) DO UPDATE SET instance=COALESCE(excluded.instance, instance),
+               pane=COALESCE(excluded.pane, pane), home=COALESCE(excluded.home, home),
+               brief=COALESCE(excluded.brief, brief), model=COALESCE(excluded.model, model),
+               retired_ts=NULL",
+            rusqlite::params![
+                key,
+                s.name,
+                s.profile.map(Profile::name),
+                s.main,
+                s.instance,
+                s.pane,
+                s.home,
+                s.brief,
+                s.model,
+                now,
+                now
+            ],
+        )
+    })?;
+    Ok(())
+}
+
+/// Record a worker at `now` and return it with its load: `session add --profile worker`'s write.
+pub fn add_worker(db: &Db, key: &str, s: NewSession<'_>, now: f64) -> Result<SessionLoad, Error> {
+    add_session(
+        db,
+        key,
+        NewSession {
+            profile: Some(Profile::Worker),
+            main: false,
+            instance: None,
+            ..s
+        },
+        now,
+    )?;
+    session_load(db, key, s.name, now)
+}
+
+/// The main session `init_workspace` records with its workspace row: on a recorded workspace whose main session has
+/// another name, the main row is renamed in place (same row, new name, `session_file` cleared), as a new main session replaces
+/// the old one, and the old name is no longer a session. A worker holding the new name gives it up. On a connection,
+/// inside `init_workspace`'s transaction.
+pub fn write_main(
+    conn: &rusqlite::Connection,
+    key: &str,
+    main: &str,
+    pane: Option<&str>,
+    home: Option<&str>,
+    now: f64,
+) -> rusqlite::Result<()> {
+    let had: Option<String> = conn
+        .query_row(
+            "SELECT name FROM sessions WHERE workspace=? AND main=1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    // Tickets follow the name, not the row: those of the old main session, and of a worker giving the name up, become
+    // the main row's. Their constraint settles once that row is renamed or inserted, so it waits for the commit.
+    conn.pragma_update(None, "defer_foreign_keys", true)?;
+    if let Some(old) = had.as_deref()
+        && old != main
+    {
+        conn.execute(
+            "UPDATE subjects SET session=?1 WHERE workspace=?2 AND session=?3",
+            rusqlite::params![main, key, old],
+        )?;
+    }
+    if had.as_deref() != Some(main) {
+        conn.execute(
+            "DELETE FROM sessions WHERE workspace=? AND name=? AND main=0",
+            [key, main],
+        )?;
+    }
+    match had {
+        Some(_) => {
+            conn.execute(
+                "UPDATE sessions SET name=?, session_file=CASE WHEN name=? THEN session_file END,
+                   pane=COALESCE(?, pane), home=COALESCE(?, home)
+                 WHERE workspace=? AND main=1",
+                rusqlite::params![main, main, pane, home, key],
+            )?;
+        }
+        None => {
+            conn.execute(
+                "INSERT INTO sessions (workspace, name, profile, main, pane, home, created_ts)
+                 VALUES (?,?,'lead',1,?,?,?)",
+                rusqlite::params![key, main, pane, home, now],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Retire a worker: refused while it holds open tickets, unless `keep_subjects` (the workspace is stopping, so its
+/// open tickets stay with the retired worker, open, for the record). Returns it with its load.
+pub fn retire_worker(
+    db: &Db,
+    key: &str,
+    name: &str,
+    now: f64,
+    keep_subjects: bool,
+) -> Result<SessionLoad, Error> {
+    refuse_retiring_main(db, key, name)?;
+    assert_session(db, key, name)?;
+    // The tickets it holds are read in the transaction that retires it: a ticket assigned meanwhile waits for it.
+    db.tx(|conn| -> Result<usize, Error> {
+        let held = open_tickets_of(conn, key, name)?;
+        if !held.is_empty() && !keep_subjects {
+            return Err(Error::refused(format!(
+                "{name} still holds {}: reassign or close them first",
+                held.join(", ")
+            )));
+        }
+        Ok(conn.execute(
+            "UPDATE sessions SET retired_ts=? WHERE workspace=? AND name=?",
+            rusqlite::params![now, key, name],
+        )?)
+    })?;
+    session_load(db, key, name, now)
+}
+
+/// The slugs of the open tickets `name` holds.
+fn open_tickets_of(
+    conn: &rusqlite::Connection,
+    key: &str,
+    name: &str,
+) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT slug FROM subjects WHERE workspace=? AND session=? AND closed_ts IS NULL",
+    )?;
+    stmt.query_map([key, name], |row| row.get::<_, String>(0))?
+        .collect()
+}
+
+/// Record the session a standing profile's spawn started for `instance`: the live row of that instance is renamed in
+/// place (its timestamps of the previous session cleared, the profile's own columns kept), else a row is written.
+/// On a connection, so the spawn writes it with the rows only its profile keeps.
+pub fn record_standing(
+    conn: &rusqlite::Connection,
+    key: &str,
+    profile: Profile,
+    instance: Option<&str>,
+    s: &NewSession<'_>,
+    now: f64,
+) -> rusqlite::Result<()> {
+    let renamed = conn.execute(
+        "UPDATE sessions SET name=?, pane=?, home=?, brief=?, model=?, session_file=NULL, joined_ts=?,
+           last_activity_ts=NULL, gone_ts=NULL
+         WHERE workspace=? AND profile=? AND instance IS ? AND retired_ts IS NULL",
+        rusqlite::params![
+            s.name,
+            s.pane,
+            s.home,
+            s.brief,
+            s.model,
+            now,
+            key,
+            profile.name(),
+            instance
+        ],
+    )?;
+    if renamed == 0 {
+        conn.execute(
+            "INSERT INTO sessions (workspace, name, profile, main, instance, pane, home, brief, model, created_ts, joined_ts)
+             VALUES (?,?,?,0,?,?,?,?,?,?,?)",
+            rusqlite::params![
+                key,
+                s.name,
+                profile.name(),
+                instance,
+                s.pane,
+                s.home,
+                s.brief,
+                s.model,
+                now,
+                now
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn set_column(
+    db: &Db,
+    column: &str,
+    key: &str,
+    name: &str,
+    value: &dyn rusqlite::ToSql,
+) -> Result<(), Error> {
+    db.conn().execute(
+        &format!("UPDATE sessions SET {column}=? WHERE workspace=? AND name=?"),
+        rusqlite::params![value, key, name],
+    )?;
+    Ok(())
+}
+
+/// The pane and home a session now runs in.
+pub fn move_home(db: &Db, key: &str, name: &str, pane: &str, home: &str) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE sessions SET pane=?, home=? WHERE workspace=? AND name=?",
+        rusqlite::params![pane, home, key, name],
+    )?;
+    Ok(())
+}
+
+/// Record the session file a session runs. A main session moved to another one (a new one, a `/clear`) no
+/// longer holds the conversation its own `ask`s were put in: the user's answer would reach a main session that never
+/// asked, so they are `gone` (`store::asks::gone_tool_asks`).
+pub fn set_session_file(db: &Db, key: &str, name: &str, path: Option<&str>) -> Result<(), Error> {
+    let write = || {
+        let old = read_session(db, key, name)?;
+        let recorded = old.as_ref().and_then(|s| s.session_file.as_deref());
+        if old.as_ref().is_some_and(|s| s.main) && recorded.is_some() && recorded != path {
+            crate::store::asks::gone_tool_asks(db, name)?;
+        }
+        set_column(db, "session_file", key, name, &path)
+    };
+    if db.in_transaction() {
+        write()
+    } else {
+        db.tx(|_| write())
+    }
+}
+
+/// The session `set_session_file` last recorded for that session, or none.
+pub fn session_file_of(db: &Db, key: &str, name: &str) -> Result<Option<String>, Error> {
+    Ok(read_session(db, key, name)?.and_then(|s| s.session_file))
+}
+
+/// The session a session runs now: the one its live pane carries (`live`: pane → session), else the path
+/// `set_session_file` recorded when it was dispatched.
+pub fn live_session_file_of(
+    db: &Db,
+    key: &str,
+    name: &str,
+    live: &std::collections::BTreeMap<String, String>,
+) -> Result<Option<String>, Error> {
+    let Some(s) = read_session(db, key, name)? else {
+        return Ok(None);
+    };
+    if let Some(session) = s.pane.as_ref().and_then(|pane| live.get(pane).cloned()) {
+        return Ok(Some(session));
+    }
+    Ok(s.session_file)
+}
+
+/// `None` gives the session no model of its own: it runs on the workspace's.
+pub fn set_model(db: &Db, key: &str, name: &str, model: Option<&str>) -> Result<(), Error> {
+    set_column(db, "model", key, name, &model)
+}
+
+/// The model the session's row records, none when it runs the workspace's: what a temporary override may have left
+/// behind, read without the listing's clocks.
+pub fn recorded_model(db: &Db, key: &str, name: &str) -> Result<Option<String>, Error> {
+    Ok(read_session(db, key, name)?.and_then(|s| s.model))
+}
+
+pub fn set_brief(db: &Db, key: &str, name: &str, brief: &str) -> Result<(), Error> {
+    set_column(db, "brief", key, name, &brief)
+}
+
+pub fn set_last_activity(db: &Db, key: &str, name: &str, ts: f64) -> Result<(), Error> {
+    set_column(db, "last_activity_ts", key, name, &ts)
+}
+
+/// Record one read of a session's pane: absent, its first absent read since a present one stands as `gone_ts`;
+/// present, the mark is cleared. Whether the session counts as gone: absent on every read for `GONE_SECONDS`.
+pub fn record_pane_read(
+    db: &Db,
+    key: &str,
+    name: &str,
+    absent: bool,
+    now: f64,
+) -> Result<bool, Error> {
+    if !absent {
+        db.conn().execute(
+            "UPDATE sessions SET gone_ts=NULL WHERE workspace=? AND name=? AND gone_ts IS NOT NULL",
+            [key, name],
+        )?;
+        return Ok(false);
+    }
+    db.conn().execute(
+        "UPDATE sessions SET gone_ts=COALESCE(gone_ts, ?) WHERE workspace=? AND name=?",
+        rusqlite::params![now, key, name],
+    )?;
+    pane_gone(db, key, name, true, now)
+}
+
+/// Whether a session whose pane reads `absent` now counts as gone, from the mark the reconcile and alert passes
+/// record: a reader (the panel's banner, `overlord status`) never starts the clock itself.
+pub fn pane_gone(db: &Db, key: &str, name: &str, absent: bool, now: f64) -> Result<bool, Error> {
+    if !absent {
+        return Ok(false);
+    }
+    let since = read_session(db, key, name)?.and_then(|s| s.gone_ts);
+    Ok(since.is_some_and(|since| now - since >= GONE_SECONDS))
+}
+
+/// The model the main session's own row records, when the workspace has one.
+pub fn main_model(db: &Db, key: &str) -> Result<Option<String>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT model FROM sessions WHERE workspace=? AND main=1",
+            [key],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}

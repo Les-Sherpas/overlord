@@ -1,0 +1,27 @@
+# The web gate on each pull request and on each push to main, whose statuses overlordd's ci_main watch reads.
+# Skipped on a pull request whose every changed file is under crates/, unless one of them is a package.json or
+# bun.lock the web layers share with the root (default-deny: anything else runs it).
+when:
+  - event: pull_request
+    path:
+      exclude: ['crates/**']
+  - event: pull_request
+    path:
+      include: ['web/package.json', 'web/bun.lock', 'packages/*/package.json']
+  - event: push
+    branch: main
+
+steps:
+  - name: tools
+    image: node:24-bookworm
+    volumes: ['overlord-ci-cache:/cache']
+    commands:
+      - bash .woodpecker/scripts/linux-tools.sh web
+
+  - name: just web-gate
+    image: node:24-bookworm
+    volumes: ['overlord-ci-cache:/cache']
+    commands:
+      - . .woodpecker/scripts/linux-env-web.sh
+      - mkdir -p "$VITEST_FS_MODULE_CACHE_PATH"
+      - just web-gate

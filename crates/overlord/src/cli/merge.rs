@@ -1,0 +1,1829 @@
+//! `overlord merge order|attach|update|cancel|status|plan|call|approve|allow-mass-deletion|extend|revoke|waive|train …`:
+//! the merge slots a session orders as soon as it knows it will open a pull request, attaches to it, and marks ready; the
+//! orchestrator alone calls them, extends a call and revokes one. A session cancels its own slot (or the main session
+//! any); the orchestrator, the main session and the user revoke a call and waive a dependency. Nothing here merges: the
+//! called session runs `gh pr merge`. A head whose tree deletes the repository is neither marked ready nor called
+//! (`merge::mass_deletion`) unless the main session, on the user's word, or the user allowed its slot.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use overlord_core::Error;
+use overlord_core::conventional::{MergedPr, squash_message};
+use overlord_core::exec::Exec;
+use overlord_core::github::{PrState, origin_repo_of, repo_name, repo_of};
+use overlord_core::json::{js_trim, repr};
+use overlord_db::Db;
+use serde_json::Value;
+
+use super::{Ctx, Handler, Keyed, Output, Registry};
+use crate::caller::{Caller, Gate, require_main_or_user, require_session};
+use crate::config::stored::{TICKET_TTL_MAX, TICKET_TTL_MIN};
+use crate::merge::attach::{
+    AttachCtx, attach_pr, not_conventional, queue_lines, read_now, read_repo_now,
+    squash_subject_required,
+};
+use crate::merge::ci::{ci_gating, override_refusal, ready_refusal};
+use crate::merge::gh::ignored_checks;
+use crate::merge::mass_deletion;
+use crate::merge::policy::merge_account;
+use crate::merge::slots::{
+    Call, NewOrder, Place, Size, Slot, SlotState, Update, approve as approve_slot, ask_review,
+    call as call_slot, cancel as cancel_slot, extend as extend_slot, live_slots,
+    message_orchestrator, minutes, orchestrator_name, plan, require_orchestrator,
+    revoke as revoke_slot, slot_json, slot_line, slot_of_no, slot_of_pr, tell_orchestrator,
+    tell_worker, ticket_id_of, ticket_session_of, ttl_minutes, waive as waive_dependency,
+};
+use crate::merge::train::{
+    NewTrain, Train, carried_prs, declare_train, drop_carried, end_train, register_carried,
+    set_carried_head, train_of_id, train_of_slot_no, train_slot, train_view,
+};
+use crate::merge::{admin_grants, push_grants};
+use crate::notice::{Notice, RpcNotify, tell_main};
+use crate::reviewer::requests::is_pool_reviewer;
+use crate::sha::short;
+use crate::store::sessions::main_name;
+use crate::store::workspaces::assert_workspace;
+use crate::vocab::{Say, TermId, vocabulary, word};
+
+fn ticket_word(db: &Db, key: &str) -> Result<String, Error> {
+    Ok(word(&vocabulary(db, key)?, TermId::Ticket, Say::ONE))
+}
+
+fn lock(db: &Mutex<Db>) -> std::sync::MutexGuard<'_, Db> {
+    db.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Refused unless `caller` is the work ticket's own session or the main session.
+fn own_ticket(db: &Db, key: &str, caller: &str, slug: &str) -> Result<(), Error> {
+    let main_session = main_name(db, key)?;
+    if caller == main_session {
+        return Ok(());
+    }
+    let session = ticket_session_of(db, key, slug)?;
+    if session.as_deref() != Some(caller) {
+        let label = ticket_id_of(db, key, slug)?.unwrap_or_else(|| slug.to_owned());
+        let word = ticket_word(db, key)?;
+        return Err(Error::refused(format!(
+            "{word} {label} belongs to {}; only {main_session} or its session touches its merge slot",
+            session.as_deref().unwrap_or("nobody")
+        )));
+    }
+    Ok(())
+}
+
+fn ticket_slug(db: &Db, key: &str, id: Option<&str>, slug: Option<&str>) -> Result<String, Error> {
+    if let Some(id) = id {
+        return crate::merge::slots::slug_of_ticket(db, key, id);
+    }
+    if let Some(slug) = slug {
+        return Ok(slug.to_owned());
+    }
+    Err(Error::refused(format!(
+        "name the {}: --id <b64> (or --slug)",
+        ticket_word(db, key)?
+    )))
+}
+
+/// The slot a verb names: `--slot` (the order id the board shows).
+fn named_slot(ctx: &Ctx) -> Result<i64, Error> {
+    ctx.args
+        .int("slot")
+        .ok_or_else(|| Error::refused("name the slot: --slot <n> (its #n on `merge_status`)"))
+}
+
+/// The live slot a verb names, refused when it is terminal or unknown.
+fn live_slot(db: &Db, key: &str, slot_no: i64) -> Result<Slot, Error> {
+    match slot_of_no(db, key, slot_no)? {
+        Some(s) if s.state.is_open() => Ok(s),
+        Some(s) => Err(Error::refused(format!(
+            "slot {} is {}: no live slot to change",
+            s.label(),
+            s.state.as_str()
+        ))),
+        None => Err(Error::refused(format!(
+            "no slot #{slot_no} in this workspace"
+        ))),
+    }
+}
+
+/// Refused unless `caller` is the slot's session or the main session.
+fn own_slot(db: &Db, key: &str, caller: &str, s: &Slot) -> Result<(), Error> {
+    let main_session = main_name(db, key)?;
+    if caller == main_session || caller == s.session {
+        return Ok(());
+    }
+    Err(Error::refused(format!(
+        "slot {} belongs to {}; only {main_session} or its session changes it",
+        s.label(),
+        if s.session.is_empty() {
+            "nobody"
+        } else {
+            &s.session
+        }
+    )))
+}
+
+/// `--repo`, else the GitHub `origin` of the caller's checkout: the client's, as it sent it, or this shell's.
+async fn target_repo(
+    db: &Arc<Mutex<Db>>,
+    exec: &Arc<dyn Exec>,
+    key: &str,
+    repo: Option<String>,
+    inputs: &super::Inputs,
+) -> Result<String, Error> {
+    if let Some(repo) = repo {
+        return Ok(repo);
+    }
+    let origin = if inputs.remote {
+        inputs.origin.as_deref().and_then(repo_of)
+    } else {
+        let cwd = inputs.cwd()?;
+        let exec = Arc::clone(exec);
+        tokio::task::spawn_blocking(move || origin_repo_of(exec.as_ref(), &cwd))
+            .await
+            .map_err(Error::internal)?
+    };
+    let Some(origin) = origin else {
+        return Err(Error::refused(
+            "no --repo and this checkout names no GitHub remote",
+        ));
+    };
+    assert_workspace(&lock(db), key)?;
+    Ok(repo_name(&origin))
+}
+
+/// The `--ttl-minutes` a call or an extension lasts, else the workspace's `merge.ticket-ttl-minutes`.
+fn ttl_of(db: &Db, key: &str, ctx: &Ctx) -> Result<i64, Error> {
+    match ctx.args.int("ttl-minutes") {
+        Some(m) if !(TICKET_TTL_MIN..=TICKET_TTL_MAX).contains(&m) => Err(Error::refused(format!(
+            "--ttl-minutes takes {TICKET_TTL_MIN} to {TICKET_TTL_MAX}"
+        ))),
+        Some(m) => Ok(m),
+        None => ttl_minutes(db, key),
+    }
+}
+
+/// `--areas`: the path prefixes the session expects to touch.
+fn areas_of(ctx: &Ctx) -> Option<Vec<String>> {
+    ctx.args.strs("areas").map(|list| {
+        list.iter()
+            .map(|a| js_trim(a).trim_end_matches('/').to_owned())
+            .filter(|a| !a.is_empty())
+            .collect()
+    })
+}
+
+/// `--depends`: the slots this one must land after. Blank entries are skipped, so `--depends=` (or an empty list from a
+/// tool) names an empty list: the clear.
+fn depends_of(ctx: &Ctx) -> Result<Option<Vec<i64>>, Error> {
+    match ctx.args.strs("depends") {
+        None => Ok(None),
+        Some(list) => list
+            .iter()
+            .map(|n| js_trim(n))
+            .filter(|n| !n.is_empty())
+            .map(|n| {
+                n.parse::<i64>().map_err(|_| {
+                    Error::refused(format!("--depends takes a slot number, not {n:?}"))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some),
+    }
+}
+
+/// `--size`, one of `Size::ALL`; a value that is none of them is refused, never read as the default.
+fn size_of(ctx: &Ctx) -> Result<Option<Size>, Error> {
+    let Some(named) = ctx.args.str("size") else {
+        return Ok(None);
+    };
+    let named = js_trim(named);
+    Size::ALL
+        .into_iter()
+        .find(|z| z.as_str() == named)
+        .map(Some)
+        .ok_or_else(|| {
+            let all: Vec<&str> = Size::ALL.iter().map(|z| z.as_str()).collect();
+            Error::refused(format!("--size takes {}, not {named:?}", all.join(", ")))
+        })
+}
+
+/// Whether the call names an edit at all: `--areas`, `--size`, `--eta-minutes`, `--depends` or `--note`.
+fn names_edit(ctx: &Ctx) -> bool {
+    ctx.args.strs("areas").is_some()
+        || ctx.args.str("size").is_some()
+        || ctx.args.int("eta-minutes").is_some()
+        || ctx.args.strs("depends").is_some()
+        || ctx.args.str("note").is_some()
+}
+
+/// An edit from `--areas`, `--size`, `--eta-minutes`, `--depends` and `--note`; none of them: refused, so a call with no
+/// edit is never a silent no-op.
+fn edits_of(slot: &Slot, ctx: &Ctx) -> Result<Update, Error> {
+    let areas = areas_of(ctx);
+    let depends = depends_of(ctx)?;
+    let size = size_of(ctx)?;
+    let eta = ctx.args.int("eta-minutes");
+    let note = ctx.args.str("note").map(js_trim).map(str::to_owned);
+    if areas.is_none() && depends.is_none() && size.is_none() && eta.is_none() && note.is_none() {
+        return Err(Error::refused(format!(
+            "name what changes on slot {}: --areas, --size, --eta-minutes, --depends or --note",
+            slot.label()
+        )));
+    }
+    Ok(Update {
+        areas,
+        depends,
+        size,
+        eta_minutes: eta,
+        note,
+        ..Update::default()
+    })
+}
+
+async fn order(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let notify = RpcNotify::new(ctx.rpc()?);
+    let id = ctx.args.str("id").map(str::to_owned);
+    let slug_arg = ctx.args.str("slug").map(str::to_owned);
+    let repo_arg = ctx.args.str("repo").map(str::to_owned);
+    let gate = Gate {
+        does: "orders a merge slot",
+        instead: "a merge slot is ordered by its work ticket's session, or the main session",
+    };
+    let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
+    let (slug, session) = {
+        let db = k.db();
+        assert_workspace(&db, &k.key)?;
+        let slug = ticket_slug(&db, &k.key, id.as_deref(), slug_arg.as_deref())?;
+        own_ticket(&db, &k.key, &caller, &slug)?;
+        // The slot is its work ticket's session's: the main session orders on its behalf.
+        let session = ticket_session_of(&db, &k.key, &slug)?.unwrap_or_else(|| caller.clone());
+        (slug, session)
+    };
+    let named = target_repo(&k.db, &ctx.exec, &k.key, repo_arg, &ctx.inputs).await?;
+    merge_account(&k.db(), &k.key, &named)?;
+    let facts = read_repo_now(&k.db, &ctx.exec, &k.key, &named).await?;
+    let base_arg = ctx.args.str("base").map(|b| js_trim(b).to_owned());
+    let base = base_arg.unwrap_or_else(|| facts.default_branch.clone());
+    let repo = facts.repo;
+    let branch = match ctx.args.str("branch").map(js_trim) {
+        Some("") => {
+            return Err(Error::refused(
+                "--branch names the head branch the slot's pull request will have, e.g. feat/my-task",
+            ));
+        }
+        Some(named) => named.to_owned(),
+        None => default_branch(&k.db, &ctx.exec, &k.key, &slug, &repo).await?,
+    };
+    let areas = areas_of(&ctx).unwrap_or_default();
+    let depends = depends_of(&ctx)?.unwrap_or_default();
+    let note = ctx.args.str("note").map(js_trim).map(str::to_owned);
+    let slot = {
+        let db = k.db();
+        crate::merge::slots::order(
+            &db,
+            &k.key,
+            &NewOrder {
+                repo: &repo,
+                base: &base,
+                default_base: &facts.default_branch,
+                slug: &slug,
+                session: &session,
+                branch: &branch,
+                areas: &areas,
+                size: size_of(&ctx)?.unwrap_or(Size::Medium),
+                eta_minutes: ctx.args.int("eta-minutes"),
+                depends: &depends,
+                note: note.as_deref(),
+            },
+            ctx.now,
+        )?
+    };
+    let body = {
+        let db = k.db();
+        format!(
+            "{session} ordered slot {label} for {repo} {base} ({size}{eta}{areas}), branch `{branch}`.\n\n- {line}\n\
+             {queue}\n\nIts pull request attaches itself once it opens on that branch; it is called once its gate is \
+             green.",
+            label = slot.label(),
+            size = slot.size.as_str(),
+            eta = slot
+                .eta_minutes
+                .map_or_else(String::new, |m| format!(", ~{m}m")),
+            areas = if slot.areas.is_empty() {
+                String::new()
+            } else {
+                format!(", areas {}", slot.areas.join(", "))
+            },
+            line = slot_line(&db, &slot, ctx.now)?,
+            queue = match queue_lines(&db, &slot, ctx.now)? {
+                lines if lines.is_empty() => String::new(),
+                lines => format!("\nThe other slots of its base:\n{}\n", lines.join("\n")),
+            }
+        )
+    };
+    if let Err(e) = tell_orchestrator(&k.db, &notify, &slot, Some(&session), &body).await {
+        tracing::info!("merge order: orchestrator: {}", e.message());
+    }
+    let out = slot_json(&k.db(), &slot, ctx.now)?;
+    Ok(Output::Json(out))
+}
+
+async fn attach(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let notify = RpcNotify::new(ctx.rpc()?);
+    let slot_no = named_slot(&ctx)?;
+    let pr = ctx.required_int("pr")?;
+    let reviewer_arg = ctx.args.str("reviewer").map(str::to_owned);
+    let gate = Gate {
+        does: "attaches a pull request to a merge slot",
+        instead: "a slot's pull request is attached by its work ticket's session, or the main session",
+    };
+    let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
+    let (slot, slug) = {
+        let db = k.db();
+        assert_workspace(&db, &k.key)?;
+        let slot = live_slot(&db, &k.key, slot_no)?;
+        own_slot(&db, &k.key, &caller, &slot)?;
+        let slug = slot.slug.clone();
+        (slot, slug)
+    };
+    let reviewer = match reviewer_arg.as_deref() {
+        None => None,
+        Some(name) => Some(checked_reviewer(&k.db(), &k.key, &slug, name)?),
+    };
+    let slot = attach_pr(
+        &AttachCtx {
+            db: &k.db,
+            exec: &ctx.exec,
+            notify: &notify,
+            key: &k.key,
+            now: ctx.now,
+        },
+        &slot,
+        pr,
+        reviewer.as_deref(),
+        &slot.session,
+    )
+    .await?;
+    let out = slot_json(&k.db(), &slot, ctx.now)?;
+    Ok(Output::Json(out))
+}
+
+/// The head branch a slot's pull request will have when `merge order` names none: the branch the task's worktree is on
+/// when that worktree is a checkout of `repo`, else the task's own `feat/<slug>`.
+async fn default_branch(
+    db: &Arc<Mutex<Db>>,
+    exec: &Arc<dyn Exec>,
+    key: &str,
+    slug: &str,
+    repo: &str,
+) -> Result<String, Error> {
+    let worktree = crate::store::tickets::record_of(&lock(db), key, slug)?.worktree;
+    let own = crate::swarm::worktree::subject_branch(slug);
+    let Some(worktree) = worktree else {
+        return Ok(own);
+    };
+    let exec = Arc::clone(exec);
+    let repo = repo.to_owned();
+    tokio::task::spawn_blocking(move || {
+        crate::swarm::pr_facts::branch_of(exec.as_ref(), &worktree)
+            .filter(|(_, origin)| repo_name(origin).eq_ignore_ascii_case(&repo))
+            .map_or(own, |(branch, _)| branch)
+    })
+    .await
+    .map_err(Error::internal)
+}
+
+fn checked_reviewer(db: &Db, key: &str, slug: &str, name: &str) -> Result<String, Error> {
+    let reviewer = js_trim(name);
+    let id = ticket_id_of(db, key, slug)?.unwrap_or_else(|| slug.to_owned());
+    let word = ticket_word(db, key)?;
+    if ticket_session_of(db, key, slug)?.as_deref() == Some(reviewer) {
+        return Err(Error::refused(format!(
+            "{word} {id} cannot review its own work: name another session"
+        )));
+    }
+    if !is_pool_reviewer(db, key, reviewer)? {
+        return Err(Error::refused(format!(
+            "{} is not a reviewer of this workspace's pool: --reviewer names a pool reviewer (`reviewer_show`); omit it and the pool assigns the idlest",
+            repr(reviewer)
+        )));
+    }
+    Ok(reviewer.to_owned())
+}
+
+/// The CI gate of `--ready`: GitHub's checks on the slot's pull request now. `None` when they are green (or there are
+/// none), or the slot is not about to become ready; refused when they are red or running and no `--ci-override` names
+/// why, and when the override would cover a check still running; the override's reason, the names of the red checks it
+/// covers and the refusal it bypassed when one stands.
+async fn ci_gate(
+    k: &Keyed,
+    exec: &Arc<dyn Exec>,
+    slot: &Slot,
+    ci_override: Option<&str>,
+) -> Result<Option<CiOverride>, Error> {
+    let Some(pr) = slot
+        .pr
+        .filter(|_| matches!(slot.state, SlotState::Preparing | SlotState::Expired))
+    else {
+        return Ok(None);
+    };
+    let view = read_now(&k.db, exec, &k.key, &slot.repo, pr)
+        .await
+        .map_err(|e| {
+            Error::refused(format!(
+                "slot {} cannot be marked ready: its pull request's checks cannot be read ({}); retry, or `merge_update` \
+                 with `ready` and `ci_override` naming why GitHub cannot be read",
+                slot.label(),
+                e.message()
+            ))
+        })?;
+    let ignored = ignored_checks(&k.db(), &k.key)?;
+    let ci = ci_gating(&view.rollup, &ignored);
+    let Some(refusal) = ready_refusal(slot, &view.head, &ci) else {
+        return Ok(None);
+    };
+    let Some(reason) = ci_override else {
+        return Err(Error::refused(refusal));
+    };
+    if let Some(running) = override_refusal(slot, &view.head, &ci) {
+        return Err(Error::refused(running));
+    }
+    Ok(Some(CiOverride {
+        reason: reason.to_owned(),
+        covered: ci.red.iter().map(|c| c.name.clone()).collect(),
+        refusal,
+    }))
+}
+
+/// A `--ci-override` that stands: why, which red checks it covers, and what the gate would have said.
+struct CiOverride {
+    reason: String,
+    covered: Vec<String>,
+    refusal: String,
+}
+
+async fn update(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let notify = RpcNotify::new(ctx.rpc()?);
+    let slot_no = named_slot(&ctx)?;
+    let gate = Gate {
+        does: "updates a merge slot",
+        instead: "a slot is updated by its work ticket's session, or the main session",
+    };
+    let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
+    let ci_override = match ctx.args.str("ci-override").map(js_trim) {
+        Some("") => {
+            return Err(Error::refused(
+                "--ci-override names why the slot is ready over its CI: a CI outage, a check this pull request cannot affect",
+            ));
+        }
+        reason => reason.map(str::to_owned),
+    };
+    let given_head = ctx
+        .args
+        .str("head")
+        .map(|h| js_trim(h).to_ascii_lowercase());
+    let (mut edits, slot) = {
+        let db = k.db();
+        assert_workspace(&db, &k.key)?;
+        let slot = live_slot(&db, &k.key, slot_no)?;
+        own_slot(&db, &k.key, &caller, &slot)?;
+        let mut edits = if names_edit(&ctx) {
+            edits_of(&slot, &ctx)?
+        } else {
+            Update::default()
+        };
+        edits.ready = ctx.args.flag("ready");
+        if ci_override.is_some() && !edits.ready {
+            return Err(Error::refused(
+                "--ci-override goes with --ready: it names why the slot is marked ready over its CI",
+            ));
+        }
+        if given_head.is_none() && !edits.ready && !names_edit(&ctx) {
+            return Err(Error::refused(format!(
+                "name what changes on slot {}: --ready, --head, --areas, --size, --eta-minutes, --depends or --note",
+                slot.label()
+            )));
+        }
+        (edits, slot)
+    };
+    if let Some(given) = given_head {
+        let attached = slot.pr.map(|pr| (slot.repo.clone(), pr));
+        edits.head = Some(full_head(&k.db, &ctx.exec, &k.key, attached, &given).await?);
+    }
+    let bypassed = if edits.ready {
+        ci_gate(&k, &ctx.exec, &slot, ci_override.as_deref()).await?
+    } else {
+        None
+    };
+    if edits.ready
+        && matches!(slot.state, SlotState::Preparing | SlotState::Expired)
+        && let Some(refusal) = mass_deletion::gate(
+            &k.db,
+            &ctx.exec,
+            &k.key,
+            &slot,
+            Some(edits.head.as_deref().unwrap_or(&slot.head_sha)),
+            "cannot be marked ready",
+        )
+        .await?
+    {
+        return Err(Error::refused(refusal));
+    }
+    edits.ci_override = bypassed
+        .as_ref()
+        .map(|o| (o.reason.clone(), o.covered.clone()));
+    let slot = crate::merge::slots::refresh(&k.db(), &k.key, slot_no, &edits, ctx.now)?;
+    if let Some(CiOverride {
+        reason, refusal, ..
+    }) = &bypassed
+    {
+        let body = format!(
+            "{caller} marked slot {} ready over its CI, reason: {reason}. The gate would have refused: {refusal}",
+            slot.label()
+        );
+        if let Err(e) = tell_orchestrator(&k.db, &notify, &slot, Some(&caller), &body).await {
+            tracing::info!("merge update: ci override: orchestrator: {}", e.message());
+        }
+        let is_main = main_name(&k.db(), &k.key).is_ok_and(|main| main == caller);
+        if !is_main {
+            let subject = format!("ci override: {}", slot.subject());
+            let notice = Notice {
+                tag: "merge",
+                subject: &subject,
+                from: &caller,
+                body: &body,
+            };
+            if let Err(e) = tell_main(&notify, &k.db, &k.key, &notice).await {
+                tracing::info!("merge update: ci override: main session: {}", e.message());
+            }
+        }
+    }
+    // A new head is asked for its review as it is recorded, and handed to an idle reviewer at once, as an attach does:
+    // waiting for the slots pass left the head with no request for up to a minute. A head whose patch is unchanged
+    // keeps its verdict and asks nothing.
+    if edits.head.is_some() {
+        let asked = {
+            let db = k.db();
+            let gate = crate::merge::slots::review_gate(&db, &k.key, &slot.repo)?;
+            ask_review(&db, &k.key, &slot, gate, ctx.now)
+        };
+        match asked {
+            Ok(true) => {
+                if let Err(e) =
+                    crate::reviewer::dispatch::dispatch_reviews(&k.db, &k.key, &notify, ctx.now)
+                        .await
+                {
+                    tracing::info!("merge update: dispatch: {}", e.message());
+                }
+            }
+            Ok(false) => {}
+            Err(e) => tracing::info!("merge update: review ask: {}", e.message()),
+        }
+    }
+    let out = slot_json(&k.db(), &slot, ctx.now)?;
+    Ok(Output::Json(out))
+}
+
+/// The full sha a session's `--head` names, read off the slot's pull request on GitHub: a short sha (`725db9c`) is
+/// completed to it, a sha GitHub's head does not start with is refused (the push has not landed), and anything that is
+/// no sha (`placeholder`) is refused. GitHub unreadable: only a full 40-hex sha passes. No pull request attached: the
+/// value passes as given, for `slots::refresh` to refuse.
+async fn full_head(
+    db: &Arc<Mutex<Db>>,
+    exec: &Arc<dyn Exec>,
+    key: &str,
+    attached: Option<(String, i64)>,
+    given: &str,
+) -> Result<String, Error> {
+    if !crate::sha::is_sha_abbrev(given) {
+        return Err(Error::refused(format!(
+            "--head is the full 40-hex head the pull request now has (`git rev-parse HEAD` once your push landed), \
+             not {given:?}"
+        )));
+    }
+    let Some((repo, pr)) = attached else {
+        return Ok(given.to_owned());
+    };
+    match read_now(db, exec, key, &repo, pr).await {
+        Ok(view)
+            if crate::sha::same_commit(given, &view.head) && crate::sha::is_sha40(&view.head) =>
+        {
+            Ok(view.head)
+        }
+        Ok(view) => Err(Error::refused(format!(
+            "{repo}#{pr}'s head on GitHub is {:?}, not {given}: push first, then pass --head the sha \
+             `git ls-remote origin refs/heads/<branch>` prints",
+            view.head
+        ))),
+        Err(e) if crate::sha::is_sha40(given) => {
+            tracing::info!("merge update: {repo}#{pr}: head read: {}", e.message());
+            Ok(given.to_owned())
+        }
+        Err(e) => Err(Error::refused(format!(
+            "--head {given} is a short sha and GitHub could not be read to complete it ({}): pass the full 40-hex \
+             sha (`git rev-parse HEAD`)",
+            e.message()
+        ))),
+    }
+}
+
+async fn cancel(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let notify = RpcNotify::new(ctx.rpc()?);
+    let slot_no = named_slot(&ctx)?;
+    let note = ctx.args.str("note").map(js_trim).map(str::to_owned);
+    let gate = Gate {
+        does: "cancels a merge slot",
+        instead: "a slot is cancelled by its work ticket's session, or the main session",
+    };
+    let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
+    let slot = {
+        let db = k.db();
+        let slot = live_slot(&db, &k.key, slot_no)?;
+        own_slot(&db, &k.key, &caller, &slot)?;
+        cancel_slot(&db, &k.key, slot_no, note.as_deref(), ctx.now)?
+    };
+    let body = format!("{caller} cancelled slot {}: nothing to call.", slot.label());
+    if let Err(e) = tell_orchestrator(&k.db, &notify, &slot, Some(&caller), &body).await {
+        tracing::info!("merge cancel: orchestrator: {}", e.message());
+    }
+    let out = slot_json(&k.db(), &slot, ctx.now)?;
+    Ok(Output::Json(out))
+}
+
+/// A slot's place on the board: its state, the plan's position, and what it waits for.
+fn place_of(p: &Place) -> Value {
+    serde_json::json!({
+        "slot": p.slot_no,
+        "label": p.label,
+        "repo": p.repo,
+        "pr": p.pr,
+        "base": p.base,
+        "slug": p.slug,
+        "session": p.session,
+        "state": p.state,
+        "areas": p.areas,
+        "size": p.size,
+        "eta_minutes": p.eta_minutes,
+        "depends": p.depends,
+        "position": p.position,
+        "waiting": p.waiting,
+    })
+}
+
+fn status(ctx: &Ctx) -> Result<Output, Error> {
+    let db = ctx.db()?;
+    let key = ctx.key()?;
+    assert_workspace(db, key)?;
+    let repo_filter = ctx.args.str("repo");
+    let board = plan(db, key, ctx.now)?;
+    let mut places: Vec<&Place> = board
+        .places
+        .iter()
+        .filter(|p| repo_filter.is_none_or(|r| p.repo.eq_ignore_ascii_case(r)))
+        .collect();
+    // The live slots the plan leaves out (auto-merge no, a dependency unmet) are in `places` too: the plan reports them.
+    places.sort_by(|a, b| {
+        a.repo
+            .cmp(&b.repo)
+            .then(a.base.cmp(&b.base))
+            .then_with(|| a.position.is_none().cmp(&b.position.is_none()))
+            .then_with(|| a.position.cmp(&b.position))
+            .then_with(|| a.slot_no.cmp(&b.slot_no))
+    });
+    if ctx.args.flag("json") {
+        let all = live_slots(db, key)?
+            .iter()
+            .filter(|s| repo_filter.is_none_or(|r| s.repo.eq_ignore_ascii_case(r)))
+            .map(|s| slot_json(db, s, ctx.now))
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(Output::Json(Value::Array(all)));
+    }
+    // A declared train has no slot of its own yet: it shows under its base as a row of its own.
+    let declared: Vec<Train> = crate::merge::train::open_trains_of(db, key)?
+        .into_iter()
+        .filter(|t| t.train_pr.is_none())
+        .filter(|t| repo_filter.is_none_or(|r| t.repo.eq_ignore_ascii_case(r)))
+        .collect();
+    let live = live_slots(db, key)?;
+    if live.is_empty() && declared.is_empty() {
+        return Ok(Output::Text("no merge slot is live".to_owned()));
+    }
+    let mut queues: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for t in &declared {
+        let carries = crate::merge::train::carried_slots_of_train(db, key, t.id)?;
+        let stale = if crate::merge::train::stale(db, key, t, ctx.now)? {
+            " · its driver is gone: `merge_train_end` gives what it carries back"
+        } else {
+            ""
+        };
+        queues.entry(format!("{}#{}", t.repo, t.base)).or_default().push(format!(
+            "  train {} assembling (id {}) · carrying {} · driver {} · waits for its pull request{stale}",
+            t.label(),
+            t.id,
+            if carries.is_empty() {
+                "nothing yet".to_owned()
+            } else {
+                carries.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ")
+            },
+            t.driver
+        ));
+    }
+    for p in &places {
+        let state = if p.pr.is_some() {
+            match slot_of_pr(db, key, &p.repo, p.pr.unwrap_or(0))? {
+                Some(s) if s.slot_no == p.slot_no => slot_line(db, &s, ctx.now)?,
+                _ => format!("{} {} · {}", p.label, p.state, p.waiting),
+            }
+        } else {
+            format!(
+                "{} {} (ordered) · {}{} · {}",
+                p.label,
+                p.repo,
+                if p.areas.is_empty() {
+                    String::new()
+                } else {
+                    format!("areas {} · ", p.areas.join(", "))
+                },
+                p.session,
+                p.waiting
+            )
+        };
+        let position = p.position.map_or_else(String::new, |n| format!("[{n}] "));
+        queues
+            .entry(format!("{}#{}", p.repo, p.base))
+            .or_default()
+            .push(format!("  {position}{state}"));
+    }
+    let mut out = Vec::new();
+    for (queue, lines) in queues {
+        out.push(queue);
+        out.extend(lines);
+    }
+    Ok(Output::Text(out.join("\n")))
+}
+
+fn plan_verb(ctx: &Ctx) -> Result<Output, Error> {
+    let db = ctx.db()?;
+    let key = ctx.key()?;
+    assert_workspace(db, key)?;
+    let board = plan(db, key, ctx.now)?;
+    if ctx.args.flag("json") {
+        let places: Vec<Value> = board.places.iter().map(place_of).collect();
+        return Ok(Output::Json(serde_json::json!({
+            "callable": board.callable,
+            "places": places,
+        })));
+    }
+    if board.places.is_empty() {
+        return Ok(Output::Text("no merge slot is live".to_owned()));
+    }
+    // The text reads base by base: each base's turns, then its slots out of the order.
+    let mut by_base: Vec<&Place> = board.places.iter().collect();
+    by_base.sort_by(|a, b| {
+        (a.repo.as_str(), a.base.as_str())
+            .cmp(&(b.repo.as_str(), b.base.as_str()))
+            .then_with(|| a.position.is_none().cmp(&b.position.is_none()))
+            .then_with(|| a.position.cmp(&b.position))
+            .then_with(|| a.slot_no.cmp(&b.slot_no))
+    });
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for p in by_base {
+        let own = format!("{}#{}", p.repo, p.base);
+        if own != current {
+            out.push(own.clone());
+            current = own;
+        }
+        out.push(format!(
+            "  {}{} {} {} · {} · {}",
+            p.position.map_or_else(String::new, |n| format!("[{n}] ")),
+            p.label,
+            if p.pr.is_some() { "" } else { "(ordered)" },
+            p.state,
+            p.size,
+            p.waiting
+        ));
+    }
+    if !board.callable.is_empty() {
+        out.push(String::new());
+        out.push(format!(
+            "call next: {}",
+            board
+                .callable
+                .iter()
+                .map(|n| format!("#{n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    Ok(Output::Text(out.join("\n")))
+}
+
+/// The orchestrator alone: the caller's session, proven, whose profile is the orchestrator's.
+fn require_orchestrator_caller(
+    db: &Mutex<Db>,
+    key: &str,
+    caller: &Caller,
+    does: &'static str,
+) -> Result<String, Error> {
+    let gate = Gate {
+        does,
+        instead: "the orchestrator decides every merge: order your slot with `merge order`, attach your pull request, \
+                  and wait to be called",
+    };
+    let session = require_session(db, key, &gate, caller)?;
+    require_orchestrator(&lock(db), key, &session, does)?;
+    Ok(session)
+}
+
+async fn call(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let notify = RpcNotify::new(ctx.rpc()?);
+    let slot_no = named_slot(&ctx)?;
+    let caller = require_orchestrator_caller(&k.db, &k.key, &k.caller, "calls a merge slot")?;
+    let (before, ttl, pr) = {
+        let db = k.db();
+        let s = live_slot(&db, &k.key, slot_no)?;
+        let Some(pr) = s.pr else {
+            return Err(Error::refused(format!(
+                "slot {} holds no pull request yet: it is called once its pull request is attached and ready",
+                s.label()
+            )));
+        };
+        (s, ttl_of(&db, &k.key, &ctx)?, pr)
+    };
+    let repo = before.repo.clone();
+    merge_account(&k.db(), &k.key, &repo)?;
+    let read = read_now(&k.db, &ctx.exec, &k.key, &repo, pr).await?;
+    if let Some(refusal) = mass_deletion::gate(
+        &k.db,
+        &ctx.exec,
+        &k.key,
+        &before,
+        Some(&read.head),
+        "is not called",
+    )
+    .await?
+    {
+        return Err(Error::refused(refusal));
+    }
+    let method = read_repo_now(&k.db, &ctx.exec, &k.key, &repo).await?.method;
+    // The squash message is read now, before the call: a title or body edited since the attach is refused here, never
+    // merged.
+    let message = if squash_subject_required(&k.db(), &k.key, &repo, method)? {
+        let carried_numbers = carried_prs(&k.db(), &k.key, &repo, pr)?;
+        let mut views = Vec::with_capacity(carried_numbers.len());
+        for c in carried_numbers {
+            views.push((c, read_now(&k.db, &ctx.exec, &k.key, &repo, c).await?));
+        }
+        let carried: Vec<MergedPr<'_>> = views.iter().map(|(c, v)| v.merged_as(*c)).collect();
+        let message = squash_message(&read.merged_as(pr), &carried).map_err(|e| {
+            Error::refused(format!(
+                "slot #{slot_no}: {}; its session does it, then the slot is called again",
+                not_conventional(&repo, &e)
+            ))
+        })?;
+        Some(message)
+    } else {
+        None
+    };
+    let (slot, body) = {
+        let db = k.db();
+        let slot = call_slot(
+            &db,
+            &k.key,
+            &Call {
+                slot_no,
+                caller: &caller,
+                current_head: &read.head,
+                depends: read.depends,
+                ttl_minutes: ttl,
+            },
+            ctx.now,
+        )?;
+        let account = merge_account(&db, &k.key, &slot.repo)?;
+        let orchestrator = orchestrator_name(&db, &k.key)?.unwrap_or_else(|| caller.clone());
+        let carries = carried_prs(&db, &k.key, &slot.repo, pr)?;
+        let body = crate::merge::slots::call_body(
+            &slot,
+            &crate::merge::slots::CallMerge {
+                orchestrator: &orchestrator,
+                account: &account,
+                method: method.as_str(),
+                message: message.as_ref(),
+                carries: &carries,
+            },
+            ctx.now,
+        );
+        (slot, body)
+    };
+    tell_worker(&k.db, &notify, &slot, Some(&caller), &body)
+        .await
+        .map_err(|e| {
+            Error::Unavailable(format!(
+                "slot {} is called, but its session was not told: {}. Tell it yourself.",
+                slot.label(),
+                e.message()
+            ))
+        })?;
+    let out = slot_json(&k.db(), &slot, ctx.now)?;
+    Ok(Output::Json(out))
+}
+
+/// Who revokes a call or waives a dependency: the user (no session: `None`) passes; a session must be the main session or
+/// the orchestrator. `true` when it is the orchestrator.
+fn require_revoker(
+    k: &Keyed,
+    does: &'static str,
+    orchestrator_does: &str,
+) -> Result<(Option<String>, bool), Error> {
+    if k.caller.claimed_session().is_none() {
+        assert_workspace(&k.db(), &k.key)?;
+        return Ok((None, false));
+    }
+    let gate = Gate {
+        does,
+        instead: "message the orchestrator about the slot",
+    };
+    let session = require_session(&k.db, &k.key, &gate, &k.caller)?;
+    let db = k.db();
+    let main = session == main_name(&db, &k.key)?;
+    if !main {
+        require_orchestrator(&db, &k.key, &session, orchestrator_does)?;
+    }
+    Ok((Some(session), !main))
+}
+
+async fn revoke(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let notify = RpcNotify::new(ctx.rpc()?);
+    let slot_no = named_slot(&ctx)?;
+    let reason = js_trim(ctx.required("reason")?).to_owned();
+    if reason.is_empty() {
+        return Err(Error::refused("--reason says its session why"));
+    }
+    let (revoker, by_orchestrator) = require_revoker(
+        &k,
+        "revokes a merge slot's call",
+        "revokes a call, beside the main session and the user",
+    )?;
+    let (slot, orchestrator) = {
+        let db = k.db();
+        let slot = revoke_slot(&db, &k.key, slot_no, &reason, ctx.now)?;
+        (slot, orchestrator_name(&db, &k.key)?)
+    };
+    let by = revoker.as_deref().unwrap_or("the user");
+    let body = format!(
+        "slot {}'s call is revoked by {by}: {reason}\n\nDo not merge it. Run `merge_status`, then {} before you mark \
+         it ready again (`merge_update` with `ready: true`).",
+        slot.label(),
+        message_orchestrator(orchestrator.as_deref())
+    );
+    if let Err(e) = tell_worker(&k.db, &notify, &slot, revoker.as_deref(), &body).await {
+        tracing::info!("merge revoke: session: {}", e.message());
+    }
+    if !by_orchestrator
+        && let Err(e) = tell_orchestrator(&k.db, &notify, &slot, revoker.as_deref(), &body).await
+    {
+        tracing::info!("merge revoke: orchestrator: {}", e.message());
+    }
+    let out = slot_json(&k.db(), &slot, ctx.now)?;
+    Ok(Output::Json(out))
+}
+
+/// `merge approve`: the main session, on the user's word, or the user approves the call of a ready slot under
+/// `merge.auto-merge: ask`. The orchestrator is told it may call it.
+async fn approve(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let notify = RpcNotify::new(ctx.rpc()?);
+    let slot_no = named_slot(&ctx)?;
+    let gate = Gate {
+        does: "approves a merge slot's call",
+        instead: "the user answers the question the orchestrator relays; the main session runs the approval on their word",
+    };
+    let by = require_main_or_user(&k.db, &k.key, &gate, &k.caller)?;
+    assert_workspace(&k.db(), &k.key)?;
+    let slot = approve_slot(&k.db(), &k.key, slot_no, ctx.now)?;
+    let who = by.as_deref().unwrap_or("the user");
+    let body = format!(
+        "{who} approved slot {} ({}) for a call on {}: call it now (`merge_call` with `slot`: {}).",
+        slot.label(),
+        slot.name(),
+        short(&slot.head_sha),
+        slot.slot_no
+    );
+    if let Err(e) = tell_orchestrator(&k.db, &notify, &slot, by.as_deref(), &body).await {
+        tracing::info!("merge approve: orchestrator: {}", e.message());
+    }
+    let out = slot_json(&k.db(), &slot, ctx.now)?;
+    Ok(Output::Json(out))
+}
+
+/// `merge allow-mass-deletion`: the main session, on the user's word, or the user lets a slot land a head whose tree
+/// deletes the repository, or most of it (`merge::mass_deletion`). Logged on the slot and its ticket, told to its
+/// session and the orchestrator.
+async fn allow_mass_deletion(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let notify = RpcNotify::new(ctx.rpc()?);
+    let slot_no = named_slot(&ctx)?;
+    let reason = js_trim(ctx.required("reason")?).to_owned();
+    if reason.is_empty() {
+        return Err(Error::refused(
+            "--reason says what the user said: why this pull request deletes most of the repository",
+        ));
+    }
+    let gate = Gate {
+        does: "allows a merge slot a mass deletion",
+        instead: "a mass deletion lands on the user's word: message the main session, which allows the slot once the user said so",
+    };
+    let by = require_main_or_user(&k.db, &k.key, &gate, &k.caller)?;
+    let who = by.as_deref().unwrap_or("the user");
+    let slot = mass_deletion::allow(&k.db(), &k.key, slot_no, who, &reason, ctx.now)?;
+    let body = format!(
+        "{who} allowed slot {} ({}) to land a mass deletion, on the user's word: {reason}. A head whose tree deletes most \
+         of the repository is no longer refused at ready, call or merge.",
+        slot.label(),
+        slot.name()
+    );
+    if let Err(e) = tell_worker(&k.db, &notify, &slot, by.as_deref(), &body).await {
+        tracing::info!("merge allow-mass-deletion: session: {}", e.message());
+    }
+    if let Err(e) = tell_orchestrator(&k.db, &notify, &slot, by.as_deref(), &body).await {
+        tracing::info!("merge allow-mass-deletion: orchestrator: {}", e.message());
+    }
+    let out = slot_json(&k.db(), &slot, ctx.now)?;
+    Ok(Output::Json(out))
+}
+
+/// `merge waive`: the escape hatch for a plan that cannot move (a dependency cycle, a holder that stalled, a
+/// dependency its session set by mistake). The waived dependency and the reason go in the slot's history and to its
+/// session.
+async fn waive(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let notify = RpcNotify::new(ctx.rpc()?);
+    let slot_no = named_slot(&ctx)?;
+    let reason = js_trim(ctx.required("reason")?).to_owned();
+    if reason.is_empty() {
+        return Err(Error::refused("--reason says why the slot may land first"));
+    }
+    let dependency = ctx.args.int("dependency");
+    let (waiver, by_orchestrator) = require_revoker(
+        &k,
+        "waives a merge slot's dependency",
+        "waives a dependency, beside the main session and the user",
+    )?;
+    let (slot, dropped) = waive_dependency(&k.db(), &k.key, slot_no, dependency, &reason, ctx.now)?;
+    let by = waiver.as_deref().unwrap_or("the user");
+    let list = dropped
+        .iter()
+        .map(|d| format!("#{d}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let body = format!(
+        "{by} waived slot {}'s dependency on {list}: {reason}\n\nThe slot no longer waits for it; `merge plan` shows \
+         where it stands.",
+        slot.label()
+    );
+    if let Err(e) = tell_worker(&k.db, &notify, &slot, waiver.as_deref(), &body).await {
+        tracing::info!("merge waive: session: {}", e.message());
+    }
+    if !by_orchestrator
+        && let Err(e) = tell_orchestrator(&k.db, &notify, &slot, waiver.as_deref(), &body).await
+    {
+        tracing::info!("merge waive: orchestrator: {}", e.message());
+    }
+    let out = slot_json(&k.db(), &slot, ctx.now)?;
+    let Value::Object(mut fields) = out else {
+        return Err(Error::internal(format!(
+            "slot {}: the slot JSON is no object",
+            slot.label()
+        )));
+    };
+    fields.insert("waived".to_owned(), serde_json::json!(dropped));
+    Ok(Output::Json(Value::Object(fields)))
+}
+
+async fn extend(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let notify = RpcNotify::new(ctx.rpc()?);
+    let slot_no = named_slot(&ctx)?;
+    let caller =
+        require_orchestrator_caller(&k.db, &k.key, &k.caller, "extends a merge slot's call")?;
+    let slot = {
+        let db = k.db();
+        let ttl = ttl_of(&db, &k.key, &ctx)?;
+        extend_slot(&db, &k.key, slot_no, ttl, ctx.now)?
+    };
+    let left = slot.expires_ts.map_or(0, |e| minutes(e - ctx.now));
+    let body = format!("slot {}'s call now runs {left} more minutes.", slot.label());
+    if let Err(e) = tell_worker(&k.db, &notify, &slot, Some(&caller), &body).await {
+        tracing::info!("merge extend: session: {}", e.message());
+    }
+    let out = slot_json(&k.db(), &slot, ctx.now)?;
+    Ok(Output::Json(out))
+}
+
+/// The merge train a `train add|drop|end` verb names: its own slot `--slot`, else a declared train by `--id`.
+/// Refused for a train that ended or merged, or for a caller that neither drives it nor is the orchestrator or the
+/// main session. `own` is whether `caller` drives it.
+///
+/// A slot attached to a pull request that carries nothing is a train once `create` says so (`merge train add`): its
+/// row is made then, as an attach naming what it carries would.
+fn train_named(
+    db: &Db,
+    key: &str,
+    caller: &str,
+    ctx: &Ctx,
+    create: bool,
+) -> Result<(Train, bool), Error> {
+    let slot_no = ctx.args.int("slot");
+    let id = ctx.args.int("id");
+    let train = match (slot_no, id) {
+        (Some(slot_no), _) => {
+            if let Some(train) = train_of_slot_no(db, key, slot_no)? {
+                train
+            } else {
+                let Some(s) = slot_of_no(db, key, slot_no)? else {
+                    return Err(Error::refused(format!(
+                        "no slot #{slot_no} in this workspace"
+                    )));
+                };
+                if create && s.pr.is_some() && s.state.is_open() {
+                    crate::merge::train::train_for_slot(db, key, &s, ctx.now)?
+                } else {
+                    return Err(Error::refused(format!(
+                        "slot {} carries nothing: it is no merge train",
+                        s.label()
+                    )));
+                }
+            }
+        }
+        (None, Some(id)) => train_of_id(db, key, id)?
+            .ok_or_else(|| Error::refused(format!("no merge train {id}")))?,
+        (None, None) => {
+            return Err(Error::refused(
+                "name the train: --slot <n> (the train's own slot), or a declared train's --id",
+            ));
+        }
+    };
+    if !train.state.is_open() {
+        return Err(Error::refused(format!(
+            "{} is {}: only a declared or live train is changed",
+            train.name(),
+            train.state.as_str()
+        )));
+    }
+    let own = train.driver == caller;
+    let orchestrator = orchestrator_name(db, key)?.as_deref() == Some(caller);
+    if !own && !orchestrator && caller != main_name(db, key)? {
+        return Err(Error::refused(format!(
+            "{} is changed by its own session ({}), the orchestrator or the main session, not {caller}",
+            train.name(),
+            train.driver
+        )));
+    }
+    Ok((train, own))
+}
+
+/// Refused when GitHub already shows train `train` merged: what it carried settles on the next pass, and a verb that
+/// changed the train now would send slots whose commits are in the base back to the queue. A declared train has no
+/// pull request to read.
+async fn refuse_merged_train(
+    db: &Arc<Mutex<Db>>,
+    exec: &Arc<dyn Exec>,
+    key: &str,
+    train: &Train,
+) -> Result<(), Error> {
+    let Some(pr) = train.train_pr else {
+        return Ok(());
+    };
+    let read = read_now(db, exec, key, &train.repo, pr).await?;
+    if read.state == PrState::Merged {
+        return Err(Error::refused(format!(
+            "{} is already merged on GitHub: what it carried settles on overlord's next pass",
+            train.name()
+        )));
+    }
+    Ok(())
+}
+
+async fn train_add(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let notify = RpcNotify::new(ctx.rpc()?);
+    let carried = ctx
+        .args
+        .int("carried")
+        .ok_or_else(|| Error::refused("name the slot to carry: --carried <n>"))?;
+    let gate = Gate {
+        does: "changes a merge train",
+        instead: "a merge train is changed by its own session, the orchestrator or the main session",
+    };
+    let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
+    let (train, own) = train_named(&k.db(), &k.key, &caller, &ctx, true)?;
+    refuse_merged_train(&k.db, &ctx.exec, &k.key, &train).await?;
+    let slot = {
+        let db = k.db();
+        slot_of_no(&db, &k.key, carried)?
+            .ok_or_else(|| Error::refused(format!("no slot #{carried} in this workspace")))?
+    };
+    // Its head is read first: the train takes the head it will hold, and a closed pull request is refused.
+    let head = match slot.pr {
+        Some(pr) => {
+            let read = read_now(&k.db, &ctx.exec, &k.key, &train.repo, pr).await?;
+            if read.state != PrState::Open {
+                return Err(Error::refused(format!(
+                    "{}#{pr} is {}: only an open pull request is carried",
+                    train.repo,
+                    read.state.as_str().to_lowercase()
+                )));
+            }
+            Some(read.head)
+        }
+        None => None,
+    };
+    let (newly, slot) = {
+        let db = k.db();
+        if let Some(head) = head.as_deref()
+            && head != slot.head_sha
+        {
+            crate::merge::slots::refresh(
+                &db,
+                &k.key,
+                slot.slot_no,
+                &Update {
+                    head: Some(head.to_owned()),
+                    ..Update::default()
+                },
+                ctx.now,
+            )?;
+        }
+        let slot = slot_of_no(&db, &k.key, carried)?.unwrap_or(slot);
+        let newly = db.tx(|_| {
+            register_carried(
+                &db,
+                &k.key,
+                &train,
+                std::slice::from_ref(&slot),
+                true,
+                ctx.now,
+            )
+        })?;
+        if let Some(head) = head.as_deref()
+            && !head.is_empty()
+        {
+            set_carried_head(&db, &k.key, &train, carried, head, ctx.now)?;
+        }
+        (newly, slot)
+    };
+    if !newly.is_empty() {
+        let body = format!(
+            "slot {} (`{}`) is carried by the merge train `{}` ({}): the train merges it, and overlord closes it with \
+             \"Merged in {}\" and closes your task's ticket once the train merged. Do not attach it to a slot of its \
+             own or merge it yourself.",
+            slot.label(),
+            slot.name(),
+            train.name(),
+            train.driver,
+            train.label()
+        );
+        if let Err(e) = tell_worker(&k.db, &notify, &slot, Some(&caller), &body).await {
+            tracing::info!("merge train add: carried session: {}", e.message());
+        }
+    }
+    if !own {
+        let body = format!(
+            "{caller} put slot {} (`{}`) on your train `{}`: merge it into the train branch, push, and run your gate \
+             again.",
+            slot.label(),
+            slot.name(),
+            train.name()
+        );
+        if let Err(e) = tell_train(&k.db, &notify, &train, Some(&caller), &body, "train add").await
+        {
+            tracing::info!("merge train add: train session: {}", e.message());
+        }
+    }
+    let out = train_view(&k.db(), &k.key, &train, ctx.now)?;
+    crate::cli::json(out)
+}
+
+async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let notify = RpcNotify::new(ctx.rpc()?);
+    let carried = ctx
+        .args
+        .int("carried")
+        .ok_or_else(|| Error::refused("name the slot to take off: --carried <n>"))?;
+    let note = js_trim(ctx.required("note")?).to_owned();
+    if note.is_empty() {
+        return Err(Error::refused("--note says its session why it was dropped"));
+    }
+    let gate = Gate {
+        does: "changes a merge train",
+        instead: "a merge train is changed by its own session, the orchestrator or the main session",
+    };
+    let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
+    let (train, own) = train_named(&k.db(), &k.key, &caller, &ctx, false)?;
+    refuse_merged_train(&k.db, &ctx.exec, &k.key, &train).await?;
+    let (back, orchestrator) = {
+        let db = k.db();
+        let back = drop_carried(&db, &k.key, &train, carried, &note, ctx.now)?;
+        (back, orchestrator_name(&db, &k.key)?)
+    };
+    let body = format!(
+        "slot {} (`{}`) was dropped from the merge train `{}` by {caller}: {note}\n\nIt is ready again on its own \
+         head and keeps its verdict. Fix what the train found, push, and mark it ready again (`merge_update` with `ready: true`); \
+         `merge_status` says where it stands.",
+        back.label(),
+        back.name(),
+        train.name()
+    );
+    if let Err(e) = tell_worker(&k.db, &notify, &back, Some(&caller), &body).await {
+        tracing::info!("merge train drop: dropped session: {}", e.message());
+    }
+    if !own
+        && let Err(e) = tell_train(
+            &k.db,
+            &notify,
+            &train,
+            Some(&caller),
+            &format!(
+                "{caller} dropped slot {} (`{}`) from your train `{}`: {note}\n\nRemove its commits from the train \
+                 branch (revert them), push, and run your gate again.",
+                back.label(),
+                back.name(),
+                train.name()
+            ),
+            "train drop",
+        )
+        .await
+    {
+        tracing::info!("merge train drop: train session: {}", e.message());
+    }
+    if orchestrator.as_deref() != Some(caller.as_str()) {
+        let body = format!(
+            "{caller} dropped slot {} from the train `{}`: {note}\n\nIt is ready again; the train goes on without it.",
+            back.label(),
+            train.name()
+        );
+        if let Err(e) = tell_train_orchestrator(&k.db, &notify, &train, Some(&caller), &body).await
+        {
+            tracing::info!("merge train drop: orchestrator: {}", e.message());
+        }
+    }
+    let out = slot_json(&k.db(), &back, ctx.now)?;
+    Ok(Output::Json(out))
+}
+
+/// `--slots`: each value is one slot number.
+fn slot_numbers(texts: Option<&[String]>) -> Result<Vec<i64>, Error> {
+    texts
+        .unwrap_or_default()
+        .iter()
+        .map(|n| {
+            js_trim(n)
+                .parse::<i64>()
+                .map_err(|_| Error::refused(format!("--slots takes a slot number, not {n:?}")))
+        })
+        .collect()
+}
+
+/// `merge train declare`: record a train on a repository's base before its own pull request exists.
+async fn train_declare(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let notify = RpcNotify::new(ctx.rpc()?);
+    let repo_arg = ctx.args.str("repo").map(str::to_owned);
+    let base_arg = ctx.args.str("base").map(str::to_owned);
+    let driver_arg = ctx.args.str("driver").map(str::to_owned);
+    let note = ctx
+        .args
+        .str("note")
+        .map(js_trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned);
+    let slots = slot_numbers(ctx.args.strs("slots"))?;
+    let gate = Gate {
+        does: "declares a merge train",
+        instead: "a train is declared by the session that drives it, or the main session",
+    };
+    let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
+    let repo = target_repo(&k.db, &ctx.exec, &k.key, repo_arg, &ctx.inputs).await?;
+    merge_account(&k.db(), &k.key, &repo)?;
+    let (repo, base) = if let Some(base) = base_arg {
+        (repo, base)
+    } else {
+        let facts = read_repo_now(&k.db, &ctx.exec, &k.key, &repo).await?;
+        (facts.repo, facts.default_branch)
+    };
+    let driver = driver_arg.unwrap_or_else(|| caller.clone());
+    // A session declares its own train; naming another driver is the main session's or the orchestrator's.
+    if driver != caller {
+        let db = k.db();
+        let may = caller == main_name(&db, &k.key)?
+            || orchestrator_name(&db, &k.key)?.as_deref() == Some(caller.as_str());
+        if !may {
+            return Err(Error::refused(format!(
+                "{caller} declares a train for another session only as the main session or the orchestrator"
+            )));
+        }
+    }
+    let (train, taken) = declare_train(
+        &k.db(),
+        &k.key,
+        &NewTrain {
+            repo: &repo,
+            base: &base,
+            driver: &driver,
+            slots: &slots,
+            note: note.as_deref(),
+        },
+        ctx.now,
+    )?;
+    for s in &taken {
+        let body = format!(
+            "slot {} (`{}`) is carried by the merge train `{}` ({driver}): the train merges it once its own pull \
+             request is attached and called, and overlord closes it with \"Merged in {}\". Do not attach it to a slot \
+             of its own or merge it yourself. New commits on it: message {driver} to merge them into the train.",
+            s.label(),
+            s.name(),
+            train.name(),
+            train.label()
+        );
+        if let Err(e) = tell_worker(&k.db, &notify, s, Some(&caller), &body).await {
+            tracing::info!("merge train declare: carried session: {}", e.message());
+        }
+    }
+    let body = format!(
+        "{caller} declared the merge train `{}` on {repo} {base}: it carries {} and has no pull request yet. It \
+         becomes live when {driver} attaches its pull request to a slot.",
+        train.name(),
+        if slots.is_empty() {
+            "nothing yet".to_owned()
+        } else {
+            slots
+                .iter()
+                .map(|n| format!("#{n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    );
+    if let Err(e) = tell_train_orchestrator(&k.db, &notify, &train, Some(&caller), &body).await {
+        tracing::info!("merge train declare: orchestrator: {}", e.message());
+    }
+    let out = train_view(&k.db(), &k.key, &train, ctx.now)?;
+    crate::cli::json(out)
+}
+
+/// `merge train end`: end a train nothing will finish; what it carried goes back to the queue on its own heads.
+async fn train_end(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let notify = RpcNotify::new(ctx.rpc()?);
+    let note = js_trim(ctx.required("note")?).to_owned();
+    let gate = Gate {
+        does: "ends a merge train",
+        instead: "a train is ended by its own driver, the orchestrator or the main session",
+    };
+    let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
+    let (train, _) = train_named(&k.db(), &k.key, &caller, &ctx, false)?;
+    let (ended, back) = end_train(&k.db(), &k.key, train.id, &note, ctx.now)?;
+    for s in &back {
+        let body = format!(
+            "slot {} (`{}`) was carried by the merge train `{}`, which {caller} ended: {note}\n\nIt is ready again on \
+             its own head and merges on its own call.",
+            s.label(),
+            s.name(),
+            ended.name()
+        );
+        if let Err(e) = tell_worker(&k.db, &notify, s, Some(&caller), &body).await {
+            tracing::info!("merge train end: carried session: {}", e.message());
+        }
+    }
+    let body = format!(
+        "{caller} ended the merge train `{}`: {note}\n\n{} is ready again on its own head.",
+        ended.name(),
+        if back.is_empty() {
+            "nothing it carried".to_owned()
+        } else {
+            format!(
+                "what it carried ({})",
+                back.iter().map(Slot::label).collect::<Vec<_>>().join(", ")
+            )
+        }
+    );
+    if let Err(e) = tell_train_orchestrator(&k.db, &notify, &ended, Some(&caller), &body).await {
+        tracing::info!("merge train end: orchestrator: {}", e.message());
+    }
+    let out = train_view(&k.db(), &k.key, &ended, ctx.now)?;
+    crate::cli::json(out)
+}
+
+/// Tell the train's driver `body` (its own session), for the drops and adds it must act on. A driver with no live
+/// session is told nothing, as any worker without one (`tell_worker` logs it).
+async fn tell_train(
+    db: &Arc<Mutex<Db>>,
+    notify: &RpcNotify,
+    train: &Train,
+    sender: Option<&str>,
+    body: &str,
+    what: &str,
+) -> Result<bool, Error> {
+    let s = match train_slot(&lock(db), &train.workspace, train)? {
+        Some(s) => s,
+        None => train.driver_slot(),
+    };
+    if !tell_worker(db, notify, &s, sender, body).await? {
+        tracing::info!(
+            "merge {what}: {}: its driver not told, no live session",
+            train.name(),
+        );
+    }
+    Ok(true)
+}
+
+/// Tell the orchestrator `body` about a train: what a declaration, a drop and an end are reported through. A train
+/// with no pull request has no slot, so the notice names the base and the driver.
+async fn tell_train_orchestrator(
+    db: &Arc<Mutex<Db>>,
+    notify: &RpcNotify,
+    train: &Train,
+    sender: Option<&str>,
+    body: &str,
+) -> Result<bool, Error> {
+    let s = match train_slot(&lock(db), &train.workspace, train)? {
+        Some(s) => s,
+        None => train.driver_slot(),
+    };
+    tell_orchestrator(db, notify, &s, sender, body).await
+}
+
+/// `merge admin ask`: the main session, on the user's word, or the user gives `session` a yes for one pull request (under
+/// `ask-every-time`) or its repository (under the two lasting levels). A session never gives itself one
+/// (`merge admin request` is what it calls); refused under `on` and `off`.
+async fn admin_ask(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let repo = ctx.required("repo")?.to_owned();
+    let pr = ctx.args.int("pr").unwrap_or(0);
+    let session = ctx.required("session")?.to_owned();
+    let gate = Gate {
+        does: "gives a `--admin` yes",
+        instead: "ask the main session to relay the user's yes (`merge admin request`)",
+    };
+    let by = require_main_or_user(&k.db, &k.key, &gate, &k.caller)?
+        .unwrap_or_else(|| "the user".to_owned());
+    let given = {
+        let db = k.db();
+        admin_grants::grant(&db, &k.key, &repo, pr, &session, &by, ctx.now)?
+    };
+    Ok(Output::Json(
+        serde_json::to_value(given).map_err(Error::internal)?,
+    ))
+}
+
+/// `merge admin request`: a session asks the main session for a `--admin` yes on its pull request; the request is
+/// recorded on the ticket and the main session is told. It gives the session nothing.
+async fn admin_request(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let notify = RpcNotify::new(ctx.rpc()?);
+    let repo = ctx.required("repo")?.to_owned();
+    let pr = ctx.args.int("pr").unwrap_or(0);
+    let gate = Gate {
+        does: "requests a `--admin` yes",
+        instead: "request it from the session that holds the pull request's slot",
+    };
+    let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
+    let level = {
+        let db = k.db();
+        admin_grants::request(&db, &k.key, &repo, pr, &caller, ctx.now)?
+    };
+    let subject = format!("{repo}#{pr}");
+    let body = format!(
+        "{caller} asks for `gh pr merge --admin` on {subject} (it skips the code-owner review); `merge.admin` is \
+         `{level}`. If the user says yes: `merge admin ask --repo {repo} --pr {pr} --session {caller}`."
+    );
+    let notice = Notice {
+        tag: "merge-admin",
+        subject: &subject,
+        from: &caller,
+        body: &body,
+    };
+    let told = tell_main(&notify, &k.db, &k.key, &notice).await.is_ok();
+    Ok(Output::Json(serde_json::json!({
+        "repo": repo,
+        "pr": pr,
+        "level": level,
+        "main_told": told,
+    })))
+}
+
+/// `merge admin revoke`: the main session and the user end the yeses of a repository, naming whose; a session drops its own.
+/// Answers how many were live.
+async fn admin_revoke(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let repo = ctx.required("repo")?.to_owned();
+    let given = ctx.args.str("session").map(str::to_owned);
+    let (by, session) = if k.caller.claimed_session().is_none() {
+        ("the user".to_owned(), given)
+    } else {
+        let caller = require_session(
+            &k.db,
+            &k.key,
+            &Gate {
+                does: "revokes a `--admin` yes",
+                instead: "the main session, the user, or the session the yes was given to",
+            },
+            &k.caller,
+        )?;
+        if caller == main_name(&k.db(), &k.key)? {
+            (caller, given)
+        } else if given.as_deref().is_none_or(|s| s == caller) {
+            (caller.clone(), Some(caller))
+        } else {
+            return Err(Error::refused(format!(
+                "{caller} drops only its own `--admin` yes: only the main session or the user ends another session's"
+            )));
+        }
+    };
+    let ended = {
+        let db = k.db();
+        admin_grants::revoke(&db, &k.key, &repo, session.as_deref(), &by, ctx.now)?
+    };
+    Ok(Output::Json(serde_json::json!({
+        "repo": repo,
+        "session": session,
+        "revoked": ended,
+    })))
+}
+
+/// `merge admin status`: the level, its window and every live grant.
+fn admin_status(ctx: &Ctx) -> Result<Output, Error> {
+    let db = ctx.db()?;
+    let key = ctx.key()?;
+    assert_workspace(db, key)?;
+    let grants = admin_grants::grants(db, key, ctx.now)?;
+    Ok(Output::Json(serde_json::json!({
+        "level": admin_grants::level(db, key)?,
+        "window_minutes": admin_grants::window_minutes(db, key)?,
+        "grants": grants,
+    })))
+}
+
+/// `merge push ask`: the main session, on the user's word, or the user gives `session` a yes to `git push` to a
+/// protected `branch` of `repo` ([`push_grants`]). A session never gives itself one (`merge push request` is what it
+/// calls); refused under `on` and `off`.
+async fn push_ask(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let repo = ctx.required("repo")?.to_owned();
+    let branch = ctx.required("branch")?.to_owned();
+    let session = ctx.required("session")?.to_owned();
+    let gate = Gate {
+        does: "gives a push yes",
+        instead: "ask the main session to relay the user's yes (`merge push request`)",
+    };
+    let by = require_main_or_user(&k.db, &k.key, &gate, &k.caller)?
+        .unwrap_or_else(|| "the user".to_owned());
+    let given = {
+        let db = k.db();
+        push_grants::grant(&db, &k.key, &repo, &branch, &session, &by, ctx.now)?
+    };
+    Ok(Output::Json(
+        serde_json::to_value(given).map_err(Error::internal)?,
+    ))
+}
+
+/// `merge push request`: a session asks the main session for a yes to push to a protected branch; the request is
+/// recorded on its ticket and the main session is told. It gives the session nothing.
+async fn push_request(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let notify = RpcNotify::new(ctx.rpc()?);
+    let repo = ctx.required("repo")?.to_owned();
+    let branch = ctx.required("branch")?.to_owned();
+    let gate = Gate {
+        does: "requests a push yes",
+        instead: "ask the session that holds the work to request it",
+    };
+    let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
+    let level = {
+        let db = k.db();
+        push_grants::request(&db, &k.key, &repo, &branch, &caller, ctx.now)?
+    };
+    let subject = format!("{repo}@{branch}");
+    let body = format!(
+        "{caller} asks to `git push` to `{branch}` of {repo} (a plain push: a force push and a deletion stay refused); \
+         `guard.push` is `{level}`. If the user says yes: `merge push ask --repo {repo} --branch {branch} --session {caller}`."
+    );
+    let notice = Notice {
+        tag: "merge-push",
+        subject: &subject,
+        from: &caller,
+        body: &body,
+    };
+    let told = tell_main(&notify, &k.db, &k.key, &notice).await.is_ok();
+    Ok(Output::Json(serde_json::json!({
+        "repo": repo,
+        "branch": branch,
+        "level": level,
+        "main_told": told,
+    })))
+}
+
+/// `merge push revoke`: the main session and the user end the push yeses of a repository (of one branch when named),
+/// naming whose; a session drops its own. Answers how many were live.
+async fn push_revoke(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let repo = ctx.required("repo")?.to_owned();
+    let branch = ctx.args.str("branch").map(str::to_owned);
+    let given = ctx.args.str("session").map(str::to_owned);
+    let (by, session) = if k.caller.claimed_session().is_none() {
+        ("the user".to_owned(), given)
+    } else {
+        let caller = require_session(
+            &k.db,
+            &k.key,
+            &Gate {
+                does: "revokes a push yes",
+                instead: "the main session, the user, or the session the yes was given to",
+            },
+            &k.caller,
+        )?;
+        if caller == main_name(&k.db(), &k.key)? {
+            (caller, given)
+        } else if given.as_deref().is_none_or(|s| s == caller) {
+            (caller.clone(), Some(caller))
+        } else {
+            return Err(Error::refused(format!(
+                "{caller} drops only its own push yes: only the main session or the user ends another session's"
+            )));
+        }
+    };
+    let ended = {
+        let db = k.db();
+        push_grants::revoke(
+            &db,
+            &k.key,
+            &repo,
+            branch.as_deref(),
+            session.as_deref(),
+            &by,
+            ctx.now,
+        )?
+    };
+    Ok(Output::Json(serde_json::json!({
+        "repo": repo,
+        "branch": branch,
+        "session": session,
+        "revoked": ended,
+    })))
+}
+
+/// `merge push status`: the level, its window and every live push yes.
+fn push_status(ctx: &Ctx) -> Result<Output, Error> {
+    let db = ctx.db()?;
+    let key = ctx.key()?;
+    assert_workspace(db, key)?;
+    let grants = push_grants::grants(db, key, ctx.now)?;
+    Ok(Output::Json(serde_json::json!({
+        "level": push_grants::level(db, key)?,
+        "window_minutes": push_grants::window_minutes(db, key)?,
+        "grants": grants,
+    })))
+}
+
+pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
+    registry.set("merge order", Handler::async_fn(order))?;
+    registry.set("merge attach", Handler::async_fn(attach))?;
+    registry.set("merge update", Handler::async_fn(update))?;
+    registry.set("merge cancel", Handler::async_fn(cancel))?;
+    registry.set("merge status", Handler::sync(|ctx| status(&ctx)))?;
+    registry.set("merge plan", Handler::sync(|ctx| plan_verb(&ctx)))?;
+    registry.set("merge call", Handler::async_fn(call))?;
+    registry.set("merge revoke", Handler::async_fn(revoke))?;
+    registry.set("merge approve", Handler::async_fn(approve))?;
+    registry.set(
+        "merge allow-mass-deletion",
+        Handler::async_fn(allow_mass_deletion),
+    )?;
+    registry.set("merge waive", Handler::async_fn(waive))?;
+    registry.set("merge extend", Handler::async_fn(extend))?;
+    registry.set("merge push ask", Handler::async_fn(push_ask))?;
+    registry.set("merge push request", Handler::async_fn(push_request))?;
+    registry.set("merge push revoke", Handler::async_fn(push_revoke))?;
+    registry.set("merge push status", Handler::sync(|ctx| push_status(&ctx)))?;
+    registry.set("merge train declare", Handler::async_fn(train_declare))?;
+    registry.set("merge train end", Handler::async_fn(train_end))?;
+    registry.set("merge train add", Handler::async_fn(train_add))?;
+    registry.set("merge train drop", Handler::async_fn(train_drop))?;
+    registry.set("merge admin ask", Handler::async_fn(admin_ask))?;
+    registry.set("merge admin request", Handler::async_fn(admin_request))?;
+    registry.set("merge admin revoke", Handler::async_fn(admin_revoke))?;
+    registry.set(
+        "merge admin status",
+        Handler::sync(|ctx| admin_status(&ctx)),
+    )?;
+    Ok(())
+}

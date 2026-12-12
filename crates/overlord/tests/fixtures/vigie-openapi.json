@@ -1,0 +1,6847 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "vigied API",
+    "version": "0.2.1"
+  },
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Whether `vigied` runs, its db answers and Mimic is usable.",
+        "security": [
+          {}
+        ],
+        "responses": {
+          "200": {
+            "description": "vigied runs and its db answers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "the db does not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/mcp-auth/servers": {
+      "get": {
+        "tags": [
+          "mcp-auth"
+        ],
+        "summary": "Each HTTP server of `config/mcp.json`, in the file's order, and where it stands: `ok` (it answers with what it takes:\nits own headers, or the bearer of its login), `login needed` (no login, one that cannot be renewed, or a token the\nserver refused) or `unreachable`.",
+        "responses": {
+          "200": {
+            "description": "Each HTTP server, in mcp.json's order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/McpServerStatus"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/mcp-auth/login": {
+      "post": {
+        "tags": [
+          "mcp-auth"
+        ],
+        "summary": "Start an MCP OAuth login to a server of `config/mcp.json`: its authorization server discovered, a client registered\nas `Vigie` when neither the entry's `oauth.clientId` nor a stored registration serves, and the authorization URL\n(PKCE S256, `resource`) to open in a browser. Its redirect comes back to `/v1/mcp-auth/callback` within 10 minutes.",
+        "responses": {
+          "200": {
+            "description": "The authorization URL to open",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "mcp.json has no HTTP server of that name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server or its authorization server failed: discovery, registration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/mcp-auth/callback": {
+      "get": {
+        "tags": [
+          "mcp-auth"
+        ],
+        "summary": "Where an MCP OAuth login's browser comes back: the waiting login its state names finished, its code exchanged and\nthe tokens stored in `state/mcp-auth.json`. Open to any caller: the state is the proof. `vigie mcp-auth login\n--redirected` posts the address a browser could not load here to the same route.",
+        "security": [
+          {}
+        ],
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "description": "The login's state",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "description": "The authorization code",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "iss",
+            "in": "query",
+            "description": "The authorization server's issuer (RFC 9207)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "The authorization server's refusal",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error_description",
+            "in": "query",
+            "description": "Its words",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page saying the login is done",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A page saying why the login failed: no login waits for this state, a refusal, a failed exchange",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/mcp-auth/logout": {
+      "post": {
+        "tags": [
+          "mcp-auth"
+        ],
+        "summary": "Forget a server's MCP OAuth login: its record removed from `mcp-auth.json`. Answers where the server stands now.",
+        "responses": {
+          "200": {
+            "description": "The server and where it stands now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/McpServerStatus"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "mcp.json has no HTTP server of that name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/allowlists/{source}": {
+      "get": {
+        "tags": [
+          "allowlists"
+        ],
+        "summary": "The chats (Slack: channels) `channels.json` lists for `whatsapp`, `imessage` or `slack`, named, and the ones the\nsource holds besides. A source that cannot be read still answers the listed chats, and says why in `error`.",
+        "responses": {
+          "200": {
+            "description": "The row's chats",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AllowlistBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "channels.json cannot be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "description": "whatsapp, imessage or slack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/todos": {
+      "get": {
+        "tags": [
+          "todos"
+        ],
+        "summary": "One page of the filters, with the totals and the counts its headers, its pager and its filter menus read.",
+        "responses": {
+          "200": {
+            "description": "One page of the filters, with the totals and the counts its headers read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TodosPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit: an unknown band, sort or value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "band",
+            "in": "query",
+            "description": "comma-separated bands: needs, hand, later, closed (stale, postponed, done, cancelled, noise) (default: every band)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "age",
+            "in": "query",
+            "description": "comma-separated age steps of the cited message (else the todo): today (under a day), week (1-7 days), month (7-30 days), older",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "description": "comma-separated channels (gmail-work, slack, …); a todo with no citation counts by its own channel",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "level",
+            "in": "query",
+            "description": "comma-separated levels: CRITICAL, HIGH, MEDIUM, LOW, NONE",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "comma-separated states: new, `in_progress`, ask, error, done, stale, cancelled, noise, postponed",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "commitment",
+            "in": "query",
+            "description": "comma-separated: asked (Loup accepted what he was asked to take on), made (he said he would do it), no (default: every one)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "words, matched as prefixes over the titles, the texts and the cited messages",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "viewer",
+            "in": "query",
+            "description": "the host workspace whose ticket slugs `subjects` holds",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "comma-separated keys, `-` for descending (level,-age,state,source,title); default level,-age",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "rows this page holds, at most 200; 0 reads none and only the totals",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 50,
+              "maximum": 200
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "rows to skip in the order asked: page n of `limit` rows is (n - 1) * limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "the `next_cursor` of the previous page: this page starts right after its last row; bound to the sort and the\nfilters it was read with, and not combined with `offset`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "todos"
+        ],
+        "summary": "Record a todo from a writer with no message to cite (`panel`).",
+        "responses": {
+          "200": {
+            "description": "The new todo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Todo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body does not fit: a title that is not one line of at most 60 characters, or a source that needs a message cited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words: the same text is already a todo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "viewer",
+            "in": "query",
+            "description": "the host workspace whose ticket slugs `subjects` holds; absent, `subjects` is empty (`tickets` holds them all)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TodoSendBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/todos/ids": {
+      "get": {
+        "tags": [
+          "todos"
+        ],
+        "summary": "Every todo the filters match, on every page, by id: what a bulk action over all of them acts on.",
+        "responses": {
+          "200": {
+            "description": "Every todo the filters match, on every page, by id: what a bulk action over all of them acts on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TodoMatches"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "band",
+            "in": "query",
+            "description": "comma-separated bands: needs, hand, later, closed (stale, postponed, done, cancelled, noise) (default: every band)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "age",
+            "in": "query",
+            "description": "comma-separated age steps of the cited message (else the todo): today (under a day), week (1-7 days), month (7-30 days), older",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "description": "comma-separated channels (gmail-work, slack, …); a todo with no citation counts by its own channel",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "level",
+            "in": "query",
+            "description": "comma-separated levels: CRITICAL, HIGH, MEDIUM, LOW, NONE",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "comma-separated states: new, `in_progress`, ask, error, done, stale, cancelled, noise, postponed",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "commitment",
+            "in": "query",
+            "description": "comma-separated: asked (Loup accepted what he was asked to take on), made (he said he would do it), no (default: every one)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "words, matched as prefixes over the titles, the texts and the cited messages",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "viewer",
+            "in": "query",
+            "description": "the host workspace whose ticket slugs `subjects` holds",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/todos/generation": {
+      "get": {
+        "tags": [
+          "todos"
+        ],
+        "summary": "The change counter: bumped by every to-do, source, link or follow-up write.",
+        "responses": {
+          "200": {
+            "description": "The change counter, 0 before the first write",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Generation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/todos/seen": {
+      "post": {
+        "tags": [
+          "todos"
+        ],
+        "summary": "Loup opened these todos in his panel. Only Loup's own hand marks a todo seen: no CLI verb does, so no session marks\none for him.",
+        "responses": {
+          "200": {
+            "description": "How many of the todos were marked seen",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Seen"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body does not fit, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The caller is not Loup",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeenBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/todos/bulk": {
+      "post": {
+        "tags": [
+          "todos"
+        ],
+        "summary": "One action over 1 to 1000 todos: each id's outcome, in `ids` order. A refused id does not\nstop the others.",
+        "responses": {
+          "200": {
+            "description": "Each id's outcome, in ids order: the todo as it is now, or the status and words its own route would have answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResults"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A bad action, a field that does not go with it, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "viewer",
+            "in": "query",
+            "description": "the host workspace whose ticket slugs `subjects` holds; absent, `subjects` is empty (`tickets` holds them all)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/todos/{id}": {
+      "get": {
+        "tags": [
+          "todos"
+        ],
+        "summary": "One todo and its follow-ups.",
+        "responses": {
+          "200": {
+            "description": "The todo and its follow-ups; an old id resolves",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TodoListed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such todo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "viewer",
+            "in": "query",
+            "description": "the host workspace whose ticket slugs `subjects` holds; absent, `subjects` is empty (`tickets` holds them all)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/v1/todos/{id}/state": {
+      "post": {
+        "tags": [
+          "todos"
+        ],
+        "summary": "Move a todo to a state; `ask` and `error` need a note, the reason a person must read.",
+        "responses": {
+          "200": {
+            "description": "The todo in its new state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Todo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such todo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words: ask or error without a note",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "viewer",
+            "in": "query",
+            "description": "the host workspace whose ticket slugs `subjects` holds; absent, `subjects` is empty (`tickets` holds them all)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TodoStateBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/todos/{id}/level": {
+      "post": {
+        "tags": [
+          "todos"
+        ],
+        "summary": "Move a todo's level, journalled, so Undo takes it back.",
+        "responses": {
+          "200": {
+            "description": "The todo at its new level",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Todo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such todo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "viewer",
+            "in": "query",
+            "description": "the host workspace whose ticket slugs `subjects` holds; absent, `subjects` is empty (`tickets` holds them all)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TodoLevelBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/todos/{id}/postpone": {
+      "post": {
+        "tags": [
+          "todos"
+        ],
+        "summary": "Hide a todo until a window elapses.",
+        "responses": {
+          "200": {
+            "description": "The todo, hidden until its window elapses",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Todo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such todo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "viewer",
+            "in": "query",
+            "description": "the host workspace whose ticket slugs `subjects` holds; absent, `subjects` is empty (`tickets` holds them all)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostponeBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/todos/{id}/undo": {
+      "post": {
+        "tags": [
+          "todos"
+        ],
+        "summary": "Take back a todo's last change of state, postpone window or level.",
+        "responses": {
+          "200": {
+            "description": "The todo back in its state before the last change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Todo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path or the query does not fit, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such todo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words: nothing to undo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "viewer",
+            "in": "query",
+            "description": "the host workspace whose ticket slugs `subjects` holds; absent, `subjects` is empty (`tickets` holds them all)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/v1/todos/{id}/link": {
+      "post": {
+        "tags": [
+          "todos"
+        ],
+        "summary": "Link a todo to a host ticket; linking twice is a no-op.",
+        "responses": {
+          "200": {
+            "description": "The todo with its link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Todo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body does not fit, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such todo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "viewer",
+            "in": "query",
+            "description": "the host workspace whose ticket slugs `subjects` holds; absent, `subjects` is empty (`tickets` holds them all)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/todos/{id}/unlink": {
+      "post": {
+        "tags": [
+          "todos"
+        ],
+        "summary": "Remove a todo's link to a host ticket.",
+        "responses": {
+          "200": {
+            "description": "The todo without the link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Todo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body does not fit, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such todo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words: the todo is not linked to that ticket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "viewer",
+            "in": "query",
+            "description": "the host workspace whose ticket slugs `subjects` holds; absent, `subjects` is empty (`tickets` holds them all)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnlinkBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/links": {
+      "get": {
+        "tags": [
+          "todos"
+        ],
+        "summary": "Every link of a todo to a host ticket, oldest first: what the integrator's link reconcile pass reads.",
+        "responses": {
+          "200": {
+            "description": "Every link, oldest first; `open=1` keeps those whose ticket is not closed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Links"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "open",
+            "in": "query",
+            "description": "`1` keeps the links whose ticket is not closed",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/todos/{id}/investigate": {
+      "post": {
+        "tags": [
+          "todos"
+        ],
+        "summary": "Set the to-do in progress: the integrator opened a ticket on it.",
+        "responses": {
+          "200": {
+            "description": "The ticket the integrator opened on the todo, and the todo in progress; its subjects are the slugs of the tickets linked in the ticket's workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Investigating"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the path does not fit, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such todo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvestigateBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/followups/{id}/draft": {
+      "post": {
+        "tags": [
+          "followups"
+        ],
+        "summary": "Draft Loup's answer in his voice; nothing is sent.",
+        "responses": {
+          "200": {
+            "description": "The follow-up holding Loup's drafted answer, in his voice; nothing is sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FollowupDraft"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the path does not fit, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such follow-up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words: not Loup's call, no voice sent, no such answer for this kind, a model that gave nothing usable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Mimic is not set up or cannot be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the follow-up's id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FollowupDraftBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/followups/{id}/send": {
+      "post": {
+        "tags": [
+          "followups"
+        ],
+        "summary": "Send what Loup confirmed as a reply to the message, then close its todo.",
+        "responses": {
+          "200": {
+            "description": "The answer sent on the message's channel (or copied, with why), and the todo closed: done, or cancelled for a refused commitment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FollowupAnswered"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the path does not fit, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such follow-up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words: not Loup's call, a send that failed (the follow-up is then failed with why), an answer already sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A service the send needs cannot be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the follow-up's id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FollowupSendBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/followups/{id}/accept": {
+      "post": {
+        "tags": [
+          "followups"
+        ],
+        "summary": "Accept a commitment: its shortest acknowledgement, sent at once.",
+        "responses": {
+          "200": {
+            "description": "Loup's short acknowledgement sent on the message's channel (or copied, with why), the todo in progress and flagged committed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FollowupAnswered"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path does not fit, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such follow-up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Mimic or a service the send needs cannot be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the follow-up's id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FollowupAcceptBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/followups/{id}/lookup": {
+      "post": {
+        "tags": [
+          "followups"
+        ],
+        "summary": "Have Vigie find the event an update or a delete acts on.",
+        "responses": {
+          "200": {
+            "description": "The follow-up, its order to find the event started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Followup"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path does not fit, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such follow-up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the follow-up's id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/v1/followups/{id}/apply": {
+      "post": {
+        "tags": [
+          "followups"
+        ],
+        "summary": "Order the calendar change Loup confirmed.",
+        "responses": {
+          "200": {
+            "description": "The follow-up, its order to make the change Loup confirmed started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Followup"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the path does not fit, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such follow-up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the follow-up's id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FollowupApplyBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/followups/{id}/dismiss": {
+      "post": {
+        "tags": [
+          "followups"
+        ],
+        "summary": "Set a follow-up aside: it stays listed, done with.",
+        "responses": {
+          "200": {
+            "description": "The follow-up, set aside",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Followup"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path does not fit, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such follow-up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the follow-up's id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/v1/sources/icons": {
+      "get": {
+        "tags": [
+          "sources"
+        ],
+        "summary": "Every source with an uploaded icon, in the scouts' order; a source not listed shows its logo.",
+        "responses": {
+          "200": {
+            "description": "Every source with an uploaded icon, in the scouts' order; a source not listed shows its logo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceIcons"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sources/{source}/icon": {
+      "get": {
+        "tags": [
+          "sources"
+        ],
+        "summary": "The icon's bytes, or a 304 when the client holds this version. A URL carrying the stored hash (`v`) is cached for\ngood: a new upload is a new URL.",
+        "responses": {
+          "200": {
+            "description": "The icon's bytes. With `v` its content hash, cached for good (`immutable`); without, revalidated by its etag",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "$ref": "#/components/schemas/Binary"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "$ref": "#/components/schemas/Binary"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "$ref": "#/components/schemas/Binary"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Unchanged since the `If-None-Match` etag"
+          },
+          "400": {
+            "description": "Not a scout source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No icon uploaded for this source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "A scout source with an icon of its own, as a path parameter.",
+              "enum": [
+                "slack",
+                "gmail-work",
+                "gmail-perso",
+                "whatsapp",
+                "imessage"
+              ]
+            }
+          },
+          {
+            "name": "v",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "sources"
+        ],
+        "summary": "Store a source's icon in place of any before it: PNG, JPEG or WebP bytes, at most 512 KiB.",
+        "responses": {
+          "200": {
+            "description": "The icon stored in place of any before it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceIcon"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a scout source, not a PNG, JPEG or WebP picture of the declared type (an SVG is refused), or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Over 512 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "A scout source with an icon of its own, as a path parameter.",
+              "enum": [
+                "slack",
+                "gmail-work",
+                "gmail-perso",
+                "whatsapp",
+                "imessage"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "$ref": "#/components/schemas/ImageBytes"
+              }
+            },
+            "image/png": {
+              "schema": {
+                "$ref": "#/components/schemas/ImageBytes"
+              }
+            },
+            "image/webp": {
+              "schema": {
+                "$ref": "#/components/schemas/ImageBytes"
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "delete": {
+        "tags": [
+          "sources"
+        ],
+        "summary": "Drop a source's icon, so its logo shows again.",
+        "responses": {
+          "200": {
+            "description": "The uploaded icon gone, the logo back",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceIconReset"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a scout source, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No icon uploaded for this source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "A scout source with an icon of its own, as a path parameter.",
+              "enum": [
+                "slack",
+                "gmail-work",
+                "gmail-perso",
+                "whatsapp",
+                "imessage"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "/v1/settings": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Every row Vigie owns, in the `Setting` shape and order, with each row's `set` argv.",
+        "responses": {
+          "200": {
+            "description": "The rows Vigie owns: the model rows, the todo gate, the Scout section, the five prompts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingRows"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/settings/{id}": {
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Write one Vigie setting, as `vigie config set` writes it.",
+        "responses": {
+          "200": {
+            "description": "The row after the write",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingRow"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body does not fit, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not a Vigie setting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words (a model that is not a mimic/ one, a number below its floor)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than its cap (64 KiB; a prompt row's, 512 KiB)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValueBody"
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "delete": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Give a Vigie setting its default back, as `vigie config unset` does.",
+        "responses": {
+          "200": {
+            "description": "The row with its default back",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingRow"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not a Vigie setting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words (a row with no default)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/v1/settings/{id}/remove": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Take a listed scout off Settings → Scout: one that is on is turned off first.",
+        "responses": {
+          "200": {
+            "description": "The scout is no longer listed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingRemoved"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not a listed scout (scout.source.*), or not Loup's own hand",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/v1/prompts/{id}": {
+      "get": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "The text that runs: the override, else the shipped default.",
+        "responses": {
+          "200": {
+            "description": "The prompt: the text that runs, the hash of the shipped default, whether an override runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromptText"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not one of reply-draft, scout-scan, calendar-order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "Override a prompt with this text (a template keeps its required placeholders); the default's own text reverts it.",
+        "responses": {
+          "200": {
+            "description": "The prompt after the write",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromptText"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The text is not UTF-8, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not one of the five prompts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words: empty, or a template that drops a required placeholder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The text is longer than the longest override",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "text/plain": {
+              "schema": {
+                "$ref": "#/components/schemas/RawText"
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "delete": {
+        "tags": [
+          "prompts"
+        ],
+        "summary": "Give a prompt its shipped default back.",
+        "responses": {
+          "200": {
+            "description": "The prompt with its default running; an override never set is no error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromptText"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not one of the five prompts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/v1/ids/{id}": {
+      "get": {
+        "tags": [
+          "ids"
+        ],
+        "summary": "Every to-do `id` names.",
+        "responses": {
+          "200": {
+            "description": "Every to-do the id names (by its id or an old id of it), each led by its kind",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ids"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No to-do",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/v1/scouts": {
+      "get": {
+        "tags": [
+          "scouts"
+        ],
+        "summary": "Every scout, by source.",
+        "responses": {
+          "200": {
+            "description": "The sources switched on, by source, as the status lists its scouts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ScoutItem"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/schedules": {
+      "get": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Every schedule, by name.",
+        "responses": {
+          "200": {
+            "description": "The schedule rows, by name: the scans of every scout, the verdict collector, the backup",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Schedule"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/schedules/{name}/run": {
+      "post": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Fire one schedule now, as `vigie cron run --name` does: through its action, with the checks the action makes.",
+        "responses": {
+          "200": {
+            "description": "The row after the firing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such schedule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The schedule is disabled, or its action is running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/v1/schedules/{name}/enable": {
+      "post": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Turn one schedule on: it fires at its next slot.",
+        "responses": {
+          "200": {
+            "description": "The row, enabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such schedule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/v1/schedules/{name}/disable": {
+      "post": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Turn one schedule off: it fires no more, and keeps its row.",
+        "responses": {
+          "200": {
+            "description": "The row, disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such schedule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/v1/events": {
+      "post": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Take one signed event from an integrator.",
+        "responses": {
+          "200": {
+            "description": "Applied, or a duplicate of an applied id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not an event, an unknown type, or data that does not fit it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, bad signature or stale timestamp",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The webhook key is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Vigie-Event-Id",
+            "in": "header",
+            "description": "The event's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Vigie-Timestamp",
+            "in": "header",
+            "description": "When it was signed, unix seconds",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Vigie-Signature",
+            "in": "header",
+            "description": "v1=<hex HMAC-SHA256(webhook key, \"<timestamp>.<id>.\" + body)>",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/outbox": {
+      "get": {
+        "tags": [
+          "outbox"
+        ],
+        "summary": "The outbox's undelivered events, in the order the sender takes them.",
+        "responses": {
+          "200": {
+            "description": "The events, the undelivered ones first, oldest next_ts first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OutboxEvent"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "all",
+            "in": "query",
+            "description": "1: the delivered events too",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/outbox/{id}/retry": {
+      "post": {
+        "tags": [
+          "outbox"
+        ],
+        "summary": "Put one undelivered event back in line: due now, its attempts from zero.",
+        "responses": {
+          "200": {
+            "description": "The event, due now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutboxEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such event",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The event was delivered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/v1/backup": {
+      "post": {
+        "tags": [
+          "backup"
+        ],
+        "summary": "Write a backup now: a snapshot of the db with the config and state files, sealed to `age.recipient`.",
+        "responses": {
+          "200": {
+            "description": "The backup written and the older ones pruned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupRun"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Only Loup's CLI takes a backup",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/import": {
+      "post": {
+        "tags": [
+          "import"
+        ],
+        "summary": "Import an exported bundle: into `vigie.db` in one transaction, or with `dry_run=1` into a temporary database that\nis deleted after. Only Loup and the service import.",
+        "responses": {
+          "200": {
+            "description": "Every check passed; the report counts the tables, lists the files and the 12 reads",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Report"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not a bundle: not a tar, a file missing, JSON that does not parse, a size or hash that is not the manifest's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, the report in the body: the database is not empty and replace is not set, the snapshot's schema is not the one read, another workspace holds rows, or a check failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Report"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The bundle is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "dry_run",
+            "in": "query",
+            "description": "`1` to check the bundle on a temporary database and change nothing.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "replace",
+            "in": "query",
+            "description": "`1` to import into a database that is not empty, after a backup.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "config_only",
+            "in": "query",
+            "description": "`1` to write only `config/mcp.json`, `state/mimic-key` and `vigie.json`'s `mimic.url` from the bundle (what the\nhost's preflight needs, before Vigie's MCP logins), no row; neither `dry_run` nor `replace` with it.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-tar": {
+              "schema": {
+                "$ref": "#/components/schemas/BundleTar"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/verb": {
+      "post": {
+        "tags": [
+          "verbs"
+        ],
+        "summary": "Run one verb for the caller: the leaf's access class, then its own gates, decide; the answer is what the CLI prints\nand its exit code.",
+        "responses": {
+          "200": {
+            "description": "The verb ran (a refusal included): its exit code, stdout and stderr",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerbRun"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body does not fit, the argv names a verb `vigie` does not have, or the Vigie-Caller header is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerbBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/verbs": {
+      "get": {
+        "tags": [
+          "verbs"
+        ],
+        "summary": "Every leaf `vigie` serves: its words, its options, its help and who may run it.",
+        "responses": {
+          "200": {
+            "description": "The leaves, in the tree's order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/VerbLeaf"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AllowlistBody": {
+        "type": "object",
+        "description": "The row's chats.",
+        "required": [
+          "available",
+          "error",
+          "selected"
+        ],
+        "properties": {
+          "available": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatBody"
+            },
+            "description": "The source's chats the list does not hold"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the source could not be read"
+          },
+          "selected": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatBody"
+            },
+            "description": "The listed chats, each by its stored label, else its name at the source, else its id"
+          }
+        }
+      },
+      "BackupRun": {
+        "type": "object",
+        "description": "What one backup left.",
+        "required": [
+          "file",
+          "bytes",
+          "parts",
+          "pruned"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The sealed archive, `vigie-<date>.tar.age` in the backup dir."
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the archive holds, by its path in the tar: `state/vigie.db`, `config/…`, `state/…`."
+          },
+          "pruned": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The older backups the run removed, past `backup.keep`."
+          }
+        }
+      },
+      "Binary": {
+        "type": "string",
+        "format": "binary",
+        "description": "A file's bytes, typed by its media type."
+      },
+      "BulkBody": {
+        "type": "object",
+        "description": "One action over many todos: `ids` is 1 to 1000; `state` (and `note`), `level` or `window`\ngo with their action.",
+        "required": [
+          "action",
+          "ids"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "state",
+              "level",
+              "postpone",
+              "undo"
+            ]
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "minItems": 1
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "done",
+              "stale",
+              "cancelled",
+              "noise",
+              "in_progress",
+              "ask",
+              "error",
+              "new"
+            ]
+          },
+          "note": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "NONE"
+            ]
+          },
+          "window": {
+            "$ref": "#/components/schemas/PostponeWindow"
+          }
+        },
+        "additionalProperties": false
+      },
+      "BulkResult": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "ok",
+              "todo"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "ok": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
+              },
+              "todo": {
+                "$ref": "#/components/schemas/Todo"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "ok",
+              "status",
+              "error"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "ok": {
+                "type": "boolean",
+                "enum": [
+                  false
+                ]
+              },
+              "status": {
+                "type": "number"
+              },
+              "error": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "One id's outcome: the todo as it is now, or the status and words its own route would have answered."
+      },
+      "BulkResults": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BulkResult"
+            }
+          }
+        }
+      },
+      "BundleTar": {
+        "type": "string",
+        "format": "binary",
+        "description": "The bundle, as sent: a tar."
+      },
+      "ChatBody": {
+        "type": "object",
+        "description": "One chat or channel: its id and the name it shows.",
+        "required": [
+          "id",
+          "label"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      },
+      "Check": {
+        "type": "object",
+        "description": "One integrity check's outcome.",
+        "required": [
+          "check",
+          "ok",
+          "detail"
+        ],
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "detail": {
+            "type": "string",
+            "description": "What it counted: a number or a word, never a row."
+          }
+        }
+      },
+      "EventAnswer": {
+        "type": "object",
+        "description": "What `POST /v1/events` answers.",
+        "required": [
+          "ok",
+          "duplicate"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "duplicate": {
+            "type": "boolean",
+            "description": "The id was known: nothing done again."
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "A `ticket.opened`'s to-do ids that name no to-do: nothing linked for them."
+          }
+        }
+      },
+      "EventBody": {
+        "type": "object",
+        "description": "One event, as an integrator sends it.",
+        "required": [
+          "id",
+          "type",
+          "ts",
+          "data"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The event's id (a ULID), equal to the `Vigie-Event-Id` header."
+          },
+          "type": {
+            "type": "string",
+            "description": "`ticket.opened`, `ticket.closed`, `scouts.paused` or `ping`."
+          },
+          "ts": {
+            "type": "number",
+            "description": "When it happened, epoch seconds."
+          },
+          "data": {
+            "type": "object",
+            "description": "The type's data (spec §3.4)."
+          }
+        }
+      },
+      "EventFields": {
+        "type": "object",
+        "description": "an event's fields as a change names them; null ones stay as they are (update) or unset (create)",
+        "required": [
+          "title",
+          "start",
+          "end",
+          "timezone",
+          "attendees",
+          "location",
+          "description"
+        ],
+        "properties": {
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "start": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339 with its offset"
+          },
+          "end": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "IANA zone"
+          },
+          "attendees": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "FileCopy": {
+        "type": "object",
+        "description": "One file the import writes (or would write, in a dry run) and its size.",
+        "required": [
+          "path",
+          "bytes",
+          "action"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Where it goes: `config/mcp.json`, `state/ntfy-cursor`, …"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "action": {
+            "type": "string",
+            "description": "`write`, or `keep` for a file the import leaves as it is (and says why in the notes)."
+          }
+        }
+      },
+      "Followup": {
+        "type": "object",
+        "description": "what the scan proposed Loup do about a todo's message: a yes/no answer, one calendar change, a commitment (asked of him, to accept or refuse; or made by him, done at once), or once a commitment's todo is done the reply telling its person so, run only on his click",
+        "required": [
+          "id",
+          "todo_id",
+          "kind",
+          "target",
+          "decision",
+          "calendar",
+          "commitment",
+          "state",
+          "answer",
+          "draft",
+          "comment",
+          "event_id",
+          "current",
+          "scout",
+          "dispatched_ts",
+          "result",
+          "error",
+          "created_ts",
+          "updated_ts"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "todo_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "decision",
+              "calendar",
+              "commitment",
+              "done"
+            ]
+          },
+          "target": {
+            "$ref": "#/components/schemas/FollowupTarget"
+          },
+          "decision": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FollowupDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "calendar": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FollowupCalendar"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "commitment": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FollowupCommitment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "looking",
+              "ready",
+              "sending",
+              "done",
+              "failed",
+              "dismissed"
+            ]
+          },
+          "answer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "yes",
+              "no",
+              null
+            ]
+          },
+          "draft": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "a commitment refusal's reason, in Loup's words, as he last wrote it"
+          },
+          "event_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "current": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "the event an update or a delete acts on, as the integrator's run read it: title, start, end, location, attendees, link",
+            "additionalProperties": {}
+          },
+          "scout": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "who carries the order out: `integrator`"
+          },
+          "dispatched_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "when the order went out"
+          },
+          "result": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "a decision's {sent_id} or {copied}; a calendar change's {event_id, link}",
+            "additionalProperties": {}
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_ts": {
+            "type": "number"
+          },
+          "updated_ts": {
+            "type": "number"
+          }
+        }
+      },
+      "FollowupAcceptBody": {
+        "type": "object",
+        "description": "What an acknowledgement is told: the voice to write it in.",
+        "properties": {
+          "voice": {
+            "type": "string",
+            "description": "the user's voice text, sent by Overlord with every acknowledgement: refused without it"
+          }
+        }
+      },
+      "FollowupAnswered": {
+        "type": "object",
+        "required": [
+          "followup",
+          "todo_state"
+        ],
+        "properties": {
+          "followup": {
+            "$ref": "#/components/schemas/Followup"
+          },
+          "todo_state": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string",
+            "description": "when the answer was copied, not sent: the body for the clipboard"
+          },
+          "reason": {
+            "type": "string",
+            "description": "why it was copied"
+          }
+        }
+      },
+      "FollowupApplyBody": {
+        "type": "object",
+        "properties": {
+          "notify": {
+            "type": "boolean",
+            "description": "send the guests Google's update"
+          }
+        }
+      },
+      "FollowupCalendar": {
+        "type": "object",
+        "required": [
+          "op",
+          "calendar",
+          "event",
+          "match"
+        ],
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": [
+              "create",
+              "update",
+              "delete"
+            ]
+          },
+          "calendar": {
+            "type": "string",
+            "enum": [
+              "work",
+              "perso"
+            ]
+          },
+          "event": {
+            "$ref": "#/components/schemas/EventFields"
+          },
+          "match": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "the existing event an update or a delete acts on",
+            "required": [
+              "title",
+              "start"
+            ],
+            "properties": {
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "start": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "FollowupCommitment": {
+        "type": "object",
+        "required": [
+          "ask",
+          "deadline",
+          "language",
+          "origin",
+          "to",
+          "due"
+        ],
+        "properties": {
+          "ask": {
+            "type": "string",
+            "description": "what Loup takes on, in one line"
+          },
+          "deadline": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "the deadline as the message words it, if any"
+          },
+          "language": {
+            "type": "string",
+            "description": "the thread's language, which every answer follows",
+            "enum": [
+              "fr",
+              "en"
+            ]
+          },
+          "origin": {
+            "type": "string",
+            "description": "whom Loup's commitment to it came from: asked (he accepted what the sender asked him to take on) or made (he wrote he would do it); null when he did not commit to it",
+            "enum": [
+              "asked",
+              "made"
+            ]
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "whom Loup made it to, as the message names them"
+          },
+          "due": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "the deadline resolved: a date (due by its end) or an RFC 3339 time"
+          }
+        }
+      },
+      "FollowupDecision": {
+        "type": "object",
+        "required": [
+          "question",
+          "yes",
+          "no"
+        ],
+        "properties": {
+          "question": {
+            "type": "string"
+          },
+          "yes": {
+            "type": "string",
+            "description": "what Yes tells the sender"
+          },
+          "no": {
+            "type": "string",
+            "description": "what No tells the sender"
+          }
+        }
+      },
+      "FollowupDraft": {
+        "type": "object",
+        "required": [
+          "followup",
+          "target"
+        ],
+        "properties": {
+          "followup": {
+            "$ref": "#/components/schemas/Followup"
+          },
+          "target": {
+            "type": "object",
+            "required": [
+              "channel",
+              "msg_id",
+              "recipient"
+            ],
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "msg_id": {
+                "type": "string"
+              },
+              "recipient": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "FollowupDraftBody": {
+        "type": "object",
+        "description": "What a draft is told: the answer, the reason of a refusal, and the voice to write it in.",
+        "required": [
+          "answer"
+        ],
+        "properties": {
+          "answer": {
+            "type": "string",
+            "description": "a decision's yes or no; a commitment's no (its refusal), or done once its todo is: the reply telling its person so",
+            "enum": [
+              "yes",
+              "no",
+              "done"
+            ]
+          },
+          "comment": {
+            "type": "string",
+            "description": "a commitment refusal (answer no): why, in Loup's words",
+            "maxLength": 1000
+          },
+          "voice": {
+            "type": "string",
+            "description": "the user's voice text, sent by Overlord with every draft: the draft is refused without it"
+          }
+        }
+      },
+      "FollowupSendBody": {
+        "type": "object",
+        "required": [
+          "answer",
+          "body"
+        ],
+        "properties": {
+          "answer": {
+            "type": "string",
+            "enum": [
+              "yes",
+              "no"
+            ]
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 10000,
+            "minLength": 1
+          }
+        }
+      },
+      "FollowupTarget": {
+        "type": "object",
+        "required": [
+          "channel",
+          "msg_id",
+          "permalink",
+          "sender",
+          "msg_ts",
+          "chat"
+        ],
+        "properties": {
+          "channel": {
+            "type": "string"
+          },
+          "msg_id": {
+            "type": "string"
+          },
+          "permalink": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sender": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "msg_ts": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "chat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Foreign": {
+        "type": "object",
+        "description": "Rows of a workspace other than the home one in a to-do or scout table.",
+        "required": [
+          "workspace",
+          "table",
+          "rows"
+        ],
+        "properties": {
+          "workspace": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "integer"
+          }
+        }
+      },
+      "Generation": {
+        "type": "object",
+        "description": "The change counter: bumped by every to-do, source, link or follow-up write.",
+        "required": [
+          "generation"
+        ],
+        "properties": {
+          "generation": {
+            "type": "integer"
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "description": "What `GET /v1/health` answers.",
+        "required": [
+          "ok",
+          "version",
+          "now",
+          "db",
+          "mimic",
+          "scheduler",
+          "outbox"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string",
+            "description": "The running `vigied`'s version."
+          },
+          "now": {
+            "type": "number",
+            "description": "Its clock, epoch seconds: what a clock-skew check compares."
+          },
+          "db": {
+            "type": "string",
+            "description": "`ok` when the db answers."
+          },
+          "mimic": {
+            "type": "string",
+            "description": "`ok` when Mimic answers its model list to the configured key, else why not (probed at most every 60 s)."
+          },
+          "scheduler": {
+            "type": "string",
+            "description": "`running`, or `paused: <reasons>` while `scout_pauses` holds a row: no scan starts."
+          },
+          "outbox": {
+            "$ref": "#/components/schemas/OutboxHealth",
+            "description": "The webhook outbox."
+          },
+          "imported": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Imported",
+                "description": "The import that filled this db: when, and the SHA-256 of the snapshot it came from; none before one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "Ids": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/IdsItem"
+        }
+      },
+      "IdsItem": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "old_id",
+          "title"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "What an id names: a to-do.",
+            "enum": [
+              "todo"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "old_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "ImageBytes": {
+        "type": "string",
+        "format": "binary",
+        "description": "The picture as stored: PNG, JPEG or WebP bytes."
+      },
+      "Imported": {
+        "type": "object",
+        "description": "The import `vigie.db` holds (`meta`).",
+        "required": [
+          "ts",
+          "source_sha256"
+        ],
+        "properties": {
+          "ts": {
+            "type": "number",
+            "description": "When it ran, epoch seconds."
+          },
+          "source_sha256": {
+            "type": "string",
+            "description": "The SHA-256 of the `state.db` snapshot it imported, hex."
+          }
+        }
+      },
+      "InvestigateBody": {
+        "type": "object",
+        "description": "The ticket the integrator opened on a todo to investigate it.",
+        "required": [
+          "workspace",
+          "slug"
+        ],
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "description": "the workspace the ticket is in",
+            "minLength": 1
+          },
+          "slug": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "Investigating": {
+        "type": "object",
+        "required": [
+          "todo",
+          "slug"
+        ],
+        "properties": {
+          "todo": {
+            "type": "object",
+            "required": [
+              "id",
+              "title",
+              "text",
+              "source",
+              "sources",
+              "subjects",
+              "state",
+              "level",
+              "postponed_until",
+              "note",
+              "recorded_by",
+              "created_ts",
+              "state_ts",
+              "seen_ts"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "channel",
+                    "msg_id",
+                    "permalink",
+                    "sender",
+                    "msg_ts",
+                    "chat"
+                  ],
+                  "properties": {
+                    "channel": {
+                      "type": "string"
+                    },
+                    "msg_id": {
+                      "type": "string"
+                    },
+                    "permalink": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "sender": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "msg_ts": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "chat": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              },
+              "subjects": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "new",
+                  "postponed",
+                  "in_progress",
+                  "done",
+                  "stale",
+                  "ask",
+                  "error",
+                  "cancelled",
+                  "noise"
+                ]
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "CRITICAL",
+                  "HIGH",
+                  "MEDIUM",
+                  "LOW",
+                  "NONE"
+                ]
+              },
+              "postponed_until": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "note": {
+                "type": "string"
+              },
+              "recorded_by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "created_ts": {
+                "type": "number"
+              },
+              "state_ts": {
+                "type": "number"
+              },
+              "seen_ts": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            }
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "LinkBody": {
+        "type": "object",
+        "description": "A ticket of the host's, linked to a todo: `closed_ts` is when the host last said it closed.",
+        "required": [
+          "workspace",
+          "slug",
+          "closed_ts"
+        ],
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "slug": {
+            "type": "string",
+            "minLength": 1
+          },
+          "closed_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Null (or absent) while the ticket is open."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Links": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/LinksItem"
+        }
+      },
+      "LinksItem": {
+        "type": "object",
+        "required": [
+          "todo_id",
+          "workspace",
+          "slug",
+          "created_ts",
+          "closed_ts"
+        ],
+        "properties": {
+          "todo_id": {
+            "type": "string"
+          },
+          "workspace": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "created_ts": {
+            "type": "number"
+          },
+          "closed_ts": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        }
+      },
+      "LoginBody": {
+        "type": "object",
+        "description": "The server a login or a logout names.",
+        "required": [
+          "server"
+        ],
+        "properties": {
+          "server": {
+            "type": "string",
+            "description": "The server's name in `config/mcp.json`"
+          }
+        }
+      },
+      "LoginStarted": {
+        "type": "object",
+        "description": "The authorization URL a login starts at.",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Where to send the browser"
+          }
+        }
+      },
+      "McpServerStatus": {
+        "type": "object",
+        "description": "One HTTP server of `config/mcp.json` and where it stands.",
+        "required": [
+          "server",
+          "status"
+        ],
+        "properties": {
+          "server": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "`ok`, `login needed` or `unreachable`"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why, when a person can act on it: a login that did not finish, a refused token, the server's failure"
+          }
+        }
+      },
+      "Mismatch": {
+        "type": "object",
+        "description": "A source table's column that is not what the importer expects (the shapes at `user_version` 37).",
+        "required": [
+          "table",
+          "column",
+          "problem"
+        ],
+        "properties": {
+          "table": {
+            "type": "string"
+          },
+          "column": {
+            "type": "string",
+            "description": "Empty when the whole table is missing."
+          },
+          "problem": {
+            "type": "string",
+            "description": "`table missing`, `missing`, `unexpected` or `type`."
+          },
+          "expected": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "found": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "NonEmpty": {
+        "type": "object",
+        "description": "A table that already holds rows: why the database is not empty.",
+        "required": [
+          "table",
+          "rows"
+        ],
+        "properties": {
+          "table": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "integer"
+          }
+        }
+      },
+      "OptionView": {
+        "type": "object",
+        "description": "One option of a leaf, as `GET /v1/verbs` lists it.",
+        "required": [
+          "key",
+          "flag",
+          "kind",
+          "required",
+          "help"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "The key the leaf's code reads."
+          },
+          "flag": {
+            "type": "string",
+            "description": "The flag as typed, `--source`."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`string`, `strings` (repeatable), `flag` or `int`."
+          },
+          "required": {
+            "type": "boolean",
+            "description": "A run without it is a usage error."
+          },
+          "choices": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The only values it takes, when it takes a few."
+          },
+          "help": {
+            "type": "string"
+          }
+        }
+      },
+      "OutboxEvent": {
+        "type": "object",
+        "description": "One outbox event.",
+        "required": [
+          "id",
+          "type",
+          "data",
+          "created_ts",
+          "attempts",
+          "next_ts",
+          "stuck"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The event's id (a ULID), sent as `Vigie-Event-Id`."
+          },
+          "type": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object"
+          },
+          "coalesce_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`todos` for `todos.changed`: a newer one replaces an undelivered older one."
+          },
+          "created_ts": {
+            "type": "number"
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "next_ts": {
+            "type": "number",
+            "description": "When the sender tries it next."
+          },
+          "delivered_ts": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "last_status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The HTTP status of the last attempt; none when it got no answer."
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stuck": {
+            "type": "boolean",
+            "description": "Marked failed (rejected for good by a 4xx other than 401, 408, 429, or out of retries): never tried again\nuntil retried."
+          },
+          "failed_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "When it was marked failed."
+          }
+        }
+      },
+      "OutboxHealth": {
+        "type": "object",
+        "description": "The webhook outbox's state.",
+        "required": [
+          "pending",
+          "stuck"
+        ],
+        "properties": {
+          "pending": {
+            "type": "integer",
+            "description": "Undelivered events, the stuck ones included."
+          },
+          "stuck": {
+            "type": "integer",
+            "description": "Undelivered events marked failed: rejected for good (a 4xx other than 401, 408, 429), or out of retries."
+          },
+          "oldest_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "When the oldest undelivered event was queued; none when nothing waits."
+          }
+        }
+      },
+      "PostponeBody": {
+        "type": "object",
+        "required": [
+          "window"
+        ],
+        "properties": {
+          "window": {
+            "$ref": "#/components/schemas/PostponeWindow"
+          }
+        }
+      },
+      "PostponeWindow": {
+        "type": "string",
+        "enum": [
+          "1h",
+          "1d",
+          "1w",
+          "1m",
+          "forever"
+        ]
+      },
+      "Problem": {
+        "type": "object",
+        "description": "The body of every failure: `{\"error\": <text>}`.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "PromptText": {
+        "type": "object",
+        "description": "A prompt: the text that runs, the hash of the shipped default and whether an override runs in its place.",
+        "required": [
+          "id",
+          "text",
+          "default_sha",
+          "overridden"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "default_sha": {
+            "type": "string"
+          },
+          "overridden": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RawText": {
+        "type": "string",
+        "description": "A prompt's replacement text, as sent: raw text."
+      },
+      "ReadResult": {
+        "type": "object",
+        "description": "One of the 12 Inbox reads: equal to the snapshot's own, or the fields that differ.",
+        "required": [
+          "read",
+          "ok",
+          "differs"
+        ],
+        "properties": {
+          "read": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "differs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Which of `total`, `counts`, `summary`, `ids` differ."
+          }
+        }
+      },
+      "Report": {
+        "type": "object",
+        "description": "The answer of `POST /v1/import`: 200 when `ok`, else the same body under 409 (with `error`).",
+        "required": [
+          "ok",
+          "dry_run",
+          "replace",
+          "config_only",
+          "workspace",
+          "source",
+          "tables",
+          "files",
+          "integrity",
+          "behaviour",
+          "schema",
+          "workspaces",
+          "non_empty",
+          "notes"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it was refused, one line; absent when `ok`."
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "replace": {
+            "type": "boolean"
+          },
+          "config_only": {
+            "type": "boolean",
+            "description": "Only the files the host's preflight needs were written ([`crate::files::CONFIG_ONLY`]): no row, no other file."
+          },
+          "workspace": {
+            "type": "string",
+            "description": "The home workspace the to-dos come from (`vigie.home`)."
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourceFacts"
+          },
+          "tables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TableCount"
+            }
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileCopy"
+            }
+          },
+          "integrity": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Check"
+            }
+          },
+          "behaviour": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReadResult"
+            }
+          },
+          "schema": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Mismatch"
+            }
+          },
+          "workspaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Foreign"
+            }
+          },
+          "non_empty": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NonEmpty"
+            }
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Schedule": {
+        "type": "object",
+        "description": "One schedule row, as `cron list` prints one.",
+        "required": [
+          "name",
+          "schedule",
+          "action",
+          "args",
+          "enabled"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "schedule": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "args": {
+            "type": "object",
+            "description": "The action's arguments: `{source}` for `scout.scan`, else `{}`."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "created": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A `schedules` row keeps no creation time: always null."
+          },
+          "updated": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A `schedules` row keeps no update time: always null."
+          },
+          "last_run": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the last firing did (`woke: …`, `skipped: …`, `error: …`, `no handler`)."
+          },
+          "next_run": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ScoutItem": {
+        "type": "object",
+        "description": "One source switched on.",
+        "required": [
+          "source",
+          "run"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "next_scan": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The next scan its schedule fires, none while the row is absent or disabled."
+          },
+          "run": {
+            "$ref": "#/components/schemas/ScoutRun"
+          },
+          "scan_start_ts": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scan_end_ts": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ScoutPhase": {
+        "type": "string",
+        "description": "Where a scout's scans stand.",
+        "enum": [
+          "never",
+          "running",
+          "done",
+          "error",
+          "stale"
+        ]
+      },
+      "ScoutRun": {
+        "type": "object",
+        "description": "A scout's run: its last end (or the start of the one under way), what the schedule said of it, its phase.",
+        "required": [
+          "phase"
+        ],
+        "properties": {
+          "at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "phase": {
+            "$ref": "#/components/schemas/ScoutPhase"
+          }
+        }
+      },
+      "Seen": {
+        "type": "object",
+        "required": [
+          "seen"
+        ],
+        "properties": {
+          "seen": {
+            "type": "number"
+          }
+        }
+      },
+      "SeenBody": {
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      },
+      "SettingControl": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "k"
+            ],
+            "properties": {
+              "k": {
+                "type": "string",
+                "enum": [
+                  "switch"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "values",
+              "k"
+            ],
+            "properties": {
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "k": {
+                "type": "string",
+                "enum": [
+                  "enum"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "options",
+              "k"
+            ],
+            "properties": {
+              "options": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "value",
+                    "label"
+                  ],
+                  "properties": {
+                    "value": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "k": {
+                "type": "string",
+                "enum": [
+                  "submenu"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "k"
+            ],
+            "properties": {
+              "secret": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
+              },
+              "mono": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
+              },
+              "k": {
+                "type": "string",
+                "enum": [
+                  "text"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "min",
+              "k"
+            ],
+            "properties": {
+              "min": {
+                "type": "number"
+              },
+              "k": {
+                "type": "string",
+                "enum": [
+                  "number"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "k"
+            ],
+            "properties": {
+              "off": {
+                "type": "string"
+              },
+              "enforce": {
+                "type": "string",
+                "enum": [
+                  "tool"
+                ]
+              },
+              "k": {
+                "type": "string",
+                "enum": [
+                  "model"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "label",
+              "k"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "k": {
+                "type": "string",
+                "enum": [
+                  "action"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "k"
+            ],
+            "properties": {
+              "k": {
+                "type": "string",
+                "enum": [
+                  "secret"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "source",
+              "k"
+            ],
+            "properties": {
+              "source": {
+                "type": "string",
+                "enum": [
+                  "whatsapp",
+                  "imessage",
+                  "slack"
+                ]
+              },
+              "k": {
+                "type": "string",
+                "enum": [
+                  "allowlist"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "k"
+            ],
+            "properties": {
+              "k": {
+                "type": "string",
+                "enum": [
+                  "prompt"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      },
+      "SettingRemoved": {
+        "type": "object",
+        "required": [
+          "removed"
+        ],
+        "properties": {
+          "removed": {
+            "type": "string"
+          }
+        }
+      },
+      "SettingRow": {
+        "type": "object",
+        "required": [
+          "id",
+          "section",
+          "label",
+          "value",
+          "source",
+          "applies",
+          "note",
+          "control",
+          "tab",
+          "changed",
+          "visible"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "section": {
+            "type": "string",
+            "enum": [
+              "Models",
+              "Roles",
+              "Schedules",
+              "Scout",
+              "Capacity",
+              "Merge",
+              "Backup",
+              "Secrets",
+              "MCP logins",
+              "Telemetry",
+              "Vocabulary",
+              "Janitor",
+              "Upgrade",
+              "Panel",
+              "Prompts"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "applies": {
+            "type": "string",
+            "enum": [
+              "live",
+              "restart"
+            ]
+          },
+          "note": {
+            "type": "string"
+          },
+          "set": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "direct": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "draft": {
+            "type": "string"
+          },
+          "warning": {
+            "type": "string"
+          },
+          "control": {
+            "$ref": "#/components/schemas/SettingControl"
+          },
+          "default": {
+            "type": "string"
+          },
+          "unset": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "when": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "id",
+                  "is"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "is": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "id",
+                  "isNot"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "isNot": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          },
+          "env": {
+            "type": "object",
+            "required": [
+              "name",
+              "mode"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "fallback"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "toggle": {
+            "type": "object",
+            "required": [
+              "enabled",
+              "on",
+              "off"
+            ],
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "on": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "off": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "secret": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "sealed": {
+            "type": "object",
+            "required": [
+              "scope",
+              "stored",
+              "hint",
+              "setTs",
+              "rotatedTs",
+              "rotatedBy",
+              "lastReadTs",
+              "usedBy",
+              "scopeWide",
+              "refs"
+            ],
+            "properties": {
+              "scope": {
+                "type": "string",
+                "enum": [
+                  "perso",
+                  "work"
+                ]
+              },
+              "stored": {
+                "type": "boolean"
+              },
+              "hint": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "setTs": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rotatedTs": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rotatedBy": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "lastReadTs": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "usedBy": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "consumer",
+                    "via",
+                    "applies",
+                    "note",
+                    "active"
+                  ],
+                  "properties": {
+                    "consumer": {
+                      "type": "string"
+                    },
+                    "via": {
+                      "type": "string",
+                      "enum": [
+                        "header",
+                        "env",
+                        "oauth"
+                      ]
+                    },
+                    "applies": {
+                      "type": "string",
+                      "enum": [
+                        "live",
+                        "restart"
+                      ]
+                    },
+                    "note": {
+                      "type": "string"
+                    },
+                    "active": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "scopeWide": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "refs": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "key": {
+            "type": "object",
+            "required": [
+              "path",
+              "recipient",
+              "state",
+              "add"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "recipient": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "ok",
+                  "missing",
+                  "mismatch"
+                ]
+              },
+              "add": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "stdinSet": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "remove": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tab": {
+            "type": "string",
+            "enum": [
+              "sessions",
+              "automation",
+              "merge",
+              "cloud",
+              "panel",
+              "prompts"
+            ]
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "visible": {
+            "type": "boolean"
+          },
+          "prompt": {
+            "type": "object",
+            "description": "A default system prompt's row: what the editor needs besides `value` (the text that runs) and `default` (the shipped text)",
+            "required": [
+              "overridden",
+              "defaultChanged",
+              "kind",
+              "placeholders",
+              "words",
+              "required",
+              "setTs"
+            ],
+            "properties": {
+              "overridden": {
+                "type": "boolean"
+              },
+              "defaultChanged": {
+                "type": "boolean",
+                "description": "An override written against an older default than this release ships"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "template"
+                ]
+              },
+              "placeholders": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "what"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "what": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "words": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "required": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "setTs": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "channel": {
+            "type": "string",
+            "description": "The message channel the row stands for (a scout's row): the web app draws its icon beside it"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SettingRows": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/SettingRow"
+        }
+      },
+      "SourceFacts": {
+        "type": "object",
+        "description": "The snapshot the bundle carries, as its manifest and its own file say.",
+        "required": [
+          "user_version",
+          "sha256",
+          "taken_ts"
+        ],
+        "properties": {
+          "user_version": {
+            "type": "integer",
+            "description": "The snapshot's `PRAGMA user_version`."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "The SHA-256 of `state.db`, hex."
+          },
+          "taken_ts": {
+            "type": "number",
+            "description": "When the snapshot was taken, epoch seconds: the `now` of the 12 reads."
+          }
+        }
+      },
+      "SourceIcon": {
+        "type": "object",
+        "description": "A source's uploaded icon: where to fetch it, its content hash in the URL",
+        "required": [
+          "source",
+          "url"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "slack",
+              "gmail-work",
+              "gmail-perso",
+              "whatsapp",
+              "imessage"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SourceIconReset": {
+        "type": "object",
+        "required": [
+          "source",
+          "url"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "slack",
+              "gmail-work",
+              "gmail-perso",
+              "whatsapp",
+              "imessage"
+            ]
+          },
+          "url": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SourceIcons": {
+        "type": "object",
+        "required": [
+          "icons"
+        ],
+        "properties": {
+          "icons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceIcon"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "TableCount": {
+        "type": "object",
+        "description": "One table's counts: the workspace's rows in the snapshot, the rows now in Vigie, the rows skipped.",
+        "required": [
+          "table",
+          "source",
+          "imported",
+          "skipped",
+          "ok"
+        ],
+        "properties": {
+          "table": {
+            "type": "string"
+          },
+          "source": {
+            "type": "integer",
+            "description": "The home workspace's rows in the snapshot (what the rule picks)."
+          },
+          "imported": {
+            "type": "integer",
+            "description": "What Vigie's table holds of them after the import."
+          },
+          "skipped": {
+            "type": "integer",
+            "description": "Rows left out because they point at a to-do the snapshot does not hold: `imported + skipped = source`."
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Todo": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "text",
+          "source",
+          "sources",
+          "subjects",
+          "tickets",
+          "state",
+          "level",
+          "postponed_until",
+          "note",
+          "recorded_by",
+          "created_ts",
+          "state_ts",
+          "seen_ts",
+          "channel",
+          "cited_ts",
+          "band",
+          "unseen",
+          "commitment",
+          "due_ts"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "channel",
+                "msg_id",
+                "permalink",
+                "sender",
+                "msg_ts",
+                "chat"
+              ],
+              "properties": {
+                "channel": {
+                  "type": "string"
+                },
+                "msg_id": {
+                  "type": "string"
+                },
+                "permalink": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "sender": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "msg_ts": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "chat": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "subjects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tickets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One link of a todo to a host ticket: its workspace and slug, and whether the host last said it closed.",
+              "required": [
+                "workspace",
+                "slug",
+                "closed"
+              ],
+              "properties": {
+                "workspace": {
+                  "type": "string"
+                },
+                "slug": {
+                  "type": "string"
+                },
+                "closed": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "description": "The tickets it is linked to, in any workspace, oldest link first"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "new",
+              "postponed",
+              "in_progress",
+              "done",
+              "stale",
+              "ask",
+              "error",
+              "cancelled",
+              "noise"
+            ]
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "NONE"
+            ]
+          },
+          "postponed_until": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "note": {
+            "type": "string"
+          },
+          "recorded_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_ts": {
+            "type": "number"
+          },
+          "state_ts": {
+            "type": "number"
+          },
+          "seen_ts": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "channel": {
+            "type": "string",
+            "description": "the channel it came from: its first cited message's, a scan finding's cited channel, else its source"
+          },
+          "cited_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "when the message it rests on was sent (the earliest), as its citation or its message id says; null when unknown"
+          },
+          "band": {
+            "type": "string",
+            "enum": [
+              "needs",
+              "hand",
+              "later",
+              "closed"
+            ]
+          },
+          "unseen": {
+            "type": "boolean"
+          },
+          "commitment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "whom Loup's commitment to it came from: asked (he accepted what the sender asked him to take on) or made (he wrote he would do it); null when he did not commit to it",
+            "enum": [
+              "asked",
+              "made",
+              null
+            ]
+          },
+          "due_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "when the commitment is due, stated or implied by its message; null without one"
+          }
+        }
+      },
+      "TodoCounts": {
+        "type": "object",
+        "required": [
+          "band",
+          "age",
+          "source",
+          "level",
+          "state",
+          "commitment"
+        ],
+        "properties": {
+          "band": {
+            "$ref": "#/components/schemas/TodoTally"
+          },
+          "age": {
+            "$ref": "#/components/schemas/TodoTally"
+          },
+          "source": {
+            "$ref": "#/components/schemas/TodoTally"
+          },
+          "level": {
+            "$ref": "#/components/schemas/TodoTally"
+          },
+          "state": {
+            "$ref": "#/components/schemas/TodoTally"
+          },
+          "commitment": {
+            "$ref": "#/components/schemas/TodoTally"
+          }
+        }
+      },
+      "TodoLevelBody": {
+        "type": "object",
+        "required": [
+          "level"
+        ],
+        "properties": {
+          "level": {
+            "type": "string",
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "NONE"
+            ]
+          }
+        }
+      },
+      "TodoListed": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "text",
+          "source",
+          "sources",
+          "subjects",
+          "tickets",
+          "state",
+          "level",
+          "postponed_until",
+          "note",
+          "recorded_by",
+          "created_ts",
+          "state_ts",
+          "seen_ts",
+          "channel",
+          "cited_ts",
+          "band",
+          "unseen",
+          "followups",
+          "commitment",
+          "due_ts"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "channel",
+                "msg_id",
+                "permalink",
+                "sender",
+                "msg_ts",
+                "chat"
+              ],
+              "properties": {
+                "channel": {
+                  "type": "string"
+                },
+                "msg_id": {
+                  "type": "string"
+                },
+                "permalink": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "sender": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "msg_ts": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "chat": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "subjects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tickets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One link of a todo to a host ticket: its workspace and slug, and whether the host last said it closed.",
+              "required": [
+                "workspace",
+                "slug",
+                "closed"
+              ],
+              "properties": {
+                "workspace": {
+                  "type": "string"
+                },
+                "slug": {
+                  "type": "string"
+                },
+                "closed": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "description": "The tickets it is linked to, in any workspace, oldest link first"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "new",
+              "postponed",
+              "in_progress",
+              "done",
+              "stale",
+              "ask",
+              "error",
+              "cancelled",
+              "noise"
+            ]
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "NONE"
+            ]
+          },
+          "postponed_until": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "note": {
+            "type": "string"
+          },
+          "recorded_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_ts": {
+            "type": "number"
+          },
+          "state_ts": {
+            "type": "number"
+          },
+          "seen_ts": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "channel": {
+            "type": "string",
+            "description": "the channel it came from: its first cited message's, a scan finding's cited channel, else its source"
+          },
+          "cited_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "when the message it rests on was sent (the earliest), as its citation or its message id says; null when unknown"
+          },
+          "band": {
+            "type": "string",
+            "enum": [
+              "needs",
+              "hand",
+              "later",
+              "closed"
+            ]
+          },
+          "unseen": {
+            "type": "boolean"
+          },
+          "followups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Followup"
+            }
+          },
+          "commitment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "whom Loup's commitment to it came from: asked (he accepted what the sender asked him to take on) or made (he wrote he would do it); null when he did not commit to it",
+            "enum": [
+              "asked",
+              "made",
+              null
+            ]
+          },
+          "due_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "when the commitment is due, stated or implied by its message; null without one"
+          }
+        }
+      },
+      "TodoMatches": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/TodoMatchesItem"
+        }
+      },
+      "TodoMatchesItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "state",
+          "postponed_until",
+          "level"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "postponed_until": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "CRITICAL",
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "NONE"
+            ]
+          }
+        }
+      },
+      "TodoSendBody": {
+        "type": "object",
+        "required": [
+          "title",
+          "text"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "description": "`panel` unless the writer cites messages: the only source a todo with no message may have"
+          },
+          "recorded_by": {
+            "type": "string",
+            "description": "who records it; the caller's own name when absent"
+          }
+        }
+      },
+      "TodoStateBody": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "done",
+              "stale",
+              "cancelled",
+              "noise",
+              "in_progress",
+              "ask",
+              "error",
+              "new"
+            ]
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      },
+      "TodoSummary": {
+        "type": "object",
+        "required": [
+          "bands",
+          "unseen_needs"
+        ],
+        "properties": {
+          "bands": {
+            "$ref": "#/components/schemas/TodoTally"
+          },
+          "unseen_needs": {
+            "type": "integer"
+          }
+        }
+      },
+      "TodoTally": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "integer"
+        }
+      },
+      "Todos": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/TodoListed"
+        }
+      },
+      "TodosPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "counts",
+          "summary",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "$ref": "#/components/schemas/Todos"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/TodoCounts"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/TodoSummary"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What `cursor` takes to read the next page; null on the last page"
+          }
+        }
+      },
+      "UnlinkBody": {
+        "type": "object",
+        "required": [
+          "workspace",
+          "slug"
+        ],
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "slug": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "ValueBody": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "VerbBody": {
+        "type": "object",
+        "description": "The argv of a verb and what its client read.",
+        "required": [
+          "argv"
+        ],
+        "properties": {
+          "argv": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The words after `vigie`: `[\"todo\", \"add\", \"--title\", …]`."
+          },
+          "stdin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Stdin's bytes, base64-encoded; none when the client has none."
+          },
+          "voice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user's voice text, sent by Overlord with `todo reply-draft`, `followup-draft` and `followup-accept`: those\nrefuse to draft without it."
+          }
+        }
+      },
+      "VerbLeaf": {
+        "type": "object",
+        "description": "One leaf, as `GET /v1/verbs` lists it.",
+        "required": [
+          "path",
+          "options",
+          "help",
+          "access"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The words that name it, `todo add`."
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OptionView"
+            }
+          },
+          "help": {
+            "type": "string"
+          },
+          "access": {
+            "type": "string",
+            "description": "Who may run it: `any` (any session), `main` (the main session), `loup` (Loup and the service) or `local`\n(where it is typed, never for a session)."
+          }
+        }
+      },
+      "VerbRun": {
+        "type": "object",
+        "description": "What a verb printed and its exit code.",
+        "required": [
+          "code",
+          "stdout",
+          "stderr"
+        ],
+        "properties": {
+          "code": {
+            "type": "integer"
+          },
+          "stdout": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearer": []
+    }
+  ]
+}

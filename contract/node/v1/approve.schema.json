@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ApproveBody",
+  "description": "`approve`: the user approved the request, bound to the exact command's digest.",
+  "type": "object",
+  "properties": {
+    "request": {
+      "type": "string"
+    },
+    "command_sha256": {
+      "$ref": "#/$defs/Sha256"
+    }
+  },
+  "required": [
+    "request",
+    "command_sha256"
+  ],
+  "$defs": {
+    "Sha256": {
+      "description": "A SHA-256 digest: 64 lowercase hexadecimal digits.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

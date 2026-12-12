@@ -1,0 +1,379 @@
+//! Every role's prompt as the stack renderer builds it reads byte for byte what it read before parts: the fixed section,
+//! the common prompt, the merge procedure but for the main session and a documentalist, then the role's brief. The
+//! reference is the assembly the renderer replaced, kept here as the specification: each prompt the override's text or
+//! the shipped one, the worker's amendments applied over it, rendered and joined as before. It runs on a fresh
+//! workspace and on one migrated (step 87) from overrides and amendments of every kind the old tables could hold.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::collections::BTreeMap;
+
+use overlord_core::prompt_doc::{PromptDoc, Rule};
+use overlord_core::template::{Values, render};
+use overlord_db::{Db, MIGRATIONS, testdb};
+
+use crate::profile::{LEAD_PERSONALITY_PROMPT_ID, Profile};
+use crate::prompts::def;
+use crate::store::workspaces::{WorkspaceFields, init_workspace, workspace_label};
+use crate::swarm::brief::{FixedSection, PromptFields, fixed_section, prompt_values};
+use crate::swarm::brief_notice::brief_version;
+use crate::swarm::launch::{render_brief, render_session_prompt};
+use crate::swarm::parts::revisions;
+use crate::vocab::{USER_UNNAMED, vocabulary};
+
+const KEY: &str = "/test/stacks";
+const MAIN: &str = "Ada";
+
+/// One row of the amendments table the parts replaced.
+struct OldAmendment {
+    id: &'static str,
+    text: &'static str,
+    added: bool,
+}
+
+/// What a workspace held before parts: host-wide overrides by prompt id, and its amendments.
+struct Before {
+    overrides: BTreeMap<&'static str, String>,
+    amendments: Vec<OldAmendment>,
+}
+
+impl Before {
+    fn nothing() -> Before {
+        Before {
+            overrides: BTreeMap::new(),
+            amendments: Vec::new(),
+        }
+    }
+
+    fn text(&self, id: &str) -> String {
+        self.overrides
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| def(id).unwrap().default.to_owned())
+    }
+}
+
+/// A workspace whose db holds `before` in the tables step 87 reads, then runs step 87 on it.
+fn migrated(before: &Before) -> Db {
+    let db = testdb();
+    init_workspace(&db, KEY, MAIN, 0.0, &WorkspaceFields::default()).unwrap();
+    let c = db.conn();
+    c.execute_batch(
+        "DROP TABLE parts; DROP TABLE part_blocks; DROP TABLE part_rules; DROP TABLE role_stacks;
+         DROP TABLE part_revisions;
+         CREATE TABLE rule_amendments (
+             workspace TEXT NOT NULL REFERENCES workspaces(key), id TEXT NOT NULL, text TEXT NOT NULL,
+             added INTEGER NOT NULL DEFAULT 0, base_hash TEXT, told_hash TEXT, set_ts REAL NOT NULL,
+             PRIMARY KEY (workspace, id));",
+    )
+    .unwrap();
+    for (id, text) in &before.overrides {
+        c.execute(
+            "INSERT INTO prompt_overrides (id, text, default_sha, set_ts) VALUES (?, ?, 's', 1)",
+            [id, text.as_str()],
+        )
+        .unwrap();
+    }
+    for a in &before.amendments {
+        c.execute(
+            "INSERT INTO rule_amendments (workspace, id, text, added, set_ts) VALUES (?, ?, ?, ?, 2)",
+            rusqlite::params![KEY, a.id, a.text, i64::from(a.added)],
+        )
+        .unwrap();
+    }
+    (MIGRATIONS[86])(c).unwrap();
+    db
+}
+
+/// The prompt ids the old assembly read for a session, in order.
+fn old_parts(role: Profile) -> Vec<&'static str> {
+    match role {
+        Profile::Lead => vec!["common", "lead-system", LEAD_PERSONALITY_PROMPT_ID],
+        Profile::Documentalist => vec!["common", "documentalist"],
+        _ => vec!["common", "merge", role.prompt_id()],
+    }
+}
+
+/// A ruled prompt rendered as before: its doc's template filled.
+fn old_ruled(doc: &PromptDoc, values: &Values) -> String {
+    render(&doc.template(values).unwrap(), values, "the prompt").unwrap()
+}
+
+/// The worker's brief as before: its prompt with each amendment applied (a rule it reads gets its text, an added one
+/// it lacks is read after its rules by id, any other is not read).
+fn old_worker_doc(before: &Before) -> PromptDoc {
+    let mut doc = PromptDoc::parse(&before.text("worker")).unwrap();
+    let mut list: Vec<&OldAmendment> = before.amendments.iter().collect();
+    list.sort_by_key(|a| a.id);
+    for a in list {
+        if let Some(rule) = doc.rules.iter_mut().find(|r| r.id == a.id) {
+            rule.body = a.text.to_owned();
+        } else if a.added {
+            doc.rules.push(Rule {
+                id: a.id.to_owned(),
+                when: None,
+                body: a.text.to_owned(),
+                examples: Vec::new(),
+            });
+        }
+    }
+    doc
+}
+
+/// What `role`'s session named `name` read before parts: its prompt file, and its brief.
+fn old_prompt(
+    db: &Db,
+    before: &Before,
+    role: Profile,
+    name: &str,
+    instance: Option<&str>,
+) -> (String, String) {
+    let vocab = vocabulary(db, KEY).unwrap();
+    let label = workspace_label(KEY, None);
+    let fields = |instance| PromptFields {
+        key: KEY,
+        name,
+        main: MAIN,
+        workspace_label: Some(&label),
+        vocab: &vocab,
+        profile: role,
+        instance,
+    };
+    let head = prompt_values(&fields(None));
+    let own = prompt_values(&fields(instance));
+    let brief = match role {
+        Profile::Lead => {
+            let system = old_ruled(
+                &PromptDoc::parse(&before.text("lead-system")).unwrap(),
+                &own,
+            );
+            let personality = render(&before.text(LEAD_PERSONALITY_PROMPT_ID), &own, "p").unwrap();
+            format!("{}\n\n{}", system.trim_end(), personality.trim_start())
+        }
+        Profile::Worker => old_ruled(&old_worker_doc(before), &own),
+        _ => old_ruled(
+            &PromptDoc::parse(&before.text(role.prompt_id())).unwrap(),
+            &own,
+        ),
+    };
+    let parts = old_parts(role);
+    let layers: Vec<&str> = parts.iter().map(|id| def(id).unwrap().title).collect();
+    let fixed = fixed_section(&FixedSection {
+        layers: &layers,
+        conflict_to: if role == Profile::Lead {
+            vocab.user().unwrap_or(USER_UNNAMED)
+        } else {
+            MAIN
+        },
+        version: brief_version(db, KEY).unwrap(),
+    });
+    let mut text = format!(
+        "{fixed}\n{}",
+        old_ruled(&PromptDoc::parse(&before.text("common")).unwrap(), &head)
+    );
+    if parts.contains(&"merge") {
+        text.push('\n');
+        text.push_str(&old_ruled(
+            &PromptDoc::parse(&before.text("merge")).unwrap(),
+            &head,
+        ));
+    }
+    text.push('\n');
+    text.push_str(&brief);
+    (text, brief)
+}
+
+/// What `role`'s session named `name` reads now: its prompt file, and its brief.
+fn new_prompt(db: &Db, role: Profile, name: &str, instance: Option<&str>) -> (String, String) {
+    let vocab = vocabulary(db, KEY).unwrap();
+    let label = workspace_label(KEY, None);
+    let brief = render_brief(
+        db,
+        KEY,
+        role,
+        &PromptFields {
+            key: KEY,
+            name,
+            main: MAIN,
+            workspace_label: Some(&label),
+            vocab: &vocab,
+            profile: role,
+            instance,
+        },
+    )
+    .unwrap();
+    let text = render_session_prompt(
+        db,
+        KEY,
+        name,
+        role == Profile::Lead,
+        Some(role),
+        Some(&brief),
+    )
+    .unwrap();
+    (text, brief)
+}
+
+/// Each role's session: the main session is the workspace's, a reviewer holds a pool slot.
+fn sessions() -> [(Profile, &'static str, Option<&'static str>); 6] {
+    [
+        (Profile::Lead, MAIN, None),
+        (Profile::Worker, "QuietWolf", None),
+        (Profile::Documentalist, "TidyOtter", None),
+        (Profile::Reviewer, "Rev", Some("2")),
+        (Profile::Orchestrator, "Orca", None),
+        (Profile::Sweeper, "Broom", None),
+    ]
+}
+
+fn assert_same_for_every_role(db: &Db, before: &Before) {
+    for (role, name, instance) in sessions() {
+        let (old_text, old_brief) = old_prompt(db, before, role, name, instance);
+        let (new_text, new_brief) = new_prompt(db, role, name, instance);
+        assert_eq!(new_brief, old_brief, "{role}: the brief");
+        assert_eq!(new_text, old_text, "{role}: the prompt file");
+    }
+}
+
+#[test]
+fn every_roles_shipped_stack_reads_what_its_prompt_read_before_parts() {
+    let before = Before::nothing();
+    assert_same_for_every_role(&migrated(&before), &before);
+}
+
+/// An edit of one shipped TOML prompt: `edit` changes its parsed doc, the result written back as TOML.
+fn edited(id: &str, edit: impl FnOnce(&mut PromptDoc)) -> String {
+    let mut doc = PromptDoc::parse(def(id).unwrap().default).unwrap();
+    edit(&mut doc);
+    doc.to_toml().unwrap()
+}
+
+fn rule(id: &str, body: &str) -> Rule {
+    Rule {
+        id: id.to_owned(),
+        when: None,
+        body: body.to_owned(),
+        examples: Vec::new(),
+    }
+}
+
+/// Overrides of every shape the old table held (header only, rules edited, switched off, moved, added in the middle,
+/// a `when` dropped, a footer emptied, a prose text) and amendments over repo rules and added ones: after step 87 each
+/// role reads exactly what it read.
+#[test]
+fn every_role_reads_what_it_read_before_parts_after_its_overrides_and_amendments_migrate() {
+    let mut before = Before::nothing();
+    before.overrides.insert(
+        "orchestrator",
+        "[header]\ntext = \"\"\"\nYou are {{ S }}, keeper of the queue in {{ KEY }}; {{ MAIN }} decides.\n\n1. {{ PEERS_START }}\n2. Call slots in order.\n\"\"\"\n"
+            .to_owned(),
+    );
+    before.overrides.insert(
+        "merge",
+        edited("merge", |doc| {
+            doc.header = "Merging, as this workspace runs it.".into();
+            doc.rules[0].body =
+                "Only the session that opens a pull request orders its slot.".into();
+            doc.rules.remove(2);
+            doc.rules.swap(3, 5);
+            doc.rules.insert(
+                1,
+                rule("local-freeze", "Nothing merges on Fridays, {{ W }}."),
+            );
+            doc.footer = String::new();
+        }),
+    );
+    before.overrides.insert(
+        "lead-system",
+        edited("lead-system", |doc| {
+            doc.rules[1].when = None;
+            doc.rules[1].body = "Ask for the user's name once.".into();
+            doc.rules.push(rule("tea", "Offer {{ USER }} tea."));
+        }),
+    );
+    before.overrides.insert(
+        "reviewer",
+        edited("reviewer", |doc| {
+            doc.rules.retain(|r| r.id != "workspace-dir");
+            doc.rules[0].examples.clear();
+        }),
+    );
+    before.overrides.insert(
+        LEAD_PERSONALITY_PROMPT_ID,
+        "\n\nCalm and brief, {{ MAIN }}. Never fussy.\n".to_owned(),
+    );
+    before.amendments = vec![
+        OldAmendment {
+            id: "zz-ci",
+            text: "Red CI is yours to chase, {{ W }}.",
+            added: true,
+        },
+        OldAmendment {
+            id: "aa-docs",
+            text: "Docs go under docs/.",
+            added: true,
+        },
+        OldAmendment {
+            id: "memory",
+            text: "Recall before you start, {{ MAIN }}.",
+            added: false,
+        },
+        OldAmendment {
+            id: "ticket",
+            text: "A ticket rule of {{ KEY }}.",
+            added: true,
+        },
+    ];
+    let db = migrated(&before);
+    assert_same_for_every_role(&db, &before);
+    for part in [
+        "orchestrator",
+        "merge",
+        "lead-system",
+        "reviewer",
+        LEAD_PERSONALITY_PROMPT_ID,
+        "worker",
+    ] {
+        let revs = revisions(&db, KEY, part).unwrap();
+        assert_eq!(revs.len(), 1, "{part}");
+        assert_eq!(revs[0].by, "migration");
+    }
+    let left: Vec<String> = db
+        .conn()
+        .prepare("SELECT id FROM prompt_overrides")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// An amendment of a rule the repo no longer ships, which no session read before, is kept and from now on read as the
+/// workspace's own rule, last (the stranded-rule case of the study's hardening log).
+#[test]
+fn an_amendment_of_a_rule_the_repo_dropped_stays_and_is_read_last() {
+    let before = Before {
+        overrides: BTreeMap::new(),
+        amendments: vec![OldAmendment {
+            id: "retired-rule",
+            text: "Keep the changelog short, {{ MAIN }}.",
+            added: false,
+        }],
+    };
+    let db = migrated(&before);
+    let (_, brief) = new_prompt(&db, Profile::Worker, "QuietWolf", None);
+    let (_, old) = old_prompt(&db, &before, Profile::Worker, "QuietWolf", None);
+    assert!(!old.contains("retired-rule"));
+    let doc = PromptDoc::parse(def("worker").unwrap().default).unwrap();
+    let last = doc.rules.last().unwrap();
+    let at = brief.find(&format!("<rule id=\"{}\">", last.id)).unwrap();
+    let stranded = brief
+        .find("<rule id=\"retired-rule\">\nKeep the changelog short, Ada.\n</rule>")
+        .unwrap();
+    assert!(at < stranded, "{brief}");
+}

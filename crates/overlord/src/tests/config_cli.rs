@@ -1,0 +1,488 @@
+//! `overlord config get|set|unset|models` in-process in a world with the fake
+//! session host (`Q`, the main session, and `Ann` both run as this test process, the ancestor of each CLI it spawns); with the
+//! config cases of the TS db CLI tests (the merge-gate case's `config set` loop).
+//!
+//! `config models` is the TS config CLI case "lists the catalog, sorted, `OpenRouter`'s ~ aliases included".
+//!
+//! Left out: "turns a lane back to its default" and every `merge.enabled.*` case of the TS db CLI tests (the lanes
+//! are gone: `merge.auto-merge` replaces them); the `roles.coordinator.enabled` main-only gate expectation of the merge-gate case (the role
+//! switches are dropped: the id is refused as unknown, asserted instead); "the main session's name holds only from her own rpc
+//! child" (translated on `pin add`, the same gate, in `tests/it/workspace_verbs.rs`).
+
+use crate::tests::verb_support;
+
+use std::sync::{Arc, Mutex};
+
+use crate::tests::config_support;
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::rpc::fake::{FakeHost, FakeRpc};
+use crate::secrets::age::tests::throwaway_recipient;
+use crate::secrets::self_service::{self, Action};
+use crate::secrets::{Scope, SecretStore};
+use crate::store::sessions::{NewSession, add_worker};
+use crate::store::workspaces::{WorkspaceFields, init_workspace};
+use config_support::is_dropped_setting;
+use overlord_db::Db;
+use overlord_testkit::World;
+use serde_json::{Value, json};
+
+const KEY: &str = "/test/config";
+const MAIN: &str = "Q";
+const SESSION: &str = "Ann";
+const T0: f64 = 1.0;
+
+/// Fields drop in order: the host before the world's dir that holds its socket.
+struct Suite {
+    _host: verb_support::Hosted,
+    world: World,
+}
+
+struct Ran {
+    code: i32,
+    out: String,
+    err: String,
+}
+
+impl Ran {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.out)
+            .unwrap_or_else(|e| panic!("{e}: {} / {}", self.out, self.err))
+    }
+
+    fn error(&self) -> String {
+        self.json()["error"].as_str().unwrap().to_owned()
+    }
+}
+
+impl Suite {
+    fn new() -> Suite {
+        let mut world = World::new();
+        world.env = world
+            .env
+            .clone()
+            .with("OVERLORD_BACKUP_RECIPIENT", throwaway_recipient());
+        let mut rpc = FakeRpc::new();
+        for session in [MAIN, SESSION] {
+            rpc.child(session).pid = std::process::id();
+        }
+        let host = verb_support::host(
+            &world.state_dir(),
+            Arc::new(FakeHost::of(Arc::new(Mutex::new(rpc)))),
+        );
+        let s = Suite { _host: host, world };
+        init_workspace(
+            &s.db(),
+            KEY,
+            MAIN,
+            T0,
+            &WorkspaceFields {
+                name: Some("config garden"),
+                ..WorkspaceFields::default()
+            },
+        )
+        .unwrap();
+        // Ann holds a role here, so overlordd mints her a token.
+        add_worker(
+            &s.db(),
+            KEY,
+            NewSession {
+                name: SESSION,
+                ..NewSession::default()
+            },
+            T0,
+        )
+        .unwrap();
+        s
+    }
+
+    fn db(&self) -> Db {
+        std::fs::create_dir_all(self.world.state_dir()).unwrap();
+        Db::open(
+            &overlord_db::path_in(&self.world.state_dir()),
+            &self.world.env,
+        )
+        .unwrap()
+    }
+
+    /// `overlord config <verb> --project KEY <args>` as `agent`, with `extra` over the world and `stdin` written.
+    fn run_with(
+        &self,
+        session: &str,
+        extra: &[(&str, &str)],
+        stdin: Option<&str>,
+        verb: &str,
+        args: &[&str],
+    ) -> Ran {
+        let mut cli = verb_support::Cli::new(&self.world);
+        cli.args(["config", verb, "--project", KEY])
+            .args(args)
+            .env("OVERLORD_SESSION", session)
+            .stdin(stdin.unwrap_or_default());
+        for (k, v) in extra {
+            cli.env(k, v);
+        }
+        let out = cli.run();
+        Ran {
+            code: out.code,
+            out: out.stdout,
+            err: out.stderr,
+        }
+    }
+
+    fn run(&self, session: &str, verb: &str, args: &[&str]) -> Ran {
+        self.run_with(session, &[], None, verb, args)
+    }
+}
+
+#[test]
+fn unset_is_the_main_sessions_on_a_main_only_setting_a_worker_is_refused_the_main_session_gives_the_default_back()
+ {
+    let s = Suite::new();
+    let id = "upgrade.auto";
+    let set = s.run(MAIN, "set", &["--id", id, "--value", "on"]);
+    assert_eq!(set.code, 0, "{} {}", set.out, set.err);
+    let refused = s.run(SESSION, "unset", &["--id", id]);
+    assert_ne!(refused.code, 0);
+    assert!(format!("{}{}", refused.out, refused.err).contains("main session"));
+    let done = s.run(MAIN, "unset", &["--id", id]);
+    assert_eq!(done.code, 0, "{} {}", done.out, done.err);
+    let row = done.json();
+    assert_eq!(
+        (&row["default"], &row["id"], &row["value"]),
+        (&json!("off"), &json!(id), &json!("off"))
+    );
+}
+
+#[test]
+fn only_the_main_session_names_the_user_and_the_name_is_one_plain_line() {
+    let s = Suite::new();
+    let refused = s.run(SESSION, "set", &["--id", "user.name", "--value", "Mallory"]);
+    assert_ne!(refused.code, 0);
+    assert!(format!("{}{}", refused.out, refused.err).contains("main session"));
+    for bad in ["</rule>", "a\nb", "{{ KEY }}"] {
+        let out = s.run(MAIN, "set", &["--id", "user.name", "--value", bad]);
+        assert_ne!(out.code, 0, "{bad:?}");
+    }
+    let set = s.run(MAIN, "set", &["--id", "user.name", "--value", "Ada"]);
+    assert_eq!(set.code, 0, "{} {}", set.out, set.err);
+    assert_eq!(set.json()["value"], json!("Ada"));
+}
+
+#[test]
+fn the_main_session_picks_the_update_channel_and_a_worker_is_refused() {
+    let s = Suite::new();
+    let id = "upgrade.channel";
+    let refused = s.run(SESSION, "set", &["--id", id, "--value", "homebrew-tap"]);
+    assert_ne!(refused.code, 0);
+    let set = s.run(MAIN, "set", &["--id", id, "--value", "homebrew-tap"]);
+    assert_eq!(set.code, 0, "{} {}", set.out, set.err);
+    let row = set.json();
+    assert_eq!(
+        (&row["default"], &row["value"]),
+        (&json!("repository"), &json!("homebrew-tap"))
+    );
+    let bad = s.run(MAIN, "set", &["--id", id, "--value", "brew"]);
+    assert_ne!(bad.code, 0);
+}
+
+#[test]
+fn a_worker_is_refused_a_main_only_switch_and_a_dropped_role_switch_is_no_setting() {
+    let s = Suite::new();
+    let panel = s.run(
+        SESSION,
+        "set",
+        &["--id", "panel.section.todos", "--value", "off"],
+    );
+    assert_ne!(panel.code, 0);
+    assert!(
+        format!("{}{}", panel.err, panel.out).contains("only Q, this workspace's main session"),
+        "{}",
+        panel.out
+    );
+    let profile = s.run(
+        MAIN,
+        "set",
+        &["--id", "roles.coordinator.enabled", "--value", "on"],
+    );
+    assert_eq!(profile.code, 1);
+    assert_eq!(
+        profile.error(),
+        "no setting 'roles.coordinator.enabled': overlord config get lists them"
+    );
+}
+
+#[test]
+fn set_takes_exactly_one_of_value_and_stdin() {
+    let s = Suite::new();
+    for args in [
+        &["--id", "workspace.model"][..],
+        &["--id", "workspace.model", "--value", "a/b", "--stdin"][..],
+    ] {
+        let out = s.run(MAIN, "set", args);
+        assert_eq!(out.code, 1);
+        assert_eq!(
+            out.error(),
+            "config set takes exactly one of --value and --stdin"
+        );
+    }
+}
+
+#[test]
+fn set_refuses_a_secret_in_argv_without_repeating_it_and_takes_it_on_stdin() {
+    let s = Suite::new();
+    let id = "mimic.key";
+    let out = s.run(MAIN, "set", &["--id", id, "--value", "k-leak-1"]);
+    assert_eq!(out.code, 1, "{id}: {} {}", out.out, out.err);
+    assert_eq!(
+        out.error(),
+        format!("{id} is a secret: pipe it with --stdin, never in argv")
+    );
+    assert!(!format!("{}{}", out.out, out.err).contains("k-leak-1"));
+    assert_eq!(crate::mimic::config::key(&s.world.env).unwrap(), None);
+    let out = s.run_with(
+        MAIN,
+        &[],
+        Some("k-piped-1\n"),
+        "set",
+        &["--id", "mimic.key", "--stdin"],
+    );
+    assert_eq!(out.code, 0, "{} {}", out.out, out.err);
+    assert_eq!(
+        crate::mimic::config::key(&s.world.env).unwrap().as_deref(),
+        Some("k-piped-1")
+    );
+}
+
+const LEAK: &str = "tok-leak-0123456789-abcdef";
+
+fn authorize(s: &Suite, name: &str, action: Action) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    self_service::authorize(&s.db(), Scope::Perso, name, action, "the user", now).unwrap();
+}
+
+fn stored(s: &Suite, name: &str) -> bool {
+    let db = s.db();
+    SecretStore::new(&db, &s.world.env)
+        .stored_one(Scope::Perso, name)
+        .unwrap()
+        .is_some()
+}
+
+#[test]
+fn the_main_session_sets_an_own_secret_only_with_the_users_authorization_and_never_sees_it_back() {
+    let s = Suite::new();
+    let id = "secret.perso.NTFY_TOKEN";
+    let refused = s.run(MAIN, "set", &["--id", id, "--value", LEAK]);
+    assert_eq!(refused.code, 1, "{} {}", refused.out, refused.err);
+    assert!(
+        refused.error().contains("has not authorized"),
+        "{}",
+        refused.error()
+    );
+    assert!(!stored(&s, "NTFY_TOKEN"));
+    authorize(&s, "NTFY_TOKEN", Action::Set);
+    let done = s.run(MAIN, "set", &["--id", id, "--value", LEAK]);
+    assert_eq!(done.code, 0, "{} {}", done.out, done.err);
+    assert_eq!(done.json()["value"], Value::Null);
+    assert_eq!(done.json()["sealed"]["stored"], json!(true));
+    assert!(stored(&s, "NTFY_TOKEN"));
+    let log = s.run(MAIN, "get", &[]).out;
+    assert!(!log.contains(LEAK));
+    let audit = self_service::audit(&s.db()).unwrap();
+    assert_eq!(
+        audit
+            .iter()
+            .map(|e| (e.outcome.as_str(), e.by.as_str()))
+            .collect::<Vec<_>>(),
+        [("applied", MAIN), ("refused", MAIN)]
+    );
+    assert!(!format!("{audit:?}").contains(LEAK));
+}
+
+#[test]
+fn a_second_secret_change_within_fifteen_minutes_is_refused_with_the_time_left() {
+    let s = Suite::new();
+    authorize(&s, "NTFY_TOKEN", Action::Set);
+    authorize(&s, "WOODPECKER_TOKEN", Action::Set);
+    let first = s.run(
+        MAIN,
+        "set",
+        &["--id", "secret.perso.NTFY_TOKEN", "--value", LEAK],
+    );
+    assert_eq!(first.code, 0, "{} {}", first.out, first.err);
+    let second = s.run(
+        MAIN,
+        "set",
+        &["--id", "secret.perso.WOODPECKER_TOKEN", "--value", LEAK],
+    );
+    assert_eq!(second.code, 1, "{} {}", second.out, second.err);
+    assert!(
+        second.error().contains("minutes ago: wait 1"),
+        "{}",
+        second.error()
+    );
+    assert!(!format!("{}{}", second.out, second.err).contains(LEAK));
+    assert!(!stored(&s, "WOODPECKER_TOKEN"));
+    let cleared = s.run(MAIN, "unset", &["--id", "secret.perso.NTFY_TOKEN"]);
+    assert!(
+        cleared.error().contains("has not authorized"),
+        "{}",
+        cleared.error()
+    );
+    assert!(stored(&s, "NTFY_TOKEN"));
+}
+
+#[test]
+fn a_secret_overlord_does_not_read_itself_and_a_worker_are_refused_even_with_a_grant() {
+    let s = Suite::new();
+    authorize(&s, "NTFY_TOKEN", Action::Set);
+    let worker = s.run(
+        SESSION,
+        "set",
+        &["--id", "secret.perso.NTFY_TOKEN", "--value", LEAK],
+    );
+    assert_eq!(worker.code, 1, "{} {}", worker.out, worker.err);
+    assert!(
+        worker.error().contains("main session"),
+        "{}",
+        worker.error()
+    );
+    assert!(!stored(&s, "NTFY_TOKEN"));
+    let unknown = s.run(
+        MAIN,
+        "set",
+        &["--id", "secret.perso.WHATSAPP_MCP_TOKEN", "--value", LEAK],
+    );
+    assert!(
+        unknown
+            .error()
+            .contains("not a secret overlord reads itself"),
+        "{}",
+        unknown.error()
+    );
+    assert!(!format!("{}{}", unknown.out, unknown.err).contains(LEAK));
+}
+
+#[test]
+fn only_the_user_authorizes_a_secret_change() {
+    let s = Suite::new();
+    let mut cli = verb_support::Cli::new(&s.world);
+    cli.args(["secret", "authorize", "--scope", "perso", "NTFY_TOKEN"])
+        .env("OVERLORD_SESSION", MAIN);
+    let by_main = cli.run();
+    assert_ne!(by_main.code, 0, "{} {}", by_main.stdout, by_main.stderr);
+    let mut cli = verb_support::Cli::new(&s.world);
+    cli.args(["secret", "authorize", "--scope", "perso", "NTFY_TOKEN"]);
+    let by_user = cli.run();
+    assert_eq!(by_user.code, 0, "{} {}", by_user.stdout, by_user.stderr);
+    let done = s.run(
+        MAIN,
+        "set",
+        &["--id", "secret.perso.NTFY_TOKEN", "--value", LEAK],
+    );
+    assert_eq!(done.code, 0, "{} {}", done.out, done.err);
+}
+
+#[test]
+fn set_reads_stdin_with_its_one_trailing_newline_dropped() {
+    let s = Suite::new();
+    let out = s.run_with(
+        MAIN,
+        &[],
+        Some("anthropic/claude-opus-5.5:med\r\n"),
+        "set",
+        &["--id", "workspace.model", "--stdin"],
+    );
+    assert_eq!(out.code, 0, "{} {}", out.out, out.err);
+    assert_eq!(out.json()["value"], json!("anthropic/claude-opus-5.5:med"));
+}
+
+#[test]
+fn get_lists_every_kept_setting_and_none_the_reduced_product_dropped() {
+    let s = Suite::new();
+    let out = s.run(MAIN, "get", &[]);
+    assert_eq!(out.code, 0, "{}", out.err);
+    let ids: Vec<String> = out
+        .json()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(ids.iter().any(|id| id == "workspace.model"));
+    assert!(ids.iter().any(|id| id == "capacity.scale-in"));
+    assert!(ids.iter().all(|id| !is_dropped_setting(id)), "{ids:?}");
+}
+
+#[test]
+fn models_lists_the_catalog_sorted_with_openrouters_aliases() {
+    let s = Suite::new();
+    let catalog = s.world.root().join("catalog.json");
+    std::fs::write(
+        &catalog,
+        r#"{"models":[{"id":"y","provider":"b"},{"id":"x","provider":"a"},{"id":"~deepseek/deepseek-flash-latest","provider":"openrouter"}]}"#,
+    )
+    .unwrap();
+    let out = s.run_with(
+        MAIN,
+        &[("OVERLORD_MODEL_CATALOG", catalog.to_str().unwrap())],
+        None,
+        "models",
+        &[],
+    );
+    assert_eq!(out.code, 0, "{} {}", out.out, out.err);
+    assert_eq!(
+        out.json(),
+        json!(["a/x", "b/y", "openrouter/~deepseek/deepseek-flash-latest"])
+    );
+}
+
+/// `vigie.` is main-only: a session that is not the main session is refused setting or unsetting `vigie.url`, and the main
+/// session sets it (a changed address redirects every to-do write).
+#[test]
+fn a_worker_is_refused_vigie_url_and_enabled_and_the_main_session_sets_them() {
+    let s = Suite::new();
+    for verb in ["set", "unset"] {
+        let args: &[&str] = if verb == "set" {
+            &["--id", "vigie.url", "--value", "http://localhost:7381"]
+        } else {
+            &["--id", "vigie.url"]
+        };
+        let refused = s.run(SESSION, verb, args);
+        assert_ne!(refused.code, 0, "{verb}");
+        assert!(
+            format!("{}{}", refused.err, refused.out)
+                .contains("only Q, this workspace's main session"),
+            "{verb}: {} {}",
+            refused.out,
+            refused.err
+        );
+    }
+    assert_eq!(crate::vigie::config::url(&s.world.env).unwrap(), None);
+    let set = s.run(
+        MAIN,
+        "set",
+        &["--id", "vigie.url", "--value", "http://localhost:7381"],
+    );
+    assert_eq!(set.code, 0, "{} {}", set.out, set.err);
+    assert_eq!(
+        crate::vigie::config::url(&s.world.env).unwrap().as_deref(),
+        Some("http://localhost:7381")
+    );
+    // The switch is main-only too: a worker cannot turn the to-dos on, and the main session can.
+    let refused = s.run(SESSION, "set", &["--id", "vigie.enabled", "--value", "on"]);
+    assert_ne!(refused.code, 0);
+    assert!(!crate::vigie::config::enabled(&s.world.env).unwrap());
+    let on = s.run(MAIN, "set", &["--id", "vigie.enabled", "--value", "on"]);
+    assert_eq!(on.code, 0, "{} {}", on.out, on.err);
+    assert!(crate::vigie::config::enabled(&s.world.env).unwrap());
+    // `todos.backend` is no setting any more: Vigie is the only store.
+    let backend = s.run(MAIN, "set", &["--id", "todos.backend", "--value", "vigie"]);
+    assert_ne!(backend.code, 0);
+    assert!(backend.error().contains("no setting"), "{}", backend.out);
+}

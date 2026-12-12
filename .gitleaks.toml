@@ -1,0 +1,21 @@
+# gitleaks' default rules, run by .woodpecker/linux-leaks.yaml over each pull request's commits. The allowlist names
+# the exact fake values the tests and the sanitize reports hold, never a path: a real secret pasted beside them still fails.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Test vectors: invented credentials the redaction, guard, backup and webhook tests feed their code"
+regexTarget = "secret"
+regexes = [
+  '''^AKIAABCDEFGHIJKLMNOP$''',
+  '''^AGE-SECRET-KEY-1V0QYFNFNUWW3KDY0ZPRH3WRZ4VVCX8MKHZAGK5TK6R5R7AXSQAXS53VHFJ$''',
+  '''^c97b2085786b650e0a3b2e39a356402164e9249792cd7709983b9f2a83291598$''',
+  # RFC 6455's sample Sec-WebSocket-Key.
+  '''^dGhlIHNhbXBsZSBub25jZQ==$''',
+  '''^(ghp_)?abcdefghij$''',
+  '''^abc\.def\.ghi$''',
+  '''^abc123def456$''',
+  '''^ann:s3cr3t$''',
+  '''^(glpat-)?abcdef123456$''',
+  '''^abcdefgh12345$''',
+]

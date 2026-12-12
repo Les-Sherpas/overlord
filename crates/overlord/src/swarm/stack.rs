@@ -1,0 +1,586 @@
+//! A role's stack: the parts its sessions read, in order, and the one renderer that builds a session's prompt from it.
+//!
+//! The shipped stacks (the binary's default, `shipped_stack`):
+//!
+//! ```text
+//! Main session   Common → Lead System → Lead Personality
+//! Worker         Common → Merge → Worker
+//! Documentalist  Common → Documentalist
+//! Reviewer       Common → Merge → Reviewer
+//! Orchestrator   Common → Merge → Orchestrator
+//! Sweeper        Common → Merge → Sweeper
+//! ```
+//!
+//! A workspace may set its own (`role_stacks`); without a row a role reads the shipped one. A session's prompt file is
+//! the fixed section, then each part of its stack rendered with the one value set (`brief::prompt_values`), one line
+//! between two parts; a prose part reads one blank line after the part before it. The role's own parts (local to it)
+//! are its brief, written to its brief file and read back from it into the prompt file, so a session's brief is what
+//! its prompt file holds.
+//!
+//! [`check_stack`] holds a stack to its invariants: Common first and once, every part once, a part local to another
+//! role refused, the role's own parts together, a switched-off rule one its part has (never Common's identity rule),
+//! every rule id once across the stack, and nothing a template reads that the value set does not fill. Every save of a
+//! part's layer runs it for each role that reads the part ([`check_part_change`]).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use overlord_core::Error;
+use overlord_core::prompt_doc::PromptDoc;
+use overlord_core::template::{Values, render, unknown_placeholders};
+use overlord_db::Db;
+use rusqlite::OptionalExtension as _;
+use serde::{Deserialize, Serialize};
+
+use crate::profile::{LEAD_PERSONALITY_PROMPT_ID, Profile};
+use crate::swarm::brief::{PromptFields, prompt_values};
+use crate::swarm::parts::{
+    COMMON, IDENTITY_RULE, Kind, MERGE, Part, Scope, effective_doc, effective_prose, part,
+};
+
+/// One part of a role's stack, and the rules of it this role does not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Include {
+    pub part: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_rules: Vec<String>,
+}
+
+impl Include {
+    fn of(part: &str) -> Include {
+        Include {
+            part: part.to_owned(),
+            disabled_rules: Vec::new(),
+        }
+    }
+}
+
+/// The stack the binary ships for `role`: Common, the merge procedure but for the main session and a documentalist
+/// (the main session never merges, a documentalist never opens the delivery cycle), then the role's own parts.
+pub fn shipped_stack(role: Profile) -> Vec<Include> {
+    let mut stack = vec![Include::of(COMMON)];
+    match role {
+        Profile::Lead => {
+            stack.extend([
+                Include::of(Profile::Lead.prompt_id()),
+                Include::of(LEAD_PERSONALITY_PROMPT_ID),
+            ]);
+            return stack;
+        }
+        Profile::Documentalist => {}
+        Profile::Worker | Profile::Reviewer | Profile::Orchestrator | Profile::Sweeper => {
+            stack.push(Include::of(MERGE));
+        }
+    }
+    stack.push(Include::of(role.prompt_id()));
+    stack
+}
+
+/// The role a session reads the stack of: the main session's is the Lead's, a bare session's the worker's.
+pub fn role_of(main: bool, profile: Option<Profile>) -> Profile {
+    if main {
+        Profile::Lead
+    } else {
+        profile.unwrap_or(Profile::Worker)
+    }
+}
+
+/// Workspace `key`'s stack for `role`: its own when it set one, else the shipped one.
+pub fn role_stack(db: &Db, key: &str, role: Profile) -> Result<Vec<Include>, Error> {
+    let row: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT includes FROM role_stacks WHERE workspace=? AND role=?",
+            [key, role.name()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match row {
+        None => Ok(shipped_stack(role)),
+        Some(json) => serde_json::from_str(&json)
+            .map_err(|e| Error::internal(format!("role_stacks {key} {role}: {e}"))),
+    }
+}
+
+/// One part of a stack as a session reads it: its rules this role switched off already left out.
+enum Read {
+    Ruled(PromptDoc),
+    Prose(String),
+}
+
+/// The parts of `stack`, each as workspace `key` reads it; `candidate` stands in for one part's doc (a change not
+/// saved yet).
+fn read_parts(
+    db: &Db,
+    key: &str,
+    stack: &[Include],
+    candidate: Option<(&str, &Read)>,
+) -> Result<Vec<(Part, Read)>, Error> {
+    stack
+        .iter()
+        .map(|inc| {
+            let p = part(db, key, &inc.part)?;
+            let read = match candidate {
+                Some((id, Read::Ruled(doc))) if id == p.id => Read::Ruled(doc.clone()),
+                Some((id, Read::Prose(text))) if id == p.id => Read::Prose(text.clone()),
+                _ => match p.kind {
+                    Kind::Ruled => Read::Ruled(effective_doc(db, key, &p)?),
+                    Kind::Prose => Read::Prose(effective_prose(db, key, &p)?),
+                },
+            };
+            let read = match read {
+                Read::Ruled(mut doc) => {
+                    doc.rules.retain(|r| !inc.disabled_rules.contains(&r.id));
+                    Read::Ruled(doc)
+                }
+                Read::Prose(text) => Read::Prose(text),
+            };
+            Ok((p, read))
+        })
+        .collect()
+}
+
+/// The values a stack is checked with: the one value set, its session and main session stood in for.
+fn check_values(db: &Db, key: &str, role: Profile) -> Result<Values, Error> {
+    let vocab = crate::vocab::vocabulary(db, key)?;
+    Ok(prompt_values(&PromptFields {
+        key,
+        name: "Session",
+        main: "Main",
+        workspace_label: None,
+        vocab: &vocab,
+        profile: role,
+        instance: None,
+    }))
+}
+
+/// Refuse `stack` as `role`'s in workspace `key` unless it holds every invariant of the module's doc; the refusal names
+/// the rule broken and what breaks it.
+pub fn check_stack(db: &Db, key: &str, role: Profile, stack: &[Include]) -> Result<(), Error> {
+    check_with(db, key, role, stack, None)
+}
+
+fn check_with(
+    db: &Db,
+    key: &str,
+    role: Profile,
+    stack: &[Include],
+    candidate: Option<(&str, &Read)>,
+) -> Result<(), Error> {
+    if stack.first().map(|i| i.part.as_str()) != Some(COMMON) {
+        return Err(Error::refused(format!(
+            "the {role} stack must open with the common prompt: it carries the session's identity"
+        )));
+    }
+    let mut seen = BTreeSet::new();
+    for inc in stack {
+        if !seen.insert(inc.part.as_str()) {
+            return Err(Error::refused(format!(
+                "the {role} stack reads part `{}` twice",
+                inc.part
+            )));
+        }
+    }
+    let parts = read_parts(db, key, stack, candidate)?;
+    let own: Vec<usize> = parts
+        .iter()
+        .enumerate()
+        .filter(|(_, (p, _))| p.own_of(role))
+        .map(|(i, _)| i)
+        .collect();
+    if own
+        .windows(2)
+        .any(|w| w.first().map(|a| a + 1) != w.get(1).copied())
+    {
+        return Err(Error::refused(format!(
+            "the {role} stack must read its own parts together: its brief is one text"
+        )));
+    }
+    let values = check_values(db, key, role)?;
+    let names: BTreeSet<String> = values.keys().cloned().collect();
+    let mut ids: BTreeMap<String, String> = BTreeMap::new();
+    for ((p, read), inc) in parts.iter().zip(stack) {
+        if let Scope::Local(other) = p.scope
+            && other != role
+        {
+            return Err(Error::refused(format!(
+                "part `{}` is the {other}'s own: the {role} stack cannot read it",
+                p.id
+            )));
+        }
+        let shipped_ids: BTreeSet<String> = match p.kind {
+            Kind::Ruled => effective_doc(db, key, p)?
+                .rules
+                .into_iter()
+                .map(|r| r.id)
+                .collect(),
+            Kind::Prose => BTreeSet::new(),
+        };
+        for off in &inc.disabled_rules {
+            if p.id == COMMON && off == IDENTITY_RULE {
+                return Err(Error::refused(format!(
+                    "rule `{IDENTITY_RULE}` of the common prompt carries the session's identity: no role switches it off"
+                )));
+            }
+            if !shipped_ids.contains(off) {
+                return Err(Error::refused(format!(
+                    "the {role} stack switches off `{off}`, which part `{}` does not read",
+                    p.id
+                )));
+            }
+        }
+        let texts: Vec<String> = match read {
+            Read::Ruled(doc) => {
+                for r in &doc.rules {
+                    if let Some(first) = ids.insert(r.id.clone(), p.id.clone()) {
+                        return Err(Error::refused(format!(
+                            "rule `{}` is in part `{first}` and in part `{}`, both in the {role} stack: a rule id names one rule \
+                             of a session's prompt, so give one of them another id",
+                            r.id, p.id
+                        )));
+                    }
+                }
+                [doc.header.clone(), doc.footer.clone()]
+                    .into_iter()
+                    .chain(doc.rules.iter().flat_map(|r| {
+                        std::iter::once(r.body.clone())
+                            .chain(r.examples.iter().map(|e| e.text.clone()))
+                    }))
+                    .collect()
+            }
+            Read::Prose(text) => vec![text.clone()],
+        };
+        for text in texts {
+            let unknown = unknown_placeholders(&text, &names);
+            if let Some(name) = unknown.first() {
+                return Err(Error::refused(format!(
+                    "part `{}` reads {{{{ {name} }}}}, which the {role} stack does not fill",
+                    p.id
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The roles workspace `key`'s stacks read part `id` in.
+pub fn readers_of(db: &Db, key: &str, id: &str) -> Result<Vec<Profile>, Error> {
+    let mut out = Vec::new();
+    for role in Profile::ALL {
+        if role_stack(db, key, role)?.iter().any(|i| i.part == id) {
+            out.push(role);
+        }
+    }
+    Ok(out)
+}
+
+/// What a change of one part is checked as: its doc, or its prose text, as it would read once saved.
+#[derive(Debug, Clone, Copy)]
+pub enum PartChange<'a> {
+    Ruled(&'a PromptDoc),
+    Prose(&'a str),
+}
+
+/// Refuse a change of part `id` that would break the stack of a role of workspace `key` that reads it.
+pub fn check_part_change(
+    db: &Db,
+    key: &str,
+    id: &str,
+    change: PartChange<'_>,
+) -> Result<(), Error> {
+    let read = match change {
+        PartChange::Ruled(doc) => Read::Ruled(doc.clone()),
+        PartChange::Prose(text) => Read::Prose(text.to_owned()),
+    };
+    for role in readers_of(db, key, id)? {
+        check_with(
+            db,
+            key,
+            role,
+            &role_stack(db, key, role)?,
+            Some((id, &read)),
+        )?;
+    }
+    Ok(())
+}
+
+/// One part of a stack as a session reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedPart {
+    pub id: String,
+    pub title: String,
+    /// The role's own part: its brief holds it.
+    pub own: bool,
+    pub prose: bool,
+    /// Its text, filled; `None` for an own part [`render_stack`] was not asked for.
+    pub text: Option<String>,
+}
+
+/// Every part of `role`'s stack in workspace `key`, filled with `f`'s values. `with_own` false leaves the role's own
+/// parts unrendered, for a prompt file that reads them from the brief file.
+pub fn render_stack(
+    db: &Db,
+    key: &str,
+    role: Profile,
+    f: &PromptFields<'_>,
+    with_own: bool,
+) -> Result<Vec<RenderedPart>, Error> {
+    let values = prompt_values(f);
+    let mut out = Vec::new();
+    for inc in role_stack(db, key, role)? {
+        let p = part(db, key, &inc.part)?;
+        let own = p.own_of(role);
+        let what = format!("the {} prompt", p.title);
+        let text = if own && !with_own {
+            None
+        } else {
+            Some(match p.kind {
+                Kind::Ruled => {
+                    let mut doc = effective_doc(db, key, &p)?;
+                    doc.rules.retain(|r| !inc.disabled_rules.contains(&r.id));
+                    render(&doc.template(&values)?, &values, &what)?
+                }
+                Kind::Prose => render(&effective_prose(db, key, &p)?, &values, &what)?,
+            })
+        };
+        out.push(RenderedPart {
+            id: p.id,
+            title: p.title,
+            own,
+            prose: p.kind == Kind::Prose,
+            text,
+        });
+    }
+    Ok(out)
+}
+
+/// `pieces` joined one line apart; a prose piece one blank line after the piece before it, whatever the two end and
+/// start with.
+fn join(pieces: &[(&str, bool)]) -> String {
+    let mut out = String::new();
+    for (i, (text, prose)) in pieces.iter().enumerate() {
+        if i == 0 {
+            out.push_str(text);
+        } else if *prose {
+            out.truncate(out.trim_end().len());
+            out.push_str("\n\n");
+            out.push_str(text.trim_start());
+        } else {
+            out.push('\n');
+            out.push_str(text);
+        }
+    }
+    out
+}
+
+/// The role's brief: its own parts, rendered, joined. `None` when the stack has none rendered.
+pub fn brief_text(parts: &[RenderedPart]) -> Option<String> {
+    let pieces: Vec<(&str, bool)> = parts
+        .iter()
+        .filter(|p| p.own)
+        .filter_map(|p| p.text.as_deref().map(|t| (t, p.prose)))
+        .collect();
+    (!pieces.is_empty()).then(|| join(&pieces))
+}
+
+/// A session's prompt file: the fixed section, then each part of the stack, the brief in place of the role's own parts
+/// (none read without a brief).
+pub fn session_text(fixed: &str, parts: &[RenderedPart], brief: Option<&str>) -> String {
+    let mut pieces: Vec<(&str, bool)> = vec![(fixed, false)];
+    let mut brief_read = false;
+    for p in parts {
+        if p.own {
+            if let (false, Some(b)) = (brief_read, brief) {
+                pieces.push((b, false));
+            }
+            brief_read = true;
+        } else if let Some(t) = p.text.as_deref() {
+            pieces.push((t, p.prose));
+        }
+    }
+    join(&pieces)
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod tests {
+    use overlord_db::{Db, testdb};
+
+    use super::{
+        Include, PartChange, RenderedPart, brief_text, check_part_change, check_stack, readers_of,
+        role_stack, session_text, shipped_stack,
+    };
+    use crate::profile::Profile;
+    use crate::store::workspaces::{WorkspaceFields, init_workspace};
+    use crate::swarm::parts::repo_part;
+
+    const KEY: &str = "/w";
+
+    fn world() -> Db {
+        let db = testdb();
+        init_workspace(&db, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
+        db
+    }
+
+    fn ids(stack: &[Include]) -> Vec<&str> {
+        stack.iter().map(|i| i.part.as_str()).collect()
+    }
+
+    fn refusal(db: &Db, role: Profile, stack: &[Include]) -> String {
+        let e = check_stack(db, KEY, role, stack).unwrap_err();
+        assert!(e.is_refusal(), "{e:?}");
+        e.message().to_owned()
+    }
+
+    fn inc(part: &str, off: &[&str]) -> Include {
+        Include {
+            part: part.to_owned(),
+            disabled_rules: off.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn every_shipped_stack_holds_the_invariants() {
+        let db = world();
+        for role in Profile::ALL {
+            let stack = role_stack(&db, KEY, role).unwrap();
+            assert_eq!(stack, shipped_stack(role));
+            check_stack(&db, KEY, role, &stack).unwrap();
+        }
+        assert_eq!(
+            ids(&shipped_stack(Profile::Lead)),
+            ["common", "lead-system", "lead-personality"]
+        );
+        assert_eq!(
+            ids(&shipped_stack(Profile::Documentalist)),
+            ["common", "documentalist"]
+        );
+        assert_eq!(
+            ids(&shipped_stack(Profile::Sweeper)),
+            ["common", "merge", "sweeper"]
+        );
+        assert_eq!(
+            readers_of(&db, KEY, "merge").unwrap(),
+            [
+                Profile::Worker,
+                Profile::Reviewer,
+                Profile::Orchestrator,
+                Profile::Sweeper
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stack_breaking_an_invariant_is_refused_naming_it() {
+        let db = world();
+        let w = Profile::Worker;
+        assert!(
+            refusal(
+                &db,
+                w,
+                &[inc("merge", &[]), inc("common", &[]), inc("worker", &[])]
+            )
+            .contains("open with the common prompt")
+        );
+        assert!(
+            refusal(
+                &db,
+                w,
+                &[inc("common", &[]), inc("merge", &[]), inc("merge", &[])]
+            )
+            .contains("twice")
+        );
+        assert!(
+            refusal(&db, w, &[inc("common", &[]), inc("reviewer", &[])])
+                .contains("the reviewer's own")
+        );
+        assert!(
+            refusal(&db, w, &[inc("common", &["session"]), inc("worker", &[])])
+                .contains("identity")
+        );
+        assert!(
+            refusal(&db, w, &[inc("common", &[]), inc("worker", &["nope"])]).contains("`nope`")
+        );
+        assert!(
+            refusal(
+                &db,
+                Profile::Lead,
+                &[
+                    inc("common", &[]),
+                    inc("lead-system", &[]),
+                    inc("merge", &[]),
+                    inc("lead-personality", &[])
+                ]
+            )
+            .contains("own parts together")
+        );
+        check_stack(
+            &db,
+            KEY,
+            w,
+            &[inc("common", &["voice"]), inc("worker", &["memory"])],
+        )
+        .unwrap();
+    }
+
+    /// A rule id names one rule of a session's prompt: a change that gives two parts of one stack the same id is refused
+    /// for every role reading it, and a template reading a value nothing fills is refused.
+    #[test]
+    fn a_part_change_colliding_with_a_rule_of_another_part_or_reading_an_unknown_value_is_refused()
+    {
+        let db = world();
+        let mut merge = repo_part("merge").unwrap().shipped_doc().unwrap();
+        merge.rules[0].id = "ask".into();
+        let e = check_part_change(&db, KEY, "merge", PartChange::Ruled(&merge)).unwrap_err();
+        assert!(
+            e.message()
+                .contains("rule `ask` is in part `merge` and in part `worker`"),
+            "{e:?}"
+        );
+        let mut worker = repo_part("worker").unwrap().shipped_doc().unwrap();
+        worker.rules[0].body = "Ask {{ NOBODY }}.".into();
+        let e = check_part_change(&db, KEY, "worker", PartChange::Ruled(&worker)).unwrap_err();
+        assert!(e.message().contains("{{ NOBODY }}"), "{e:?}");
+        check_part_change(
+            &db,
+            KEY,
+            "lead-personality",
+            PartChange::Prose("Calm, {{ MAIN }}."),
+        )
+        .unwrap();
+    }
+
+    fn rendered(id: &str, own: bool, prose: bool, text: &str) -> RenderedPart {
+        RenderedPart {
+            id: id.into(),
+            title: id.into(),
+            own,
+            prose,
+            text: Some(text.into()),
+        }
+    }
+
+    /// Parts read one line apart, a prose part one blank line after the one before it; the brief stands in for the
+    /// role's own parts, and none are read without one.
+    #[test]
+    fn a_prompt_file_is_the_fixed_section_then_each_part_the_brief_in_place_of_the_roles_own() {
+        let parts = [
+            rendered("common", false, false, "C\n"),
+            rendered("lead-system", true, false, "S\n\n"),
+            rendered("lead-personality", true, true, "\n  P\n"),
+        ];
+        let brief = brief_text(&parts).unwrap();
+        assert_eq!(brief, "S\n\nP\n");
+        assert_eq!(
+            session_text("F\n", &parts, Some(&brief)),
+            "F\n\nC\n\nS\n\nP\n"
+        );
+        assert_eq!(session_text("F\n", &parts, None), "F\n\nC\n");
+        assert_eq!(brief_text(&parts[..1]), None);
+    }
+}

@@ -1,0 +1,68 @@
+import { ago } from "@overlord/core/time";
+import { Link } from "@tanstack/react-router";
+import { OctagonXIcon, XIcon } from "lucide-react";
+import { useRef, useState } from "react";
+import { Button, buttonVariants } from "@/components/ui/button";
+
+/**
+ * The app's one banner about the main session: drawn while no rpc child holds its home (`status.main_bound` false), so nothing
+ * gets dispatched, answered or merged. Messages between a session and the main one never raise it. "Since" is
+ * when this visit first saw the main session gone, the snapshot carrying no time for it.
+ */
+export function MainOffline({
+  home,
+  main,
+  mainWord,
+  project,
+  now,
+}: {
+  /** The page is the home, the main session's chat already: no link to it. */
+  readonly home: boolean;
+  readonly main: string;
+  /** The vocabulary's word for the main, for the link. */
+  readonly mainWord: string;
+  readonly project: string;
+  readonly now: number;
+}) {
+  const since = useRef(now);
+  const [dismissed, setDismissed] = useState(false);
+  if (dismissed) {
+    return null;
+  }
+  return (
+    <div
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-destructive-border bg-destructive-soft px-4 py-2 text-sm text-destructive"
+      role="alert"
+    >
+      <OctagonXIcon aria-hidden="true" className="size-4 shrink-0" />
+      <p className="min-w-0 flex-1 basis-60">
+        <span className="font-semibold">{main} is offline</span>
+        {now - since.current < 60_000 ? "" : `, since ${ago(since.current, now)}`}: its session
+        isn't running, so nothing gets dispatched, answered or merged.
+      </p>
+      {home ? null : (
+        <Link
+          className={buttonVariants({
+            className: "pointer-coarse:h-11",
+            size: "sm",
+            variant: "outline",
+          })}
+          search={{ project }}
+          to="/"
+        >
+          Open {mainWord}
+        </Link>
+      )}
+      <Button
+        aria-label="Dismiss the session warning"
+        className="shrink-0"
+        onClick={() => setDismissed(true)}
+        size="icon-sm"
+        title="Dismiss"
+        variant="ghost"
+      >
+        <XIcon aria-hidden="true" />
+      </Button>
+    </div>
+  );
+}

@@ -1,0 +1,163 @@
+/**
+ * One schedule's editor, in a dialog: a builder and the raw expression as two views of one text, then what the text
+ * means: a sentence, and the next fire times on the daemon's clock. Save writes the text through the schedule's own
+ * row (overlordd reschedules at once); an invalid text cannot be saved and says why beside the field. Enter saves,
+ * Escape and Cancel close without writing.
+ */
+
+import type { SettingRow } from "@overlord/api/client/types.gen";
+import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
+import { formatRun, SCHEDULE_ZONE } from "@overlord/core/schedules/cron";
+import {
+  type EditorTab,
+  type ScheduleEditorState,
+  useScheduleEditor,
+} from "@overlord/core/schedules/useCronEditor";
+import { description } from "@overlord/core/settings/rows";
+import { capitalise } from "@overlord/core/text";
+import { useId } from "react";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Callout } from "./Callout";
+import { ScheduleBuilder } from "./ScheduleBuilder";
+
+function EditorBody({
+  row,
+  project,
+  onClose,
+}: {
+  readonly row: SettingRow;
+  readonly project: string;
+  readonly onClose: () => void;
+}) {
+  const now = useNowEvery(AGE_STEP_MS);
+  const editor = useScheduleEditor({ now, onSaved: onClose, project, row });
+  const errorId = useId();
+  const canSave = editor.error === null && editor.changed && !editor.saving;
+  return (
+    <form
+      className="flex flex-col gap-4"
+      noValidate={false}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (canSave && e.currentTarget.reportValidity()) {
+          editor.save();
+        }
+      }}
+    >
+      <DialogHeader>
+        <DialogTitle>
+          Edit schedule <span className="font-mono text-[0.8125rem]">{row.label}</span>
+        </DialogTitle>
+        <DialogDescription>
+          {description(row)} Times are {SCHEDULE_ZONE}.
+        </DialogDescription>
+      </DialogHeader>
+      <Tabs onValueChange={(tab) => editor.setTab(tab as EditorTab)} value={editor.tab}>
+        <TabsList>
+          <TabsTrigger value="builder">Guided</TabsTrigger>
+          <TabsTrigger value="advanced">Advanced</TabsTrigger>
+        </TabsList>
+        <TabsContent className="pt-2" value="builder">
+          <ScheduleBuilder editor={editor} />
+        </TabsContent>
+        <TabsContent className="flex flex-col gap-1.5 pt-2" value="advanced">
+          <label className="text-muted-foreground text-xs" htmlFor={`${errorId}-text`}>
+            Cron expression
+          </label>
+          <Input
+            aria-describedby={`${errorId}-hint`}
+            aria-invalid={editor.error !== null}
+            autoCapitalize="none"
+            autoComplete="off"
+            autoCorrect="off"
+            className="font-mono"
+            id={`${errorId}-text`}
+            onChange={(e) => editor.setText(e.target.value)}
+            spellCheck={false}
+            value={editor.text}
+          />
+          <p className="text-muted-foreground text-xs" id={`${errorId}-hint`}>
+            Five fields: minute hour day month weekday. Join several schedules with “;”.
+          </p>
+        </TabsContent>
+      </Tabs>
+      <Summary editor={editor} />
+      {editor.saveError === undefined ? null : (
+        <Callout title="Not saved" tone="fault">
+          {editor.saveError}
+        </Callout>
+      )}
+      <DialogFooter>
+        <Button onClick={onClose} type="button" variant="outline">
+          Cancel
+        </Button>
+        <Button disabled={!canSave} type="submit">
+          {editor.saving ? "Saving…" : "Save"}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+/** What the text means: its sentence, or why it is refused, and when it fires next. */
+function Summary({ editor }: { readonly editor: ScheduleEditorState }) {
+  const now = useNowEvery(AGE_STEP_MS);
+  return (
+    <section
+      aria-label="What it means"
+      className="flex flex-col gap-2 rounded-lg border bg-muted/40 p-3"
+    >
+      <p
+        aria-live="polite"
+        className="font-medium text-sm [overflow-wrap:break-word]"
+        role="status"
+      >
+        {editor.error ?? editor.sentence ?? editor.text}
+      </p>
+      {editor.error === null ? (
+        <>
+          <h3 className="font-medium text-muted-foreground text-xs">Next runs</h3>
+          {editor.never ? (
+            <p className="text-muted-foreground text-sm">Never: no date matches this schedule.</p>
+          ) : (
+            <ol className="gap-x-6 text-sm tabular-nums sm:columns-2">
+              {editor.runs.map((run) => (
+                <li key={run}>{capitalise(formatRun(run, now))}</li>
+              ))}
+            </ol>
+          )}
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+export function ScheduleEditor({
+  row,
+  project,
+  open,
+  onOpenChange,
+}: {
+  readonly row: SettingRow;
+  readonly project: string;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}) {
+  return (
+    <Dialog onOpenChange={onOpenChange} open={open}>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[34rem]">
+        <EditorBody onClose={() => onOpenChange(false)} project={project} row={row} />
+      </DialogContent>
+    </Dialog>
+  );
+}

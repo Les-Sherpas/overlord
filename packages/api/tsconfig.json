@@ -1,0 +1,7 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": { "types": [] },
+  "include": ["src"],
+  "exclude": ["src/client"],
+  "references": [{ "path": "./tsconfig.client.json" }]
+}

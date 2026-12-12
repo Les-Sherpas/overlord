@@ -1,0 +1,23 @@
+#!/bin/sh
+# Debian postinst of the overlord package. Creates the service user when the host has none (the host's configuration
+# normally made it already), makes the upgrade unit's directory (root's /var/lib/overlord-upgrade, whose queue/ alone is
+# overlord's to write), reloads systemd, enables the upgrade request watch (overlord-upgrade.path, which starts the root
+# overlord-upgrade.service the web app's Upgrade now asks for), and restarts a running daemon on an upgrade ($2 is the
+# version being replaced). A first install enables and starts no daemon: the host does that.
+set -e
+
+if [ "$1" = configure ]; then
+  if ! getent passwd overlord >/dev/null; then
+    adduser --system --group --home /var/lib/overlord --shell /bin/bash --quiet overlord
+  fi
+  install -d -o root -g root -m 0755 /var/lib/overlord-upgrade
+  install -d -o overlord -g overlord -m 0755 /var/lib/overlord-upgrade/queue
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable --now overlord-upgrade.path
+    if [ -n "$2" ]; then
+      systemctl try-restart overlord.service \
+        || echo "overlord: the daemon did not restart on $2's replacement; see journalctl -u overlord" >&2
+    fi
+  fi
+fi

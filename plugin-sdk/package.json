@@ -1,0 +1,15 @@
+{
+  "name": "@overlord/plugin-sdk",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Client, generated types, grant rules and test fake for Overlord plugins (contract 1.4).",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./grants": "./src/grants.ts",
+    "./testing": "./src/testing/fakeHost.ts",
+    "./schema/bridge.schema.json": "./schema/bridge.schema.json",
+    "./schema/manifest.schema.json": "./schema/manifest.schema.json"
+  }
+}

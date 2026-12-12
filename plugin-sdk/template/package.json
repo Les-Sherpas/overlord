@@ -1,0 +1,15 @@
+{
+  "name": "my-plugin",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test",
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@overlord/plugin-sdk": "file:../",
+    "@types/bun": "1.4.5",
+    "typescript": "7.0.2"
+  }
+}

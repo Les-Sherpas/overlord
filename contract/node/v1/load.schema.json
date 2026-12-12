@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LoadBody",
+  "description": "`load`: the node's heartbeat.",
+  "type": "object",
+  "properties": {
+    "sessions": {
+      "description": "The sessions whose child runs now, by name.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "load_average": {
+      "description": "The one-minute load average.",
+      "type": "number",
+      "format": "double"
+    },
+    "memory_free_bytes": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "disk_free_bytes": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "queue_len": {
+      "description": "Spawns waiting to start.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "sessions",
+    "load_average",
+    "memory_free_bytes",
+    "disk_free_bytes",
+    "queue_len"
+  ]
+}

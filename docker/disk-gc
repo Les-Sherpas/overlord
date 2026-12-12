@@ -1,0 +1,88 @@
+#!/bin/bash
+# Keeps Colima's Docker data disk from filling. Run every 15 minutes by launchd (docker/launchd/com.overlord.disk-gc.plist).
+#
+# Cargo target directories (identified by the CACHEDIR.TAG cargo writes in them) under the overlord home volume are the
+# bulk of the growth, so they are the first thing removed; they only cost a rebuild.
+#
+#   every run         targets idle for STALE_DAYS days, build cache older than 72h
+#   disk >= SOFT %    targets idle for more than 60 minutes, all build cache
+#   disk >= HARD %    every target (a build running in one fails and starts again), dangling images
+#
+# Limits: a target is idle when none of its files changed in that time, so a step that writes nothing for longer than
+# the idle time (an hour at the soft cap) counts as idle; only targets at most four levels below ~/.cache and
+# ~/.herdr/worktrees are found. Nothing else is pruned: no tagged image and no volume, which belong to other stacks
+# on the same Docker daemon and to this one while it is down.
+set -u
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+export DOCKER_HOST="${DOCKER_HOST:-unix://$HOME/.colima/default/docker.sock}"
+
+C=${OVERLORD_CONTAINER:-overlord-overlord-1}
+STALE_DAYS=${STALE_DAYS:-3}
+SOFT=${SOFT:-70}
+HARD=${HARD:-85}
+
+log() { echo "$(date '+%F %T') $*"; }
+
+LOCK=/tmp/overlord-disk-gc.lock
+if ! mkdir "$LOCK" 2>/dev/null; then
+  # A previous run that died leaves its lock behind; ignore one older than an hour.
+  if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then rmdir "$LOCK" && mkdir "$LOCK" || exit 0; else exit 0; fi
+fi
+trap 'rmdir "$LOCK"' EXIT
+
+used() {
+  local p
+  p=$(docker exec "$C" df -P /home/overlord 2>/dev/null | awk 'NR==2{print $5+0}')
+  [ -n "$p" ] || p=$(colima ssh -- df -P /var/lib/docker 2>/dev/null | awk 'END{print $5+0}')
+  echo "$p"
+}
+
+# prune_targets MINUTES: remove cargo target dirs whose newest file is older than MINUTES; 0 removes all of them.
+prune_targets() {
+  docker exec "$C" sh -c '
+    min=$1
+    find /home/overlord/.cache /home/overlord/.herdr/worktrees -maxdepth 4 -type d \( -name target -o -name "*-target" \) -prune -print 2>/dev/null |
+    while IFS= read -r d; do
+      [ -e "$d/CACHEDIR.TAG" ] || continue
+      if [ "$min" -gt 0 ] && [ -n "$(find "$d" -type f -mmin "-$min" -print -quit 2>/dev/null)" ]; then continue; fi
+      echo "removed $d ($(du -sk "$d" 2>/dev/null | cut -f1) KB)"
+      rm -rf "$d"
+    done' sh "$1" || log "docker exec failed: the cargo targets were not pruned"
+}
+
+# Nothing to prune inside a container that is down; the disk it left behind is only build cache then.
+if [ "$(docker inspect -f '{{.State.Running}}' "$C" 2>/dev/null)" != true ]; then
+  log "$C is not running: pruning build cache only"
+  docker builder prune -f --filter until=72h >/dev/null 2>&1
+  exit 0
+fi
+
+before=$(used)
+if [ -z "$before" ] || [ "$before" -eq 0 ]; then
+  log "cannot read the Docker disk usage (is colima up?)"
+  exit 1
+fi
+
+prune_targets $((STALE_DAYS * 1440))
+docker builder prune -f --filter until=72h >/dev/null 2>&1
+
+pct=$(used)
+pct=${pct:-0}
+if [ "$pct" -ge "$SOFT" ]; then
+  log "disk at ${pct}% (soft cap ${SOFT}%): removing idle targets and all build cache"
+  prune_targets 60
+  docker builder prune -af >/dev/null 2>&1
+  pct=$(used)
+  pct=${pct:-0}
+fi
+if [ "$pct" -ge "$HARD" ]; then
+  log "disk at ${pct}% (hard cap ${HARD}%): removing every target and dangling images"
+  prune_targets 0
+  docker image prune -f >/dev/null 2>&1
+  pct=$(used)
+  pct=${pct:-0}
+  [ "$pct" -ge "$HARD" ] && log "WARNING: still at ${pct}% after the hard cap cleanup; something other than build output is filling the disk"
+fi
+
+after=$(used)
+log "disk ${before}% -> ${after}%"

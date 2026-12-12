@@ -1,0 +1,10 @@
+[Unit]
+Description=Overlord upgrade request from the web app's Upgrade now
+Documentation=https://github.com/Les-Sherpas/overlord
+
+[Path]
+PathExists=/var/lib/overlord-upgrade/queue/request
+Unit=overlord-upgrade.service
+
+[Install]
+WantedBy=paths.target

@@ -1,0 +1,142 @@
+import {
+  DELIVERY_SAID,
+  DELIVERY_SHORT,
+  DELIVERY_WORDS,
+  type Delivery,
+} from "@overlord/core/chat/delivery";
+import { cn } from "cn";
+import {
+  ClockIcon,
+  CornerDownRightIcon,
+  InfoIcon,
+  PlayIcon,
+  SquareIcon,
+  TriangleAlertIcon,
+} from "lucide-react";
+import type { ReactNode } from "react";
+import { Kbd } from "./ComposerHint";
+import { CTRL } from "./keys";
+
+const DESTINATION_ICON = {
+  queue: ClockIcon,
+  steer: CornerDownRightIcon,
+  stop: SquareIcon,
+} as const;
+
+const LINE = "flex min-w-0 items-center gap-2 px-1 pt-1.5 text-xs text-muted-foreground";
+
+/**
+ * The one line under the bar, its words a live region that stays mounted so a screen reader hears each change. In order: a
+ * failure (`role=alert`, with Dismiss; a message that did not go stays in the box, so Enter sends it again), else why
+ * nothing can be sent, that an image is still being prepared, or that a stop is armed, else what Enter will do: the
+ * destination in words, `Ctrl+Enter`'s inversion and `Esc` twice, with the editor's other keys on the right where there
+ * is room. On a touch screen Enter is a new line and the button sends (`composerKeys.ts`): the line says what sending
+ * does while a turn runs, and is not drawn while idle, when the button's arrow says it all.
+ */
+export function Underline({
+  armLine,
+  disabled,
+  error,
+  holding,
+  id,
+  idleKeys,
+  onDismiss,
+  route,
+}: {
+  /** What a first stop press waits for; null when none is armed. */
+  readonly armLine: string | null;
+  /** Why nothing can be sent now; null when it can. */
+  readonly disabled: string | null;
+  /** A refusal of a send or an attach, under the box. */
+  readonly error: string | null;
+  /** Why a prompt with an image or file in the making waits; null when nothing does. */
+  readonly holding: string | null;
+  /** The box describes itself by this line (`aria-describedby`). */
+  readonly id: string;
+  /** The editor's other keys, drawn on the idle line's right. */
+  readonly idleKeys: ReactNode;
+  readonly onDismiss: () => void;
+  /** The checked destination while a turn runs; null when idle. */
+  readonly route: Delivery | null;
+}) {
+  const notice = disabled ?? armLine ?? holding;
+  const Icon = route === null ? PlayIcon : DESTINATION_ICON[route];
+  if (error !== null) {
+    return (
+      <div className={LINE} id={id}>
+        <span className="flex min-w-0 flex-1 items-center gap-1.5 text-destructive" role="alert">
+          <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          {/* A phone has no tooltip: there the reason wraps on up to two lines. */}
+          <span
+            className="min-w-0 truncate pointer-coarse:line-clamp-2 pointer-coarse:break-words pointer-coarse:whitespace-normal"
+            title={error}
+          >
+            {error}
+          </span>
+        </span>
+        <button
+          className="h-5.5 shrink-0 rounded-sm bg-card px-1.75 text-[11.5px] font-medium whitespace-nowrap text-foreground ring-1 ring-border ring-inset hover:bg-muted pointer-coarse:h-11"
+          onClick={onDismiss}
+          type="button"
+        >
+          Dismiss
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className={cn(LINE, notice === null && route === null && "pointer-coarse:hidden")} id={id}>
+      {/* Mounted before it speaks, so a screen reader announces each change: the destination, a held send, a stop. */}
+      <span className="flex min-w-0 items-center gap-1.5" role="status">
+        {notice !== null ? (
+          <>
+            <InfoIcon aria-hidden="true" className="size-3.5 shrink-0" />
+            <span className={disabled === null ? "truncate" : "truncate text-warn"}>{notice}</span>
+          </>
+        ) : (
+          <>
+            <Icon aria-hidden="true" className="size-3.5 shrink-0" />
+            {route === null ? (
+              <span className="truncate">
+                Enter starts <b className="font-semibold text-foreground">a new turn</b>
+              </span>
+            ) : (
+              <span className="truncate pointer-coarse:whitespace-normal">
+                {/* Enter is a new line on touch: there the line says what the button's send does, in full, on as
+                    many lines as it takes. */}
+                <span className="pointer-coarse:hidden">Enter </span>
+                <span className="hidden pointer-coarse:inline">Sending </span>
+                <b className="font-semibold text-foreground">
+                  <span className="pointer-fine:@max-[470px]:hidden">{DELIVERY_SAID[route]}</span>
+                  <span className="hidden pointer-fine:@max-[470px]:inline">
+                    {DELIVERY_SHORT[route]}
+                  </span>
+                </b>
+                <span className="sr-only">{` (${DELIVERY_WORDS[route]})`}</span>
+              </span>
+            )}
+          </>
+        )}
+      </span>
+      <span className="flex-1" />
+      {notice !== null ? null : (
+        <span
+          className={cn(
+            "flex shrink-0 items-center gap-1 text-subtle-foreground @max-[470px]:hidden",
+            // A running turn's sentence says where Enter goes; its key legend waits until the line has room for both.
+            route !== null && "@max-[640px]:hidden",
+          )}
+        >
+          {route === null ? (
+            idleKeys
+          ) : (
+            <>
+              <Kbd>{CTRL}Enter</Kbd> {route === "queue" ? "steers instead" : "queues instead"}
+              <span aria-hidden="true">·</span> <Kbd>Esc</Kbd> twice stops
+            </>
+          )}
+        </span>
+      )}
+    </div>
+  );
+}

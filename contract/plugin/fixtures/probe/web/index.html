@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Probe</title>
+    <style>
+      main {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        padding: 16px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      h2 {
+        margin: 0 0 6px;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.025em;
+        text-transform: uppercase;
+        color: var(--muted-foreground);
+      }
+      section {
+        padding: 12px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--muted);
+      }
+      pre {
+        margin: 0;
+        white-space: pre-wrap;
+        font-family: var(--font-mono);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Probe plugin</h1>
+      <section>
+        <h2>sessions.list (sessions.read, allowed)</h2>
+        <pre id="sessions">waiting for the host…</pre>
+      </section>
+      <section>
+        <h2>tickets.list (tickets.read, not declared)</h2>
+        <pre id="tickets">waiting for the host…</pre>
+      </section>
+      <section>
+        <h2>subscribe sessions, plugin (allowed)</h2>
+        <pre id="subscribe-ok">waiting for the host…</pre>
+      </section>
+      <section>
+        <h2>subscribe artifacts (artifacts.read, not declared)</h2>
+        <pre id="subscribe-denied">waiting for the host…</pre>
+      </section>
+      <section>
+        <h2>storage: written, then read back</h2>
+        <pre id="storage">waiting for the host…</pre>
+      </section>
+      <section>
+        <h2>settings.get, and the changes heard (plugin topic)</h2>
+        <pre id="settings">waiting for the host…</pre>
+        <pre id="heard">no change heard yet</pre>
+      </section>
+    </main>
+    <script defer src="main.js"></script>
+  </body>
+</html>

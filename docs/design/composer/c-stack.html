@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Proposal C · The stack — composer redesign</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="base.css">
+<style>
+/* ===== Proposal C: the stack. The running turn, the queued messages and the box are one card. ===== */
+
+.c-room { position: relative; width: min(calc(var(--measure) + 3rem), 100%); margin: 0 auto; container-type: inline-size; }
+
+.card {
+  position: relative;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--card);
+  box-shadow: var(--elevation-1);
+  transition: border-color var(--motion-duration) var(--ease-out), box-shadow var(--motion-duration) var(--ease-out);
+}
+.card.error { border-color: var(--danger-border); }
+
+/* -- rows above the editor: each one is exactly what will happen, in order -- */
+.rows { display: flex; flex-direction: column; }
+.row {
+  display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 6px 4px 10px;
+  font-size: 13px; border-bottom: 1px solid var(--border-faint);
+  animation: rowin var(--motion-duration) var(--ease-out) both;
+}
+@keyframes rowin { from { opacity: 0; transform: translateY(-3px); } }
+.row:last-of-type { border-bottom: 0; }
+.row .lead { display: inline-flex; align-items: center; gap: 6px; flex: none; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; text-transform: lowercase; color: var(--muted-foreground); }
+.row .lead .ic { width: 13px; height: 13px; }
+.row .lead .orn { font-variant-numeric: tabular-nums; }
+.row .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--foreground); }
+.row .end { display: flex; align-items: center; gap: 4px; flex: none; }
+.row .end .t { font-size: 11px; color: var(--subtle-foreground); font-variant-numeric: tabular-nums; }
+.row .acts { display: flex; gap: 0; opacity: 0; transition: opacity var(--motion-fast) var(--ease-out); }
+.row:hover .acts, .row:focus-within .acts { opacity: 1; }
+.row .acts .iconbtn { width: 26px; height: 26px; }
+.row.sent .txt { color: var(--muted-foreground); }
+.row.sent .lead { color: var(--ok); }
+.row.sent .lead .ic { color: var(--ok); }
+.row.sending .txt { color: var(--muted-foreground); }
+.row.pop { animation: rowout var(--motion-fast) var(--ease-move) both; }
+@keyframes rowout { to { opacity: 0; transform: translateY(-4px); } }
+
+/* the running turn's row: the one the box's next action touches */
+.row.run { background: color-mix(in srgb, var(--accent) 40%, transparent); }
+.row.run .lead { color: var(--accent-foreground); }
+.row.run .lead .ic { color: var(--accent-foreground); }
+.row.run .bottom { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted-foreground); white-space: nowrap; }
+.row.run .bottom .tick { width: 6px; height: 6px; border-radius: 50%; background: var(--ok-core); }
+.row.run .last { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--foreground); }
+.row.run.done { background: color-mix(in srgb, var(--ok-soft) 55%, transparent); }
+.row.run.done .lead { color: var(--ok); }
+.row.run.done .lead .ic { color: var(--ok); }
+.row.run.done .bottom .tick { background: var(--ok-core); }
+
+/* the fold when more than two wait */
+.row.more { color: var(--muted-foreground); font-size: 12px; cursor: pointer; }
+.row.more .lead { text-transform: none; font-weight: 400; letter-spacing: 0; }
+.row.more .lead .ic { width: 12px; height: 12px; transition: rotate var(--motion-duration) var(--ease-out); }
+.row.more[aria-expanded="true"] .lead .ic { rotate: 180deg; }
+
+/* -- the editor -- */
+.ed { padding: 2px 0 0; }
+.ed .ed-in {
+  min-height: 42px; max-height: 220px; overflow-y: auto; padding: 10px 14px 2px;
+  font-size: var(--chat-text); line-height: var(--chat-leading); outline: none;
+  overflow-wrap: anywhere; white-space: pre-wrap;
+}
+.ed .ed-in:empty::before { content: attr(data-placeholder); color: var(--subtle-foreground); }
+.tchip { display: inline-flex; align-items: baseline; gap: 3px; padding: 0 5px; margin: 0 1px; border-radius: 5px; font-size: 0.92em; vertical-align: baseline; }
+.tchip .ic { width: 0.78em; height: 0.78em; align-self: center; color: var(--ink); }
+.tchip-file, .tchip-folder { background: var(--muted); --ink: var(--muted-foreground); box-shadow: 0 0 0 1px var(--border) inset; }
+.tchip-skill { background: var(--info-soft); --ink: var(--info); box-shadow: 0 0 0 1px var(--info-border) inset; }
+.tchip-task { background: var(--accent); --ink: var(--accent-foreground); box-shadow: 0 0 0 1px var(--accent-border) inset; }
+.tchip-command { background: var(--muted); --ink: var(--foreground); font-family: var(--font-mono); font-size: 0.85em; box-shadow: 0 0 0 1px var(--border) inset; }
+
+/* attachments in the card */
+.c-att { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px 0; }
+.thumbs { display: flex; flex-wrap: wrap; gap: 6px; }
+.thumbs .thumb { position: relative; width: 52px; height: 52px; border-radius: 7px; overflow: hidden; box-shadow: 0 0 0 1px color-mix(in srgb, var(--foreground) 12%, transparent); }
+.thumbs img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb .x { position: absolute; top: 2px; right: 2px; width: 17px; height: 17px; border-radius: 4px; background: var(--card); color: var(--foreground); display: grid; place-items: center; box-shadow: var(--elevation-1); }
+.thumb .x .ic { width: 10px; height: 10px; }
+.thumb .veil { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--card) 55%, transparent); }
+.thumb .veil .ic { width: 16px; height: 16px; color: var(--foreground); }
+.thumb.bad { box-shadow: 0 0 0 2px var(--danger-border); }
+.thumb.bad img { opacity: 0.5; }
+.thumb .retry { position: absolute; inset: auto 3px 3px; height: 18px; border-radius: 4px; background: var(--danger-soft); color: var(--destructive); font-size: 10px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 2px; }
+.thumb .retry .ic { width: 10px; height: 10px; }
+.files { display: flex; flex-wrap: wrap; gap: 6px; }
+.fchip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 3px 0 7px; border-radius: 5px; background: var(--muted); font-size: 12px; max-width: 100%; }
+.fchip .ic { width: 12px; height: 12px; color: var(--muted-foreground); }
+.fchip .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fchip .sz { color: var(--muted-foreground); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.fchip .x { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 3px; color: var(--muted-foreground); }
+.fchip .x .ic { width: 11px; height: 11px; }
+
+/* -- the bar: Enter's destination is one segmented control; the buttons are icons -- */
+.c-bar { display: flex; align-items: center; gap: 2px; padding: 3px 6px 6px; }
+.c-bar .spring { flex: 1; min-width: 6px; }
+.tb { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 6px; color: var(--muted-foreground); flex: none; }
+.tb:hover { background: var(--muted); color: var(--foreground); }
+.tb:disabled { opacity: 0.5; cursor: default; }
+.tb .ic { width: 16px; height: 16px; }
+.tb[aria-expanded="true"] { background: var(--muted); color: var(--foreground); }
+.tb-model { display: inline-flex; align-items: center; gap: 5px; height: 30px; max-width: 160px; padding: 0 6px; border-radius: 6px; font-size: 11.5px; color: var(--muted-foreground); }
+.tb-model:hover { background: var(--muted); color: var(--foreground); }
+.tb-model .ic { width: 13px; height: 13px; }
+.tb-model .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.seg { display: inline-flex; align-items: center; gap: 1px; padding: 2px; border-radius: 8px; background: var(--muted); flex: none; }
+.seg .s {
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border-radius: 6px;
+  font-size: 12px; font-weight: 500; color: var(--muted-foreground); white-space: nowrap;
+}
+.seg .s .ic { width: 12.5px; height: 12.5px; }
+.seg .s .n { display: inline-grid; place-items: center; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 9999px; background: color-mix(in srgb, var(--foreground) 8%, transparent); font-size: 10px; font-variant-numeric: tabular-nums; }
+.seg .s:hover { color: var(--foreground); }
+.seg .s[aria-checked="true"] { background: var(--card); color: var(--foreground); box-shadow: var(--elevation-1), 0 0 0 1px color-mix(in srgb, var(--foreground) 8%, transparent); }
+.seg .s[aria-checked="true"] .ic { color: var(--accent-foreground); }
+.seg.idle .s:not([aria-checked="true"]) { display: none; }
+.seg-row { margin-right: 6px; }
+
+.c-send {
+  display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 9999px;
+  background: var(--primary); color: var(--primary-foreground); flex: none;
+  transition: background var(--motion-fast) var(--ease-out);
+}
+.c-send:hover { background: color-mix(in srgb, var(--primary) 88%, var(--foreground)); }
+.c-send:disabled { background: var(--muted); color: var(--subtle-foreground); cursor: default; }
+.c-send .ic { width: 16px; height: 16px; }
+.c-send.queue { background: var(--card); color: var(--foreground); box-shadow: 0 0 0 1px var(--border-strong) inset; }
+.c-send.queue:hover { background: var(--muted); }
+
+/* the sentence under the card: what Enter does, and the way to the other destinations */
+.c-said { padding: 7px 3px 0; font-size: 12px; color: var(--muted-foreground); }
+.c-said .line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.c-said .line .ic { width: 12.5px; height: 12.5px; flex: none; }
+.c-said .line .what { color: var(--foreground); font-weight: 600; white-space: nowrap; }
+.c-said .line .then { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-said .line .then .short { display: none; }
+.c-said kbd { font: 500 10.5px/1 var(--font-mono); padding: 2px 4px; border-radius: 3px; background: var(--muted); color: var(--muted-foreground); box-shadow: 0 0 0 1px var(--border-faint) inset; }
+.c-said .err { display: flex; flex: 1; align-items: center; gap: 5px; color: var(--destructive); min-width: 0; }
+.c-said .err .ic { width: 13px; height: 13px; flex: none; }
+.c-said .err .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-said .err .btnxs { flex: none; height: 22px; padding: 0 7px; border-radius: 5px; font-size: 11.5px; font-weight: 500; background: var(--card); color: var(--foreground); box-shadow: 0 0 0 1px var(--border) inset; margin-left: 6px; }
+
+/* popovers */
+.c-pop {
+  position: absolute; z-index: 20; background: var(--popover); color: var(--popover-foreground);
+  border-radius: 10px; padding: 5px;
+  box-shadow: var(--elevation-2), 0 0 0 1px color-mix(in srgb, var(--foreground) 8%, transparent);
+  animation: cpop var(--motion-duration) var(--ease-out) both;
+}
+@keyframes cpop { from { opacity: 0; transform: translateY(4px); } }
+.c-pop.model { bottom: calc(100% - 40px); left: 6px; width: min(330px, calc(100% - 12px)); }
+.c-pop.attach { bottom: calc(100% - 40px); left: 6px; width: min(280px, calc(100% - 12px)); }
+.c-pop.more { bottom: calc(100% - 40px); left: 40px; width: min(260px, calc(100% - 12px)); }
+.c-pop.comp { bottom: calc(100% - 46px); left: 6px; width: min(420px, 100%); }
+.poph { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.025em; text-transform: uppercase; color: var(--muted-foreground); }
+.poph kbd { font: 500 10px/1 var(--font-mono); padding: 2px 4px; border-radius: 3px; background: var(--muted); text-transform: none; letter-spacing: 0; }
+.pitem { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; padding: 4px 8px; border-radius: 6px; font-size: 13px; }
+.pitem:hover, .pitem.hl { background: var(--accent); color: var(--accent-foreground); }
+.pitem .ic { width: 15px; height: 15px; color: var(--muted-foreground); flex: none; }
+.pitem.hl .ic { color: var(--accent-foreground); }
+.pitem .d { margin-left: auto; font-size: 11px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 55%; }
+.pitem.hl .d { color: inherit; opacity: 0.8; }
+.pitem .mono { font-family: var(--font-mono); font-size: 12px; }
+.psep { height: 1px; margin: 4px 6px; background: var(--border-faint); }
+.psearch { display: flex; align-items: center; gap: 7px; margin: 2px 4px 5px; height: 28px; padding: 0 8px; border-radius: 6px; box-shadow: 0 0 0 1px var(--border) inset; color: var(--subtle-foreground); font-size: 12.5px; }
+.psearch .ic { width: 13px; height: 13px; }
+.pmodelrow { display: flex; align-items: baseline; gap: 7px; width: 100%; padding: 5px 8px; border-radius: 6px; font-size: 13px; }
+.pmodelrow:hover, .pmodelrow.hl { background: var(--accent); color: var(--accent-foreground); }
+.pmodelrow .rf { font: 400 11px/1 var(--font-mono); color: var(--muted-foreground); }
+.pmodelrow .cur { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: var(--muted-foreground); }
+.pmodelrow .cur .ic { width: 11px; height: 11px; }
+.pthink { display: flex; align-items: center; gap: 8px; padding: 5px 8px; font-size: 12.5px; }
+.pseg { display: inline-flex; gap: 1px; margin-left: auto; padding: 2px; border-radius: 6px; background: var(--muted); }
+.pseg span { padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 500; color: var(--muted-foreground); }
+.pseg .on { background: var(--card); color: var(--foreground); box-shadow: var(--elevation-1); }
+
+/* notice rows inside the card */
+.c-notice { display: flex; align-items: center; gap: 8px; padding: 8px 10px; font-size: 12px; border-bottom: 1px solid var(--border-faint); }
+.c-notice.info { color: var(--muted-foreground); }
+.c-notice.bad { background: var(--danger-soft); color: var(--destructive); }
+.c-notice .ic { width: 14px; height: 14px; flex: none; }
+.c-notice .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-notice .btnxs { height: 24px; padding: 0 8px; border-radius: 5px; font-size: 12px; font-weight: 500; background: var(--card); color: var(--foreground); box-shadow: 0 0 0 1px var(--border) inset; }
+
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+@container (max-width: 470px) {
+  .tb-model .nm { display: none; }
+  .tb-model { width: 30px; justify-content: center; padding: 0; }
+  .bold-sm .lbl { display: none; }
+  .c-said .line .then .long { display: none; }
+  .c-said .line .then .short { display: inline; }
+  .row .acts { opacity: 1; }
+  .row .end .t { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .c-pop, .row { animation: none; }
+  .card { transition: none; }
+}
+</style>
+</head>
+<body>
+<div id="controls" class="controls"></div>
+<div id="root"></div>
+<script src="mock.js"></script>
+<script>
+/* Proposal C, rendered: the turn, the queue and the box in one card, in the order they will happen. */
+
+function lead(kind, s) {
+  if (kind === "run") return `<span class="lead">${ic("loader", s.busy ? "spin" : "")}running</span>`;
+  if (kind === "sent") return `<span class="lead">${ic("check")}sent</span>`;
+  if (kind === "sending") return `<span class="lead">${ic("loader", "spin")}sending</span>`;
+  if (kind === "steer") return `<span class="lead">${ic("cornerDown")}steers</span>`;
+  return `<span class="lead">${ic("clock")}queued</span>`;
+}
+
+function cRows(s) {
+  const rows = [];
+  if (s.busy || s.sending) {
+    rows.push(s.sending
+      ? `<div class="row sending"><span class="lead">${ic("loader", "spin")}sending</span><span class="txt">${esc(s.text ?? "")}</span><span class="end"><button class="iconbtn" type="button" aria-label="Cancel sending">${ic("x")}</button></span></div>`
+      : `<div class="row run"><span class="lead"><span class="tick"></span>running</span><span class="last">${esc(s.activity ?? "Reading Composer.test.tsx")}</span><span class="end"><span class="bottom"><span class="tick"></span>2m 14s</span><button class="stopbtn" type="button" aria-label="Stop the running turn" title="Stop the running turn (Esc twice)">${ic("square", "fill")}</button></span></div>`);
+  }
+  const q = s.queue ?? [];
+  q.forEach((item, i) => {
+    const kind = item.sending ? "sending" : item.kind === "steer" ? "steer" : "queue";
+    rows.push(`<div class="row ${item.sending ? "sending" : ""}">
+      ${lead(kind, s)}
+      <span class="txt">${esc(item.text)}</span>
+      <span class="end">
+        ${item.kind === "steer" ? `<span class="t">next step</span>` : `<span class="t">${i === 0 ? "after this turn" : "#" + (i + 1)}</span>`}
+        <span class="acts">
+          ${item.sending ? "" : `<button class="iconbtn" type="button" aria-label="Send now: ${esc(item.text)}" title="Stop the turn and send now">${ic("send")}</button>`}
+          <button class="iconbtn" type="button" aria-label="Edit: ${esc(item.text)}" title="Edit in the box">${ic("edit")}</button>
+          <button class="iconbtn" type="button" aria-label="Remove: ${esc(item.text)}" title="Remove">${ic("x")}</button>
+        </span>
+      </span>
+    </div>`);
+  });
+  return rows.length ? `<div class="rows" role="list" aria-label="This turn and what follows it" aria-live="polite">${rows.join("")}</div>` : "";
+}
+
+function cEditor(s) {
+  if (s.chips) return `<div class="ed-in" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Message">please ${chip("skill", "/skill:feature")} in ${chip("file", "@src/features/chat")} and check ${chip("task", "composer-redesign-proposals")} first</div>`;
+  const ph = s.stopped ? `Draft a message to ${D.session}…` : s.busy ? `Steer ${D.session}'s running turn…` : `Message ${D.session}…`;
+  return `<div class="ed-in" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Message" data-placeholder="${esc(ph)}">${s.text ? esc(s.text) : ""}</div>`;
+}
+
+function cSeg(s) {
+  if (!s.busy) {
+    return `<div class="seg idle" role="radiogroup" aria-label="What Enter does"><button class="s" type="button" role="radio" aria-checked="true">${ic("play")}<span class="lbl">New turn</span></button></div>`;
+  }
+  const steer = (s.queue ?? []).filter((x) => x.kind === "steer").length;
+  const queue = (s.queue ?? []).filter((x) => x.kind !== "steer").length;
+  const dest = s.dest ?? (s.selection === "queue" ? "queue" : "steer");
+  return `<div class="seg bold-sm" role="radiogroup" aria-label="What Enter does">
+    <button class="s" type="button" role="radio" aria-checked="${dest === "steer"}" title="The message goes into the running turn at its next step">${ic("cornerDown")}<span class="lbl">Steer</span>${steer ? `<span class="n">${steer}</span>` : ""}</button>
+    <button class="s" type="button" role="radio" aria-checked="${dest === "queue"}" title="The message waits and runs once this turn ends">${ic("clock")}<span class="lbl">Queue</span>${queue ? `<span class="n">${queue}</span>` : ""}</button>
+  </div>`;
+}
+
+function cBar(s) {
+  const dest = s.dest ?? (s.selection === "queue" ? "queue" : "steer");
+  const empty = !s.text && !s.images?.length && !s.files?.length && !s.chips;
+  const held = s.images?.some((i) => i.uploading || i.error) || s.files?.some((f) => f.uploading);
+  const off = !!s.disabled || !!s.stopped || empty || held || s.sending;
+  const label = s.busy ? (dest === "queue" ? "Queue" : "Steer") : "Send";
+  return `<div class="c-bar">
+    <button class="tb" type="button" aria-label="Attach a file" aria-haspopup="menu" aria-expanded="${s.menu === "attach"}" title="Attach an image, a video or any file up to 100 MB (or paste or drop one)" ${s.stopped || s.disabled ? "disabled" : ""}>${ic("paperclip")}</button>
+    <button class="tb" type="button" aria-label="More conversation actions" aria-haspopup="menu" aria-expanded="${s.menu === "more"}" ${s.stopped || s.disabled ? "disabled" : ""}>${ic("ellipsis")}</button>
+    ${s.stopped || s.disabled ? "" : `<button class="tb-model" type="button" aria-haspopup="menu" aria-expanded="${s.menu === "model"}" title="Change model (⌥P)">${ic("cpu")}<span class="nm">${D.model.name}</span>${ic("chevron")}</button>`}
+    <span class="spring"></span>
+    <span class="seg-row">${cSeg(s)}</span>
+    ${s.busy ? "" : ""}
+    <button class="c-send${s.busy && dest === "queue" ? " queue" : ""}" type="button" data-send aria-label="${label}" title="${label} (Enter)" ${off ? "disabled" : ""}>${s.busy && dest === "queue" ? ic("clock") : ic("up")}</button>
+  </div>`;
+}
+
+function cSaid(s) {
+  if (s.failed) {
+    return `<div class="c-said" role="alert"><div class="line"><span class="err">${ic("alert")}<span class="txt">Not sent: ${esc(s.failed)}</span></span><button class="btnxs" type="button">Retry</button><button class="btnxs" type="button">Dismiss</button></div></div>`;
+  }
+  if (s.error) return `<div class="c-said" role="status"><div class="line"><span class="err">${ic("alert")}<span class="txt">${esc(s.error)}</span></span></div></div>`;
+  if (s.disabled) return `<div class="c-said" role="status"><div class="line">${ic("info")}<span class="then">${esc(s.disabled)}</span></div></div>`;
+  if (s.stopped) return `<div class="c-said" role="status"><div class="line">${ic("info")}<span class="then">${D.session} stopped, so nothing can be sent. You can still write a draft.</span></div></div>`;
+  const dest = s.dest ?? (s.selection === "queue" ? "queue" : "steer");
+  if (!s.busy) {
+    return `<div class="c-said"><div class="line">${ic("play")}<span><span class="what">Enter sends</span> <span class="then">· <kbd>⇧⏎</kbd> new line · <kbd>/</kbd> commands · <kbd>@</kbd> files · <kbd>$</kbd> tasks</span></span></div></div>`;
+  }
+  const long = dest === "queue" ? "waits, then runs once this turn ends" : "goes into the running turn at its next step";
+  const alt = dest === "queue" ? "<kbd>⌃⏎</kbd> steers instead" : "<kbd>⌃⏎</kbd> queues instead";
+  return `<div class="c-said"><div class="line">${ic(dest === "queue" ? "clock" : "cornerDown")}<span><span class="what">Enter ${dest === "queue" ? "queues" : "steers"}</span> <span class="then"><span class="long">· your message ${long} · ${alt}</span><span class="short">· ${alt}</span></span></span></div></div>`;
+}
+
+function cPopover(s) {
+  if (s.menu === "slash") {
+    return `<div class="c-pop comp" role="listbox" aria-label="Commands">
+      <div class="poph"><span>Commands</span><span><kbd>⇥</kbd> choose · <kbd>Esc</kbd> close</span></div>
+      ${D.commands.map((c, i) => `<div class="pitem${i === 0 ? " hl" : ""}" role="option" aria-selected="${i === 0}">${ic(c.icon)}<span class="mono">${esc(c.name)}</span><span class="d">${esc(c.detail)}</span></div>`).join("")}
+    </div>`;
+  }
+  if (s.menu === "attach") {
+    const items = [["image", "Image", "PNG, JPEG, GIF, WebP"], ["file", "File or video", "up to 100 MB"], ["folder", "Folder", "a path the agent reads"], ["history", "Conversation excerpt", "cite part of this chat"]];
+    return `<div class="c-pop attach" role="menu" aria-label="Attach"><div class="poph"><span>Attach</span><span><kbd>⌥</kbd><kbd>A</kbd></span></div>
+      ${items.map((it, i) => `<button class="pitem${i === 0 ? " hl" : ""}" role="menuitem" type="button">${ic(it[0])}<span>${it[1]}</span><span class="d">${it[2]}</span></button>`).join("")}
+      <div class="psep"></div><div class="poph" style="font-weight:400;text-transform:none;letter-spacing:0">Or paste, or drop anywhere on the card</div></div>`;
+  }
+  if (s.menu === "model") {
+    const rows = [["Default", "mimic/default", true], ["Mimic Auto", "mimic/auto", false], ["Mimic High", "mimic/high", false], ["Claude Opus 4.5", "anthropic/opus-4-5", false], ["GPT-6 Sol", "openai/gpt-6-sol", false]];
+    return `<div class="c-pop model" role="menu" aria-label="Model and thinking">
+      <div class="poph"><span>Model and thinking</span><span><kbd>⌥</kbd><kbd>P</kbd></span></div>
+      <div class="psearch">${ic("search")}Search models</div>
+      ${rows.map(([n, r, cur], i) => `<button class="pmodelrow${i === 0 ? " hl" : ""}" role="menuitemradio" aria-checked="${cur}" type="button"><span>${n}</span><span class="rf">${r}</span>${cur ? `<span class="cur">${ic("check")}current</span>` : ""}</button>`).join("")}
+      <div class="psep"></div>
+      <div class="pthink"><span>Thinking</span><span class="pseg"><span>Off</span><span class="on">Low</span><span>High</span></span></div>
+    </div>`;
+  }
+  if (s.menu === "more") {
+    return `<div class="c-pop more" role="menu" aria-label="More conversation actions"><div class="poph"><span>Conversation</span></div>
+      <button class="pitem" role="menuitem" type="button">${ic("history")}<span>Rewind to an earlier message…</span></button>
+      <button class="pitem" role="menuitem" type="button">${ic("prune")}<span>Summarise to make room…</span></button>
+      <button class="pitem" role="menuitem" type="button">${ic("message")}<span>Start a new conversation</span></button>
+      <div class="psep"></div>
+      <button class="pitem" role="menuitem" type="button">${ic("keyboard")}<span>Keyboard shortcuts</span><span class="d">?</span></button></div>`;
+  }
+  return "";
+}
+
+function cArea(s) {
+  return `<div class="c-room">
+    <div class="card${s.error || s.failed ? " error" : ""}" role="group" aria-label="The turn, its queue and your message">
+      ${cRows(s)}
+      ${s.failed ? `<div class="c-notice bad" role="alert">${ic("alert")}<span class="txt">Not sent: ${esc(s.failed)}</span><button class="btnxs" type="button">Retry</button><button class="btnxs" type="button">Dismiss</button></div>` : ""}
+      ${s.images?.length || s.files?.length ? `<div class="c-att">${imageThumbs(s)}${fileChips(s)}</div>` : ""}
+      <div class="ed">${cEditor(s)}</div>
+      ${cBar(s)}
+    </div>
+    ${cSaid(s)}
+    ${cPopover(s)}
+  </div>`;
+}
+
+boot({ title: "C · The stack", short: "C · Stack", lede: "The card is the conversation’s short-term memory: this turn, then the queue, then what Enter will do to them." }, cArea);
+
+document.addEventListener("input", (e) => {
+  const ed = e.target.closest?.(".ed-in");
+  if (!ed) return;
+  ed.style.height = "auto";
+  ed.style.height = Math.min(220, ed.scrollHeight) + "px";
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SpawnBody",
+  "description": "`spawn`: start an omp session in one of the node's replicas. `spec` is the session host's own spec, unchanged:\nits `restore` names the session file to reopen, none starts a new one.",
+  "type": "object",
+  "properties": {
+    "replica": {
+      "description": "The replica, as a path relative to the node's home (`worktrees/<slug>`, `folders/<name>`).",
+      "type": "string"
+    },
+    "ticket": {
+      "description": "The ticket that owns the session, by slug.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "spec": {
+      "$ref": "#/$defs/SpawnSpec"
+    }
+  },
+  "required": [
+    "replica",
+    "spec"
+  ],
+  "$defs": {
+    "SpawnSpec": {
+      "description": "What `RpcHost.start` asks the session host to run.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "cwd": {
+          "description": "From `open_home`; `None` when the caller has no record of it (`overlord session set-model` runs in another\nprocess): the session host's own copy of the home wins.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "restore": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "appendSystemPrompt": {
+          "description": "The one file appended to the system prompt: the common prompt, then the session's profile (the agent keeps only\nthe last `--append-system-prompt`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "config": {
+          "description": "Extra omp config overlays, each a `--config` after omp's own (an A/B arm's skill filter). Absent in a store\nolder than the field.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "plugin_dirs": {
+          "description": "Plugin folders omp loads for this session, each a `--plugin-dir` (the dev folders of `plugins.dev_dirs`). Absent\nin a store older than the field.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "session",
+        "env",
+        "appendSystemPrompt"
+      ]
+    }
+  }
+}

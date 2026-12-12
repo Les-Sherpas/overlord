@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Reference</title>
+    <style>
+      main {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        padding: 16px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      h2 {
+        margin: 0 0 6px;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.025em;
+        text-transform: uppercase;
+        color: var(--muted-foreground);
+      }
+      section {
+        padding: 12px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--muted);
+      }
+      dl {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 4px 12px;
+        margin: 0;
+      }
+      dt {
+        color: var(--muted-foreground);
+      }
+      dd {
+        margin: 0;
+      }
+      .swatch {
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        margin-right: 6px;
+        border-radius: 2px;
+        background: var(--primary);
+        vertical-align: -1px;
+      }
+      ul {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      li {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 2px 0;
+      }
+      button {
+        align-self: flex-start;
+        height: 32px;
+        padding: 0 12px;
+        border: 1px solid var(--border-strong);
+        border-radius: 6px;
+        background: var(--secondary);
+        color: var(--secondary-foreground);
+        font: inherit;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Reference plugin</h1>
+      <section>
+        <h2>Workspace</h2>
+        <dl>
+          <dt>Name</dt>
+          <dd id="workspace">waiting for the host…</dd>
+          <dt>Scheme</dt>
+          <dd id="scheme">–</dd>
+          <dt>Primary</dt>
+          <dd><span class="swatch"></span><span id="primary">–</span></dd>
+        </dl>
+      </section>
+      <section>
+        <h2>What the sandbox refuses</h2>
+        <ul id="probes"></ul>
+      </section>
+      <button id="again" type="button">Run the checks again</button>
+    </main>
+    <script defer src="main.js"></script>
+  </body>
+</html>

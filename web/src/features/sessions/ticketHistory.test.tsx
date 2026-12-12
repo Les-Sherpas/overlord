@@ -1,0 +1,405 @@
+import { serve } from "@overlord/api/testing/fakeOverlordd";
+import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { snapshotOf } from "@overlord/api/testing/snapshot";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SidebarProvider } from "@/components/ui/sidebar";
+import { stubMatchMedia } from "@/test/matchMedia";
+import { SESSIONS_VIEW, SessionsPage } from "./SessionsPage";
+
+const NOW = Date.parse("2026-12-08T17:00:00Z");
+
+type Entry = {
+  readonly id: number;
+  readonly at: string;
+  readonly kind: string;
+  readonly tier: string;
+  readonly text: string;
+  readonly detail?: string;
+  readonly by?: string;
+  readonly data?: unknown;
+};
+
+/** The Tasks page with `fix-login`'s panel open, its `history_head` and the history's pages routed. */
+function openPanel(pages: readonly Entry[][], head?: number): HTMLElement {
+  serve({
+    "GET /api/tickets/:slug/history": ({ query }) => {
+      const before = query.before;
+      const page = before === undefined ? (pages[0] ?? []) : (pages[1] ?? []);
+      return {
+        entries: page,
+        head: head ?? null,
+        next_before: before === undefined && pages.length > 1 ? "cursor-1" : null,
+      };
+    },
+  });
+  const subjects = fixture.table.subjects.map((s) =>
+    s.slug === "fix-login" ? { ...s, history_head: head as number } : s,
+  );
+  const snapshot = snapshotOf({ ...fixture, table: { ...fixture.table, subjects } });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SidebarProvider>
+        <SessionsPage
+          hrefOf={() => "#"}
+          hrefOfTicket={() => "#"}
+          now={NOW}
+          onView={vi.fn()}
+          open={vi.fn()}
+          project="/test/workspace"
+          show={vi.fn()}
+          shown="fix-login"
+          snapshot={snapshot}
+          view={SESSIONS_VIEW}
+        />
+      </SidebarProvider>
+    </QueryClientProvider>,
+  );
+  return screen.getByRole("region", { name: "Fix the login redirect" });
+}
+
+const entry = (partial: Partial<Entry> & Pick<Entry, "id">): Entry => ({
+  at: "2026-12-08T16:00:00Z",
+  kind: "note",
+  text: "did a thing",
+  tier: "milestone",
+  ...partial,
+});
+
+afterEach(cleanup);
+
+describe("the ticket's history", () => {
+  it("draws its milestones newest first, a day header before each day", async () => {
+    openPanel(
+      [
+        [
+          entry({
+            at: "2026-12-08T16:30:00Z",
+            id: 4,
+            text: "Server healthy through the load balancer.",
+          }),
+          entry({ at: "2026-12-07T10:00:00Z", id: 2, text: "Data copy verified." }),
+          entry({ at: "2026-12-07T09:00:00Z", id: 1, kind: "created", text: "Task created." }),
+        ],
+      ],
+      4,
+    );
+    const list = await screen.findByRole("region", { name: /History/u });
+    expect(await within(list).findByText("Server healthy through the load balancer.")).toBeTruthy();
+    const texts = within(list)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent ?? "");
+    expect(texts.some((t) => t.startsWith("Today, "))).toBe(true);
+    expect(texts.some((t) => t.startsWith("Yesterday, "))).toBe(true);
+    expect(texts.findIndex((t) => t.includes("Server healthy"))).toBeLessThan(
+      texts.findIndex((t) => t.includes("Data copy verified")),
+    );
+  });
+
+  it("draws a merged pull request with its repository and number, and a summary revision's patch", async () => {
+    openPanel(
+      [
+        [
+          entry({
+            at: "2026-12-08T16:30:00Z",
+            data: {
+              patch: { add: ["Data intact."], del: ["Cutover started."] },
+              progress: [0.94, 0.99],
+            },
+            id: 3,
+            kind: "summary",
+            text: "Data intact.",
+          }),
+          entry({
+            at: "2026-12-08T16:24:00Z",
+            data: { pr: 593, repo: "acme/infra" },
+            id: 2,
+            kind: "pr_merged",
+            text: "acme/infra #593 merged.",
+          }),
+        ],
+      ],
+      3,
+    );
+    const list = await screen.findByRole("region", { name: /History/u });
+    expect(await within(list).findByText("acme/infra #593")).toBeTruthy();
+    expect(within(list).getByText("94% → 99%")).toBeTruthy();
+    const patch = within(list).getByRole("button", { name: /What changed/u });
+    expect(patch.getAttribute("aria-expanded")).toBe("false");
+    await userEvent.click(patch);
+    expect(patch.getAttribute("aria-expanded")).toBe("true");
+    // Dropped sentences are struck through and labelled, added ones say so too.
+    expect(within(list).getByText(/^removed:/u)).toBeTruthy();
+    expect(within(list).getByText("Cutover started.")).toBeTruthy();
+    expect(within(list).getByText(/^added:/u)).toBeTruthy();
+  });
+
+  it("folds a run of routine entries into one row that opens in place and closes again", async () => {
+    openPanel(
+      [
+        [
+          entry({ at: "2026-12-08T16:03:00Z", id: 4 }),
+          entry({
+            at: "2026-12-08T16:02:35Z",
+            id: 3,
+            kind: "unblocked",
+            text: "No longer waiting on the main session.",
+            tier: "routine",
+          }),
+          entry({
+            at: "2026-12-08T16:01:47Z",
+            id: 2,
+            kind: "merge_ticket",
+            text: "Merge ticket granted for acme/infra #593.",
+            tier: "routine",
+          }),
+          entry({ at: "2026-12-08T15:26:59Z", id: 1, kind: "created" }),
+        ],
+      ],
+      4,
+    );
+    const list = await screen.findByRole("region", { name: /History/u });
+    const fold = await within(list).findByRole("button", { name: /^2 routine events/u });
+    expect(within(list).queryByText("Merge ticket granted for acme/infra #593.")).toBeNull();
+    await userEvent.click(fold);
+    // Opened in place: its entries show under the run's row, which now closes them.
+    expect(await within(list).findByText("Merge ticket granted for acme/infra #593.")).toBeTruthy();
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    await userEvent.click(fold);
+    expect(within(list).queryByText("Merge ticket granted for acme/infra #593.")).toBeNull();
+  });
+
+  it("says how long a block lasted, to its release", async () => {
+    openPanel(
+      [
+        [
+          entry({
+            at: "2026-12-08T16:02:35Z",
+            data: { kind: "main", on: "the main session" },
+            id: 2,
+            kind: "unblocked",
+            text: "No longer waiting on the main session.",
+            tier: "routine",
+          }),
+          entry({
+            at: "2026-12-08T16:01:47Z",
+            data: { kind: "main", on: "the main session" },
+            id: 1,
+            kind: "blocked",
+            text: "Waiting on the main session.",
+          }),
+        ],
+      ],
+      2,
+    );
+    const list = await screen.findByRole("region", { name: /History/u });
+    expect(await within(list).findByText(/blocked 48s/u)).toBeTruthy();
+  });
+
+  it("never runs a note's HTML or a javascript: link: entries are rendered as sanitised Markdown", async () => {
+    openPanel(
+      [
+        [
+          entry({
+            id: 1,
+            text: "Merged [the PR](https://example.com/pr/1) <script>alert(1)</script>",
+          }),
+        ],
+      ],
+      1,
+    );
+    const list = await screen.findByRole("region", { name: /History/u });
+    const linked = await within(list).findByRole("link", { name: "the PR" });
+    expect(linked.getAttribute("href")).toBe("https://example.com/pr/1");
+    expect(list.querySelector("script")).toBeNull();
+  });
+
+  it("reads the older page when the reader reaches the end, down to the story's start", async () => {
+    const calls: string[] = [];
+    serve({
+      "GET /api/tickets/:slug/history": ({ query }) => {
+        calls.push(query.before ?? "first");
+        return query.before === undefined
+          ? {
+              entries: [entry({ at: "2026-12-08T16:00:00Z", id: 2 })],
+              head: 2,
+              next_before: "cursor-1",
+            }
+          : {
+              entries: [entry({ at: "2026-12-06T10:00:00Z", id: 1, kind: "created" })],
+              head: 2,
+              next_before: null,
+            };
+      },
+    });
+    const subjects: Record<string, unknown>[] = fixture.table.subjects.map((s) =>
+      s.slug === "fix-login" ? { ...s, history_head: 2 } : s,
+    );
+    const snapshot = snapshotOf({ ...fixture, table: { ...fixture.table, subjects } });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <SidebarProvider>
+          <SessionsPage
+            hrefOf={() => "#"}
+            hrefOfTicket={() => "#"}
+            now={NOW}
+            onView={vi.fn()}
+            open={vi.fn()}
+            project="/test/workspace"
+            show={vi.fn()}
+            shown="fix-login"
+            snapshot={snapshot}
+            view={SESSIONS_VIEW}
+          />
+        </SidebarProvider>
+      </QueryClientProvider>,
+    );
+    const list = await screen.findByRole("region", { name: /History/u });
+    // jsdom lays nothing out, so reaching the end is a scroll event there: Home first, then End.
+    list.focus();
+    await userEvent.keyboard("{End}");
+    await waitFor(() => expect(calls).toContain("cursor-1"));
+    expect(await within(list).findByText(/^Start of the story,/u)).toBeTruthy();
+  });
+
+  it("draws a ticket with no history yet as empty, saying milestones will appear", async () => {
+    openPanel([[]]);
+    const list = await screen.findByRole("region", { name: /History/u });
+    expect(
+      await within(list).findByText(/Milestones and summary revisions appear here/u),
+    ).toBeTruthy();
+    expect(within(list).queryByRole("list")).toBeNull();
+  });
+
+  it("says a failed read failed, never that the history is empty, and reads again on Retry", async () => {
+    let fail = true;
+    serve({
+      "GET /api/tickets/:slug/history": () =>
+        fail
+          ? Response.json({ error: "down" }, { status: 503 })
+          : { entries: [entry({ id: 1, text: "Task created." })], head: 1, next_before: null },
+    });
+    const snapshot = snapshotOf(fixture);
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <SidebarProvider>
+          <SessionsPage
+            hrefOf={() => "#"}
+            hrefOfTicket={() => "#"}
+            now={NOW}
+            onView={vi.fn()}
+            open={vi.fn()}
+            project="/test/workspace"
+            show={vi.fn()}
+            shown="fix-login"
+            snapshot={snapshot}
+            view={SESSIONS_VIEW}
+          />
+        </SidebarProvider>
+      </QueryClientProvider>,
+    );
+    const list = await screen.findByRole("region", { name: /History/u });
+    expect(await within(list).findByText("Could not read the history.")).toBeTruthy();
+    expect(within(list).queryByText(/appear here as the session works/u)).toBeNull();
+    fail = false;
+    await userEvent.click(within(list).getByRole("button", { name: "Retry" }));
+    expect(await within(list).findByText("Task created.")).toBeTruthy();
+  });
+
+  it("keeps a reader scrolled down in place when an entry arrives live, and offers the way back", async () => {
+    let head = 1;
+    const pages: Entry[][] = [
+      [entry({ at: "2026-12-08T16:00:00Z", id: 1, text: "Task created." })],
+    ];
+    serve({
+      "GET /api/tickets/:slug/history": () => ({
+        entries: pages[0] ?? [],
+        head,
+        next_before: null,
+      }),
+    });
+    const snapshot = (h: number) =>
+      snapshotOf({
+        ...fixture,
+        table: {
+          ...fixture.table,
+          subjects: fixture.table.subjects.map((s) =>
+            s.slug === "fix-login" ? { ...s, history_head: h } : s,
+          ),
+        },
+      });
+    const client = new QueryClient();
+    const view = (h: number) => (
+      <QueryClientProvider client={client}>
+        <SidebarProvider>
+          <SessionsPage
+            hrefOf={() => "#"}
+            hrefOfTicket={() => "#"}
+            now={NOW}
+            onView={vi.fn()}
+            open={vi.fn()}
+            project="/test/workspace"
+            show={vi.fn()}
+            shown="fix-login"
+            snapshot={snapshot(h)}
+            view={SESSIONS_VIEW}
+          />
+        </SidebarProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(view(head));
+    const panel = screen.getByRole("region", { name: "Fix the login redirect" });
+    const list = within(panel).getByRole("region", { name: /History/u });
+    expect(await within(list).findByText("Task created.")).toBeTruthy();
+    // A reader scrolled down: the scroll position is theirs, jsdom reports 0, so the pill waits for a real scroll.
+    Object.defineProperty(list, "scrollTop", { configurable: true, value: 400, writable: true });
+    list.dispatchEvent(new Event("scroll"));
+    head = 2;
+    pages[0] = [
+      entry({ at: "2026-12-08T16:10:00Z", id: 2, text: "A live entry." }),
+      ...(pages[0] ?? []),
+    ];
+    rerender(view(head));
+    expect(await within(list).findByText("A live entry.")).toBeTruthy();
+    // The pill is announced: it sits in a status region over the list, outside its scroll height.
+    const status = within(panel).getByRole("status");
+    const pill = await within(status).findByRole("button", { name: "1 new entry" });
+    // Clicking it returns to the newest entry and takes the pill away.
+    await userEvent.click(pill);
+    await waitFor(() =>
+      expect(within(status).queryByRole("button", { name: /new entr/u })).toBeNull(),
+    );
+    expect(list.scrollTop).toBe(0);
+  });
+
+  it("goes back to the newest entry with Home from the list", async () => {
+    openPanel([[entry({ id: 1, text: "Only entry." })]], 1);
+    const panel = screen.getByRole("region", { name: "Fix the login redirect" });
+    const list = within(panel).getByRole("region", { name: /History/u });
+    await within(list).findByText("Only entry.");
+    const el = list as HTMLElement & { scrollTop: number };
+    el.scrollTop = 900;
+    list.focus();
+    await userEvent.keyboard("{Home}");
+    expect(el.scrollTop).toBe(0);
+  });
+
+  it("scrolls as one area with the facts on a phone: the panel's end reads the older page", async () => {
+    // A phone: every media query answers, the narrow width's included.
+    stubMatchMedia(true);
+    const panel = openPanel(
+      [[entry({ id: 2, text: "Newest entry." })], [entry({ id: 1, text: "Older entry." })]],
+      2,
+    );
+    const list = within(panel).getByRole("region", { name: /History/u });
+    await within(list).findByText("Newest entry.");
+    expect(list.hasAttribute("tabindex")).toBe(false);
+    // jsdom lays nothing out: any scroll of the panel's one scroller is a scroll to its end.
+    panel.querySelector("[data-slot=ticket-scroller]")?.dispatchEvent(new Event("scroll"));
+    expect(await within(list).findByText("Older entry.")).toBeTruthy();
+  });
+});

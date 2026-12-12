@@ -1,0 +1,30 @@
+{
+  "cpu": [
+    "arm64",
+    "x64"
+  ],
+  "devDependencies": {
+    "@biomejs/biome": "2.6.8",
+    "@overlord/plugin-sdk": "file:plugin-sdk",
+    "@types/bun": "1.4.5",
+    "json-schema-to-typescript": "16.0.0",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "license": "MIT",
+  "name": "overlord",
+  "os": [
+    "linux",
+    "darwin"
+  ],
+  "private": true,
+  "scripts": {
+    "plugin-sdk-gen": "bun plugin-sdk/scripts/gen-types.ts --write",
+    "check": "biome ci && (cd packages && biome ci --error-on-warnings .) && tsc --noEmit",
+    "fmt": "biome check --write && (cd packages && biome check --write .)"
+  },
+  "type": "module",
+  "version": "0.3.0"
+}

@@ -1,0 +1,592 @@
+//! A merge train formed from slots: declared before any pull request exists, adopted by its driver's own slot, called
+//! once, and marking every slot it carried merged.
+
+use super::*;
+
+use crate::merge::slots::{Settled, count_events, settle};
+use crate::merge::train::{
+    TrainState, active_members, carried_merged, end_member, landed_of_slot, merged_in,
+    merged_in_train_commits, train_of_id,
+};
+
+impl Suite {
+    /// Ann's slots #1 and #2 ordered (`fix-one`, no pull request yet) and a train declared on the lane carrying both:
+    /// its id.
+    fn declared_from_ordered_slots(&self) -> i64 {
+        let first = self.order("fix-one", &["--areas", "crates/a"]).slot();
+        let second = self.order("fix-one", &["--areas", "crates/b"]).slot();
+        let declared = self.train(
+            Some(ANN),
+            "declare",
+            &[
+                "--repo",
+                REPO,
+                "--slots",
+                &first.to_string(),
+                "--slots",
+                &second.to_string(),
+                "--note",
+                "one stack for the crates",
+            ],
+        );
+        assert_eq!(declared.code, 0, "{}{}", declared.out, declared.err);
+        declared.json()["id"].as_i64().unwrap()
+    }
+
+    /// The carried slots' pull requests #10 and #11 attached and ready, then the driver's slot #3 attached to train
+    /// #20, which names them: that slot's number.
+    fn train_slot_adopting_the_declaration(&self) -> i64 {
+        for (slot, pr, head) in [(1, 10, SHA), (2, 11, HEAD2)] {
+            self.pr_body(REPO, pr, "OPEN", "main", head, "Ticket: fix-one\n");
+            assert_eq!(self.attach(slot, pr).code, 0);
+            assert_eq!(self.update(slot, &["--ready"]).code, 0);
+        }
+        self.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10, #11\n");
+        let train_slot = self.order("fix-two", &[]).slot();
+        let adopted = self.attach(train_slot, 20);
+        assert_eq!(adopted.code, 0, "{}{}", adopted.out, adopted.err);
+        train_slot
+    }
+}
+
+#[test]
+fn a_train_is_declared_from_ordered_slots_and_its_drivers_attach_of_a_carries_pull_request_adopts_it()
+ {
+    let s = Suite::new();
+    let id = s.declared_from_ordered_slots();
+
+    // No pull request exists yet: the train is a declaration, its slots are still only ordered, and none is called.
+    let board = s.board();
+    assert_eq!(
+        board
+            .iter()
+            .map(|b| (
+                &b["state"],
+                &b["train"],
+                &b["train_state"],
+                &b["carried_by"]
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                &json!("ordered"),
+                &json!(id),
+                &json!("assembling"),
+                &Value::Null
+            ),
+            (
+                &json!("ordered"),
+                &json!(id),
+                &json!("assembling"),
+                &Value::Null
+            )
+        ]
+    );
+    let called = s.call(1);
+    assert!(
+        called
+            .error()
+            .starts_with("slot #1 holds no pull request yet"),
+        "{}",
+        called.out
+    );
+    // The carried slots' sessions are told, and the orchestrator hears of the declaration.
+    let told = s.told_to(ANN).join("\n");
+    assert!(
+        told.contains(&format!(
+            "slot #1 (`{REPO} (ordered)`) is carried by the merge train `{REPO} (assembling)` ({ANN})"
+        )),
+        "{told}"
+    );
+    let orchestrator = s.told_to(ORCH).join("\n");
+    assert!(
+        orchestrator.contains(&format!(
+            "{ANN} declared the merge train `{REPO} (assembling)` on {REPO} main: it carries #1, #2 and has no pull \
+             request yet."
+        )),
+        "{orchestrator}"
+    );
+
+    // The carried slots get their pull requests and are marked ready while their train is still a declaration.
+    let train_slot = s.train_slot_adopting_the_declaration();
+    assert_eq!(
+        s.board()
+            .iter()
+            .map(|b| (
+                &b["slot"],
+                &b["state"],
+                &b["train"],
+                &b["train_state"],
+                &b["carried_by"]
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                &json!(1),
+                &json!("ready"),
+                &json!(id),
+                &json!("live"),
+                &json!(20)
+            ),
+            (
+                &json!(2),
+                &json!("ready"),
+                &json!(id),
+                &json!("live"),
+                &json!(20)
+            ),
+            (
+                &json!(3),
+                &json!("preparing"),
+                &Value::Null,
+                &Value::Null,
+                &Value::Null
+            ),
+        ]
+    );
+    let adopted = train_of_id(&s.db(), KEY, id).unwrap().unwrap();
+    assert_eq!(
+        (
+            adopted.state,
+            adopted.train_pr,
+            adopted.slot_no,
+            adopted.driver.as_str()
+        ),
+        (TrainState::Live, Some(20), Some(train_slot), ANN),
+        "the declared train is the one the pull request attached to, not a second one"
+    );
+    let carries = s.board()[2]["carries"].clone();
+    assert_eq!(carries, json!([10, 11]));
+    // Only the train's own slot is called, once its gate is green and its one review approved.
+    assert_eq!(s.update(train_slot, &["--ready"]).code, 0);
+    assert_eq!(s.approve_pr(MAIN, 20, HEAD20).code, 0);
+    assert!(s.call(1).error().contains("rides a merge train"));
+    let called = s.call(train_slot);
+    assert_eq!(called.code, 0, "{}{}", called.out, called.err);
+}
+
+#[test]
+fn when_a_train_merges_every_slot_it_carried_is_merged_in_train_with_the_commit_that_landed_it() {
+    let s = Suite::new();
+    let id = s.declared_from_ordered_slots();
+    let train_slot = s.train_slot_adopting_the_declaration();
+    assert_eq!(s.update(train_slot, &["--ready"]).code, 0);
+    assert_eq!(s.approve_pr(MAIN, 20, HEAD20).code, 0);
+    assert_eq!(s.call(train_slot).code, 0);
+
+    // GitHub shows the train's pull request merged as commit `c0ffee`: the pass settles the train, then what it carried.
+    let db = s.db();
+    let live = slot_of_no(&db, KEY, train_slot).unwrap().unwrap();
+    let now = T0 + 900.0;
+    assert!(settle(&db, KEY, &live, &Settled::Merged { called: true }, now).unwrap());
+    merged_in(&db, KEY, &live, now).unwrap();
+    for member in active_members(&db, KEY).unwrap() {
+        carried_merged(&db, KEY, &member, "c0ffee", now).unwrap();
+        end_member(&db, KEY, &member, "merged", now).unwrap();
+    }
+
+    for slot in [1, 2] {
+        let carried = slot_of_no(&db, KEY, slot).unwrap().unwrap();
+        assert_eq!(carried.state.as_str(), "merged", "slot #{slot}");
+        assert_eq!(
+            carried.note.as_deref(),
+            Some(format!("merged in {REPO}#20").as_str())
+        );
+        assert_eq!(count_events(&db, KEY, slot, "merged-in-train").unwrap(), 1);
+        let landed = landed_of_slot(&db, KEY, slot).unwrap().unwrap();
+        assert_eq!((landed.0, landed.1.as_str()), (Some(20), "c0ffee"));
+    }
+    assert_eq!(
+        train_of_id(&db, KEY, id).unwrap().unwrap().state,
+        TrainState::Merged
+    );
+    assert_eq!(active_members(&db, KEY).unwrap(), Vec::new());
+    let landed = merged_in_train_commits(&db, KEY).unwrap();
+    assert_eq!(
+        landed.get(&format!(
+            "https://github.com/{}/pull/10",
+            REPO.to_lowercase()
+        )),
+        Some(&"c0ffee".to_owned())
+    );
+    assert_eq!(s.board(), Vec::<Value>::new());
+}
+
+#[test]
+fn a_train_is_declared_only_by_its_driver_the_main_session_or_the_orchestrator_and_on_slots_it_can_carry()
+ {
+    let s = Suite::new();
+    let first = s.order("fix-one", &[]).slot().to_string();
+    let second = s.order("fix-one", &[]).slot().to_string();
+    let declare = |who: &str, extra: &[&str]| {
+        s.train(
+            Some(who),
+            "declare",
+            &[&["--repo", REPO][..], extra].concat(),
+        )
+    };
+
+    let unknown = declare(ANN, &["--slots", "9"]);
+    assert_eq!(
+        unknown.error(),
+        "no slot #9 in this workspace: a train carries slots that were ordered"
+    );
+    let stranger = declare(REV, &["--driver", ANN, "--slots", &first]);
+    assert_eq!(
+        stranger.error(),
+        "Rev declares a train for another session only as the main session or the orchestrator"
+    );
+    let dev = s.order("fix-one", &["--base", "dev"]).slot().to_string();
+    let other_lane = declare(ANN, &["--slots", &dev]);
+    assert!(
+        other_lane.error().contains("targets dev, the train"),
+        "{}",
+        other_lane.out
+    );
+    assert_eq!(s.cancel(2).code, 0);
+    let cancelled = declare(ANN, &["--slots", &second]);
+    assert!(
+        cancelled
+            .error()
+            .contains("slot #2 is cancelled: only an ordered or ready slot is carried"),
+        "{}",
+        cancelled.out
+    );
+
+    let declared = declare(ANN, &["--slots", &first]);
+    assert_eq!(declared.code, 0, "{}{}", declared.out, declared.err);
+    let again = declare(ANN, &["--slots", &first]);
+    assert!(
+        again.error().contains("Ann already declares a train on"),
+        "{}",
+        again.out
+    );
+    // The main session declares for another driver; a slot rides one train at a time.
+    let taken = declare(MAIN, &["--driver", REV, "--slots", &first]);
+    assert!(
+        taken.error().contains("slot #1 is already carried by"),
+        "{}",
+        taken.out
+    );
+}
+
+#[test]
+fn slots_are_put_on_and_taken_off_a_declared_train_by_its_id_and_an_ordered_one_stays_ordered() {
+    let s = Suite::new();
+    let first = s.order("fix-one", &[]).slot();
+    let second = s.order("fix-one", &[]).slot();
+    let declared = s.train(
+        Some(ANN),
+        "declare",
+        &["--repo", REPO, "--slots", &first.to_string()],
+    );
+    assert_eq!(declared.code, 0, "{}{}", declared.out, declared.err);
+    let id = declared.json()["id"].to_string();
+
+    let added = s.train(
+        Some(ANN),
+        "add",
+        &["--id", &id, "--carried", &second.to_string()],
+    );
+    assert_eq!(added.code, 0, "{}{}", added.out, added.err);
+    assert_eq!(added.json()["carries"], json!([1, 2]));
+    let dropped = s.train(
+        Some(ORCH),
+        "drop",
+        &[
+            "--id",
+            &id,
+            "--carried",
+            &first.to_string(),
+            "--note",
+            "its work moved elsewhere",
+        ],
+    );
+    assert_eq!(dropped.code, 0, "{}{}", dropped.out, dropped.err);
+    assert_eq!(
+        (
+            &dropped.json()["slot"],
+            &dropped.json()["state"],
+            &dropped.json()["train"]
+        ),
+        (&json!(1), &json!("ordered"), &Value::Null)
+    );
+    let last = s.train(
+        Some(ANN),
+        "drop",
+        &[
+            "--id",
+            &id,
+            "--carried",
+            &second.to_string(),
+            "--note",
+            "nothing left",
+        ],
+    );
+    assert!(
+        last.error().contains("is all") && last.error().contains("end the train instead"),
+        "{}",
+        last.out
+    );
+    let ended = s.train(
+        Some(ANN),
+        "end",
+        &["--id", &id, "--note", "nothing to stack"],
+    );
+    assert_eq!(ended.code, 0, "{}{}", ended.out, ended.err);
+    assert_eq!(
+        s.states(),
+        [(1, "ordered".to_owned()), (2, "ordered".to_owned())]
+    );
+}
+
+#[test]
+fn a_train_never_carries_a_slot_of_another_repository() {
+    let s = Suite::new();
+    let db = s.db();
+    let foreign = crate::merge::slots::order(
+        &db,
+        KEY,
+        &crate::merge::slots::NewOrder {
+            repo: "Other/repo",
+            base: "main",
+            default_base: "main",
+            slug: "fix-one",
+            session: ANN,
+            branch: "feat/x",
+            areas: &[],
+            size: crate::merge::slots::Size::Small,
+            eta_minutes: None,
+            depends: &[],
+            note: None,
+        },
+        T0,
+    )
+    .unwrap();
+    let refused = crate::merge::train::declare_train(
+        &db,
+        KEY,
+        &crate::merge::train::NewTrain {
+            repo: REPO,
+            base: "main",
+            driver: ANN,
+            slots: &[foreign.slot_no],
+            note: None,
+        },
+        T0,
+    )
+    .unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("a train carries slots of its own repository"),
+        "{}",
+        refused.message()
+    );
+    assert_eq!(
+        crate::merge::train::open_trains_of(&db, KEY).unwrap().len(),
+        0,
+        "the refused declaration leaves no train behind"
+    );
+}
+
+#[test]
+fn a_train_pull_request_that_returns_on_a_new_slot_is_the_same_train_again() {
+    let s = Suite::new();
+    s.declared_from_ordered_slots();
+    let first_slot = s.train_slot_adopting_the_declaration();
+    let cancelled = s.cancel(first_slot);
+    assert_eq!(cancelled.code, 0, "{}{}", cancelled.out, cancelled.err);
+    let ended = crate::merge::train::train_of_pr(&s.db(), KEY, REPO, 20)
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended.state, TrainState::Ended);
+
+    // The same pull request, ordered again on a new slot: the train row follows it instead of a second one being made.
+    let second_slot = s.order("fix-two", &[]).slot();
+    let again = s.attach(second_slot, 20);
+    assert_eq!(again.code, 0, "{}{}", again.out, again.err);
+    let train = crate::merge::train::train_of_pr(&s.db(), KEY, REPO, 20)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (train.id, train.state, train.slot_no),
+        (ended.id, TrainState::Live, Some(second_slot))
+    );
+}
+
+#[test]
+fn a_cancelled_slot_leaves_its_open_pull_request_holding_the_ticket_until_github_closes_it() {
+    let s = Suite::new();
+    let db = s.db();
+    db.conn()
+        .execute(
+            "INSERT INTO task_links (workspace, slug, repo, pr, state, branch, how, seen_ts)
+             VALUES (?1, 'fix-one', 'alice-dev/minutier', 10, 'open', 'feat/x', 'branch', 1)",
+            [KEY],
+        )
+        .unwrap();
+    let holds = || -> bool {
+        db.conn()
+            .query_row(
+                &format!(
+                    "SELECT {} FROM subjects s WHERE s.workspace=?1 AND s.slug='fix-one'",
+                    crate::store::task_links::HAS_OPEN_PR_SQL
+                ),
+                [KEY],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let slot = s.ready("fix-one", 10, SHA, &[]);
+    assert!(holds());
+    assert_eq!(s.cancel(slot).code, 0);
+    assert!(
+        holds(),
+        "a session cancelling its slot says nothing of the pull request"
+    );
+    crate::merge::slots::event(&db, KEY, slot, T0, "closed-outside", SHA).unwrap();
+    assert!(
+        !holds(),
+        "a pull request closed on GitHub releases the ticket"
+    );
+}
+
+#[test]
+fn a_slot_takes_only_a_pull_request_of_its_own_repository() {
+    let s = Suite::new();
+    let slot = s.order("fix-one", &[]).slot();
+    let db = s.db();
+    let wrong_repo =
+        crate::merge::slots::attach(&db, KEY, slot, "Other/repo", "main", 10, SHA, T0).unwrap_err();
+    assert!(
+        wrong_repo.message().contains("is for"),
+        "{}",
+        wrong_repo.message()
+    );
+    assert_eq!(
+        crate::merge::slots::slot_of_no(&db, KEY, slot)
+            .unwrap()
+            .unwrap()
+            .state,
+        crate::merge::slots::SlotState::Ordered
+    );
+}
+
+#[test]
+fn a_train_s_own_slot_never_waits_on_the_slots_it_carries_and_is_called_once_ready() {
+    let s = Suite::new();
+    let _id = s.declared_from_ordered_slots();
+    for (slot, pr, head) in [(1, 10, SHA), (2, 11, HEAD2)] {
+        s.pr_body(REPO, pr, "OPEN", "main", head, "Ticket: fix-one\n");
+        assert_eq!(s.attach(slot, pr).code, 0);
+        assert_eq!(s.update(slot, &["--ready"]).code, 0);
+    }
+
+    // Its driver cannot name the carried slots as dependencies: they land with the train.
+    let refused = s.order("fix-two", &["--depends", "1", "--depends", "2"]);
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    assert!(
+        refused.error().starts_with(&format!(
+            "--depends names slot #1, which rides the merge train `{REPO} (assembling)`"
+        )),
+        "{}",
+        refused.error()
+    );
+
+    // A slot that already holds such a dependency (written before this rule) loses it when it adopts the train.
+    let train_slot = s.order("fix-two", &[]).slot();
+    s.db()
+        .conn()
+        .execute(
+            "UPDATE merge_slot SET depends='[1,2]' WHERE workspace=?1 AND slot_no=?2",
+            rusqlite::params![KEY, train_slot],
+        )
+        .unwrap();
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10, #11\n");
+    assert_eq!(s.attach(train_slot, 20).code, 0);
+    assert_eq!(s.slot(train_slot).depends, Vec::<i64>::new());
+    assert_eq!(
+        count_events(&s.db(), KEY, train_slot, "dependency-waived").unwrap(),
+        1
+    );
+
+    assert_eq!(s.update(train_slot, &["--ready"]).code, 0);
+    assert_eq!(s.approve_pr(MAIN, 20, HEAD20).code, 0);
+    let plan = s
+        .run_as(None, &["merge", "plan", "--project", KEY, "--json"])
+        .json();
+    assert_eq!(plan["callable"], json!([train_slot]));
+    let called = s.call(train_slot);
+    assert_eq!(called.code, 0, "{}{}", called.out, called.err);
+}
+
+#[test]
+fn a_dependency_on_a_slot_its_own_train_carries_never_holds_the_train_back() {
+    let s = Suite::new();
+    let _id = s.declared_from_ordered_slots();
+    let train_slot = s.train_slot_adopting_the_declaration();
+    // Written straight to the row, as an older overlord did: the plan and the call see through it.
+    s.db()
+        .conn()
+        .execute(
+            "UPDATE merge_slot SET depends='[1,2]' WHERE workspace=?1 AND slot_no=?2",
+            rusqlite::params![KEY, train_slot],
+        )
+        .unwrap();
+    assert_eq!(s.update(train_slot, &["--ready"]).code, 0);
+    assert_eq!(s.approve_pr(MAIN, 20, HEAD20).code, 0);
+    let plan = s
+        .run_as(None, &["merge", "plan", "--project", KEY, "--json"])
+        .json();
+    assert_eq!(plan["callable"], json!([train_slot]));
+    let called = s.call(train_slot);
+    assert_eq!(called.code, 0, "{}{}", called.out, called.err);
+}
+
+#[test]
+fn a_slot_cannot_depend_on_a_carried_slot_and_may_once_the_train_merged() {
+    let s = Suite::new();
+    let _id = s.declared_from_ordered_slots();
+    let train_slot = s.train_slot_adopting_the_declaration();
+
+    let refused = s.order("fix-two", &["--depends", "1"]);
+    assert!(
+        refused.error().contains("which rides the merge train")
+            && refused.error().contains("lands when the train merges"),
+        "{}",
+        refused.error()
+    );
+    let later = s.order("fix-two", &[]).slot();
+    let update = s.update(later, &["--depends", "2"]);
+    assert!(
+        update.error().starts_with(&format!(
+            "slot #{later} depends on slot #2, which rides the merge train"
+        )),
+        "{}",
+        update.error()
+    );
+
+    // The train merges, and what it carried with it.
+    let db = s.db();
+    let live = slot_of_no(&db, KEY, train_slot).unwrap().unwrap();
+    let now = T0 + 900.0;
+    assert!(settle(&db, KEY, &live, &Settled::Merged { called: false }, now).unwrap());
+    merged_in(&db, KEY, &live, now).unwrap();
+    for member in active_members(&db, KEY).unwrap() {
+        carried_merged(&db, KEY, &member, "c0ffee", now).unwrap();
+        end_member(&db, KEY, &member, "merged", now).unwrap();
+    }
+
+    // Now the dependency is a merged slot: accepted, and met.
+    assert_eq!(
+        s.update(later, &["--depends", "1"]).json()["depends"],
+        json!([1])
+    );
+    s.pr_body(REPO, 30, "OPEN", "main", HEAD3, "Ticket: fix-two\n");
+    assert_eq!(s.attach(later, 30).code, 0);
+    assert_eq!(s.update(later, &["--ready"]).code, 0);
+    assert_eq!(s.approve_pr(MAIN, 30, HEAD3).code, 0);
+    let called = s.call(later);
+    assert_eq!(called.code, 0, "{}{}", called.out, called.err);
+}

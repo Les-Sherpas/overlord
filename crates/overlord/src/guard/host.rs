@@ -1,0 +1,633 @@
+//! The host as the checker
+//! reads it. git and gh through their own CLIs, files capped, merge slots from overlordd. Nothing
+//! about git or gh is cached: a session switches branches and defines aliases between two calls. The rc snapshot is
+//! kept in the session state, until one of the rc files changes, as the agent's own bash tool keeps it.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
+
+use super::check::RcSnapshot;
+use super::session::{role_of, state_dir};
+use super::{DEFS_MARKER, PROBE_TIMEOUT, RC_FILES, RC_TIMEOUT};
+use overlord_core::Env;
+use overlord_core::exec::{Call, Exec, Ran};
+use overlord_core::guard::{Defs, Probe, ProbeError, RepoForm, RowRef, Standing, collect_defs};
+use overlord_core::physical_path::physical_path;
+
+use crate::cli::tools::{tool_for, tool_name};
+
+/// The largest file the checker reads (TS `FILE_MAX`).
+const FILE_MAX: u64 = 64 * 1024;
+
+/// Runs a probe's child with the session's environment (`Exec`'s base), stdin closed, within `timeout`: its stdout when
+/// it exits 0, `None` when it answers no (a key not set, a detached HEAD). A run the timeout stopped answered nothing,
+/// which is an error, never "absent".
+fn run_within(
+    exec: &dyn Exec,
+    argv: &[&str],
+    timeout: Duration,
+) -> Result<Option<String>, ProbeError> {
+    let ran = exec.run(&Call::new(argv.iter().copied()).timeout(timeout));
+    if ran.timed_out {
+        return Err(ProbeError(format!(
+            "`{}` timed out after {}s",
+            argv.join(" "),
+            timeout.as_secs()
+        )));
+    }
+    Ok((ran.code == 0).then_some(ran.out))
+}
+
+/// [`run_within`] the host probes' own bound.
+fn run(exec: &dyn Exec, argv: &[&str]) -> Result<Option<String>, ProbeError> {
+    run_within(exec, argv, PROBE_TIMEOUT)
+}
+
+/// `git -C dir <args>`, trimmed; `None` when empty or failing (TS `git`).
+fn git(exec: &dyn Exec, dir: &str, rest: &[&str]) -> Result<Option<String>, ProbeError> {
+    let mut argv = vec!["git", "-C", dir];
+    argv.extend_from_slice(rest);
+    Ok(run(exec, &argv)?
+        .map(|out| out.trim().to_owned())
+        .filter(|s| !s.is_empty()))
+}
+
+/// The git aliases of `dir`: `alias.<name>` config lines, the name without its prefix (TS `gitAliases`).
+pub fn git_aliases(exec: &dyn Exec, dir: &str) -> Result<BTreeMap<String, String>, ProbeError> {
+    let mut out = BTreeMap::new();
+    let text = run(
+        exec,
+        &["git", "-C", dir, "config", "--get-regexp", "^alias\\."],
+    )?;
+    for line in lines(text.as_deref()) {
+        if let Some((head, value)) = line.split_once(' ')
+            && !head.is_empty()
+        {
+            let name = head.strip_prefix("alias.").unwrap_or(head);
+            out.insert(name.to_owned(), value.to_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// The non-blank lines of a command's output (TS `lines`).
+fn lines(text: Option<&str>) -> impl Iterator<Item = &str> {
+    text.unwrap_or("")
+        .split('\n')
+        .filter(|l| !l.trim().is_empty())
+}
+
+/// A file's text, capped and text-only: `None` when it is not a regular file of at most 64 KiB, holds a NUL, or
+/// cannot be read (TS `readFile`).
+pub fn read_file(path: &str) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > FILE_MAX {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The deepest directory at or above `path` that exists: where git must be asked about a file not written yet
+/// (TS `nearestDirectory`).
+fn nearest_directory(path: &str) -> PathBuf {
+    let mut dir = PathBuf::from(path);
+    loop {
+        if dir.is_dir() {
+            return dir;
+        }
+        match dir.parent() {
+            Some(up) if up.as_os_str().is_empty() => return PathBuf::from("."),
+            Some(up) => dir = up.to_path_buf(),
+            None => return dir,
+        }
+    }
+}
+
+/// The work tree at the nearest existing directory of `path`, from `git rev-parse --show-toplevel`: `None` when git
+/// answers that this is not a repository; an error for any other refusal, the main session policy reads as a checkout
+/// (TS `gitToplevel`). `LC_ALL=C`: the refusal is matched by its text.
+fn git_toplevel(exec: &dyn Exec, path: &str) -> Result<Option<String>, ProbeError> {
+    let dir = nearest_directory(path).to_string_lossy().into_owned();
+    let ran: Ran = exec.run(
+        &Call::new(["git", "-C", dir.as_str(), "rev-parse", "--show-toplevel"])
+            .env_add("LC_ALL", "C")
+            .timeout(PROBE_TIMEOUT),
+    );
+    if ran.code == 0 {
+        let top = ran.out.trim();
+        return Ok((!top.is_empty()).then(|| top.to_owned()));
+    }
+    if ran.err.contains("not a git repository") {
+        return Ok(None);
+    }
+    let code = if ran.timed_out {
+        "null".to_owned()
+    } else {
+        ran.code.to_string()
+    };
+    Err(ProbeError(format!(
+        "git rev-parse in {dir} failed ({code}): {}",
+        ran.err.trim()
+    )))
+}
+
+/// What git finds at the directory `dir`, or the repository it is a subdirectory of: `rev-parse` answers whether it is
+/// bare, its git directory and the common one (they differ in a linked worktree). A path that is no directory, or in no
+/// repository, is `None`.
+pub fn repo_form(exec: &dyn Exec, dir: &str) -> Result<RepoForm, ProbeError> {
+    if !Path::new(dir).is_dir() {
+        return Ok(RepoForm::None);
+    }
+    let Some(out) = git(
+        exec,
+        dir,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--is-bare-repository",
+            "--git-dir",
+            "--git-common-dir",
+        ],
+    )?
+    else {
+        return Ok(RepoForm::None);
+    };
+    let mut lines = out.lines();
+    Ok(match (lines.next(), lines.next(), lines.next()) {
+        (Some("true"), _, _) => RepoForm::Bare,
+        (Some("false"), Some(git_dir), Some(common)) if git_dir == common => RepoForm::Clone,
+        (Some("false"), Some(_), Some(_)) => RepoForm::Worktree,
+        _ => {
+            return Err(ProbeError(format!(
+                "git rev-parse in {dir} answered {out:?}, not bare/git-dir/common-dir"
+            )));
+        }
+    })
+}
+
+/// The physical paths of the local directories the git config of `repo` has as remote URLs (`remote.<name>.url`,
+/// `pushurl`): a URL spelled as a path or `file://`, a relative one read from `repo`. A directory that is no
+/// repository, or no longer exists, has none.
+fn local_remotes_of(exec: &dyn Exec, repo: &str) -> Result<Vec<String>, ProbeError> {
+    let text = run(
+        exec,
+        &[
+            "git",
+            "-C",
+            repo,
+            "config",
+            "--get-regexp",
+            r"^remote\..*\.(push)?url$",
+        ],
+    )?;
+    Ok(lines(text.as_deref())
+        .filter_map(|line| line.split_once(' ').map(|(_, url)| url.trim()))
+        .filter(|url| !url.contains("://") || url.starts_with("file://"))
+        .map(|url| url.strip_prefix("file://").unwrap_or(url))
+        .filter(|path| path.starts_with('/') || path.starts_with('.'))
+        .map(|path| {
+            physical_path(&Path::new(repo).join(path))
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect())
+}
+
+/// The modification time of a rc file, in milliseconds, or `-` when it is absent.
+fn rc_stamp(home: &Path) -> String {
+    RC_FILES
+        .iter()
+        .map(|f| {
+            std::fs::metadata(home.join(f))
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or_else(
+                    || "-".to_owned(),
+                    |d| format!("{}", d.as_secs_f64() * 1000.0),
+                )
+        })
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// The host probe of one session: its environment, its child processes, its workspace key and its rc snapshot cell.
+#[derive(Debug)]
+pub struct HostProbe<'a> {
+    env: &'a Env,
+    exec: &'a dyn Exec,
+    key: Option<&'a str>,
+    rc: &'a RefCell<Option<RcSnapshot>>,
+}
+
+impl<'a> HostProbe<'a> {
+    pub fn new(
+        env: &'a Env,
+        exec: &'a dyn Exec,
+        key: Option<&'a str>,
+        rc: &'a RefCell<Option<RcSnapshot>>,
+    ) -> HostProbe<'a> {
+        HostProbe { env, exec, key, rc }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.env.home()
+    }
+
+    /// The merge slot's owner, as overlordd answers ([`super::facts`]): by slot number or PR the slot's own session,
+    /// by slug or id the work ticket's session. `None` when no slot matches or overlordd cannot be reached.
+    fn row_owner(&self, key: &str, row: &RowRef) -> Option<String> {
+        super::facts::fetch(self.env, key, Some(row)).and_then(|facts| facts.row_owner)
+    }
+
+    /// Whether overlordd says this session holds the called, unexpired slot of `repo#pr`: false when it does not,
+    /// when overlordd cannot be reached, and when this session has no workspace.
+    fn holds_call(&self, key: &str, repo: &str, pr: i64) -> bool {
+        let row = RowRef {
+            repo: Some(repo.to_owned()),
+            pr: Some(pr),
+            ..RowRef::default()
+        };
+        super::facts::fetch(self.env, key, Some(&row)).is_some_and(|facts| facts.called)
+    }
+
+    /// Whether `gh pr merge --admin` may run for `repo#pr`, as overlordd answers `guard facts` for that pull request:
+    /// false when overlordd cannot be reached, the same refusal the default level gives.
+    fn admin_merge(&self, key: &str, repo: &str, pr: Option<i64>) -> bool {
+        let row = RowRef {
+            repo: Some(repo.to_owned()),
+            pr,
+            ..RowRef::default()
+        };
+        super::facts::fetch(self.env, key, Some(&row)).is_some_and(|facts| facts.admin_merge)
+    }
+
+    /// Whether a plain `git push` to `branch` of `repo` may run for this session, as overlordd answers `guard facts` for
+    /// that branch: false when overlordd cannot be reached, the refusal the default level gives.
+    fn protected_push(&self, key: &str, repo: &str, branch: &str) -> bool {
+        let row = RowRef {
+            repo: Some(repo.to_owned()),
+            branch: Some(branch.to_owned()),
+            ..RowRef::default()
+        };
+        super::facts::fetch(self.env, key, Some(&row)).is_some_and(|facts| facts.protected_push)
+    }
+
+    /// Record a push to a protected branch this check let through, through overlordd (`overlord guard push-record`),
+    /// which holds the db and the caller's proven identity. A refusal leaves the push allowed: it was authorised already.
+    fn record_protected_push(&self, key: &str, repo: &str, branch: &str) -> Option<bool> {
+        crate::client::run_remote(
+            self.env,
+            &[
+                "guard".to_owned(),
+                "push-record".to_owned(),
+                "--project".to_owned(),
+                key.to_owned(),
+                "--repo".to_owned(),
+                repo.to_owned(),
+                "--branch".to_owned(),
+                branch.to_owned(),
+            ],
+            PROBE_TIMEOUT,
+        )
+        .ok()
+        .map(|(code, _)| code == 0)
+    }
+
+    /// Record a `--admin` merge this check let through, through overlordd (`overlord guard admin-merge`), which holds
+    /// the db and the caller's proven identity. A refusal leaves the merge allowed: it was authorised already.
+    fn record_admin_merge(&self, key: &str, repo: &str, pr: i64) -> Option<bool> {
+        crate::client::run_remote(
+            self.env,
+            &[
+                "guard".to_owned(),
+                "admin-merge".to_owned(),
+                "--project".to_owned(),
+                key.to_owned(),
+                "--repo".to_owned(),
+                repo.to_owned(),
+                "--pr".to_owned(),
+                pr.to_string(),
+            ],
+            PROBE_TIMEOUT,
+        )
+        .ok()
+        .map(|(code, _)| code == 0)
+    }
+}
+
+impl Probe for HostProbe<'_> {
+    fn branch(&self, dir: &str) -> Result<Option<String>, ProbeError> {
+        git(self.exec, dir, &["symbolic-ref", "--short", "-q", "HEAD"])
+    }
+
+    fn default_branch(&self, dir: &str, remote: &str) -> Result<Option<String>, ProbeError> {
+        let reference = format!("refs/remotes/{remote}/HEAD");
+        let found = git(
+            self.exec,
+            dir,
+            &["symbolic-ref", "--short", "-q", &reference],
+        )?;
+        Ok(found.map(|r| {
+            r.split_once('/')
+                .map_or(r.clone(), |(_, rest)| rest.to_owned())
+        }))
+    }
+
+    fn config(&self, dir: &str, key: &str) -> Result<Option<String>, ProbeError> {
+        git(self.exec, dir, &["config", "--get", key])
+    }
+
+    fn url_rewrites(&self, dir: &str) -> Result<Vec<String>, ProbeError> {
+        // `-z`: a record is `key\nvalue\0`, whatever a base URL holds; a key without a value has no `\n`.
+        let text = run(
+            self.exec,
+            &[
+                "git",
+                "-C",
+                dir,
+                "config",
+                "-z",
+                "--get-regexp",
+                r"^url\..*\.(push)?insteadof$",
+            ],
+        )?;
+        Ok(text
+            .as_deref()
+            .unwrap_or("")
+            .split('\0')
+            .filter(|record| !record.is_empty())
+            .map(|record| {
+                record
+                    .split_once('\n')
+                    .map_or("", |(_, value)| value)
+                    .to_owned()
+            })
+            .collect())
+    }
+
+    fn git_aliases(&self, dir: &str) -> Result<BTreeMap<String, String>, ProbeError> {
+        git_aliases(self.exec, dir)
+    }
+
+    fn gh_aliases(&self) -> Result<BTreeMap<String, String>, ProbeError> {
+        let mut out = BTreeMap::new();
+        for line in lines(run(self.exec, &["gh", "alias", "list"])?.as_deref()) {
+            if let Some(colon) = line.find(':').filter(|c| *c > 0) {
+                let name = line.get(..colon).unwrap_or_default().trim();
+                let value = line.get(colon + 1..).unwrap_or_default().trim();
+                out.insert(name.to_owned(), value.to_owned());
+            }
+        }
+        Ok(out)
+    }
+
+    fn shell_defs(&self) -> Result<Defs, ProbeError> {
+        let stamp = rc_stamp(&self.home());
+        if let Some(snapshot) = self.rc.borrow().as_ref()
+            && snapshot.stamp == stamp
+        {
+            return Ok(snapshot.defs.clone());
+        }
+        // What the rc files print (a banner, a fortune) comes before the marker, so it is never read as definitions.
+        let probe = format!("printf '\\n%s\\n' {DEFS_MARKER}; alias -p; declare -f");
+        // A run that failed or timed out read no definitions: it is the checker's failure, and nothing is kept, so
+        // the next call asks again.
+        let text =
+            run_within(self.exec, &["bash", "-ic", &probe], RC_TIMEOUT)?.ok_or_else(|| {
+                ProbeError(
+                    "the shell's rc definitions could not be read: `bash -ic` failed".to_owned(),
+                )
+            })?;
+        let dump = text
+            .split_once(&format!("\n{DEFS_MARKER}\n"))
+            .map(|(_, defs)| defs);
+        let defs = match dump {
+            None => Defs::empty(),
+            Some(text) => collect_defs(text),
+        };
+        *self.rc.borrow_mut() = Some(RcSnapshot {
+            stamp,
+            defs: defs.clone(),
+        });
+        Ok(defs)
+    }
+
+    fn read_file(&self, path: &str) -> Result<Option<String>, ProbeError> {
+        Ok(read_file(path))
+    }
+
+    fn env(&self, name: &str) -> Result<Option<String>, ProbeError> {
+        Ok(self.env.raw(name).map(str::to_owned))
+    }
+
+    fn owner(&self, row: &RowRef) -> Result<Option<String>, ProbeError> {
+        Ok(self.key.and_then(|key| self.row_owner(key, row)))
+    }
+
+    fn holds_call(&self, repo: &str, pr: i64) -> Result<bool, ProbeError> {
+        Ok(self.key.is_some_and(|key| self.holds_call(key, repo, pr)))
+    }
+
+    fn admin_merge(&self, repo: &str, pr: Option<i64>) -> Result<bool, ProbeError> {
+        Ok(self.key.is_some_and(|key| self.admin_merge(key, repo, pr)))
+    }
+
+    fn merge_head_refusal(
+        &self,
+        repo: &str,
+        pr: i64,
+        head: Option<&str>,
+    ) -> Result<Option<String>, ProbeError> {
+        Ok(self
+            .key
+            .and_then(|key| super::facts::merge_head_refusal(self.env, key, repo, pr, head)))
+    }
+
+    fn record_admin_merge(&self, repo: &str, pr: i64) -> Result<(), ProbeError> {
+        if let Some(key) = self.key {
+            // The merge is allowed either way: a record overlordd could not write never refuses it.
+            self.record_admin_merge(key, repo, pr);
+        }
+        Ok(())
+    }
+
+    fn protected_push(&self, repo: &str, branch: &str) -> Result<bool, ProbeError> {
+        Ok(self
+            .key
+            .is_some_and(|key| self.protected_push(key, repo, branch)))
+    }
+
+    fn record_protected_push(&self, repo: &str, branch: &str) -> Result<(), ProbeError> {
+        if let Some(key) = self.key {
+            // The push is allowed either way: a record overlordd could not write never refuses it.
+            self.record_protected_push(key, repo, branch);
+        }
+        Ok(())
+    }
+
+    fn conventional_owners(&self) -> Result<Option<Vec<String>>, ProbeError> {
+        let Some(key) = self.key else {
+            return Ok(None);
+        };
+        super::facts::fetch(self.env, key, None)
+            .map(|facts| facts.conventional_owners)
+            .ok_or_else(|| {
+                ProbeError("overlordd's conventional commit owners could not be read".to_owned())
+            })
+    }
+
+    fn repo_root(&self, path: &str) -> Result<Option<String>, ProbeError> {
+        git_toplevel(self.exec, path)
+    }
+
+    fn state_dir(&self) -> Result<String, ProbeError> {
+        Ok(state_dir(self.env).to_string_lossy().into_owned())
+    }
+
+    fn physical_path(&self, path: &str) -> Result<String, ProbeError> {
+        Ok(physical_path(Path::new(path))
+            .to_string_lossy()
+            .into_owned())
+    }
+
+    fn repo_form(&self, dir: &str) -> Result<RepoForm, ProbeError> {
+        repo_form(self.exec, dir)
+    }
+
+    fn known_remote_paths(&self) -> Result<Vec<String>, ProbeError> {
+        let Some(key) = self.key else {
+            return Ok(Vec::new());
+        };
+        let facts = super::facts::fetch(self.env, key, None).ok_or_else(|| {
+            ProbeError("overlordd's known repositories could not be read".to_owned())
+        })?;
+        let mut paths = Vec::new();
+        for repo in facts.repos.iter().filter(|repo| Path::new(repo).is_dir()) {
+            paths.extend(local_remotes_of(self.exec, repo)?);
+        }
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+
+    fn overlord_tool(&self, standing: Option<&Standing>, words: &[String]) -> Option<String> {
+        let role = role_of(standing);
+        tool_for(role, words).map(tool_name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::cell::RefCell;
+
+    use overlord_core::Env;
+    use overlord_core::exec::{FakeExec, Ran};
+    use overlord_core::guard::{Probe, ProbeError};
+
+    use super::{FILE_MAX, HostProbe, git_toplevel, nearest_directory, read_file};
+    use crate::guard::DEFS_MARKER;
+
+    fn timed_out() -> Ran {
+        Ran {
+            code: 137,
+            timed_out: true,
+            ..Ran::default()
+        }
+    }
+
+    #[test]
+    fn reads_a_text_file_up_to_its_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        let cap = usize::try_from(FILE_MAX).unwrap();
+        std::fs::write(at("full"), "a".repeat(cap)).unwrap();
+        std::fs::write(at("over"), "a".repeat(cap + 1)).unwrap();
+        std::fs::write(at("nul"), "a\0b").unwrap();
+        assert_eq!(read_file(&at("full")).map(|t| t.len()), Some(cap));
+        assert_eq!(read_file(&at("over")), None);
+        assert_eq!(read_file(&at("nul")), None);
+        assert_eq!(read_file(&dir.path().to_string_lossy()), None);
+        assert_eq!(read_file(&at("missing")), None);
+    }
+
+    #[test]
+    fn the_nearest_directory_of_a_file_not_written_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = dir.path().join("a/b/new.txt");
+        assert_eq!(nearest_directory(&new.to_string_lossy()), dir.path());
+        assert_eq!(
+            nearest_directory("no-such-dir-here/y"),
+            std::path::PathBuf::from(".")
+        );
+    }
+
+    #[test]
+    fn git_toplevel_tells_no_repository_from_a_failure() {
+        let ok = FakeExec::new().otherwise(Ran::ok("/w\n"));
+        assert_eq!(git_toplevel(&ok, "/"), Ok(Some("/w".to_owned())));
+        let outside =
+            FakeExec::new().otherwise(Ran::code(128).with_err("fatal: not a git repository"));
+        assert_eq!(git_toplevel(&outside, "/"), Ok(None));
+        let broken = FakeExec::new().otherwise(Ran::code(128).with_err("fatal: dubious ownership"));
+        assert_eq!(
+            git_toplevel(&broken, "/"),
+            Err(ProbeError(
+                "git rev-parse in / failed (128): fatal: dubious ownership".to_owned()
+            ))
+        );
+        let slow = FakeExec::new().otherwise(timed_out());
+        assert_eq!(
+            git_toplevel(&slow, "/"),
+            Err(ProbeError("git rev-parse in / failed (null): ".to_owned()))
+        );
+    }
+
+    /// An rc probe that timed out or failed is the checker's failure, and no empty snapshot is kept for the next call.
+    #[test]
+    fn an_rc_probe_that_does_not_answer_is_an_error_and_is_not_kept() {
+        let env = Env::empty().with("HOME", "/nonexistent-home");
+        for ran in [timed_out(), Ran::code(1)] {
+            let exec = FakeExec::new().on("bash -ic", ran);
+            let rc = RefCell::new(None);
+            let probe = HostProbe::new(&env, &exec, None, &rc);
+            assert!(probe.shell_defs().is_err());
+            assert!(rc.borrow().is_none());
+        }
+        let dump = format!("banner\n{DEFS_MARKER}\nalias m='gh pr merge'\n");
+        let exec = FakeExec::new().on("bash -ic", Ran::ok(dump));
+        let rc = RefCell::new(None);
+        let probe = HostProbe::new(&env, &exec, None, &rc);
+        let defs = probe.shell_defs().unwrap();
+        assert_eq!(
+            defs.aliases.get("m").map(String::as_str),
+            Some("gh pr merge")
+        );
+        assert!(rc.borrow().is_some());
+    }
+
+    /// A git probe the timeout stopped answered nothing: an error, never "no such branch" or "no such key".
+    #[test]
+    fn a_git_probe_that_timed_out_is_an_error() {
+        let env = Env::empty();
+        let exec = FakeExec::new().otherwise(timed_out());
+        let rc = RefCell::new(None);
+        let probe = HostProbe::new(&env, &exec, None, &rc);
+        assert!(probe.branch("/w").is_err());
+        assert!(probe.config("/w", "push.default").is_err());
+        assert!(probe.url_rewrites("/w").is_err());
+        assert!(probe.git_aliases("/w").is_err());
+        let absent = FakeExec::new().otherwise(Ran::code(1));
+        let probe = HostProbe::new(&env, &absent, None, &rc);
+        assert_eq!(probe.config("/w", "push.default"), Ok(None));
+        assert_eq!(probe.branch("/w"), Ok(None));
+    }
+}

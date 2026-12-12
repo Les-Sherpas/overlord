@@ -1,0 +1,818 @@
+{
+  "now": 1795759665940,
+  "cases": [
+    {
+      "name": "daemon silent",
+      "status": null,
+      "parts": [
+        {
+          "text": "mimic off",
+          "color": "dim"
+        }
+      ]
+    },
+    {
+      "name": "starting",
+      "status": {
+        "proxyRunning": true,
+        "restoring": true
+      },
+      "parts": [
+        {
+          "text": "mimic starting…",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "stopped",
+      "status": {
+        "proxyRunning": false
+      },
+      "parts": [
+        {
+          "text": "mimic stopped",
+          "color": "dim"
+        }
+      ]
+    },
+    {
+      "name": "no usage yet",
+      "status": {
+        "proxyRunning": true,
+        "usage": null
+      },
+      "parts": [
+        {
+          "text": "mimic",
+          "color": "success"
+        },
+        {
+          "text": "no usage yet",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "locked",
+      "status": {
+        "proxyRunning": true,
+        "poolLocked": true,
+        "usage": {
+          "pool": {
+            "usedPct": 34,
+            "nextResetAt": 1796047665940,
+            "approx": false,
+            "staleSince": null
+          },
+          "projection": {
+            "state": "ready",
+            "usedPctAtReset": 61.7,
+            "at": 1796047665940
+          },
+          "pace": {
+            "short": 0.64,
+            "sustainable": 1.05
+          },
+          "lockout": {
+            "at": 1797246465940,
+            "back": 1797259065940
+          },
+          "prediction": null
+        }
+      },
+      "parts": [
+        {
+          "text": "mimic locked",
+          "color": "error"
+        },
+        {
+          "text": "66% left",
+          "color": {
+            "r": 160,
+            "g": 217,
+            "b": 38
+          }
+        },
+        {
+          "text": "38% in 3d 8h",
+          "color": "muted"
+        },
+        {
+          "text": "0.6× pace",
+          "color": "muted"
+        },
+        {
+          "text": "lockout in 17d 5h for 3h 30m",
+          "color": "warning"
+        }
+      ]
+    },
+    {
+      "name": "locked, fallback ready",
+      "status": {
+        "proxyRunning": true,
+        "poolLocked": true,
+        "fallbackReady": true,
+        "usage": {
+          "pool": {
+            "usedPct": 34,
+            "nextResetAt": 1796047665940,
+            "approx": false,
+            "staleSince": null
+          },
+          "projection": {
+            "state": "ready",
+            "usedPctAtReset": 61.7,
+            "at": 1796047665940
+          },
+          "pace": {
+            "short": 0.64,
+            "sustainable": 1.05
+          },
+          "lockout": {
+            "at": 1797246465940,
+            "back": 1797259065940
+          },
+          "prediction": null
+        }
+      },
+      "parts": [
+        {
+          "text": "mimic locked, fallback ready",
+          "color": "warning"
+        },
+        {
+          "text": "66% left",
+          "color": {
+            "r": 160,
+            "g": 217,
+            "b": 38
+          }
+        },
+        {
+          "text": "38% in 3d 8h",
+          "color": "muted"
+        },
+        {
+          "text": "0.6× pace",
+          "color": "muted"
+        },
+        {
+          "text": "lockout in 17d 5h for 3h 30m",
+          "color": "warning"
+        }
+      ]
+    },
+    {
+      "name": "stale",
+      "status": {
+        "proxyRunning": true,
+        "usage": {
+          "pool": {
+            "usedPct": 34,
+            "nextResetAt": 1796047665940,
+            "approx": false,
+            "staleSince": 1795758465940
+          },
+          "projection": {
+            "state": "ready",
+            "usedPctAtReset": 61.7,
+            "at": 1796047665940
+          },
+          "pace": {
+            "short": 0.64,
+            "sustainable": 1.05
+          },
+          "lockout": {
+            "at": 1797246465940,
+            "back": 1797259065940
+          },
+          "prediction": null
+        }
+      },
+      "parts": [
+        {
+          "text": "mimic",
+          "color": "success"
+        },
+        {
+          "text": "66% left",
+          "color": {
+            "r": 160,
+            "g": 217,
+            "b": 38
+          }
+        },
+        {
+          "text": "usage data stale",
+          "color": "warning"
+        }
+      ]
+    },
+    {
+      "name": "learning",
+      "status": {
+        "proxyRunning": true,
+        "usage": {
+          "pool": {
+            "usedPct": 34,
+            "nextResetAt": 1796047665940,
+            "approx": false,
+            "staleSince": null
+          },
+          "projection": {
+            "state": "ready",
+            "usedPctAtReset": 61.7,
+            "at": 1796047665940
+          },
+          "pace": {
+            "short": null,
+            "sustainable": 1.05
+          },
+          "lockout": {
+            "at": 1797246465940,
+            "back": 1797259065940
+          },
+          "prediction": null
+        }
+      },
+      "parts": [
+        {
+          "text": "mimic",
+          "color": "success"
+        },
+        {
+          "text": "66% left",
+          "color": {
+            "r": 160,
+            "g": 217,
+            "b": 38
+          }
+        },
+        {
+          "text": "learning usage patterns",
+          "color": "wave"
+        }
+      ]
+    },
+    {
+      "name": "approx, realm lockout",
+      "status": {
+        "proxyRunning": true,
+        "usage": {
+          "pool": {
+            "usedPct": 34,
+            "nextResetAt": 1796047665940,
+            "approx": true,
+            "staleSince": null
+          },
+          "projection": {
+            "state": "ready",
+            "usedPctAtReset": 61.7,
+            "at": 1796047665940
+          },
+          "pace": {
+            "short": 0.64,
+            "sustainable": 1.05
+          },
+          "lockout": {
+            "at": 1797246465940,
+            "back": 1797259065940
+          },
+          "prediction": null
+        }
+      },
+      "parts": [
+        {
+          "text": "mimic",
+          "color": "success"
+        },
+        {
+          "text": "≈66% left",
+          "color": {
+            "r": 160,
+            "g": 217,
+            "b": 38
+          }
+        },
+        {
+          "text": "38% in 3d 8h",
+          "color": "muted"
+        },
+        {
+          "text": "0.6× pace",
+          "color": "muted"
+        },
+        {
+          "text": "lockout in 17d 5h for 3h 30m",
+          "color": "warning"
+        }
+      ]
+    },
+    {
+      "name": "reset within the hour",
+      "status": {
+        "proxyRunning": true,
+        "usage": {
+          "pool": {
+            "usedPct": 34,
+            "nextResetAt": 1796047665940,
+            "approx": false,
+            "staleSince": null
+          },
+          "projection": {
+            "state": "ready",
+            "usedPctAtReset": 61.7,
+            "at": 1795762065940
+          },
+          "pace": {
+            "short": 0.64,
+            "sustainable": 1.05
+          },
+          "lockout": {
+            "at": 1797246465940,
+            "back": 1797259065940
+          },
+          "prediction": null
+        }
+      },
+      "parts": [
+        {
+          "text": "mimic",
+          "color": "success"
+        },
+        {
+          "text": "66% left",
+          "color": {
+            "r": 160,
+            "g": 217,
+            "b": 38
+          }
+        },
+        {
+          "text": "38% in 40m",
+          "color": {
+            "r": 77,
+            "g": 148,
+            "b": 255
+          }
+        },
+        {
+          "text": "0.6× pace",
+          "color": "muted"
+        },
+        {
+          "text": "lockout in 17d 5h for 3h 30m",
+          "color": "warning"
+        }
+      ]
+    },
+    {
+      "name": "reset within the minute",
+      "status": {
+        "proxyRunning": true,
+        "usage": {
+          "pool": {
+            "usedPct": 34,
+            "nextResetAt": 1796047665940,
+            "approx": false,
+            "staleSince": null
+          },
+          "projection": {
+            "state": "ready",
+            "usedPctAtReset": 61.7,
+            "at": 1795759695940
+          },
+          "pace": {
+            "short": 0.64,
+            "sustainable": 1.05
+          },
+          "lockout": {
+            "at": 1797246465940,
+            "back": 1797259065940
+          },
+          "prediction": null
+        }
+      },
+      "parts": [
+        {
+          "text": "mimic",
+          "color": "success"
+        },
+        {
+          "text": "66% left",
+          "color": {
+            "r": 160,
+            "g": 217,
+            "b": 38
+          }
+        },
+        {
+          "text": "38% in <1m",
+          "color": "rainbow"
+        },
+        {
+          "text": "0.6× pace",
+          "color": "muted"
+        },
+        {
+          "text": "lockout in 17d 5h for 3h 30m",
+          "color": "warning"
+        }
+      ]
+    },
+    {
+      "name": "no projection",
+      "status": {
+        "proxyRunning": true,
+        "usage": {
+          "pool": {
+            "usedPct": 34,
+            "nextResetAt": 1796047665940,
+            "approx": false,
+            "staleSince": null
+          },
+          "projection": {
+            "state": "waiting",
+            "usedPctAtReset": null,
+            "at": null
+          },
+          "pace": {
+            "short": 0.64,
+            "sustainable": 1.05
+          },
+          "lockout": {
+            "at": 1797246465940,
+            "back": 1797259065940
+          },
+          "prediction": null
+        }
+      },
+      "parts": [
+        {
+          "text": "mimic",
+          "color": "success"
+        },
+        {
+          "text": "66% left",
+          "color": {
+            "r": 160,
+            "g": 217,
+            "b": 38
+          }
+        },
+        {
+          "text": "0.6× pace",
+          "color": "muted"
+        },
+        {
+          "text": "lockout in 17d 5h for 3h 30m",
+          "color": "warning"
+        }
+      ]
+    },
+    {
+      "name": "over pace",
+      "status": {
+        "proxyRunning": true,
+        "usage": {
+          "pool": {
+            "usedPct": 34,
+            "nextResetAt": 1796047665940,
+            "approx": false,
+            "staleSince": null
+          },
+          "projection": {
+            "state": "ready",
+            "usedPctAtReset": 61.7,
+            "at": 1796047665940
+          },
+          "pace": {
+            "short": 1.6,
+            "sustainable": 1.05
+          },
+          "lockout": {
+            "at": 1797246465940,
+            "back": 1797259065940
+          },
+          "prediction": null
+        }
+      },
+      "parts": [
+        {
+          "text": "mimic",
+          "color": "success"
+        },
+        {
+          "text": "66% left",
+          "color": {
+            "r": 160,
+            "g": 217,
+            "b": 38
+          }
+        },
+        {
+          "text": "38% in 3d 8h",
+          "color": "muted"
+        },
+        {
+          "text": "1.6× pace, keep under 1.1×",
+          "color": "warning"
+        },
+        {
+          "text": "lockout in 17d 5h for 3h 30m",
+          "color": "warning"
+        }
+      ]
+    },
+    {
+      "name": "model lockout",
+      "status": {
+        "proxyRunning": true,
+        "usage": {
+          "pool": {
+            "usedPct": 34,
+            "nextResetAt": 1796047665940,
+            "approx": false,
+            "staleSince": null
+          },
+          "projection": {
+            "state": "ready",
+            "usedPctAtReset": 61.7,
+            "at": 1796047665940
+          },
+          "pace": {
+            "short": 0.64,
+            "sustainable": 1.05
+          },
+          "lockout": {
+            "at": 1797246465940,
+            "back": 1797259065940
+          },
+          "prediction": {
+            "state": "ready",
+            "pLockout": 0.42,
+            "atP10": null,
+            "atP50": 1795792065940,
+            "atP90": null,
+            "forHoursP50": 6
+          }
+        }
+      },
+      "parts": [
+        {
+          "text": "mimic",
+          "color": "success"
+        },
+        {
+          "text": "66% left",
+          "color": {
+            "r": 160,
+            "g": 217,
+            "b": 38
+          }
+        },
+        {
+          "text": "38% in 3d 8h",
+          "color": "muted"
+        },
+        {
+          "text": "0.6× pace",
+          "color": "muted"
+        },
+        {
+          "text": "lockout in 9h 0m for 6h 0m (42%)",
+          "color": "warning"
+        }
+      ]
+    },
+    {
+      "name": "model under the floor",
+      "status": {
+        "proxyRunning": true,
+        "usage": {
+          "pool": {
+            "usedPct": 34,
+            "nextResetAt": 1796047665940,
+            "approx": false,
+            "staleSince": null
+          },
+          "projection": {
+            "state": "ready",
+            "usedPctAtReset": 61.7,
+            "at": 1796047665940
+          },
+          "pace": {
+            "short": 0.64,
+            "sustainable": 1.05
+          },
+          "lockout": {
+            "at": 1797246465940,
+            "back": 1797259065940
+          },
+          "prediction": {
+            "state": "ready",
+            "pLockout": 0.1,
+            "atP10": null,
+            "atP50": 1795792065940,
+            "atP90": null,
+            "forHoursP50": 6
+          }
+        }
+      },
+      "parts": [
+        {
+          "text": "mimic",
+          "color": "success"
+        },
+        {
+          "text": "66% left",
+          "color": {
+            "r": 160,
+            "g": 217,
+            "b": 38
+          }
+        },
+        {
+          "text": "38% in 3d 8h",
+          "color": "muted"
+        },
+        {
+          "text": "0.6× pace",
+          "color": "muted"
+        },
+        {
+          "text": "no lockout",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "model learning, realm lockout",
+      "status": {
+        "proxyRunning": true,
+        "usage": {
+          "pool": {
+            "usedPct": 34,
+            "nextResetAt": 1796047665940,
+            "approx": false,
+            "staleSince": null
+          },
+          "projection": {
+            "state": "ready",
+            "usedPctAtReset": 61.7,
+            "at": 1796047665940
+          },
+          "pace": {
+            "short": 0.64,
+            "sustainable": 1.05
+          },
+          "lockout": {
+            "at": 1797246465940,
+            "back": 1797259065940
+          },
+          "prediction": {
+            "state": "learning",
+            "pLockout": 0.42,
+            "atP10": null,
+            "atP50": 1795792065940,
+            "atP90": null,
+            "forHoursP50": 6
+          }
+        }
+      },
+      "parts": [
+        {
+          "text": "mimic",
+          "color": "success"
+        },
+        {
+          "text": "66% left",
+          "color": {
+            "r": 160,
+            "g": 217,
+            "b": 38
+          }
+        },
+        {
+          "text": "38% in 3d 8h",
+          "color": "muted"
+        },
+        {
+          "text": "0.6× pace",
+          "color": "muted"
+        },
+        {
+          "text": "lockout in 17d 5h for 3h 30m",
+          "color": "warning"
+        }
+      ]
+    },
+    {
+      "name": "no lockout",
+      "status": {
+        "proxyRunning": true,
+        "usage": {
+          "pool": {
+            "usedPct": 34,
+            "nextResetAt": 1796047665940,
+            "approx": false,
+            "staleSince": null
+          },
+          "projection": {
+            "state": "ready",
+            "usedPctAtReset": 61.7,
+            "at": 1796047665940
+          },
+          "pace": {
+            "short": 0.64,
+            "sustainable": 1.05
+          },
+          "lockout": null,
+          "prediction": null
+        }
+      },
+      "parts": [
+        {
+          "text": "mimic",
+          "color": "success"
+        },
+        {
+          "text": "66% left",
+          "color": {
+            "r": 160,
+            "g": 217,
+            "b": 38
+          }
+        },
+        {
+          "text": "38% in 3d 8h",
+          "color": "muted"
+        },
+        {
+          "text": "0.6× pace",
+          "color": "muted"
+        },
+        {
+          "text": "no lockout",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "spent",
+      "status": {
+        "proxyRunning": true,
+        "usage": {
+          "pool": {
+            "usedPct": 99.6,
+            "nextResetAt": 1796047665940,
+            "approx": false,
+            "staleSince": null
+          },
+          "projection": {
+            "state": "ready",
+            "usedPctAtReset": 61.7,
+            "at": 1796047665940
+          },
+          "pace": {
+            "short": 0.64,
+            "sustainable": 1.05
+          },
+          "lockout": {
+            "at": 1797246465940,
+            "back": 1797259065940
+          },
+          "prediction": null
+        }
+      },
+      "parts": [
+        {
+          "text": "mimic",
+          "color": "success"
+        },
+        {
+          "text": "0% left",
+          "color": {
+            "r": 217,
+            "g": 38,
+            "b": 38
+          }
+        },
+        {
+          "text": "38% in 3d 8h",
+          "color": "muted"
+        },
+        {
+          "text": "0.6× pace",
+          "color": "muted"
+        },
+        {
+          "text": "lockout in 17d 5h for 3h 30m",
+          "color": "warning"
+        }
+      ]
+    }
+  ]
+}

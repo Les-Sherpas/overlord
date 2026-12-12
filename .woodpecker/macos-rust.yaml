@@ -1,0 +1,51 @@
+# The Rust workspace built and tested on macOS, on each push to main: what only a Mac compiles (the overlord-app crate,
+# the cfg(target_os = "macos") code) and what the Linux gate cannot see. Never on a pull request or a tag: the Mac has
+# two VM slots, and the release build (macos-release.yaml) compiles the tagged commit on its own.
+# Its status is `ci/woodpecker/push/macos-rust`, read with the Linux ones by overlordd's ci_main: main's head is green
+# when every workflow on it is. Without coverage (the floors are the Linux gate's) and without lints beyond rustc's.
+#
+# Every run starts from nothing: toolchain, registry and target/ under the workflow's own $HOME (macos-env.sh), in a Mac
+# VM of the pool deleted after the workflow (`pool: vm`). `size: small` (4 cores, 8 GiB; slot 1's 7 cores when it is
+# free first) leaves the large slot to a release build that starts meanwhile.
+labels:
+  backend: local
+  platform: darwin/arm64
+  pool: vm
+  size: small
+
+when:
+  - event: push
+    branch: main
+
+steps:
+  - name: tools
+    image: bash
+    commands:
+      - bash .woodpecker/scripts/macos-tools.sh rust nextest
+
+  # Each step runs even when the one before failed, so one run reports every failure.
+  - name: cargo build
+    image: bash
+    when:
+      - status: [success, failure]
+    environment:
+      CARGO_BUILD_WARNINGS: deny
+      # The `overlord` lib test binary's __eh_frame passes the 16 MB limit of Apple's compact unwind table, so ld prints
+      # `__eh_frame section too large`, which rustc reports as the linker_messages lint. Unwinding still works (the
+      # `-no_compact_unwind` flag broke it: SIGABRT in tests that panic on purpose). The lint has no finer switch, so this
+      # allows every linker warning in the macOS workflow; Linux keeps denying them.
+      RUSTFLAGS: -A linker_messages
+    commands:
+      - . .woodpecker/scripts/macos-env.sh
+      - cargo build --locked --workspace --all-targets
+
+  - name: cargo nextest
+    image: bash
+    when:
+      - status: [success, failure]
+    environment:
+      NEXTEST_NO_FAIL_FAST: '1'
+      RUSTFLAGS: -A linker_messages
+    commands:
+      - . .woodpecker/scripts/macos-env.sh
+      - cargo nextest run --locked --workspace

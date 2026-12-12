@@ -1,0 +1,468 @@
+//! overlordd's deterministic hung-session detection. A session whose pane is `working` is hung when
+//! its session's current turn holds a tool call with no result, older than that call's own timeout plus
+//! [`TOOL_CALL_GRACE`], or, with no call in flight, when the session has not grown for [`STALL_SECONDS`]. The first
+//! hang of an episode relaunches the agent on the model it runs; a relaunch that fails, a session still hung
+//! [`STALL_SECONDS`] after it, or hung again on a turn the relaunched agent started, is logged once for the main session
+//! (a quiet kind: never sent, the episode marked told). A
+//! tool with no timeout of its own (a subagent `task`, a `wait`, an `ask`) is never called hung: nothing bounds it, so
+//! nothing here may kill it.
+
+use overlord_core::json::js_number;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use overlord_core::Error;
+use overlord_core::state::iso_millis;
+use overlord_db::Db;
+use serde_json::Value;
+
+use super::Swarm;
+use super::set_model::{SetModelOptions, set_model};
+use super::snapshot::pane_own;
+use crate::daemon::boot::Pass;
+use crate::notice::{Notice, OVERLORD};
+use crate::profile::Profile;
+use crate::reviewer::requests::take_back_from;
+use crate::rpc::backend::BoxFuture;
+use crate::session_files::entry::{Entry, as_entry, entry_ts, fields, object_of, tail_lines};
+use crate::session_host::{PROGRAM, SessionPane, pane_session};
+use crate::store::sessions::session_file_of;
+use crate::store::sessions::standing_sessions;
+use crate::store::sessions::{ListOptions, list_sessions};
+use crate::store::workspaces::workspace_keys;
+
+/// Grace added to a tool call's own timeout, seconds.
+pub const TOOL_CALL_GRACE: f64 = 300.0;
+/// A session that has not grown this many seconds, no call in flight, while the pane is working, is stuck.
+pub const STALL_SECONDS: f64 = 1200.0;
+
+/// The bound of a call that names no timeout. `bash`'s default comes from omp's settings, which overlord cannot read:
+/// its 3600 s ceiling is the bound that never cuts a call short. `eval`'s is fixed at 30 s. A tool absent here (or a
+/// call with `timeout: 0`, omp's "no deadline") has no bound.
+pub fn default_timeout(tool: &str) -> Option<f64> {
+    match tool {
+        "bash" => Some(3600.0),
+        "eval" => Some(30.0),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HungKind {
+    ToolCall,
+    Stalled,
+}
+
+impl HungKind {
+    pub const fn name(self) -> &'static str {
+        match self {
+            HungKind::ToolCall => "toolCall",
+            HungKind::Stalled => "stalled",
+        }
+    }
+}
+
+/// A hang: its trigger, the stuck call's timeout (none for a stall), and when the evidence starts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hung {
+    pub kind: HungKind,
+    pub timeout: Option<f64>,
+    pub since: f64,
+}
+
+/// What one read of a session says: its hang, if any, and its newest entry's time.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SessionState {
+    pub hung: Option<Hung>,
+    pub newest: Option<f64>,
+}
+
+/// A tool call in an assistant message: its id, and its bound in seconds (none: the tool has none).
+struct Call {
+    id: String,
+    timeout: Option<f64>,
+}
+
+fn calls_of(e: &Entry) -> Vec<Call> {
+    let Some(content) = fields(e).get("content").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    content
+        .iter()
+        .filter_map(object_of)
+        .filter(|it| it.get("type").and_then(Value::as_str) == Some("toolCall"))
+        .filter_map(|it| {
+            let id = it.get("id").and_then(Value::as_str)?.to_owned();
+            let name = it.get("name").and_then(Value::as_str).unwrap_or("");
+            let own = it
+                .get("arguments")
+                .and_then(object_of)
+                .and_then(|a| a.get("timeout"))
+                .and_then(Value::as_f64);
+            let timeout = match own {
+                Some(t) => (t > 0.0).then_some(t),
+                None => default_timeout(name),
+            };
+            Some(Call { id, timeout })
+        })
+        .collect()
+}
+
+/// Whether a `toolResult` after index `from` answered `id`.
+fn answered(entries: &[Entry], from: usize, id: &str) -> bool {
+    entries.iter().skip(from + 1).any(|e| {
+        let f = fields(e);
+        f.get("role").and_then(Value::as_str) == Some("toolResult")
+            && f.get("toolCallId").and_then(Value::as_str) == Some(id)
+    })
+}
+
+/// Read a session's tail: its newest entry's time and its hang. Only the current turn counts: the last assistant
+/// message's calls without a result. A call in flight decides alone (hung past its bound plus grace, otherwise not
+/// hung, since a long call is not a stalled session). Trailing entries without a role (session reminders) are
+/// stepped over.
+pub fn session_state(path: &Path, now: f64) -> SessionState {
+    let entries: Vec<Entry> = tail_lines(path)
+        .iter()
+        .filter_map(|l| as_entry(l))
+        .collect();
+    let newest = entries.iter().rev().find_map(entry_ts);
+    for (i, e) in entries.iter().enumerate().rev() {
+        if e.get("type").and_then(Value::as_str) != Some("message")
+            || fields(e).get("role").and_then(Value::as_str) != Some("assistant")
+        {
+            continue;
+        }
+        let open: Vec<Call> = calls_of(e)
+            .into_iter()
+            .filter(|c| !answered(&entries, i, &c.id))
+            .collect();
+        if open.is_empty() {
+            break;
+        }
+        // An unbounded call (an exclusive `wait` or `ask`) holds back every later call of its message: until it
+        // answers, nothing in the turn has started its clock.
+        let Some(since) = entry_ts(e) else {
+            return SessionState { hung: None, newest };
+        };
+        if open.iter().any(|c| c.timeout.is_none()) {
+            return SessionState { hung: None, newest };
+        }
+        let hung = open
+            .iter()
+            .filter_map(|c| c.timeout)
+            .find(|t| now - since > t + TOOL_CALL_GRACE)
+            .map(|t| Hung {
+                kind: HungKind::ToolCall,
+                since,
+                timeout: Some(t),
+            });
+        return SessionState { hung, newest };
+    }
+    if let Some(n) = newest
+        && now - n > STALL_SECONDS
+    {
+        return SessionState {
+            hung: Some(Hung {
+                kind: HungKind::Stalled,
+                since: n,
+                timeout: None,
+            }),
+            newest,
+        };
+    }
+    SessionState { hung: None, newest }
+}
+
+/// One session's hung episode: when overlordd tried its one relaunch, why that relaunch failed (none: it did not), and
+/// whether the main session was told.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HungEpisode {
+    pub restarted_at: f64,
+    pub failure: Option<String>,
+    pub told: bool,
+}
+
+/// Keyed `<workspace>:<session>`; in memory, so an overlordd restart begins new episodes.
+pub type HungEpisodes = HashMap<String, HungEpisode>;
+
+/// What the pass reads and does beyond the db and the mail: production's is [`SwarmHung`].
+pub trait HungOps: Send + Sync {
+    fn status<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionPane>>;
+    /// The session `snapshot` recorded, for a pane that reports none.
+    fn recorded(&self, db: &Db, key: &str, name: &str) -> Option<String>;
+    /// Relaunch the agent on the model it runs. An error tells the main session; nothing relaunches it again.
+    fn restart<'a>(&'a self, key: &'a str, name: &'a str) -> BoxFuture<'a, ()>;
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HungOutcome {
+    pub restarted: Vec<String>,
+    pub told: Vec<String>,
+}
+
+fn locked(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
+    db.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What a hang looks like, in a line the main session can act on.
+fn what_hung(hung: &Hung) -> Result<String, Error> {
+    let at = iso_millis(hung.since)?;
+    Ok(match hung.kind {
+        HungKind::ToolCall => format!(
+            "a tool call open since {at}, past its {}s timeout",
+            hung.timeout.map_or_else(|| "null".to_owned(), js_number)
+        ),
+        HungKind::Stalled => format!("no session entry since {at}"),
+    })
+}
+
+/// One pass's shared inputs.
+struct HungRun<'a> {
+    key: &'a str,
+}
+
+impl HungRun<'_> {
+    /// The main session's notice for this episode, once: a quiet kind, logged and never sent, the episode marked told.
+    fn notify(
+        &self,
+        name: &str,
+        pane: &str,
+        hung: &Hung,
+        ep: HungEpisode,
+        episodes: &mut HungEpisodes,
+        told: &mut Vec<String>,
+    ) -> Result<(), Error> {
+        let key = self.key;
+        let id = format!("{key}:{name}");
+        let what = match &ep.failure {
+            None => format!(
+                "is still hung after overlordd relaunched its agent once: {}",
+                what_hung(hung)?
+            ),
+            Some(failure) => format!(
+                "is hung ({}) and overlordd's relaunch failed: {failure}",
+                what_hung(hung)?
+            ),
+        };
+        let subject = format!("{name} still hung");
+        let body = format!(
+            "**{name}** (pane `{pane}`) {what}. Not relaunched again; a different model or a new session is yours to decide."
+        );
+        let notice = Notice {
+            tag: "hung-session",
+            subject: &subject,
+            from: OVERLORD,
+            body: &body,
+        };
+        tracing::info!(
+            "hung: {key} {name}: main session not told (quiet): {}",
+            notice.text()
+        );
+        episodes.insert(id, HungEpisode { told: true, ..ep });
+        told.push(name.to_owned());
+        Ok(())
+    }
+}
+
+/// One watched agent: its name, recorded pane and home.
+struct Watched {
+    name: String,
+    pane: Option<String>,
+    home: Option<String>,
+}
+
+/// One pass over one workspace. A session with no episode and a hang is relaunched. The episode ends on recovery: the
+/// session healthy and moving for [`STALL_SECONDS`] after the relaunch, or idle after work of its own. A relaunched
+/// the agent that hangs again inside that window, or a relaunch that failed, is logged once for the main session instead
+/// of looping; a pane between agents keeps its episode.
+pub async fn hung_idle(
+    db: &Mutex<Db>,
+    key: &str,
+    now: f64,
+    ops: &dyn HungOps,
+    episodes: &mut HungEpisodes,
+) -> Result<HungOutcome, Error> {
+    let run = HungRun { key };
+    let mut out = HungOutcome::default();
+    let watched: Vec<Watched> = {
+        let db = locked(db);
+        let sessions = list_sessions(&db, key, now, ListOptions::default())?
+            .into_iter()
+            .map(|a| a.session)
+            .map(|a| Watched {
+                name: a.name,
+                pane: a.pane,
+                home: a.home,
+            });
+        // The pool's reviewers too: a hung one is relaunched like a session, and its relaunch takes its review back.
+        let reviewers = standing_sessions(&db, key)?
+            .into_iter()
+            .filter(|a| a.profile == Some(Profile::Reviewer))
+            .map(|a| Watched {
+                name: a.name,
+                pane: a.pane,
+                home: a.home,
+            });
+        sessions.chain(reviewers).collect()
+    };
+    for w in watched {
+        let Some(pane_id) = w.pane.filter(|p| !p.is_empty()) else {
+            continue;
+        };
+        let id = format!("{key}:{}", w.name);
+        let episode = episodes.get(&id).cloned();
+        let pane = ops.status(&pane_id).await.ok().flatten();
+        // Gone, between agents, or not this session's: an open episode waits for the pane to settle.
+        let Some(pane) = pane.filter(|p| {
+            p.session.as_deref() == Some(PROGRAM) && pane_own(Some(p), w.home.as_deref())
+        }) else {
+            continue;
+        };
+        let path = pane_session(Some(&pane)).or_else(|| ops.recorded(&locked(db), key, &w.name));
+        let state = path.map_or_else(SessionState::default, |p| session_state(Path::new(&p), now));
+        let status = pane.status.as_deref();
+        let hung = if status == Some("working") {
+            state.hung
+        } else {
+            None
+        };
+        let Some(hung) = hung else {
+            let newest = state.newest.unwrap_or(0.0);
+            let healthy = episode.as_ref().is_some_and(|ep| {
+                newest > ep.restarted_at + STALL_SECONDS
+                    || (status == Some("idle") && newest > ep.restarted_at)
+            });
+            if healthy {
+                episodes.remove(&id);
+            }
+            continue;
+        };
+        let Some(episode) = episode else {
+            match ops.restart(key, &w.name).await {
+                Ok(()) => {
+                    episodes.insert(
+                        id,
+                        HungEpisode {
+                            restarted_at: now,
+                            failure: None,
+                            told: false,
+                        },
+                    );
+                    out.restarted.push(w.name.clone());
+                    tracing::info!("hung: {key} {}: {}, relaunched", w.name, hung.kind.name());
+                }
+                Err(e) => {
+                    let failure = e.message().to_owned();
+                    tracing::info!("hung: {key} {}: relaunch failed: {failure}", w.name);
+                    let ep = HungEpisode {
+                        restarted_at: now,
+                        failure: Some(failure),
+                        told: false,
+                    };
+                    run.notify(&w.name, &pane_id, &hung, ep, episodes, &mut out.told)?;
+                }
+            }
+            continue;
+        };
+        let again = episode.failure.is_some()
+            || hung.since >= episode.restarted_at
+            || now - episode.restarted_at >= STALL_SECONDS;
+        if !episode.told && again {
+            run.notify(&w.name, &pane_id, &hung, episode, episodes, &mut out.told)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Every workspace's turn, in `wake_all`'s order: overlordd runs it after its wake pass. A reviewer overlordd could
+/// not bring back (its episode told) holds no review: it goes back to the pool's queue, on every pass its episode
+/// stands, so a take-back that failed is tried again and never stops the next reviewer or workspace.
+pub async fn hung_all(
+    db: &Mutex<Db>,
+    now: &(dyn Fn() -> f64 + Send + Sync),
+    ops: &dyn HungOps,
+    episodes: &mut HungEpisodes,
+) -> Result<HungOutcome, Error> {
+    let mut all = HungOutcome::default();
+    let keys = workspace_keys(&locked(db))?;
+    for key in keys {
+        let out = hung_idle(db, &key, now(), ops, episodes).await?;
+        all.restarted
+            .extend(out.restarted.iter().map(|n| format!("{key}:{n}")));
+        all.told
+            .extend(out.told.iter().map(|n| format!("{key}:{n}")));
+        let prefix = format!("{key}:");
+        let mut told: Vec<&str> = episodes
+            .iter()
+            .filter(|(_, episode)| episode.told)
+            .filter_map(|(id, _)| id.strip_prefix(&prefix))
+            .collect();
+        told.sort_unstable();
+        for name in told {
+            if let Err(e) =
+                take_back_from(&locked(db), &key, name, now(), &format!("{name} is hung"))
+            {
+                tracing::info!("hung: {key} {name}: review not taken back: {}", e.message());
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// The production ops: the swarm's host, the recorded sessions, and a forced relaunch on the model the running agent
+/// was started with (`keep`): a hung reviewer's relaunch cuts its review, which goes back to the head of the pool's
+/// queue.
+#[derive(Debug, Clone, Copy)]
+pub struct SwarmHung<'s>(pub &'s Swarm);
+
+impl HungOps for SwarmHung<'_> {
+    fn status<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionPane>> {
+        self.0.host.status(pane)
+    }
+
+    fn recorded(&self, db: &Db, key: &str, name: &str) -> Option<String> {
+        session_file_of(db, key, name).ok().flatten()
+    }
+
+    fn restart<'a>(&'a self, key: &'a str, name: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let options = SetModelOptions {
+                force: true,
+                keep: true,
+                ..SetModelOptions::default()
+            };
+            set_model(self.0, key, name, "", &options).await?;
+            Ok(())
+        })
+    }
+}
+
+/// The boot loop's `hung` pass, holding its episodes for the daemon's life.
+#[derive(Debug, Default)]
+pub struct HungPass {
+    episodes: HungEpisodes,
+}
+
+impl Pass for HungPass {
+    fn run<'a>(&'a mut self, s: &'a Swarm) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let now = || s.now();
+            hung_all(&s.db, &now, &SwarmHung(s), &mut self.episodes).await?;
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_timeout;
+
+    #[test]
+    fn bounds_a_bash_and_an_eval_call_that_name_no_timeout() {
+        assert_eq!(default_timeout("bash"), Some(3600.0));
+        assert_eq!(default_timeout("eval"), Some(30.0));
+        assert_eq!(default_timeout("task"), None);
+    }
+}

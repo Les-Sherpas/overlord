@@ -1,0 +1,310 @@
+//! A link's checks (docs/design/2026-12-12-task-prs): every check GitHub shows on a task link's current head, by name,
+//! with what it says, since when, and the failed step and its log once overlordd read them from Woodpecker. The slots
+//! pass and the `prs` pass write them from their GitHub reads ([`record`]); the merge flow, the supervisor and the
+//! task table read them. `merge.ignored-checks` applies when a verdict is read (`merge::ci`), not here, so a surface can
+//! show an ignored check greyed.
+
+use std::collections::HashMap;
+
+use overlord_core::Error;
+use overlord_core::github::{CheckRead, CheckState, CiCheck};
+use overlord_db::Db;
+use rusqlite::params;
+
+/// One stored check of a link's head.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinkCheck {
+    pub check: CiCheck,
+    pub state: CheckState,
+    /// When it came to say what it says.
+    pub since: f64,
+    /// Its failed step (`linux-rust/test`) and that step's log around its cause, once read.
+    pub step: Option<String>,
+    pub log: Option<String>,
+}
+
+/// The checks of `reads` by name, a name read twice (a check run and a status both called `linux-rust`) keeping its
+/// worst state: failed, then running, then passed.
+fn worst_by_name(reads: &[CheckRead]) -> Vec<&CheckRead> {
+    let rank = |s: CheckState| match s {
+        CheckState::Fail => 2,
+        CheckState::Pending => 1,
+        CheckState::Pass => 0,
+    };
+    let mut kept: Vec<&CheckRead> = Vec::new();
+    for r in reads {
+        match kept.iter_mut().find(|k| k.check.name == r.check.name) {
+            Some(k) if rank(r.state) > rank(k.state) => *k = r,
+            Some(_) => {}
+            None => kept.push(r),
+        }
+    }
+    kept
+}
+
+/// Record `reads`, the checks GitHub shows now on link `link_id`'s head `head`: a check keeps its `since` while it says
+/// the same, a check gone from the head is dropped, and so is every row of an older head. A name read twice keeps its
+/// worst state.
+pub fn record(
+    db: &Db,
+    key: &str,
+    link_id: i64,
+    head: &str,
+    reads: &[CheckRead],
+    now: f64,
+) -> Result<(), Error> {
+    let reads = worst_by_name(reads);
+    db.atomically(|| -> Result<(), Error> {
+        db.conn().execute(
+            "DELETE FROM task_link_checks WHERE workspace=?1 AND link_id=?2 AND head<>?3",
+            params![key, link_id, head],
+        )?;
+        let names: Vec<&str> = reads.iter().map(|r| r.check.name.as_str()).collect();
+        let names_json = serde_json::to_string(&names).map_err(Error::internal)?;
+        db.conn().execute(
+            "DELETE FROM task_link_checks WHERE workspace=?1 AND link_id=?2
+               AND name NOT IN (SELECT value FROM json_each(?3))",
+            params![key, link_id, names_json],
+        )?;
+        for r in reads {
+            db.conn().execute(
+                "INSERT INTO task_link_checks (workspace, link_id, head, name, state, url, since)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7)
+                 ON CONFLICT (workspace, link_id, head, name) DO UPDATE SET
+                   url=excluded.url,
+                   since=CASE WHEN task_link_checks.state=excluded.state THEN task_link_checks.since
+                              ELSE excluded.since END,
+                   step=CASE WHEN task_link_checks.state=excluded.state THEN task_link_checks.step END,
+                   log=CASE WHEN task_link_checks.state=excluded.state THEN task_link_checks.log END,
+                   state=excluded.state",
+                params![
+                    key,
+                    link_id,
+                    head,
+                    r.check.name,
+                    r.state.as_str(),
+                    r.check.url,
+                    now
+                ],
+            )?;
+        }
+        Ok(())
+    })
+}
+
+const CHECK_ROW_SQL: &str =
+    "SELECT link_id, head, name, url, state, since, step, log FROM task_link_checks";
+
+/// One `task_link_checks` row as [`CHECK_ROW_SQL`] selects it, its state still the stored text.
+struct CheckRow {
+    link_id: i64,
+    head: String,
+    name: String,
+    url: String,
+    state: String,
+    since: f64,
+    step: Option<String>,
+    log: Option<String>,
+}
+
+fn check_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CheckRow> {
+    Ok(CheckRow {
+        link_id: r.get(0)?,
+        head: r.get(1)?,
+        name: r.get(2)?,
+        url: r.get(3)?,
+        state: r.get(4)?,
+        since: r.get(5)?,
+        step: r.get(6)?,
+        log: r.get(7)?,
+    })
+}
+
+/// Fold `rows` (by link, then name) into each link's head and its checks.
+fn fold_checks(
+    rows: impl Iterator<Item = rusqlite::Result<CheckRow>>,
+) -> Result<HashMap<i64, (String, Vec<LinkCheck>)>, Error> {
+    let mut out: HashMap<i64, (String, Vec<LinkCheck>)> = HashMap::new();
+    for row in rows {
+        let row = row?;
+        let state = CheckState::parse(&row.state).ok_or_else(|| {
+            Error::internal(format!(
+                "task_link_checks.state {:?} of link {}: expected pass, fail or pending",
+                row.state, row.link_id
+            ))
+        })?;
+        let entry = out.entry(row.link_id).or_default();
+        entry.0 = row.head;
+        entry.1.push(LinkCheck {
+            check: CiCheck {
+                name: row.name,
+                url: row.url,
+            },
+            state,
+            since: row.since,
+            step: row.step,
+            log: row.log,
+        });
+    }
+    Ok(out)
+}
+
+/// The head link `link_id`'s checks were last read on, and those checks by name; `None` when none was read.
+pub fn checks_of(
+    db: &Db,
+    key: &str,
+    link_id: i64,
+) -> Result<Option<(String, Vec<LinkCheck>)>, Error> {
+    let mut stmt = db.conn().prepare(&format!(
+        "{CHECK_ROW_SQL} WHERE workspace=?1 AND link_id=?2 ORDER BY name"
+    ))?;
+    let rows = stmt.query_map(params![key, link_id], check_row)?;
+    Ok(fold_checks(rows)?.remove(&link_id))
+}
+
+/// [`checks_of`] for every link of the tasks `slugs` of workspace `key` that has checks, by link: one read where a
+/// surface lists many tasks.
+pub fn checks_of_tasks(
+    db: &Db,
+    key: &str,
+    slugs: &[String],
+) -> Result<HashMap<i64, (String, Vec<LinkCheck>)>, Error> {
+    let slugs_json = serde_json::to_string(slugs).map_err(Error::internal)?;
+    let mut stmt = db.conn().prepare(&format!(
+        "{CHECK_ROW_SQL} WHERE workspace=?1 AND link_id IN (SELECT p.link_id FROM task_links p WHERE p.workspace=?1
+           AND p.slug IN (SELECT value FROM json_each(?2))) ORDER BY link_id, name"
+    ))?;
+    let rows = stmt.query_map(params![key, slugs_json], check_row)?;
+    fold_checks(rows)
+}
+
+/// Record the failed step of check `name` on link `link_id`'s head `head` and its log around the cause. Nothing when
+/// the row is gone (a newer head was read meanwhile).
+pub fn record_step(
+    db: &Db,
+    key: &str,
+    link_id: i64,
+    head: &str,
+    name: &str,
+    step: &str,
+    log: &str,
+) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE task_link_checks SET step=?1, log=?2
+          WHERE workspace=?3 AND link_id=?4 AND head=?5 AND name=?6",
+        params![step, log, key, link_id, head, name],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+
+    fn read(name: &str, state: CheckState) -> CheckRead {
+        CheckRead {
+            check: CiCheck {
+                name: name.to_owned(),
+                url: format!("https://ci/{name}"),
+            },
+            state,
+        }
+    }
+
+    fn db() -> Db {
+        overlord_db::testdb()
+    }
+
+    #[test]
+    fn a_check_keeps_its_since_while_it_says_the_same_and_a_new_head_starts_over() {
+        let db = db();
+        record(
+            &db,
+            "w",
+            1,
+            "h1",
+            &[read("rust", CheckState::Pending)],
+            10.0,
+        )
+        .unwrap();
+        record(
+            &db,
+            "w",
+            1,
+            "h1",
+            &[read("rust", CheckState::Pending)],
+            20.0,
+        )
+        .unwrap();
+        let (head, checks) = checks_of(&db, "w", 1).unwrap().unwrap();
+        assert_eq!((head.as_str(), checks[0].since), ("h1", 10.0));
+        record(&db, "w", 1, "h1", &[read("rust", CheckState::Fail)], 30.0).unwrap();
+        record_step(&db, "w", 1, "h1", "rust", "rust/test", "boom").unwrap();
+        record(&db, "w", 1, "h1", &[read("rust", CheckState::Fail)], 40.0).unwrap();
+        let (_, checks) = checks_of(&db, "w", 1).unwrap().unwrap();
+        assert_eq!(
+            (checks[0].state, checks[0].since, checks[0].step.as_deref()),
+            (CheckState::Fail, 30.0, Some("rust/test")),
+            "a red check keeps when it turned red and its failed step"
+        );
+        record(&db, "w", 1, "h2", &[read("web", CheckState::Pass)], 50.0).unwrap();
+        let (head, checks) = checks_of(&db, "w", 1).unwrap().unwrap();
+        assert_eq!(head, "h2");
+        assert_eq!(checks.len(), 1, "the older head's rows are gone");
+        assert_eq!(checks[0].check.name, "web");
+    }
+
+    #[test]
+    fn a_check_gone_from_the_head_is_dropped_and_another_links_checks_stay() {
+        let db = db();
+        record(
+            &db,
+            "w",
+            1,
+            "h1",
+            &[
+                read("rust", CheckState::Fail),
+                read("web", CheckState::Pass),
+            ],
+            10.0,
+        )
+        .unwrap();
+        record(&db, "w", 2, "h9", &[read("rust", CheckState::Pass)], 10.0).unwrap();
+        record(&db, "w", 1, "h1", &[read("web", CheckState::Pass)], 20.0).unwrap();
+        let (_, checks) = checks_of(&db, "w", 1).unwrap().unwrap();
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].check.name, "web");
+        assert_eq!(checks_of(&db, "w", 2).unwrap().unwrap().1.len(), 1);
+        assert_eq!(checks_of(&db, "w", 3).unwrap(), None);
+    }
+
+    #[test]
+    fn a_name_read_twice_keeps_its_worst_state_whatever_the_order() {
+        let db = db();
+        record(
+            &db,
+            "w",
+            1,
+            "h1",
+            &[
+                read("rust", CheckState::Fail),
+                read("rust", CheckState::Pass),
+                read("web", CheckState::Pass),
+                read("web", CheckState::Pending),
+            ],
+            10.0,
+        )
+        .unwrap();
+        let (_, checks) = checks_of(&db, "w", 1).unwrap().unwrap();
+        let states: Vec<(&str, CheckState)> = checks
+            .iter()
+            .map(|c| (c.check.name.as_str(), c.state))
+            .collect();
+        assert_eq!(
+            states,
+            [("rust", CheckState::Fail), ("web", CheckState::Pending)]
+        );
+    }
+}

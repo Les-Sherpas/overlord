@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 420" width="720" height="420" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" role="img" aria-label="Where the work ends on the clock">
+<rect width="720" height="420" fill="#ffffff"/>
+<text x="64" y="22" font-size="15" font-weight="600" fill="#1f2933">Where the work ends on the clock</text>
+<text x="64" y="38" fill="#7b8794">share of the ticket's wall clock elapsed; the box spans the quartiles, the bar is the median</text>
+<text x="164" y="80" text-anchor="end" fill="#1f2933">first 90% claim</text>
+<text x="168" y="80" fill="#7b8794">60% · n=75</text>
+<rect x="410.35" y="68" width="206.99" height="20" fill="#b5651d" fill-opacity="0.35"/>
+<line x1="519.15" x2="519.15" y1="64" y2="92" stroke="#b5651d" stroke-width="3"/>
+<text x="164" y="124" text-anchor="end" fill="#1f2933">PR opened</text>
+<text x="168" y="124" fill="#7b8794">85% · n=61</text>
+<rect x="530.68" y="112" width="130.23" height="20" fill="#2f6f8f" fill-opacity="0.35"/>
+<line x1="629.64" x2="629.64" y1="108" y2="136" stroke="#2f6f8f" stroke-width="3"/>
+<text x="164" y="168" text-anchor="end" fill="#1f2933">review approved</text>
+<text x="168" y="168" fill="#7b8794">91% · n=57</text>
+<rect x="612.84" y="156" width="68.05" height="20" fill="#2f6f8f" fill-opacity="0.35"/>
+<line x1="654.06" x2="654.06" y1="152" y2="180" stroke="#2f6f8f" stroke-width="3"/>
+<text x="164" y="212" text-anchor="end" fill="#1f2933">merge called</text>
+<text x="168" y="212" fill="#7b8794">90% · n=5</text>
+<rect x="617.47" y="200" width="53.37" height="20" fill="#2f6f8f" fill-opacity="0.35"/>
+<line x1="652.86" x2="652.86" y1="196" y2="224" stroke="#2f6f8f" stroke-width="3"/>
+<text x="164" y="256" text-anchor="end" fill="#1f2933">merged</text>
+<text x="168" y="256" fill="#7b8794">100% · n=61</text>
+<rect x="695.72" y="244" width="2" height="20" fill="#2f6f8f" fill-opacity="0.35"/>
+<line x1="696" x2="696" y1="240" y2="268" stroke="#2f6f8f" stroke-width="3"/>
+
+</svg>

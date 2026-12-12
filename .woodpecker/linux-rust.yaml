@@ -1,0 +1,125 @@
+# The Rust gate on each pull request and on each push to main, whose statuses overlordd's ci_main watch reads.
+# Skipped on a pull request whose every changed file is under web/ or packages/, unless one of them is a package.json
+# or bun.lock the web layers share with the root (default-deny: anything else runs it). `path` excludes skip only when
+# EVERY changed file matches, and an empty file list runs the gate.
+#
+# The toolchain, the tools, cargo's registry and a pool of warm target dirs live on the overlord-ci-cache volume (a
+# trusted-repo volume, repo setting `trusted.volumes`). Runs build at the same time: each claims its own target/ from the
+# pool and gives it back at the end (linux-target-rust.sh). Every cargo step holds one of the agent's three build slots
+# (`linux-target-rust.sh slot`), so at most three gate steps load an agent at once. Only the tools step, which fills the
+# shared toolchain and registry, takes a lock, tools.lock. (/cache/rust/lock is the serialized workflow's, still held
+# through every cargo step by a branch not rebased onto it: waiting on it would serialize this workflow behind those.)
+when:
+  - event: pull_request
+    path:
+      exclude: ['web/**', 'packages/**']
+  - event: pull_request
+    path:
+      include: ['web/package.json', 'web/bun.lock', 'packages/*/package.json']
+  - event: push
+    branch: main
+
+variables:
+  - &rust_image 'rust:1-bookworm'
+  - &cache_volume 'overlord-ci-cache:/cache'
+  # The GitHub runner's job is not root, and the suite holds tests that need it (a folder made unwritable by chmod
+  # stays writable to root): every step after `owner` runs as this uid, whose HOME is on the cache volume.
+  - &ci_user
+    docker:
+      user: '1000:1000'
+
+steps:
+  # The pool and the runs' dirs are only ever written by uid 1000: the walk skips them, they are large.
+  - name: owner
+    image: *rust_image
+    volumes: [*cache_volume]
+    commands:
+      - mkdir -p /cache/rust/pool /cache/rust/runs
+      - chown 1000:1000 /cache /cache/rust/pool /cache/rust/runs
+      - find /cache/rust \( -path /cache/rust/pool -o -path /cache/rust/runs -o -path /cache/rust/target \) -prune -o ! -user 1000 -exec chown 1000:1000 {} +
+      - chown -R 1000:1000 .
+
+  - name: target
+    image: *rust_image
+    volumes: [*cache_volume]
+    backend_options: *ci_user
+    commands:
+      - bash .woodpecker/scripts/linux-target-rust.sh claim
+
+  - name: tools
+    image: *rust_image
+    volumes: [*cache_volume]
+    backend_options: *ci_user
+    commands:
+      - flock /cache/rust/tools.lock bash .woodpecker/scripts/linux-tools.sh rust
+
+  # Each gate runs even when an earlier one failed, so one run reports every failure.
+  - name: just check-light
+    image: *rust_image
+    volumes: [*cache_volume]
+    backend_options: *ci_user
+    when:
+      - status: [success, failure]
+    commands:
+      - bash .woodpecker/scripts/linux-target-rust.sh slot just check-light
+
+  # What `just check`'s workspace clippy checks: every lint of every workspace target, any warning an error at the end
+  # of the build (`build.warnings`). The Mac-only overlord-app's bin outside its tests is no test target, so it is
+  # linted on its own.
+  - name: build, linted
+    image: *rust_image
+    volumes: [*cache_volume]
+    backend_options: *ci_user
+    when:
+      - status: [success, failure]
+    environment:
+      CARGO_BUILD_WARNINGS: deny
+    commands:
+      - bash .woodpecker/scripts/linux-target-rust.sh slot cargo llvm-cov nextest --locked --workspace --no-report -E 'none()' --no-tests=pass
+      - bash .woodpecker/scripts/linux-target-rust.sh prune-stale
+      - bash .woodpecker/scripts/linux-target-rust.sh slot cargo clippy --locked -p overlord-app -- -D warnings
+
+  - name: just test
+    image: *rust_image
+    volumes: [*cache_volume]
+    backend_options: *ci_user
+    when:
+      - status: [success, failure]
+    commands:
+      - bash .woodpecker/scripts/linux-target-rust.sh slot just test
+
+  # The merge base of the pull request and its target branch, for the contract diffs below: the pull request's own
+  # changes count, not what the target branch gained since it branched. plugin-git is a trusted clone image, so it
+  # carries the clone credentials a private repository needs; the default clone is partial (one commit), so this one
+  # fetches the head's full history and the target branch, and linux-oasdiff-breaking.sh checks out their merge base.
+  - name: merge base checkout
+    image: woodpeckerci/plugin-git
+    when:
+      - event: pull_request
+        status: [success, failure]
+    settings:
+      remote: ${CI_REPO_CLONE_URL}
+      path: /woodpecker/src/github.com/Les-Sherpas/overlord/.base
+      partial: false
+      depth: 0
+      fetch-target-branch: true
+
+  - name: oasdiff breaking against the merge base
+    image: *rust_image
+    volumes: [*cache_volume]
+    backend_options: *ci_user
+    when:
+      - event: pull_request
+        status: [success, failure]
+    commands:
+      - bash .woodpecker/scripts/linux-oasdiff-breaking.sh
+
+  # A killed run never gets here; linux-target-rust.sh's janitor deletes its dirs later.
+  - name: release target
+    image: *rust_image
+    volumes: [*cache_volume]
+    backend_options: *ci_user
+    when:
+      - status: [success, failure]
+    commands:
+      - bash .woodpecker/scripts/linux-target-rust.sh release

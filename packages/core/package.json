@@ -1,0 +1,29 @@
+{
+  "name": "@overlord/core",
+  "private": true,
+  "type": "module",
+  "version": "0.0.0",
+  "description": "overlord's client-side domain logic for every client: reducers, selectors, formatting, design tokens, headless hooks. No DOM, no router, no CSS framework.",
+  "exports": {
+    "./testing/fixtures/*.json": "./src/testing/fixtures/*.json",
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "@overlord/api": "workspace:*",
+    "@tanstack/react-query": "5.108.4",
+    "croner": "11.1.0",
+    "cronstrue": "3.66.0",
+    "match-sorter": "8.3.2",
+    "react": "19.3.1",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@testing-library/react": "16.3.3",
+    "@types/node": "26.6.6",
+    "@types/react": "19.3.0",
+    "jsdom": "31.0.1",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}

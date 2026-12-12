@@ -1,0 +1,750 @@
+<!doctype html>
+<html lang="en" data-motion="full">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>overlord: motion sweet spots</title>
+<style>
+@font-face { font-family: "Geist"; src: url("geist.woff2") format("woff2"); font-weight: 100 900; }
+@font-face { font-family: "Geist Mono"; src: url("geist-mono.woff2") format("woff2"); font-weight: 100 900; }
+:root {
+  --background: rgb(225 230 238); --foreground: rgb(36 41 51); --card: rgb(255 255 255); --popover: rgb(255 255 255);
+  --primary: rgb(68 96 128); --primary-foreground: rgb(255 255 255); --muted: rgb(233 237 243);
+  --muted-foreground: rgb(76 86 106); --subtle-foreground: rgb(92 103 119); --surface-3: rgb(223 229 238);
+  --accent: rgb(227 234 243); --accent-foreground: rgb(68 96 128); --accent-border: rgb(195 210 227);
+  --destructive: rgb(158 73 82); --danger-soft: rgb(244 227 229); --danger-border: rgb(227 196 200);
+  --border: rgb(208 215 227); --border-faint: rgb(224 229 237); --border-strong: rgb(186 195 209); --ring: rgb(94 129 172);
+  --ok: rgb(71 104 59); --ok-soft: rgb(230 238 224); --ok-border: rgb(200 217 189); --ok-core: rgb(111 148 87);
+  --warn: rgb(127 92 28); --warn-soft: rgb(247 239 219); --warn-border: rgb(232 215 179); --warn-core: rgb(201 151 60);
+  --info: rgb(46 102 118); --info-soft: rgb(224 239 243); --info-border: rgb(183 215 224);
+  --sidebar: rgb(244 246 250); --reading: rgb(248 249 251);
+  --shadow-2: 0 6px 16px -6px rgb(46 52 64 / 0.18), 0 1px 3px rgb(46 52 64 / 0.06);
+  --shadow-3: 0 24px 48px -16px rgb(46 52 64 / 0.3), 0 2px 8px rgb(46 52 64 / 0.08);
+  --motion-fast: 100ms; --motion-duration: 150ms; --motion-slow: 240ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-move: cubic-bezier(0.4, 0, 0.2, 1);
+  color-scheme: light;
+}
+.dark {
+  --background: rgb(31 35 43); --foreground: rgb(236 239 244); --card: rgb(46 52 64); --popover: rgb(46 52 64);
+  --primary: rgb(136 192 208); --primary-foreground: rgb(46 52 64); --muted: rgb(59 66 82);
+  --muted-foreground: rgb(194 204 218); --subtle-foreground: rgb(168 181 198); --surface-3: rgb(67 76 94);
+  --accent: rgb(51 65 79); --accent-foreground: rgb(136 192 208); --accent-border: rgb(69 96 111);
+  --destructive: rgb(227 163 170); --danger-soft: rgb(76 48 54); --danger-border: rgb(110 68 76);
+  --border: rgb(74 83 102); --border-faint: rgb(60 68 84); --border-strong: rgb(86 96 116); --ring: rgb(136 192 208);
+  --ok: rgb(185 211 165); --ok-soft: rgb(50 72 44); --ok-border: rgb(78 106 66); --ok-core: rgb(163 190 140);
+  --warn: rgb(237 207 148); --warn-soft: rgb(72 62 38); --warn-border: rgb(104 90 54); --warn-core: rgb(235 203 139);
+  --info: rgb(168 211 224); --info-soft: rgb(40 66 80); --info-border: rgb(66 100 118);
+  --sidebar: rgb(38 43 53); --reading: rgb(31 35 43);
+  color-scheme: dark;
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; background: var(--background); color: var(--foreground); font: 14px/1.5 "Geist", ui-sans-serif, system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+code, .mono { font-family: "Geist Mono", ui-monospace, Menlo, monospace; font-size: 12px; }
+a { color: var(--primary); }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 24px 96px; }
+.top { position: sticky; top: 0; z-index: 10; background: var(--sidebar); border-bottom: 1px solid var(--border); }
+.top .wrap { display: flex; align-items: center; gap: 16px; height: 48px; padding-bottom: 0; }
+.top h1 { font-size: 14px; font-weight: 600; margin: 0; }
+.top .sp { flex: 1; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; background: var(--card); padding: 2px; gap: 2px; }
+.seg button { border: 0; background: transparent; color: var(--muted-foreground); font: inherit; font-size: 12px; height: 26px; padding: 0 10px; border-radius: 6px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-foreground); font-weight: 500; }
+.label { font-size: 11px; font-weight: 500; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted-foreground); }
+h2 { font-size: 20px; font-weight: 600; margin: 40px 0 4px; }
+h3 { font-size: 14px; font-weight: 600; margin: 0; }
+p.lede { color: var(--muted-foreground); margin: 0 0 16px; max-width: 76ch; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; }
+.grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 900px) { .grid3, .grid2 { grid-template-columns: minmax(0, 1fr); } }
+.tok { padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
+.tok .v { font-size: 20px; font-weight: 600; }
+.track { position: relative; height: 24px; background: var(--muted); border-radius: 6px; overflow: hidden; }
+.track i { position: absolute; top: 4px; left: 4px; width: 16px; height: 16px; border-radius: 4px; background: var(--primary); }
+.btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--foreground); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.btn:hover { border-color: var(--border-strong); }
+.btn.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-foreground); }
+.btn.sm { height: 24px; padding: 0 8px; font-size: 11px; }
+.btn.ghost { border-color: transparent; background: transparent; }
+.btn.warn { background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn); }
+table.rank { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.rank th { text-align: left; font-size: 11px; font-weight: 500; color: var(--muted-foreground); padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+table.rank td { padding: 9px 10px; border-bottom: 1px solid var(--border-faint); vertical-align: top; }
+table.rank tr:last-child td { border-bottom: 0; }
+table.rank tr.below td { color: var(--muted-foreground); }
+.id { font-family: "Geist Mono", monospace; font-size: 11px; font-weight: 600; color: var(--accent-foreground); background: var(--accent); border: 1px solid var(--accent-border); border-radius: 4px; padding: 0 5px; white-space: nowrap; }
+.pill { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 500; border: 1px solid transparent; white-space: nowrap; }
+.pill.hi { background: var(--ok-soft); border-color: var(--ok-border); color: var(--ok); }
+.pill.md { background: var(--info-soft); border-color: var(--info-border); color: var(--info); }
+.pill.lo { background: var(--muted); border-color: var(--border); color: var(--muted-foreground); }
+.pill.warn { background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn); }
+.pill.danger { background: var(--danger-soft); border-color: var(--danger-border); color: var(--destructive); }
+.pill.open { background: transparent; border-color: var(--border); color: var(--muted-foreground); }
+.dot { width: 6px; height: 6px; border-radius: 999px; display: inline-block; margin-right: 5px; background: currentColor; }
+.demo { margin-top: 16px; }
+.demo-head { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px 10px; }
+.demo-head .t { flex: 1; min-width: 0; }
+.demo-head p { margin: 4px 0 0; color: var(--muted-foreground); font-size: 13px; }
+.spec { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 0 16px 12px; font-size: 12px; color: var(--muted-foreground); }
+.spec b { color: var(--foreground); font-weight: 500; }
+.panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; border-top: 1px solid var(--border-faint); }
+.pane { position: relative; padding: 10px 14px 16px; min-width: 0; }
+.pane + .pane { border-left: 1px solid var(--border-faint); }
+@media (max-width: 900px) { .panes { grid-template-columns: minmax(0, 1fr); } .pane + .pane { border-left: 0; border-top: 1px solid var(--border-faint); } }
+.pane-label { margin-bottom: 8px; display: flex; gap: 8px; align-items: center; }
+.stage { position: relative; background: var(--background); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; height: 260px; }
+.stage.tall { height: 300px; }
+/* mini app surfaces */
+.mini-table { background: var(--card); border: 1px solid var(--border); border-radius: 8px; margin: 10px; overflow: hidden; }
+.mrow { display: grid; grid-template-columns: 26px minmax(0, 1fr) 84px 58px; align-items: center; gap: 6px; padding: 0 10px; height: 38px; border-bottom: 1px solid var(--border-faint); font-size: 12px; background: var(--card); }
+.mrow:last-child { border-bottom: 0; }
+.mrow.head { height: 30px; font-size: 11px; color: var(--muted-foreground); border-bottom-color: var(--border); }
+.mrow .sub { color: var(--muted-foreground); font-size: 11px; }
+.mrow.sel { background: var(--accent); }
+.cb { width: 14px; height: 14px; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--card); display: grid; place-items: center; }
+.cb.on { background: var(--primary); border-color: var(--primary); }
+.cb.on::after { content: ""; width: 7px; height: 4px; border: solid var(--primary-foreground); border-width: 0 0 2px 2px; transform: rotate(-45deg) translate(1px, -1px); }
+.toast { position: absolute; right: 10px; bottom: 10px; background: var(--popover); border: 1px solid var(--border); box-shadow: var(--shadow-2); border-radius: 8px; padding: 6px 8px 6px 12px; font-size: 12px; display: flex; gap: 10px; align-items: center; }
+.bar { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); background: var(--popover); border: 1px solid var(--border); box-shadow: var(--shadow-2); border-radius: 10px; padding: 5px 6px 5px 12px; display: flex; gap: 6px; align-items: center; font-size: 12px; white-space: nowrap; }
+.list { display: flex; flex-direction: column; }
+.ask { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--border-faint); background: var(--sidebar); font-size: 12px; }
+.ask:last-child { border-bottom: 0; }
+.ask .q { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brief { position: absolute; top: 0; right: 0; bottom: 0; width: 46%; background: var(--sidebar); border-left: 1px solid var(--border); display: flex; flex-direction: column; }
+.phead { height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 600; background: var(--card); }
+.brief .phead { background: var(--sidebar); }
+.sect { padding: 8px 10px 4px; }
+.chatcol { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.msgs { flex: 1; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
+.line { height: 8px; border-radius: 4px; background: var(--border); }
+.bubble { align-self: flex-end; background: var(--accent); border-radius: 10px; padding: 6px 10px; font-size: 12px; }
+.composer { margin: 0 12px 10px; border: 1px solid var(--border-strong); background: var(--card); border-radius: 10px; height: 44px; display: flex; align-items: center; padding: 0 10px; color: var(--subtle-foreground); font-size: 12px; }
+.queued { margin: 0 18px 6px; background: color-mix(in srgb, var(--muted) 60%, transparent); border-radius: 10px; padding: 4px 10px; font-size: 11px; color: var(--muted-foreground); overflow: hidden; }
+.qrow { display: flex; gap: 8px; align-items: center; height: 26px; }
+.qrow .w { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rail { position: absolute; top: 0; left: 0; bottom: 0; width: 170px; background: var(--sidebar); border-right: 1px solid var(--border); overflow: hidden; }
+.rail.folded { width: 40px; }
+.rail.today { transition: width 200ms linear; }
+.rail.proposed { transition: width var(--motion-slow) var(--ease-move); }
+.rail.proposed .lbl { transition: opacity var(--motion-duration) var(--ease-out) 60ms; }
+.rail.proposed.folded .lbl { opacity: 0; transition: opacity var(--motion-fast) var(--ease-move); }
+.rail .it { display: flex; align-items: center; gap: 10px; height: 30px; margin: 2px 6px; padding: 0 8px; border-radius: 6px; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
+.rail .it.on { background: var(--accent); color: var(--accent-foreground); }
+.ico { width: 12px; height: 12px; border: 1.5px solid currentColor; border-radius: 3px; flex: none; }
+.rail .cnt { margin-left: auto; font-size: 11px; }
+.railmain { position: absolute; top: 0; right: 0; bottom: 0; left: 170px; padding: 12px; }
+.rail.today.folded ~ .railmain, .rail.proposed.folded ~ .railmain { left: 40px; }
+.rail.today ~ .railmain { transition: left 200ms linear; }
+.rail.proposed ~ .railmain { transition: left var(--motion-slow) var(--ease-move); }
+html[data-motion="reduced"] .rail, html[data-motion="reduced"] .railmain { transition: none !important; }
+html[data-motion="reduced"] .rail.proposed .lbl { transition: opacity var(--motion-duration) linear !important; }
+.overlay { position: absolute; inset: 0; background: rgb(36 41 51 / 0.4); }
+.dark .overlay { background: rgb(0 0 0 / 0.6); }
+.dialog { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 78%; background: var(--popover); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-3); padding: 14px; overflow: hidden; }
+.dialog .meta { font-size: 11px; color: var(--muted-foreground); }
+.dialog .qq { margin: 6px 0 10px; font-size: 13px; }
+.dialog .opts { display: flex; gap: 6px; flex-wrap: wrap; }
+.dialog .foot { display: flex; justify-content: space-between; margin-top: 12px; }
+.panel { position: absolute; top: 0; right: 0; bottom: 0; background: var(--card); border-left: 1px solid var(--border); padding: 0; }
+.chip-slot { position: relative; display: inline-grid; justify-items: start; justify-self: start; }
+.chip-slot > * { grid-area: 1 / 1; }
+.roll { display: inline-grid; overflow: hidden; height: 1.5em; vertical-align: bottom; }
+.roll > span { grid-area: 1 / 1; }
+.badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; font-size: 11px; font-weight: 500; }
+.badge.warn { background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn-border); }
+.badge.danger { background: var(--danger-soft); color: var(--destructive); border: 1px solid var(--danger-border); }
+.float { position: absolute; left: 50%; bottom: 62px; transform: translateX(-50%); display: flex; gap: 6px; }
+.float .btn { border-radius: 999px; box-shadow: var(--shadow-2); }
+.nav { position: absolute; top: 37px; left: 0; bottom: 0; width: 120px; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+.nav .n { height: 22px; border-radius: 6px; font-size: 11px; color: var(--muted-foreground); display: flex; align-items: center; padding: 0 6px; white-space: nowrap; overflow: hidden; }
+.nav .n.cur { background: var(--accent); color: var(--accent-foreground); }
+.hurt { padding: 14px 16px; }
+.hurt h3 { color: var(--destructive); }
+.hurt p { margin: 6px 0 0; font-size: 13px; color: var(--muted-foreground); }
+.keep { padding: 14px 16px; }
+.keep p { margin: 6px 0 0; font-size: 13px; color: var(--muted-foreground); }
+pre { background: var(--muted); border-radius: 8px; padding: 12px 14px; overflow-x: auto; font-size: 12px; line-height: 1.55; margin: 0; }
+.pick { padding: 16px; }
+.pick label.row { display: grid; grid-template-columns: 20px 52px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--border-faint); cursor: pointer; }
+.pick label.row:last-of-type { border-bottom: 0; }
+.pick .sel-state { font-size: 12px; color: var(--muted-foreground); }
+textarea { width: 100%; min-height: 64px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--card); color: var(--foreground); font: inherit; font-size: 13px; padding: 8px 10px; }
+fieldset { border: 0; padding: 0; margin: 16px 0 0; }
+legend { font-weight: 600; margin-bottom: 6px; }
+.muted { color: var(--muted-foreground); }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <h1>overlord · motion sweet spots</h1>
+    <span class="muted" style="font-size:12px">ticket motion-sweet-spots · audited on <code>just web-fake</code> (busy, attention, streaming, readability)</span>
+    <span class="sp"></span>
+    <span class="label">Theme</span>
+    <div class="seg" id="theme"><button aria-pressed="true" data-v="light">Light</button><button aria-pressed="false" data-v="dark">Dark</button></div>
+    <span class="label">Motion</span>
+    <div class="seg" id="motion"><button aria-pressed="true" data-v="full">Full</button><button aria-pressed="false" data-v="reduced">Reduced</button></div>
+  </div>
+</header>
+
+<main class="wrap">
+  <h2>The finding, in one line</h2>
+  <p class="lede">The places overlord feels unfinished are where something <b>leaves</b> or <b>changes in place</b>: rows that blink out after Done, an ask dialog that flashes between asks, a status chip that swaps without a trace, panels that come in animated but go away instantly. Entrances are mostly handled already. The proposal is twelve small motions, all on one language of 3 durations, 2 easings and 1 spring, and none inside the streaming transcript.</p>
+
+  <h2>Motion language</h2>
+  <p class="lede">Extends what <code>motion-install</code> already ships (<code>--motion-duration</code> / <code>MOTION_DURATION_S</code> = 150 ms, <code>--ease-out</code> / <code>MOTION_EASE</code>) rather than replacing it. Hover a token to watch it run.</p>
+  <div class="grid3">
+    <div class="card tok" data-tok="100" data-ease="var(--ease-move)"><span class="label">--motion-fast</span><span class="v">100 ms</span><span class="muted" style="font-size:12px">exits, a control leaving, press feedback. Exits always run faster than entrances.</span><div class="track"><i></i></div></div>
+    <div class="card tok" data-tok="150" data-ease="var(--ease-out)"><span class="label">--motion-duration (exists)</span><span class="v">150 ms</span><span class="muted" style="font-size:12px">routine change: a fold, a chip swap, a panel or bar coming in, a count rolling.</span><div class="track"><i></i></div></div>
+    <div class="card tok" data-tok="240" data-ease="var(--ease-move)"><span class="label">--motion-slow</span><span class="v">240 ms</span><span class="muted" style="font-size:12px">layout travel: rows closing up, the rail folding, a side panel sliding in.</span><div class="track"><i></i></div></div>
+  </div>
+  <div class="grid2" style="margin-top:12px">
+    <div class="card tok"><span class="label">Easings</span>
+      <div><code>--ease-out</code> <span class="muted">cubic-bezier(0.16, 1, 0.3, 1) · exists · for fades and shifts under 24 px that arrive</span></div>
+      <div><code>--ease-move</code> <span class="muted">cubic-bezier(0.4, 0, 0.2, 1) · new · for anything that travels or resizes, and for every exit: it starts gently, so a 250 px panel never lurches on its first frame</span></div>
+      <div class="muted" style="font-size:12px">No bounce, no elastic, no linear: the rail fold is the one linear motion in the app today.</div>
+    </div>
+    <div class="card tok"><span class="label">Spring (Motion <code>layout</code> only)</span>
+      <div><code>{ type: "spring", visualDuration: 0.24, bounce: 0 }</code></div>
+      <div class="muted" style="font-size:12px">Critically damped: lands like <code>--motion-slow</code> + <code>--ease-out</code>, never overshoots, and an interrupted layout move picks up its velocity. Reduced motion: Motion's <code>reducedMotion="user"</code> drops transforms and layout, keeps opacity, matching the CSS rule in <code>index.css</code>.</div>
+    </div>
+  </div>
+
+  <h2>Ranked sweet spots</h2>
+  <p class="lede">Value is clarity plus feel for the owner's jobs (glance at Tasks, answer asks, chat, triage). Cost is performance in long lists and transcripts, then build effort and risk. The top 12 have a live prototype below; 13–17 are cheaper notes.</p>
+  <div class="card" style="overflow-x:auto">
+  <table class="rank">
+    <thead><tr><th>#</th><th>ID</th><th>Moment (where)</th><th>What moves</th><th>Tool</th><th>Value</th><th>Cost</th><th>Reduced motion</th></tr></thead>
+    <tbody id="rank-body"></tbody>
+  </table>
+  </div>
+
+  <h2>Live prototypes: today beside proposed</h2>
+  <p class="lede">Each stage is a miniature of the real surface on the app's own tokens. <b>Play</b> runs the same action on both sides; most stages are also clickable. Flip <b>Motion → Reduced</b> at the top to see each fallback. Data is the fake daemon's seed, never a real conversation.</p>
+  <div id="demos"></div>
+
+  <h2>Where motion would hurt</h2>
+  <p class="lede">These stay still on purpose. Each one is a place where a reasonable-looking animation would cost more than it explains.</p>
+  <div class="grid2">
+    <div class="card hurt"><h3>The streaming reply</h3><p>No per-token or per-word fade, no caret pulse. A turn streams 30+ updates a second; any entrance animation there repaints the live tail on every token and reads as shimmer. Text arriving is its own motion.</p></div>
+    <div class="card hurt"><h3>Layout animation in the transcript</h3><p>No Motion <code>layout</code> on turns or rows. <code>MessageScroller</code> keeps the view on the end while new rows arrive; FLIP transforms fight that follow and break scroll anchoring. A long readability transcript is 5,400 px tall.</p></div>
+    <div class="card hurt"><h3>Details, and folding tool groups</h3><p>Details opens every group at once (the same log grew from 5,400 to 10,300 px); a single bash group's body measured 3,825 px. Height transitions there are janky and slow. Keep today's click-only fade on open, instant close. (Told to <code>chat-action-events</code>.)</p></div>
+    <div class="card hurt"><h3>Whole tables and long pages</h3><p>No stagger on a full render of Inbox or Tasks, no layout animation on sort, filter or page change. Animate only rows whose state changed, and skip it when more than ~20 change in one refetch.</p></div>
+    <div class="card hurt"><h3>Ticking numbers</h3><p>"Working for 12s", "3m ago", context meters: these change every second or minute. A rolling counter there would never sit still. Rolling digits are only for discrete counts (asks, selected, tasks).</p></div>
+    <div class="card hurt"><h3>Route changes</h3><p>A View Transition crossfade (TanStack Router <code>defaultViewTransition</code>) would touch every page, chat scroll restore and the streaming pane, for little gain on an Operate surface where routes should feel instant. Not proposed now; listed as 17.</p></div>
+  </div>
+
+  <h2>Already right: keep</h2>
+  <div class="grid3">
+    <div class="card keep"><h3>Cited and navigator jump</h3><p>Native smooth scroll (2,700 px in ~600 ms), instant under reduced motion, then a 700 ms <code>primary/10</code> flash on the target row. This is the model for "where did I land".</p></div>
+    <div class="card keep"><h3>The global reduced-motion rule</h3><p><code>index.css</code> keeps colour and opacity transitions and slows spinners instead of stopping them. Every proposal here falls back to it.</p></div>
+    <div class="card keep"><h3>Brief and dialog entrances</h3><p>The Brief slides 16 px in over 150 ms; dialogs fade over 100 ms. Proposals 7 and 13 only add the missing exits and align the timings to tokens.</p></div>
+  </div>
+
+  <h2>Your pick</h2>
+  <form class="card pick" id="pick" data-lavish-question="motion-picks">
+    <p class="muted" style="margin:0 0 8px">Check the ones to build. I'll group the picks into follow-up tickets (one per coherent group) and propose them to the main session; nothing is built in this ticket. The top 8 are preselected as my recommendation.</p>
+    <div id="pick-rows"></div>
+    <fieldset>
+      <legend>Motion tokens in DESIGN.md</legend>
+      <label><input type="radio" name="tokens" value="approve" checked> Approve the language above (3 durations, 2 easings, 1 spring) and write it into DESIGN.md</label><br>
+      <label><input type="radio" name="tokens" value="adjust"> Adjust first (say how below)</label><br>
+      <label><input type="radio" name="tokens" value="later"> Leave DESIGN.md alone for now; the audit doc only</label>
+    </fieldset>
+    <fieldset>
+      <legend>Anything else</legend>
+      <textarea name="notes" placeholder="Timing feels slow on 4, skip the tint on 6, ..."></textarea>
+    </fieldset>
+    <div style="display:flex; gap:10px; align-items:center; margin-top:12px">
+      <button class="btn primary" type="submit">Queue my picks</button>
+      <span class="sel-state" id="sel-state"></span>
+    </div>
+  </form>
+</main>
+
+<script>
+const T = { fast: 100, base: 150, slow: 240 };
+const OUT = "cubic-bezier(0.16, 1, 0.3, 1)";
+const MOVE = "cubic-bezier(0.4, 0, 0.2, 1)";
+const IN = MOVE;
+const reduced = () => document.documentElement.dataset.motion === "reduced";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const h = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild; };
+const anim = (el, kf, ms, ease = OUT, fill = "none") => el.animate(kf, { duration: ms, easing: ease, fill }).finished.catch(() => {});
+
+/* FLIP a list through a DOM change: siblings travel from where they were, the box's height follows. */
+function flip(list, mutate, mode, box = list) {
+  const kids = [...list.children];
+  const before = new Map(kids.map((k) => [k, k.getBoundingClientRect().top]));
+  const h0 = box.getBoundingClientRect().height;
+  mutate();
+  if (mode !== "proposed" || reduced()) return Promise.resolve();
+  const h1 = box.getBoundingClientRect().height;
+  const runs = [];
+  for (const k of list.children) {
+    if (!before.has(k)) continue;
+    const dy = before.get(k) - k.getBoundingClientRect().top;
+    if (Math.abs(dy) > 0.5) runs.push(anim(k, [{ transform: `translateY(${dy}px)` }, { transform: "none" }], T.slow, MOVE));
+  }
+  if (Math.abs(h1 - h0) > 0.5) runs.push(anim(box, [{ height: `${h0}px`, overflow: "hidden" }, { height: `${h1}px`, overflow: "hidden" }], T.slow, MOVE));
+  return Promise.all(runs);
+}
+async function leave(el, mode, box) {
+  if (mode === "proposed") await anim(el, [{ opacity: 1 }, { opacity: 0 }], T.fast, IN, "forwards");
+  await flip(el.parentElement, () => el.remove(), mode, box);
+}
+async function enter(list, el, ref, mode, box, tint = "var(--accent)") {
+  const p = flip(list, () => list.insertBefore(el, ref ?? null), mode, box);
+  if (mode === "proposed") {
+    anim(el, [{ opacity: 0 }, { opacity: 1 }], T.base);
+    if (tint) anim(el, [{ backgroundColor: tint }, { backgroundColor: getComputedStyle(el).backgroundColor }], 1200, "ease-out");
+  }
+  await p;
+}
+async function pop(el, mode, on, from = { y: 6, scale: 1 }) {
+  if (on) {
+    el.hidden = false;
+    if (mode === "proposed") {
+      const move = reduced() ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, translate: `0 ${from.y}px`, scale: from.scale }, { opacity: 1, translate: "0 0", scale: 1 }];
+      await anim(el, move, T.base);
+    }
+  } else {
+    if (mode === "proposed") {
+      const move = reduced() ? [{ opacity: 1 }, { opacity: 0 }] : [{ opacity: 1, translate: "0 0", scale: 1 }, { opacity: 0, translate: `0 ${from.y / 2}px`, scale: from.scale === 1 ? 1 : (1 + from.scale) / 2 }];
+      await anim(el, move, T.fast, IN, "forwards");
+    }
+    el.hidden = true;
+    el.getAnimations().forEach((a) => a.cancel());
+  }
+}
+/* A count that rolls a digit up (more) or down (fewer), NumberFlow-style. */
+async function roll(el, to, mode) {
+  const from = Number(el.dataset.n ?? el.textContent);
+  el.dataset.n = to;
+  if (mode !== "proposed" || from === to) { el.textContent = to; return; }
+  const dir = to > from ? 1 : -1;
+  el.classList.add("roll");
+  el.innerHTML = `<span>${from}</span><span>${to}</span>`;
+  const [a, b] = el.children;
+  if (reduced()) {
+    await Promise.all([anim(a, [{ opacity: 1 }, { opacity: 0 }], T.base, OUT, "forwards"), anim(b, [{ opacity: 0 }, { opacity: 1 }], T.base)]);
+  } else {
+    await Promise.all([
+      anim(a, [{ transform: "translateY(0)", opacity: 1 }, { transform: `translateY(${-dir * 100}%)`, opacity: 0 }], T.base, OUT, "forwards"),
+      anim(b, [{ transform: `translateY(${dir * 100}%)`, opacity: 0 }, { transform: "translateY(0)", opacity: 1 }], T.base),
+    ]);
+  }
+  el.classList.remove("roll");
+  el.textContent = to;
+}
+async function swapChip(slot, html, mode, tintRow, tint) {
+  const next = h(html);
+  const old = slot.firstElementChild;
+  if (mode !== "proposed") { slot.replaceChildren(next); return; }
+  slot.append(next);
+  const still = reduced();
+  const runs = [
+    anim(old, still ? [{ opacity: 1 }, { opacity: 0 }] : [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-4px)" }], T.fast, IN, "forwards"),
+    anim(next, still ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }], T.base),
+  ];
+  if (tintRow) anim(tintRow, [{ backgroundColor: tint }, { backgroundColor: getComputedStyle(tintRow).backgroundColor }], 1400, "ease-out");
+  await Promise.all(runs);
+  old.remove();
+}
+
+const RANK = [
+  { id: "M1", moment: "Rows leave after Done, Cancelled or a bulk action, and come back on Undo (Inbox; any DataTable action that removes rows)", moves: "row fades out 100 ms ease-move, rows below close up 240 ms spring; Undo: rows open a gap and fade in with a 1.2 s accent tint", tool: "Motion <code>AnimatePresence</code> + <code>layout</code> on rows (needs <code>domMax</code>)", value: "hi", cost: "md", reduced: "fade out/in only; rows snap", rec: true },
+  { id: "M2", moment: "Ask dialog steps to the next ask after Send or Decline (every page that answers asks)", moves: "overlay stays; the old ask slides 12 px left and fades (100 ms) while the next arrives from 12 px right (240 ms, from 60 ms) and the box height follows (240 ms ease-move)", tool: "keep <code>Dialog</code> mounted, key the body; <code>AnimatePresence mode=\"popLayout\"</code> + <code>layout</code> on the box", value: "hi", cost: "md", reduced: "crossfade, no slide", rec: true },
+  { id: "M3", moment: "An ask answered from the Brief or the Tasks asks band, a pin marked done (Brief, asks band)", moves: "the row leaves like M1; the asks count rolls down (M9)", tool: "same as M1 on plain lists", value: "hi", cost: "lo", reduced: "fade only", rec: true },
+  { id: "M4", moment: "A task's state changes under a live update (Tasks rows, ticket panel head)", moves: "status chip crossfades with a 4 px rise, 150 ms; the row takes a 1.4 s tint of the new tone's soft fill. Only on live updates, never on first render, skipped above ~20 changes", tool: "plain CSS keyframes on <code>data-changed</code>, previous state kept per row", value: "hi", cost: "md", reduced: "tint and crossfade kept, no rise", rec: true },
+  { id: "M5", moment: "The bulk selection bar appears and leaves (Inbox, Tasks)", moves: "rises 6 px and fades in 150 ms; leaves 100 ms ease-move", tool: "Base UI <code>data-starting-style</code>/<code>data-ending-style</code> or <code>AnimatePresence</code>", value: "md", cost: "lo", reduced: "fade only", rec: true },
+  { id: "M6", moment: "The rail folds and unfolds (⌘B, rail head)", moves: "width 240 ms ease-move instead of 200 ms linear; labels fade out 100 ms first, back in 150 ms after", tool: "class change in <code>sidebar.tsx</code>", value: "md", cost: "lo", reduced: "width snaps (today's rule), labels fade", rec: true },
+  { id: "M7", moment: "The Brief column hides (Hide Brief) and its head button takes over", moves: "the column and the chat move on one clock (width, 240 ms ease-move); the column's content fades 100 ms out and 150 ms in; the chat head's Brief button fades in 150 ms", tool: "<code>AnimatePresence</code> around the <code>m.aside</code> motion-install already made", value: "md", cost: "lo", reduced: "fade only", rec: true },
+  { id: "M8", moment: "Jump to latest and Start of reply appear over the chat (Transcript)", moves: "fade + scale 0.96 → 1 and 4 px rise, 150 ms; leave 100 ms", tool: "CSS / <code>AnimatePresence</code>", value: "md", cost: "lo", reduced: "fade only", rec: true },
+  { id: "M9", moment: "Discrete counts change: rail counts, asks count in the Brief and chat head, “N selected”, “6 tasks”", moves: "digits roll up when the count grows, down when it shrinks, 150 ms", tool: "NumberFlow (<code>@number-flow/react</code>), discrete counts only", value: "md", cost: "md", reduced: "crossfade", rec: false },
+  { id: "M10", moment: "The ticket side panel opens and closes (Tasks, Inbox todo panel)", moves: "panel slides 24 px from the right and fades in 240 ms; closes 100 ms; the table narrows once, at the start", tool: "<code>SidePanel</code>: Motion or <code>data-starting-style</code> on the panel only", value: "md", cost: "md", reduced: "fade only", rec: false },
+  { id: "M11", moment: "Messages queued behind a running turn (Queued, above the composer)", moves: "the panel grows from 0 with a fade 150 ms; each message leaves like M1 when sent or removed", tool: "motion-install's <code>CollapsibleContent</code> + M1's list motion", value: "md", cost: "lo", reduced: "fade only", rec: false },
+  { id: "M12", moment: "The chat navigator opens (Navigator toggle)", moves: "column fades in from 8 px left, 150 ms; closes 100 ms", tool: "CSS / <code>AnimatePresence</code>", value: "lo", cost: "lo", reduced: "fade only", rec: false },
+  { id: "M13", moment: "Overlay timings on tokens: dialog 100 ms, sheet 200 ms ease-in-out, phone sheet 150 ms, menus 100 ms", moves: "dialog and menus in 150 / out 100; sheets in 240 ease-move / out 150", tool: "class edits in <code>components/ui</code>", value: "lo", cost: "lo", reduced: "unchanged rule", below: true },
+  { id: "M14", moment: "An ask card in the chat goes from Sending… to Answered", moves: "crossfade of the card body, 150 ms, no height move", tool: "CSS", value: "lo", cost: "lo", reduced: "same", below: true },
+  { id: "M15", moment: "Tasks group folds (Open tasks, Closed tasks)", moves: "rows fade in 150 ms on expand, no stagger, capped at 20 rows", tool: "CSS", value: "lo", cost: "lo", reduced: "same", below: true },
+  { id: "M16", moment: "Skeleton → content on first load", moves: "content fades in 150 ms over the skeleton", tool: "CSS", value: "lo", cost: "lo", reduced: "same", below: true },
+  { id: "M17", moment: "Route changes", moves: "120 ms root crossfade", tool: "View Transitions via TanStack Router", value: "lo", cost: "hi", reduced: "none", below: true },
+];
+const pillOf = (v, kind) => {
+  const word = { hi: "high", md: "medium", lo: "low" }[v];
+  const cls = kind === "value" ? v : { hi: "danger", md: "warn", lo: "lo" }[v];
+  return `<span class="pill ${cls}">${word}</span>`;
+};
+document.getElementById("rank-body").innerHTML = RANK.map((r, i) => `<tr class="${r.below ? "below" : ""}"><td>${i + 1}</td><td><span class="id">${r.id}</span></td><td>${r.moment}</td><td>${r.moves}</td><td>${r.tool}</td><td>${pillOf(r.value, "value")}</td><td>${pillOf(r.cost, "cost")}</td><td>${r.reduced}</td></tr>`).join("");
+
+/* ---------- demos ---------- */
+const DEMOS = [];
+const demo = (id, title, desc, spec, build, opts = {}) => DEMOS.push({ id, title, desc, spec, build, opts });
+
+const INBOX = [
+  ["Stripe webhooks retry on every 5xx", "Marie — retry storm since the deploy", "high"],
+  ["Calendar in UTC", "Marie — booking calendar shows UTC", "medium"],
+  ["Rename cats atlas", "Rename the cats atlas.", "low"],
+  ["Invoice export times out", "CSV export above 5k rows", "—"],
+  ["Inbox search slow", "Search is slow with 3k todos", "—"],
+];
+const inboxRow = ([t, s, p], sel) => h(`<div class="mrow ${sel ? "sel" : ""}"><span class="cb ${sel ? "on" : ""}"></span><span style="min-width:0"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${t}</div><div class="sub" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${s}</div></span><span class="sub">${p}</span><span class="sub">3m ago</span></div>`);
+
+demo("M1", "Rows leave and close up; Undo brings them back", "Inbox: two todos marked Done. Today both rows vanish in one frame and the rows below jump up 76 px; Undo snaps them back with nothing marking which came back.",
+  ["<b>exit</b> opacity 100 ms ease-move", "<b>close-up</b> 240 ms spring, bounce 0", "<b>return</b> gap opens 240 ms, fade 150 ms, accent tint 1.2 s"],
+  (stage, mode) => {
+    const table = h(`<div class="mini-table"><div class="mrow head"><span class="cb"></span><span>Title</span><span>Priority</span><span>Age</span></div><div class="list"></div></div>`);
+    const list = table.querySelector(".list");
+    INBOX.forEach((r, i) => list.append(inboxRow(r, i === 0 || i === 2)));
+    stage.append(table);
+    const toast = h(`<div class="toast" hidden>2 todos done <button class="btn sm">Undo</button></div>`);
+    stage.append(toast);
+    return async () => {
+      const gone = [list.children[0], list.children[2]];
+      await Promise.all(gone.map((g) => mode === "proposed" ? anim(g, [{ opacity: 1 }, { opacity: 0 }], T.fast, IN, "forwards") : null));
+      await flip(list, () => gone.forEach((g) => g.remove()), mode, table);
+      toast.hidden = false;
+      await sleep(1300);
+      toast.hidden = true;
+      const back = [inboxRow(INBOX[0], false), inboxRow(INBOX[2], false)];
+      const p = flip(list, () => { list.prepend(back[0]); list.insertBefore(back[1], list.children[2]); }, mode, table);
+      if (mode === "proposed") back.forEach((b) => { anim(b, [{ opacity: 0 }, { opacity: 1 }], T.base); anim(b, [{ backgroundColor: "var(--accent)" }, { backgroundColor: "var(--card)" }], 1200, "ease-out"); });
+      await p;
+    };
+  });
+
+const ASKS = [
+  { who: "Lead · 5m ago", q: "Billing v2 is merged. Deploy it to production now?", opts: ["Now", "Tonight, after 22:00"] },
+  { who: "Lead · 4m ago", q: "Stripe's test key expired. Mint a new restricted key and store it?", opts: ["Yes, mint it", "I'll do it"] },
+  { who: "Lead · 10m ago", q: "Before I go on: Dov's agent keeps stopping. Retire him or keep him?", opts: ["Retire him", "Keep him", "Other"] },
+];
+const dialogBody = (a, i) => h(`<div><div class="meta">Answer Lead · ${a.who}${i < ASKS.length - 1 ? ` · ${ASKS.length - 1 - i} more` : ""}</div><div class="qq">${a.q}</div><div class="opts">${a.opts.map((o, j) => `<button class="btn sm ${j === 0 ? "primary" : ""}">${o}</button>`).join("")}</div><div class="foot"><button class="btn sm ghost">Decline…</button><button class="btn sm primary">Send ⌘↵</button></div></div>`);
+demo("M2", "The ask dialog steps to the next ask", "Answering asks is the owner's second job, and it runs in a series. Today Send unmounts the dialog and mounts a new one: the overlay flashes and the box jumps. Proposed: one dialog stays; the old ask leaves while the next arrives over it, and the box grows or shrinks to the new height.",
+  ["<b>overlay</b> stays", "<b>old ask</b> −12 px + fade, 100 ms ease-move", "<b>next ask</b> +12 px → 0, 240 ms ease-move, starts at 60 ms", "<b>box height</b> 240 ms ease-move, in step with the next ask"],
+  (stage, mode) => {
+    stage.append(h(`<div style="padding:12px"><div class="line" style="width:60%"></div><div class="line" style="width:80%;margin-top:8px"></div><div class="line" style="width:40%;margin-top:8px"></div></div>`));
+    let overlay = h(`<div class="overlay"></div>`);
+    let box = h(`<div class="dialog"></div>`);
+    box.append(dialogBody(ASKS[0], 0));
+    stage.append(overlay, box);
+    return async () => {
+      for (let i = 1; i < ASKS.length; i++) {
+        await sleep(1200);
+        if (mode === "today") {
+          overlay.remove(); box.remove();
+          await sleep(16);
+          overlay = h(`<div class="overlay"></div>`); box = h(`<div class="dialog"></div>`); box.append(dialogBody(ASKS[i], i));
+          stage.append(overlay, box);
+          anim(overlay, [{ opacity: 0 }, { opacity: 1 }], 100, "ease-out");
+          anim(box, [{ opacity: 0 }, { opacity: 1 }], 100, "ease-out");
+        } else {
+          const old = box.firstElementChild;
+          const h0 = box.offsetHeight;
+          const still = reduced();
+          old.style.cssText = "position:absolute;left:14px;right:14px;top:14px;pointer-events:none";
+          const next = dialogBody(ASKS[i], i);
+          box.append(next);
+          const h1 = box.offsetHeight;
+          const runs = [anim(old, still ? [{ opacity: 1 }, { opacity: 0 }] : [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateX(-12px)" }], T.fast, IN, "forwards")];
+          if (!still && h0 !== h1) runs.push(box.animate([{ height: `${h0}px` }, { height: `${h1}px` }], { duration: T.slow, easing: MOVE }).finished.catch(() => {}));
+          runs.push(next.animate(still ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: "translateX(12px)" }, { opacity: 1, transform: "none" }], { duration: still ? T.base : T.slow, delay: 60, easing: OUT, fill: "backwards" }).finished.catch(() => {}));
+          await Promise.all(runs);
+          old.remove();
+        }
+      }
+    };
+  });
+
+demo("M3", "An ask answered from the Brief leaves; the count follows", "The Brief's asks and Keep in mind. Today the answered ask blinks out, the asks below jump, and the count in the head changes without a trace. Same motion as M1 on a plain list, plus the count roll of M9.",
+  ["<b>exit</b> 100 ms ease-move", "<b>close-up</b> 240 ms spring", "<b>count</b> rolls down 150 ms"],
+  (stage, mode) => {
+    const col = h(`<div class="brief" style="width:100%;border-left:0"><div class="phead">Brief <span class="badge warn"><span class="n">3</span></span><span style="margin-left:auto" class="muted">⟩</span></div><div class="sect label">Asks</div><div class="box" style="margin:0 10px;border:1px solid var(--border);border-radius:8px;overflow:hidden"><div class="list"></div></div><div class="sect label" style="margin-top:6px">Keep in mind</div><div style="margin:0 10px;font-size:12px" class="muted">Watch the merge lane until #600 lands.</div></div>`);
+    const list = col.querySelector(".list");
+    ASKS.forEach((a) => list.append(h(`<div class="ask"><span class="q">${a.q}</span><button class="btn sm">${a.opts[0]}</button></div>`)));
+    stage.append(col);
+    const n = col.querySelector(".n");
+    const answer = async (row) => {
+      if (!row.isConnected) return;
+      await Promise.all([leave(row, mode, col.querySelector(".box")), roll(n, list.children.length - 1, mode)]);
+    };
+    list.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) answer(b.closest(".ask")); });
+    return async () => { await answer(list.children[1]); await sleep(700); await answer(list.children[0]); };
+  });
+
+const TASKS = [
+  ["Cats strip", ["ok", "Working"]],
+  ["Split billing out", ["warn", "Waiting"]],
+  ["CSV export of invoices", ["open", "Open"]],
+  ["Rotate passkey sessions", ["ok", "Working"]],
+];
+const chip = ([tone, word]) => `<span class="pill ${tone === "open" ? "open" : tone === "ok" ? "hi" : tone}">${tone === "ok" ? '<span class="dot" style="color:var(--ok-core)"></span>' : ""}${word}</span>`;
+demo("M4", "A task's state changes under a live update", "The Tasks page answers “is anything moving or stuck?”. Today a chip swaps in place between two frames: if the owner blinked, nothing says which row changed. Proposed: the chip crossfades and the row holds a soft tint of the new tone for a moment.",
+  ["<b>chip</b> old −4 px fade 100 ms, new +4 px → 0 150 ms", "<b>row tint</b> new tone's <code>-soft</code>, 1.4 s fade", "<b>only</b> on live updates, ≤ 20 at once"],
+  (stage, mode) => {
+    const table = h(`<div class="mini-table"><div class="mrow head" style="grid-template-columns:minmax(0,1fr) 110px 40px"><span>Task</span><span>Status</span><span>For</span></div><div class="list"></div></div>`);
+    const list = table.querySelector(".list");
+    TASKS.forEach(([t, s]) => list.append(h(`<div class="mrow" style="grid-template-columns:minmax(0,1fr) 110px 40px"><span>${t}</span><span class="chip-slot">${chip(s)}</span><span class="sub">1h</span></div>`)));
+    stage.append(table);
+    const tones = { ok: "var(--ok-soft)", warn: "var(--warn-soft)", danger: "var(--danger-soft)", open: "var(--accent)" };
+    const change = (i, s) => { const row = list.children[i]; return swapChip(row.querySelector(".chip-slot"), chip(s), mode, row, tones[s[0]]); };
+    return async () => {
+      await change(1, ["ok", "Working"]); await sleep(900);
+      await change(0, ["warn", "Waiting"]); await sleep(900);
+      await change(2, ["danger", "Stopped"]);
+    };
+  });
+
+demo("M5", "The bulk selection bar", "Inbox and Tasks: the floating bar with Delegate, Postpone, Done. Today it appears in one frame at the bottom edge and disappears the same way.",
+  ["<b>in</b> 6 px rise + fade, 150 ms ease-out", "<b>out</b> 100 ms ease-move", "<b>count</b> rolls (M9)"],
+  (stage, mode) => {
+    const table = h(`<div class="mini-table"><div class="mrow head"><span class="cb"></span><span>Title</span><span>Priority</span><span>Age</span></div><div class="list"></div></div>`);
+    const list = table.querySelector(".list");
+    INBOX.slice(0, 4).forEach((r) => list.append(inboxRow(r, false)));
+    stage.append(table);
+    const bar = h(`<div class="bar" hidden><span><span class="n">1</span> selected</span><button class="btn sm">Delegate</button><button class="btn sm">Done</button><button class="btn sm ghost">Clear</button></div>`);
+    stage.append(bar);
+    const n = bar.querySelector(".n");
+    const set = async (i, on) => { const r = list.children[i]; r.classList.toggle("sel", on); r.querySelector(".cb").classList.toggle("on", on); };
+    return async () => {
+      await set(0, true); await pop(bar, mode, true); await sleep(700);
+      await set(2, true); await roll(n, 2, mode); await sleep(900);
+      await set(0, false); await set(2, false); await pop(bar, mode, false); n.textContent = "1"; n.dataset.n = 1;
+    };
+  });
+
+demo("M6", "The rail folds and unfolds", "⌘B or the rail head's control. Today the width runs 200 ms <b>linear</b>, the one linear motion in the app, and the labels are clipped mid-word as it closes.",
+  ["<b>width</b> 240 ms ease-move", "<b>labels</b> fade out 100 ms first; in 150 ms after 60 ms"],
+  (stage, mode) => {
+    const rail = h(`<div class="rail ${mode}"><div class="it on"><span class="ico"></span><span class="lbl">Main session</span><span class="lbl cnt">2</span></div><div class="it"><span class="ico"></span><span class="lbl">Tasks</span><span class="lbl cnt">5</span></div><div class="it"><span class="ico"></span><span class="lbl">Inbox</span><span class="lbl cnt">3</span></div><div class="it"><span class="ico"></span><span class="lbl">Schedules</span></div><div class="it"><span class="ico"></span><span class="lbl">Settings</span></div></div>`);
+    const main = h(`<div class="railmain"><div class="mini-table" style="margin:0"><div class="mrow head"><span></span><span>Task</span><span>Status</span><span>For</span></div>${TASKS.slice(0, 3).map(([t, s]) => `<div class="mrow"><span></span><span>${t}</span><span>${chip(s)}</span><span class="sub">1h</span></div>`).join("")}</div></div>`);
+    stage.append(rail, main);
+    stage.addEventListener("click", () => rail.classList.toggle("folded"));
+    return async () => { rail.classList.add("folded"); await sleep(900); rail.classList.remove("folded"); await sleep(400); };
+  });
+
+demo("M7", "The Brief hides the way it came", "Today the Brief slides in over 150 ms but vanishes in one frame on Hide Brief, the chat widens in the same frame, and the chat head's Brief button pops in. Proposed: the column and the chat move together on one clock.",
+  ["<b>column width</b> and <b>chat width</b> 240 ms ease-move, one clock", "<b>column content</b> fades 100 ms out, 150 ms in, with a 12 px shift", "<b>head button</b> fades in 150 ms"],
+  (stage, mode) => {
+    const W = Math.round(stage.clientWidth * 0.46);
+    const chat = h(`<div class="chatcol" style="right:${W}px"><div class="phead">Lead <span class="pill lo">Idle</span><span style="margin-left:auto"></span><button class="btn sm warn bb" hidden>Brief · 3 asks</button></div><div class="msgs"><div class="line" style="width:70%"></div><div class="line" style="width:90%"></div><div class="bubble">Status of billing?</div><div class="line" style="width:60%"></div></div><div class="composer">Message Lead…</div></div>`);
+    const brief = h(`<div class="brief" style="width:${W}px;overflow:hidden"><div class="bin" style="width:${W}px;flex:none;display:flex;flex-direction:column"><div class="phead">Brief <span class="badge warn">3</span><button class="btn sm ghost hide" style="margin-left:auto">⟩</button></div><div class="sect label">Asks</div>${ASKS.map((a) => `<div class="ask" style="margin:0 10px"><span class="q">${a.q}</span></div>`).join("")}</div></div>`);
+    stage.append(chat, brief);
+    const bb = chat.querySelector(".bb"), bin = brief.querySelector(".bin");
+    const geometry = (from, to, ms) => {
+      chat.style.right = `${to}px`; brief.style.width = `${to}px`;
+      return Promise.all([
+        chat.animate([{ right: `${from}px` }, { right: `${to}px` }], { duration: ms, easing: MOVE }).finished.catch(() => {}),
+        brief.animate([{ width: `${from}px` }, { width: `${to}px` }], { duration: ms, easing: MOVE }).finished.catch(() => {}),
+      ]);
+    };
+    const hide = async () => {
+      if (mode === "proposed" && !reduced()) {
+        anim(bin, [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateX(12px)" }], T.fast, IN, "forwards");
+        await geometry(W, 0, T.slow);
+      } else if (mode === "proposed") {
+        await anim(bin, [{ opacity: 1 }, { opacity: 0 }], T.fast, IN, "forwards");
+        chat.style.right = "0px"; brief.style.width = "0px";
+      } else { chat.style.right = "0px"; brief.style.width = "0px"; }
+      bb.hidden = false;
+      if (mode === "proposed") anim(bb, [{ opacity: 0 }, { opacity: 1 }], T.base);
+    };
+    const show = async () => {
+      bb.hidden = true;
+      bin.getAnimations().forEach((a) => a.cancel());
+      if (mode === "proposed" && !reduced()) {
+        anim(bin, [{ opacity: 0, transform: "translateX(12px)" }, { opacity: 1, transform: "none" }], T.base);
+        await geometry(0, W, T.slow);
+      } else if (mode === "proposed") {
+        chat.style.right = `${W}px`; brief.style.width = `${W}px`;
+        await anim(bin, [{ opacity: 0 }, { opacity: 1 }], T.base);
+      } else {
+        chat.style.right = `${W}px`; brief.style.width = `${W}px`;
+        await anim(bin, [{ opacity: 0, transform: "translateX(16px)" }, { opacity: 1, transform: "none" }], T.base);
+      }
+    };
+    brief.querySelector(".hide").onclick = hide; bb.onclick = show;
+    return async () => { await hide(); await sleep(1100); await show(); await sleep(300); };
+  });
+
+demo("M8", "Jump to latest and Start of reply", "Reading above the end of a reply, two round buttons float over the chat. Today they mount and unmount in one frame, so they flicker in and out at the edge of their threshold.",
+  ["<b>in</b> fade + scale 0.96 → 1 + 4 px rise, 150 ms", "<b>out</b> 100 ms ease-move"],
+  (stage, mode) => {
+    const chat = h(`<div class="chatcol"><div class="phead">Lead</div><div class="msgs" style="justify-content:flex-end;position:relative"><div class="scr" style="display:flex;flex-direction:column;gap:8px">${Array.from({ length: 9 }, (_, i) => `<div class="line" style="width:${58 + ((i * 17) % 38)}%"></div>`).join("")}</div></div><div class="composer">Message Lead…</div></div>`);
+    const fl = h(`<div class="float" hidden><button class="btn sm">↥ Start of reply</button><button class="btn sm" aria-label="Jump to latest">↓</button></div>`);
+    stage.append(chat, fl);
+    const scr = chat.querySelector(".scr");
+    return async () => {
+      await anim(scr, [{ transform: "none" }, { transform: "translateY(70px)" }], 400, "ease-in-out", "forwards");
+      await pop(fl, mode, true, { y: 4, scale: 0.96 });
+      await sleep(1200);
+      await pop(fl, mode, false, { y: 4, scale: 0.96 });
+      await anim(scr, [{ transform: "translateY(70px)" }, { transform: "none" }], 400, "ease-in-out");
+      scr.getAnimations().forEach((a) => a.cancel());
+    };
+  });
+
+demo("M9", "Discrete counts roll", "The rail counts, the asks count in the Brief and chat head, “N selected”, the Tasks total. Today the digit swaps; the owner's eye has nothing to catch. Proposed: up when it grows, down when it shrinks. Never on timers or ages.",
+  ["<b>digit roll</b> 150 ms ease-out", "<b>direction</b> up = more, down = fewer"],
+  (stage, mode) => {
+    const rail = h(`<div class="rail" style="width:100%;border-right:0;position:absolute"><div class="it on"><span class="ico"></span><span>Main session</span><span class="cnt"><span class="badge warn"><span class="a">3</span></span></span></div><div class="it"><span class="ico"></span><span>Tasks</span><span class="cnt"><span class="t">5</span> <span class="badge danger"><span class="s">2</span></span></span></div><div class="it"><span class="ico"></span><span>Inbox</span><span class="cnt i">3</span></div><div class="it"><span class="ico"></span><span>Processes</span><span class="cnt p">2</span></div></div>`);
+    stage.append(rail);
+    const q = (s) => rail.querySelector(s);
+    return async () => {
+      await roll(q(".a"), 2, mode); await sleep(500);
+      await roll(q(".i"), 4, mode); await sleep(500);
+      await Promise.all([roll(q(".t"), 6, mode), roll(q(".s"), 1, mode)]); await sleep(500);
+      await roll(q(".p"), 1, mode); await sleep(900);
+      await Promise.all([roll(q(".a"), 3, mode), roll(q(".i"), 3, mode), roll(q(".t"), 5, mode), roll(q(".s"), 2, mode), roll(q(".p"), 2, mode)]);
+    };
+  });
+
+demo("M10", "The ticket side panel", "Tasks → a row → its panel. Today the panel is there in one frame and the table snaps narrower; closing reverses it the same way. Proposed: the panel and the table move on one clock. (Cost: the real table reflows each frame; if that shows on a 150-row list, the build can overlay the panel instead of pushing the table.)",
+  ["<b>panel width</b> and <b>table width</b> 240 ms ease-move, one clock", "<b>panel content</b> 12 px + fade, 240 ms", "<b>close</b> 150 ms"],
+  (stage, mode) => {
+    const W = Math.round(stage.clientWidth * 0.44);
+    const table = h(`<div class="mini-table" style="position:absolute;inset:0;margin:10px;right:10px"><div class="mrow head" style="grid-template-columns:minmax(0,1fr) 100px"><span>Task</span><span>Status</span></div>${TASKS.map(([t, s]) => `<div class="mrow" style="grid-template-columns:minmax(0,1fr) 100px"><span>${t}</span><span>${chip(s)}</span></div>`).join("")}</div>`);
+    const panel = h(`<div class="panel" style="width:0;overflow:hidden;border-left-width:0"><div class="pin" style="width:${W}px"><div class="phead">task E · CSV export <span style="margin-left:auto" class="muted">×</span></div><div style="padding:10px;display:flex;flex-direction:column;gap:8px">${chip(["warn", "Waiting"])}<div class="line" style="width:80%"></div><div class="line" style="width:60%"></div><div class="line" style="width:70%"></div></div></div></div>`);
+    stage.append(table, panel);
+    const pin = panel.querySelector(".pin");
+    const set = (w) => { panel.style.width = `${w}px`; panel.style.borderLeftWidth = w ? "1px" : "0"; table.style.right = `${w + 10}px`; };
+    const geometry = (from, to, ms, ease = MOVE) => {
+      set(to);
+      return Promise.all([
+        panel.animate([{ width: `${from}px` }, { width: `${to}px` }], { duration: ms, easing: ease }).finished.catch(() => {}),
+        table.animate([{ right: `${from + 10}px` }, { right: `${to + 10}px` }], { duration: ms, easing: ease }).finished.catch(() => {}),
+      ]);
+    };
+    const open = async () => {
+      pin.getAnimations().forEach((a) => a.cancel());
+      if (mode === "proposed" && !reduced()) {
+        anim(pin, [{ opacity: 0, transform: "translateX(12px)" }, { opacity: 1, transform: "none" }], T.slow);
+        await geometry(0, W, T.slow);
+      } else if (mode === "proposed") { set(W); await anim(pin, [{ opacity: 0 }, { opacity: 1 }], T.base); }
+      else set(W);
+    };
+    const close = async () => {
+      if (mode === "proposed" && !reduced()) {
+        anim(pin, [{ opacity: 1 }, { opacity: 0 }], T.fast, IN, "forwards");
+        await geometry(W, 0, T.base);
+      } else if (mode === "proposed") { await anim(pin, [{ opacity: 1 }, { opacity: 0 }], T.fast, IN, "forwards"); set(0); }
+      else set(0);
+    };
+    table.addEventListener("click", open); panel.addEventListener("click", close);
+    return async () => { await open(); await sleep(1400); await close(); await sleep(300); };
+  });
+
+demo("M11", "Messages queued behind a running turn", "Send while the session works and the message waits above the composer. Today the queue box pops in and pushes the chat up in one frame; sending one makes the rest jump.",
+  ["<b>box</b> grows from 0 + fade, 150 ms", "<b>message out</b> as M1, 100 + 240 ms"],
+  (stage, mode) => {
+    const chat = h(`<div class="chatcol"><div class="phead">Lead <span class="pill hi"><span class="dot" style="color:var(--ok-core)"></span>Working</span></div><div class="msgs"><div class="line" style="width:70%"></div><div class="line" style="width:85%"></div><div class="line" style="width:55%"></div></div><div class="qwrap"></div><div class="composer">Message Lead…</div></div>`);
+    stage.append(chat);
+    const wrap = chat.querySelector(".qwrap");
+    const box = h(`<div class="queued"><div class="list"></div></div>`);
+    const list = box.querySelector(".list");
+    const msg = (t) => h(`<div class="qrow"><b>Queued</b><span class="w">${t}</span><button class="btn sm">Stop and send</button></div>`);
+    return async () => {
+      wrap.append(box); list.append(msg("Also check the merge lane"));
+      if (mode === "proposed") { const hh = box.offsetHeight; await Promise.all([anim(box, reduced() ? [{ opacity: 0 }, { opacity: 1 }] : [{ height: "0px", opacity: 0, paddingTop: "0px", paddingBottom: "0px" }, { height: `${hh}px`, opacity: 1, paddingTop: "4px", paddingBottom: "4px" }], T.base)]); }
+      await sleep(700);
+      await enter(list, msg("And ping me when #600 lands"), null, mode, box, null);
+      await sleep(900);
+      await leave(list.children[0], mode, box);
+      await sleep(700);
+      if (mode === "proposed") { const hh = box.offsetHeight; await anim(box, reduced() ? [{ opacity: 1 }, { opacity: 0 }] : [{ height: `${hh}px`, opacity: 1 }, { height: "0px", opacity: 0, paddingTop: "0px", paddingBottom: "0px" }], T.fast, IN, "forwards"); }
+      box.remove(); box.getAnimations().forEach((a) => a.cancel());
+    };
+  });
+
+demo("M12", "The chat navigator opens", "The contents column over the chat's left edge. Today it is there in one frame.",
+  ["<b>in</b> 8 px from the left + fade, 150 ms", "<b>out</b> 100 ms ease-move"],
+  (stage, mode) => {
+    const chat = h(`<div class="chatcol"><div class="phead">Lead <button class="btn sm tg" style="margin-left:auto">☰ Navigator</button></div><div class="msgs" style="padding-left:140px"><div class="bubble">Image</div><div class="line" style="width:80%"></div><div class="line" style="width:60%"></div><div class="bubble">Okay, so let's talk about…</div><div class="line" style="width:70%"></div></div></div>`);
+    const nav = h(`<div class="nav" hidden><div class="n">Image</div><div class="n cur">Okay, so let's talk about…</div><div class="n">Worked for 2m</div><div class="n">Deterministic phases</div></div>`);
+    stage.append(chat, nav);
+    let on = false;
+    const popX = async (show) => {
+      if (show) { nav.hidden = false; if (mode === "proposed") await anim(nav, reduced() ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: "translateX(-8px)" }, { opacity: 1, transform: "none" }], T.base); }
+      else { if (mode === "proposed") await anim(nav, reduced() ? [{ opacity: 1 }, { opacity: 0 }] : [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateX(-8px)" }], T.fast, IN, "forwards"); nav.hidden = true; nav.getAnimations().forEach((a) => a.cancel()); }
+    };
+    chat.querySelector(".tg").onclick = () => { on = !on; popX(on); };
+    return async () => { on = true; await popX(true); await sleep(1100); on = false; await popX(false); };
+  });
+
+const host = document.getElementById("demos");
+for (const d of DEMOS) {
+  const rankIndex = RANK.findIndex((r) => r.id === d.id) + 1;
+  const card = h(`<section class="card demo" id="demo-${d.id}" data-lavish-section="${d.id}">
+    <div class="demo-head"><div class="t"><div style="display:flex;gap:8px;align-items:center"><span class="id">${d.id}</span><span class="muted" style="font-size:12px">rank ${rankIndex}</span><h3>${d.title}</h3></div><p>${d.desc}</p></div><button class="btn primary play" type="button">▶ Play</button></div>
+    <div class="spec">${d.spec.map((s) => `<span>${s}</span>`).join("")}</div>
+    <div class="panes">
+      <div class="pane"><div class="pane-label"><span class="label">Today</span></div><div class="stage" data-mode="today"></div></div>
+      <div class="pane"><div class="pane-label"><span class="label" style="color:var(--accent-foreground)">Proposed</span><span class="muted rm" style="font-size:11px"></span></div><div class="stage" data-mode="proposed"></div></div>
+    </div></section>`);
+  host.append(card);
+  const stages = [...card.querySelectorAll(".stage")];
+  let runs = [];
+  const build = () => { runs = stages.map((s) => { s.replaceChildren(); return d.build(s, s.dataset.mode); }); };
+  build();
+  let busy = false;
+  card.querySelector(".play").onclick = async () => {
+    if (busy) return; busy = true;
+    build();
+    await sleep(50);
+    await Promise.all(runs.map((r) => r()));
+    await sleep(500);
+    busy = false;
+  };
+}
+
+/* tokens strip */
+for (const t of document.querySelectorAll("[data-tok]")) {
+  const i = t.querySelector("i");
+  const run = () => i.animate([{ transform: "translateX(0)" }, { transform: `translateX(${t.querySelector(".track").clientWidth - 24}px)` }], { duration: Number(t.dataset.tok), easing: getComputedStyle(document.documentElement).getPropertyValue(t.dataset.ease.slice(4, -1)).trim(), fill: "forwards" });
+  t.addEventListener("mouseenter", run);
+  t.addEventListener("click", run);
+}
+
+/* global toggles */
+const seg = (id, apply) => {
+  const el = document.getElementById(id);
+  el.addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    for (const x of el.children) x.setAttribute("aria-pressed", String(x === b));
+    apply(b.dataset.v);
+  });
+};
+seg("theme", (v) => document.documentElement.classList.toggle("dark", v === "dark"));
+const setMotion = (v) => {
+  document.documentElement.dataset.motion = v;
+  for (const x of document.querySelectorAll(".rm")) x.textContent = v === "reduced" ? "reduced-motion fallback" : "";
+};
+seg("motion", setMotion);
+if (matchMedia("(prefers-reduced-motion: reduce)").matches) document.querySelector('#motion [data-v="reduced"]').click();
+
+/* the pick */
+const pickRows = document.getElementById("pick-rows");
+pickRows.innerHTML = RANK.map((r, i) => `<label class="row"><input type="checkbox" name="items" value="${r.id}" data-label="${r.moment.replace(/<[^>]+>/g, "").replace(/"/g, "&quot;")}" ${r.rec ? "checked" : ""}><span class="id">${r.id}</span><span>${r.moment}</span><span>${pillOf(r.value, "value")}</span></label>`).join("");
+const form = document.getElementById("pick");
+const state = document.getElementById("sel-state");
+const count = () => { const n = form.querySelectorAll("input[name=items]:checked").length; state.textContent = `${n} selected locally, not sent yet`; };
+form.addEventListener("change", count); count();
+form.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const items = [...form.querySelectorAll("input[name=items]:checked")].map((x) => ({ id: x.value, label: x.dataset.label.slice(0, 120), disposition: "build" }));
+  const skipped = [...form.querySelectorAll("input[name=items]:not(:checked)")].map((x) => x.value);
+  const tokens = new FormData(form).get("tokens");
+  const notes = String(new FormData(form).get("notes") ?? "").trim();
+  const text = `Motion picks: build ${items.map((i) => i.id).join(", ") || "none"}; skip ${skipped.join(", ") || "none"}. Tokens: ${tokens}.${notes ? " Notes: " + notes : ""}`;
+  if (window.lavish?.queuePrompt) {
+    window.lavish.queuePrompt(text + " Group the picks into follow-up tickets and account for every submitted ID.", { tag: "tracked-batch", text, element: form, data: { question: "motion-picks", items, skipped, tokens, notes } });
+    state.textContent = `Queued: ${items.length} to build, tokens ${tokens}. Press Send to Agent.`;
+  } else {
+    navigator.clipboard?.writeText(text);
+    state.textContent = "Lavish not running: the answer was copied to the clipboard.";
+  }
+});
+</script>
+</body>
+</html>

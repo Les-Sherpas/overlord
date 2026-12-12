@@ -1,0 +1,8 @@
+{
+  "extends": "../tsconfig.base.json",
+  "include": ["src"],
+  // A test reads the filesystem to hold the recorded lavish SDK to its pinned version; the package's own source is
+  // held to the DOM-free, Node-free lib (`tsconfig.base.json`) alone.
+  "exclude": ["src/**/*.test.ts", "src/testing"],
+  "references": [{ "path": "../api/tsconfig.client.json" }]
+}

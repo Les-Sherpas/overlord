@@ -1,0 +1,328 @@
+//! The merge guard as one session runs it: who the session is, the verdict on one tool call,
+//! and the text the session reads in its place.
+//!
+//! Who: the session's own environment, which a tool call cannot change: `OVERLORD_SESSION`, `OVERLORD_PROFILE`,
+//! `OVERLORD_MAIN` and `OVERLORD_KEY` from overlord's start. A name or a profile makes the session guarded; neither
+//! (the user's own sessions, overlordd) and nothing is checked.
+//!
+//! Not ported: the coordinator and pipeline probes (layer 09 Deviation 2), `reason`'s pipeline and coordinator texts
+//! (Deviation 3).
+
+use std::cell::RefCell;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::LazyLock;
+
+use overlord_core::Env;
+use overlord_core::exec::{Call, Exec};
+use overlord_core::guard::rules::overlord::verb_words;
+use overlord_core::guard::rules::tools::tool_verdict;
+use overlord_core::guard::told::main_verb_told;
+use overlord_core::guard::{
+    Defs, Hit, Probe, ProbeError, Rule, Standing, Who, check_bash, check_code,
+};
+use overlord_core::redact::{SPACE, redact};
+use overlord_core::state::live_state_dir;
+use regex::Regex;
+use serde_json::Value;
+
+use super::check::StandingMemo;
+use crate::cli::tools::{Role, tool_for, tool_name};
+use crate::profile::Profile;
+
+/// The session's identity: its name, its standing and its workspace key, each as its environment names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub session: Option<String>,
+    /// `OVERLORD_PROFILE` (empty for a bare session) and `OVERLORD_MAIN`; none when `OVERLORD_PROFILE` is unset.
+    pub standing: Option<Standing>,
+    pub key: Option<String>,
+}
+
+/// The session's identity, or none when nothing names it a session overlord started.
+pub fn identity(env: &Env) -> Option<Identity> {
+    let session = env.get("OVERLORD_SESSION").map(str::to_owned);
+    let standing = env.raw("OVERLORD_PROFILE").map(|profile| {
+        Standing::new(
+            Some(profile).filter(|p| !p.is_empty()),
+            env.get("OVERLORD_MAIN") == Some("1"),
+        )
+    });
+    if session.is_none()
+        && standing
+            .as_ref()
+            .is_none_or(|s| s.profile.is_none() && !s.main)
+    {
+        return None;
+    }
+    Some(Identity {
+        session,
+        standing,
+        key: env.get("OVERLORD_KEY").map(str::to_owned),
+    })
+}
+
+/// The tool set of a session of `standing`: the main session's, a standing profile's, else a worker's.
+pub fn role_of(standing: Option<&Standing>) -> Role {
+    Role::of(standing.map(|s| {
+        let profile = s.profile.as_deref().and_then(Profile::parse);
+        (profile.unwrap_or(Profile::Worker), s.main)
+    }))
+}
+
+/// TS `stateDir(env)`: `OVERLORD_STATE_DIR` as set (`??`: an empty value stays), else `~/.local/state/overlord`.
+pub fn state_dir(env: &Env) -> PathBuf {
+    match env.raw("OVERLORD_STATE_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => live_state_dir(env),
+    }
+}
+
+/// The workspace's main session, as overlordd answers ([`super::facts`]); `None` when unreachable or the workspace is unknown.
+fn main_of(env: &Env, key: &str) -> Option<String> {
+    super::facts::fetch(env, key, None).and_then(|facts| facts.main)
+}
+
+/// The tool input field that holds the text the fallback reads.
+fn fallback_field(tool: &str) -> Option<&'static str> {
+    match tool {
+        "bash" | "run_process" => Some("command"),
+        "eval" => Some("code"),
+        _ => None,
+    }
+}
+
+/// The plainest merge forms, one line at a time: what the fallback refuses when the checker cannot read a command.
+static PLAIN_MERGE: LazyLock<Regex> = LazyLock::new(|| {
+    // JS `\s` and `\S` as `core::redact` spells them: the `SPACE` class and its complement.
+    let (space, not_space) = (format!("[{SPACE}]"), format!("[^{SPACE}]"));
+    pattern(&format!(
+        r"(?-u:\b)gh{space}+pr{space}+merge(?-u:\b)|(?-u:\b)pulls/{not_space}*/merge(?-u:\b)|(?-u:\b)git(?-u:\b).*(?-u:\b)push(?-u:\b).*(?-u:\b)(?:main|master)(?-u:\b)"
+    ))
+});
+
+/// A constant pattern, compiled once; its test in this module proves it compiles.
+fn pattern(source: &str) -> Regex {
+    #[expect(
+        clippy::expect_used,
+        reason = "constant patterns, each compiled by this module's tests"
+    )]
+    Regex::new(source).expect("a constant pattern compiles")
+}
+
+/// The session's guard for one run: its identity, the environment, the host probe, the shell's definitions and the
+/// resolved standing, which live in the session state the caller chains between calls.
+pub struct Guard<'a> {
+    id: &'a Identity,
+    env: &'a Env,
+    exec: &'a dyn Exec,
+    probe: &'a dyn Probe,
+    defs: &'a RefCell<Defs>,
+    standing: &'a RefCell<Option<StandingMemo>>,
+}
+
+impl fmt::Debug for Guard<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Guard")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> Guard<'a> {
+    pub fn new(
+        id: &'a Identity,
+        env: &'a Env,
+        exec: &'a dyn Exec,
+        probe: &'a dyn Probe,
+        defs: &'a RefCell<Defs>,
+        standing: &'a RefCell<Option<StandingMemo>>,
+    ) -> Guard<'a> {
+        Guard {
+            id,
+            env,
+            exec,
+            probe,
+            defs,
+            standing,
+        }
+    }
+
+    /// The caller's standing, resolved once per session (`resolve_profile`): the workspace's own main session row
+    /// wins, else `OVERLORD_PROFILE`/`OVERLORD_MAIN`, else `overlord whoami`'s `profile` and `main`.
+    pub fn standing(&self) -> Option<Standing> {
+        if let Some(memo) = self.standing.borrow().as_ref() {
+            return memo.standing.clone();
+        }
+        let standing = self.resolve_profile();
+        *self.standing.borrow_mut() = Some(StandingMemo {
+            standing: standing.clone(),
+        });
+        standing
+    }
+
+    fn resolve_profile(&self) -> Option<Standing> {
+        if let (Some(session), Some(key)) = (&self.id.session, &self.id.key)
+            && main_of(self.env, key).as_deref() == Some(session.as_str())
+        {
+            return Some(Standing::new(Some(Profile::Lead.name()), true));
+        }
+        if let Some(standing) = &self.id.standing {
+            return Some(standing.clone());
+        }
+        let mut argv = vec!["overlord".to_owned(), "whoami".to_owned()];
+        if let Some(key) = &self.id.key {
+            argv.extend(["--project".to_owned(), key.clone()]);
+        }
+        let ran = self
+            .exec
+            .run(&Call::new(argv).timeout(super::PROBE_TIMEOUT));
+        if ran.code != 0 {
+            return None;
+        }
+        let answer = serde_json::from_str::<Value>(&ran.out).ok()?;
+        Some(Standing::new(
+            answer.get("profile").and_then(Value::as_str),
+            answer.get("main").and_then(Value::as_bool) == Some(true),
+        ))
+    }
+
+    /// The verdict on one tool call at `cwd`: `None` lets it run (TS `Guard.check`). A probe read that fails is the
+    /// `Err`, which the caller answers with [`Guard::fallback`].
+    pub fn check(&self, tool: &str, input: &Value, cwd: &str) -> Result<Option<Hit>, ProbeError> {
+        let resolve = || self.standing();
+        let who = Who::lazy(self.id.session.as_deref(), &resolve);
+        let field = |name: &str| input.as_object().and_then(|o| o.get(name));
+        match tool {
+            "bash" | "run_process" => {
+                let Some(command) = field("command").and_then(Value::as_str) else {
+                    return Ok(None);
+                };
+                let dir = field("cwd").and_then(Value::as_str).map_or_else(
+                    || cwd.to_owned(),
+                    |d| overlord_core::guard::path::resolve(cwd, d),
+                );
+                let mut defs = self.defs.borrow_mut();
+                check_bash(command, &dir, self.probe, &mut defs, &who, None)
+            }
+            "eval" => {
+                let Some(code) = field("code").and_then(Value::as_str) else {
+                    return Ok(None);
+                };
+                let defs = self.defs.borrow();
+                check_code(code, cwd, self.probe, &defs, &who, None)
+            }
+            _ => {
+                let Some(object) = input.as_object() else {
+                    return Ok(None);
+                };
+                if let Some(hit) = tool_verdict(tool, object, cwd, self.probe, &who)? {
+                    return Ok(Some(hit));
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// The verdict when [`Guard::check`] failed: a raw-text match of the plainest merge forms, one line at a time.
+    pub fn fallback(tool: &str, input: &Value) -> Option<Hit> {
+        let text = input.as_object()?.get(fallback_field(tool)?)?.as_str()?;
+        let line = text.split('\n').find(|l| PLAIN_MERGE.is_match(l))?;
+        Some(Hit {
+            rule: Rule::UnparsedMerge,
+            matched: line.trim().to_owned(),
+            in_text: false,
+            detail: None,
+        })
+    }
+}
+
+/// Whether the refused command passes `--admin`, read as the rule reads it (`names_admin_words`: gh's own boolean).
+fn asks_admin(command: &str) -> bool {
+    overlord_core::guard::rules::gh::names_admin_words(command.split_whitespace())
+}
+
+/// What the session reads in place of the command's output (TS `reason`).
+pub fn reason(hit: &Hit, standing: Option<&Standing>) -> String {
+    let mut guard = "merge guard";
+    let verb_told = if hit.rule == Rule::OverlordMainVerb {
+        main_verb_told(&hit.matched)
+    } else {
+        None
+    };
+    let own: String = match hit.rule {
+        Rule::SessionHostReach => {
+            guard = "overlord guard";
+            "The session host's socket and overlordd's API token are overlordd's and the user's: a session reaches another, the main session included, by message (`write` to its `agent://<pid>`) alone, never by prompting, steering or aborting it.".to_owned()
+        }
+        Rule::IdentityForge => {
+            guard = "overlord guard";
+            "A command runs under the session's own identity: no identity variable set or stripped for it, and nothing started through launchd, `open`, AppleScript, `at`, cron, a detached `screen` or tmux, which drop it and pass for the user.".to_owned()
+        }
+        Rule::KillPattern => {
+            guard = "process guard";
+            "The host is shared: a kill by name or pattern also stops other sessions' runs, and overlordd's jobs. Stop only what you started, by the PID you recorded (`cmd & pid=$!`, then `kill $pid`, or `%1`); bound a build or a suite with `run_process`'s `timeout_s`.".to_owned()
+        }
+        Rule::OverlordTool => {
+            guard = "overlord guard";
+            let role = role_of(standing);
+            let args: Vec<String> = hit
+                .matched
+                .split_whitespace()
+                .skip(1)
+                .map(str::to_owned)
+                .collect();
+            let path = tool_for(role, &verb_words(&args)).unwrap_or_default();
+            format!(
+                "`overlord {path}` is your tool `mcp__overlord_{}`: call it instead. In this session your overlord verbs are MCP tools, never shell commands.",
+                tool_name(path)
+            )
+        }
+        Rule::DocumentalistDelivery => {
+            guard = "documentalist guard";
+            "This session is a documentalist: it produces reports, documents and artifacts, and never opens the delivery cycle (no commit, push, pull request, merge slot, review or merge). Publish the output with `overlord lavish <file>`, or put it in a message; for a change to a repository, message the main session (`write` to its `agent://<pid>`, first line `QUESTION:`): it dispatches a worker ticket that follows this one, carrying its summary and files over.".to_owned()
+        }
+        Rule::GitPushProtected => {
+            "A push to main, master or the default branch follows the user's `guard.push` ladder (Settings → Merge): under `on` it is always refused, under an asking level only a plain `git push` after the user's yes to that branch, which the main session gives and you ask for with `merge_push_request` (`repo` owner/name, `branch`). A force push, a branch deletion and a remote that is no github.com repository stay refused; open a pull request instead.".to_owned()
+        }
+        Rule::ParseLimit => {
+            guard = "guard";
+            "The guard could not read this command, so it did not run: it does not parse, or passes the parse limit. Fix its syntax, or split it into simpler commands: fewer nested substitutions, a long script in a file.".to_owned()
+        }
+        Rule::GhPrMergeSubject => {
+            format!(
+                "A squash merge's subject is the line release-please turns into the changelog: run the merge command of your call notice as given, its `--subject` included. The subject is a Conventional Commit header, `<type>(<scope>): <description> (#<n>)`, type one of {}, `!` before the `:` for a breaking change.",
+                overlord_core::conventional::TYPES.join(", ")
+            )
+        }
+        Rule::GhPrMergeMassDeletion => hit.detail.clone().unwrap_or_else(|| {
+            "overlord refused this head: its tree deletes the repository, or most of it. Fix the head, push it, and run the merge command again.".to_owned()
+        }),
+        _ => {
+            if let Some(told) = verb_told {
+                told.to_owned()
+            } else if hit.rule == Rule::OverlordMainVerb {
+                guard = "overlord guard";
+                "Dispatching and staffing tickets is the main session's: message it (`write` to its `agent://<pid>`)."
+                    .to_owned()
+            } else if asks_admin(&hit.matched) {
+                guard = "merge guard";
+                "`gh pr merge --admin` follows the user's `merge.admin` ladder (Settings → Merge): under `on` it is always refused, under an asking level only after the user's yes on that pull request, which the main session gives and you ask for with `merge admin request --repo <owner/name> --pr <n>`. It never replaces the called merge slot.".to_owned()
+            } else if standing.is_some_and(|s| s.main) {
+                "The main session never merges: a session merges its own pull request once the orchestrator calls its merge slot.".to_owned()
+            } else {
+                "Merges need a called merge slot: run the merge procedure from your system prompt (`merge_order`, `merge_attach`, `merge_update` with `ready: true`, then wait for the call notice); once called, name the pull request by number and --repo.".to_owned()
+            }
+        }
+    };
+    let quoted = hit.in_text.then(|| "It sits in backticks or `$( )` inside double quotes, and bash runs those before the command: this was text, not a command. Put the text in single quotes, or pass it through a file.".to_owned());
+    [
+        format!(
+            "{guard}: refused before it ran (rule `{}`): {}",
+            hit.rule.as_str(),
+            redact(&hit.matched)
+        ),
+        quoted.unwrap_or(own),
+    ]
+    .join("\n")
+}

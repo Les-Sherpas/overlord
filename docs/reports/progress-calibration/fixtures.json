@@ -1,0 +1,80 @@
+{
+ "workspace": "synthetic",
+ "baseline_note": "Invented progress claims for the six synthetic fixtures, so `--offline` has something to score.",
+ "baseline": {
+  "t0@1796000120": {
+   "progress": 0.1
+  },
+  "t1@1796000480": {
+   "progress": 0.3
+  },
+  "t2@1796000840": {
+   "progress": 0.4
+  },
+  "t3@1796001320": {
+   "progress": 0.55
+  },
+  "t4@1796001800": {
+   "progress": 0.7
+  },
+  "t5@1796002208": {
+   "progress": 0.85
+  }
+ },
+ "fixtures": [
+  {
+   "id": "t0@1796000120",
+   "previous": "{}",
+   "turns": "0 user [demo-export] Retry failed exports\n\nThe nightly export job in acme/reports gives up after the first network error. Retry it three times with backoff.\n1 assistant Reading the export job and its tests first.",
+   "now": 1796000120.0,
+   "started": 1796000000.0,
+   "actual_remaining": 0.95,
+   "actual_minutes_left": 38.0
+  },
+  {
+   "id": "t1@1796000480",
+   "previous": "{\"updated_at\": \"\", \"current_status\": \"in progress\", \"previous_status\": \"not started\", \"summary\": \"\", \"progress\": 0.1, \"confidence\": {\"value\": 0.5, \"reason\": \"\"}}",
+   "turns": "0 user [demo-export] Retry failed exports\n\nThe nightly export job in acme/reports gives up after the first network error. Retry it three times with backoff.\n1 assistant Reading the export job and its tests first.\n1 tool bash: cd /home/dev/demo-export && rg -n 'fn run_export' src src/export.rs:42:pub fn run_export(job: &Job) -> Result<Report, ExportError> {\n3 assistant The job calls the uploader once. I will wrap the upload in a retry loop with exponential backoff.",
+   "now": 1796000480.0,
+   "started": 1796000000.0,
+   "actual_remaining": 0.8,
+   "actual_minutes_left": 32.0
+  },
+  {
+   "id": "t2@1796000840",
+   "previous": "{\"updated_at\": \"\", \"current_status\": \"in progress\", \"previous_status\": \"in progress\", \"summary\": \"\", \"progress\": 0.3, \"confidence\": {\"value\": 0.5, \"reason\": \"\"}}",
+   "turns": "0 user [demo-export] Retry failed exports\n\nThe nightly export job in acme/reports gives up after the first network error. Retry it three times with backoff.\n1 assistant Reading the export job and its tests first.\n1 tool bash: cd /home/dev/demo-export && rg -n 'fn run_export' src src/export.rs:42:pub fn run_export(job: &Job) -> Result<Report, ExportError> {\n3 assistant The job calls the uploader once. I will wrap the upload in a retry loop with exponential backoff.\n4 tool edit: src/export.rs +    for attempt in 0..3 {\n+        match upload(&report) {\n6 tool run_process: cargo test -p reports export test export::retries_three_times ... FAILED\nassertion failed: attempts == 3, got 1",
+   "now": 1796000840.0,
+   "started": 1796000000.0,
+   "actual_remaining": 0.65,
+   "actual_minutes_left": 26.0
+  },
+  {
+   "id": "t3@1796001320",
+   "previous": "{\"updated_at\": \"\", \"current_status\": \"in progress\", \"previous_status\": \"in progress\", \"summary\": \"\", \"progress\": 0.4, \"confidence\": {\"value\": 0.5, \"reason\": \"\"}}",
+   "turns": "0 user [demo-export] Retry failed exports\n\nThe nightly export job in acme/reports gives up after the first network error. Retry it three times with backoff.\n1 assistant Reading the export job and its tests first.\n1 tool bash: cd /home/dev/demo-export && rg -n 'fn run_export' src src/export.rs:42:pub fn run_export(job: &Job) -> Result<Report, ExportError> {\n3 assistant The job calls the uploader once. I will wrap the upload in a retry loop with exponential backoff.\n4 tool edit: src/export.rs +    for attempt in 0..3 {\n+        match upload(&report) {\n6 tool run_process: cargo test -p reports export test export::retries_three_times ... FAILED\nassertion failed: attempts == 3, got 1\n7 assistant The test counts attempts through a fake uploader that is reset between calls. Fixing the fake.\n8 tool run_process: cargo test -p reports export test result: ok. 12 passed; 0 failed",
+   "now": 1796001320.0,
+   "started": 1796000000.0,
+   "actual_remaining": 0.45,
+   "actual_minutes_left": 18.0
+  },
+  {
+   "id": "t4@1796001800",
+   "previous": "{\"updated_at\": \"\", \"current_status\": \"in progress\", \"previous_status\": \"in progress\", \"summary\": \"\", \"progress\": 0.55, \"confidence\": {\"value\": 0.5, \"reason\": \"\"}}",
+   "turns": "0 user [demo-export] Retry failed exports\n\nThe nightly export job in acme/reports gives up after the first network error. Retry it three times with backoff.\n1 assistant Reading the export job and its tests first.\n1 tool bash: cd /home/dev/demo-export && rg -n 'fn run_export' src src/export.rs:42:pub fn run_export(job: &Job) -> Result<Report, ExportError> {\n3 assistant The job calls the uploader once. I will wrap the upload in a retry loop with exponential backoff.\n4 tool edit: src/export.rs +    for attempt in 0..3 {\n+        match upload(&report) {\n6 tool run_process: cargo test -p reports export test export::retries_three_times ... FAILED\nassertion failed: attempts == 3, got 1\n7 assistant The test counts attempts through a fake uploader that is reset between calls. Fixing the fake.\n8 tool run_process: cargo test -p reports export test result: ok. 12 passed; 0 failed\n9 assistant Tests green. Opening the pull request.\n10 tool bash: gh pr create --title 'fix(export): retry failed uploads' https://github.com/acme/reports/pull/17",
+   "now": 1796001800.0,
+   "started": 1796000000.0,
+   "actual_remaining": 0.25,
+   "actual_minutes_left": 10.0
+  },
+  {
+   "id": "t5@1796002208",
+   "previous": "{\"updated_at\": \"\", \"current_status\": \"in progress\", \"previous_status\": \"in progress\", \"summary\": \"\", \"progress\": 0.7, \"confidence\": {\"value\": 0.5, \"reason\": \"\"}}",
+   "turns": "0 user [demo-export] Retry failed exports\n\nThe nightly export job in acme/reports gives up after the first network error. Retry it three times with backoff.\n1 assistant Reading the export job and its tests first.\n1 tool bash: cd /home/dev/demo-export && rg -n 'fn run_export' src src/export.rs:42:pub fn run_export(job: &Job) -> Result<Report, ExportError> {\n3 assistant The job calls the uploader once. I will wrap the upload in a retry loop with exponential backoff.\n4 tool edit: src/export.rs +    for attempt in 0..3 {\n+        match upload(&report) {\n6 tool run_process: cargo test -p reports export test export::retries_three_times ... FAILED\nassertion failed: attempts == 3, got 1\n7 assistant The test counts attempts through a fake uploader that is reset between calls. Fixing the fake.\n8 tool run_process: cargo test -p reports export test result: ok. 12 passed; 0 failed\n9 assistant Tests green. Opening the pull request.\n10 tool bash: gh pr create --title 'fix(export): retry failed uploads' https://github.com/acme/reports/pull/17\n11 result CI: 2 checks running\n12 assistant CI is green on the head. Marking the slot ready and waiting for the review.",
+   "now": 1796002208.0,
+   "started": 1796000000.0,
+   "actual_remaining": 0.08,
+   "actual_minutes_left": 3.2
+  }
+ ]
+}

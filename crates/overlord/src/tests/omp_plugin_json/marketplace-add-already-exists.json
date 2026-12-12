@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "command": "marketplace add",
+  "ok": false,
+  "error": {
+    "code": "MARKETPLACE_ALREADY_EXISTS",
+    "message": "Marketplace \"m\" already exists"
+  }
+}

@@ -1,0 +1,27 @@
+[package]
+name = "overlord-db"
+description = "overlord's SQLite db: one schema (schema.sql), WAL, the template test db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+overlord-core = { workspace = true, features = ["sqlite"] }
+rusqlite.workspace = true
+serde_json.workspace = true
+toml = "1"
+# Log lines: `tracing` events, written by the subscriber the `overlord` binary installs.
+tracing.workspace = true
+
+[features]
+# A test build's dbs skip the fsync per commit (`Db::open`, under `OVERLORD_UNDER_TEST`). Only overlord's
+# [dev-dependencies] enable it, so a `cargo build` (every shipped binary) never compiles that path.
+unsynced = []
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

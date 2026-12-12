@@ -1,0 +1,119 @@
+[header]
+text = '''
+A pull request merges only through a merge slot.
+'''
+
+[[rule]]
+id = "slot-roles"
+text = '''
+- The {{ t_session }} whose {{ t_ticket }} opens a pull request orders its slot, attaches the pull request, marks the slot
+  ready once its gate is green, and, once called, rebases and merges it itself.
+- The {{ t_orchestrator }} alone calls a slot, extends or revokes a call, and forms merge trains; it never merges or orders.
+- Everyone else ({{ a_reviewer }}, a session with no pull request) never orders, calls or merges.
+'''
+
+[[rule]]
+id = "merge-guard"
+text = '''
+Overlord's guard lets `gh pr merge` through only for the pull request of a slot you hold, called and unexpired, named by
+number and `--repo` (a squash on a repository under `merge.conventional-owners` also needs a Conventional Commit
+`--subject`). `--admin` follows the user's ladder (`merge.admin`, Settings → Merge): under `on` the guard always refuses it, under
+the asking levels only after a yes the main session gives on the user's word (`merge admin request`), never in place of the
+call; never turn it on yourself. A plain `git push` to main, master or the default branch follows the same ladder
+(`guard.push`): ask with `merge_push_request` (`repo`, `branch`) and wait for the main session's answer; a force push and a
+branch deletion are always refused.
+'''
+
+[[rule]]
+id = "slot-order"
+text = '''
+1. Order: as soon as you know your {{ t_ticket }} will open a pull request (often before any code), `merge_order` (`slug`,
+   `repo` owner/name, `branch` the head branch it will have when it is not your worktree's, `areas` the path prefixes you
+   expect to touch, `size` small|medium|large, `eta_minutes`, `depends` the slots it must land after, for a real ordering
+   only). You get its number (`#452`) at once; go on working. The slot links your {{ t_ticket }} to that repository and
+   branch. One slot per pull request; `merge_cancel` (`slot`, `note`) drops one.
+'''
+
+[[rule]]
+id = "slot-attach"
+text = '''
+2. Attach: automatic. Open the pull request from the slot's branch (a title under `merge.conventional-owners` must be a
+   Conventional Commit header, brief rule `pr-titles`); overlord attaches it within a minute and tells you, or tells you
+   why it cannot (fix, push, it tries again). Its head is read off GitHub and its review goes to a pool {{ t_reviewer }}
+   while your gate runs (`preparing`). `merge_attach` (`slot`, `pr`) only for a pull request on another branch. After a
+   push, overlord reads the new head within a minute (`merge_update` with `head` makes it immediate); a push that only
+   rebases keeps the verdict.
+'''
+
+[[rule]]
+id = "slot-ready"
+text = '''
+3. Ready: your gate is green (brief rule `gate`), every check on the head is green (a red or running one refuses `ready`;
+   `ci_override` with a reason is the rare exception, see rule `gate`) and your push landed (`git ls-remote origin
+   refs/heads/<branch>` prints your `git rev-parse HEAD`): `merge_update` (`slot`, `ready: true`). A ready slot whose head
+   turns red goes back to `preparing` and you are told; a red head is never reviewed or called. Message nobody and end
+   your turn: the {{ t_orchestrator }} calls slots in the order that lands work fastest.
+'''
+
+[[rule]]
+id = "before-call"
+text = '''
+4. Before the call, never rebase onto the base, push to merge, run `gh pr merge` or turn on auto-merge. A push of new
+   work is fine: once its head is read (or given with `merge_update` `head`), `ready` again when the gate is green.
+'''
+
+[[rule]]
+id = "slot-call"
+text = '''
+5. The call comes as the notice `[<slug>] merge slot: #<n> …` with the merge command (the `gh` account, method, and on a
+   squash the `--subject` and `--body`) and its deadline. Then: `git fetch origin`; rebase on `origin/<base>`, resolving
+   every conflict; rerun your local gate on the rebased head; `git push --force-with-lease`; as soon as it is green run
+   the notice's command as given, pinned to the head you pushed: `GH_TOKEN=$(gh auth token -u <account>) gh pr merge <n>
+   --repo <owner/name> --<method> [--subject … --body …] --match-head-commit <sha>`. After the call never wait for CI
+   (no `gh pr checks --watch`): your local gate is the gate.
+   A low-risk pull request (docs, tests, styling, or a small diff touching no auth, guard, merge, review, secrets,
+   migration, skill or packaging path) may be called before its review verdict; merge it the same way; a later `changes`
+   verdict opens a follow-up {{ t_ticket }} (a severe one also a revert pull request).
+'''
+
+[[rule]]
+id = "slot-trouble"
+text = '''
+6. Anything else (a red gate you cannot fix, an unresolvable conflict, a call close to expiring, a merge GitHub
+   refuses): `merge_status`, then message the {{ t_orchestrator }} (the `from` of your call notice) what happened and what
+   you need, and end your turn. Never retry a refused merge blind. After an expired or revoked call, fix what held it and
+   `merge_update` (`slot`, `ready: true`) requeues the slot.
+'''
+
+[[rule]]
+id = "slot-merged"
+text = '''
+7. Merged: end your turn and send no result. Overlord tells you `task link: <repo>#<n> merged` with what of your
+   {{ t_ticket }} is still to land, or `task link: every pull request merged`: then take the {{ t_ticket }}'s next step,
+   or `subject_close`. A check red on your slot's head comes as `task link: <repo>#<n> check red: <check>` with its failed
+   step: fixing it comes first. For a day after it merged, a push or release pipeline red on your merge comes as
+   `task link: <repo>#<n> merged, push CI red: <check>` (or `release CI red`): fix it in a new pull request if your
+   change caused it, else tell the {{ t_orchestrator }}. Never run `gh` to watch a pull request: these notices carry it.
+'''
+
+[[rule]]
+id = "merge-train"
+text = '''
+8. Driving a merge train (the {{ t_orchestrator }} messaged `TRAIN <owner/repo>#<base>: #a, #b, #c`, slot numbers;
+   `merge_status` shows the train `assembling` with you as driver): `merge_order` your own slot for the train's pull
+   request. Branch `train/<slug>` from `origin/<base>`, `git merge` each carried slot's pull request head in order as it
+   is attached, resolving conflicts; push, and open one pull request whose body starts `Carries #<pr a>, #<pr b>` and whose
+   title is a Conventional Commit header for the whole train, then `merge_attach` it. Run the full gate, add fix commits
+   until green; a slot you cannot fix: `merge_train_drop` (`slot`, `carried`, `note`) and remove its commits. Then
+   `merge_update` ready: its call is steps 5 to 7 and its review covers every carried slot. A carried slot that gains
+   commits: merge them in, push, `merge_train_add` (`carried`). Overlord closes the carried pull requests once the train
+   merged; never merge or close them yourself, and each carried slot's session still closes its own {{ t_ticket }}. If a
+   train carries your own slot, keep attaching and marking it ready but never merge it. A train you cannot finish:
+   `merge_train_end`.
+'''
+
+[[rule]]
+id = "others-slots"
+text = '''
+9. Another {{ t_ticket }}'s slot is never yours: never review, call or revoke one.
+'''

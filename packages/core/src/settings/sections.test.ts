@@ -1,0 +1,242 @@
+import type { SettingRow, Settings } from "@overlord/api/client/types.gen";
+import { describe, expect, it } from "vitest";
+import { partsOf } from "./rows";
+import {
+  changedRows,
+  currentSectionId,
+  legacyTarget,
+  OWN_PANES,
+  PERSONAL_IDS,
+  pageSearch,
+  paneHeading,
+  paneIds,
+  sectionId,
+  settingsSections,
+} from "./sections";
+
+const row = (
+  o: Partial<SettingRow> & Pick<SettingRow, "id" | "label" | "section">,
+): SettingRow => ({
+  applies: "live",
+  changed: false,
+  control: { k: "switch" },
+  note: "n",
+  set: ["x"],
+  source: "s",
+  tab: "merge",
+  value: "off",
+  visible: true,
+  ...o,
+});
+
+const DATA: Settings = {
+  rows: [
+    row({
+      changed: true,
+      default: "off",
+      id: "merge.fast",
+      label: "Fast path",
+      section: "Merge",
+      value: "on",
+    }),
+    row({ id: "merge.auto", label: "Auto merge", section: "Merge" }),
+    row({ changed: true, id: "panel.x", label: "X", section: "Panel", tab: "panel", value: "on" }),
+    row({
+      control: { k: "action", label: "Add a secret…" },
+      id: "secret.key",
+      key: { add: [], path: "/k", recipient: "age1…", state: "missing" },
+      label: "Key",
+      section: "Secrets",
+      tab: "security",
+      value: null,
+    }),
+    row({
+      id: "backup.hidden",
+      label: "Hidden",
+      section: "Backup",
+      tab: "security",
+      visible: false,
+    }),
+  ],
+  sections: ["Merge", "Panel", "Secrets", "Backup"],
+  tabs: [
+    { groups: ["Merge"], id: "merge", label: "Merge", lead: "How things merge." },
+    { groups: ["Secrets"], id: "security", label: "Security", lead: "Secrets." },
+    { groups: ["Panel"], id: "panel", label: "Panel", lead: "The panel." },
+  ],
+};
+
+describe("the settings sections", () => {
+  it("slugs a section's title into its id", () => {
+    expect(sectionId("Backup")).toBe("backup");
+    expect(sectionId("Secrets & backup")).toBe("secrets-backup");
+  });
+
+  it("reads the old Roles & models id as the Models section", () => {
+    expect(currentSectionId("roles-models")).toBe("models");
+    expect(currentSectionId("roles")).toBe("roles");
+  });
+
+  it("lists the sections that hold a visible row, in tab order, with their changed counts", () => {
+    const sections = settingsSections(DATA);
+    expect(sections.map((s) => [s.id, s.changed])).toEqual([
+      ["merge", 1],
+      ["secrets", 0],
+      ["panel", 1],
+    ]);
+  });
+
+  it("says on Secrets that a missing key keeps every secret unread", () => {
+    const secrets = settingsSections(DATA).find((s) => s.id === "secrets");
+    expect(secrets?.alert).toBe("key missing: no secret can be read");
+    expect(settingsSections(DATA).find((s) => s.id === "merge")?.alert).toBeUndefined();
+  });
+
+  it("gathers the changed rows in section order", () => {
+    expect(changedRows(DATA).map((r) => r.id)).toEqual(["merge.fast", "panel.x"]);
+  });
+
+  it("sends an old /settings link to Changed, its tab's first section, or the start", () => {
+    const sections = settingsSections(DATA);
+    expect(legacyTarget({ tab: "panel" }, sections)).toEqual({ section: "panel" });
+    expect(legacyTarget({ changed: 1, tab: "panel" }, sections)).toEqual({ section: "changed" });
+    expect(legacyTarget({ q: "path" }, sections)).toEqual({ q: "path" });
+    expect(legacyTarget({ q: "path", tab: "panel" }, sections)).toEqual({
+      q: "path",
+      section: "panel",
+    });
+    expect(legacyTarget({ tab: "nope" }, sections)).toEqual({});
+    expect(legacyTarget({ tab: "cloud" }, sections)).toEqual({ section: "secrets" });
+  });
+
+  it("writes a section and a search into the page's search, leaving out what is empty", () => {
+    expect(pageSearch("merge", "path")).toEqual({ q: "path", section: "merge" });
+    expect(pageSearch("", "")).toEqual({});
+    expect(pageSearch("", undefined)).toEqual({});
+  });
+});
+
+describe("the Secrets section's alert", () => {
+  const key = (state: "ok" | "missing" | "empty" | "mismatch"): SettingRow =>
+    row({
+      control: { k: "action", label: "Add a secret…" },
+      id: "secret.key",
+      key: { add: [], path: "/k", recipient: "age1…", state },
+      label: "Key",
+      section: "Secrets",
+      tab: "security",
+      value: null,
+    });
+  const secret = (name: string, stored: boolean, active: boolean): SettingRow =>
+    row({
+      control: { k: "secret" },
+      id: `secret.perso.${name}`,
+      label: name,
+      sealed: {
+        hint: null,
+        lastReadTs: null,
+        refs: true,
+        rotatedBy: null,
+        rotatedTs: null,
+        scope: "perso",
+        scopeWide: [],
+        setTs: null,
+        stored,
+        usedBy: [{ active, applies: "live", consumer: "scout", note: "", via: "env" }],
+      },
+      section: "Secrets",
+      tab: "security",
+      value: null,
+    });
+  const alertOf = (rows: SettingRow[]): string | undefined =>
+    settingsSections({
+      rows,
+      sections: ["Secrets"],
+      tabs: [{ groups: ["Secrets"], id: "security", label: "Security", lead: "Secrets." }],
+    })[0]?.alert;
+
+  it("says a wrong key keeps every secret unread", () => {
+    expect(alertOf([key("mismatch")])).toBe("wrong key: no secret can be read");
+  });
+
+  it("tells a key file holding no key from a wrong key", () => {
+    expect(alertOf([key("empty")])).toBe("key file holds no key: no secret can be read");
+  });
+
+  it("counts the secrets a running reader needs, not those stored or read by nothing that runs", () => {
+    expect(
+      alertOf([
+        key("ok"),
+        secret("A", false, true),
+        secret("B", false, true),
+        secret("C", true, true),
+        secret("D", false, false),
+      ]),
+    ).toBe("2 needed, not set");
+  });
+
+  it("says both a key trouble and the needed secrets", () => {
+    expect(alertOf([key("missing"), secret("A", false, true)])).toBe(
+      "key missing: no secret can be read · 1 needed, not set",
+    );
+  });
+
+  it("says nothing when the key opens them and nothing is needed", () => {
+    expect(alertOf([key("ok"), secret("A", true, true)])).toBeUndefined();
+  });
+});
+
+describe("the merge section", () => {
+  const rows = [
+    row({
+      control: { k: "number", min: 5 },
+      id: "merge.ticket-ttl-minutes",
+      label: "Minutes a merge call lasts",
+      section: "Merge",
+      value: "45",
+    }),
+    row({
+      control: {
+        k: "submenu",
+        options: [
+          { label: "On", value: "on" },
+          { label: "Ask every time", value: "ask-every-time" },
+        ],
+      },
+      id: "merge.admin",
+      label: "`gh pr merge --admin` (skips code-owner review)",
+      section: "Merge",
+      value: "on",
+    }),
+  ];
+
+  it("draws every merge row in order under no title and no fold: the section has no repository list", () => {
+    expect(
+      partsOf("Merge", rows).map((p) => [p.title, p.fold, p.shown.map((s) => s.row.id)]),
+    ).toEqual([[null, false, ["merge.ticket-ttl-minutes", "merge.admin"]]]);
+  });
+});
+
+describe("the Reading pane", () => {
+  it("is one of the personal panes, opened by its id", () => {
+    expect(PERSONAL_IDS).toContain("reading");
+    expect(paneIds([], false).has("reading")).toBe(true);
+    expect(OWN_PANES.reading?.title).toBe("Reading");
+  });
+
+  it("heads the page with its title and its line", () => {
+    const shown = paneHeading({
+      current: "reading",
+      found: null,
+      said: "",
+      searching: false,
+      sections: [],
+      typed: "",
+    });
+    expect(shown).toEqual({
+      alert: undefined,
+      heading: "Reading",
+      lead: "How this browser sets the chat's text and what its message box proposes.",
+    });
+  });
+});

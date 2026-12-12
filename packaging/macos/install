@@ -1,0 +1,308 @@
+#!/bin/bash
+# Install or reload overlord's two LaunchAgents (core, upgrade) from the runtime at $OVERLORD_ROOT/current. The
+# runtime is a GitHub Release of Les-Sherpas/overlord, never a checkout: when there is no `current` (a new Mac), or on
+# --latest (the cutover from a hand-built tree), the newest release's tarball is downloaded with `gh`, checked against
+# its SHA256SUMS and installed as <root>/versions/<X.Y.Z> by its own `overlord upgrade --install --activate`, which
+# points `previous` at the version `current` named. Every step is idempotent: a rerun is the fix for a failed one.
+#
+#   install                  the live install: ~/.local/share/overlord, ~/.local/state/overlord, port 7380
+#                            (OVERLORD_ROOT, OVERLORD_STATE_DIR, OVERLORD_API_PORT override them),
+#                            ~/.local/bin/overlord
+#   install --latest         the same, installing the newest release first even when `current` exists
+#   install --disabled       the same, then each job disabled and booted out: in place for a later cutover
+#   install --scratch <dir>  its own runtime <dir>/root, <dir>/state, port 17380, labels suffixed
+#                            .scratch; leaves ~/.local/bin and the live install alone
+#   --tarball <file> [--sums <file>]
+#                            with --scratch only: install this tarball (packaging/release/build.sh's, a dev build)
+#                            instead of a release; the live install only ever runs a release
+#
+# GitHub is read as each github.com account `gh` is logged in to (the active one first), then with the token in the
+# Keychain item io.spare-cycles.overlord.github; each call carries its own GH_TOKEN, `gh`'s state is never changed.
+#
+# Beside the plists it leaves what the jobs run outside `current`: <root>/upgrade/upgrade-job.sh (the upgrade job's
+# script, `current`'s; a successful upgrade replaces it).
+#
+# Every tool it needs is the version packaging/pins.lock pins: the gh it downloads the release with is bootstrapped
+# from that file (found beside this script, or in the runtime's tree), and every other tool by `overlord doctor --host
+# --fix`, which installs exactly the pinned version of each tool that is missing, too old or another version.
+#
+# Bash 3.2 (macOS's /bin/bash): Overlord.app runs its own copy of this file.
+set -euo pipefail
+
+usage() {
+  echo "usage: install [--disabled] [--latest] [--scratch <dir> [--tarball <file> [--sums <file>]]]" >&2
+  exit 2
+}
+
+disabled=0
+latest=0
+scratch=
+tarball=
+sums=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --disabled) disabled=1 ;;
+    --latest) latest=1 ;;
+    --scratch | --tarball | --sums)
+      [ $# -ge 2 ] || usage
+      case $1 in
+        --scratch) scratch=$2 ;;
+        --tarball) tarball=$2 ;;
+        --sums) sums=$2 ;;
+      esac
+      shift
+      ;;
+    *) usage ;;
+  esac
+  shift
+done
+if [ -n "$tarball" ] && [ -z "$scratch" ]; then
+  echo "install: --tarball installs a build that is no release: --scratch only; the live install runs releases" >&2
+  exit 2
+fi
+if [ -n "$sums" ] && [ -z "$tarball" ]; then
+  usage
+fi
+
+root=${OVERLORD_ROOT:-$HOME/.local/share/overlord}
+state=${OVERLORD_STATE_DIR:-$HOME/.local/state/overlord}
+api_port=${OVERLORD_API_PORT:-7380}
+suffix=
+if [ -n "$scratch" ]; then
+  mkdir -p "$scratch"
+  scratch=$(cd "$scratch" && pwd)
+  root=$scratch/root
+  state=$scratch/state
+  api_port=17380
+  suffix=.scratch
+fi
+# The PATH the jobs and this script run with: overlord's own bin, then the user's login shell's PATH (agents use the user's tools,
+# node's included, as the user's own sessions do). Overlord.app from Finder starts with /usr/bin:/bin:/usr/sbin:/sbin
+# only. OVERLORD_LOGIN_PATH overrides the login shell's (tests); the fixed list is the fallback when no shell answers.
+login_path=${OVERLORD_LOGIN_PATH:-$("${SHELL:-/bin/zsh}" -lc 'printf "%s" "$PATH"' </dev/null 2>/dev/null || true)}
+login_path=${login_path:-$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin}
+export PATH="$root/bin:$login_path"
+# The Mac's own zone: launchd starts jobs without the login shell's TZ.
+tz=${TZ:-$(readlink /etc/localtime 2>/dev/null | sed -n 's|.*/zoneinfo/||p')}
+tz=${tz:-UTC}
+
+templates=$root/current/packaging/macos/launchagents
+agents=$HOME/Library/LaunchAgents
+domain=gui/$(id -u)
+names="core upgrade"
+
+repo=Les-Sherpas/overlord
+keychain=io.spare-cycles.overlord.github
+
+# packaging/pins.lock: beside this script (Overlord.app's Resources), above it (a checkout), or the runtime tree's.
+here=$(cd "$(dirname "$0")" && pwd)
+pins=
+for candidate in "$here/pins.lock" "$here/../pins.lock" "$root/current/packaging/pins.lock"; do
+  if [ -f "$candidate" ]; then
+    pins=$candidate
+    break
+  fi
+done
+
+# The pinned gh, in <root>/tools/gh-<version>/ and linked from <root>/bin (first on PATH): the release download needs
+# it before overlord, and so before `doctor --host --fix`, exists. A download is checked against the row's sha256.
+bootstrap_gh() {
+  local version sum url rel dest work got
+  [ -n "$pins" ] || {
+    echo "install: no pins.lock beside this script or in $root/current/packaging: reinstall Overlord.app" >&2
+    return 1
+  }
+  read -r version sum url rel < <(awk '$1 == "binary" && $2 == "gh" {
+    b = ""
+    for (i = 6; i <= NF; i++) if ($i ~ /^bin=/) b = substr($i, 5)
+    print $3, $4, $5, b
+  }' "$pins") || true
+  if [ -z "${sum:-}" ] || [ -z "${rel:-}" ]; then
+    echo "install: $pins has no gh row" >&2
+    return 1
+  fi
+  url=${url//\{version\}/$version}
+  rel=${rel//\{version\}/$version}
+  dest=$root/tools/gh-$version
+  if [ ! -x "$dest/$rel" ]; then
+    echo "install: downloading gh $version"
+    work=$(mktemp -d)
+    if ! curl -fsSL -o "$work/gh.zip" "$url"; then
+      echo "install: could not download $url" >&2
+      rm -rf "$work"
+      return 1
+    fi
+    got=$(shasum -a 256 "$work/gh.zip" | cut -d' ' -f1)
+    if [ "$got" != "$sum" ]; then
+      echo "install: $url is $got, pins.lock says $sum" >&2
+      rm -rf "$work"
+      return 1
+    fi
+    if ! unzip -q -o "$work/gh.zip" -d "$work/tree"; then
+      rm -rf "$work"
+      return 1
+    fi
+    mkdir -p "$root/tools"
+    rm -rf "$dest.tmp" "$dest"
+    mv "$work/tree" "$dest.tmp"
+    mv "$dest.tmp" "$dest"
+    rm -rf "$work"
+  fi
+  mkdir -p "$root/bin"
+  ln -sfn "../tools/gh-$version/$rel" "$root/bin/gh"
+}
+
+# Every token this Mac reads GitHub with, one per line: each working gh account's, the active one first, then the
+# Keychain's.
+tokens() {
+  local login
+  if command -v gh >/dev/null 2>&1; then
+    # `auth status` exits 1 when any account is broken; its JSON still lists the working ones.
+    for login in $(gh auth status --json hosts \
+      --jq '.hosts["github.com"] // [] | map(select(.state == "success")) | sort_by(.active | not) | .[].login' \
+      2>/dev/null || true); do
+      gh auth token -h github.com -u "$login" 2>/dev/null | head -n 1 || true
+    done
+  fi
+  security find-generic-password -s "$keychain" -w 2>/dev/null | head -n 1 || true
+}
+
+# `gh <args>` with each token until one answers.
+gh_any() {
+  local token
+  for token in $(tokens); do
+    [ -n "$token" ] || continue
+    if GH_TOKEN=$token gh "$@"; then
+      return 0
+    fi
+  done
+  echo "install: gh could not read $repo with any github.com account it is logged in to, nor with the Keychain's $keychain" >&2
+  return 1
+}
+
+# The newest published vX.Y.Z release carrying its tarball and SHA256SUMS: its version.
+newest_release() {
+  gh_any api "repos/$repo/releases?per_page=30" --jq '
+    [ .[] | select((.draft | not) and (.prerelease | not))
+      | select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+      | (.tag_name | ltrimstr("v")) as $v
+      | select(any(.assets[]; .name == "overlord-\($v)-darwin-arm64.tar.gz") and any(.assets[]; .name == "SHA256SUMS"))
+      | { v: $v, k: ($v | split(".") | map(tonumber)) } ]
+    | max_by(.k) | .v // empty'
+}
+
+# Install `tarball` (checked against `sums`) as <root>/versions/<X.Y.Z> and point `current` at it, with the overlord
+# the tarball carries.
+install_tarball() {
+  local file=$1 sum_file=$2 unpack
+  unpack=$(mktemp -d)
+  tar -xzf "$file" -C "$unpack"
+  set -- "$unpack"/overlord-*/bin/overlord
+  if [ ! -x "$1" ]; then
+    echo "install: $file holds no overlord-<X.Y.Z>/bin/overlord" >&2
+    rm -rf "$unpack"
+    return 1
+  fi
+  "$1" upgrade --install "$file" --sums "$sum_file" --root "$root" --activate
+  rm -rf "$unpack"
+}
+
+if [ -n "$tarball" ]; then
+  install_tarball "$tarball" "${sums:-$(dirname "$tarball")/SHA256SUMS}"
+elif [ "$latest" = 1 ] || [ ! -e "$root/current" ]; then
+  bootstrap_gh
+  command -v gh >/dev/null 2>&1 || {
+    echo "install: gh could not be installed from $pins" >&2
+    exit 1
+  }
+  version=$(newest_release)
+  if [ -z "$version" ]; then
+    echo "install: $repo has no published release carrying overlord-<X.Y.Z>-darwin-arm64.tar.gz and SHA256SUMS" >&2
+    exit 1
+  fi
+  name=overlord-$version-darwin-arm64.tar.gz
+  download=$(mktemp -d)
+  echo "install: downloading $repo v$version"
+  gh_any release download "v$version" --repo "$repo" --pattern "$name" --pattern SHA256SUMS --dir "$download"
+  (cd "$download" && grep " \*\{0,1\}$name\$" SHA256SUMS | shasum -a 256 -c -)
+  install_tarball "$download/$name" "$download/SHA256SUMS"
+  rm -rf "$download"
+fi
+
+if [ ! -d "$templates" ]; then
+  echo "install: no runtime at $root/current" >&2
+  exit 1
+fi
+
+# By path: ~/.local/bin may not be on this shell's PATH yet. --fix installs the pinned version of each tool that is
+# missing, too old or another version; a hard tool still missing (or a failed install) stops the install here, a
+# missing model provider does not (a fresh install has none: the setup page's check says how to add one).
+if ! OVERLORD_ROOT="$root" "$root/bin/overlord" doctor --host --fix; then
+  echo "install: overlord doctor --host --fix could not put every required tool at its pinned version; read its table, fix the cause, run this again" >&2
+  exit 1
+fi
+
+mkdir -p "$state/logs" "$state/upgrade/queue" "$agents"
+
+# The upgrade job's script, outside `current`, so no version's tree can break its own rollback.
+mkdir -p "$root/upgrade"
+cp "$root/current/packaging/macos/upgrade-job.sh" "$root/upgrade/upgrade-job.sh.tmp"
+mv -f "$root/upgrade/upgrade-job.sh.tmp" "$root/upgrade/upgrade-job.sh"
+
+# The bundle the core job runs the daemon from (core-app): made now so its certificate exists before the first start.
+core_app=$here/core-app
+[ -x "$core_app" ] || core_app=$root/current/packaging/macos/core-app
+# A failure is not fatal, as in supervise.sh: the daemon then runs from the release's own binary (its grants per version)
+# and every start tries the bundle again, so a transient codesign or keychain error heals without a reinstall.
+if ! "$core_app" "$root" "$root/current/bin/overlord" >/dev/null; then
+  echo "install: core-app could not make OverlordCore.app; the core job runs the release's binary until a start succeeds (see $state/logs/daemon.log)" >&2
+fi
+
+# A value as sed's replacement text: `|` is the delimiter, `&` and `\` are sed's own.
+esc() {
+  printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'
+}
+
+for name in $names; do
+  label=io.spare-cycles.overlord.$name$suffix
+  plist=$agents/$label.plist
+  sed -e "s|@ROOT@|$(esc "$root")|g" -e "s|@HOME@|$(esc "$HOME")|g" -e "s|@STATE@|$(esc "$state")|g" \
+    -e "s|@API_PORT@|$(esc "$api_port")|g" -e "s|@TZ@|$(esc "$tz")|g" \
+    -e "s|@SUFFIX@|$(esc "$suffix")|g" -e "s|@PATH@|$(esc "$PATH")|g" \
+    "$templates/io.spare-cycles.overlord.$name.plist.in" >"$plist.tmp"
+  plutil -lint "$plist.tmp" >/dev/null
+  mv -f "$plist.tmp" "$plist"
+done
+
+for name in $names; do
+  label=io.spare-cycles.overlord.$name$suffix
+  launchctl bootout "$domain/$label" 2>/dev/null || true
+  # A bootout returns before launchd has let the job go, and a bootstrap that early fails: up to 5 s for it to go.
+  for _ in $(seq 50); do
+    launchctl print "$domain/$label" >/dev/null 2>&1 || break
+    sleep 0.1
+  done
+  # --disabled never bootstraps: RunAtLoad would start the daemon beside the container it is waiting to replace.
+  if [ "$disabled" = 1 ]; then
+    launchctl disable "$domain/$label"
+    continue
+  fi
+  # A job an earlier --disabled install left disabled refuses its bootstrap.
+  launchctl enable "$domain/$label"
+  if ! launchctl bootstrap "$domain" "$agents/$label.plist"; then
+    echo "install: launchctl bootstrap $domain $agents/$label.plist failed for $label; the plists stay written, run install again" >&2
+    launchctl print "$domain/$label" >&2 || true
+    exit 1
+  fi
+done
+
+if [ -z "$scratch" ]; then
+  mkdir -p "$HOME/.local/bin"
+  ln -sfn "$root/bin/overlord" "$HOME/.local/bin/overlord"
+fi
+
+if [ "$disabled" = 1 ]; then
+  echo "install: io.spare-cycles.overlord.{$(echo "$names" | tr ' ' ',')}$suffix written and disabled"
+else
+  echo "install: io.spare-cycles.overlord.{$(echo "$names" | tr ' ' ',')}$suffix loaded; state $state, API port $api_port"
+fi

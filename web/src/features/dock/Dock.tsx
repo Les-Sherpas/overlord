@@ -1,0 +1,257 @@
+import { useBriefAsks } from "@overlord/core/brief/useBriefPanel";
+import {
+  drawnWidth,
+  type ItemTab,
+  isScreenTab,
+  isTerminalTab,
+  itemOf,
+  MIN_WIDTH_PX,
+  PAGE_MIN_PX,
+  type Tab,
+  terminalIdOf,
+} from "@overlord/core/dock/state";
+import { cn } from "cn";
+import { AnimatePresence } from "motion/react";
+import {
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+  useCallback,
+  useState,
+} from "react";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { BriefTab } from "@/features/brief/Brief";
+import { PluginFrame } from "@/features/plugins/PluginFrame";
+import { DockSlot } from "@/features/table/panelParts";
+import { TerminalView } from "@/features/terminal/TerminalView";
+import { useDock } from "./DockProvider";
+import { DockTabs, panelId, tabId } from "./DockTabs";
+import { ArtifactsTab } from "./tabs/ArtifactsTab";
+import { FilesTab } from "./tabs/FilesTab";
+import { NotificationsTab } from "./tabs/NotificationsTab";
+
+/** An arrow key's step on the resize handle, in pixels. */
+const STEP_PX = 16;
+
+/**
+ * The dock's left edge as a `separator`: dragged, or arrowed while focused, it sets the one width the whole dock keeps.
+ * The width is held between the dock's minimum and what leaves the page its own (`drawnWidth`).
+ */
+function ResizeHandle({
+  width,
+  onDrag,
+}: {
+  /** The width drawn now: the drag's while one runs, else the dock's. */
+  readonly width: number;
+  /** The width a drag in progress draws, committed to the dock (and its storage) only when the pointer lets go. */
+  readonly onDrag: (px: number | null) => void;
+}) {
+  const dock = useDock();
+  const frame = dock.frameWidth;
+  const percentOf = (px: number) => Math.round((px / (frame ?? window.innerWidth)) * 100);
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const right = dock.frame?.getBoundingClientRect().right;
+    if (right !== undefined && event.currentTarget.hasPointerCapture(event.pointerId)) {
+      onDrag(drawnWidth(right - event.clientX, frame));
+    }
+  };
+  const onPointerUp = () => {
+    dock.setWidth(width);
+    onDrag(null);
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const wanted: Record<string, number> = {
+      ArrowLeft: width + STEP_PX,
+      ArrowRight: width - STEP_PX,
+      End: frame === null ? width : frame - PAGE_MIN_PX,
+      Home: MIN_WIDTH_PX,
+    };
+    const to = wanted[event.key];
+    if (to !== undefined) {
+      event.preventDefault();
+      dock.setWidth(drawnWidth(to, frame));
+    }
+  };
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a draggable split has no element of its own; `separator` is its ARIA role.
+    <div
+      aria-label="Resize the side panel"
+      aria-orientation="vertical"
+      aria-valuemax={percentOf(Math.max(MIN_WIDTH_PX, (frame ?? window.innerWidth) - PAGE_MIN_PX))}
+      aria-valuemin={percentOf(MIN_WIDTH_PX)}
+      aria-valuenow={percentOf(width)}
+      aria-valuetext={`${Math.round(width)} pixels`}
+      className="group absolute inset-y-0 -left-1 z-float flex w-2 cursor-col-resize touch-none items-center justify-center outline-none focus-visible:bg-ring"
+      data-testid="dock-handle"
+      onKeyDown={onKeyDown}
+      onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
+      onLostPointerCapture={onPointerUp}
+      onPointerMove={onPointerMove}
+      role="separator"
+      tabIndex={0}
+    >
+      <span className="h-8 w-0.5 rounded-full bg-border-strong group-hover:bg-ring" />
+    </div>
+  );
+}
+
+/** An item tab's body is only the place its list page draws the item's panel into (`ItemSlot`). */
+function ItemHost({ tab }: { readonly tab: ItemTab }) {
+  const { setHost } = useDock().items;
+  const ref = useCallback((el: HTMLDivElement | null) => setHost(tab, el), [setHost, tab]);
+  return <div className="flex min-h-0 flex-1 flex-col" ref={ref} />;
+}
+
+function BodyOf({ tab }: { readonly tab: Tab }) {
+  const { registry } = useDock();
+  if (isScreenTab(tab)) {
+    const screen = registry.byKey.get(tab);
+    return screen === undefined ? null : <PluginFrame screen={screen} />;
+  }
+  switch (tab) {
+    case "artifacts":
+      return <ArtifactsTab />;
+    case "brief":
+      return <BriefTab />;
+    case "files":
+      return <FilesTab />;
+    case "notifications":
+      return <NotificationsTab />;
+    default:
+      return isTerminalTab(tab) ? <TerminalView id={terminalIdOf(tab)} /> : <ItemHost tab={tab} />;
+  }
+}
+
+/** The strip and one body per open tab, all mounted: a hidden tab keeps its scroll, its file and its frame. */
+function DockContent({ edge }: { readonly edge: "fold" | "close" }) {
+  const dock = useDock();
+  return (
+    <>
+      <DockTabs edge={edge} />
+      {dock.tabs.map((tab) => (
+        <div
+          aria-labelledby={tabId(tab)}
+          className={cn(
+            "flex min-h-0 flex-1 flex-col",
+            tab === "brief" ? "bg-sidebar" : "bg-card",
+            // Shown again, a body fades in (the animation restarts as `hidden` leaves); nothing slides.
+            tab === dock.active
+              ? "animate-in duration-(--motion-duration) ease-out fade-in-0"
+              : "hidden",
+          )}
+          id={panelId(tab)}
+          key={tab}
+          role="tabpanel"
+        >
+          <BodyOf tab={tab} />
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** The column: the dock beside the page, or, in Full screen, over the page's whole row. Stories draw it alone. */
+export function DockColumn() {
+  const dock = useDock();
+  const full = dock.state.full;
+  const [drag, setDrag] = useState<number | null>(null);
+  const width = drag ?? dock.width;
+  return (
+    <aside
+      aria-label="Side panel"
+      className="relative flex h-full min-w-0 flex-1 flex-col border-l border-border bg-sidebar text-sidebar-foreground"
+      data-dock=""
+      data-testid="dock"
+      // Escape anywhere in the dock leaves Full screen, the tab strip included.
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && full && !event.defaultPrevented) {
+          event.preventDefault();
+          dock.setFull(false);
+        }
+      }}
+      style={full ? undefined : { width }}
+    >
+      {full ? null : <ResizeHandle onDrag={setDrag} width={width} />}
+      <DockContent edge="fold" />
+    </aside>
+  );
+}
+
+/** The sheet, for a frame narrower than `DOCK_FITS_PX` and for a phone: the same strip as its one head. */
+function DockSheet() {
+  const dock = useDock();
+  return (
+    // Closed by Escape, Close or the backdrop, the focus goes to the page head's dock button (`hide`), not the dialog's
+    // own guess: the element focused before it opened may be gone. Over an item's panel it goes back to the item's row
+    // instead, which its page does (`usePanelFocus`): the row opened the sheet, so closing it returns there.
+    <Sheet
+      onOpenChange={(open) => {
+        if (open) {
+          dock.setSheetOpen(true);
+        } else if (itemOf(dock.state, dock.active) === null) {
+          dock.hide();
+        } else {
+          dock.fold();
+        }
+      }}
+      open={dock.state.sheetOpen}
+    >
+      <SheetContent
+        className="gap-0 bg-sidebar data-[side=right]:max-md:w-full data-[side=right]:sm:max-w-lg"
+        data-dock=""
+        finalFocus={false}
+        showCloseButton={false}
+        side="right"
+      >
+        <SheetTitle className="sr-only">Side panel</SheetTitle>
+        <DockContent edge="close" />
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+/** The main session's open questions said to a screen reader as they change, folded or not: the badge's words. */
+function AsksAnnouncer() {
+  const { main, project } = useDock();
+  const asks = useBriefAsks(main, project);
+  return (
+    <p aria-live="polite" className="sr-only" role="status">
+      {asks.count > 0 ? `${asks.count} ${asks.label} waiting on you` : ""}
+    </p>
+  );
+}
+
+/**
+ * What the shell puts under the sidebar's inset: the page (`children`, the page scroller) and the dock beside it, both
+ * inside the one frame the dock is measured against. The column slides in over the page's edge and docks (the page
+ * narrows once, at rest); Full screen hides the page without unmounting it, so the chat keeps its scroll, draft and live
+ * stream. A sheet is drawn by its own portal.
+ */
+export function DockFrame({ children }: { readonly children: ReactNode }) {
+  const dock = useDock();
+  const column = dock.mode === "column";
+  const full = column && dock.visible && dock.state.full;
+  // The same two wrappers with or without a dock, so the page never remounts when its workspace turns up.
+  return (
+    <div
+      className="relative flex min-h-0 min-w-0 flex-1 overflow-x-clip"
+      ref={dock.enabled ? dock.setFrame : undefined}
+    >
+      <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", full && "hidden")}>{children}</div>
+      {dock.enabled ? <AsksAnnouncer /> : null}
+      {!dock.enabled ? null : column ? (
+        <AnimatePresence initial={false}>
+          {dock.visible ? (
+            // `min-w-0`: in Full screen the slot takes the row's width, never its content's (a wide table or line would
+            // widen it past the frame, which clips it).
+            <DockSlot className={full ? "min-w-0 flex-1" : undefined} key="dock">
+              <DockColumn />
+            </DockSlot>
+          ) : null}
+        </AnimatePresence>
+      ) : (
+        <DockSheet />
+      )}
+    </div>
+  );
+}

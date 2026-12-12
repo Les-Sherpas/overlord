@@ -1,0 +1,28 @@
+#!/bin/sh
+# Entrypoint of the compose `tailscale` service: containerboot, plus a watchdog on the network namespace it shares with
+# the overlord container.
+#
+# When the overlord container restarts in place (an OOM kill, `docker restart`, a daemon restart), this container keeps
+# the old, now empty namespace and the tailnet URL stops answering; Docker never moves it into the new one. The watchdog
+# checks Overlord on the shared loopback every TS_WATCHDOG_INTERVAL seconds and, after TS_WATCHDOG_FAILS failures in a
+# row, exits: the restart policy then starts this container again inside overlord's current namespace.
+INTERVAL=${TS_WATCHDOG_INTERVAL:-15}
+FAILS=${TS_WATCHDOG_FAILS:-8}
+
+/usr/local/bin/containerboot &
+boot=$!
+trap 'kill -TERM "$boot" 2>/dev/null; wait "$boot"; exit 0' TERM INT
+
+n=0
+while kill -0 "$boot" 2>/dev/null; do
+  sleep "$INTERVAL" &
+  wait $!
+  if wget -q -T 5 -O /dev/null http://127.0.0.1:7380/healthz; then n=0; else n=$((n + 1)); fi
+  if [ "$n" -ge "$FAILS" ]; then
+    echo "watchdog: overlord unreachable on the shared loopback for $((n * INTERVAL))s; exiting to rejoin its namespace"
+    kill -TERM "$boot"
+    wait "$boot"
+    exit 1
+  fi
+done
+wait "$boot"

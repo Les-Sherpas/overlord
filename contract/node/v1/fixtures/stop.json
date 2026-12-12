@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E08",
+  "seq": 8,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "stop",
+  "body": {
+    "session": "BrewInstaller",
+    "mode": "quiet",
+    "deadline_secs": 600
+  }
+}

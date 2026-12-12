@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "command": "marketplace list",
+  "ok": true,
+  "marketplaces": [
+    {
+      "name": "m",
+      "source": "/tmp/ompfx/mkt",
+      "sourceType": "local",
+      "pluginCount": 1,
+      "addedAt": "2026-12-12T06:15:25.775Z",
+      "updatedAt": "2026-12-12T06:15:27.268Z"
+    }
+  ]
+}

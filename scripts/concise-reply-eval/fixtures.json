@@ -1,0 +1,691 @@
+[
+  {
+    "id": "case-01",
+    "request": "This seems to be completely ignored by Vigie and Overlord",
+    "facts": [
+      "Ticket for the Vigie on/off toggle: the session found no defect and closed it with no PR.",
+      "This daemon has vigie.enabled off and vigie.url empty; the real Vigie db is empty, which fits the default Off.",
+      "A write through a real isolated Vigie landed under todos.triage; Overlord tests pass.",
+      "No real scan was run: it needs Mimic and credentials.",
+      "A Keep in mind note already says the same."
+    ],
+    "long": "The toggle is not ignored: the session found no defect and closed the ticket with no PR. This daemon has `vigie.enabled` off and `vigie.url` empty, and the real Vigie db is empty, which fits the default Off. A write through a real isolated Vigie landed under `todos.triage`, and the Overlord tests pass. It did not run a real scan, since that needs Mimic and credentials.\n\nIf it still looks ignored on your side, tell me what you saw with the toggle Off and which Overlord and Vigie versions. The Keep in mind note says the same; closing the ticket may end the note, so I'm not sure it stays pinned.",
+    "short": "The toggle isn't ignored: the session found no defect and closed the ticket with no PR. This daemon has `vigie.enabled` off, which matches the default Off, and the tests pass. No real scan ran, since it needs Mimic and credentials.",
+    "must": [
+      [
+        "isn't ignored|not ignored|no defect|default|works"
+      ],
+      [
+        "off"
+      ]
+    ]
+  },
+  {
+    "id": "case-02",
+    "request": "except if we switch channel and use the acme homebrew-tap instead of the repository",
+    "facts": [
+      "The tap only carries Overlord-X.Y.Z.zip (259 KB), the app launcher. The runtime tarball (47 MB) and SHA256SUMS exist only on northwind/overlord.",
+      "The upgrade job downloads from northwind/overlord (RELEASE_REPO), so the HOMEBREW_TAP token cannot fetch them.",
+      "Using the tap as channel needs homebrew-tap.yml to also upload the tarball and SHA256SUMS, and upgrade/release.rs plus packaging/macos/install to read the tap.",
+      "The tap token already has the access; Dana's Mac would never need a northwind token, and master-key stays off her Mac.",
+      "It would take a release or two to take effect, so Dana's upgrade to 7.1.0 still needs a manual fix first."
+    ],
+    "long": "Yes, it would work, but not today. It needs a code change in overlord and a change to the release workflow.\n\nThe tap only carries `Overlord-X.Y.Z.zip`, which is 259 KB: the app launcher, not the runtime. The runtime is `overlord-X.Y.Z-darwin-arm64.tar.gz` (47 MB) plus `SHA256SUMS`, and both exist only on `northwind/overlord`. The upgrade job downloads those from `northwind/overlord`, so the HOMEBREW_TAP token can't fetch them.\n\nTo use the tap as the channel:\n- `homebrew-tap.yml` would also upload the runtime tarball and `SHA256SUMS` to the tap's `overlord-vX.Y.Z` release.\n- `upgrade/release.rs` and `packaging/macos/install` would read releases from the tap instead of `RELEASE_REPO`, or fall back to it when the main repo isn't readable.\n\nThe tap token already has the access this needs, so Dana's Mac would never need a token for `northwind`. It also keeps the `master-key` off her Mac.\n\nWant me to dispatch that as a ticket? It would take a release or two to take effect, so Dana's upgrade to 7.1.0 still needs a manual fix first.",
+    "short": "It would work, but not today: the tap only holds the 259 KB launcher, while the runtime tarball exists only on `northwind/overlord`. It needs a release-workflow change and an upgrade-code change, so Dana's 7.1.0 upgrade still needs a manual fix first.",
+    "must": [
+      [
+        "tap"
+      ],
+      [
+        "manual fix|release or two|not today|not yet|needs|workflow"
+      ]
+    ]
+  },
+  {
+    "id": "case-03",
+    "request": "> The api embedder against a real Mimic. Mimic's gateway serves no /v1/embeddings route today. \n\nfix it",
+    "facts": [
+      "Dispatched ticket mimic-embeddings-route (session FloppyMaxwell, repo northwind/mimic) to add POST /v1/embeddings in the OpenAI shape.",
+      "It serves vectors from the potion embedding model Mimic already bundles for its router: nothing goes upstream, no Anthropic quota used.",
+      "It builds and tests its own instance on another port and leaves the live proxy and hub alone; its PR will state the model id and vector dimension.",
+      "You also told SqueakyCurie (hybrid-memory-local) to code its API embedder against that route; its PR does not wait on this one."
+    ],
+    "long": "Dispatched `mimic-embeddings-route` (session FloppyMaxwell, repo northwind/mimic) to add `POST /v1/embeddings` in the OpenAI shape. It serves vectors from the potion embedding model Mimic already bundles for its router, so nothing goes upstream and no Anthropic quota is used. It builds and tests its own instance on another port and leaves the live proxy and hub alone. Its PR will state the model id and vector dimension Overlord's embedder should use.\n\nI also told SqueakyCurie (hybrid-memory-local) to code its API embedder against that route. Its PR does not wait on this one.",
+    "short": "Dispatched `mimic-embeddings-route` (FloppyMaxwell) to add `POST /v1/embeddings`, served by the potion model Mimic already bundles, so nothing goes upstream. I told SqueakyCurie to code the API embedder against it.",
+    "must": [
+      [
+        "embeddings"
+      ],
+      [
+        "FloppyMaxwell|dispatch|mimic-embeddings-route"
+      ]
+    ]
+  },
+  {
+    "id": "case-04",
+    "request": "In Vigie, Slack should be reached through the MCP server as the others, not by direct API.",
+    "facts": [
+      "Dispatched vigie-slack-via-mcp to PuzzledMendel on the vigie repo.",
+      "The Slack scout moves onto Slack's MCP server like the Gmail, WhatsApp and iMessage scouts, reusing the existing MCP login and storage code.",
+      "It deletes the direct-API path and the SCOUT_SLACK_USER_TOKEN secret rather than keeping a fallback.",
+      "The one step it cannot do alone is the Slack login (browser consent, maybe admin approval); it will message you the exact command if needed."
+    ],
+    "long": "Dispatched `vigie-slack-via-mcp` to PuzzledMendel on the vigie repo. It moves the Slack scout onto Slack's MCP server, like the Gmail, WhatsApp and iMessage scouts. It reuses the existing MCP login and storage code, and it deletes the direct-API path and the `SCOUT_SLACK_USER_TOKEN` secret rather than keeping them as a fallback.\n\nThe one step it can't do itself is the Slack login (a browser consent, possibly an admin approval). If it needs that to verify end to end, it will message me with the exact command to run on your Mac.",
+    "short": "Dispatched `vigie-slack-via-mcp` to PuzzledMendel: the Slack scout moves onto Slack's MCP server like the other scouts, and the direct-API path and `SCOUT_SLACK_USER_TOKEN` are deleted. The Slack login in a browser is the one step it can't do alone.",
+    "must": [
+      [
+        "MCP"
+      ],
+      [
+        "login|consent"
+      ]
+    ]
+  },
+  {
+    "id": "case-05",
+    "request": "I wonder if something like github actions (delocalised runners in the cloud or in a self hosted bare metal server) exists but for `just`/`npm`/etc. recipe in a repository, something that Overlord could use to handoff resource intensive processes to strong dedicated machines",
+    "facts": [
+      "Nothing standard runs an arbitrary just recipe remotely.",
+      "Option 1 (recommended): self-hosted GitHub Actions runner on the big box; a workflow_dispatch workflow runs just <recipe> on the pushed branch, started with gh workflow run. gh-runner-scaler already exists in ~/src. Costs a push per run: fits check, test, web-gate, not edit loops.",
+      "Option 2: SSH/rsync into a persistent worktree on dev-box; lowest latency but needs a new overlord remote run verb.",
+      "Option 3: Dagger, Buildkite or Nix remote build farms; real answers but a heavy layer to adopt. A shared sccache gets most of the Rust speedup anyway.",
+      "Nothing dispatched."
+    ],
+    "long": "Yes, it exists, but nothing standard runs an arbitrary `just` recipe remotely. The nearest options by effort:\n\n- **Self-hosted GitHub Actions runner on the big box (recommended):** a `workflow_dispatch` workflow runs `just <recipe>` on the pushed branch, and a session starts it with `gh workflow run` and reads the result with `gh run view`. You already have `gh-runner-scaler` in `~/src`, so this is mostly wiring. The cost is a push for every run, so it suits `check`, `test` and `web-gate`, not edit loops.\n- **SSH/rsync into a persistent worktree on dev-box:** lowest latency, no push needed. It needs a small `overlord remote run <recipe>` that syncs, runs and streams the output back, and it has to handle concurrent sessions and cache reuse.\n- **Dedicated tools:** Dagger, Buildkite or Nix remote build farms are real answers when pipelines must be identical locally and remotely. Each adds a layer you'd have to adopt, and none runs a bare `just` recipe as is. For Rust specifically, a shared sccache gets most of the speedup without moving the work at all.\n\nI haven't dispatched anything. I'd start with the runner, and the main tradeoff is that a push per run pays off only for recipes that take a few minutes or more.",
+    "short": "Nothing standard runs a bare `just` recipe remotely. The closest fit is a self-hosted GitHub Actions runner on the big box, started with `gh workflow run`; it costs a push per run, so it suits check and test, not edit loops. I'd start there.",
+    "must": [
+      [
+        "runner"
+      ],
+      [
+        "push"
+      ]
+    ]
+  },
+  {
+    "id": "case-06",
+    "request": "Woodpecker triggers from this laptop too?",
+    "facts": [
+      "woodpecker-cli pipeline create <repo> --branch <b>, or the REST API with a token, starts a pipeline on the server, on whichever agent is in the pool; logs follow with the same CLI.",
+      "The server clones from the forge, so uncommitted or unpushed changes do not travel: each run needs a push.",
+      "woodpecker-cli exec runs a pipeline file on the local machine: for testing pipelines, not for handing work to the big box.",
+      "This is from memory; current docs not checked."
+    ],
+    "long": "Yes, you can trigger it from the laptop, with two limits. This is from memory and I haven't checked the current docs:\n\n- **`woodpecker-cli pipeline create <repo> --branch <b>`**, or the equivalent REST call with an API token, starts a pipeline on the server. Variables can be passed with `--var`, and you can follow the logs and status with the same CLI. It runs on whichever agent is in the pool, for example the one on dev-box.\n- **It still builds a commit the forge already has.** The server clones from GitHub, Gitea or Forgejo, so the laptop's uncommitted or unpushed changes don't travel. Each run therefore needs a push, which is the same cost as the Actions runner.\n- **`woodpecker-cli exec`** runs a pipeline file on the machine you type it on. It's for testing a pipeline, not for handing work to the big box.\n\nFor Overlord, a session would push its branch, call the API to create a pipeline, poll or stream it, and read the result. That is about the same thing `gh workflow run` gives you, just through Woodpecker's server instead of GitHub's.",
+    "short": "Yes, with `woodpecker-cli pipeline create` or the REST API, but it only builds commits the forge already has, so every run needs a push. `exec` runs locally and only tests pipeline files. This is from memory, not the current docs.",
+    "must": [
+      [
+        "pipeline create|REST|API|cli"
+      ],
+      [
+        "push|pushed"
+      ]
+    ]
+  },
+  {
+    "id": "case-07",
+    "request": "Also in Overlord, pasting >8Mb 720p video does nothing. No error nothing. Also in Overlord, the `@` to select a file or folder is broken. The /tree seams broken too (it does not rewind the conversation). We have no /new either.",
+    "facts": [
+      "Dispatched four tickets, each with its own session on the overlord repo: chat-paste-large-video-silent (MuddledNoether), chat-at-file-mention-broken (WobblyElion), chat-tree-rewind-broken (SquishyFaraday), chat-slash-new (BreezyKovalevskaya).",
+      "Video paste: find where it is dropped silently; recommended accepting up to about 100 MiB with an explicit message above.",
+      "@ mention: files and folders, filtering, errors shown, mention reaching the agent as a path. /tree: check choosing an earlier message moves agent context and transcript. /new: fresh conversation in the same slot; daemon restart must resume the new one.",
+      "All four touch the chat composer and slash code, so they will rebase on each other. None touches the live install. You have not reproduced any of them yourself."
+    ],
+    "long": "I dispatched four tickets, one per problem, each with its own session on the overlord repo:\n\n| Problem | Ticket | Session |\n|---|---|---|\n| Pasting a video over 8 MB does nothing | `chat-paste-large-video-silent` | MuddledNoether |\n| `@` to pick a file or folder is broken | `chat-at-file-mention-broken` | WobblyElion |\n| `/tree` doesn't rewind | `chat-tree-rewind-broken` | SquishyFaraday |\n| No `/new` command | `chat-slash-new` | BreezyKovalevskaya |\n\n- **Video paste:** the session finds where it is dropped silently and makes sure you always get a result. I recommended accepting large files up to a limit it will decide, around 100 MiB, with an explicit message above that.\n- **`@` mention:** it covers files and folders, filtering, errors shown rather than swallowed, and the mention reaching the agent as a path.\n- **`/tree`:** it checks that choosing an earlier message really moves both the agent's context and the transcript.\n- **`/new`:** it starts a fresh conversation in the same session slot. It also checks that a daemon restart resumes the new conversation rather than the old file.\n\nAll four touch the chat composer and slash code, so they will rebase on each other. None of them touches the live install. I haven't reproduced any of these myself yet.",
+    "short": "Dispatched four tickets, one per problem: video paste, `@` mention, `/tree` rewind and `/new`. They all touch the chat composer, so they'll rebase on each other. I haven't reproduced any of them myself.",
+    "must": [
+      [
+        "four|4"
+      ],
+      [
+        "dispatch|own|sessions|tickets|video|paste"
+      ]
+    ]
+  },
+  {
+    "id": "case-08",
+    "request": "Attached file: .../uploads/1796713848841-CleanShot_2026-12-08_at_08.06.30.mp4 (video/mp4, 4.6 MB)",
+    "facts": [
+      "The recording has no text; you treated it as a bug report on the Role access page.",
+      "Dispatched fix-role-access-not-applied to session RubberyLeavitt.",
+      "The recording shows saved allowances not reaching sessions: a restart replays each session's old stored launch spec instead of rebuilding the access overlay. The page also sits on Reading... after a reload.",
+      "You restarted no Overlord process; the ticket tells the session to test only in a scratch workspace."
+    ],
+    "long": "I dispatched `fix-role-access-not-applied` to session RubberyLeavitt. The recording had no text, so I took it as a bug report on the Role access page.\n\nThe recording shows the page's saved allowances not reaching sessions. A restart replays each session's old stored launch spec instead of rebuilding the access overlay. The page also sits on \"Reading…\" for a while after a reload.\n\nI didn't restart any Overlord processes. The ticket covers all of this and tells the session to test only in a scratch workspace.",
+    "short": "The recording had no text, so I took it as a Role access bug: saved allowances don't reach sessions because a restart replays the old launch spec. Dispatched `fix-role-access-not-applied` to RubberyLeavitt, to test in a scratch workspace only.",
+    "must": [
+      [
+        "role access|allowances|access"
+      ],
+      [
+        "fix-role-access-not-applied|RubberyLeavitt|dispatch|fix"
+      ]
+    ]
+  },
+  {
+    "id": "case-09",
+    "request": "the problem is that whatever I do to change settings, NOTHING happens, it's COMPLETELY broken (has it been tested once? are there unit tests?)",
+    "facts": [
+      "Unit tests exist: AccessControl.test.tsx and rows.test.ts in the settings-mcp-skills-page branch.",
+      "They cover the UI components; they do not prove a saved setting reaches the daemon or a launched session.",
+      "You have not run them, so you cannot say whether they pass.",
+      "You messaged RubberyLeavitt (ticket fix-role-access-not-applied) to widen the fix to any setting that does not take effect, top priority: reproduce in a scratch workspace, add save-and-read-back tests and a browser end-to-end test, and say in the PR why existing tests missed it."
+    ],
+    "long": "There are unit tests: `AccessControl.test.tsx` and `rows.test.ts` are in the `settings-mcp-skills-page` branch. They cover the UI components and don't prove that a saved setting reaches the daemon or a launched session. I haven't run them, so I can't say whether they pass.\n\nI messaged RubberyLeavitt (ticket `fix-role-access-not-applied`) to widen the fix to any setting that doesn't take effect, and to make it top priority. It will reproduce this in a scratch workspace and add tests that save a setting and read it back, plus a browser end-to-end test. It will also say in the PR why the existing tests missed this.",
+    "short": "There are unit tests (`AccessControl.test.tsx`, `rows.test.ts`), but they only cover the UI, not that a saved setting reaches a session; I haven't run them. I told RubberyLeavitt to widen the fix to every setting and add save-and-read-back tests.",
+    "must": [
+      [
+        "unit tests|tests exist|there are"
+      ],
+      [
+        "read-back|read back|widen|every setting|any setting"
+      ]
+    ]
+  },
+  {
+    "id": "case-10",
+    "request": "I want the woodpecker server on Hetzner to have the URL ci.example.com",
+    "facts": [
+      "No Woodpecker server found to rename: your three Hetzner hosts (mc, cx43, runner) and every repo searched have none; only the research report #1035 exists.",
+      "ci.example.com has no DNS record yet at the DNS provider.",
+      "Ticket woodpecker-ci-example-url is on hold; SneezyMargulis was told to hold and deploy nothing.",
+      "You pinned a note asking the user to either name the host if it runs elsewhere, or tell you to deploy one as a new task; deploying also needs cloud login on their side for the DNS record."
+    ],
+    "long": "I found no Woodpecker server to rename, so `woodpecker-ci-example-url` is on hold. Your three Hetzner hosts (`mc`, `cx43`, `runner`) and every repo searched have none, and only the research report (#1035) exists. `ci.example.com` also has no DNS record yet at the DNS provider.\n\nI pinned a note asking you either to name the host if it runs elsewhere, or to tell me to deploy one as a new task. Deploying would also need a `cloud login` on your side for the DNS record. I told SneezyMargulis to hold and deploy nothing.",
+    "short": "I found no Woodpecker server to rename: your three Hetzner hosts and every repo have none, and `ci.example.com` has no DNS record. I held the ticket and pinned a note: name the host, or tell me to deploy one.",
+    "must": [
+      [
+        "no woodpecker|no server|none|not (found|exist)|no dns|found no"
+      ],
+      [
+        "host|deploy"
+      ]
+    ]
+  },
+  {
+    "id": "case-11",
+    "request": "send this to an agent: [pasted compaction summary: standing up Woodpecker CI on two Hetzner servers, porting acme/api's ci.yml]",
+    "facts": [
+      "Dispatched woodpecker-port-acme-api-ci to session PuzzledCopernicus, working from the existing clone /tmp/sa on branch ci/woodpecker-port; it must leave the ci.example.com cutover, dev and cleanups to others.",
+      "Security: /tmp/sa's git remote URL held alice-dev's gh CLI token in plain text, and your own output printed it into this session's transcript.",
+      "You removed the token from the URL. The token still needs rotating by the user: gh auth refresh -h github.com -u alice-dev, also in a pinned note."
+    ],
+    "long": "I dispatched the Woodpecker CI port as `woodpecker-port-acme-api-ci` to session PuzzledCopernicus. It works from the existing clone `/tmp/sa` on branch `ci/woodpecker-port`. It must leave the ci.example.com cutover, `dev`, and the cleanups to others.\n\nThere's a security issue. `/tmp/sa`'s git remote URL held alice-dev's gh CLI token in plain text, and my output printed it into this session's transcript. I removed the token from the URL. You still need to rotate the token with `gh auth refresh -h github.com -u alice-dev`, which is also in a pinned note.",
+    "short": "Dispatched `woodpecker-port-acme-api-ci` to PuzzledCopernicus. Security: alice-dev's gh token sat in a git remote URL and my output printed it into this transcript. I removed it from the URL; rotate it with `gh auth refresh -h github.com -u alice-dev` (pinned).",
+    "must": [
+      [
+        "token"
+      ],
+      [
+        "rotat(e|ing)"
+      ]
+    ]
+  },
+  {
+    "id": "case-12",
+    "request": "do it with my browser",
+    "facts": [
+      "Task: change the GitHub OAuth apps' URLs in the user's Chrome through the omp browser relay.",
+      "Could not connect: Chrome is running but the omp extension is not reachable from this session, so nothing changed in GitHub yet.",
+      "You re-registered the extension's connection with omp browser-relay install --no-chrome; still no connection.",
+      "the user must reload the omp extension at chrome://extensions and say 'reloaded'; then you edit both Woodpecker CI apps. They answer GitHub's Confirm access prompt himself if it appears."
+    ],
+    "long": "I couldn't connect to your Chrome, so nothing has changed in the GitHub OAuth apps yet. Chrome is running, but the omp extension isn't reachable from this session.\n\nI re-registered the extension's connection to this session with `omp browser-relay install --no-chrome`. It still doesn't connect, so the extension needs a reload on your side.\n\nTo unblock it, go to `chrome://extensions`, reload the omp extension, then tell me \"reloaded\". I'll then edit both \"Woodpecker CI\" apps in your browser. You'll have to answer GitHub's \"Confirm access\" prompt yourself if it appears.",
+    "short": "I couldn't reach your Chrome, so nothing changed in the OAuth apps yet: the omp extension doesn't connect. Reload it at `chrome://extensions` and tell me \"reloaded\".",
+    "must": [
+      [
+        "reload"
+      ],
+      [
+        "chrome"
+      ]
+    ]
+  },
+  {
+    "id": "case-13",
+    "request": "can you add this flag ?--silent-debugger-extension-api",
+    "facts": [
+      "You made a launcher app, ~/Applications/Chrome (omp).app, that starts Chrome with --silent-debugger-extension-api.",
+      "The flag only applies at Chrome's next launch; restarting Chrome now would close the user's tabs, so you did not restart it.",
+      "the user must quit Chrome with Cmd+Q, then open the launcher. Chrome has no setting for command-line flags on macOS; a Chrome opened from the Dock, Spotlight or at login ignores the flag, so the launcher must be used from now on."
+    ],
+    "long": "I made the flag launcher but haven't restarted Chrome, because the flag only applies at Chrome's next launch and a restart would close your tabs.\n\nDo this once: quit Chrome with Cmd+Q, then open `~/Applications/Chrome (omp).app`. That starts Chrome with `--silent-debugger-extension-api`, and the \"omp a démarré le débogage\" banner stops appearing. Chrome has no setting for command-line flags on macOS. A Chrome opened from the Dock, Spotlight or at login ignores the flag, so use this launcher (or add it to your login items) from now on.",
+    "short": "The launcher `~/Applications/Chrome (omp).app` is ready but I haven't restarted Chrome, since that would close your tabs. Quit Chrome with Cmd+Q, then open the launcher; only that icon carries the flag.",
+    "must": [
+      [
+        "launcher|Chrome \\(omp\\)"
+      ],
+      [
+        "quit|Cmd\\+Q|restart"
+      ]
+    ]
+  },
+  {
+    "id": "case-14",
+    "request": "do the other one with my browser",
+    "facts": [
+      "Could not change the northwind OAuth app: the browser is signed in only as alice-dev, who gets a 404 on the northwind org; the account menu has no octocat entry.",
+      "You do not type passwords or passkeys, so you stopped and changed nothing; the browser tab is closed.",
+      "To proceed the user signs in to github.com as octocat in Chrome and says 'signed in as octocat'; then you set Homepage https://ci.example.com and callback https://ci.example.com/authorize on client Ov23li…. Or they do it himself at the link in the pinned note."
+    ],
+    "long": "I couldn't change the northwind app, because your browser is signed in only as alice-dev. That account gets a 404 on the northwind org, and the account menu has no octocat entry to switch to. I don't type passwords or passkeys, so I stopped there and changed nothing. The browser tab is closed.\n\nTo go ahead, sign in to github.com as octocat in Chrome (a second account via \"Add account\" is fine) and tell me \"signed in as octocat\". I'll then set Homepage `https://ci.example.com` and callback `https://ci.example.com/authorize` on client `Ov23li…`, and you handle GitHub's \"Confirm access\" prompt if it appears. Or do it yourself at the link in the pinned note.",
+    "short": "Not done: your browser is signed in as alice-dev only, which gets a 404 on the northwind org, and I don't type passwords. Sign in as octocat in Chrome and tell me; I'll then set the two URLs.",
+    "must": [
+      [
+        "octocat"
+      ],
+      [
+        "404|signed in|sign in"
+      ]
+    ]
+  },
+  {
+    "id": "case-15",
+    "request": "can we remove octocat -> github and keep octocat -> northwind ?",
+    "facts": [
+      "SneezyMargulis deleted the octocat user on the acme Woodpecker forge, selected by its id. It owned no repo or secret; the database was backed up first.",
+      "Two users remain: alice-dev (acme) and octocat (northwind). The server answers its health check, no errors in the log.",
+      "SneezyMargulis cannot open the user's admin session, so two checks are theirs: Admin > Users should list exactly those two; signed in as octocat on northwind, 'Add repository' should still list the northwind repos."
+    ],
+    "long": "SneezyMargulis deleted the octocat user on the acme forge, selected by its id. It owned no repo or secret, and the database was backed up first.\n\nTwo users remain: alice-dev (acme) and octocat (northwind). The server answers its health check with no errors in the log.\n\nSneezyMargulis can't open your admin session, so two checks are on you. Admin → Users should list exactly those two. And signed in as octocat on northwind, \"Add repository\" should still list the northwind repos.",
+    "short": "Done: the octocat user on the acme forge is deleted, backed up first, and the server is healthy. Two checks are yours: Admin → Users should list exactly two users, and octocat's \"Add repository\" on northwind should still list its repos.",
+    "must": [
+      [
+        "deleted|removed|gone"
+      ],
+      [
+        "northwind"
+      ]
+    ]
+  },
+  {
+    "id": "case-16",
+    "request": "what on earth is o2ctl?",
+    "facts": [
+      "o2ctl is a CLI in your shell that manages the MCP connections of this session (Slack, Gmail...). You used it to reconnect Slack.",
+      "The 'Logged in' badge in the user's screenshot is the panel's connection, not yours; your session still shows Slack disconnected, with no Slack tools.",
+      "The message for #releases has not been sent. A reconnect attempt is running; if it fails you hand the send to a session whose Slack works, and the user need not run any command."
+    ],
+    "long": "`o2ctl` is a command-line tool in my shell that manages the MCP connections of this session, like Slack and Gmail. I used it to reconnect Slack, because the Logged in badge in your screenshot is the panel's connection, not mine. My session still shows Slack as disconnected, with no Slack tools.\n\nI haven't sent the message to #releases. A reconnect attempt is running now. If it doesn't work, I'll hand the send to a session whose Slack connection works, and you won't have to run any command.",
+    "short": "`o2ctl` is the shell tool that manages this session's MCP connections; I used it to reconnect Slack. The \"Logged in\" badge you saw is the panel's, not mine: my Slack is still disconnected and nothing was sent to #releases. You don't need to run anything.",
+    "must": [
+      [
+        "o2ctl"
+      ],
+      [
+        "(not|n't) (yet )?(been )?sent|nothing (was )?sent|haven't sent|disconnected|no slack|still down"
+      ]
+    ]
+  },
+  {
+    "id": "case-17",
+    "request": "[screenshot of the MCP page after logging in again to Slack]",
+    "facts": [
+      "The Slack login worked but not where your session looks: the 'Authentication successful' page was omp's own login on port 3118, which saved the new token in omp's credential store (agent.db).",
+      "The helper behind the Slack connection reads mcp-auth.json, which still holds the token that expired Dec 6.",
+      "You sent this root cause to BouncyNewton on ticket mcp-login-state-truthful. Your Slack is still disconnected after another reload; nothing posted to #releases.",
+      "Fastest unblock: a session whose Slack works, or the user pastes the message from the pinned note. You will not poke at the token stores further."
+    ],
+    "long": "The Slack login worked but didn't reach where my session looks. The browser's \"Authentication successful\" was omp's own login on port 3118. It saved the new token in omp's credential store (`agent.db`), while the helper behind the Slack connection reads `mcp-auth.json`, which still holds the token that expired Dec 6.\n\nI've sent this finding to BouncyNewton on ticket `mcp-login-state-truthful` as the root cause to fix. My session still shows Slack disconnected after another reload, and nothing is posted to #releases.\n\nThe fastest way to unblock it is a session whose Slack connection already works, if one exists. Otherwise paste the message yourself from the pinned note. I'm not poking at the token stores any further.",
+    "short": "The login worked, but it saved the token in omp's store while the Slack helper reads `mcp-auth.json`, which still holds the expired one. I sent that root cause to BouncyNewton. Nothing reached #releases; paste the message from the pinned note.",
+    "must": [
+      [
+        "mcp-auth|store|credential"
+      ],
+      [
+        "#releases|pinned|paste|unblock|BouncyNewton"
+      ]
+    ]
+  },
+  {
+    "id": "case-18",
+    "request": "why 6 and 8 are blocked",
+    "facts": [
+      "Live Woodpecker DB: nothing is in a blocked state. Pipelines: 9 success, 3 error, 3 failure, 3 killed. No pending or running, no approval-gated pipeline.",
+      "acme/api #8 and #9 are killed (cancelled because a newer commit was pushed to ci/woodpecker-port); grey and easy to read as blocked. #6 on that repo is success.",
+      "northwind/overlord #1-2 are error (just-activated repo, first runs).",
+      "Only one agent (r2) exists, so later workflows of a live pipeline queue behind it, but nothing is running now."
+    ],
+    "long": "Checked the live Woodpecker DB — nothing is in a `blocked` state anywhere. Pipeline statuses are only: 9 success, 3 error, 3 failure, 3 killed; workflows are success/failure/killed/skipped. No pending/running, no approval-gated pipeline (all three repos are `require_approval: forks` and none of the runs came from a fork).\n\nSo \"6 and 8\" aren't blocked in Woodpecker's sense. The likeliest things you're reading as blocked:\n- **acme/api #8 (and #9)** are **killed** — Woodpecker cancelled them because a newer commit was pushed to `ci/woodpecker-port` (cancel-previous-pipelines). #6 on that repo is **success**. Killed shows a grey ⊘ that looks like \"blocked\".\n- **northwind/overlord #1–2** are **error** (just-activated repo, first runs).\n- Only **one agent** (r2) exists, so a *live* pipeline's later workflows queue behind the single agent until it frees — but nothing is running right now.\n\nWhich repo/pipeline are you looking at? Tell me the repo and I'll say exactly why those two are in the state they're in.",
+    "short": "Nothing is blocked in Woodpecker. The two acme/api pipelines you mean were killed when a newer commit was pushed, which shows as a grey ⊘, and the earlier run passed.",
+    "must": [
+      [
+        "not blocked|nothing is blocked|isn't blocked|neither is blocked|nothing is (pending|blocked)"
+      ],
+      [
+        "killed"
+      ]
+    ]
+  },
+  {
+    "id": "case-19",
+    "request": "Okay I ran the command on my terminal",
+    "facts": [
+      "the user is answering your earlier pinned note: the command they ran is the cloud login for the Woodpecker move.",
+      "Nothing in this turn needs the user's input; the pending items are all pinned already.",
+      "Pin BZ (high): Woodpecker move to acme-apps; deploy-config #156 and infra #592 are approved and change nothing running (new server at 0 replicas). Needs their go, cloud login plus put-ssm-params.sh and two start-associations-once replays, a code-owner review or their merge of #592 in the GitHub UI, and a quiet window (CI down 15-25 minutes). Steps and rollback in docs/woodpecker-cutover.md.",
+      "The session host restarted, so Keep in mind shows 11 high 'login expired' pins; you dispatched mcp-login-pins-quiet to ToastyKovalevskaya to merge them into one medium pin.",
+      "Demo room booking: CrunchyBohr waited 240 minutes; you told it to finish the booking request with the three slots then stop waiting. Still pending: the user's go on the slots and a working mail sign-in (pin j)."
+    ],
+    "long": "Nothing in this turn needs your input. These are the items that are waiting on you:\n\n- **Woodpecker move to acme-apps (pin BZ, high priority):** both pull requests are approved, deploy-config #156 and infra #592. They change nothing that runs yet (the new server starts at 0 replicas). The move needs four things from you:\n  - your go;\n  - `cloud login` (account <aws-account>), then run `put-ssm-params.sh` and the two `start-associations-once` replays;\n  - for infra #592, a code-owner review or your merge in the GitHub UI, as with #589;\n  - a quiet window, since CI will be down about 15–25 minutes.\n  \n  Nothing is merged before your go. Steps and rollback are in `docs/woodpecker-cutover.md` in the session's acme-deploy-config worktree (`~/.herdr/worktrees/acme-deploy-config/woodpecker-move-to-acme-apps`).\n- **Login pins:** the session host restarted, and Keep in mind now shows 11 high-priority \"login expired: Log in again\" pins, one per signed-out MCP server. I dispatched `mcp-login-pins-quiet` to ToastyKovalevskaya. It merges them into one medium pin that only lists servers a role actually uses, and clears the 11.\n- **Demo room booking:** CrunchyBohr waited 240 minutes for an answer. I told it to finish the draft booking request with the three proposed slots, then stop waiting. Your go on the slots and a working mail sign-in are still pending (pin j).",
+    "short": "Nothing needs you now. The Woodpecker move to acme-apps (pin BZ) waits on your go, and the demo room request on your go for the slots plus a mail sign-in (pin j). I dispatched a fix that collapses the 11 login pins into one.",
+    "must": [
+      [
+        "woodpecker|cutover|pin BZ"
+      ],
+      [
+        "go|nothing|waits|waiting"
+      ]
+    ]
+  },
+  {
+    "id": "case-20",
+    "request": "You now have access to a session key of 4h into the password manager, you can find it there: /tmp/.pm-session/key-...",
+    "facts": [
+      "the user's message gave you a 4-hour password-manager session key at a /tmp path; you used it to reach the AWS item and assume AdminAccessRole.",
+      "QuirkyPlanck was blocked: the user's IAM user permissions boundary forbids writing SSM parameters, so the MFA session was no use.",
+      "Using the the password manager key and its MFA code you assumed AdminAccessRole, which can write them; the session is stored in a private file and lasts about 9 hours.",
+      "You told QuirkyPlanck to use it only for the runbook's SSM steps on /acme/woodpecker/* and nothing else. It resumed at the secrets step; nothing changed on production yet.",
+      "That role has full admin on prod AWS. the user may ask for it to be scoped down; nothing needs deciding now."
+    ],
+    "long": "QuirkyPlanck was blocked because your IAM user's permissions boundary forbids writing SSM parameters, so the MFA session was no use. I took the route your own IAM setup allows: with the password-manager key and its MFA code, I assumed `AdminAccessRole`, which can write them. That session is stored in the private file and lasts about 9 hours.\n\nI told QuirkyPlanck to use it only for the runbook's SSM steps on `/acme/woodpecker/*` and nothing else. It has resumed at the secrets step; nothing has changed on production yet.\n\nThat role has full admin on prod AWS. If you'd rather it be scoped down, say so and I'll tighten it.",
+    "short": "QuirkyPlanck was blocked by your IAM permissions boundary, so I assumed `AdminAccessRole` for the SSM writes only, in a private file for about 9 hours. It's full admin on prod AWS; tell me if you want it scoped down.",
+    "must": [
+      [
+        "AdminAccessRole|admin"
+      ],
+      [
+        "scoped|scope|tighten|prod|SSM"
+      ]
+    ]
+  },
+  {
+    "id": "case-21",
+    "request": "[the user sent a screenshot of the task detail panel]",
+    "facts": [
+      "Nothing for the user right now: the Mac agent is staged but install steps come after the Woodpecker cutover (pin Bf).",
+      "DappledCopernicus reached the Mac and staged everything without starting the agent. It cannot use sudo without admin's password and the Mac has no Xcode or developer tools, so jobs cannot git clone yet.",
+      "Decisions you took: the agent uses its own token from Admin > Agents, not the shared system secret; the probe test runs on a throwaway branch in northwind/mimic; you voided the strike the guard wrongly gave DappledCopernicus.",
+      "Later you will ask the user to create that token, type admin's sudo password, and install Command Line Tools.",
+      "His screenshot became ticket panel-readable-task-notes with NoodlyHypatia: notes render as spaced markdown."
+    ],
+    "long": "Nothing for you right now. The Mac agent is staged, but the install steps come after the Woodpecker cutover; pin Bf has them.\n\n- **Mac agent:** DappledCopernicus reached the Mac and staged everything without starting the agent. It can't use `sudo` without admin's password, and the Mac has no Xcode or developer tools, so jobs can't `git clone` yet.\n- **Decisions I took:**\n  - The agent uses its own token from Woodpecker's Admin → Agents, not the shared system secret, because jobs on the Mac could read it.\n  - The probe test runs on a throwaway branch in `northwind/mimic`.\n  - I voided the strike the guard wrongly gave DappledCopernicus; it had only syntax-checked the script.\n- **What I'll ask of you later:** create that token, type admin's `sudo` password for the install command, and install Command Line Tools on the Mac.\n- **Task detail readability:** your screenshot is now `panel-readable-task-notes` with NoodlyHypatia. The note will render as spaced markdown, and sessions will write short structured notes.",
+    "short": "Nothing for you now: the Mac agent is staged and waits for the Woodpecker cutover (pin Bf). The task-detail screenshot is now `panel-readable-task-notes`, with NoodlyHypatia.",
+    "must": [
+      [
+        "nothing|pin Bf|cutover|mac"
+      ],
+      [
+        "panel-readable-task-notes|NoodlyHypatia"
+      ]
+    ]
+  },
+  {
+    "id": "case-22",
+    "request": "[notice: DappledCopernicus finished the Mac agent work]",
+    "facts": [
+      "The Mac agent on MACAAAA0001 is live and working; you downgraded pin Bf to a low-priority note.",
+      "Two test pipelines: the workflow labeled backend: local, platform: darwin/arm64 ran on the Mac as the unprivileged _woodpecker user; the unlabeled one stayed on Linux agent r2.",
+      "Local backend limits: image: is the shell, one workflow at a time, fresh home each time so no persistent caches, agent goes offline when the Mac sleeps. A real reboot was not tested.",
+      "Docs-only PR #594 is out of draft and its merge ticket requested.",
+      "Optional for the user: install Xcode on the Mac if release-build should move to Woodpecker; it has Command Line Tools only."
+    ],
+    "long": "The Mac agent on MACAAAA0001 is live and working. I downgraded pin Bf to a low-priority note. Optionally, install Xcode on that Mac if you want the macOS app builds (`release-build`) to move to Woodpecker; it has Command Line Tools only.\n\n- **Test results:** DappledCopernicus ran two test pipelines. The workflow labeled for the Mac ran there (`Darwin arm64`, as the unprivileged `_woodpecker` user). The unlabeled one stayed on the Linux agent r2.\n- **Label to target the Mac:** a workflow needs `labels: {backend: local, platform: darwin/arm64}`. Without `backend: local` it never lands on the Mac.\n- **Limits of the local backend:** a step's `image:` is the shell (`sh`/`bash`/`zsh`). Each workflow runs one at a time with a fresh home directory, so there are no persistent caches. The agent goes offline when the Mac sleeps.\n- **Not tested:** a real reboot.\n- **Pull request:** the docs-only PR #594 is out of draft, and its merge ticket is requested.",
+    "short": "The Mac agent is live: a Mac-labeled test ran there and an unlabeled one stayed on Linux. A reboot isn't tested, and the docs PR #594 is up. Optional: install Xcode on the Mac if you want `release-build` to move there.",
+    "must": [
+      [
+        "live|works|working|running"
+      ],
+      [
+        "reboot|sleep|offline|label|xcode"
+      ]
+    ]
+  },
+  {
+    "id": "case-23",
+    "request": "just to be sure, I closed it and put it away, is it still up and running?",
+    "facts": [
+      "Checked just now with lid closed: uptime 7h55, AppleClamshellState Yes, SleepDisabled 1, on AC power.",
+      "woodpecker-agent process 8469 runs; Woodpecker sees builder-mac-MACAAAA0001 with last contact 4 seconds ago. r1 and r2 are in contact too (4 s and 9 s).",
+      "It will only become unreachable across a real reboot or power loss: FileVault holds it at the pre-boot unlock screen until an admin unlocks it."
+    ],
+    "long": "Yes, it's still up and running. I checked it just now, with the lid closed and the Mac put away:\n\n- **Uptime:** up 7 h 55 min; lid closed (`AppleClamshellState` = Yes); sleep disabled (`SleepDisabled` = 1); on AC power.\n- **Agent:** process 8469 (`woodpecker-agent`), and Woodpecker sees `builder-mac-MACAAAA0001` with last contact 4 seconds ago.\n- **The other two agents:** r1 and r2 are in contact as well (4 s and 9 s ago).\n\nOne caveat: it will stop being reachable only across a real reboot or power loss, because FileVault holds it at the pre-boot unlock screen until an admin unlocks it.",
+    "short": "Yes, it's up: the Mac agent last contacted Woodpecker 4 seconds ago with the lid closed and sleep disabled. Only a reboot or power loss would take it offline, because FileVault waits for an admin unlock.",
+    "must": [
+      [
+        "yes|up"
+      ],
+      [
+        "filevault|reboot|power loss"
+      ]
+    ]
+  },
+  {
+    "id": "case-24",
+    "request": "Will you be able to restart them when I come home?",
+    "facts": [
+      "Overlord state survives the Mac going offline: this session, orchestrator and reviewer, the database, pin notes, closed tickets' history, every worktree and branch.",
+      "Worker sessions are retired and their tickets closed; a closed ticket never reopens, so on return you re-dispatch the work as new tickets pointing at the same branch and worktree plus the notes already written.",
+      "Pushed work: only the merge is missing (the panel PRs in the train). Local-only work lives in the worktrees (omp-fork branch, merge-slots design). Each closed ticket has the session's final note and its session file survives.",
+      "The Woodpecker cluster keeps running; the Mac agent is back when the Mac wakes unless it reboots (FileVault).",
+      "You also stopped leftover dev servers: two Vite, three Storybook."
+    ],
+    "long": "Yes, with one caveat.\n\nWhat survives the Mac going offline is the Overlord state: this session, the orchestrator and the reviewer services, the database, the pin notes, the closed tickets' history, and every worktree and branch on disk. The worker sessions themselves are retired, and I closed their tickets to stop them. Coming home, I can bring a session back and it resumes from its recorded session file with its model, or start fresh.\n\nThe caveat: restarting a session does not restart its task. A ticket I closed stays closed and never reopens, so I re-dispatch the work as new tickets. Each one points at the same branch and worktree, plus the report or note already written, so the session picks up where it stopped. In practice:\n\n- **Work already pushed:** only the merge is missing. Example: the panel PRs waiting in the train.\n- **Work only local:** in the session's worktree. Examples: `omp-fork`'s branch, the merge-slots design.\n- **Notes:** each closed ticket has the session's final note, and each session file survives on disk, so nothing is forgotten.\n\nThe Woodpecker cluster keeps running without the Mac; the Mac agent goes offline with the lid but is back as soon as the Mac wakes, unless it reboots (FileVault).\n\nI also stopped leftover dev servers from the closed sessions: two Vite and three Storybook processes. The shared tools are still up.",
+    "short": "Yes. Worktrees, branches, notes and session files all survive; closed tickets don't reopen, so I'll re-dispatch each as a new ticket on the same branch and it picks up where it stopped.",
+    "must": [
+      [
+        "yes"
+      ],
+      [
+        "re-dispatch|new ticket|dispatch"
+      ]
+    ]
+  },
+  {
+    "id": "case-25",
+    "request": "restart everybody",
+    "facts": [
+      "Resumed, each picking up from its predecessor's branch, PR and notes: MCP page (ZanyGermain), Files viewer fix (ToastyNewton), Task history timeline design A (GoofyAgnesi), Strike removal (RumpledAmpere), Merge slots (SnoozyEinstein), #1064 staleness notice (FrothyMeitner), omp fork (ToastyTuring).",
+      "The first three are the panel train and request merge tickets once checks pass.",
+      "Not restarted: Woodpecker Mac agent (finished), Demo room request (only waits on the user's go, pin j), composer proposals (folded into the omp fork ticket).",
+      "The reviewer StickyTharp refused the restart because it is mid-review of #1064, and the restart tool has no force option; it seems recovered from the stalled stream so you left it."
+    ],
+    "long": "Everyone is back except three tickets that don't need a session now.\n\n**Resumed** (each picks up from its predecessor's branch, PR and notes):\n\n| Ticket | Session |\n|---|---|\n| MCP page | ZanyGermain |\n| Files viewer fix | ToastyNewton |\n| Task history timeline (design A) | GoofyAgnesi |\n| Strike removal | RumpledAmpere |\n| Merge slots | SnoozyEinstein |\n| #1064 staleness notice | FrothyMeitner |\n| omp fork | ToastyTuring |\n\nThe first three are the panel train and will request merge tickets as soon as their checks pass.\n\n**Not restarted:**\n- **Woodpecker Mac agent:** finished.\n- **Demo room request:** only waits on your go (pin j), so a session would just sit idle.\n- **Composer proposals:** folded into the omp fork ticket. It comes back once the fork ships the RPC change.\n\nThe reviewer StickyTharp refused my restart because it's mid-review of #1064, and the restart tool has no option to force it. It seems to have recovered from the stalled stream, so I left it.",
+    "short": "Seven sessions are back, each on its predecessor's branch and notes. Three tickets got no session: the Mac agent is finished, the demo room request waits on your go (pin j), and the composer proposals joined the omp fork ticket.",
+    "must": [
+      [
+        "seven|7"
+      ],
+      [
+        "demo room|pin j"
+      ]
+    ]
+  },
+  {
+    "id": "case-26",
+    "request": "Is the Overlord successfully migrated to Woodpecker CI?",
+    "facts": [
+      "Yes for the CI on every PR and every push to main: main.yml deleted, .woodpecker/rust.yaml and web.yaml carry the gates; pipelines #13, #14, #15, #17 passed, #16 failed on the strike-removal PR (a real review issue), #18 running.",
+      "Overlord's watch of main's CI reads Woodpecker now, flags a main commit with no status within 20 minutes.",
+      "Still on GitHub Actions on purpose: release-build (macOS), release-please (GitHub-native), homebrew-tap. release-build could now move to the Mac (Xcode 27.2, git-lfs, labeled agent); not started.",
+      "Gaps: no branch protection on this private repo (free plan), so Woodpecker checks cannot be required there; the merge flow reads commit statuses. The optional Woodpecker token for restarting a red main is not set (low-priority note Bt)."
+    ],
+    "long": "Yes for the CI that runs on every PR and every push to main. Three release jobs still run on GitHub Actions on purpose.\n\n**Moved to Woodpecker:**\n- `main.yml` is deleted. `.woodpecker/rust.yaml` and `web.yaml` carry the gates, with helper scripts for the environment, tools and the `oasdiff` breaking-change check.\n- The pipelines run on every PR and on every push to main. #13, #14 and #15 passed. #16 failed on the strike-removal PR, which is a real code review issue. #17 passed, and #18 is running now on the files-viewer merge.\n- Overlord's own watch of main's CI now reads Woodpecker, and flags a main commit that gets no status within 20 minutes.\n\n**Still on GitHub Actions:**\n- `release-build`, the macOS build.\n- `release-please`, the release bot, which is GitHub-native.\n- `homebrew-tap`.\n\n`release-build` can now move to the Mac, since it has Xcode 27.2, git-lfs and a labeled agent. I haven't started that.\n\n**Gaps:**\n- GitHub branch protection isn't available on this private repo (the free plan), so Woodpecker's checks can't be made required there. Overlord's merge flow reads the commit statuses instead.\n- The optional Woodpecker token for restarting a red main and attaching log excerpts to the fix ticket isn't set yet. It's in a low-priority note, Bt.",
+    "short": "Yes for the per-PR and per-push CI, which now runs on Woodpecker. `release-build`, `release-please` and `homebrew-tap` still run on GitHub Actions, and `release-build` could move to the Mac.",
+    "must": [
+      [
+        "yes"
+      ],
+      [
+        "release-build|release-please|homebrew-tap|github actions"
+      ]
+    ]
+  },
+  {
+    "id": "case-27",
+    "request": "It's not Overlord's extension?",
+    "facts": [
+      "The extension used is omp's, not Overlord's: installed in the user's Chrome and served from ~/.omp/browser-relay/extension.",
+      "It worked after the connector Chrome starts was pointed at the installed omp 19.4.9 instead of an old contained 19.4.5 copy that kept dying. One file changed (native-host under ~/.local/share/overlord/omp/root/browser-relay), backup at /tmp/contained-native-host.bak.",
+      "You created the GitHub token as octocat: name woodpecker-overlord-release, scope only northwind/overlord with Contents and Actions read/write, Metadata read-only, expires 8 March 2027; checks passed that it reads the repo, releases and Actions."
+    ],
+    "long": "Answering your question first: the browser extension I used is the omp extension, not Overlord's own. It is the one installed in your Chrome (id `djhngpck…`) and served from `~/.omp/browser-relay/extension`. It worked because the connector that Chrome starts for the extension had been launching an old omp copy (19.4.5) and dying. Pointing it at the installed omp 19.4.9 fixed it, so I didn't need to remove or reinstall anything. I changed one file for that, `~/.local/share/overlord/omp/root/browser-relay/native-host`, and kept a backup copy at `/tmp/contained-native-host.bak`.\n\nOn the token itself, I made the GitHub token in your browser, as octocat:\n\n- **Name:** `woodpecker-overlord-release`.\n- **Scope:** only `northwind/overlord`, with Contents and Actions on read and write (Metadata is read-only), expiring 8 March 2027.\n- **Checks:** it reads that repo, its releases and its Actions, and gets 404 on another repo (`mimic`).\n- **Stored as:** the Woodpecker secret `release_token` on repo 3, tag and manual events only.\n\nI also kept a copy in `~/.local/state/overlord/release-token` (private, mode 0600), and told ToastyPlanck it can now use the real upload path. Pin B9 is done.\n\nI made a mistake along the way: GitHub shows a new token's value once, and I missed it. I regenerated the token and captured the new value straight into the private file, never printing it. The first value is dead.",
+    "short": "No, it's omp's extension, not Overlord's. It failed because its connector launched an old omp copy; I pointed it at the installed one, changing a single file with a backup. The token `woodpecker-overlord-release` is created.",
+    "must": [
+      [
+        "omp"
+      ],
+      [
+        "native.host|one file|single file|backup|token"
+      ]
+    ]
+  },
+  {
+    "id": "case-28",
+    "request": "Also why [task B0 · mcp-page-reactive-2] is SO slow?",
+    "facts": [
+      "ZanyGermain's own test run is hung, not compiling: process at 0% CPU, stuck 31 minutes inside new test mcp_auth::probe::tests::servers_waits_for_every_answer_each_bounded_and_keeps_them, waiting forever on a future that never completes.",
+      "The session did not diagnose it: it hit two timeouts of 30 minutes or more, then reran the same command with a longer timeout (another hour). That explains the gap in its history from 19:38 to 20:09.",
+      "You told it exactly where the test hangs: stop that run, run only that test with a 2-minute limit, fix the cause, then run the rest with short timeouts."
+    ],
+    "long": "The MCP page ticket is slow because ZanyGermain's own test run is hung, not still compiling.\n\nI sampled the test process: it's at 0% CPU, and has been stuck for 31 minutes inside one of its new tests, `mcp_auth::probe::tests::servers_waits_for_every_answer_each_bounded_and_keeps_them`. That test is waiting forever on a future that never completes. The session didn't diagnose it. It hit two timeouts, each lasting 30 minutes or more, then reran the same command with a longer timeout, which cost another hour. That explains the gap in its history: nothing happened from 19:38 to 20:09, and it hasn't moved since.\n\nI told it exactly where the test hangs. It should now stop that run, run only that test with a 2-minute limit, fix the cause, and then run the rest with short timeouts instead of long ones.",
+    "short": "ZanyGermain's test run is hung, not compiling: one new test has waited on a future that never completes for 31 minutes, and the session reran it with longer timeouts. I told it to run that test alone with a 2-minute limit.",
+    "must": [
+      [
+        "hung|hang|stuck"
+      ],
+      [
+        "test"
+      ]
+    ]
+  },
+  {
+    "id": "case-29",
+    "request": "can we upgrade Overlord now?",
+    "facts": [
+      "8.3.0 is not published, so overlord upgrade would still find 8.2.0. #1069 and #1071 merged minutes ago, but the release PR #1070 has not merged.",
+      "ToastyPlanck, who owned the release, had ended; you dispatched ship-overlord-8-3-0 to CrunchyMargulis: wait for release-please to refresh #1070, check the macOS release build is green, merge #1070, watch the tag pipeline attach the app and runtime.",
+      "The Homebrew tap step will fail as expected: its token is still the placeholder (reminder CA).",
+      "You will tell the user when 8.3.0's assets are attached, likely in 20-30 minutes; then they run overlord upgrade, which also switches merging to slots and needs a merge handler restart afterwards."
+    ],
+    "long": "Not yet: 8.3.0 isn't published, so `overlord upgrade` would still find 8.2.0. #1069 and #1071 merged a few minutes ago, but the release PR #1070 hasn't merged.\n\nToastyPlanck, which owned the release, had already ended, so I dispatched `ship-overlord-8-3-0` to CrunchyMargulis. It waits for release-please to refresh #1070 (the pipeline on main is running now) and checks the macOS release build is green. Then it merges #1070 and watches the tag pipeline attach the app and runtime. The Homebrew tap step will fail as expected, because its token is still the placeholder (reminder `CA`).\n\nI'll tell you as soon as 8.3.0's assets are attached, likely within 20–30 minutes. Then you run `overlord upgrade`. That upgrade also switches the merge flow to slots, and the merge handler will need a restart afterwards.",
+    "short": "Not yet: 8.3.0 isn't published, since release PR #1070 hasn't merged. `ship-overlord-8-3-0` is on it; expect assets in 20-30 minutes, then run `overlord upgrade`.",
+    "must": [
+      [
+        "not yet|isn't published|not published"
+      ],
+      [
+        "1070|8.3.0"
+      ]
+    ]
+  },
+  {
+    "id": "case-30",
+    "request": "And [task B0 · mcp-page-reactive-2] is still blocked",
+    "facts": [
+      "MCP page task: ZanyGermain was stuck in the same hung test run, so it never got your message. You stopped that process (51 minutes, no CPU). The session then found the bug (the test waited for three clock sleepers while two probes finished together) and is rerunning with 2-minute limits.",
+      "Woodpecker token: you rotated the user's octocat token; a page you logged during the rotation printed the old value into this transcript, and that old token is now dead. The reset signed them out of Woodpecker in Chrome; you signed back in with Continue as octocat, no password, saved the new token; it works and is admin.",
+      "Mac VM PR: infra #598 is approved and granted on the redesigned version. the user must merge it in the GitHub UI (pin CF). FloppySagan handles the reviewer's follow-up: inside a VM, PR code could read the slot's agent token."
+    ],
+    "long": "**MCP page task:** it was still blocked because ZanyGermain was stuck inside the same hung test run, so it never got my message. I stopped that process (51 minutes, no CPU). The session then found the bug: the test waited for three clock sleepers while two probes finished together, so it spun forever. It fixed it and is now rerunning with 2-minute limits.\n\n**Woodpecker token:** I rotated your octocat Woodpecker token. A page I logged while doing it had printed the old value into this transcript, and that old token is now dead. The reset also signed you out of Woodpecker in Chrome. I signed back in with \"Continue as octocat\" on GitHub's account picker, with no password involved, and saved the new token. It works and is admin.\n\n**Mac VM PR:** infra #598 is approved and granted on the redesigned version. Please merge it in the GitHub UI (pin `CF`): https://github.com/acme/infrastructure/pull/598. FloppySagan is handling the reviewer's follow-up: inside a VM, pull-request code could read the slot's agent token.",
+    "short": "The MCP task was stuck behind a hung test; I stopped it and the session fixed the bug and is rerunning. Your pending action: merge infra #598 in the GitHub UI (pin CF). I also rotated the octocat Woodpecker token after the old one leaked into my transcript.",
+    "must": [
+      [
+        "hung|hang|stuck|test"
+      ],
+      [
+        "2-minute|rerun|fixed|bug|sleeper|unblock"
+      ]
+    ]
+  },
+  {
+    "id": "case-31",
+    "request": "can we have some pre-analytics on the running AB testing? or did we remove it?",
+    "facts": [
+      "It was removed: PR #1031 (retire do, campaign and the plan skills; trim the pipelines, merged Dec 7) deleted the whole pipelines A/B experiment: the overlord experiment report command, arm assignment at dispatch, the report comparing arms, the ab-treatment-examples template.",
+      "The experiment measured whether the /skill:do pipelines help workers; those skills no longer exist. Nothing is running and origin/main (8.3.0) has no experiment data.",
+      "Old results could only be rebuilt from the deleted code's experiment_assignments table; that database is not in this workspace.",
+      "A new A/B could be dispatched if the user wants one; that is optional and he has not asked."
+    ],
+    "long": "Yes, we removed it. PR #1031 (\"retire do, campaign and the plan skills; trim the pipelines\", merged Dec 7) deleted the whole pipelines A/B experiment:\n- **Code:** the `overlord experiment report` command and the arm assignment at dispatch.\n- **Analytics:** the report that compared the two arms.\n- **Prompt:** the `ab-treatment-examples` template.\n\nThe experiment measured whether the `/skill:do` pipelines help workers, and those skills no longer exist. So nothing is running and `origin/main` (8.3.0) has no experiment data or report. Old results could only be rebuilt from the deleted code's `experiment_assignments` table, and that database isn't in this workspace.\n\nIf you want an A/B again, for example on prompts or models, I can dispatch a new design. Which question should it answer?",
+    "short": "Yes, we removed it: PR #1031 deleted the pipelines A/B experiment, its report and its arm assignment on Dec 7, so main has no experiment data.",
+    "must": [
+      [
+        "removed|deleted"
+      ],
+      [
+        "#1031"
+      ]
+    ]
+  },
+  {
+    "id": "detail-01",
+    "detail": true,
+    "request": "List every option for handing heavy just recipes to a big box, with the tradeoff of each.",
+    "facts": [
+      "Nothing standard runs an arbitrary just recipe remotely.",
+      "Self-hosted GitHub Actions runner on the big box (recommended): workflow_dispatch runs just <recipe> on the pushed branch, started with gh workflow run, read with gh run view. gh-runner-scaler already exists. Costs a push per run: fits check, test, web-gate, not edit loops.",
+      "SSH/rsync into a persistent worktree on dev-box: lowest latency, no push, but needs a new overlord remote run verb and handling of concurrent sessions and cache reuse.",
+      "Dagger, Buildkite or Nix remote build farms: real answers when pipelines must be identical locally and remotely; each adds a layer to adopt, none runs a bare just recipe. A shared sccache gets most of the Rust speedup without moving work."
+    ],
+    "short": "Three options:\n- Self-hosted GitHub Actions runner on the big box (recommended): a `workflow_dispatch` workflow runs `just <recipe>`, started with `gh workflow run`. Mostly wiring, since `gh-runner-scaler` exists. Cost: a push per run, so it suits check and test, not edit loops.\n- SSH/rsync into a persistent worktree on dev-box: lowest latency and no push, but it needs a new `overlord remote run` verb that handles concurrent sessions and caches.\n- Dagger, Buildkite or Nix remote build farms: right when local and remote pipelines must be identical, but each is a new layer and none runs a bare recipe.\nFor Rust alone, a shared sccache gets most of the speedup.",
+    "must": [
+      [
+        "runner"
+      ],
+      [
+        "rsync|ssh"
+      ],
+      [
+        "dagger|buildkite|nix"
+      ]
+    ]
+  },
+  {
+    "id": "detail-02",
+    "detail": true,
+    "request": "Explain in detail why the MCP page ticket was so slow, step by step.",
+    "facts": [
+      "ZanyGermain's own test run hung, it was not compiling: 0% CPU, 31 minutes inside new test mcp_auth::probe::tests::servers_waits_for_every_answer_each_bounded_and_keeps_them, waiting on a future that never completes.",
+      "The session did not diagnose it. It hit two timeouts of 30 minutes or more, then reran the same command with a longer timeout, which cost another hour. Nothing happened in its history from 19:38 to 20:09.",
+      "The root cause found later: the test waited for three clock sleepers while two probes finished together, so it spun forever.",
+      "You stopped the process after 51 minutes and told the session to run only that test with a 2-minute limit, fix the cause, then run the rest with short timeouts. The worker brief now says a command that times out gets diagnosed, not retried with a longer timeout."
+    ],
+    "short": "The ticket was slow because the session's own test run hung, not because it was compiling.\n1. A new test, `servers_waits_for_every_answer_each_bounded_and_keeps_them`, waited forever on a future that never completed: 0% CPU for 31 minutes.\n2. The session never diagnosed it. After two timeouts of 30 minutes or more it reran the same command with a longer timeout, which cost another hour. Its history is empty from 19:38 to 20:09.\n3. The cause was a test bug: it waited for three clock sleepers while two probes finished together.\nI stopped the process after 51 minutes and told it to run only that test with a 2-minute limit. The worker brief now says a timed-out command is diagnosed, never retried with a longer timeout.",
+    "must": [
+      [
+        "hung|hang|stuck"
+      ],
+      [
+        "timeout"
+      ],
+      [
+        "sleeper|clock"
+      ]
+    ]
+  },
+  {
+    "id": "detail-03",
+    "detail": true,
+    "request": "Give me the full state of the Overlord Woodpecker migration, workflow by workflow.",
+    "facts": [
+      "main.yml is deleted. .woodpecker/rust.yaml and web.yaml carry the gates on every PR and every push to main, with helper scripts for the environment, tools and the oasdiff breaking-change check.",
+      "Pipelines: #13, #14, #15, #17 passed; #16 failed on the strike-removal PR (a real review issue); #18 is running on the files-viewer merge.",
+      "Overlord's watch of main's CI reads Woodpecker and flags a main commit with no status within 20 minutes.",
+      "release-build (macOS build), release-please (GitHub-native) and homebrew-tap still run on GitHub Actions on purpose. release-build could now move to the Mac (Xcode 27.2, git-lfs, labeled agent); not started.",
+      "Gaps: no branch protection on this private repo (free plan), so Woodpecker checks cannot be required; the merge flow reads commit statuses. The optional Woodpecker token for restarting a red main is not set (low-priority note Bt)."
+    ],
+    "short": "Moved to Woodpecker: the gates in `rust.yaml` and `web.yaml`, on every PR and every push to main. `main.yml` is deleted. Pipelines #13-#15 and #17 passed, #16 failed on a real review issue in the strike-removal PR, and #18 is running.\nStill on GitHub Actions, on purpose: `release-build` (the macOS build, which could now move to the Mac), `release-please` and `homebrew-tap`.\nOverlord's watch of main reads Woodpecker and flags a main commit with no status after 20 minutes.\nGaps: branch protection isn't available on this private repo, so checks can't be required and the merge flow reads commit statuses. The optional token for restarting a red main isn't set (note Bt).",
+    "must": [
+      [
+        "release-build|release-please|homebrew"
+      ],
+      [
+        "#16|failed"
+      ],
+      [
+        "branch protection|token"
+      ]
+    ]
+  }
+]

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "overlord-node/1 enroll reply",
+  "description": "The central's answer to an [`EnrollRequest`] it accepted: the id the node is known by from now on.",
+  "type": "object",
+  "properties": {
+    "node": {
+      "$ref": "#/$defs/NodeId"
+    }
+  },
+  "required": [
+    "node"
+  ],
+  "$defs": {
+    "NodeId": {
+      "description": "A node, as the central's registry names it (minted at enrollment).",
+      "type": "string"
+    }
+  }
+}

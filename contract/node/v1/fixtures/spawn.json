@@ -1,0 +1,24 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E03",
+  "seq": 3,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "spawn",
+  "body": {
+    "replica": "worktrees/brew",
+    "ticket": "install-homebrew",
+    "spec": {
+      "session": "BrewInstaller",
+      "cwd": "/Users/dev/.overlord/home/worktrees/brew",
+      "env": {
+        "OVERLORD_SESSION": "BrewInstaller"
+      },
+      "label": "Install Homebrew",
+      "model": "mimic/claude-opus-5-5",
+      "restore": null,
+      "appendSystemPrompt": [
+        "/Users/dev/.overlord/prompts/common.md"
+      ]
+    }
+  }
+}

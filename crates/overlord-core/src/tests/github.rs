@@ -1,0 +1,281 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+//! Translates the TS `repoOf`, `originRepoOf` and `branchPr` cases, with `crate::FakeExec` for the TS
+//! `fakeRun`. Left out: `refreshDuePrs` (layer 13a).
+//! Added: `url_pr`, `logins`, a failed read's error text, a malformed reply.
+
+use std::path::Path;
+
+use crate::exec::{CallEnv, Ran};
+use crate::github::{
+    GithubRepo, PrChecks, PrState, branch_pr, logins, origin_repo_of, repo_name, repo_of, url_pr,
+};
+use crate::{Error, FakeExec};
+use serde_json::{Value, json};
+
+fn listed(over: &Value) -> String {
+    let mut pr = json!({
+        "headRefOid": "4b3097f0",
+        "mergeCommit": null,
+        "number": 215,
+        "state": "OPEN",
+        "statusCheckRollup": [{"conclusion": "SUCCESS", "status": "COMPLETED"}],
+        "url": "https://github.com/Les-Sherpas/overlord/pull/215",
+    });
+    for (k, v) in over.as_object().unwrap() {
+        pr[k] = v.clone();
+    }
+    json!([pr]).to_string()
+}
+
+fn repo() -> GithubRepo {
+    GithubRepo {
+        owner: "Les-Sherpas".into(),
+        repo: "overlord".into(),
+    }
+}
+
+#[test]
+fn repo_of_reads_https_ssh_and_scp_like_remotes() {
+    for url in [
+        "git@github.com-perso:Les-Sherpas/overlord.git",
+        "git@github.com:Les-Sherpas/overlord.git",
+        "https://github.com/Les-Sherpas/overlord",
+        "ssh://git@github.com/Les-Sherpas/overlord.git\n",
+        "ssh://git@github.com:22/Les-Sherpas/overlord.git",
+        "https://github.com:443/Les-Sherpas/overlord",
+        "ssh://git@github.com-perso:22/Les-Sherpas/overlord.git",
+        "https://www.github.com/Les-Sherpas/overlord/",
+    ] {
+        assert_eq!(repo_of(url), Some(repo()), "{url}");
+    }
+    for url in [
+        "https://gitlab.com/a/b.git",
+        "https://notgithub.com/a/b.git",
+        "https://github.com.example.net/a/b",
+        "git@mygithub.com:a/b.git",
+    ] {
+        assert_eq!(repo_of(url), None, "{url}");
+    }
+}
+
+#[test]
+fn origin_repo_of_names_the_origins_repository_as_spelled() {
+    let dir = Path::new("/clone");
+    let named = FakeExec::new().on(
+        "git -C /clone remote",
+        Ran::ok("git@github.com-perso:LES-Sherpas/Overlord.git\n"),
+    );
+    let found = origin_repo_of(&named, dir).unwrap();
+    assert_eq!(
+        found,
+        GithubRepo {
+            owner: "LES-Sherpas".into(),
+            repo: "Overlord".into()
+        }
+    );
+    assert_eq!(repo_name(&found), "LES-Sherpas/Overlord");
+    let failing = FakeExec::new().on("remote", Ran::code(1).with_err("no origin"));
+    assert_eq!(origin_repo_of(&failing, dir), None);
+    let local = FakeExec::new().on("remote", Ran::ok("/srv/a/b.git"));
+    assert_eq!(origin_repo_of(&local, dir), None);
+}
+
+fn checks(rollup: &Value) -> PrChecks {
+    let fake = FakeExec::new().on(
+        "gh pr list",
+        Ran::ok(listed(&json!({"statusCheckRollup": rollup}))),
+    );
+    branch_pr(&fake, &repo(), "feat/x").unwrap().unwrap().checks
+}
+
+#[test]
+fn reads_the_newest_pull_request_and_the_checks_verdict() {
+    assert_eq!(checks(&json!([])), PrChecks::None);
+    assert_eq!(
+        checks(&json!([{"conclusion": "SUCCESS", "status": "COMPLETED"}, {"state": "SUCCESS"}])),
+        PrChecks::Pass
+    );
+    assert_eq!(
+        checks(
+            &json!([{"conclusion": "SUCCESS", "status": "COMPLETED"}, {"status": "IN_PROGRESS"}])
+        ),
+        PrChecks::Pending
+    );
+    assert_eq!(
+        checks(&json!([{"conclusion": "FAILURE", "status": "COMPLETED"}, {"status": "QUEUED"}])),
+        PrChecks::Fail
+    );
+    let fake = FakeExec::new().on(
+        "gh pr list",
+        Ran::ok(listed(
+            &json!({"mergeCommit": {"oid": "f581d3d2"}, "state": "MERGED"}),
+        )),
+    );
+    let pr = branch_pr(&fake, &repo(), "feat/x").unwrap().unwrap();
+    assert_eq!(pr.merge_sha.as_deref(), Some("f581d3d2"));
+    assert_eq!(pr.number, 215);
+    assert_eq!(pr.state, PrState::Merged);
+    assert_eq!(pr.state.as_str(), "MERGED");
+    assert_eq!(pr.head_sha.as_deref(), Some("4b3097f0"));
+    assert_eq!(PrChecks::Pending.as_str(), "pending");
+}
+
+#[test]
+fn is_none_for_a_branch_with_no_pull_request() {
+    let fake = FakeExec::new().on("gh pr list", Ran::ok("[]"));
+    assert_eq!(branch_pr(&fake, &repo(), "feat/x").unwrap(), None);
+}
+
+/// Answers a `gh pr` read only with the token `readable_by` names; every other call is `inner`'s.
+#[derive(Debug)]
+struct Scripted {
+    inner: FakeExec,
+    readable_by: &'static str,
+}
+
+impl crate::Exec for Scripted {
+    fn run(&self, call: &crate::exec::Call) -> Ran {
+        let ran = self.inner.run(call);
+        let tokened = matches!(&call.env, CallEnv::Add(v) if v.get("GH_TOKEN").is_some_and(|t| t == self.readable_by));
+        if call.argv.get(1).is_some_and(|a| a == "pr") && !tokened {
+            return Ran::code(1).with_err("Could not resolve");
+        }
+        ran
+    }
+
+    #[cfg(feature = "rt")]
+    fn run_async<'a>(
+        &'a self,
+        call: &'a crate::exec::Call,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Ran> + Send + 'a>> {
+        Box::pin(std::future::ready(self.run(call)))
+    }
+}
+
+const THREE_ACCOUNTS: &str = r#"{"hosts":{"github.com":[
+    {"login":"octocat-bot","active":false,"state":"success"},
+    {"login":"broken","active":false,"state":"error"},
+    {"login":"octocat","active":true,"state":"success"},
+    {"login":"hubot","active":false,"state":"success"}]}}"#;
+
+#[test]
+fn retries_with_the_token_of_another_signed_in_account() {
+    let inner = FakeExec::new()
+        .on("gh auth status", Ran::ok(THREE_ACCOUNTS))
+        .on("gh auth token -u octocat-bot", Ran::ok("tok-bot\n"))
+        .on("gh auth token -u hubot", Ran::ok("tok-hubot\n"))
+        .on("gh pr list", Ran::ok(listed(&json!({}))));
+    let fake = Scripted {
+        inner,
+        readable_by: "tok-hubot",
+    };
+    assert_eq!(
+        branch_pr(&fake, &repo(), "feat/x").unwrap().unwrap().number,
+        215
+    );
+    let calls = fake.inner.calls();
+    let lines: Vec<String> = calls.iter().map(|c| c.argv.join(" ")).collect();
+    assert_eq!(lines.len(), 6, "{lines:?}");
+    assert!(lines[0].starts_with("gh pr list"));
+    assert_eq!(lines[1], "gh auth status --json hosts");
+    assert_eq!(lines[2], "gh auth token -u octocat-bot");
+    assert!(lines[3].starts_with("gh pr list"));
+    assert_eq!(lines[4], "gh auth token -u hubot");
+    assert!(
+        matches!(&calls[5].env, CallEnv::Add(v) if v.get("GH_TOKEN").map(String::as_str) == Some("tok-hubot"))
+    );
+    assert!(matches!(&calls[0].env, CallEnv::Add(v) if v.is_empty()));
+}
+
+#[test]
+fn an_active_account_whose_token_is_broken_still_leaves_the_working_one_tried() {
+    let status = r#"{"hosts":{"github.com":[
+        {"login":"octocat","active":true,"state":"error"},
+        {"login":"hubot","active":false,"state":"success"}]}}"#;
+    let inner = FakeExec::new()
+        .on(
+            "gh auth status",
+            Ran {
+                code: 1,
+                out: status.to_owned(),
+                ..Ran::default()
+            },
+        )
+        .on("gh auth token -u hubot", Ran::ok("tok-hubot\n"))
+        .on("gh pr list", Ran::ok(listed(&json!({}))));
+    let fake = Scripted {
+        inner,
+        readable_by: "tok-hubot",
+    };
+    assert_eq!(
+        branch_pr(&fake, &repo(), "feat/x").unwrap().unwrap().number,
+        215
+    );
+    let asked: Vec<String> = fake
+        .inner
+        .calls()
+        .iter()
+        .map(|c| c.argv.join(" "))
+        .filter(|l| l.contains("auth"))
+        .collect();
+    assert_eq!(
+        asked,
+        ["gh auth status --json hosts", "gh auth token -u hubot"]
+    );
+}
+
+#[test]
+fn a_read_the_active_account_makes_runs_once_without_asking_who_else_is_signed_in() {
+    let fake = FakeExec::new().on("gh pr list", Ran::ok(listed(&json!({}))));
+    branch_pr(&fake, &repo(), "feat/x").unwrap();
+    assert_eq!(fake.calls().len(), 1);
+}
+
+#[test]
+fn logins_are_the_working_accounts_active_first() {
+    assert_eq!(logins(THREE_ACCOUNTS), ["octocat", "octocat-bot", "hubot"]);
+    assert_eq!(logins("not json"), Vec::<String>::new());
+    assert_eq!(logins("{}"), Vec::<String>::new());
+    assert_eq!(
+        logins(r#"{"hosts":{"github.com":"broken"}}"#),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_failed_read_errors_with_what_and_the_trimmed_text() {
+    let fake = FakeExec::new()
+        .on("gh auth token", Ran::code(1).with_err("not signed in"))
+        .on("gh pr list", Ran::code(1).with_err("HTTP 502\n"));
+    let err = branch_pr(&fake, &repo(), "feat/x").unwrap_err();
+    assert_eq!(
+        err,
+        Error::internal("gh pr list Les-Sherpas/overlord feat/x: HTTP 502")
+    );
+}
+
+#[test]
+fn a_malformed_reply_is_an_internal_error_and_url_pr_reads_one() {
+    let fake = FakeExec::new().on("gh pr list", Ran::ok("not json"));
+    let err = branch_pr(&fake, &repo(), "b").unwrap_err();
+    assert!(
+        err.message().contains("malformed gh reply"),
+        "{}",
+        err.message()
+    );
+    let one = FakeExec::new().on(
+        "gh pr view",
+        Ran::ok(
+            listed(&json!({}))
+                .trim_start_matches('[')
+                .trim_end_matches(']'),
+        ),
+    );
+    let pr = url_pr(&one, "https://github.com/Les-Sherpas/overlord/pull/215").unwrap();
+    assert_eq!((pr.number, pr.checks), (215, PrChecks::Pass));
+}

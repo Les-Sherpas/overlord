@@ -1,0 +1,150 @@
+//! The central's node registry (`nodes`, `node_keys`): which nodes exist, the public keys that prove each one, and the
+//! challenge check a node passes on every connection ([`verify`]). Revoking a node deletes its keys: its next
+//! [`verify`] fails, whatever it signs.
+
+use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use overlord_core::Error;
+use overlord_db::Db;
+use rusqlite::{Connection, OptionalExtension as _};
+use serde::Serialize;
+
+use overlord_node_proto::NodeId;
+use overlord_node_proto::enroll::{Challenge, NodePublicKey, Signature};
+
+/// Where a node stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeState {
+    /// Its code is issued, not redeemed yet.
+    Pending,
+    /// It redeemed its code: its key proves it.
+    Enrolled,
+    /// The central revoked it: no key proves it any more.
+    Revoked,
+}
+
+/// One node as `node list` prints it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NodeView {
+    pub id: NodeId,
+    pub name: String,
+    pub state: NodeState,
+    /// The Mimic hub instance its model calls go through, when one was named.
+    pub mimic_instance: Option<String>,
+    pub issued_ts: f64,
+    /// While pending: when its code stops redeeming.
+    pub code_expires_ts: Option<f64>,
+    pub enrolled_ts: Option<f64>,
+    pub revoked_ts: Option<f64>,
+    /// How many public keys prove it.
+    pub keys: i64,
+}
+
+/// A node not revoked, by name: the one row `nodes_live_name` admits.
+pub(super) struct LiveNode {
+    pub id: NodeId,
+    pub enrolled_ts: Option<f64>,
+}
+
+pub(super) fn live_node_named(conn: &Connection, name: &str) -> rusqlite::Result<Option<LiveNode>> {
+    conn.query_row(
+        "SELECT id, enrolled_ts FROM nodes WHERE name=?1 AND revoked_ts IS NULL",
+        [name],
+        |row| {
+            Ok(LiveNode {
+                id: NodeId(row.get(0)?),
+                enrolled_ts: row.get(1)?,
+            })
+        },
+    )
+    .optional()
+}
+
+/// The 32 bytes of an Ed25519 public key, or a refusal naming the expected form.
+pub(super) fn decode_public_key(key: &NodePublicKey) -> Result<Vec<u8>, Error> {
+    match URL_SAFE_NO_PAD.decode(&key.0) {
+        Ok(bytes) if bytes.len() == 32 => Ok(bytes),
+        _ => Err(Error::refused(format!(
+            "public key {:?}: an Ed25519 public key is 32 bytes, base64url without padding (43 characters)",
+            key.0
+        ))),
+    }
+}
+
+/// Whether `signature` is a node's signature over `challenge` ([`Challenge::signed_bytes`]) by one of the keys of
+/// `node`. False for an unknown or revoked node, a node with no key left, and a signature that is not base64url.
+pub fn verify(
+    db: &Db,
+    node: &NodeId,
+    challenge: &Challenge,
+    signature: &Signature,
+) -> Result<bool, Error> {
+    let Ok(signature) = URL_SAFE_NO_PAD.decode(&signature.0) else {
+        return Ok(false);
+    };
+    let mut stmt = db.conn().prepare(
+        "SELECT k.public_key FROM node_keys k JOIN nodes n ON n.id = k.node
+         WHERE k.node=?1 AND n.revoked_ts IS NULL",
+    )?;
+    let keys = stmt
+        .query_map([&node.0], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let message = challenge.signed_bytes(node);
+    Ok(keys.iter().any(|key| {
+        URL_SAFE_NO_PAD.decode(key).is_ok_and(|key| {
+            UnparsedPublicKey::new(&ED25519, key)
+                .verify(&message, &signature)
+                .is_ok()
+        })
+    }))
+}
+
+/// Every node, revoked ones included, oldest issue first.
+pub fn list(db: &Db) -> Result<Vec<NodeView>, Error> {
+    let mut stmt = db.conn().prepare(
+        "SELECT n.id, n.name, n.mimic_instance, n.issued_ts, n.code_expires_ts, n.enrolled_ts, n.revoked_ts,
+                (SELECT count(*) FROM node_keys k WHERE k.node = n.id)
+         FROM nodes n ORDER BY n.issued_ts, n.id",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let enrolled_ts: Option<f64> = row.get(5)?;
+        let revoked_ts: Option<f64> = row.get(6)?;
+        let state = match (revoked_ts, enrolled_ts) {
+            (Some(_), _) => NodeState::Revoked,
+            (None, Some(_)) => NodeState::Enrolled,
+            (None, None) => NodeState::Pending,
+        };
+        Ok(NodeView {
+            id: NodeId(row.get(0)?),
+            name: row.get(1)?,
+            state,
+            mimic_instance: row.get(2)?,
+            issued_ts: row.get(3)?,
+            code_expires_ts: row.get(4)?,
+            enrolled_ts,
+            revoked_ts,
+            keys: row.get(7)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Revoke the node `name`: its keys are deleted and its pending code, if any, stops redeeming. Its row stays, so its
+/// id is never reused; the name is free to enroll again under a new id.
+pub fn revoke(db: &Db, name: &str, now: f64) -> Result<NodeId, Error> {
+    db.tx(|conn| {
+        let Some(node) = live_node_named(conn, name)? else {
+            return Err(Error::refused(format!(
+                "no live node named {name}: `overlord node list` lists every node"
+            )));
+        };
+        conn.execute("DELETE FROM node_keys WHERE node=?1", [&node.id.0])?;
+        conn.execute(
+            "UPDATE nodes SET revoked_ts=?1, code_sha256=NULL, code_expires_ts=NULL WHERE id=?2",
+            rusqlite::params![now, node.id.0],
+        )?;
+        Ok(node.id)
+    })
+}

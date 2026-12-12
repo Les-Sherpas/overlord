@@ -1,0 +1,200 @@
+import type { McpServer, MimicState } from "@overlord/api/client/types.gen";
+import { STORY_SETTINGS } from "@overlord/core/settings/story-fixture";
+import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useState } from "react";
+import { expect, fn, screen, waitFor } from "storybook/test";
+import { SidebarProvider } from "@/components/ui/sidebar";
+import { SettingsPage } from "./SettingsPage";
+
+/** The page as the route drives it: the section and the search held in state where the URL would hold them. */
+function Driven({ section, query }: { readonly section: string; readonly query: string }) {
+  const [view, setView] = useState({ q: query, section });
+  return (
+    <SettingsPage
+      onQuery={(q) => setView((v) => ({ ...v, q }))}
+      onSection={(id) => setView((v) => ({ ...v, section: id }))}
+      project="/test/workspace"
+      query={view.q}
+      section={view.section}
+    />
+  );
+}
+
+const mcpServer = (o: Partial<McpServer> & Pick<McpServer, "name">): McpServer => ({
+  args: [],
+  checking: false,
+  enabled: true,
+  envNames: [],
+  headerNames: [],
+  loginable: false,
+  managed: false,
+  state: "mounted",
+  transport: "http",
+  ...o,
+});
+
+const MCP_SERVERS: McpServer[] = [
+  mcpServer({
+    name: "exa",
+    tools: 4,
+    url: "https://mcp.exa.ai/mcp?tools=web_search_exa,crawling_exa",
+  }),
+  mcpServer({
+    loginable: true,
+    name: "linear",
+    state: "needs-login",
+    url: "https://mcp.linear.app/mcp",
+  }),
+  mcpServer({
+    error:
+      "HTTP 401 missing_authorization_header: https://mcp.cal.com/mcp?client_id=overlord_settings_panel_session_token_refresh",
+    name: "calcom",
+    state: "error",
+    url: "https://mcp.cal.com/mcp",
+  }),
+  mcpServer({
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/Users/octocat/work"],
+    command: "npx",
+    enabled: false,
+    name: "local",
+    state: "disabled",
+    transport: "stdio",
+  }),
+  mcpServer({
+    args: ["-y", "@upstash/context7-mcp"],
+    command: "npx",
+    name: "context7",
+    tools: 2,
+    transport: "stdio",
+  }),
+  mcpServer({
+    loginable: true,
+    name: "google_workspace_perso_account",
+    tools: 12,
+    url: "https://mcp.google.com/mcp",
+  }),
+  mcpServer({
+    args: ["mcp"],
+    command: "/Users/octocat/.local/share/overlord/bin/overlord",
+    managed: true,
+    name: "overlord",
+    tools: 30,
+    transport: "stdio",
+  }),
+];
+
+const MIMIC_RUNNING: MimicState = {
+  checkedAt: Date.now() - 20_000,
+  fallbackReady: true,
+  models: ["auto", "auto-eco", "auto-max", "claude-sonnet-5-5"],
+  status: "running",
+  url: "http://localhost:8787",
+};
+
+const meta = {
+  title: "Features/Settings/SettingsPage",
+  component: SettingsPage,
+  args: {
+    onQuery: fn(),
+    onSection: fn(),
+    project: "/test/workspace",
+    query: "",
+    section: "merge",
+  },
+  // The shell's page area: its scroller, its padding.
+  decorators: [
+    (Story) => (
+      <SidebarProvider className="h-svh min-h-0 bg-card">
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4" id="page">
+          <Story />
+        </div>
+      </SidebarProvider>
+    ),
+  ],
+  render: (args) => <Driven query={args.query} section={args.section} />,
+  parameters: {
+    api: {
+      "GET /api/auth/passkeys": [],
+      "GET /api/mimic": MIMIC_RUNNING,
+      "GET /api/mcp-servers": { servers: MCP_SERVERS },
+      "GET /api/models": {
+        models: ["anthropic/claude-opus-5", "anthropic/claude-sonnet-5"],
+        no_tool_choice: [],
+      },
+      "GET /api/settings": STORY_SETTINGS,
+    },
+    docs: { story: { inline: false, height: "48rem" } },
+    layout: "fullscreen",
+  },
+} satisfies Meta<typeof SettingsPage>;
+
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+/** Merge open: the auto-merge option first, then the `--admin` ladder and the other merge rows. */
+export const Merge: Story = {};
+
+/** Every row that differs from its default, under its section's name. */
+export const Changed: Story = { args: { section: "changed" } };
+
+/** A search across the sections: the matches grouped by section, no section current. */
+export const Search: Story = { args: { query: "merge", section: "" } };
+
+/** Secrets while the key is missing: a neutral mark in the list, a callout under the title. */
+export const SecretsAlert: Story = { args: { section: "secrets" } };
+
+/** Vigie's address while Vigie does not answer: the field described in neutral text, the fault in one callout. */
+export const VigieAddress: Story = { args: { section: "vigie" } };
+
+/** Appearance open: the colour theme (select, import, export, remove), then the cats. */
+export const Appearance: Story = { args: { section: "appearance" } };
+
+/** Models open: the models each role runs on, then the providers' rows (the fallback). */
+export const Models: Story = { args: { section: "models" } };
+
+/** Roles open: the workspace's name and the reviewers' pool. */
+export const Roles: Story = { args: { section: "roles" } };
+
+/** A link saved before the split (`?settings=roles-models`) opens Models. */
+export const OldRolesModelsLink: Story = {
+  args: { section: "roles-models" },
+  play: async () => {
+    const heading = await screen.findByRole("heading", { level: 2, name: "Models" });
+    await waitFor(() => expect(heading).toBeVisible());
+  },
+};
+
+/** Models with Mimic set up: its address and key among the providers' rows, its card beside them, the choosers kept. */
+export const ModelsWithMimic: Story = {
+  args: { section: "models" },
+  parameters: { api: { "GET /api/mimic": MIMIC_RUNNING } },
+  play: async () => {
+    const card = await screen.findByRole("region", { name: "Mimic" });
+    await waitFor(() => expect(card).toBeVisible());
+    await expect(screen.getByText("Default model")).toBeVisible();
+  },
+};
+
+/** Mimic does not answer: the card says why and how to bring it back. */
+export const ModelsMimicDown: Story = {
+  args: { section: "models" },
+  parameters: {
+    api: {
+      "GET /api/mimic": {
+        ...MIMIC_RUNNING,
+        detail: "Mimic unreachable at http://localhost:8787: connection refused",
+        models: [],
+        status: "unreachable",
+      },
+    },
+  },
+  play: async () => {
+    await expect(await screen.findByText("Not answering")).toBeVisible();
+  },
+};
+
+/** Schedules: one line per schedule, its switch and Edit beside the words. */
+export const Schedules: Story = { args: { section: "schedules" } };
+
+/** MCP & skills: the Overlord server in its own card, the others below with a status dot and aligned controls. */
+export const McpAndSkills: Story = { args: { section: "mcp-servers" } };

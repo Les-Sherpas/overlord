@@ -1,0 +1,26 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E06",
+  "seq": 6,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "send",
+  "body": {
+    "session": "BrewInstaller",
+    "message": {
+      "kind": "ask_reply",
+      "pid": 4242,
+      "request": "ask-1",
+      "reply": {
+        "data": {
+          "shell": "zsh",
+          "confirm": true,
+          "count": 2,
+          "tags": [
+            "a",
+            "b"
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ESNext"],
+    "types": ["node", "bun-types"],
+    "allowImportingTsExtensions": true
+  },
+  "include": [
+    "scripts",
+    "vite.config.ts",
+    "vite-plugin-pwa.ts",
+    "vite-plugin-artifact-kit.ts",
+    "vite-plugin-plugin-kit.ts"
+  ]
+}

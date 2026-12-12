@@ -1,0 +1,19 @@
+[package]
+name = "overlord-node-proto"
+description = "overlord-node/1: the frames a node and the central exchange, as types; contract/node/v1 is generated from them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+
+[dev-dependencies]
+jsonschema.workspace = true
+
+[lints]
+workspace = true

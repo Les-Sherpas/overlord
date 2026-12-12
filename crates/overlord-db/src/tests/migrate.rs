@@ -1,0 +1,3596 @@
+//! The forward-migration runner the cutover adds (`migrate`, `MIGRATIONS`, `SCHEMA_VERSION`): no TS test covers it.
+//! The TS `migrate`'s own cases (a step runs once, concurrent first opens) are `tests/connect.rs`'s; these
+//! pin what the Rust runner adds: `schema.sql` is step 1 of a list whose length is the schema version, and each step
+//! runs with foreign keys off and ends with `PRAGMA foreign_key_check` when the connection enforces them.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use crate::{Db, MIGRATIONS, SCHEMA, SCHEMA_VERSION, Step, migrate, testdb};
+use overlord_core::Env;
+use rusqlite::{Connection, OptionalExtension as _};
+
+/// A parent table another references, one row each.
+const PARENT_CHILD: &str = "
+    CREATE TABLE parent (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL REFERENCES parent(id));
+    INSERT INTO parent VALUES (1, 'one');
+    INSERT INTO child VALUES (10, 1);
+";
+
+/// SQLite's 12-step `ALTER TABLE` procedure on `parent`: a new table, the rows copied, the old one dropped, the new
+/// one renamed into place.
+const REBUILD_PARENT: &str = "
+    CREATE TABLE parent_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '');
+    INSERT INTO parent_new (id, name) SELECT id, name FROM parent;
+    DROP TABLE parent;
+    ALTER TABLE parent_new RENAME TO parent;
+";
+
+/// Explicit both ways: the bundled SQLite turns foreign keys on by default (`SQLITE_DEFAULT_FOREIGN_KEYS=1`).
+fn enforcing() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    conn
+}
+
+fn foreign_keys(conn: &Connection) -> bool {
+    conn.pragma_query_value(None, "foreign_keys", |r| r.get(0))
+        .unwrap()
+}
+
+fn version(conn: &Connection) -> i64 {
+    conn.pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap()
+}
+
+fn count(conn: &Connection, sql: &str) -> i64 {
+    conn.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+fn master(conn: &Connection) -> Vec<(String, String, Option<String>)> {
+    conn.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+#[test]
+fn the_schema_version_is_the_step_count_and_step_one_is_schema_sql() {
+    assert_eq!(SCHEMA_VERSION, i64::try_from(MIGRATIONS.len()).unwrap());
+    let stepped = Connection::open_in_memory().unwrap();
+    MIGRATIONS[0](&stepped).unwrap();
+    let direct = Connection::open_in_memory().unwrap();
+    direct.execute_batch(SCHEMA).unwrap();
+    assert_eq!(master(&stepped), master(&direct));
+}
+
+#[test]
+fn a_step_rebuilds_a_referenced_table_and_foreign_keys_are_on_again_after() {
+    let conn = enforcing();
+    migrate(&conn, &[&|c: &Connection| c.execute_batch(PARENT_CHILD)]).unwrap();
+    // What the runner spares a step: with foreign keys on, dropping the referenced table fails.
+    let refused = conn.execute_batch(&format!("BEGIN; {REBUILD_PARENT} COMMIT;"));
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("FOREIGN KEY constraint failed"),
+        "the rebuild needs foreign keys off"
+    );
+    conn.execute_batch("ROLLBACK").unwrap();
+
+    migrate(
+        &conn,
+        &[
+            &|c: &Connection| c.execute_batch(PARENT_CHILD),
+            &|c: &Connection| c.execute_batch(REBUILD_PARENT),
+        ],
+    )
+    .unwrap();
+    assert_eq!(version(&conn), 2);
+    assert!(foreign_keys(&conn));
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM child JOIN parent ON parent.id = child.parent_id WHERE note = ''"
+        ),
+        1
+    );
+}
+
+#[test]
+fn a_step_leaving_a_dangling_reference_is_refused_and_rolled_back() {
+    let conn = enforcing();
+    migrate(&conn, &[&|c: &Connection| c.execute_batch(PARENT_CHILD)]).unwrap();
+    let err = migrate(
+        &conn,
+        &[
+            &|c: &Connection| c.execute_batch(PARENT_CHILD),
+            &|c: &Connection| c.execute_batch("DELETE FROM parent WHERE id = 1"),
+        ],
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "migration 2 left a dangling reference: child row 10 has no parent row"
+    );
+    assert_eq!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ConstraintViolation)
+    );
+    assert_eq!(version(&conn), 1);
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM parent"), 1);
+    assert!(foreign_keys(&conn));
+}
+
+/// `PRAGMA foreign_key_check` reports no rowid for a `WITHOUT ROWID` table (`mail_deliveries` is one).
+#[test]
+fn a_dangling_reference_from_a_without_rowid_table_names_no_row() {
+    let conn = enforcing();
+    let setup = |c: &Connection| {
+        c.execute_batch(PARENT_CHILD)?;
+        c.execute_batch(
+            "CREATE TABLE wr (a INTEGER PRIMARY KEY, p INTEGER NOT NULL REFERENCES parent(id)) WITHOUT ROWID;
+             INSERT INTO wr VALUES (1, 1);",
+        )
+    };
+    migrate(&conn, &[&setup]).unwrap();
+    let err = migrate(
+        &conn,
+        &[&setup, &|c: &Connection| {
+            c.execute_batch("DELETE FROM child; DELETE FROM parent WHERE id = 1")
+        }],
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "migration 2 left a dangling reference: wr a row has no parent row"
+    );
+    assert_eq!(version(&conn), 1);
+    assert!(foreign_keys(&conn));
+}
+
+#[test]
+fn a_failing_step_keeps_the_version_and_turns_foreign_keys_back_on() {
+    let conn = enforcing();
+    let err = migrate(
+        &conn,
+        &[
+            &|c: &Connection| c.execute_batch(PARENT_CHILD),
+            &|c: &Connection| c.execute_batch("CREATE TABLE parent (id INTEGER)"),
+        ],
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("table parent already exists"),
+        "{err}"
+    );
+    assert_eq!(version(&conn), 1);
+    assert!(foreign_keys(&conn));
+}
+
+#[test]
+fn a_connection_without_foreign_keys_keeps_them_off_and_is_not_checked() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", false).unwrap();
+    migrate(
+        &conn,
+        &[
+            &|c: &Connection| c.execute_batch(PARENT_CHILD),
+            &|c: &Connection| c.execute_batch("DELETE FROM parent WHERE id = 1"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(version(&conn), 2);
+    assert!(!foreign_keys(&conn));
+}
+
+#[test]
+fn a_current_db_runs_nothing_and_keeps_foreign_keys_on() {
+    let conn = enforcing();
+    let steps: [Step<'_>; 1] = [&|c: &Connection| c.execute_batch(PARENT_CHILD)];
+    migrate(&conn, &steps).unwrap();
+    // A second run would fail on `CREATE TABLE parent`.
+    migrate(&conn, &steps).unwrap();
+    assert_eq!(version(&conn), 1);
+    assert!(foreign_keys(&conn));
+}
+
+/// A db already current takes no lock: it migrates while another connection holds the write lock, without waiting.
+#[test]
+fn a_current_db_migrates_while_another_connection_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("current.db");
+    let conn = Connection::open(&path).unwrap();
+    let steps: [Step<'_>; 1] = [&|c: &Connection| c.execute_batch(PARENT_CHILD)];
+    migrate(&conn, &steps).unwrap();
+    let writer = Connection::open(&path).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+    migrate(&conn, &steps).unwrap();
+    assert_eq!(version(&conn), 1);
+}
+
+/// A db the cutover's binary built (step 1 only, `user_version` 1) opened by this code: every later step runs, and it
+/// ends with the schema a fresh db has. With one step this pins nothing yet; it covers `Db::open`'s forward path from
+/// step 2 on.
+#[test]
+fn db_open_brings_a_step_one_db_to_the_schema_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch(SCHEMA).unwrap();
+    raw.pragma_update(None, "user_version", 1).unwrap();
+    drop(raw);
+    let env = Env::empty()
+        .with("HOME", dir.path().to_str().unwrap())
+        .with("OVERLORD_UNDER_TEST", "1");
+    let db = Db::open(&path, &env).unwrap();
+    assert_eq!(db.user_version().unwrap(), SCHEMA_VERSION);
+    assert_eq!(master(db.conn()), master(testdb().conn()));
+}
+
+/// An empty model the reset of a model setting stored before step 2 reads as no model of its own again: the row
+/// inherits the workspace's model instead of naming an empty one.
+#[test]
+fn db_open_clears_the_empty_models_a_reset_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch(SCHEMA).unwrap();
+    raw.execute_batch(
+        "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 0, 0);
+         INSERT INTO agents (workspace, name, created_ts, model) VALUES ('/w', 'Ann', 0, ''), ('/w', 'Bob', 0, 'm1');
+         INSERT INTO triagers (workspace, agent, created_ts, model) VALUES ('/w', 'Tri', 0, '');",
+    )
+    .unwrap();
+    raw.pragma_update(None, "user_version", 1).unwrap();
+    drop(raw);
+    let env = Env::empty()
+        .with("HOME", dir.path().to_str().unwrap())
+        .with("OVERLORD_UNDER_TEST", "1");
+    let db = Db::open(&path, &env).unwrap();
+    let model =
+        |sql: &str| -> Option<String> { db.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(model("SELECT model FROM sessions WHERE name='Ann'"), None);
+    assert_eq!(
+        model("SELECT model FROM sessions WHERE name='Bob'").as_deref(),
+        Some("m1")
+    );
+    assert_eq!(model("SELECT model FROM sessions WHERE name='Tri'"), None);
+}
+
+/// Step 4: overlord's repository moved to `Les-Sherpas/overlord`. Its queue rows keep their places, its reviews, waits,
+/// PR urls and settings follow it, a setting already under the new name wins, other repos' rows stay, and a second
+/// run changes nothing.
+#[test]
+fn db_open_moves_overlords_rows_to_its_new_repository() {
+    const OLD: &str = "spare-cycles/overlord";
+    const NEW: &str = "Les-Sherpas/overlord";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let raw = Connection::open(&path).unwrap();
+    // A db every step before this one built.
+    migrate(&raw, &MIGRATIONS[..3]).unwrap();
+    raw.execute_batch(
+        "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 0, 0);
+         INSERT INTO merge_queue (workspace, repo, base, pr, slug, head_sha, pos, phase, enqueued_ts, updated_ts) VALUES
+           ('/w', 'spare-cycles/overlord', 'main', 676, 'prompts', 'aaa', 0, 'ci', 1, 1),
+           ('/w', 'Spare-Cycles/Overlord', 'main', 677, 'cutover', 'bbb', 1, 'queued', 2, 2),
+           ('/w', 'spare-cycles/raven', 'main', 88, 'raven', 'ccc', 0, 'queued', 3, 3);
+         INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, ts) VALUES
+           ('/w', 'spare-cycles/overlord', 676, 'aaa', 'Rev', 'approved', 1);
+         INSERT INTO review_requests (workspace, kind, slug, repo, pr, seq, subject, body, created_ts) VALUES
+           ('/w', 'merge', 'prompts', 'spare-cycles/overlord', 676, 1, 's', 'b', 1);
+         INSERT INTO merge_plan (workspace, repo, base, plan, ts) VALUES ('/w', 'spare-cycles/overlord', 'main', '{}', 1);
+         INSERT INTO merge_event (workspace, repo, pr, ts, kind) VALUES ('/w', 'spare-cycles/overlord', 676, 1, 'enqueued');
+         INSERT INTO merge_after (workspace, repo, pr, dep_repo, dep_pr) VALUES
+           ('/w', 'spare-cycles/raven', 88, 'spare-cycles/overlord', 676);
+         INSERT INTO waits (workspace, slug, agent, kind, target, declared_ts) VALUES
+           ('/w', 'prompts', 'Ann', 'merged', 'https://github.com/spare-cycles/overlord/pull/676', 1),
+           ('/w', 'other', 'Ann', 'merged', 'spare-cycles/raven#88', 1);
+         INSERT INTO subjects (workspace, slug, created_ts, pr_url) VALUES
+           ('/w', 'prompts', 1, 'https://github.com/spare-cycles/overlord/pull/676'),
+           ('/w', 'raven', 1, 'https://github.com/spare-cycles/raven/pull/88');
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/w', 'merge.repo.spare-cycles/overlord.account', 'alice-dev', 1),
+           ('/w', 'merge.enabled.spare-cycles/overlord#main', 'off', 1),
+           ('/w', 'merge.enabled.Les-Sherpas/overlord#main', 'on', 2),
+           ('/w', 'merge.repo.spare-cycles/raven.method', 'rebase', 1);",
+    )
+    .unwrap();
+    migrate(&raw, &MIGRATIONS[..4]).unwrap();
+    let rows = |sql: &str| -> Vec<String> {
+        raw.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let snapshot = || {
+        [
+            rows(
+                "SELECT repo || '#' || pr || '@' || pos || ':' || phase FROM merge_queue ORDER BY repo, pr",
+            ),
+            rows("SELECT repo FROM merge_reviews"),
+            rows("SELECT repo FROM review_requests"),
+            rows("SELECT repo FROM merge_plan"),
+            rows("SELECT repo FROM merge_event"),
+            rows("SELECT repo || '>' || dep_repo FROM merge_after"),
+            rows("SELECT target FROM waits ORDER BY slug"),
+            rows("SELECT pr_url FROM subjects ORDER BY slug"),
+            rows("SELECT id || '=' || value FROM settings ORDER BY id"),
+        ]
+    };
+    let moved = snapshot();
+    assert_eq!(
+        moved,
+        [
+            vec![
+                format!("{NEW}#676@0:ci"),
+                format!("{NEW}#677@1:queued"),
+                "spare-cycles/raven#88@0:queued".to_owned(),
+            ],
+            vec![NEW.to_owned()],
+            vec![NEW.to_owned()],
+            vec![NEW.to_owned()],
+            vec![NEW.to_owned()],
+            vec![format!("spare-cycles/raven>{NEW}")],
+            vec![
+                "spare-cycles/raven#88".to_owned(),
+                format!("https://github.com/{NEW}/pull/676"),
+            ],
+            vec![
+                format!("https://github.com/{NEW}/pull/676"),
+                "https://github.com/spare-cycles/raven/pull/88".to_owned(),
+            ],
+            vec![
+                format!("merge.enabled.{NEW}#main=on"),
+                format!("merge.repo.{NEW}.account=alice-dev"),
+                "merge.repo.spare-cycles/raven.method=rebase".to_owned(),
+            ],
+        ]
+    );
+    assert!(!moved.iter().flatten().any(|row| row.contains(OLD)));
+    MIGRATIONS[3](&raw).unwrap();
+    assert_eq!(snapshot(), moved);
+}
+
+/// Step 25: overlord's home is `spare-cycles/overlord` again. Every row under `Les-Sherpas/overlord` follows it, queue
+/// places kept; the work lane's account override goes, so the home lane merges as its registry's perso account; a row
+/// already under the home name wins; real work repos' rows stay; a second run changes nothing.
+#[test]
+fn step_25_moves_overlords_rows_back_to_spare_cycles() {
+    const OLD: &str = "Les-Sherpas/overlord";
+    const NEW: &str = "spare-cycles/overlord";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let raw = Connection::open(&path).unwrap();
+    // A db every step before this one built.
+    migrate(&raw, &MIGRATIONS[..24]).unwrap();
+    raw.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO merge_queue (workspace, repo, base, pr, slug, head_sha, pos, phase, enqueued_ts, updated_ts) VALUES
+           ('/w', 'Les-Sherpas/overlord', 'main', 775, 'merge', 'aaa', 0, 'ci', 1, 1),
+           ('/w', 'les-sherpas/OVERLORD', 'main', 776, 'client', 'bbb', 1, 'queued', 2, 2),
+           ('/w', 'acme/api', 'dev', 88, 'api', 'ccc', 0, 'queued', 3, 3);
+         INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, ts) VALUES
+           ('/w', 'Les-Sherpas/overlord', 775, 'aaa', 'Rev', 'approved', 1);
+         INSERT INTO review_requests (workspace, kind, slug, repo, pr, seq, subject, body, created_ts) VALUES
+           ('/w', 'merge', 'merge', 'Les-Sherpas/overlord', 775, 1, 's', 'b', 1);
+         INSERT INTO merge_plan (workspace, repo, base, plan, ts) VALUES ('/w', 'Les-Sherpas/overlord', 'main', '{}', 1);
+         INSERT INTO merge_event (workspace, repo, pr, ts, kind) VALUES ('/w', 'Les-Sherpas/overlord', 775, 1, 'enqueued');
+         INSERT INTO merge_after (workspace, repo, pr, dep_repo, dep_pr) VALUES
+           ('/w', 'acme/api', 88, 'Les-Sherpas/overlord', 775);
+         INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES
+           ('/w', 'merge', 'Ann', 'merged', 'Les-Sherpas/overlord#775', 1),
+           ('/w', 'api', 'Ann', 'merged', 'acme/api#88', 1);
+         INSERT INTO subjects (workspace, slug, created_ts, pr_url) VALUES
+           ('/w', 'merge', 1, 'https://github.com/Les-Sherpas/overlord/pull/775'),
+           ('/w', 'api', 1, 'https://github.com/acme/api/pull/88');
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/w', 'merge.repo.Les-Sherpas/overlord.account', 'alice-dev', 1),
+           ('/w', 'merge.repo.Les-Sherpas/overlord.method', 'rebase', 1),
+           ('/w', 'merge.enabled.Les-Sherpas/overlord#main', 'off', 1),
+           ('/w', 'merge.enabled.spare-cycles/overlord#main', 'on', 2),
+           ('/w', 'merge.enabled.acme/api#dev', 'on', 1);",
+    )
+    .unwrap();
+    migrate(&raw, &MIGRATIONS[..25]).unwrap();
+    let rows = |sql: &str| -> Vec<String> {
+        raw.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let snapshot = || {
+        [
+            rows(
+                "SELECT repo || '#' || pr || '@' || pos || ':' || phase FROM merge_queue ORDER BY repo, pr",
+            ),
+            rows("SELECT repo FROM merge_reviews"),
+            rows("SELECT repo FROM review_requests"),
+            rows("SELECT repo FROM merge_plan"),
+            rows("SELECT repo FROM merge_event"),
+            rows("SELECT repo || '>' || dep_repo FROM merge_after"),
+            rows("SELECT target FROM waits ORDER BY slug"),
+            rows("SELECT pr_url FROM subjects ORDER BY slug"),
+            rows("SELECT id || '=' || value FROM settings ORDER BY id"),
+        ]
+    };
+    let moved = snapshot();
+    assert_eq!(
+        moved,
+        [
+            vec![
+                "acme/api#88@0:queued".to_owned(),
+                format!("{NEW}#775@0:ci"),
+                format!("{NEW}#776@1:queued"),
+            ],
+            vec![NEW.to_owned()],
+            vec![NEW.to_owned()],
+            vec![NEW.to_owned()],
+            vec![NEW.to_owned()],
+            vec![format!("acme/api>{NEW}")],
+            vec!["acme/api#88".to_owned(), format!("{NEW}#775"),],
+            vec![
+                "https://github.com/acme/api/pull/88".to_owned(),
+                format!("https://github.com/{NEW}/pull/775"),
+            ],
+            vec![
+                "merge.enabled.acme/api#dev=on".to_owned(),
+                format!("merge.enabled.{NEW}#main=on"),
+                format!("merge.repo.{NEW}.method=rebase"),
+            ],
+        ]
+    );
+    assert!(
+        !moved
+            .iter()
+            .flatten()
+            .any(|row| row.to_lowercase().contains(&OLD.to_lowercase()))
+    );
+    MIGRATIONS[24](&raw).unwrap();
+    assert_eq!(snapshot(), moved);
+}
+
+/// Step 6: `state_ts` is backfilled from the journal, the creation when it has no state change.
+#[test]
+fn migration_6_backfills_state_ts_from_the_journal() {
+    let conn = Connection::open_in_memory().unwrap();
+    for step in MIGRATIONS.iter().take(5) {
+        step(&conn).unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 1.0, 1.0);
+         INSERT INTO todos (workspace, id, text, source, state, note, created_ts, updated_ts)
+              VALUES ('/w','A','a','panel','new','',100.0,100.0);
+         INSERT INTO todos (workspace, id, text, source, state, note, created_ts, updated_ts)
+              VALUES ('/w','B','b','panel','new','',100.0,300.0);
+         INSERT INTO todo_events (workspace, todo_id, ts, state, source) VALUES ('/w','B',200.0,'done','lead');
+         INSERT INTO todo_events (workspace, todo_id, ts, state, source) VALUES ('/w','B',300.0,'new','lead');",
+    )
+    .unwrap();
+    MIGRATIONS[5](&conn).unwrap();
+    let state_ts = |id: &str| -> f64 {
+        conn.query_row("SELECT state_ts FROM todos WHERE id=?", [id], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(state_ts("A"), 100.0);
+    assert_eq!(state_ts("B"), 300.0);
+}
+
+/// Step 8: an open main pin from before it gets a day from the upgrade; a job's pin and a done one keep no expiry.
+#[test]
+fn migration_8_gives_the_open_main_pins_a_day() {
+    let conn = Connection::open_in_memory().unwrap();
+    for step in MIGRATIONS.iter().take(7) {
+        step(&conn).unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 1.0, 1.0);
+         INSERT INTO pins (workspace, id, text, level, created_ts, updated_ts)
+              VALUES ('/w','open','a','NONE',100.0,100.0);
+         INSERT INTO pins (workspace, id, text, level, created_ts, updated_ts, done_ts)
+              VALUES ('/w','done','b','NONE',100.0,100.0,200.0);
+         INSERT INTO pins (workspace, id, text, level, created_ts, updated_ts, source)
+              VALUES ('/w','job','c','NONE',100.0,100.0,'upgrade');",
+    )
+    .unwrap();
+    let now: f64 = conn
+        .query_row("SELECT CAST(strftime('%s','now') AS REAL)", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    MIGRATIONS[7](&conn).unwrap();
+    let expires = |id: &str| -> Option<f64> {
+        conn.query_row("SELECT expires_ts FROM pins WHERE id=?", [id], |r| r.get(0))
+            .unwrap()
+    };
+    let open = expires("open").unwrap();
+    assert!(
+        (now + 86_400.0..now + 86_410.0).contains(&open),
+        "{open} vs {now}"
+    );
+    assert_eq!(expires("done"), None);
+    assert_eq!(expires("job"), None);
+}
+
+/// Step 9: each todo's channel and message time, from its first citation, else from an accepted proposal's citation in
+/// its source, else its source and no time.
+#[test]
+fn migration_9_backfills_a_todos_channel_and_message_time() {
+    let conn = Connection::open_in_memory().unwrap();
+    for step in MIGRATIONS.iter().take(8) {
+        step(&conn).unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 1.0, 1.0);
+         INSERT INTO todos (workspace, id, text, source, state, note, created_ts, updated_ts)
+              VALUES ('/w','P','p','gmail-work:1a18bee9f2d03cb5 (https://mail.google.com/mail/u/0/#all/1a18bee9f2d03cb5)','new','',2e9,2e9);
+         INSERT INTO todos (workspace, id, text, source, state, note, created_ts, updated_ts)
+              VALUES ('/w','C','c','slack','new','',2e9,2e9);
+         INSERT INTO todo_sources (workspace, todo_id, channel, msg_id, msg_ts)
+              VALUES ('/w','C','slack','C0:1800000000.5',NULL);
+         INSERT INTO todo_sources (workspace, todo_id, channel, msg_id, msg_ts)
+              VALUES ('/w','C','whatsapp','ABC',1700000000.0);
+         INSERT INTO todos (workspace, id, text, source, state, note, created_ts, updated_ts)
+              VALUES ('/w','Y','y','panel','new','',2e9,2e9);
+         INSERT INTO todos (workspace, id, text, source, state, note, created_ts, updated_ts)
+              VALUES ('/w','S','s','slack','new','',2e9,2e9);
+         INSERT INTO todo_sources (workspace, todo_id, channel, msg_id, msg_ts)
+              VALUES ('/w','S','slack','C0:1800000000.5',NULL);",
+    )
+    .unwrap();
+    MIGRATIONS[8](&conn).unwrap();
+    let read = |id: &str| -> (String, Option<f64>) {
+        conn.query_row(
+            "SELECT channel, cited_ts FROM todos WHERE id=?",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
+    let (channel, sent) = read("P");
+    assert_eq!(channel, "gmail-work");
+    assert!((sent.unwrap() - 1_793_349_033.773).abs() < 0.001);
+    assert_eq!(read("C"), ("slack".to_owned(), Some(1_700_000_000.0)));
+    assert_eq!(read("Y"), ("panel".to_owned(), None));
+    assert_eq!(read("S"), ("slack".to_owned(), Some(1_800_000_000.5)));
+}
+
+/// Step 11: every stored `lead.do-skill` goes, other settings stay; a ticket waiting to start loses the `/skill:do `
+/// the dispatch put before its text (`dispatch.do-skill` adds it when the prompt is typed), and a second run changes
+/// nothing more.
+#[test]
+fn migration_11_drops_main_do_skill_and_the_waiting_prompts_skill() {
+    let conn = Connection::open_in_memory().unwrap();
+    for step in MIGRATIONS.iter().take(10) {
+        step(&conn).unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 1.0, 1.0), ('/v', 'Lead', 1.0, 1.0);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/w', 'lead.do-skill', 'off', 1.0), ('/v', 'lead.do-skill', 'on', 1.0), ('/w', 'capacity.queued', '3', 1.0);
+         INSERT INTO subjects (workspace, slug, created_ts, pending_brief) VALUES
+           ('/w', 'a', 1.0, '/skill:do [a] t'), ('/w', 'b', 1.0, '[b] t'), ('/w', 'c', 1.0, NULL);",
+    )
+    .unwrap();
+    let state = || -> (Vec<String>, Vec<Option<String>>) {
+        let ids = conn
+            .prepare("SELECT workspace || ' ' || id FROM settings ORDER BY 1")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let briefs = conn
+            .prepare("SELECT pending_brief FROM subjects ORDER BY slug")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        (ids, briefs)
+    };
+    MIGRATIONS[10](&conn).unwrap();
+    let after = state();
+    assert_eq!(after.0, ["/w capacity.queued"]);
+    assert_eq!(
+        after.1,
+        [Some("[a] t".to_owned()), Some("[b] t".to_owned()), None]
+    );
+    MIGRATIONS[10](&conn).unwrap();
+    assert_eq!(state(), after);
+}
+
+/// Step 12: a db from before it admits `noise` as a todo state, on its own connection and on one opened before the
+/// migration ran, and keeps its rows, its search index (keyed by rowid) and that index's triggers.
+#[test]
+fn migration_12_admits_noise_and_keeps_the_todos_and_their_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let conn = Connection::open(&path).unwrap();
+    migrate(&conn, &MIGRATIONS[..11]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 1.0, 1.0);
+         INSERT INTO todos (workspace, id, text, source, state, note, created_ts, updated_ts, title)
+              VALUES ('/w','A','a lunch invite','panel','new','',100.0,100.0,'Lunch');",
+    )
+    .unwrap();
+    let refused = conn.execute("UPDATE todos SET state='noise' WHERE id='A'", []);
+    assert!(refused.is_err(), "before step 12 the CHECK refuses noise");
+    let other = Connection::open(&path).unwrap();
+    assert_eq!(count(&other, "SELECT count(*) FROM todos"), 1);
+    migrate(&conn, &MIGRATIONS[..12]).unwrap();
+    assert_eq!(version(&conn), 12);
+    other
+        .execute("UPDATE todos SET state='noise' WHERE id='A'", [])
+        .unwrap();
+    assert!(
+        conn.execute("UPDATE todos SET state='bogus' WHERE id='A'", [])
+            .is_err(),
+        "the CHECK still refuses an unknown state"
+    );
+    conn.execute(
+        "INSERT INTO todos (workspace, id, text, source, state, note, created_ts, updated_ts, title)
+              VALUES ('/w','B','a dinner','panel','noise','',100.0,100.0,'Dinner')",
+        [],
+    )
+    .unwrap();
+    let found = |q: &str| -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM todos_fts f JOIN todos t ON t.rowid = f.rowid WHERE todos_fts MATCH ?",
+            [q],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(found("lunch"), 1);
+    assert_eq!(found("dinner"), 1, "the insert trigger still indexes");
+    let check: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(check, "ok");
+}
+
+/// Step 13: `investigating` is `in_progress`: the rows and their journal move, the CHECK refuses the old name, a stored
+/// word moves to the new term's id (one already there wins), and the search index still finds the row.
+#[test]
+fn migration_13_renames_investigating_to_in_progress_in_rows_journal_check_and_words() {
+    let conn = Connection::open_in_memory().unwrap();
+    migrate(&conn, &MIGRATIONS[..12]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 1.0, 1.0);
+         INSERT INTO todos (workspace, id, text, source, state, note, created_ts, updated_ts, title)
+              VALUES ('/w','A','a lunch invite','panel','investigating','sent to the lead',100.0,100.0,'Lunch'),
+                     ('/w','B','a dinner','panel','new','',100.0,100.0,'Dinner');
+         INSERT INTO todo_events (workspace, todo_id, ts, state, note)
+              VALUES ('/w','A',100.0,'new',''), ('/w','A',101.0,'investigating','sent to the lead');
+         INSERT INTO settings (workspace, id, value, updated_ts)
+              VALUES ('/w','vocab.state.todo.investigating','on it|on it',1.0),
+                     ('/w','vocab.menu.todo.investigating','Old|Old',1.0),
+                     ('/w','vocab.menu.todo.in_progress','Kept|Kept',1.0);",
+    )
+    .unwrap();
+    migrate(&conn, &MIGRATIONS[..13]).unwrap();
+    assert_eq!(version(&conn), 13);
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT count(*) FROM todos WHERE state='in_progress'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT count(*) FROM todo_events WHERE state='in_progress'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT count(*) FROM todo_events WHERE state='investigating'"
+        ),
+        0
+    );
+    assert!(
+        conn.execute("UPDATE todos SET state='investigating' WHERE id='B'", [])
+            .is_err(),
+        "the CHECK refuses the old name"
+    );
+    conn.execute("UPDATE todos SET state='noise' WHERE id='B'", [])
+        .unwrap();
+    let words: Vec<(String, String)> = conn
+        .prepare("SELECT id, value FROM settings WHERE id LIKE 'vocab.%' ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        words,
+        [
+            (
+                "vocab.menu.todo.in_progress".to_owned(),
+                "Kept|Kept".to_owned()
+            ),
+            (
+                "vocab.state.todo.in_progress".to_owned(),
+                "on it|on it".to_owned()
+            ),
+        ]
+    );
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT count(*) FROM todos_fts WHERE todos_fts MATCH 'lunch'"
+        ),
+        1
+    );
+    let check: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(check, "ok");
+}
+
+/// Step 14: `todo_followups` holds a decision without an op and a calendar change with one, and refuses either the
+/// other way round.
+#[test]
+fn migration_14_adds_the_follow_ups_and_ties_an_op_to_a_calendar_change() {
+    let conn = Connection::open_in_memory().unwrap();
+    migrate(&conn, &MIGRATIONS[..14]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 1.0, 1.0);",
+    )
+    .unwrap();
+    let insert = |kind: &str, op: Option<&str>| {
+        conn.execute(
+            "INSERT INTO todo_followups (workspace, todo_id, channel, msg_id, kind, op, spec, created_ts, updated_ts)
+                  VALUES ('/w','A','slack','C1:1.0',?,?,'{}',1.0,1.0)",
+            rusqlite::params![kind, op],
+        )
+    };
+    insert("decision", None).unwrap();
+    insert("calendar", Some("create")).unwrap();
+    assert!(
+        insert("calendar", None).is_err(),
+        "a calendar change names its op"
+    );
+    assert!(
+        insert("decision", Some("delete")).is_err(),
+        "a decision has no op"
+    );
+    assert!(
+        insert("calendar", Some("move")).is_err(),
+        "only create, update, delete"
+    );
+    insert("commitment", None).unwrap();
+    assert!(
+        insert("commitment", Some("create")).is_err(),
+        "a commitment has no op"
+    );
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT count(*) FROM todo_followups WHERE state='open'"
+        ),
+        3
+    );
+    conn.execute_batch(
+        "INSERT INTO todos (workspace, id, text, source, state, created_ts, updated_ts)
+              VALUES ('/w','A','t','cli','new',1.0,1.0);",
+    )
+    .unwrap();
+    assert_eq!(
+        count(&conn, "SELECT count(*) FROM todos WHERE commitment=0"),
+        1,
+        "a todo is not committed to"
+    );
+    assert!(
+        conn.execute("UPDATE todos SET commitment=3", []).is_err(),
+        "the flag is 0, 1 or 2"
+    );
+}
+
+/// Step 15: a todo's commitment may be made by the user (`2`) and carry a deadline, a follow-up may be a `done` reply, and
+/// the rows and the search index already there come through unchanged.
+#[test]
+fn migration_15_admits_made_commitments_their_deadline_and_done_replies() {
+    let conn = Connection::open_in_memory().unwrap();
+    migrate(&conn, &MIGRATIONS[..14]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 1.0, 1.0);
+         INSERT INTO todos (workspace, id, text, source, state, note, created_ts, updated_ts, title, commitment)
+              VALUES ('/w','A','croquettes in bulk','panel','in_progress','committed',100.0,100.0,'Croquettes',1);",
+    )
+    .unwrap();
+    assert!(
+        conn.execute("UPDATE todos SET commitment=2", []).is_err(),
+        "before step 15 a commitment is only asked"
+    );
+    migrate(&conn, &MIGRATIONS[..15]).unwrap();
+    assert_eq!(version(&conn), 15);
+    conn.execute(
+        "UPDATE todos SET commitment=2, due_ts=200.0 WHERE id='A'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        conn.execute("UPDATE todos SET commitment=3", []).is_err(),
+        "the flag is 0, 1 or 2"
+    );
+    conn.execute(
+        "INSERT INTO todo_followups (workspace, todo_id, channel, msg_id, kind, spec, created_ts, updated_ts)
+              VALUES ('/w','A','whatsapp','m1','done','{}',1.0,1.0)",
+        [],
+    )
+    .unwrap();
+    assert!(
+        conn.execute(
+            "INSERT INTO todo_followups (workspace, todo_id, channel, msg_id, kind, spec, created_ts, updated_ts)
+                  VALUES ('/w','A','whatsapp','m1','bogus','{}',1.0,1.0)",
+            [],
+        )
+        .is_err(),
+        "the kind CHECK still refuses an unknown kind"
+    );
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT count(*) FROM todos_fts f JOIN todos t ON t.rowid = f.rowid WHERE todos_fts MATCH 'croquettes'"
+        ),
+        1
+    );
+    let check: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(check, "ok");
+}
+
+/// Step 17: a proposal keeps its message's time; a todo that showed no message time takes its citations' and
+/// follow-ups' earliest one, a pending proposal its follow-ups', and a todo with a time or none to take keeps its own.
+#[test]
+fn migration_17_dates_the_todos_and_proposals_whose_message_time_was_lost() {
+    let conn = Connection::open_in_memory().unwrap();
+    migrate(&conn, &MIGRATIONS[..16]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 1.0, 1.0);
+         INSERT INTO todos (workspace, id, text, source, state, note, created_ts, updated_ts, cited_ts)
+              VALUES ('/w','F','f','whatsapp:9F01 (Dana)','in_progress','committed',900.0,900.0,NULL),
+                     ('/w','S','s','whatsapp:9F02 (Dana)','new','',900.0,900.0,NULL),
+                     ('/w','K','k','gmail-work:1a20','new','',900.0,900.0,300.0),
+                     ('/w','N','n','panel','new','',900.0,900.0,NULL);
+         INSERT INTO todo_followups (workspace, todo_id, channel, msg_id, msg_ts, kind, spec, created_ts, updated_ts)
+              VALUES ('/w','F','whatsapp','3A31',500.0,'commitment','{}',900.0,900.0),
+                     ('/w','F','whatsapp','3A33',400.0,'commitment','{}',900.0,900.0),
+                     ('/w','K','gmail-work','1a20',100.0,'decision','{}',900.0,900.0),
+                     ('/w','P','whatsapp','3A34',450.0,'commitment','{}',900.0,900.0);
+         INSERT INTO todo_sources (workspace, todo_id, channel, msg_id, msg_ts)
+              VALUES ('/w','S','whatsapp','3A35',600.0);
+         INSERT INTO todo_proposals (workspace, id, level, title, source, evidence, ts)
+              VALUES ('/w','P','LOW','p','whatsapp:9F04 (Dana)','e',900.0);",
+    )
+    .unwrap();
+    migrate(&conn, &MIGRATIONS[..17]).unwrap();
+    assert_eq!(version(&conn), 17);
+    let cited = |id: &str| -> Option<f64> {
+        conn.query_row("SELECT cited_ts FROM todos WHERE id=?", [id], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(
+        [cited("F"), cited("S"), cited("K"), cited("N")],
+        [Some(400.0), Some(600.0), Some(300.0), None]
+    );
+    let proposal: Option<f64> = conn
+        .query_row("SELECT msg_ts FROM todo_proposals WHERE id='P'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(proposal, Some(450.0));
+}
+
+/// Step 18: a todo's journal carries its level; the lines written before it take the todo's level as it stands.
+#[test]
+fn migration_18_journals_the_level_its_old_lines_at_the_todo_s_level_as_it_stands() {
+    let conn = Connection::open_in_memory().unwrap();
+    migrate(&conn, &MIGRATIONS[..17]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 1.0, 1.0);
+         INSERT INTO todos (workspace, id, text, source, state, note, created_ts, updated_ts, title, level)
+              VALUES ('/w','A','a lunch invite','panel','done','',100.0,100.0,'Lunch','HIGH');
+         INSERT INTO todo_events (workspace, todo_id, ts, state, note)
+              VALUES ('/w','A',100.0,'new',''), ('/w','A',101.0,'done','');",
+    )
+    .unwrap();
+    migrate(&conn, &MIGRATIONS[..18]).unwrap();
+    assert_eq!(version(&conn), 18);
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT count(*) FROM todo_events WHERE todo_id='A' AND level='HIGH'"
+        ),
+        2
+    );
+    conn.execute(
+        "INSERT INTO todo_events (workspace, todo_id, ts, state) VALUES ('/w','A',102.0,'new')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        count(&conn, "SELECT count(*) FROM todo_events WHERE level='NONE'"),
+        1,
+        "a line written without a level reads NONE"
+    );
+    assert!(
+        conn.execute("UPDATE todo_events SET level='URGENT'", [])
+            .is_err(),
+        "the CHECK refuses a level that is none of the five"
+    );
+}
+
+/// Step 20: a session whose row still records the model an earlier fallback moved it to gets a temporary override
+/// carrying the model it moved from (the journal mail's "Back to its recorded model"), scoped to the ticket it holds
+/// now; one no fallback touched, and the rows themselves, stay as they are. A mail whose model is the one the session
+/// inherits means it had none of its own.
+#[test]
+fn migration_20_leaves_an_earlier_fallback_as_an_override_scoped_to_the_ticket() {
+    let conn = Connection::open_in_memory().unwrap();
+    migrate(&conn, &MIGRATIONS[..19]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO workspaces (key, lead, created_ts, updated_ts, model)
+              VALUES ('/w','Lead',1.0,1.0,'anthropic/claude-opus-5-5');
+         INSERT INTO agents (workspace, name, created_ts, model)
+              VALUES ('/w','Fluffy',1.0,'deepseek/deepseek-v4-pro-0813:high'),
+                     ('/w','Floopy',1.0,'deepseek/deepseek-v4-pro-0813:high'),
+                     ('/w','Sane',1.0,'openai/gpt-5-5');
+         INSERT INTO subjects (workspace, slug, title, agent, level, created_ts)
+              VALUES ('/w','t0','Old','Fluffy','NONE',1.5), ('/w','t1','T','Fluffy','NONE',2.0),
+                     ('/w','t2','T','Floopy','NONE',2.0);
+         UPDATE subjects SET closed_ts=1.8 WHERE slug='t0';
+         INSERT INTO mail_messages (workspace, sender, to_json, cc_json, subject, body, thread_id,
+                                    importance, ack_required, created_ts)
+              VALUES ('/w','Lead','[]','[]',
+                      '[provider-fallback] Fluffy moved to deepseek/deepseek-v4-pro-0813:high',
+                      'overlordd moved it to `x` in `t1`.
+
+Back to its recorded model: `overlord agent set-model --project /w --name Fluffy --model anthropic/claude-opus-5.5:med`',
+                      1,'normal',0,'2026-11-30T09:00:00.000Z'),
+                     ('/w','Lead','[]','[]',
+                      '[provider-fallback] Floopy moved to deepseek/deepseek-v4-pro-0813:high',
+                      'overlordd moved it to `x` in `t2`.
+
+Back to its recorded model: `overlord agent set-model --project /w --name Floopy --model anthropic/claude-opus-5-5`',
+                      2,'normal',0,'2026-11-30T09:00:00.000Z');",
+    )
+    .unwrap();
+    migrate(&conn, MIGRATIONS).unwrap();
+    assert_eq!(version(&conn), SCHEMA_VERSION);
+    let over = |session: &str| -> (Option<String>, Option<String>, String, String, String) {
+        conn.query_row(
+            "SELECT slug, configured, back, model, reason FROM model_overrides WHERE session=?",
+            [session],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        over("Fluffy"),
+        (
+            Some("t1".to_owned()),
+            Some("mimic/claude-opus-5.5:med".to_owned()),
+            "mimic/claude-opus-5.5:med".to_owned(),
+            "deepseek/deepseek-v4-pro-0813:high".to_owned(),
+            "an earlier fallback rewrote its recorded model".to_owned()
+        )
+    );
+    assert_eq!(
+        over("Floopy"),
+        (
+            Some("t2".to_owned()),
+            None,
+            "mimic/claude-opus-5-5".to_owned(),
+            "deepseek/deepseek-v4-pro-0813:high".to_owned(),
+            "an earlier fallback rewrote its recorded model".to_owned()
+        )
+    );
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM model_overrides WHERE session='Sane'"
+        ),
+        0,
+        "no fallback mail: its row is its own"
+    );
+    assert_eq!(
+        conn.query_row("SELECT model FROM sessions WHERE name='Fluffy'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap(),
+        "deepseek/deepseek-v4-pro-0813:high",
+        "the migration records the override; the pass restores the model at the ticket boundary"
+    );
+}
+
+/// A session's name, profile, main flag, instance and session file.
+type Session = (String, Option<String>, i64, Option<String>, Option<String>);
+
+/// One `scout_scans` row: workspace, source, created, scan start, scan end.
+type Scan = (String, String, f64, Option<f64>, Option<f64>);
+
+/// Step 24: the main session, the scouts, the triagers, the reviewers and the sessions become one `sessions` table, and every
+/// name of one elsewhere is a session's: its columns, its values, its settings, its prompt overrides and their
+/// placeholders.
+#[test]
+fn step_24_folds_every_role_into_sessions() {
+    let c = Connection::open_in_memory().unwrap();
+    migrate(&c, &MIGRATIONS[..23]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces(key, lead, lead_pane, lead_session, home, created_ts, updated_ts)
+           VALUES ('/w', 'Ada', 'p-lead', '/s/lead.jsonl', '/h/lead', 1, 1);
+         INSERT INTO agents(workspace, name, pane, brief, home, model, session, created_ts, retired_ts, host)
+           VALUES ('/w', 'Ann', 'p-ann', '/b/ann.md', '/h/ann', 'm1', '/s/ann.jsonl', 2, NULL, 'rpc'),
+                  ('/w', 'Old', NULL, NULL, NULL, NULL, NULL, 2, 9, 'rpc'),
+                  ('/w', 'Sky', 'p-sky', NULL, NULL, NULL, NULL, 2, NULL, 'rpc');
+         INSERT INTO scouts(workspace, source, agent, pane, brief, created_ts, scan_end_ts, session, host)
+           VALUES ('/w', 'slack', 'Sky', 'p-sky', '/b/sky.md', 3, 7, '/s/sky.jsonl', 'rpc');
+         INSERT INTO triagers(workspace, agent, created_ts, host) VALUES ('/w', 'Tia', 4, 'rpc');
+         INSERT INTO reviewers(workspace, slot, agent, created_ts, idle_ts, host) VALUES ('/w', 'r1', 'Rev', 5, 6, 'rpc');
+         INSERT INTO subjects(workspace, slug, agent, created_ts, lead_ts) VALUES ('/w', 't1', 'Ann', 1, 2);
+         INSERT INTO waits(workspace, slug, agent, kind, declared_ts) VALUES ('/w', 't1', 'Ann', 'lead', 1);
+         INSERT INTO settings(workspace, id, value, updated_ts)
+           VALUES ('/w', 'vocab.lead', 'boss', 1), ('/w', 'vocab.agent', 'crew', 1);
+         INSERT INTO strikes(workspace, agent, ts, rule, command) VALUES ('/w', 'Ann', 1, 'agent-host-reach', 'x');
+         INSERT INTO prompt_overrides(id, text, default_sha, set_ts)
+           VALUES ('brief', 'Hi {{ a_agent }}, ask the {{ t_lead }} {{ LEAD }}', 'x', 1);
+         INSERT INTO mail_agents(workspace, name, program, model, task, created_ts)
+           VALUES ('/w', 'Ada', 'agent', 'm', 'Swarm lead', '1');",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..24]).unwrap();
+
+    let rows: Vec<Session> = c
+        .prepare("SELECT name, profile, main, instance, omp_session FROM sessions ORDER BY name")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "Ada".into(),
+                Some("soul".into()),
+                1,
+                None,
+                Some("/s/lead.jsonl".into())
+            ),
+            (
+                "Ann".into(),
+                Some("worker".into()),
+                0,
+                None,
+                Some("/s/ann.jsonl".into())
+            ),
+            ("Old".into(), Some("worker".into()), 0, None, None),
+            (
+                "Rev".into(),
+                Some("reviewer".into()),
+                0,
+                Some("r1".into()),
+                None
+            ),
+            (
+                "Sky".into(),
+                Some("scout".into()),
+                0,
+                Some("slack".into()),
+                Some("/s/sky.jsonl".into())
+            ),
+            ("Tia".into(), Some("triager".into()), 0, None, None),
+        ]
+    );
+    let one = |sql: &str| -> String { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(one("SELECT session FROM subjects WHERE slug='t1'"), "Ann");
+    assert_eq!(one("SELECT kind FROM waits"), "main");
+    assert_eq!(
+        one("SELECT value FROM settings WHERE id='vocab.main-session'"),
+        "boss"
+    );
+    assert_eq!(
+        one("SELECT value FROM settings WHERE id='vocab.session'"),
+        "crew"
+    );
+    assert_eq!(
+        one("SELECT session || ':' || rule FROM strikes"),
+        "Ann:session-host-reach"
+    );
+    assert_eq!(
+        one("SELECT id || ':' || text FROM prompt_overrides"),
+        "worker:Hi {{ a_session }}, ask the {{ t_main_session }} {{ MAIN }}"
+    );
+    assert_eq!(
+        one("SELECT task FROM mail_sessions WHERE name='Ada'"),
+        "Main session"
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM pragma_table_info('workspaces') WHERE name IN ('lead','lead_pane','lead_session','home')"
+        ),
+        0
+    );
+    for gone in [
+        "agents",
+        "scouts",
+        "triagers",
+        "reviewers",
+        "lead_digest",
+        "mail_agents",
+    ] {
+        assert_eq!(
+            count(
+                &c,
+                &format!("SELECT count(*) FROM sqlite_master WHERE name='{gone}'")
+            ),
+            0,
+            "{gone}"
+        );
+    }
+}
+
+/// Step 24 rebuilds `wake_events`, an `AUTOINCREMENT` table: its sequence survives, so an id it handed out (here one
+/// whose row is gone) is never handed out again.
+#[test]
+fn step_24_keeps_a_rebuilt_tables_sequence() {
+    let c = Connection::open_in_memory().unwrap();
+    migrate(&c, &MIGRATIONS[..23]).unwrap();
+    c.execute_batch(
+        "INSERT INTO wake_events(id, project, agent, message_id) VALUES (41, '/w', 'Ann', 1), (42, '/w', 'Ann', 2);
+         DELETE FROM wake_events WHERE id = 42;",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..24]).unwrap();
+    assert_eq!(
+        count(
+            &c,
+            "SELECT seq FROM sqlite_sequence WHERE name = 'wake_events'"
+        ),
+        42
+    );
+    assert_eq!(
+        count(&c, "SELECT id FROM wake_events WHERE session = 'Ann'"),
+        41
+    );
+}
+
+/// Step 24 is the first a past release cannot read, so a db with data is copied to `<path>.v23.bak` before it runs:
+/// a rollback past it puts that copy back. A fresh db has nothing to keep.
+#[test]
+fn step_24_backs_up_a_db_with_data_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let conn = Connection::open(&path).unwrap();
+    migrate(&conn, &MIGRATIONS[..23]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 1.0, 1.0);",
+    )
+    .unwrap();
+    migrate(&conn, MIGRATIONS).unwrap();
+    let backup = Connection::open(dir.path().join("state.db.v23.bak")).unwrap();
+    assert_eq!(version(&backup), 23);
+    assert_eq!(
+        count(&backup, "SELECT count(*) FROM workspaces WHERE lead='Lead'"),
+        1
+    );
+
+    let fresh = dir.path().join("fresh.db");
+    migrate(&Connection::open(&fresh).unwrap(), MIGRATIONS).unwrap();
+    assert!(!dir.path().join("fresh.db.v23.bak").exists());
+}
+
+/// Step 26: `sessions.omp_session` is `sessions.session_file`; every session keeps its file path and the
+/// old name is gone.
+#[test]
+fn step_26_renames_the_session_file_column_keeping_every_path() {
+    let c = Connection::open_in_memory().unwrap();
+    migrate(&c, &MIGRATIONS[..25]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces(key, created_ts, updated_ts) VALUES ('/w', 1, 1);
+         INSERT INTO sessions(workspace, name, profile, omp_session, created_ts)
+           VALUES ('/w', 'Ann', 'worker', '/s/ann.jsonl', 1), ('/w', 'Bob', 'worker', NULL, 1);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    let files: Vec<(String, Option<String>)> = c
+        .prepare("SELECT name, session_file FROM sessions ORDER BY name")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        files,
+        vec![
+            ("Ann".to_owned(), Some("/s/ann.jsonl".to_owned())),
+            ("Bob".to_owned(), None),
+        ]
+    );
+    assert!(c.prepare("SELECT omp_session FROM sessions").is_err());
+}
+
+/// Step 27: a stored schedule in the old crontab (weekdays 0 = Monday, `last`, an open `a/step`) is croner's, the
+/// same fire times; one already read alike stays as written; a stored template's Liquid-only tags are Jinja's.
+#[test]
+fn step_27_rewrites_old_only_schedules_and_liquid_tags() {
+    let c = Connection::open_in_memory().unwrap();
+    migrate(&c, &MIGRATIONS[..26]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces(key, created_ts, updated_ts) VALUES ('/w', 1, 1);
+         INSERT INTO crons(workspace, name, schedule, action, created_ts, updated_ts) VALUES
+           ('/w', 'old', '0 9 last * 0/2; 30 2 * * 5-6', 'backup.run', 1, 1),
+           ('/w', 'same', '*/10 * * * *', 'backup.run', 1, 1);
+         INSERT INTO cron_schedule(job_id, schedule, next_run) VALUES ('/w#old', '0 9 last * 0/2; 30 2 * * 5-6', 5);
+         INSERT INTO prompt_overrides(id, text, default_sha, set_ts)
+           VALUES ('worker', '{% unless on %}a{% elsif x %}b{% endunless %}', 'sha', 1);
+         INSERT INTO rule_amendments(workspace, id, text, set_ts) VALUES ('/w', 'merge', '{% comment %}n{% endcomment %}', 1);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..86]).unwrap();
+    let text = |sql: &str| -> String { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let rewritten = "0 9 L * 1-7/2; 30 2 * * 6-7";
+    assert_eq!(
+        text("SELECT schedule FROM crons WHERE name = 'old'"),
+        rewritten
+    );
+    assert_eq!(
+        text("SELECT schedule FROM crons WHERE name = 'same'"),
+        "*/10 * * * *"
+    );
+    assert_eq!(text("SELECT schedule FROM cron_schedule"), rewritten);
+    // Step 80 then wraps the ruled prompt's override as the header of a TOML prompt.
+    let doc: toml::Table = toml::from_str(&text("SELECT text FROM prompt_overrides")).unwrap();
+    assert_eq!(
+        doc["header"]["text"].as_str(),
+        Some("{% if not (on) %}a{% elif x %}b{% endif %}")
+    );
+    assert_eq!(text("SELECT text FROM rule_amendments"), "{#n#}");
+}
+
+/// Step 28: the passkeys of the hand-written verifier are not converted: they, their challenges and sessions, and the
+/// enrollment flag go, the audit and the other `web_meta` rows stay, and the two tables take webauthn-rs's state.
+#[test]
+fn step_28_clears_the_old_passkeys_and_reopens_the_enrollment() {
+    let c = Connection::open_in_memory().unwrap();
+    migrate(&c, &MIGRATIONS[..27]).unwrap();
+    c.execute_batch(
+        "INSERT INTO web_passkeys (id, subject, cose, alg, sign_count, created_ts) VALUES ('k', 'loup', 'pQ', -7, 3, 1);
+         INSERT INTO web_challenges (id, kind, created_ts) VALUES ('c', 'login', 1);
+         INSERT INTO web_sessions (id, subject, csrf, created_ts, expires_ts, minted_ts) VALUES ('s', 'loup', 'x', 1, 2, 1);
+         INSERT INTO web_meta (key, value) VALUES ('enrolled', '1'), ('other', 'kept');
+         INSERT INTO web_audit (ts, subject, verb, outcome) VALUES (1, 'loup', 'auth.login', 'ok');",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    for table in ["web_passkeys", "web_challenges", "web_sessions"] {
+        assert_eq!(
+            count(&c, &format!("SELECT count(*) FROM {table}")),
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM web_meta WHERE key = 'enrolled'"),
+        0
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM web_meta WHERE key = 'other'"),
+        1
+    );
+    assert_eq!(count(&c, "SELECT count(*) FROM web_audit"), 1);
+    c.execute_batch(
+        "INSERT INTO web_passkeys (id, subject, passkey, sign_count, created_ts) VALUES ('k', 'loup', '{}', 0, 2);
+         INSERT INTO web_challenges (id, kind, state, created_ts) VALUES ('c', 'login', '{}', 2);",
+    )
+    .unwrap();
+    assert!(c.prepare("SELECT cose FROM web_passkeys").is_err());
+}
+
+/// Step 29: the merge queue gives way to merge tickets. A queue row still in its lane becomes a `requested` ticket on
+/// its head, held by its ticket's session; a `done` row is dropped; the queue's tables, its fact-log seeds, its gate
+/// jobs and its panel flag go; the lane switches, the ticket log and the reviews stay.
+#[test]
+fn step_29_turns_the_queue_rows_in_flight_into_requested_tickets() {
+    let c = Connection::open_in_memory().unwrap();
+    migrate(&c, &MIGRATIONS[..28]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO sessions (workspace, name, profile, created_ts) VALUES ('/w', 'Ann', 'worker', 0);
+         INSERT INTO subjects (workspace, slug, session, created_ts) VALUES ('/w', 'tickets', 'Ann', 0);
+         INSERT INTO merge_queue (workspace, repo, base, pr, slug, head_sha, pos, phase, enqueued_ts, updated_ts, reviewer)
+           VALUES ('/w', 'o/r', 'main', 1, 'tickets', 'aaa', 0, 'ci', 10, 20, 'Rev'),
+                  ('/w', 'o/r', 'main', 2, 'orphan', 'bbb', 1, 'queued', 11, 21, NULL),
+                  ('/w', 'o/r', 'main', 3, 'tickets', 'ccc', 2, 'done', 12, 22, NULL);
+         INSERT INTO merge_after (workspace, repo, pr, dep_repo, dep_pr) VALUES ('/w', 'o/r', 2, 'o/r', 1);
+         INSERT INTO merge_plan (workspace, repo, base, plan, ts) VALUES ('/w', 'o/r', 'main', '{}', 1);
+         INSERT INTO merge_event (workspace, repo, pr, ts, kind) VALUES ('/w', 'o/r', 1, 1, 'enqueued');
+         INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, ts) VALUES ('/w', 'o/r', 1, 'aaa', 'Rev', 'approved', 1);
+         INSERT INTO facts (workspace, subject, kind, key, observed_ts, by, body) VALUES
+           ('/w', '', 'seeded', 'queue:o/r#1', 1, 't', '{\"row\":{\"pr\":1},\"table\":\"queue\"}'),
+           ('', '', 'seeded', 'upgrade:7', 1, 't', '{\"row\":{\"id\":7},\"table\":\"upgrade\"}');
+         INSERT INTO jobs (type, payload, enqueued) VALUES ('merge.gate', '{}', 1), ('other', '{}', 1);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/w', 'merge.enabled.o/r#main', 'on', 1), ('/w', 'merge.repo.o/r.method', 'rebase', 1),
+           ('/w', 'panel.section.merge', 'off', 1);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..52]).unwrap();
+    assert_eq!(version(&c), 52);
+    let rows = |sql: &str| -> Vec<String> {
+        c.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert_eq!(
+        rows(
+            "SELECT repo || '#' || pr || ' ' || base || ' ' || slug || ' ' || session || ' ' || head_sha || ' ' || state
+                    || ' ' || requested_ts || ' ' || COALESCE(reviewer, '-') || ' ' || updated_ts
+                    || ' ' || COALESCE(granted_ts, '-') || ' ' || COALESCE(expires_ts, '-')
+               FROM merge_ticket ORDER BY pr"
+        ),
+        [
+            "o/r#1 main tickets Ann aaa requested 10.0 Rev 20.0 - -",
+            "o/r#2 main orphan  bbb requested 11.0 - 21.0 - -",
+        ]
+    );
+    for table in [
+        "merge_queue",
+        "merge_after",
+        "merge_plan",
+        "queue_view_shadow",
+    ] {
+        assert_eq!(
+            count(
+                &c,
+                &format!("SELECT count(*) FROM sqlite_master WHERE name = '{table}'")
+            ),
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(rows("SELECT key FROM facts"), ["upgrade:7"]);
+    assert_eq!(rows("SELECT type FROM jobs"), ["other"]);
+    // The lane switches stay: an off lane is granted no merge.
+    assert_eq!(
+        rows("SELECT id FROM settings ORDER BY id"),
+        ["merge.enabled.o/r#main", "merge.repo.o/r.method"]
+    );
+    assert_eq!(count(&c, "SELECT count(*) FROM merge_event"), 1);
+    assert_eq!(count(&c, "SELECT count(*) FROM merge_reviews"), 1);
+    // The sessions admit the orchestrator, and still refuse a profile nobody runs.
+    c.execute(
+        "INSERT INTO sessions (workspace, name, profile, created_ts) VALUES ('/w', 'Orch', 'orchestrator', 0)",
+        [],
+    )
+    .unwrap();
+    assert!(
+        c.execute(
+            "INSERT INTO sessions (workspace, name, profile, created_ts) VALUES ('/w', 'X', 'nobody', 0)",
+            [],
+        )
+        .is_err()
+    );
+    // The next step turns those tickets into slots, and a second run on the db it built does nothing.
+    migrate(&c, MIGRATIONS).unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(version(&c), SCHEMA_VERSION);
+    assert_eq!(count(&c, "SELECT count(*) FROM merge_slot"), 2);
+}
+
+/// Step 30: each live per-source scout session becomes a `scout_scans` row with its scan times; the workspace's
+/// `scout.model` is its scouts' most frequent model (ties: the one whose smallest source sorts first); the `all`
+/// scout, a retired one and a triager leave no row; the removed roles' orphaned rows go; a proposal can be unsure.
+#[test]
+fn step_30_turns_scout_sessions_into_scout_scans_and_seeds_the_scan_model() {
+    let c = Connection::open_in_memory().unwrap();
+    migrate(&c, &MIGRATIONS[..29]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces(key, created_ts, updated_ts) VALUES ('/w', 1, 1), ('/x', 1, 1), ('/y', 1, 1);
+         INSERT INTO sessions (workspace, name, profile, instance, model, created_ts, scan_start_ts, scan_end_ts, retired_ts) VALUES
+           ('/w', 'Owl',  'scout', 'slack',      'm-b', 10, 100, 90, NULL),
+           ('/w', 'Kite', 'scout', 'gmail-work', 'm-a', 11, NULL, NULL, NULL),
+           ('/w', 'Wren', 'scout', 'whatsapp',   'm-b', 12, NULL, 50, NULL),
+           ('/w', 'Old',  'scout', 'all',        'm-z', 9, NULL, NULL, NULL),
+           ('/w', 'Gone', 'scout', 'imessage',   'm-z', 9, NULL, NULL, 5),
+           ('/x', 'Fox',  'scout', 'slack',      'm-c', 20, NULL, NULL, NULL),
+           ('/x', 'Tia',  'triager', NULL,       'm-t', 21, NULL, NULL, NULL),
+           ('/y', 'Ant',  'scout', 'slack',      'm-a', 30, NULL, NULL, NULL),
+           ('/y', 'Bee',  'scout', 'gmail-work', 'm-b', 31, NULL, NULL, NULL);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/w', 'scout.slack.retired-model', 'm-q', 1), ('/w', 'vocab.triager', 'judge', 1), ('/x', 'scout.model', 'kept', 1);
+         INSERT INTO prompt_overrides (id, text, default_sha, set_ts) VALUES
+           ('scout', 't', 's', 1), ('triager', 't', 's', 1), ('worker', 't', 's', 1);
+         INSERT INTO todo_proposals (workspace, id, level, title, source, evidence, ts) VALUES ('/w', 'T1', 'LOW', 't', 's', 'e', 1);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..30]).unwrap();
+    let scans: Vec<Scan> = c
+        .prepare("SELECT workspace, source, created_ts, scan_start_ts, scan_end_ts FROM scout_scans ORDER BY workspace, source")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        scans,
+        [
+            ("/w".to_owned(), "gmail-work".to_owned(), 11.0, None, None),
+            (
+                "/w".to_owned(),
+                "slack".to_owned(),
+                10.0,
+                Some(100.0),
+                Some(90.0)
+            ),
+            (
+                "/w".to_owned(),
+                "whatsapp".to_owned(),
+                12.0,
+                None,
+                Some(50.0)
+            ),
+            ("/x".to_owned(), "slack".to_owned(), 20.0, None, None),
+            ("/y".to_owned(), "gmail-work".to_owned(), 31.0, None, None),
+            ("/y".to_owned(), "slack".to_owned(), 30.0, None, None),
+        ]
+    );
+    let model = |key: &str| -> String {
+        c.query_row(
+            "SELECT value FROM settings WHERE workspace=? AND id='scout.model'",
+            [key],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(model("/w"), "m-b", "two scouts on m-b, one on m-a");
+    assert_eq!(model("/x"), "kept", "a stored scout.model is kept");
+    assert_eq!(model("/y"), "m-b", "a tie: gmail-work sorts before slack");
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM settings WHERE id LIKE 'scout.%.retired-model' OR id='vocab.triager'"
+        ),
+        0
+    );
+    assert_eq!(count(&c, "SELECT count(*) FROM prompt_overrides"), 1);
+    c.execute("UPDATE todo_proposals SET unsure_ts=5 WHERE id='T1'", [])
+        .unwrap();
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM todo_proposals WHERE unsure_ts=5"),
+        1
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM sessions WHERE profile='scout'"),
+        8,
+        "the rows stay for the boot to retire"
+    );
+}
+
+/// Step 31, the Mimic step: every stored `anthropic/<id>[:level]` names `mimic/<id>[:level]` in the model settings,
+/// the sessions, the workspaces and the fallback's overrides; other refs, NULLs and other rows stay; the "Delegate everything
+/// to Mimic" rows go. A second run changes nothing.
+#[test]
+fn step_31_moves_anthropic_refs_keeping_the_level_and_drops_the_mode_rows() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..30]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces(key, created_ts, updated_ts, model) VALUES
+           ('/w', 1, 1, 'anthropic/claude-opus-5-5:high'), ('/x', 1, 1, 'mimic/auto'), ('/y', 1, 1, NULL);
+         INSERT INTO sessions(workspace, name, profile, main, model, created_ts) VALUES
+           ('/w', 'Ada', 'soul', 1, 'anthropic/claude-haiku-5-5', 1),
+           ('/w', 'Ann', 'worker', 0, 'openrouter/~x/y:max', 1),
+           ('/w', 'Bob', 'worker', 0, NULL, 1);
+         INSERT INTO settings(workspace, id, value, updated_ts) VALUES
+           ('/w', 'reviewers.model', 'anthropic/claude-sonnet-5-5:low', 1),
+           ('/w', 'watchers.model', 'anthropic/claude-sonnet-5-5:low', 1),
+           ('/w', 'footprint.model', 'anthropic/claude-haiku-5-5', 1),
+           ('/w', 'navigator.model', 'mimic/claude-haiku-5-5', 1),
+           ('/w', 'scout.model', 'anthropic/claude-haiku-5-5:low', 1),
+           ('/w', 'orchestrator.model', 'anthropic/claude-opus-5-5:high', 1),
+           ('/w', 'model.fallback', 'off', 1),
+           ('/w', 'model.session.Ann', 'anthropic/claude-opus-5-5:xhigh', 1),
+           ('/w', 'models.mimic', 'on', 1), ('/w', 'models.mimic-tier', 'auto-max', 1),
+           ('/w', 'models.mimic-moved', 'Ann', 1), ('/w', 'models.mimic-down', '1', 1),
+           ('/w', 'vocab.main-session', 'anthropic/boss', 1);
+         INSERT INTO model_overrides(workspace, session, slug, configured, back, model, reason, set_ts) VALUES
+           ('/w', 'Ada', 't1', 'anthropic/claude-opus-5-5', 'anthropic/claude-opus-5-5:high', 'anthropic/claude-sonnet-5-5', 'refusal', 1);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..31]).unwrap();
+    // A deleted row reads as none, as a NULL does.
+    let one = |sql: &str| -> Option<String> {
+        c.query_row(sql, [], |r| r.get(0))
+            .optional()
+            .unwrap()
+            .flatten()
+    };
+    assert_eq!(
+        one("SELECT model FROM workspaces WHERE key='/w'").as_deref(),
+        Some("mimic/claude-opus-5-5:high")
+    );
+    assert_eq!(
+        one("SELECT model FROM workspaces WHERE key='/x'").as_deref(),
+        Some("mimic/auto")
+    );
+    assert_eq!(one("SELECT model FROM workspaces WHERE key='/y'"), None);
+    assert_eq!(
+        one("SELECT model FROM sessions WHERE name='Ada'").as_deref(),
+        Some("mimic/claude-haiku-5-5")
+    );
+    assert_eq!(
+        one("SELECT model FROM sessions WHERE name='Ann'").as_deref(),
+        Some("openrouter/~x/y:max")
+    );
+    assert_eq!(one("SELECT model FROM sessions WHERE name='Bob'"), None);
+    let setting = |id: &str| one(&format!("SELECT value FROM settings WHERE id='{id}'"));
+    assert_eq!(
+        setting("reviewers.model").as_deref(),
+        Some("mimic/claude-sonnet-5-5:low")
+    );
+    assert_eq!(
+        setting("watchers.model").as_deref(),
+        Some("mimic/claude-sonnet-5-5:low")
+    );
+    assert_eq!(
+        setting("footprint.model").as_deref(),
+        Some("mimic/claude-haiku-5-5")
+    );
+    assert_eq!(
+        setting("navigator.model").as_deref(),
+        Some("mimic/claude-haiku-5-5")
+    );
+    assert_eq!(
+        setting("scout.model").as_deref(),
+        Some("mimic/claude-haiku-5-5:low")
+    );
+    assert_eq!(
+        setting("orchestrator.model").as_deref(),
+        Some("mimic/claude-opus-5-5:high")
+    );
+    assert_eq!(
+        setting("model.session.Ann").as_deref(),
+        Some("mimic/claude-opus-5-5:xhigh")
+    );
+    assert_eq!(setting("model.fallback").as_deref(), Some("off"));
+    assert_eq!(
+        setting("vocab.main-session").as_deref(),
+        Some("anthropic/boss"),
+        "only model settings move"
+    );
+    for gone in [
+        "models.mimic",
+        "models.mimic-tier",
+        "models.mimic-moved",
+        "models.mimic-down",
+    ] {
+        assert_eq!(setting(gone), None, "{gone}");
+    }
+    assert_eq!(
+        one("SELECT configured || ' ' || back || ' ' || model FROM model_overrides").as_deref(),
+        Some("mimic/claude-opus-5-5 mimic/claude-opus-5-5:high mimic/claude-sonnet-5-5")
+    );
+    MIGRATIONS[30](&c).unwrap();
+    assert_eq!(
+        one("SELECT model FROM workspaces WHERE key='/w'").as_deref(),
+        Some("mimic/claude-opus-5-5:high")
+    );
+}
+
+/// Step 32: `session_names` holds every name the mail backend registered and every name a session carries, case-folded
+/// once, so none is picked or given twice.
+#[test]
+fn step_32_reserves_the_names_mail_and_sessions_already_hold() {
+    let c = Connection::open_in_memory().unwrap();
+    migrate(&c, &MIGRATIONS[..31]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO sessions (workspace, name, profile, created_ts) VALUES ('/w', 'Ann', 'worker', 0), ('/w', 'Bea', 'worker', 0);
+         INSERT INTO mail_sessions (workspace, name, program, model, task, created_ts)
+           VALUES ('/w', 'ann', 'p', 'm', 't', '2026-01-01T00:00:00Z'), ('/w', 'Cid', 'p', 'm', 't', '2026-01-01T00:00:00Z');",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(version(&c), SCHEMA_VERSION);
+    let names: Vec<String> = c
+        .prepare("SELECT name FROM session_names ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(names.len(), 3);
+    assert!(names.contains(&"Bea".to_owned()) && names.contains(&"Cid".to_owned()));
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM session_names WHERE name = 'ANN'"),
+        1
+    );
+}
+
+/// Step 33: the mailbox, the wake and their reply state go: every mail and wake table is dropped, `quiet_wakes` is
+/// `starting_tickets`, the subjects' thread and reply columns and the pushes' message id go, and the rows that named
+/// the mailbox (a `main` wait, the `messaging.backend` setting, a `mail.send` job and cron, the `mail` and `inbox`
+/// amendments) are deleted. A stored override's `{{ MAIL_START }}` reads `{{ PEERS_START }}`.
+#[test]
+fn step_33_drops_the_mailbox_and_points_overrides_at_the_peers_rule() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..32]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO sessions (workspace, name, profile, created_ts) VALUES ('/w', 'Ann', 'worker', 0);
+         INSERT INTO mail_messages (id, workspace, sender, to_json, cc_json, subject, body, thread_id, importance, ack_required, created_ts)
+           VALUES (1, '/w', 'Ann', '[]', '[]', 's', 'b', 1, 'normal', 0, 't');
+         INSERT INTO mail_deliveries (workspace, session, message_id, kind) VALUES ('/w', 'Ann', 1, 'to');
+         INSERT INTO mail_aliases (workspace, backend, name, alias) VALUES ('/w', 'raven', 'Ann', 'a');
+         INSERT INTO mail_sessions (workspace, name, program, model, task, created_ts) VALUES ('/w', 'Ann', 'p', 'm', 't', 't');
+         INSERT INTO wake_events (project, session, message_id) VALUES ('/w', 'Ann', 1);
+         INSERT INTO wake_cursors (field, cursor) VALUES ('/w:Ann', 1);
+         INSERT INTO quiet_wakes (project, session, slug, ts) VALUES ('/w', 'Ann', 's1', 5);
+         INSERT INTO subjects (workspace, slug, session, thread_id, created_ts, last_reply_id, last_reply_ts, reply_ack_ts, main_ts)
+           VALUES ('/w', 's1', 'Ann', '1', 0, 1, 1, 1, 1);
+         INSERT INTO supervisor_pushes (workspace, kind, slug, session, mark, text, message_id, ts)
+           VALUES ('/w', 'nudge', 's1', 'Ann', 'm', 't', 1, 0);
+         INSERT INTO waits (workspace, slug, session, kind, declared_ts) VALUES ('/w', 's1', 'Ann', 'main', 0), ('/w', 's1', 'Ann', 'merged', 0);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES ('/w', 'messaging.backend', 'raven', 0), ('/w', 'merge.enabled', 'on', 0);
+         INSERT INTO jobs (type, payload, enqueued) VALUES ('mail.send', '{}', 0), ('backup.run', '{}', 0);
+         INSERT INTO crons (workspace, name, schedule, action, created_ts, updated_ts)
+           VALUES ('/w', 'mail', '0 * * * *', 'mail.send', 0, 0), ('/w', 'backup', '0 * * * *', 'backup.run', 0, 0);
+         INSERT INTO prompt_overrides (id, text, default_sha, set_ts) VALUES ('worker', 'a\n{{ MAIL_START }}\nb', 's', 0);
+         INSERT INTO rule_amendments (workspace, id, text, set_ts)
+           VALUES ('/w', 'mail', 'm', 0), ('/w', 'inbox', 'i', 0), ('/w', 'merge', 'see {{ MAIL_START }}', 0);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..86]).unwrap();
+    assert_eq!(version(&c), 86);
+    for table in [
+        "mail_deliveries",
+        "mail_messages",
+        "mail_aliases",
+        "mail_sessions",
+        "wake_events",
+        "wake_cursors",
+        "quiet_wakes",
+    ] {
+        assert_eq!(
+            count(
+                &c,
+                &format!("SELECT count(*) FROM sqlite_master WHERE tbl_name = '{table}'")
+            ),
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM starting_tickets WHERE project='/w' AND session='Ann' AND slug='s1' AND ts=5"
+        ),
+        1
+    );
+    let columns = |table: &str| -> Vec<String> {
+        c.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let subjects = columns("subjects");
+    for gone in [
+        "thread_id",
+        "last_reply_id",
+        "last_reply_ts",
+        "reply_ack_ts",
+        "main_ts",
+    ] {
+        assert!(!subjects.contains(&gone.to_owned()), "{gone}");
+    }
+    assert!(subjects.contains(&"pending_brief".to_owned()));
+    assert!(!columns("supervisor_pushes").contains(&"message_id".to_owned()));
+    assert_eq!(count(&c, "SELECT count(*) FROM subjects"), 1);
+    assert_eq!(count(&c, "SELECT count(*) FROM supervisor_pushes"), 1);
+    let texts = |sql: &str| -> Vec<String> {
+        c.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert_eq!(texts("SELECT kind FROM waits"), ["merged"]);
+    assert_eq!(texts("SELECT id FROM settings"), ["merge.enabled"]);
+    assert_eq!(texts("SELECT type FROM jobs"), ["backup.run"]);
+    assert_eq!(texts("SELECT action FROM crons"), ["backup.run"]);
+    // Step 80 then wraps the worker's override, free text, as the header of a TOML prompt.
+    let worker: toml::Table =
+        toml::from_str(&texts("SELECT text FROM prompt_overrides")[0]).unwrap();
+    assert_eq!(
+        worker["header"]["text"].as_str(),
+        Some("a\n{{ PEERS_START }}\nb")
+    );
+    assert_eq!(
+        texts("SELECT id || ': ' || text FROM rule_amendments"),
+        ["merge: see {{ PEERS_START }}"]
+    );
+    // A second run on the db it built does nothing.
+    migrate(&c, &MIGRATIONS[..86]).unwrap();
+    assert_eq!(count(&c, "SELECT count(*) FROM starting_tickets"), 1);
+}
+
+/// Step 37: a closed ticket's watcher state reads how it closed at full progress (`merged` on its merged pull request,
+/// else `closed`), summed up by the note written with the close; an open ticket's and an already final one's stay, and
+/// the history keeps its points.
+#[test]
+fn step_37_stamps_each_closed_tickets_final_watcher_state() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..36]).unwrap();
+    let mid = |status: &str, progress: f64| {
+        format!(
+            r#"{{"updated_at":"t","current_status":"{status}","previous_status":"x","summary":"s","progress":{progress},"confidence":{{"value":0.8,"reason":"r"}}}}"#
+        )
+    };
+    c.execute_batch(&format!(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO sessions (workspace, name, profile, created_ts) VALUES ('/w', 'Ann', 'worker', 0);
+         INSERT INTO subjects (workspace, slug, session, created_ts, closed_ts, pr_number, pr_url) VALUES
+           ('/w', 'merged', 'Ann', 0, 1796482362.5, 887, 'https://github.com/o/r/pull/887'),
+           ('/w', 'noted', 'Ann', 0, 100, NULL, NULL),
+           ('/w', 'bare', 'Ann', 0, 100, 5, NULL),
+           ('/w', 'final', 'Ann', 0, 100, NULL, NULL),
+           ('/w', 'stateless', 'Ann', 0, 100, NULL, NULL),
+           ('/w', 'open', 'Ann', 0, NULL, NULL, NULL);
+         INSERT INTO merge_ticket (workspace, repo, base, pr, slug, session, head_sha, state, requested_ts, updated_ts)
+           VALUES ('/w', 'o/r', 'main', 887, 'merged', 'Ann', 'h', 'merged', 0, 0),
+                  ('/w', 'o/r', 'main', 5, 'bare', 'Ann', 'h', 'requested', 0, 0);
+         INSERT INTO merge_event (workspace, repo, pr, ts, kind, detail) VALUES ('/w', 'o/r', 887, 50, 'merged', 'abc');
+         INSERT INTO subject_notes (workspace, slug, session, text, ts) VALUES
+           ('/w', 'noted', 'Ann', 'An older note.', 90), ('/w', 'noted', 'Ann', 'Report published.', 100);
+         INSERT INTO watchers (workspace, slug, state) VALUES
+           ('/w', 'merged', '{}'), ('/w', 'noted', '{}'), ('/w', 'bare', '{}'), ('/w', 'final', '{}'),
+           ('/w', 'open', '{}'), ('/w', 'stateless', NULL);
+         INSERT INTO watcher_history (workspace, slug, ts, state) VALUES ('/w', 'merged', 40, '{}');",
+        mid("researching", 0.95),
+        mid("implementing", 0.5),
+        mid("reviewing", 0.8),
+        mid("closed", 1.0),
+        mid("implementing", 0.4),
+        mid("researching", 0.95),
+    ))
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(version(&c), SCHEMA_VERSION);
+    let state = |slug: &str| -> serde_json::Value {
+        let text: String = c
+            .query_row(
+                "SELECT state FROM watchers WHERE workspace='/w' AND slug=?",
+                [slug],
+                |r| r.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&text).unwrap()
+    };
+    let merged = state("merged");
+    assert_eq!(merged["current_status"], "merged");
+    assert_eq!(merged["previous_status"], "researching");
+    assert_eq!(merged["progress"], 1.0);
+    assert_eq!(merged["summary"], "PR #887 merged.");
+    assert_eq!(merged["updated_at"], "2026-12-05T14:52:42Z");
+    assert_eq!(merged["confidence"]["value"], 1.0);
+    let noted = state("noted");
+    assert_eq!(noted["current_status"], "closed");
+    assert_eq!(noted["summary"], "Report published.");
+    assert_eq!(noted["progress"], 1.0);
+    // A pull request never merged: the close is no merge.
+    assert_eq!(state("bare")["current_status"], "closed");
+    assert_eq!(state("bare")["summary"], "Closed.");
+    assert_eq!(
+        state("final")["previous_status"],
+        "x",
+        "already final: untouched"
+    );
+    // A watcher that never ran reads the close too, as `tickets::close` stamps it.
+    assert_eq!(state("stateless")["current_status"], "closed");
+    assert_eq!(state("stateless")["previous_status"], "not started");
+    assert_eq!(state("open")["current_status"], "implementing");
+    assert_eq!(state("open")["progress"], 0.4);
+    assert_eq!(count(&c, "SELECT count(*) FROM watcher_history"), 1);
+}
+
+/// Step 39: call markup a model leaked into a stored state's free text is cut off in `watchers` and `watcher_history`;
+/// a row without markup (even one with angle brackets in prose) stays byte for byte, and a second run changes nothing.
+#[test]
+fn step_39_cuts_leaked_call_markup_from_stored_states() {
+    let leak = r#"</parameter> <parameter name=\"progress\">0.93"#;
+    let state = |summary: &str, reason: &str, waiting_on: &str| {
+        format!(
+            r#"{{"updated_at":"t","current_status":"waiting","waiting_on":"{waiting_on}","previous_status":"x","summary":"{summary}","progress":0.9,"confidence":{{"value":0.8,"reason":"{reason}"}}}}"#
+        )
+    };
+    let dirty = state(
+        &format!("Final stack merge remains.{leak}"),
+        &format!("Read cleanly.{leak}"),
+        &format!("CI on #7{leak}"),
+    );
+    let clean = state(
+        "Changed Vec<T> to Option<Vec<T>>.",
+        "Read cleanly.",
+        "CI on #7",
+    );
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..38]).unwrap();
+    c.execute_batch("INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);")
+        .unwrap();
+    for (slug, text) in [("dirty", &dirty), ("clean", &clean)] {
+        c.execute(
+            "INSERT INTO watchers (workspace, slug, state) VALUES ('/w', ?1, ?2)",
+            (slug, text),
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO watcher_history (workspace, slug, ts, state) VALUES ('/w', ?1, 10, ?2), ('/w', ?1, 20, ?2)",
+            (slug, text),
+        )
+        .unwrap();
+    }
+    c.execute(
+        "INSERT INTO watchers (workspace, slug, state) VALUES ('/w', 'none', NULL)",
+        [],
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(version(&c), SCHEMA_VERSION);
+
+    let stored = |sql: &str, slug: &str| -> Vec<String> {
+        c.prepare(sql)
+            .unwrap()
+            .query_map([slug], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let watchers = "SELECT state FROM watchers WHERE slug = ?";
+    let history = "SELECT state FROM watcher_history WHERE slug = ? ORDER BY ts";
+    for text in stored(watchers, "dirty")
+        .into_iter()
+        .chain(stored(history, "dirty"))
+    {
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["summary"], "Final stack merge remains.");
+        assert_eq!(value["confidence"]["reason"], "Read cleanly.");
+        assert_eq!(value["waiting_on"], "CI on #7");
+        assert_eq!(value["progress"], 0.9);
+        assert_eq!(value["current_status"], "waiting");
+    }
+    assert_eq!(stored(history, "dirty").len(), 2);
+    assert_eq!(stored(watchers, "clean"), std::slice::from_ref(&clean));
+    assert_eq!(stored(history, "clean"), [clean.clone(), clean]);
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM watchers WHERE state IS NULL"),
+        1
+    );
+
+    let before = stored(history, "dirty");
+    MIGRATIONS[38](&c).unwrap();
+    assert_eq!(stored(history, "dirty"), before);
+    assert_eq!(stored(watchers, "clean").len(), 1);
+}
+
+/// Step 44: the contract with Vigie adds `vigie_inbox`, `vigie_outbox` and the outbox's index to a db at the schema
+/// just before it, and leaves every other table, index and row as it was.
+#[test]
+fn step_44_adds_the_vigie_tables_and_leaves_the_rest_of_the_schema_and_its_rows() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..43]).unwrap();
+    assert_eq!(version(&c), 43);
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO todos (workspace, id, text, source, state, created_ts, updated_ts)
+           VALUES ('/w', 'a1', 'a to-do', 'main', 'new', 1, 1);",
+    )
+    .unwrap();
+    let before = master(&c);
+    let todos = count(&c, "SELECT count(*) FROM todos");
+    assert_eq!(todos, 1);
+    migrate(&c, &MIGRATIONS[..44]).unwrap();
+    assert_eq!(version(&c), 44);
+    let after = master(&c);
+    let mut added: Vec<&str> = after
+        .iter()
+        .filter(|row| !before.contains(row))
+        .map(|(_, name, _)| name.as_str())
+        .collect();
+    added.sort_unstable();
+    assert_eq!(
+        added,
+        [
+            "sqlite_autoindex_vigie_inbox_1",
+            "sqlite_autoindex_vigie_outbox_1",
+            "vigie_inbox",
+            "vigie_outbox",
+            "vigie_outbox_due",
+        ]
+    );
+    assert!(
+        before.iter().all(|row| after.contains(row)),
+        "an existing table or index changed"
+    );
+    assert_eq!(count(&c, "SELECT count(*) FROM todos"), todos);
+    c.execute_batch(
+        "INSERT INTO vigie_inbox (id, type, received_ts, status) VALUES ('e1', 'ping', 1, 200);
+         INSERT INTO vigie_outbox (id, type, payload, created_ts, next_ts) VALUES ('o1', 'ping', '{}', 1, 1);",
+    )
+    .unwrap();
+    let (attempts, delivered): (i64, Option<f64>) = c
+        .query_row(
+            "SELECT attempts, delivered_ts FROM vigie_outbox WHERE id='o1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((attempts, delivered), (0, None));
+    // A second run on the db it built does nothing.
+    migrate(&c, &MIGRATIONS[..44]).unwrap();
+    assert_eq!(count(&c, "SELECT count(*) FROM vigie_outbox"), 1);
+}
+
+/// A db at the schema before step 47: Overlord's own to-do, scout and task rows beside rows that are not Vigie's.
+const BEFORE_47: &str = "
+    INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+    INSERT INTO sessions (workspace, name, profile, created_ts) VALUES ('/w', 'Ann', 'worker', 0);
+    INSERT INTO subjects (workspace, slug, session, created_ts) VALUES ('/w', 'tickets', 'Ann', 0);
+    INSERT INTO todos (workspace, id, text, source, state, created_ts, updated_ts, title)
+      VALUES ('/w', 'a1', 'lunch with Ada', 'slack', 'new', 1, 1, 'Lunch');
+    INSERT INTO todo_events (workspace, todo_id, ts, state) VALUES ('/w', 'a1', 1, 'new');
+    INSERT INTO todo_sources (workspace, todo_id, channel, msg_id) VALUES ('/w', 'a1', 'slack', 'm1');
+    INSERT INTO todo_subjects (workspace, todo_id, subject_slug, created_ts) VALUES ('/w', 'a1', 'tickets', 1);
+    INSERT INTO todo_followups (workspace, todo_id, channel, msg_id, kind, spec, created_ts, updated_ts)
+      VALUES ('/w', 'a1', 'slack', 'm1', 'decision', '{}', 1, 1);
+    INSERT INTO todo_proposals (workspace, id, level, title, source, evidence, ts)
+      VALUES ('/w', 'p1', 'LOW', 't', 's', 'e', 1);
+    INSERT INTO reply_drafts (workspace, todo_id, channel, msg_id, recipient, version, option, body, model, created_ts)
+      VALUES ('/w', 'a1', 'slack', 'm1', 'ada', 1, 1, 'ok', 'm', 1);
+    INSERT INTO scout_cursors (workspace, source, scope, cursor, updated_ts) VALUES ('/w', 'slack', 'c', '1', 1);
+    INSERT INTO scout_seen (workspace, source, msg_id, seen_ts) VALUES ('/w', 'slack', 'm1', 1);
+    INSERT INTO scout_scans (workspace, source, created_ts) VALUES ('/w', 'slack', 1);
+    INSERT INTO scout_unclear (workspace, channel, msg_id, excerpt, reason, ts) VALUES ('/w', 'slack', 'm2', 'x', 'y', 1);
+    INSERT INTO tasks (workspace, id, title, state, created_ts, state_ts) VALUES ('/w', 'k1', 'buy milk', 'open', 1, 1);
+    INSERT INTO source_icons (workspace, source, mime, bytes, sha, set_ts) VALUES ('/w', 'slack', 'image/png', x'00', 's', 1);
+    INSERT INTO crons (workspace, name, schedule, action, created_ts, updated_ts) VALUES
+      ('/w', 'notify-sync', '*/5 * * * *', 'notify.sync', 1, 1),
+      ('/w', 'scout-scan:slack', '*/10 * * * *', 'scout.scan', 1, 1),
+      ('/w', 'followups', '0 * * * *', 'followup.order', 1, 1),
+      ('/w', 'nightly', '0 3 * * *', 'backup.run', 1, 1);
+    INSERT INTO cron_schedule (job_id, schedule, next_run) VALUES
+      ('/w#notify-sync', '*/5 * * * *', 10), ('/w#scout-scan:slack', '*/10 * * * *', 10),
+      ('/w#followups', '0 * * * *', 10), ('/w#nightly', '0 3 * * *', 10);
+    INSERT INTO jobs (type, payload, enqueued) VALUES
+      ('scout.scan', '{}', 1), ('notify.sync', '{}', 1), ('followup.order', '{}', 1), ('backup.run', '{}', 1);
+    INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+      ('/w', 'scout.model', 'm', 1), ('/w', 'scout.fetch-limit', '10', 1), ('/w', 'scout.slack.enabled', 'on', 1),
+      ('/w', 'todos.triage', 'on', 1), ('/w', 'replies.model', 'm', 1), ('/w', 'models.default', 'm', 1),
+      ('/w', 'panel.interval', '30', 1), ('/w', 'scoutish', 'x', 1);
+    INSERT INTO prompt_overrides (id, text, default_sha, set_ts) VALUES
+      ('voice', 't', 's', 1), ('reply-draft', 't', 's', 1), ('scout-scan', 't', 's', 1),
+      ('calendar-order', 't', 's', 1), ('todo-triage', 't', 's', 1), ('watcher-state', 't', 's', 1);
+    INSERT INTO pins (workspace, id, text, level, created_ts, updated_ts, until_kind, until_ref)
+      VALUES ('/w', 'pa', 'wait for a1', 'LOW', 1, 1, 'todo', 'a1');";
+
+fn names(c: &Connection, sql: &str) -> Vec<String> {
+    c.prepare(sql)
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// Step 47: Vigie is the only to-do store. The to-do, scout, reply, task and icon tables go with their indexes and
+/// triggers, and so do the schedules, queued jobs, settings and prompt overrides of the jobs and prompts Vigie owns;
+/// every other table, row and pin that waits `until todo:<id>` stays.
+#[test]
+fn step_47_drops_the_native_todo_tables_and_vigies_schedules_settings_and_prompts_only() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..46]).unwrap();
+    c.execute_batch(BEFORE_47).unwrap();
+    let dropped = [
+        "todos",
+        "todos_fts",
+        "todos_fts_config",
+        "todos_fts_content",
+        "todos_fts_data",
+        "todos_fts_docsize",
+        "todos_fts_idx",
+        "todo_events",
+        "todo_sources",
+        "todo_subjects",
+        "todo_followups",
+        "todo_proposals",
+        "reply_drafts",
+        "scout_cursors",
+        "scout_seen",
+        "scout_scans",
+        "scout_unclear",
+        "source_icons",
+        "tasks",
+    ];
+    let rows = |c: &Connection| -> Vec<(String, String, String)> {
+        c.prepare("SELECT type, name, tbl_name FROM sqlite_master ORDER BY type, name")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let before = rows(&c);
+    for tbl in dropped {
+        assert!(
+            before
+                .iter()
+                .any(|(kind, name, _)| kind == "table" && name == tbl),
+            "{tbl} exists before the step"
+        );
+    }
+    migrate(&c, &MIGRATIONS[..47]).unwrap();
+    assert_eq!(version(&c), 47);
+    let after = rows(&c);
+    let kept: Vec<_> = before
+        .into_iter()
+        .filter(|(_, _, tbl)| !dropped.contains(&tbl.as_str()))
+        .collect();
+    assert_eq!(
+        after, kept,
+        "exactly the dropped tables' tables, indexes and triggers went"
+    );
+
+    assert_eq!(
+        names(&c, "SELECT job_id FROM cron_schedule ORDER BY job_id"),
+        ["/w#nightly"]
+    );
+    assert_eq!(names(&c, "SELECT name FROM crons"), ["nightly"]);
+    assert_eq!(names(&c, "SELECT type FROM jobs"), ["backup.run"]);
+    assert_eq!(
+        names(&c, "SELECT id FROM settings ORDER BY id"),
+        ["panel.interval", "scoutish"]
+    );
+    assert_eq!(
+        names(&c, "SELECT id FROM prompt_overrides"),
+        ["watcher-state"]
+    );
+    assert_eq!(
+        names(&c, "SELECT until_kind || ':' || until_ref FROM pins"),
+        ["todo:a1"]
+    );
+    assert_eq!(names(&c, "SELECT slug FROM subjects"), ["tickets"]);
+    assert_eq!(names(&c, "SELECT name FROM sessions"), ["Ann"]);
+    let check: String = c
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(check, "ok");
+}
+
+/// Step 47 on a db with no to-do rows, and the whole chain on a fresh db, run without a table to drop missing.
+#[test]
+fn step_47_runs_on_a_db_that_never_held_a_todo_and_a_second_run_changes_nothing() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..46]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES ('/w', 'panel.interval', '30', 1);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    let after = master(&c);
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(master(&c), after);
+    assert_eq!(count(&c, "SELECT count(*) FROM settings"), 1);
+
+    let fresh = enforcing();
+    migrate(&fresh, MIGRATIONS).unwrap();
+    assert_eq!(version(&fresh), SCHEMA_VERSION);
+    assert_eq!(master(&fresh), after);
+}
+
+/// Step 47 drops tables only a copy still holds, so a file db with data is copied to `<path>.v46.bak` first, holding
+/// the to-dos and at version 46; a fresh db and a db already at 47 leave no copy.
+#[test]
+fn step_47_backs_up_a_db_with_data_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let conn = Connection::open(&path).unwrap();
+    migrate(&conn, &MIGRATIONS[..46]).unwrap();
+    conn.execute_batch(BEFORE_47).unwrap();
+    migrate(&conn, MIGRATIONS).unwrap();
+    assert!(!dir.path().join("state.db.v23.bak").exists());
+    let backup = Connection::open(dir.path().join("state.db.v46.bak")).unwrap();
+    assert_eq!(version(&backup), 46);
+    assert_eq!(count(&backup, "SELECT count(*) FROM todos"), 1);
+    assert_eq!(count(&backup, "SELECT count(*) FROM tasks"), 1);
+    assert_eq!(count(&backup, "SELECT count(*) FROM prompt_overrides"), 6);
+    assert_eq!(count(&conn, "SELECT count(*) FROM prompt_overrides"), 1);
+
+    let fresh = dir.path().join("fresh.db");
+    migrate(&Connection::open(&fresh).unwrap(), MIGRATIONS).unwrap();
+    assert!(!dir.path().join("fresh.db.v46.bak").exists());
+    migrate(&conn, MIGRATIONS).unwrap();
+    assert!(!dir.path().join("state.db.v47.bak").exists());
+}
+
+/// Step 51: every stored `dispatch.do-skill` goes, other settings stay, and a second run changes nothing.
+#[test]
+fn step_51_drops_dispatch_do_skill_only() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..50]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0), ('/v', 0, 0);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/w', 'dispatch.do-skill', 'off', 1), ('/v', 'dispatch.do-skill', 'on', 1), ('/w', 'panel.interval', '30', 1);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    let ids = || {
+        count(
+            &c,
+            "SELECT count(*) FROM settings WHERE id = 'dispatch.do-skill'",
+        )
+    };
+    assert_eq!(ids(), 0);
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM settings WHERE id = 'panel.interval'"
+        ),
+        1
+    );
+    MIGRATIONS[50](&c).unwrap();
+    assert_eq!(count(&c, "SELECT count(*) FROM settings"), 1);
+}
+
+/// Step 52: the pipelines A/B's table and its settings rows go, other settings stay.
+#[test]
+fn step_52_drops_the_pipelines_ab() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..51]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/w', 'experiment.pipelines_ab.enabled', 'on', 1), ('/w', 'panel.interval', '30', 1);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(count(&c, "SELECT count(*) FROM settings"), 1);
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM sqlite_master WHERE name LIKE 'experiment_assignments%'"
+        ),
+        0
+    );
+}
+
+/// Step 55: each merge ticket becomes a slot of its workspace by its state, numbered by its request time; events and
+/// carriages are rekeyed by slot (an event no ticket owns goes), a train learns its slot, and a pull request claimed
+/// through a merge ticket is claimed through a merge slot.
+#[test]
+fn step_55_turns_every_merge_ticket_into_a_slot_numbered_per_workspace_by_age() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..54]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0), ('/v', 0, 0);
+         INSERT INTO merge_ticket (workspace, repo, pr, base, slug, session, head_sha, state, requested_ts, granted_ts,
+                                   expires_ts, note, reviewer, phase_ts, updated_ts, async_review, async_settled_ts)
+           VALUES
+           ('/w', 'o/r', 9, 'main', 'nine', 'Ann', 'h9', 'requested', 10, NULL, NULL, NULL, 'Rev', 10, 11, 0, NULL),
+           ('/w', 'o/r', 4, 'main', 'four', 'Ann', 'h4', 'granted', 20, 25, 85, NULL, 'Rev', 25, 26, 1, NULL),
+           ('/w', 'o/r', 7, 'main', 'seven', 'Bob', 'h7', 'carried', 30, NULL, NULL, NULL, NULL, 30, 31, 0, NULL),
+           ('/w', 'o/r', 2, 'main', 'two', 'Ann', 'h2', 'merged', 40, 41, 100, NULL, NULL, 42, 42, 0, NULL),
+           ('/w', 'o/r', 8, 'main', 'eight', 'Ann', 'h8', 'closed', 50, NULL, NULL, NULL, NULL, 50, 51, 0, NULL),
+           ('/w', 'o/r', 5, 'main', 'five', 'Ann', 'h5', 'withdrawn', 60, NULL, NULL, 'not needed', NULL, 60, 61, 0, NULL),
+           ('/w', 'o/r', 6, 'main', 'six', 'Ann', 'h6', 'expired', 70, 71, 72, NULL, NULL, 72, 72, 0, NULL),
+           ('/w', 'o/r', 3, 'main', 'three', 'Ann', 'h3', 'revoked', 80, 81, 150, 'base red', NULL, 90, 90, 0, NULL),
+           ('/v', 'o/r', 1, 'main', 'one', 'Cy', 'h1', 'requested', 5, NULL, NULL, NULL, NULL, 5, 5, 0, NULL);
+         INSERT INTO merge_event (workspace, repo, pr, ts, kind, detail) VALUES
+           ('/w', 'o/r', 9, 11, 'requested', 'h9'),
+           ('/w', 'o/r', 4, 25, 'granted', 'h4'),
+           ('/w', 'o/r', 99, 12, 'requested', 'no ticket owns it'),
+           ('/v', 'o/r', 1, 6, 'requested', 'h1');
+         INSERT INTO merge_train (id, workspace, repo, base, driver, state, train_pr, created_ts, updated_ts) VALUES
+           (1, '/w', 'o/r', 'main', 'Ann', 'live', 4, 20, 26),
+           (2, '/w', 'o/r', 'main', 'Bob', 'assembling', NULL, 30, 30);
+         INSERT INTO merge_train_member (workspace, repo, train_id, pr, pos, head_sha, added_ts, ended_ts, outcome,
+                                         landed_sha, landed_ts) VALUES
+           ('/w', 'o/r', 1, 7, 1, 'h7', 25, NULL, NULL, NULL, NULL),
+           ('/w', 'o/r', 1, 9, 2, 'h9', 25, NULL, NULL, NULL, NULL),
+           ('/w', 'o/r', 1, 2, 3, 'h2', 25, 41, 'merged', 'landed2', 41);
+         INSERT INTO subjects (workspace, slug, created_ts) VALUES ('/w', 'nine', 0), ('/w', 'four', 0);
+         INSERT INTO ticket_prs (workspace, slug, repo, pr, state, head_ref, how, seen_ts) VALUES
+           ('/w', 'nine', 'o/r', 9, 'open', 'nine', 'merge-ticket', 1),
+           ('/w', 'four', 'o/r', 4, 'open', 'four', 'branch', 1);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(version(&c), SCHEMA_VERSION);
+    let rows = |sql: &str| -> Vec<String> {
+        c.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert_eq!(
+        rows(
+            "SELECT workspace || ' #' || slot_no || ' o/r#' || pr || ' ' || state || ' ordered ' || ordered_ts
+                    || ' called ' || COALESCE(called_ts, '-') || ' expires ' || COALESCE(expires_ts, '-')
+                    || ' ' || session || ' ' || head_sha || ' ' || COALESCE(reviewer, '-')
+               FROM merge_slot ORDER BY workspace, slot_no"
+        ),
+        [
+            "/v #1 o/r#1 ready ordered 5.0 called - expires - Cy h1 -",
+            "/w #1 o/r#9 ready ordered 10.0 called - expires - Ann h9 Rev",
+            "/w #2 o/r#4 called ordered 20.0 called 25.0 expires 85.0 Ann h4 Rev",
+            "/w #3 o/r#7 ready ordered 30.0 called - expires - Bob h7 -",
+            "/w #4 o/r#2 merged ordered 40.0 called 41.0 expires 100.0 Ann h2 -",
+            "/w #5 o/r#8 cancelled ordered 50.0 called - expires - Ann h8 -",
+            "/w #6 o/r#5 cancelled ordered 60.0 called - expires - Ann h5 -",
+            "/w #7 o/r#6 expired ordered 70.0 called 71.0 expires 72.0 Ann h6 -",
+            "/w #8 o/r#3 expired ordered 80.0 called 81.0 expires 150.0 Ann h3 -",
+        ]
+    );
+    // What a slot reads for the plan starts empty, and the call that was in flight keeps its low-risk flag and note.
+    assert_eq!(
+        rows("SELECT areas || size || depends FROM merge_slot GROUP BY areas || size || depends"),
+        ["[]medium[]"]
+    );
+    assert_eq!(
+        rows(
+            "SELECT slot_no || ' ' || async_review || ' ' || COALESCE(note, '-') FROM merge_slot WHERE workspace = '/w' AND slot_no IN (2, 6, 8) ORDER BY slot_no"
+        ),
+        ["2 1 -", "6 0 not needed", "8 0 base red"]
+    );
+    // Each event follows its ticket to its slot; the one no ticket owned is gone.
+    assert_eq!(
+        rows(
+            "SELECT workspace || ' #' || slot_no || ' ' || kind || ' ' || detail FROM merge_event ORDER BY ts"
+        ),
+        [
+            "/v #1 requested h1",
+            "/w #1 requested h9",
+            "/w #2 granted h4"
+        ]
+    );
+    assert_eq!(
+        rows("SELECT name FROM pragma_table_info('merge_event') ORDER BY cid"),
+        ["id", "workspace", "slot_no", "ts", "kind", "detail"]
+    );
+    // A carriage keeps its place, head, end and landing, and hangs off the slot of its pull request.
+    assert_eq!(
+        rows(
+            "SELECT train_id || ' #' || slot_no || ' pos ' || pos || ' ' || head_sha || ' '
+                    || COALESCE(outcome, 'active') || ' ' || COALESCE(landed_sha, '-')
+               FROM merge_train_member ORDER BY train_id, pos"
+        ),
+        [
+            "1 #3 pos 1 h7 active -",
+            "1 #1 pos 2 h9 active -",
+            "1 #4 pos 3 h2 merged landed2"
+        ]
+    );
+    assert_eq!(
+        rows("SELECT id || ' ' || COALESCE(slot_no, 'none') FROM merge_train ORDER BY id"),
+        ["1 2", "2 none"]
+    );
+    assert_eq!(
+        rows(
+            "SELECT slug || ' ' || how FROM task_links WHERE slug IN ('four', 'nine') ORDER BY slug"
+        ),
+        ["four branch", "nine merge-slot"]
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM sqlite_master WHERE name = 'merge_ticket'"
+        ),
+        0
+    );
+    // A slot is carried by one train at a time, as a ticket's pull request was.
+    assert!(
+        c.execute(
+            "INSERT INTO merge_train_member (workspace, repo, train_id, slot_no, pos, head_sha, added_ts)
+             VALUES ('/w', 'o/r', 2, 3, 1, 'h7', 40)",
+            [],
+        )
+        .is_err()
+    );
+}
+
+/// Step 53: the strike tables go with their rows, and the strikes' index with them; other tables stay.
+#[test]
+fn step_53_drops_the_strikes_and_their_candidates() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..52]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO strikes (id, workspace, session, ts, rule, command) VALUES (1, '/w', 'Ann', 1, 'gh-pr-merge', 'x');
+         INSERT INTO strike_candidates (workspace, session, call, ts, rule, command, strike)
+           VALUES ('/w', 'Ann', 'c1', 1, 'git-stash', 'git stash', 1);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES ('/w', 'panel.interval', '30', 1);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM sqlite_master WHERE name LIKE 'strike%'"
+        ),
+        0
+    );
+    assert_eq!(count(&c, "SELECT count(*) FROM settings"), 1);
+}
+
+/// Step 61: a slot keeps its head's CI reading, and the supervisor may record a `ci-red` push.
+#[test]
+fn step_61_adds_the_slots_ci_columns_and_the_ci_red_push_kind() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..60]).unwrap();
+    c.execute_batch("INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);")
+        .unwrap();
+    assert!(
+        c.execute(
+            "INSERT INTO supervisor_pushes (workspace, kind, slug, mark, text, ts) VALUES ('/w', 'ci-red', 's', 'm', 't', 1)",
+            [],
+        )
+        .is_err()
+    );
+    migrate(&c, &MIGRATIONS[..61]).unwrap();
+    c.execute(
+        "INSERT INTO supervisor_pushes (workspace, kind, slug, mark, text, ts) VALUES ('/w', 'ci-red', 's', 'm', 't', 1)",
+        [],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, state, ordered_ts, updated_ts)
+         VALUES ('/w', 1, 'o/r', 'main', 's', 'S', 'ordered', 1, 1)",
+        [],
+    )
+    .unwrap();
+    let (head, red, pending, since): (Option<String>, Option<String>, i64, Option<f64>) = c
+        .query_row(
+            "SELECT ci_head, ci_red, ci_pending, ci_red_since FROM merge_slot WHERE slot_no=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!((head, red, pending, since), (None, None, 0, None));
+}
+
+/// Step 57: a note's title is its leading `**headline**` (taken out of the body) or its first sentence, truncated; a
+/// document's is its old text and its body is empty.
+#[test]
+fn step_57_gives_every_pin_a_title_from_its_text() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..56]).unwrap();
+    let long = format!("{} and on it goes", "word ".repeat(30));
+    c.execute_batch("INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);")
+        .unwrap();
+    let rows = [
+        (
+            "bold",
+            "note",
+            "**Revoke the tokens**\n- the trial ended\n- after: the queue stops".to_owned(),
+        ),
+        ("colon", "note", "**Sign in:** run the command".to_owned()),
+        (
+            "sentence",
+            "note",
+            "Deploys wait for the user. Nothing else moves until they answer.".to_owned(),
+        ),
+        ("whole", "note", "Jitsi room for Thursday".to_owned()),
+        ("stop", "note", "Do the thing.".to_owned()),
+        ("shout", "note", "Do the thing!".to_owned()),
+        ("long", "note", long.clone()),
+        ("bullet", "note", "- first step\n- second step".to_owned()),
+        ("doc", "doc", "Chat readability report".to_owned()),
+    ];
+    for (id, kind, text) in &rows {
+        c.execute(
+            "INSERT INTO pins (workspace, id, text, level, created_ts, updated_ts, kind) VALUES ('/w', ?, ?, 'NONE', 1, 1, ?)",
+            rusqlite::params![id, text, kind],
+        )
+        .unwrap();
+    }
+    migrate(&c, MIGRATIONS).unwrap();
+    let pin = |id: &str| -> (String, String) {
+        c.query_row("SELECT title, text FROM pins WHERE id=?", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+    };
+    let pair = |title: &str, text: &str| (title.to_owned(), text.to_owned());
+    assert_eq!(
+        pin("bold"),
+        pair(
+            "Revoke the tokens",
+            "- the trial ended\n- after: the queue stops"
+        )
+    );
+    assert_eq!(pin("colon"), pair("Sign in", "run the command"));
+    assert_eq!(
+        pin("sentence"),
+        pair(
+            "Deploys wait for the user",
+            "Deploys wait for the user. Nothing else moves until they answer."
+        )
+    );
+    assert_eq!(pin("whole"), pair("Jitsi room for Thursday", ""));
+    // A one-sentence note leaves no body that only repeats its title, a closing stop or not.
+    assert_eq!(pin("stop"), pair("Do the thing", ""));
+    assert_eq!(pin("shout"), pair("Do the thing!", ""));
+    let (title, text) = pin("long");
+    assert!(
+        title.ends_with('…') && title.encode_utf16().count() <= 80,
+        "{title}"
+    );
+    assert_eq!(text, long.trim());
+    assert_eq!(
+        pin("bullet"),
+        pair("first step", "- first step\n- second step")
+    );
+    assert_eq!(pin("doc"), pair("Chat readability report", ""));
+}
+
+/// Step 58: a db already at 57 (v8.5.0 shipped its backfill before it stopped repeating the title) keeps no body whose
+/// first paragraph is the title, trailing punctuation aside; every other body, and every document, is left alone.
+#[test]
+fn step_58_strips_a_body_paragraph_that_repeats_the_title() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..57]).unwrap();
+    assert_eq!(version(&c), 57);
+    c.execute_batch("INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);")
+        .unwrap();
+    let rows = [
+        (
+            "repeat",
+            "note",
+            "Mac is offline",
+            "Mac is offline\n\nIt did not come back.\n\nTell me when it is up.",
+        ),
+        (
+            "stop",
+            "note",
+            "Mac is offline",
+            "Mac is offline.\n\nIt did not come back.",
+        ),
+        ("alone", "note", "Mac is offline", "Mac is offline"),
+        (
+            "other",
+            "note",
+            "Mac is offline",
+            "It did not come back.\n\nMac is offline",
+        ),
+        (
+            "longer",
+            "note",
+            "Mac is offline",
+            "Mac is offline since 23:52\n\nrest",
+        ),
+        ("doc", "doc", "Report", "Report"),
+    ];
+    for (id, kind, title, text) in rows {
+        c.execute(
+            "INSERT INTO pins (workspace, id, title, text, level, created_ts, updated_ts, kind) VALUES ('/w', ?, ?, ?, 'NONE', 1, 1, ?)",
+            rusqlite::params![id, title, text, kind],
+        )
+        .unwrap();
+    }
+    migrate(&c, MIGRATIONS).unwrap();
+    let text = |id: &str| -> String {
+        c.query_row("SELECT text FROM pins WHERE id=?", [id], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(
+        text("repeat"),
+        "It did not come back.\n\nTell me when it is up."
+    );
+    assert_eq!(text("stop"), "It did not come back.");
+    assert_eq!(text("alone"), "");
+    assert_eq!(text("other"), "It did not come back.\n\nMac is offline");
+    assert_eq!(text("longer"), "Mac is offline since 23:52\n\nrest");
+    assert_eq!(text("doc"), "Report");
+}
+
+/// Step 59: the main session's profile is `lead`, its access settings follow, and a stored `soul` prompt override
+/// becomes the Lead Personality's; no `soul` is left, and the new CHECK refuses the old name.
+#[test]
+fn step_59_renames_the_soul_profile_to_lead_and_its_prompt_override_to_the_lead_personality() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..58]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO sessions (workspace, name, profile, main, created_ts) VALUES
+           ('/w', 'Ada', 'soul', 1, 1), ('/w', 'Ann', 'worker', 0, 1);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/w', 'sessions.mcp.soul', 'exa', 1), ('/w', 'sessions.skills.soul', 'x', 1),
+           ('/w', 'sessions.mcp.worker', '', 1);
+         INSERT INTO prompt_overrides (id, text, default_sha, set_ts) VALUES
+           ('soul', 'my own voice {{ MAIN }}', 'abc', 1), ('worker', 'w', 'abc', 1);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..86]).unwrap();
+    let ids = |sql: &str| -> Vec<String> {
+        c.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        ids("SELECT profile FROM sessions ORDER BY name"),
+        ["lead", "worker"]
+    );
+    assert_eq!(
+        ids("SELECT id FROM settings ORDER BY id"),
+        [
+            "sessions.mcp.lead",
+            "sessions.mcp.worker",
+            "sessions.skills.lead"
+        ]
+    );
+    assert_eq!(
+        ids("SELECT id || ':' || text FROM prompt_overrides ORDER BY id"),
+        [
+            "lead-personality:my own voice {{ MAIN }}",
+            "worker:[header]\ntext = \"w\"\n"
+        ],
+        "the Lead Personality is prose; step 80 wraps the worker's override as a TOML header"
+    );
+    assert!(
+        c.execute(
+            "INSERT INTO sessions (workspace, name, profile, main, created_ts) VALUES ('/w', 'Old', 'soul', 0, 1)",
+            []
+        )
+        .is_err()
+    );
+    assert!(
+        c.execute(
+            "INSERT INTO sessions (workspace, name, profile, main, created_ts) VALUES ('/w', 'New', 'worker', 1, 1)",
+            []
+        )
+        .is_err(),
+        "a main session is a lead"
+    );
+}
+
+/// Step 60: review requests gain `escalated_ts` and `requeued_ts`, unset on every existing row.
+#[test]
+fn step_60_gives_review_requests_an_unset_escalated_ts() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..59]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO review_requests (workspace, kind, slug, seq, subject, body, created_ts)
+         VALUES ('/w', 'merge', 's', '1', 's', 'b', 1);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    let stamps: (Option<f64>, Option<f64>) = c
+        .query_row(
+            "SELECT escalated_ts, requeued_ts FROM review_requests",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stamps, (None, None));
+}
+
+#[test]
+fn step_62_gives_review_requests_an_unset_nudged_ts_and_an_empty_passed_over() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..61]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO review_requests (workspace, kind, slug, seq, subject, body, created_ts)
+         VALUES ('/w', 'merge', 's', '1', 's', 'b', 1);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    let held: (Option<f64>, String) = c
+        .query_row(
+            "SELECT nudged_ts, passed_over FROM review_requests",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(held, (None, "[]".to_owned()));
+}
+
+#[test]
+fn step_63_adds_the_admin_merge_grants_one_per_session_and_refuses_an_unknown_level_or_event() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..62]).unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    let grant = "INSERT INTO admin_merge_grant (workspace, repo, pr, session, level, granted_by, granted_ts)
+                 VALUES ('/w', 'o/r', 5, ?1, ?2, 'Lead', 1)";
+    c.execute(grant, ["Ann", "ask-every-time"]).unwrap();
+    c.execute(grant, ["Bob", "ask-every-time"]).unwrap();
+    assert!(
+        c.execute(grant, ["Ann", "ask-once"]).is_err(),
+        "one row per session"
+    );
+    assert!(c.execute(grant, ["Cy", "on"]).is_err(), "`on` gives no yes");
+    let event = "INSERT INTO admin_merge_event (workspace, repo, pr, session, kind, ts) VALUES ('/w', 'o/r', 5, 'Ann', ?1, 1)";
+    for kind in ["requested", "granted", "revoked", "merged"] {
+        c.execute(event, [kind]).unwrap();
+    }
+    assert!(c.execute(event, ["asked"]).is_err());
+}
+
+/// Step 64: overlord and mimic live under Les-Sherpas. Their rows follow, a setting already under
+/// the new name wins and the stale one goes, other repos' rows stay (`spare-cycles/overlord-skills` too), the update
+/// channel `spare-cycles` is `repository`, and a second run changes nothing.
+#[test]
+fn step_64_moves_overlord_and_mimic_rows_to_les_sherpas() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = Connection::open(dir.path().join("state.db")).unwrap();
+    migrate(&raw, &MIGRATIONS[..63]).unwrap();
+    raw.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, ts) VALUES
+           ('/w', 'spare-cycles/overlord', 1, 'aaa', 'Rev', 'approved', 1),
+           ('/w', 'spare-cycles/mimic', 2, 'bbb', 'Rev', 'approved', 1),
+           ('/w', 'spare-cycles/vigie', 3, 'ccc', 'Rev', 'approved', 1);
+         INSERT INTO admin_merge_grant (workspace, repo, pr, session, level, granted_by, granted_ts) VALUES
+           ('/w', 'spare-cycles/mimic', 2, 'S', 'ask-once', 'Main', 1);
+         INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES
+           ('/w', 'a', 'Ann', 'merged', 'spare-cycles/overlord#1', 1),
+           ('/w', 'b', 'Ann', 'live', 'https://github.com/spare-cycles/mimic/pull/2', 1),
+           ('/w', 'c', 'Ann', 'merged', 'spare-cycles/overlord-skills#3', 1);
+         INSERT INTO subjects (workspace, slug, created_ts, pr_url) VALUES
+           ('/w', 'a', 1, 'https://github.com/spare-cycles/mimic/pull/2');
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/w', 'merge.enabled.spare-cycles/overlord#main', 'off', 1),
+           ('/w', 'merge.enabled.Les-Sherpas/overlord#main', 'on', 2),
+           ('/w', 'merge.repo.spare-cycles/mimic.method', 'rebase', 1),
+           ('/w', 'merge.enabled.spare-cycles/vigie#main', 'on', 1),
+           ('/w', 'merge.enabled.spare-cycles/overlord-skills#main', 'on', 1),
+           ('/w', 'merge.repo.spare-cycles/overlord-skills.method', 'squash', 1),
+           ('/w', 'upgrade.channel', 'spare-cycles', 1);",
+    )
+    .unwrap();
+    migrate(&raw, &MIGRATIONS[..64]).unwrap();
+    let rows = |sql: &str| -> Vec<String> {
+        raw.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let snapshot = || {
+        [
+            rows("SELECT repo || '#' || pr FROM merge_reviews ORDER BY pr"),
+            rows("SELECT repo FROM admin_merge_grant"),
+            rows("SELECT target FROM waits ORDER BY slug"),
+            rows("SELECT pr_url FROM subjects"),
+            rows("SELECT id || '=' || value FROM settings ORDER BY id"),
+        ]
+    };
+    let moved = snapshot();
+    assert_eq!(
+        moved,
+        [
+            vec![
+                "Les-Sherpas/overlord#1".to_owned(),
+                "Les-Sherpas/mimic#2".to_owned(),
+                "spare-cycles/vigie#3".to_owned(),
+            ],
+            vec!["Les-Sherpas/mimic".to_owned()],
+            vec![
+                "les-sherpas/overlord#1".to_owned(),
+                "https://github.com/les-sherpas/mimic/pull/2".to_owned(),
+                "spare-cycles/overlord-skills#3".to_owned(),
+            ],
+            vec!["https://github.com/Les-Sherpas/mimic/pull/2".to_owned()],
+            vec![
+                "merge.enabled.Les-Sherpas/overlord#main=on".to_owned(),
+                "merge.enabled.spare-cycles/overlord-skills#main=on".to_owned(),
+                "merge.enabled.spare-cycles/vigie#main=on".to_owned(),
+                "merge.repo.Les-Sherpas/mimic.method=rebase".to_owned(),
+                "merge.repo.spare-cycles/overlord-skills.method=squash".to_owned(),
+                "upgrade.channel=repository".to_owned(),
+            ],
+        ]
+    );
+    MIGRATIONS[63](&raw).unwrap();
+    assert_eq!(snapshot(), moved);
+}
+
+/// Step 68: oh-my-pi lives under Les-Sherpas. Its lane rows follow, the account override alice-dev goes (the account
+/// comes from `github.accounts` again), the lane's other settings stay, and a second run changes nothing.
+#[test]
+fn step_68_moves_oh_my_pi_lane_and_drops_its_account_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = Connection::open(dir.path().join("state.db")).unwrap();
+    migrate(&raw, &MIGRATIONS[..67]).unwrap();
+    raw.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO lane_facts (workspace, repo, base, account, method, read_ts) VALUES
+           ('/w', 'spare-cycles/oh-my-pi', 'spare-cycles', '', 'squash', 1);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/w', 'merge.repo.spare-cycles/oh-my-pi.account', 'alice-dev', 1),
+           ('/w', 'merge.repo.spare-cycles/oh-my-pi.method', 'squash', 1),
+           ('/w', 'merge.enabled.spare-cycles/oh-my-pi#spare-cycles', 'on', 1),
+           ('/w', 'merge.repo.spare-cycles/vigie.account', 'alice-dev', 1);",
+    )
+    .unwrap();
+    migrate(&raw, &MIGRATIONS[..68]).unwrap();
+    let snapshot = || -> Vec<String> {
+        raw.prepare(
+            "SELECT repo FROM lane_facts UNION ALL SELECT id || '=' || value FROM settings ORDER BY 1",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    };
+    let moved = snapshot();
+    assert_eq!(
+        moved,
+        [
+            "Les-Sherpas/oh-my-pi",
+            "merge.enabled.Les-Sherpas/oh-my-pi#spare-cycles=on",
+            "merge.repo.Les-Sherpas/oh-my-pi.method=squash",
+            "merge.repo.spare-cycles/vigie.account=alice-dev",
+        ]
+    );
+    MIGRATIONS[67](&raw).unwrap();
+    assert_eq!(snapshot(), moved);
+}
+
+/// Step 69: voice input's option, the speech cleaner's settings and its prompt override go; other settings and
+/// prompt overrides stay.
+#[test]
+fn step_69_drops_voice_input_settings_and_the_speech_cleaner_prompt() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..68]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/w', 'voice.ptt', 'on', 1), ('/w', 'voice.cleaner', 'on', 1),
+           ('/w', 'voice.cleaner.model', 'mimic/claude-haiku-5-5:off', 1), ('/w', 'panel.interval', '30', 1);
+         INSERT INTO prompt_overrides (id, text, default_sha, set_ts) VALUES
+           ('speech-cleaner', 't', 's', 1), ('voice', 'Dry.', 's', 1);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM settings WHERE id = 'panel.interval'"
+        ),
+        1
+    );
+    assert_eq!(count(&c, "SELECT count(*) FROM settings"), 1);
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM prompt_overrides WHERE id = 'voice'"
+        ),
+        1
+    );
+    assert_eq!(count(&c, "SELECT count(*) FROM prompt_overrides"), 1);
+}
+
+fn setting(c: &Connection, ws: &str, id: &str) -> Option<String> {
+    c.query_row(
+        "SELECT value FROM settings WHERE workspace = ?1 AND id = ?2",
+        [ws, id],
+        |r| r.get(0),
+    )
+    .ok()
+}
+
+/// Step 71: the merge lanes collapse into `merge.auto-merge`: `ask` where any lane was on (a switch `on`, or a lane
+/// with no switch that `merge.default-off` does not list), `no` where none was; the lane rows and per-repo rows go, an
+/// account joins `github.accounts` unless its owner is named, `merge.default-off` becomes `merge.deploys`, and a
+/// workspace that had lanes gets one line saying so. A second boot changes nothing.
+#[test]
+fn step_71_collapses_the_lanes_into_auto_merge_and_moves_accounts_to_github_accounts() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..70]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/on', 0, 0), ('/off', 0, 0), ('/default', 0, 0),
+                ('/none', 0, 0), ('/kept', 0, 0);
+         INSERT INTO lane_facts (workspace, repo, base, account, method, read_ts) VALUES
+           ('/on', 'acme/app', 'main', '', 'squash', 1),
+           ('/off', 'acme/app', 'main', '', 'squash', 1),
+           ('/default', 'acme/app', 'main', '', 'squash', 1),
+           ('/default', 'widgets/api', 'dev', '', 'squash', 1),
+           ('/kept', 'acme/app', 'main', '', 'squash', 1);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/on', 'merge.enabled.acme/app#main', 'on', 1),
+           ('/on', 'merge.repo.acme/app.account', 'octocat', 1),
+           ('/on', 'merge.repo.widgets/api.account', 'hubot', 1),
+           ('/on', 'merge.repo.acme/app.method', 'rebase', 1),
+           ('/on', 'github.accounts', 'widgets=other', 1),
+           ('/off', 'merge.enabled.acme/app#main', 'off', 1),
+           ('/default', 'merge.default-off', 'acme/*', 1),
+           ('/default', 'merge.enabled.widgets/api#dev', 'off', 1),
+           ('/kept', 'merge.auto-merge', 'yes', 1),
+           ('/kept', 'merge.enabled.acme/app#main', 'on', 1);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..71]).unwrap();
+
+    let option = |ws: &str| setting(&c, ws, "merge.auto-merge");
+    assert_eq!(option("/on").as_deref(), Some("ask"));
+    assert_eq!(option("/off").as_deref(), Some("no"));
+    assert_eq!(
+        option("/default").as_deref(),
+        Some("no"),
+        "both lanes were off"
+    );
+    assert_eq!(
+        option("/none"),
+        None,
+        "no lane: unset, and `no` is the default"
+    );
+    assert_eq!(
+        option("/kept").as_deref(),
+        Some("yes"),
+        "an option already set stays"
+    );
+
+    assert_eq!(
+        setting(&c, "/on", "github.accounts").as_deref(),
+        Some("widgets=other,acme=octocat"),
+        "an owner already named keeps its account"
+    );
+    assert_eq!(
+        setting(&c, "/default", "merge.deploys").as_deref(),
+        Some("acme/*")
+    );
+    assert_eq!(setting(&c, "/default", "merge.default-off"), None);
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM settings WHERE id LIKE 'merge.enabled.%' OR id LIKE 'merge.repo.%'"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM sqlite_master WHERE name = 'lane_facts'"
+        ),
+        0
+    );
+    let note = setting(&c, "/on", "merge.auto-merge.migrated").unwrap();
+    assert!(
+        note.contains("`ask`") && note.contains("acme=octocat"),
+        "{note}"
+    );
+    assert!(note.contains("1 stored merge method(s) dropped"), "{note}");
+    assert!(
+        setting(&c, "/default", "merge.auto-merge.migrated")
+            .unwrap()
+            .contains("`no`")
+    );
+    assert_eq!(setting(&c, "/none", "merge.auto-merge.migrated"), None);
+
+    let snapshot = || -> Vec<String> {
+        c.prepare("SELECT workspace || id || value FROM settings ORDER BY 1")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let before = snapshot();
+    // A second boot finds the db at its version and runs nothing.
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(version(&c), i64::try_from(MIGRATIONS.len()).unwrap());
+    assert_eq!(snapshot(), before);
+}
+
+/// A lane that has no switch and no `merge.default-off` entry was on by default: that counts as a lane on.
+#[test]
+fn step_71_counts_a_lane_with_no_switch_as_on_unless_default_off_lists_it() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..70]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO lane_facts (workspace, repo, base, account, method, read_ts) VALUES
+           ('/w', 'acme/app', 'main', '', 'squash', 1);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..71]).unwrap();
+    assert_eq!(
+        setting(&c, "/w", "merge.auto-merge").as_deref(),
+        Some("ask")
+    );
+    assert!(
+        setting(&c, "/w", "merge.auto-merge.migrated")
+            .unwrap()
+            .contains("a lane was on")
+    );
+}
+
+/// Step 72: `sessions.profile` admits `documentalist`, and each stored role skills row but the documentalist's gains
+/// `-research` and `-cite-or-refuse` unless it lists them: what the user configured stays, and a row not stored is left to
+/// its default. A second run adds nothing.
+#[test]
+fn step_72_admits_the_documentalist_and_denies_its_two_skills_to_every_stored_role_list_additively()
+{
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..71]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0), ('/v', 0, 0);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/w', 'sessions.skills.worker', 'git-*, -lavish', 1),
+           ('/w', 'sessions.skills.lead', 'git-*', 1),
+           ('/w', 'sessions.skills.reviewer', '-research', 1),
+           ('/w', 'sessions.skills.sweeper', 'research,cite-or-refuse', 1),
+           ('/w', 'sessions.mcp.worker', 'exa', 1),
+           ('/v', 'sessions.skills.worker', '-@old', 1);",
+    )
+    .unwrap();
+    assert!(
+        c.execute(
+            "INSERT INTO sessions (workspace, name, profile, created_ts) VALUES ('/w', 'Doc', 'documentalist', 0)",
+            [],
+        )
+        .is_err(),
+        "the CHECK refuses the profile before the step"
+    );
+    migrate(&c, &MIGRATIONS[..72]).unwrap();
+    c.execute(
+        "INSERT INTO sessions (workspace, name, profile, created_ts) VALUES ('/w', 'Doc', 'documentalist', 0)",
+        [],
+    )
+    .unwrap();
+
+    let skills = |ws: &str, role: &str| setting(&c, ws, &format!("sessions.skills.{role}"));
+    assert_eq!(
+        skills("/w", "worker").as_deref(),
+        Some("git-*,-lavish,-research,-cite-or-refuse"),
+        "the user's allow and deny entries stay, the two denials follow"
+    );
+    assert_eq!(
+        skills("/w", "lead").as_deref(),
+        Some("git-*"),
+        "the Lead keeps every skill: its row is not touched"
+    );
+    assert_eq!(
+        skills("/w", "reviewer").as_deref(),
+        Some("-research,-cite-or-refuse"),
+        "an entry already there is not repeated"
+    );
+    assert_eq!(
+        skills("/w", "sweeper").as_deref(),
+        Some("research,cite-or-refuse,-research,-cite-or-refuse"),
+        "a deny entry wins over the allow the user stored"
+    );
+    assert_eq!(
+        skills("/w", "orchestrator"),
+        None,
+        "an unset row stays unset"
+    );
+    assert_eq!(skills("/w", "documentalist"), None);
+    assert_eq!(
+        setting(&c, "/w", "sessions.mcp.worker").as_deref(),
+        Some("exa"),
+        "the MCP lists are not touched"
+    );
+    assert_eq!(
+        skills("/v", "worker").as_deref(),
+        Some("-@old,-research,-cite-or-refuse")
+    );
+}
+
+/// Step 78: every `ticket_prs` row becomes a `task_links` row with its head branch, and, when a merge slot of the same
+/// task holds that pull request, the newest such slot and its base; a slot of another task links nothing.
+/// `ticket_prs` goes.
+#[test]
+fn step_78_turns_each_ticket_pull_request_into_a_task_link_carried_by_its_newest_slot() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..77]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO subjects (workspace, slug, created_ts) VALUES ('/w', 'a', 0), ('/w', 'b', 0);
+         INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts, updated_ts)
+           VALUES ('/w', 1, 'O/R', 'main', 5, 'a', 'Ann', 'h', 'cancelled', 1, 1),
+                  ('/w', 2, 'O/R', 'release', 5, 'a', 'Ann', 'h', 'merged', 2, 2),
+                  ('/w', 3, 'o/r', 'main', 7, 'b', 'Bob', 'h', 'ready', 3, 3);
+         INSERT INTO ticket_prs (workspace, slug, repo, pr, state, head_ref, how, seen_ts) VALUES
+           ('/w', 'a', 'o/r', 5, 'merged', 'feat/a', 'merge-slot', 1),
+           ('/w', 'a', 'o/r', 6, 'open', 'feat/a2', 'branch', 2),
+           ('/w', 'a', 'o/r', 7, 'open', 'x', 'marker', 3);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    let rows: Vec<String> = c
+        .prepare(
+            "SELECT slug || ' ' || repo || '#' || pr || ' ' || state || ' ' || branch || ' base=' || base || ' '
+                    || how || ' slot=' || COALESCE(slot_no, '-') FROM task_links ORDER BY pr",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            "a o/r#5 merged feat/a base=release merge-slot slot=2",
+            "a o/r#6 open feat/a2 base= branch slot=-",
+            "a o/r#7 open x base= marker slot=-",
+        ]
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM sqlite_master WHERE name = 'ticket_prs'"
+        ),
+        0
+    );
+}
+
+/// Step 79: every merge slot carries a link. An ordered slot with no pull request gets a pending one on its task's branch
+/// (else `feat/<slug>`); a live slot holding a pull request no link names gets an open one; a slot already linked, and a
+/// settled one, get nothing.
+#[test]
+fn step_79_gives_every_live_slot_its_link_pending_on_its_tasks_branch_or_open_on_its_pull_request()
+{
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..78]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO subjects (workspace, slug, branch, created_ts) VALUES ('/w', 'a', 'feat/a-work', 0), ('/w', 'b', NULL, 0);
+         INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts, updated_ts)
+           VALUES ('/w', 1, 'O/R', 'main', NULL, 'a', 'Ann', '', 'ordered', 1, 1),
+                  ('/w', 2, 'o/r', 'main', NULL, 'b', 'Bob', '', 'ordered', 2, 2),
+                  ('/w', 3, 'o/r', 'main', 7, 'b', 'Bob', 'h7', 'ready', 3, 30),
+                  ('/w', 4, 'o/r', 'main', 8, 'a', 'Ann', 'h8', 'preparing', 4, 40),
+                  ('/w', 5, 'o/r', 'main', 9, 'a', 'Ann', 'h9', 'merged', 5, 50);
+         INSERT INTO task_links (workspace, slug, repo, base, branch, pr, state, how, slot_no, seen_ts)
+           VALUES ('/w', 'a', 'o/r', 'main', 'feat/a', 8, 'open', 'branch', NULL, 4);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    let rows: Vec<String> = c
+        .prepare(
+            "SELECT slug || ' ' || repo || ' ' || state || ' ' || branch || ' pr=' || COALESCE(pr, '-') || ' slot='
+                    || COALESCE(slot_no, '-') || ' head=' || head FROM task_links ORDER BY link_id",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            "a o/r open feat/a pr=8 slot=- head=",
+            "a o/r pending feat/a-work pr=- slot=1 head=",
+            "b o/r pending feat/b pr=- slot=2 head=",
+            "b o/r open  pr=7 slot=3 head=h7",
+        ]
+    );
+}
+
+/// Step 80: an override of a ruled prompt, free text before, becomes the TOML `[header]` holding that text exactly, quotes
+/// and backslashes included; a prose or tool prompt's override is left as it was.
+#[test]
+fn step_80_wraps_a_ruled_prompts_override_as_the_header_of_a_toml_prompt() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..79]).unwrap();
+    let orchestrator = "You are {{ S }}.\n\n1. It's ''' and \"\"\" and \\n here.\n";
+    c.execute(
+        "INSERT INTO prompt_overrides (id, text, default_sha, set_ts) VALUES
+           ('orchestrator', ?1, 's', 0), ('voice', 'Plain voice.', 's', 0), ('lead-personality', 'Calm.', 's', 0)",
+        [orchestrator],
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    let text = |id: &str| -> String {
+        c.query_row(
+            "SELECT text FROM prompt_overrides WHERE id = ?",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let doc: toml::Table = toml::from_str(&text("orchestrator")).unwrap();
+    assert_eq!(doc.len(), 1, "{doc:?}");
+    assert_eq!(doc["header"]["text"].as_str(), Some(orchestrator));
+    assert_eq!(text("voice"), "Plain voice.");
+    assert_eq!(text("lead-personality"), "Calm.");
+}
+
+/// Step 81: the red checks a live slot recorded on its current head become `fail` rows of its link, a red record of an
+/// older head or of a merged slot is dropped, and the slot's and ticket's own CI columns go; an override stays.
+#[test]
+fn step_81_moves_a_live_slots_red_checks_of_its_head_onto_its_link_and_drops_the_ci_columns() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..80]).unwrap();
+    c.execute_batch(
+        r#"INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO subjects (workspace, slug, created_ts, pr_checks) VALUES ('/w', 'a', 0, 'fail');
+         INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts, updated_ts,
+                                 ci_head, ci_red, ci_pending, ci_red_since, ci_override_head, ci_override_checks)
+           VALUES ('/w', 1, 'o/r', 'main', 7, 'a', 'Ann', 'h7', 'preparing', 1, 10,
+                   'h7', '[{"name":"linux-rust","url":"https://ci/1"},{"name":"linux-web"}]', 1, 5, 'h7', '["linux-web"]'),
+                  ('/w', 2, 'o/r', 'main', 8, 'a', 'Ann', 'h8', 'ready', 1, 20, 'old', '[{"name":"x"}]', 0, 6, NULL, NULL),
+                  ('/w', 3, 'o/r', 'main', 9, 'a', 'Ann', 'h9', 'merged', 1, 30, 'h9', '[{"name":"y"}]', 0, 7, NULL, NULL),
+                  ('/w', 4, 'o/r', 'main', 10, 'a', 'Ann', 'h10', 'ready', 1, 40, 'h10', 'not json', 0, NULL, NULL, NULL);
+         INSERT INTO task_links (workspace, slug, repo, base, branch, pr, state, how, slot_no, seen_ts)
+           VALUES ('/w', 'a', 'o/r', 'main', '', 7, 'open', 'merge-slot', 1, 0),
+                  ('/w', 'a', 'o/r', 'main', '', 8, 'open', 'merge-slot', 2, 0),
+                  ('/w', 'a', 'o/r', 'main', '', 9, 'merged', 'merge-slot', 3, 0),
+                  ('/w', 'a', 'o/r', 'main', '', 10, 'open', 'merge-slot', 4, 0);"#,
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    let rows: Vec<String> = c
+        .prepare(
+            "SELECT link_id || ' ' || head || ' ' || name || ' ' || state || ' ' || url || ' ' || since
+               FROM task_link_checks ORDER BY link_id, name",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            "1 h7 linux-rust fail https://ci/1 5.0",
+            "1 h7 linux-web fail  5.0"
+        ]
+    );
+    let columns = |table: &str| -> Vec<String> {
+        c.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let slot = columns("merge_slot");
+    for gone in ["ci_head", "ci_red", "ci_pending", "ci_red_since"] {
+        assert!(!slot.iter().any(|c| c == gone), "{gone} in {slot:?}");
+    }
+    assert!(slot.iter().any(|c| c == "ci_override_checks"));
+    assert!(!columns("subjects").iter().any(|c| c == "pr_checks"));
+    assert!(columns("task_links").iter().any(|c| c == "merge_sha"));
+}
+
+/// Step 83: a recorded pull request no link names becomes a link (open on an open task, merged when a merged slot holds
+/// it in its repository, else closed); one a link already names, or a URL that is not GitHub's, adds none; one two
+/// tickets recorded goes to the newer; both columns go.
+#[test]
+fn step_83_turns_a_tickets_unlinked_pull_request_into_a_link_and_drops_pr_number_and_pr_url() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..82]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO subjects (workspace, slug, created_ts, closed_ts, pr_number, pr_url) VALUES
+           ('/w', 'open', 1, NULL, 4, 'https://github.com/O/R/pull/4'),
+           ('/w', 'merged', 2, 20, 5, 'https://github.com/o/r/pull/5'),
+           ('/w', 'closed', 3, 30, 6, 'https://github.com/o/r/pull/6#x'),
+           ('/w', 'linked', 4, NULL, 7, 'https://github.com/o/r/pull/7'),
+           ('/w', 'other', 5, NULL, 8, 'https://example.com/o/r/pull/8'),
+           ('/w', 'older', 6, NULL, 9, 'https://github.com/o/r/pull/9'),
+           ('/w', 'newer', 7, NULL, 9, 'https://github.com/o/r/pull/9');
+         INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts, updated_ts)
+           VALUES ('/w', 1, 'o/r', 'main', 5, 'merged', 'Ann', 'h', 'merged', 1, 1),
+                  ('/w', 2, 'x/y', 'main', 6, 'closed', 'Ann', 'h', 'merged', 1, 1);
+         INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts)
+           VALUES ('/w', 'linked', 'o/r', 7, 'open', 'marker', 0);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    let rows: Vec<String> = c
+        .prepare(
+            "SELECT slug || ' ' || repo || '#' || pr || ' ' || state || ' ' || how || ' ' || seen_ts
+               FROM task_links ORDER BY pr",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            "open o/r#4 open branch 1.0",
+            "merged o/r#5 merged branch 20.0",
+            "closed o/r#6 closed branch 30.0",
+            "linked o/r#7 open marker 0.0",
+            "newer o/r#9 open branch 7.0",
+        ]
+    );
+    let columns: Vec<String> = c
+        .prepare("SELECT name FROM pragma_table_info('subjects')")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    for gone in ["pr_number", "pr_url"] {
+        assert!(!columns.iter().any(|c| c == gone), "{gone} in {columns:?}");
+    }
+}
+
+/// Step 84: Les-Sherpas/oh-my-pi's links and merge rows from before the name passed to the public fork move to the
+/// deleted archive's name, still readable there, and its later ones get the fork's id, so a new #2 of the fork is no
+/// other ticket's; the archive's #1 and the fork's #1, recorded in two cases by two tasks, stay two links. Then links of
+/// one pull request spelled in two cases merge into one lowercased row (the slot-carried one kept, what the other knew
+/// filled in, merged if either was), and a link whose merge slot merged reads merged.
+#[test]
+fn step_84_moves_the_omp_archive_off_the_reused_name_merges_casing_duplicates_and_settles_merged_slots()
+ {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..83]).unwrap();
+    let before = 1_797_000_000.0_f64;
+    let after = 1_797_080_000.0_f64;
+    c.execute_batch(&format!(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO subjects (workspace, slug, created_ts) VALUES ('/w', 'old', 0), ('/w', 'pub', 0), ('/w', 'x', 0);
+         INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts, updated_ts)
+           VALUES ('/w', 1, 'Les-Sherpas/oh-my-pi', 'les-sherpas', 2, 'old', 'Ann', 'h', 'merged', {before}, {before}),
+                  ('/w', 2, 'Les-Sherpas/oh-my-pi', 'les-sherpas', 40, 'old', 'Ann', 'h', 'merged', {before}, {before}),
+                  ('/w', 3, 'Les-Sherpas/oh-my-pi', 'les-sherpas', 3, 'pub', 'Bob', 'h', 'preparing', {after}, {after}),
+                  ('/w', 4, 'O/R', 'main', 7, 'x', 'Cy', 'h', 'merged', 1, 1),
+                  ('/w', 5, 'Les-Sherpas/oh-my-pi', 'les-sherpas', 1, 'old', 'Ann', 'h', 'merged', {before}, {before}),
+                  ('/w', 6, 'Les-Sherpas/oh-my-pi', 'les-sherpas', 1, 'pub', 'Bob', 'h', 'merged', {after}, {after});
+         INSERT INTO task_links (link_id, workspace, slug, repo, base, branch, pr, state, head, how, slot_no, seen_ts)
+           VALUES (1, '/w', 'old', 'Les-Sherpas/oh-my-pi', '', 'feat/a', 2, 'merged', '', 'branch', NULL, {before}),
+                  (2, '/w', 'old', 'les-sherpas/oh-my-pi', 'les-sherpas', '', 2, 'open', 'h2', 'merge-slot', 1, {before}),
+                  (3, '/w', 'old', 'les-sherpas/oh-my-pi', '', 'feat/b', 40, 'open', '', 'branch', 2, {before}),
+                  (4, '/w', 'pub', 'les-sherpas/oh-my-pi', 'les-sherpas', 'docs/c', 3, 'open', '', 'merge-slot', 3, {after}),
+                  (5, '/w', 'x', 'O/R', '', 'feat/x', 7, 'open', '', 'branch', NULL, 1),
+                  (6, '/w', 'x', 'o/r', '', '', 7, 'open', '', 'merge-slot', 4, 1),
+                  (7, '/w', 'old', 'Les-Sherpas/oh-my-pi', '', 'feat/one', 1, 'merged', '', 'recorded', 5, {before}),
+                  (8, '/w', 'pub', 'les-sherpas/oh-my-pi', '', 'feat/pub-one', 1, 'open', '', 'merge-slot', 6, {after}),
+                  (9, '/w', 'old', 'les-sherpas/oh-my-pi', '', 'feat/six', 6, 'merged', '', 'branch', NULL, {after}),
+                  (10, '/w', 'old', 'les-sherpas/oh-my-pi-archive', '', 'feat/18', 18, 'merged', '', 'branch', NULL, {before}),
+                  (11, '/w', 'old', 'les-sherpas/oh-my-pi', '', 'feat/18', 18, 'merged', '', 'branch', NULL, {before});
+         INSERT INTO ticket_history (workspace, slug, ts, kind, tier, text, source)
+           VALUES ('/w', 'old', {before}, 'pr_opened', 'milestone', 'opened', 'pr_opened:les-sherpas/oh-my-pi:6');
+         INSERT INTO task_link_checks (workspace, link_id, head, name, state, since)
+           VALUES ('/w', 1, 'h1', 'ci', 'pass', 0), ('/w', 5, 'h5', 'ci', 'fail', 0);
+         INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, ts)
+           VALUES ('/w', 'Les-Sherpas/oh-my-pi', 40, 'h', 'Rev', 'approved', {before}),
+                  ('/w', 'Les-Sherpas/oh-my-pi', 3, 'h', 'Rev', 'approved', {after});"
+    ))
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    let rows = |sql: &str| -> Vec<String> {
+        c.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert_eq!(
+        rows(
+            "SELECT link_id || ' ' || slug || ' ' || repo || '#' || pr || ' ' || state || ' ' || branch || ' base='
+                    || base || ' slot=' || COALESCE(slot_no, '-') || ' id=' || COALESCE(repo_id, '-')
+               FROM task_links ORDER BY link_id"
+        ),
+        [
+            "2 old les-sherpas/oh-my-pi-archive#2 merged feat/a base=les-sherpas slot=1 id=1488753519",
+            "3 old les-sherpas/oh-my-pi-archive#40 merged feat/b base= slot=2 id=1488753519",
+            "4 pub les-sherpas/oh-my-pi#3 open docs/c base=les-sherpas slot=3 id=1492117122",
+            "6 x o/r#7 merged feat/x base= slot=4 id=-",
+            "7 old les-sherpas/oh-my-pi-archive#1 merged feat/one base= slot=5 id=1488753519",
+            "8 pub les-sherpas/oh-my-pi#1 merged feat/pub-one base= slot=6 id=1492117122",
+            "9 old les-sherpas/oh-my-pi-archive#6 merged feat/six base= slot=- id=1488753519",
+            "10 old les-sherpas/oh-my-pi-archive#18 merged feat/18 base= slot=- id=-",
+        ]
+    );
+    assert_eq!(
+        rows(
+            "SELECT link_id || ' ' || head || ' ' || state FROM task_link_checks ORDER BY link_id"
+        ),
+        ["2 h1 pass", "6 h5 fail"]
+    );
+    assert_eq!(
+        rows("SELECT slot_no || ' ' || repo FROM merge_slot ORDER BY slot_no"),
+        [
+            "1 Les-Sherpas/oh-my-pi-archive",
+            "2 Les-Sherpas/oh-my-pi-archive",
+            "3 Les-Sherpas/oh-my-pi",
+            "4 O/R",
+            "5 Les-Sherpas/oh-my-pi-archive",
+            "6 Les-Sherpas/oh-my-pi"
+        ]
+    );
+    assert_eq!(
+        rows("SELECT repo || '#' || pr FROM merge_reviews ORDER BY pr"),
+        ["Les-Sherpas/oh-my-pi#3", "Les-Sherpas/oh-my-pi-archive#40"]
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM task_links WHERE repo = 'les-sherpas/oh-my-pi' AND pr IN (2, 6, 18, 40)"
+        ),
+        0,
+        "no link of the archive is left under the public fork's name"
+    );
+}
+
+/// Step 85: a workspace where Chantiers ran and that never set its board keeps the board the plugin defaulted to; one
+/// that set it keeps its own, one where it never ran (and a fresh db) gets none.
+#[test]
+fn step_85_pins_the_chantiers_board_only_where_the_plugin_already_ran() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..84]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/ran', 0, 0), ('/set', 0, 0), ('/never', 0, 0);
+         INSERT INTO plugin_storage (workspace, plugin_id, key, value, updated_ts) VALUES
+           ('/ran', 'chantiers@overlord', 'board', '{}', 1),
+           ('/ran', 'chantiers@overlord', 'other', '{}', 1),
+           ('/set', 'chantiers@overlord', 'board', '{}', 1),
+           ('/never', 'journal@overlord', 'k', '{}', 1);
+         INSERT INTO settings (workspace, id, value, updated_ts)
+           VALUES ('/set', 'plugin.chantiers@overlord.board', 'acme/9', 1);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    let rows: Vec<String> = c
+        .prepare("SELECT workspace || ' ' || id || '=' || value FROM settings ORDER BY workspace")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            "/ran plugin.chantiers@overlord.board=Les-Sherpas/4",
+            "/set plugin.chantiers@overlord.board=acme/9",
+        ]
+    );
+    let fresh = enforcing();
+    migrate(&fresh, MIGRATIONS).unwrap();
+    let pinned: i64 = fresh
+        .query_row(
+            "SELECT count(*) FROM settings WHERE id LIKE 'plugin.%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pinned, 0);
+}
+
+/// Step 86: every stored `loup` principal reads `user` (the passkey, session and audit subjects, an upgrade's `by` in
+/// its row, its projector shadow and its facts, column, body and adopted row), other values untouched; a renamed
+/// passkey keeps the user handle its old subject gave it; a user's client token keeps `loup`, which a rollback reads,
+/// and the kind admits `user` beside it; `janitor_reports` goes.
+#[test]
+fn step_86_renames_the_loup_principal_to_user_and_keeps_a_renamed_passkey_s_user_handle() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..85]).unwrap();
+    c.execute_batch(
+        "INSERT INTO client_tokens (hash, kind, name, created_ts) VALUES ('u', 'loup', 'laptop', 1);
+         INSERT INTO client_tokens (hash, kind, workspace, session, created_ts) VALUES ('s', 'session', '/w', 'Ann', 1);
+         INSERT INTO web_passkeys (id, subject, passkey, sign_count, created_ts) VALUES ('k1', 'loup', '{}', 4, 1),
+                                                                                      ('k2', 'ada', '{}', 0, 2);
+         INSERT INTO web_sessions (id, subject, csrf, created_ts, expires_ts, minted_ts) VALUES ('s1', 'loup', 'x', 1, 2, 1);
+         INSERT INTO web_audit (ts, subject, verb, outcome) VALUES
+           (1, 'loup', 'todo.state', 'ok'), (2, 'web:loup', 'auth.login', 'ok'), (3, 'loup:laptop', 'x', 'ok'),
+           (4, 'session:Ann', 'x', 'ok'), (5, 'louper', 'x', 'ok');
+         INSERT INTO upgrades (id, target, by) VALUES (1, '1.0.0', 'loup'), (2, '1.0.1', 'overlordd');
+         INSERT INTO projector_token (id) VALUES (1);
+         INSERT INTO upgrade_view_shadow (id, state, columns, last_seq) VALUES
+           (1, '{\"entity\":{\"id\":1},\"removed\":false,\"row\":{\"id\":1,\"by\":\"loup\"}}', '{\"id\":1,\"by\":\"loup\"}', 3),
+           (2, '{\"entity\":{\"id\":2},\"removed\":false,\"row\":{\"id\":2,\"by\":\"overlordd\"}}', '{\"id\":2,\"by\":\"overlordd\"}', 4);
+         DELETE FROM projector_token;
+         INSERT INTO facts (workspace, subject, kind, key, observed_ts, by, body) VALUES
+           ('', '', 'upgrade.requested', 'a', 1, 'loup', '{\"id\":1,\"by\":\"loup\"}'),
+           ('', '', 'upgrade.armed', 'b', 1, 'overlordd', 'not json'),
+           ('', '', 'upgrade.adopted', 'c', 1, 'overlordd', '{\"id\":1,\"row\":{\"id\":1,\"by\":\"loup\"}}');",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    let rows = |sql: &str| -> Vec<String> {
+        c.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert_eq!(
+        rows("SELECT hash || ' ' || kind FROM client_tokens ORDER BY hash"),
+        ["s session", "u loup"]
+    );
+    assert_eq!(
+        rows(
+            "SELECT id || ' ' || subject || ' ' || coalesce(user_handle, '-') || ' ' || sign_count
+               FROM web_passkeys ORDER BY id"
+        ),
+        [
+            "k1 user 16f5551f-7013-88c6-07a9-a934dd4d9bf1 4",
+            "k2 ada - 0"
+        ]
+    );
+    assert_eq!(rows("SELECT subject FROM web_sessions"), ["user"]);
+    assert_eq!(
+        rows("SELECT subject FROM web_audit ORDER BY ts"),
+        ["user", "web:user", "user:laptop", "session:Ann", "louper"]
+    );
+    assert_eq!(
+        rows("SELECT by FROM upgrades ORDER BY id"),
+        ["user", "overlordd"]
+    );
+    assert_eq!(
+        rows("SELECT state || ' ' || columns FROM upgrade_view_shadow ORDER BY id"),
+        [
+            "{\"entity\":{\"id\":1},\"removed\":false,\"row\":{\"id\":1,\"by\":\"user\"}} {\"id\":1,\"by\":\"user\"}",
+            "{\"entity\":{\"id\":2},\"removed\":false,\"row\":{\"id\":2,\"by\":\"overlordd\"}} {\"id\":2,\"by\":\"overlordd\"}"
+        ]
+    );
+    assert_eq!(count(&c, "SELECT count(*) FROM projector_token"), 0);
+    assert_eq!(
+        rows("SELECT by || ' ' || body FROM facts ORDER BY key"),
+        [
+            "user {\"id\":1,\"by\":\"user\"}",
+            "overlordd not json",
+            "overlordd {\"id\":1,\"row\":{\"id\":1,\"by\":\"user\"}}"
+        ]
+    );
+    c.execute(
+        "INSERT INTO client_tokens (hash, kind, name, created_ts) VALUES ('next', 'user', 'phone', 2)",
+        [],
+    )
+    .unwrap();
+    assert!(
+        c.execute(
+            "INSERT INTO client_tokens (hash, kind, name, created_ts) VALUES ('x', 'agent', 'n', 2)",
+            []
+        )
+        .is_err()
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM sqlite_master WHERE name LIKE 'janitor_reports%'"
+        ),
+        0
+    );
+}
+
+/// Step 87: the amendments and the session prompts' overrides become each workspace's layer over the shipped parts. A
+/// header-only override switches every repo rule off; an amendment keeps its text, hashes and time; a global override is
+/// copied into every workspace; Voice's override and one the parser refuses stay overrides; every layer is a revision.
+#[test]
+fn step_87_turns_amendments_and_overrides_into_each_workspaces_layer() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..86]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/a', 0, 0), ('/b', 0, 0);
+         INSERT INTO rule_amendments (workspace, id, text, added, base_hash, told_hash, set_ts) VALUES
+           ('/a', 'zz-mine', 'Mine.', 1, NULL, NULL, 5),
+           ('/a', 'ask', 'Ask {{ MAIN }} only.', 0, 'h-ask', 't-ask', 6),
+           ('/a', 'gone', 'A rule no prompt reads.', 0, 'h-gone', NULL, 7);
+         INSERT INTO prompt_overrides (id, text, default_sha, set_ts) VALUES
+           ('orchestrator', '[header]\ntext = \"All mine, {{ MAIN }}.\"\n', 's', 8),
+           ('lead-personality', 'My voice.', 's', 9),
+           ('voice', 'Short.', 's', 10),
+           ('reviewer', 'not toml at all', 's', 11);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    let rows = |sql: &str| -> Vec<String> {
+        c.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM sqlite_master WHERE name = 'rule_amendments'"
+        ),
+        0
+    );
+    assert_eq!(
+        rows("SELECT id FROM prompt_overrides ORDER BY id"),
+        ["reviewer", "voice"]
+    );
+    assert_eq!(
+        rows(
+            "SELECT id || ' ' || origin || ' ' || coalesce(text, '-') || ' ' || coalesce(after, '-') || ' '
+                    || coalesce(base_hash, '-') || ' ' || coalesce(told_hash, '-') || ' ' || set_ts
+               FROM part_rules WHERE workspace = '/a' AND part = 'worker' ORDER BY id"
+        ),
+        [
+            "ask repo Ask {{ MAIN }} only. - h-ask t-ask 6.0",
+            "gone repo A rule no prompt reads. - h-gone - 7.0",
+            "zz-mine workspace Mine. - - - 5.0",
+        ]
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM part_rules WHERE workspace = '/b' AND part = 'worker'"
+        ),
+        0,
+        "amendments are their workspace's"
+    );
+    for ws in ["/a", "/b"] {
+        assert_eq!(
+            rows(&format!(
+                "SELECT block || ':' || text FROM part_blocks WHERE workspace = '{ws}' AND part = 'orchestrator' ORDER BY block"
+            )),
+            ["footer:", "header:All mine, {{ MAIN }}."]
+        );
+        assert_eq!(
+            count(
+                &c,
+                &format!(
+                    "SELECT count(*) FROM part_rules WHERE workspace = '{ws}' AND part = 'orchestrator' AND active = 1"
+                )
+            ),
+            0,
+            "the header-only override reads no repo rule"
+        );
+        assert_eq!(
+            rows(&format!(
+                "SELECT text FROM part_blocks WHERE workspace = '{ws}' AND part = 'lead-personality' AND block = 'body'"
+            )),
+            ["My voice."]
+        );
+    }
+    assert_eq!(
+        rows(
+            "SELECT workspace || ' ' || part || ' ' || rev || ' ' || by FROM part_revisions ORDER BY workspace, part"
+        ),
+        [
+            "/a lead-personality 1 migration",
+            "/a orchestrator 1 migration",
+            "/a worker 1 migration",
+            "/b lead-personality 1 migration",
+            "/b orchestrator 1 migration",
+        ]
+    );
+    let snapshot: serde_json::Value = serde_json::from_str(
+        &rows("SELECT snapshot FROM part_revisions WHERE workspace = '/a' AND part = 'worker'")[0],
+    )
+    .unwrap();
+    assert_eq!(snapshot["rules"].as_array().unwrap().len(), 3);
+}

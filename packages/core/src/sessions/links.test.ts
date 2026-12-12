@@ -1,0 +1,172 @@
+import type { LinkChecks, TaskLink } from "@overlord/api/client/types.gen";
+import { describe, expect, it } from "vitest";
+import { ciOf, linkChip, linkDetail, linksSortValue, repoName } from "./links";
+
+const NO_CHECKS: LinkChecks = { fail: [], head: null, ignored: 0, pass: 0, pending: 0 };
+
+function link(over: Partial<TaskLink> = {}): TaskLink {
+  return {
+    base: "main",
+    branch: "feat/login",
+    checks: NO_CHECKS,
+    link: 1,
+    merge_sha: null,
+    pr: 1077,
+    repo: "les-sherpas/overlord",
+    review: null,
+    slot: null,
+    slot_state: null,
+    state: "open",
+    url: "https://github.com/les-sherpas/overlord/pull/1077",
+    ...over,
+  };
+}
+
+const FAILED = { log: null, name: "ci/woodpecker", step: null, url: "https://ci/1" };
+
+describe("a link's CI verdict", () => {
+  it("is failed as soon as one check failed, whatever else passed or runs", () => {
+    expect(ciOf({ ...NO_CHECKS, fail: [FAILED], pass: 9, pending: 2 })).toBe("fail");
+  });
+
+  it("is pending while a check runs and none failed", () => {
+    expect(ciOf({ ...NO_CHECKS, pass: 9, pending: 1 })).toBe("pending");
+  });
+
+  it("is passed once checks passed and none runs or failed, and none with nothing read", () => {
+    expect(ciOf({ ...NO_CHECKS, pass: 3 })).toBe("pass");
+    expect(ciOf({ ...NO_CHECKS, ignored: 2 })).toBe("none");
+  });
+});
+
+describe("a PR column chip", () => {
+  it("names the repository by its short name and the pull request by its number, linked", () => {
+    const chip = linkChip(link());
+    expect(chip).toMatchObject({
+      label: "#1077",
+      repo: "overlord",
+      slot: null,
+      url: "https://github.com/les-sherpas/overlord/pull/1077",
+    });
+    expect(chip.words).toBe("overlord #1077 open");
+  });
+
+  it("names a pending link by its branch, and by `pending` when no branch was read", () => {
+    expect(linkChip(link({ pr: null, state: "pending", url: null })).words).toBe(
+      "overlord feat/login no pull request yet",
+    );
+    expect(linkChip(link({ branch: "", pr: null, state: "pending" })).label).toBe("pending");
+  });
+
+  it("says its slot, its review and its CI in its tooltip", () => {
+    const chip = linkChip(
+      link({
+        checks: { ...NO_CHECKS, fail: [FAILED], pass: 12, pending: 1 },
+        review: "approved (abc1234)",
+        slot: 86,
+        slot_state: "expired",
+      }),
+    );
+    expect(chip.slot).toBe("#86");
+    expect(chip.ci).toBe("fail");
+    expect(chip.words).toBe(
+      "overlord #1077 open · merge slot #86 call expired, waiting to be called again · review approved (abc1234) · CI 12 passed, 1 pending, 1 failed",
+    );
+  });
+
+  it("reads a pull request closed without merging, and a slot state it does not know as live", () => {
+    expect(linkChip(link({ state: "closed" })).words).toBe("overlord #1077 closed without merging");
+    expect(linkChip(link({ slot: 4, slot_state: "someday" as TaskLink["slot_state"] })).words).toBe(
+      "overlord #1077 open · merge slot #4 live",
+    );
+  });
+});
+
+describe("the PR column's sort", () => {
+  it("gives a task with no link no value, so it sorts last", () => {
+    expect(linksSortValue([])).toBeUndefined();
+  });
+
+  it("sorts a task by its least advanced link, then by that link's number", () => {
+    const tasks = {
+      merged: [link({ pr: 5, state: "merged" })],
+      mixed: [link({ pr: 3, state: "merged" }), link({ pr: 2000, state: "open" })],
+      open: [link({ pr: 12, state: "open" })],
+      pending: [link({ pr: null, slot: 40, state: "pending" })],
+      closed: [link({ pr: 9, state: "closed" })],
+    };
+    const order = Object.entries(tasks)
+      .toSorted(([, a], [, b]) => (linksSortValue(a) ?? 0) - (linksSortValue(b) ?? 0))
+      .map(([name]) => name);
+    expect(order).toEqual(["pending", "open", "mixed", "closed", "merged"]);
+  });
+});
+
+describe("a link in the ticket panel", () => {
+  it("lists its state, target, slot, review and counts in words", () => {
+    expect(
+      linkDetail(
+        link({
+          checks: { ...NO_CHECKS, ignored: 2, pass: 12, pending: 1 },
+          review: "waiting for a reviewer",
+          slot: 86,
+          slot_state: "ready",
+        }),
+      ),
+    ).toEqual({
+      ci: "CI 12 passed · 1 pending · 2 ignored",
+      failed: [],
+      key: 1,
+      review: "Review waiting for a reviewer",
+      slot: "Merge slot #86 granted, ready to merge",
+      state: "open",
+      target: "les-sherpas/overlord into main",
+      title: "overlord #1077",
+      url: "https://github.com/les-sherpas/overlord/pull/1077",
+    });
+  });
+
+  it("says no check was read yet, and has no slot or review while none is known", () => {
+    expect(linkDetail(link())).toMatchObject({
+      ci: "No checks read yet",
+      review: null,
+      slot: null,
+    });
+  });
+
+  it("lists every failed check with its step and its log, a check without a page unlinked", () => {
+    const detail = linkDetail(
+      link({
+        checks: {
+          ...NO_CHECKS,
+          fail: [
+            {
+              log: "error[E0308]: mismatched types\n",
+              name: "ci/woodpecker/push",
+              step: "linux-rust/test",
+              url: "https://ci/9",
+            },
+            { log: "  ", name: "lint", step: "", url: "" },
+          ],
+        },
+      }),
+    );
+    expect(detail.ci).toBe("CI 2 failed");
+    expect(detail.failed).toEqual([
+      {
+        log: "error[E0308]: mismatched types",
+        name: "ci/woodpecker/push",
+        step: "linux-rust/test",
+        url: "https://ci/9",
+      },
+      { log: null, name: "lint", step: null, url: null },
+    ]);
+  });
+});
+
+describe("a repository's short name", () => {
+  it("is the part after the owner, the whole string without one", () => {
+    expect(repoName("les-sherpas/overlord")).toBe("overlord");
+    expect(repoName("overlord")).toBe("overlord");
+  });
+});

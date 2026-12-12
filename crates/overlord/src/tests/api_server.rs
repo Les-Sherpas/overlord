@@ -1,0 +1,1849 @@
+//! overlordd's read and action API in-process, against a test db and a fake session host.
+//!
+//! Left out: `GET /sessions/:id/events streams a prompted turn from a real child` (it spawns the real
+//! supervisor on the fake the agent; the SSE join is `api_events.rs`'s, over the fake host's frames).
+
+use crate::tests::api_support;
+
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt as _;
+use std::sync::{Arc, Mutex};
+
+use crate::api::ApiDeps;
+use crate::api::token::{ensure_api_token, ensure_enroll_token};
+use crate::rpc::agent_commands::AgentCommand;
+use crate::rpc::backend::{Backend, BoxFuture, WatchStream};
+use crate::rpc::protocol::{Foreground, StatusReply};
+use crate::rpc::watch::WatchCursor;
+use crate::store::asks::{
+    Ask, AskState, add_ask, ask_of, gone_asks, keep_ask, raise_tool_ask, withdraw_ask,
+};
+use crate::store::overrides::{ModelOverride, override_of, put_override};
+use crate::store::sessions::{NewSession, add_worker, session_load};
+use crate::store::tickets::{self, NewTicket};
+use api_support::{As, FakeBackend, Fixture, KEY, T0, TOKEN, app, get, post, send, sign_in};
+use axum::Router;
+use axum::http::{Method, StatusCode};
+use overlord_node_proto::session::{
+    AskReply, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior,
+};
+
+use crate::store::workspaces::{WorkspaceFields, init_workspace};
+use overlord_core::state::StateDir;
+use overlord_core::{Error, FakeClock};
+use overlord_db::Db;
+use serde_json::{Value, json};
+
+/// A home the host knows with no child running in it.
+fn home() -> SessionStatus {
+    SessionStatus {
+        argv: Vec::new(),
+        asking: false,
+        cwd: None,
+        context: None,
+        compacting: false,
+        composer_predictions: false,
+        pid: None,
+        ready: false,
+        running: false,
+        session: None,
+        settled: None,
+    }
+}
+
+/// `encodeURIComponent`.
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+fn project() -> String {
+    format!("project={}", enc(KEY))
+}
+
+fn worker(db: &Db, key: &str, name: &str) {
+    add_worker(
+        db,
+        key,
+        NewSession {
+            name,
+            pane: None,
+            home: None,
+            brief: None,
+            model: None,
+            ..NewSession::default()
+        },
+        T0,
+    )
+    .unwrap();
+}
+
+fn ask(db: &Db, session: &str, pid: i64, request: &str, html: &str) -> i64 {
+    add_ask(
+        db,
+        &Ask {
+            session,
+            pid,
+            request,
+            html,
+        },
+        T0,
+    )
+    .unwrap()
+}
+
+/// A session file with one user line and one assistant line.
+fn session(f: &Fixture, name: &str) -> String {
+    let path = f.world.dir.path().join(name);
+    let lines = [
+        json!({
+            "id": "a1",
+            "message": { "content": "go", "role": "user" },
+            "timestamp": "2026-11-23T10:00:01Z",
+            "type": "message",
+        }),
+        json!({
+            "id": "a2",
+            "message": { "content": [{ "text": "going", "type": "text" }], "role": "assistant" },
+            "timestamp": "2026-11-23T10:00:02Z",
+            "type": "message",
+        }),
+    ];
+    let text: String = lines
+        .iter()
+        .flat_map(|l| [l.to_string(), "\n".to_owned()])
+        .collect();
+    std::fs::write(&path, text).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+/// The host knows `name`, its child as `status`.
+fn knows(f: &Fixture, name: &str, status: SessionStatus) {
+    f.rpc
+        .0
+        .lock()
+        .unwrap()
+        .children
+        .insert(name.to_owned(), Some(status));
+}
+
+async fn as_nobody(api: &Router, path: &str) -> api_support::Answer {
+    send(api, Method::GET, path, &As::Nobody, None).await
+}
+
+/// A bearer POST of a raw body.
+async fn post_raw(api: &Router, path: &str, body: &str) -> api_support::Answer {
+    send(api, Method::POST, path, &As::Bearer, Some(body)).await
+}
+
+/// The deps over the fixture with a clock the test moves.
+fn deps_on(f: &Fixture, clock: &FakeClock) -> ApiDeps {
+    let mut swarm = f.swarm(T0);
+    swarm.clock = Arc::new(clock.clone());
+    ApiDeps::new(swarm, Arc::new(f.rpc.clone()), TOKEN)
+}
+
+// ---- reads ----
+
+#[tokio::test]
+async fn tickets_returns_the_tables_rows_no_token_is_401_no_project_400() {
+    let f = Fixture::new();
+    tickets::add(
+        &f.open_db(),
+        KEY,
+        &NewTicket {
+            slug: "s1",
+            title: "s1",
+            session: Some("Ann"),
+            ..NewTicket::default()
+        },
+        T0,
+    )
+    .unwrap();
+    let api = app(f.deps_at(T0 + 1.0));
+    let ok = get(&api, &format!("/api/tickets?{}", project())).await;
+    assert_eq!(ok.status, StatusCode::OK);
+    let slugs: Vec<Value> = ok
+        .json()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["slug"].clone())
+        .collect();
+    assert_eq!(slugs, vec![json!("s1")]);
+    let path = format!("/api/tickets?{}", project());
+    assert_eq!(
+        as_nobody(&api, &path).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let wrong = send(
+        &api,
+        Method::GET,
+        &path,
+        &As::Header("Bearer nope".into()),
+        None,
+    )
+    .await;
+    assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        get(&api, "/api/tickets").await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        get(&api, "/api/nothing").await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn workspaces_lists_every_workspaces_key_and_name_needing_no_project() {
+    let f = Fixture::new();
+    init_workspace(
+        &f.open_db(),
+        "/other",
+        "Q2",
+        T0,
+        &WorkspaceFields {
+            name: Some("Other"),
+            ..WorkspaceFields::default()
+        },
+    )
+    .unwrap();
+    let api = app(f.deps());
+    let listed = get(&api, "/api/workspaces").await;
+    assert_eq!(listed.status, StatusCode::OK);
+    assert_eq!(
+        listed.json(),
+        json!([{ "key": "/other", "name": "Other" }, { "key": KEY, "name": null }])
+    );
+    assert_eq!(
+        as_nobody(&api, "/api/workspaces").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn serves_the_api_only_under_api() {
+    let f = Fixture::new();
+    let api = app(f.deps());
+    assert_eq!(
+        get(&api, &format!("/tickets?{}", project())).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let missing = get(&api, "/api/nope").await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing.json(), json!({ "error": "no such route" }));
+    assert_eq!(
+        as_nobody(&api, "/api/nope").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn snapshot_is_the_panel_read_plus_dismissals() {
+    let f = Fixture::new();
+    let api = app(f.deps_at(T0 + 1.0));
+    let snap = get(&api, &format!("/api/snapshot?{}", project()))
+        .await
+        .json();
+    let mut keys: Vec<&str> = snap
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    let mut want = vec![
+        "asks",
+        "coordinators",
+        "crons",
+        "dismissed",
+        "host_alerts",
+        "interval",
+        "main_now",
+        "researchers",
+        "sections",
+        "status",
+        "table",
+        "usage_reset",
+        "vigie",
+        "vocab",
+    ];
+    want.sort_unstable();
+    assert_eq!(keys, want);
+}
+
+#[tokio::test]
+async fn the_todos_section_shows_only_while_vigie_is_on_and_the_user_has_not_switched_it_off() {
+    let f = Fixture::new();
+    let mut deps = f.deps_at(T0 + 1.0);
+    deps.web = Some(Fixture::web(true));
+    let user = As::Session(sign_in(&f.open_db(), T0));
+    let api = app(deps);
+    let todos = |api: &Router| {
+        let api = api.clone();
+        async move {
+            let snapshot = get(&api, &format!("/api/snapshot?{}", project()))
+                .await
+                .json();
+            (
+                snapshot["sections"]["todos"].clone(),
+                snapshot["vigie"].clone(),
+            )
+        }
+    };
+    assert_eq!(
+        todos(&api).await,
+        (json!(false), json!(false)),
+        "Vigie is off"
+    );
+    let _fake = f.vigie();
+    assert_eq!(todos(&api).await, (json!(true), json!(true)), "Vigie is on");
+    let off = send(
+        &api,
+        Method::PUT,
+        &format!("/api/settings/panel.section.todos?{}", project()),
+        &user,
+        Some(&json!({"value": "off"}).to_string()),
+    )
+    .await;
+    assert_eq!(off.status, StatusCode::OK, "{}", off.text);
+    assert_eq!(
+        todos(&api).await,
+        (json!(false), json!(true)),
+        "the user switched it off"
+    );
+}
+
+#[tokio::test]
+async fn agent_counts_cover_every_workspace_s_sessions_their_live_agents_and_subagents() {
+    let f = Fixture::new();
+    init_workspace(
+        &f.open_db(),
+        "/other",
+        "Q2",
+        T0,
+        &WorkspaceFields::default(),
+    )
+    .unwrap();
+    // Lead, Ann and Bob in the base workspace, Q2 in the other; `Gone` runs outside every roster.
+    f.rpc.0.lock().unwrap().live_agents = BTreeMap::from([
+        ("Lead".to_owned(), Some(2)),
+        ("Q2".to_owned(), Some(1)),
+        ("Gone".to_owned(), Some(7)),
+    ]);
+    let api = app(f.deps());
+    let path = format!("/api/agent-counts?{}", project());
+    let counts = get(&api, &path).await;
+    assert_eq!(counts.status, StatusCode::OK, "{}", counts.text);
+    assert_eq!(
+        counts.json(),
+        json!({"sessions": 4, "agents": 2, "subagents": 3})
+    );
+    f.rpc
+        .0
+        .lock()
+        .unwrap()
+        .live_agents
+        .insert("Ann".to_owned(), None);
+    assert_eq!(
+        get(&api, &path).await.json(),
+        json!({"sessions": 4, "agents": 3, "subagents": null})
+    );
+    assert_eq!(
+        as_nobody(&api, &path).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn usage_status_relays_mimics_cut_status_and_none_when_no_mimic_answers() {
+    let f = Fixture::new();
+    let clock = FakeClock::new(T0);
+    let path = format!("/api/usage/status?{}", project());
+    // The world's home holds no Mimic control file: no Mimic on this host.
+    let api = app(deps_on(&f, &clock));
+    let none = get(&api, &path).await;
+    assert_eq!(none.status, StatusCode::OK);
+    assert_eq!(
+        none.json(),
+        json!({ "at": 1_800_000_000_000_i64, "status": null })
+    );
+    assert_eq!(
+        as_nobody(&api, &path).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        get(&api, "/api/usage/status").await.status,
+        StatusCode::BAD_REQUEST
+    );
+    // Mimic answering: its status cut to `Status`, its API key never past it.
+    let mut deps = deps_on(&f, &clock);
+    deps.seams.reads.mimic = Some(Arc::new(Mimic(Some(json!({
+        "proxyRunning": true,
+        "apiKey": "sk-local-secret",
+        "poolLocked": false,
+        "usage": null,
+    })))));
+    assert_eq!(
+        get(&app(deps), &path).await.json(),
+        json!({
+            "at": 1_800_000_000_000_i64,
+            "status": { "proxyRunning": true, "poolLocked": false, "usage": null },
+        })
+    );
+}
+
+/// Mimic answering with `status`, or not answering at all.
+#[derive(Debug)]
+struct Mimic(Option<Value>);
+
+impl crate::usage::status::MimicRead for Mimic {
+    fn read(&self) -> crate::usage::status::BoxFuture<'_, Option<crate::usage::status::Status>> {
+        let answer = self
+            .0
+            .as_ref()
+            .and_then(crate::usage::status::Status::parse);
+        Box::pin(async move { answer })
+    }
+}
+
+#[tokio::test]
+async fn mimic_says_where_it_is_whether_it_answers_and_what_it_serves() {
+    let f = Fixture::new();
+    let clock = FakeClock::new(T0);
+    let path = format!("/api/mimic?{}", project());
+    let none = get(&app(deps_on(&f, &clock)), &path).await.json();
+    assert_eq!(
+        (&none["status"], &none["models"], &none["checkedAt"]),
+        (
+            &json!("not-configured"),
+            &json!([]),
+            &json!(1_800_000_000_000_i64)
+        )
+    );
+    assert!(none.get("delegated").is_none() && none.get("tier").is_none());
+    let fake =
+        overlord_testkit::fake_anthropic::FakeAnthropic::start(&overlord_core::Env::for_tests());
+    fake.set_models(&["auto", "claude-sonnet-5-5"], 10);
+    let dir = tempfile::tempdir().unwrap();
+    let mut deps = deps_on(&f, &clock);
+    deps.env = fake.mimic_env(dir.path());
+    deps.seams.reads.mimic = Some(Arc::new(Mimic(Some(
+        json!({ "proxyRunning": true, "poolLocked": true }),
+    ))));
+    let running = get(&app(deps), &path).await.json();
+    assert_eq!(
+        (
+            &running["status"],
+            &running["url"],
+            &running["models"],
+            &running["poolLocked"]
+        ),
+        (
+            &json!("running"),
+            &json!(fake.url()),
+            &json!(["auto", "claude-sonnet-5-5"]),
+            &json!(true)
+        )
+    );
+    fake.require_key("another-key-1");
+    let mut deps = deps_on(&f, &clock);
+    deps.env = fake.mimic_env(dir.path());
+    let refused = get(&app(deps), &path).await.json();
+    assert_eq!(refused["status"], "unreachable");
+    assert!(
+        refused["detail"]
+            .as_str()
+            .unwrap()
+            .contains("refused its key"),
+        "{refused}"
+    );
+    // A key file that is no key is a fault to show, not "not configured".
+    let mut deps = deps_on(&f, &clock);
+    deps.env = fake.mimic_env(dir.path());
+    std::fs::write(dir.path().join("state/mimic-key"), "two words\n").unwrap();
+    let broken = get(&app(deps), &path).await.json();
+    assert_eq!(broken["status"], "unreachable");
+    let detail = broken["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("does not hold a Mimic key") && !detail.contains("two words"),
+        "{broken}"
+    );
+    assert_eq!(
+        get(&app(deps_on(&f, &clock)), "/api/mimic").await.status,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn an_rpc_sessions_status_comes_from_the_host_its_transcript_from_its_live_session() {
+    let f = Fixture::new();
+    let db = f.open_db();
+    worker(&db, KEY, "Cid");
+    worker(&db, KEY, "Dee");
+    let file = session(&f, "cid.jsonl");
+    let child = SessionStatus {
+        argv: Vec::new(),
+        asking: false,
+        cwd: None,
+        context: None,
+        compacting: false,
+        composer_predictions: false,
+        pid: Some(7),
+        ready: true,
+        running: true,
+        session: Some(file.clone()),
+        settled: Some(false),
+    };
+    // A child holding a form is unsettled, yet waits on its answer: blocked, not working.
+    let asking = SessionStatus {
+        asking: true,
+        pid: Some(8),
+        ..child.clone()
+    };
+    knows(&f, "Cid", child);
+    knows(&f, "Dee", asking);
+    let api = app(f.deps());
+    assert_eq!(
+        get(&api, "/api/sessions/Dee/status").await.json()["working"],
+        json!(false)
+    );
+    let status = get(&api, "/api/sessions/Cid/status").await.json();
+    assert_eq!(status["session"], json!("Cid"));
+    assert_eq!(status["ready"], json!(true));
+    assert_eq!(status["profile"], json!("worker"));
+    assert_eq!(status["main"], json!(false));
+    assert_eq!(status["session_file"], json!(file));
+    assert_eq!(status["working"], json!(true));
+    let t = get(&api, "/api/sessions/Cid/transcript").await.json();
+    let entries: Vec<(Value, Value)> = t["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["role"].clone(), e["text"].clone()))
+        .collect();
+    assert_eq!(
+        entries,
+        vec![
+            (json!("user"), json!("go")),
+            (json!("assistant"), json!("going"))
+        ]
+    );
+    let next = t["next"].as_str().unwrap();
+    let again = get(
+        &api,
+        &format!("/api/sessions/Cid/transcript?after={}", enc(next)),
+    )
+    .await
+    .json();
+    assert_eq!(again["entries"], json!([]));
+    assert_eq!(
+        get(&api, "/api/sessions/Cid/transcript?after=junk")
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn a_home_with_no_running_child_reads_not_running_with_no_session_and_no_working_state() {
+    let f = Fixture::new();
+    knows(&f, "Ann", home());
+    let api = app(f.deps());
+    let status = get(&api, "/api/sessions/Ann/status").await.json();
+    assert_eq!(status["running"], json!(false));
+    assert_eq!(status["session_file"], Value::Null);
+    assert_eq!(status["working"], Value::Null);
+}
+
+#[tokio::test]
+async fn an_unknown_session_a_session_overlordd_does_not_run_and_one_with_no_session_are_404() {
+    let f = Fixture::new();
+    worker(&f.open_db(), KEY, "Cid");
+    let api = app(f.deps());
+    for path in [
+        "/api/sessions/Nobody/status",
+        "/api/sessions/Cid/status",
+        "/api/sessions/Bob/transcript",
+    ] {
+        assert_eq!(
+            get(&api, path).await.status,
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_route_is_404_behind_the_bearer() {
+    let f = Fixture::new();
+    let api = app(f.deps());
+    let res = get(&api, "/api/nope").await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    assert_eq!(res.error(), "no such route");
+}
+
+/// The sessions list names the main session first, by its profile and flag; the old `/api/agents` is no route.
+#[tokio::test]
+async fn the_sessions_list_starts_with_the_main_session_and_api_sessions_is_gone() {
+    let f = Fixture::new();
+    worker(&f.open_db(), KEY, "Cid");
+    knows(&f, "Lead", home());
+    let api = app(f.deps());
+    assert_eq!(
+        get(&api, &format!("/api/agents?{}", project()))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let list = get(&api, &format!("/api/sessions?{}", project()))
+        .await
+        .json();
+    let first = &list[0];
+    assert_eq!(
+        (&first["session"], &first["main"], &first["profile"]),
+        (&json!("Lead"), &json!(true), &json!("lead"))
+    );
+    let cid = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session"] == "Cid")
+        .unwrap();
+    assert_eq!(
+        (&cid["main"], &cid["profile"]),
+        (&json!(false), &json!("worker"))
+    );
+}
+
+// ---- actions ----
+
+/// One `web_audit` row as an action sets it, oldest first.
+#[derive(Debug, PartialEq)]
+struct Row {
+    verb: String,
+    outcome: String,
+    detail: Option<String>,
+    ip: Option<String>,
+    subject: Option<String>,
+    target: Option<String>,
+}
+
+fn audit(f: &Fixture) -> Vec<Row> {
+    let db = f.open_db();
+    let mut stmt = db
+        .conn()
+        .prepare("SELECT verb, outcome, detail, ip, subject, target FROM web_audit ORDER BY id")
+        .unwrap();
+    stmt.query_map([], |r| {
+        Ok(Row {
+            verb: r.get(0)?,
+            outcome: r.get(1)?,
+            detail: r.get(2)?,
+            ip: r.get(3)?,
+            subject: r.get(4)?,
+            target: r.get(5)?,
+        })
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
+fn verbs(f: &Fixture) -> Vec<(String, String)> {
+    audit(f).into_iter().map(|r| (r.verb, r.outcome)).collect()
+}
+
+fn pair(verb: &str, outcome: &str) -> (String, String) {
+    (verb.to_owned(), outcome.to_owned())
+}
+
+#[tokio::test]
+async fn steer_steers_an_rpc_child_with_one_audit_row() {
+    let f = Fixture::new();
+    worker(&f.open_db(), KEY, "Cid");
+    let api = app(f.deps());
+    let res = post(
+        &api,
+        "/api/sessions/Cid/steer",
+        &json!({ "text": "take the left branch" }),
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(
+        f.rpc.calls(),
+        vec![json!(["steer", "Cid", "take the left branch", []])]
+    );
+    assert_eq!(
+        audit(&f),
+        vec![Row {
+            verb: "session.steer".into(),
+            outcome: "ok".into(),
+            detail: Some("take the left branch".into()),
+            ip: Some("127.0.0.1".into()),
+            subject: Some("api".into()),
+            target: Some("Cid".into()),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn steers_any_known_session_refuses_empty_text_400_unknown_session_404_no_token_401() {
+    let f = Fixture::new();
+    let api = app(f.deps());
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    assert_eq!(
+        post(&api, "/api/sessions/Ann/steer", &json!({ "text": "go" }))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let image_only = json!({ "images": [{ "data": png, "mimeType": "image/png", "type": "image" }], "text": "" });
+    assert_eq!(
+        post(&api, "/api/sessions/Ann/steer", &image_only)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let empty = post(&api, "/api/sessions/Ann/steer", &json!({ "text": "  " })).await;
+    assert_eq!(empty.status, StatusCode::BAD_REQUEST);
+    assert!(
+        empty
+            .text
+            .contains("a prompt needs text or at least one image"),
+        "{}",
+        empty.text
+    );
+    assert_eq!(
+        post_raw(&api, "/api/sessions/Ann/steer", "not json")
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post(&api, "/api/sessions/Nobody/abort", &json!({}))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let anon = send(
+        &api,
+        Method::POST,
+        "/api/sessions/Ann/steer",
+        &As::Nobody,
+        Some(&json!({ "text": "go" }).to_string()),
+    )
+    .await;
+    assert_eq!(anon.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        f.rpc.calls(),
+        vec![
+            json!(["steer", "Ann", "go", []]),
+            json!([
+                "steer",
+                "Ann",
+                "",
+                [{ "type": "image", "data": png, "mimeType": "image/png" }]
+            ]),
+        ]
+    );
+    let rows: Vec<(String, String, Option<String>)> = audit(&f)
+        .into_iter()
+        .map(|r| (r.verb, r.outcome, r.detail))
+        .collect();
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    let ok_rows: Vec<(&str, &str, Option<&str>)> = rows[..2]
+        .iter()
+        .map(|(v, o, d)| (v.as_str(), o.as_str(), d.as_deref()))
+        .collect();
+    assert_eq!(
+        ok_rows,
+        vec![
+            ("session.steer", "ok", Some("go")),
+            ("session.steer", "ok", Some("(+1 image)")),
+        ]
+    );
+    for (i, verb) in [
+        (2, "session.steer"),
+        (3, "session.steer"),
+        (4, "session.abort"),
+    ] {
+        assert_eq!((rows[i].0.as_str(), rows[i].1.as_str()), (verb, "refused"));
+        assert!(rows[i].2.is_some(), "{rows:?}");
+    }
+}
+
+#[tokio::test]
+async fn abort_aborts_the_childs_turn() {
+    let f = Fixture::new();
+    worker(&f.open_db(), KEY, "Cid");
+    let api = app(f.deps());
+    assert_eq!(
+        post(&api, "/api/sessions/Cid/abort", &json!({}))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(f.rpc.calls(), vec![json!(["abort", "Cid"])]);
+}
+
+#[tokio::test]
+async fn deliver_queued_takes_the_message_out_then_aborts_and_prompts_it() {
+    let f = Fixture::new();
+    worker(&f.open_db(), KEY, "Cid");
+    {
+        let mut state = f.rpc.0.lock().unwrap();
+        state.commands.insert(
+            "remove_queued_message".to_owned(),
+            json!({
+                "removed": true,
+                "images": [{ "type": "image", "data": "aGk=", "mimeType": "image/png" }],
+            }),
+        );
+        state
+            .commands
+            .insert("abort_and_prompt".to_owned(), json!({}));
+    }
+    let api = app(f.deps());
+    let sent = post(
+        &api,
+        "/api/sessions/Cid/queued/deliver",
+        &json!({ "message": "use the https remote", "queue": "steering" }),
+    )
+    .await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text);
+    assert_eq!(sent.json(), json!({ "session": "Cid", "delivered": true }));
+    assert_eq!(
+        f.rpc.calls(),
+        vec![
+            json!([
+                "command",
+                "Cid",
+                {
+                    "message": "use the https remote",
+                    "queue": "steering",
+                    "type": "remove_queued_message",
+                }
+            ]),
+            json!([
+                "command",
+                "Cid",
+                {
+                    "images": [{ "type": "image", "data": "aGk=", "mimeType": "image/png" }],
+                    "message": "use the https remote",
+                    "type": "abort_and_prompt",
+                }
+            ]),
+        ]
+    );
+    let rows: Vec<(String, String, Option<String>)> = audit(&f)
+        .into_iter()
+        .map(|r| (r.verb, r.outcome, r.detail))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![(
+            "session.queued.deliver".to_owned(),
+            "ok".to_owned(),
+            Some("use the https remote".to_owned())
+        )]
+    );
+}
+
+#[tokio::test]
+async fn deliver_queued_refuses_a_message_the_turn_already_took_and_leaves_the_turn_alone() {
+    let f = Fixture::new();
+    worker(&f.open_db(), KEY, "Cid");
+    f.rpc.0.lock().unwrap().commands.insert(
+        "remove_queued_message".to_owned(),
+        json!({ "removed": false }),
+    );
+    let api = app(f.deps());
+    let refused = post(
+        &api,
+        "/api/sessions/Cid/queued/deliver",
+        &json!({ "message": "use the https remote", "queue": "followUp" }),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert!(
+        refused.text.contains("the turn already took it"),
+        "{}",
+        refused.text
+    );
+    assert_eq!(
+        f.rpc.calls(),
+        vec![json!([
+            "command",
+            "Cid",
+            {
+                "message": "use the https remote",
+                "queue": "followUp",
+                "type": "remove_queued_message",
+            }
+        ])]
+    );
+}
+
+#[tokio::test]
+async fn remove_queued_takes_the_message_out_of_either_queue_and_says_whether_it_was_there() {
+    let f = Fixture::new();
+    worker(&f.open_db(), KEY, "Cid");
+    {
+        let mut state = f.rpc.0.lock().unwrap();
+        state.commands.insert(
+            "remove_queued_message".to_owned(),
+            json!({ "removed": true }),
+        );
+    }
+    let api = app(f.deps());
+    let removed = post(
+        &api,
+        "/api/sessions/Cid/queued/remove",
+        &json!({ "message": "and then rebase", "queue": "followUp" }),
+    )
+    .await;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.text);
+    assert_eq!(removed.json(), json!({ "session": "Cid", "removed": true }));
+    assert_eq!(
+        f.rpc.calls(),
+        vec![json!([
+            "command",
+            "Cid",
+            {
+                "message": "and then rebase",
+                "queue": "followUp",
+                "type": "remove_queued_message",
+            }
+        ])]
+    );
+    assert_eq!(
+        post(
+            &api,
+            "/api/sessions/Cid/queued/remove",
+            &json!({ "message": "x", "queue": "later" })
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post(
+            &api,
+            "/api/sessions/Cid/queued/remove",
+            &json!({ "message": "", "queue": "steering" })
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post(
+            &api,
+            "/api/sessions/Nobody/queued/deliver",
+            &json!({ "message": "x", "queue": "steering" })
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn prompt_passes_the_message_and_its_streaming_behaviour_one_audit_row_each() {
+    let f = Fixture::new();
+    worker(&f.open_db(), KEY, "Cid");
+    let api = app(f.deps());
+    assert_eq!(
+        post(
+            &api,
+            "/api/sessions/Cid/prompt",
+            &json!({ "message": "look at the tests" })
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    let queued = post(
+        &api,
+        "/api/sessions/Cid/prompt",
+        &json!({ "message": "and the docs", "streamingBehavior": "followUp" }),
+    )
+    .await;
+    assert_eq!(queued.status, StatusCode::OK);
+    assert_eq!(queued.json(), json!({ "session": "Cid", "prompted": true }));
+    assert_eq!(
+        post(
+            &api,
+            "/api/sessions/Cid/prompt",
+            &json!({ "message": "x", "streamingBehavior": "later" })
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        f.rpc.calls(),
+        vec![
+            json!(["prompt", "Cid", "look at the tests", null, []]),
+            json!(["prompt", "Cid", "and the docs", "followUp", []]),
+        ]
+    );
+    let rows = audit(&f);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        (
+            rows[0].verb.as_str(),
+            rows[0].outcome.as_str(),
+            rows[0].detail.as_deref()
+        ),
+        ("session.prompt", "ok", Some("look at the tests"))
+    );
+    assert_eq!(
+        (
+            rows[1].verb.as_str(),
+            rows[1].outcome.as_str(),
+            rows[1].detail.as_deref()
+        ),
+        ("session.prompt", "ok", Some("followUp: and the docs"))
+    );
+    assert_eq!(
+        (rows[2].verb.as_str(), rows[2].outcome.as_str()),
+        ("session.prompt", "refused")
+    );
+    assert!(
+        rows[2]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("streamingBehavior"),
+        "{:?}",
+        rows[2].detail
+    );
+}
+
+#[tokio::test]
+async fn a_session_write_names_its_workspace_with_project_without_it_a_shared_name_is_409() {
+    let f = Fixture::new();
+    let other = "/test/other";
+    let db = f.open_db();
+    init_workspace(
+        &db,
+        other,
+        "Other",
+        T0,
+        &WorkspaceFields {
+            ..WorkspaceFields::default()
+        },
+    )
+    .unwrap();
+    worker(&db, KEY, "Cid");
+    worker(&db, other, "Cid");
+    let api = app(f.deps());
+    let there = format!("project={}", enc(other));
+    let model = json!({ "modelId": "one", "provider": "fake" });
+    let writes = [
+        ("prompt", json!({ "message": "go" })),
+        ("steer", json!({ "text": "now" })),
+        ("abort", json!({})),
+        ("model", model),
+    ];
+    for (path, body) in &writes {
+        let res = post(&api, &format!("/api/sessions/Cid/{path}?{there}"), body).await;
+        assert_eq!(res.status, StatusCode::OK, "{path}: {}", res.text);
+    }
+    assert_eq!(
+        session_load(&db, other, "Cid", T0)
+            .unwrap()
+            .model
+            .as_deref(),
+        Some("fake/one")
+    );
+    assert_ne!(
+        session_load(&db, KEY, "Cid", T0).unwrap().model.as_deref(),
+        Some("fake/one")
+    );
+    for (path, body) in &writes {
+        let refused = post(&api, &format!("/api/sessions/Cid/{path}"), body).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{path}");
+        assert!(
+            refused.text.contains("name the project"),
+            "{}",
+            refused.text
+        );
+    }
+    assert_eq!(
+        f.rpc.calls(),
+        vec![
+            json!(["prompt", "Cid", "go", null, []]),
+            json!(["steer", "Cid", "now", []]),
+            json!(["abort", "Cid"]),
+            json!(["set_model", "Cid", "fake/one", null]),
+        ]
+    );
+}
+
+/// A whole selector, as the panel's "back to its own model" sends the provider fallback's, sets the model and drops
+/// the override the fallback recorded: a model set by hand is permanent.
+#[tokio::test]
+async fn a_model_given_as_a_whole_selector_sets_it_and_ends_the_provider_fallback() {
+    let f = Fixture::new();
+    let db = f.open_db();
+    worker(&db, KEY, "Ann");
+    put_override(
+        &db,
+        KEY,
+        &ModelOverride {
+            session: "Ann".to_owned(),
+            slug: Some("s1".to_owned()),
+            configured: Some("fake/own".to_owned()),
+            back: "fake/own".to_owned(),
+            model: "fake/fallback".to_owned(),
+            reason: "refusal: blocked".to_owned(),
+            since: T0,
+        },
+    )
+    .unwrap();
+    let api = app(f.deps());
+    let res = post(
+        &api,
+        &format!("/api/sessions/Ann/model?project={}", enc(KEY)),
+        &json!({ "model": "fake/one:high" }),
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text);
+    assert_eq!(
+        res.json(),
+        json!({ "session": "Ann", "model": "fake/one:high" })
+    );
+    assert_eq!(
+        session_load(&db, KEY, "Ann", T0).unwrap().model.as_deref(),
+        Some("fake/one:high")
+    );
+    assert!(override_of(&db, KEY, "Ann").unwrap().is_none());
+    assert_eq!(
+        f.rpc.calls(),
+        vec![json!(["set_model", "Ann", "fake/one", "high"])]
+    );
+}
+
+#[tokio::test]
+async fn prompts_any_known_session_events_need_the_token_and_a_valid_cursor() {
+    let f = Fixture::new();
+    let api = app(f.deps());
+    let prompt = post(
+        &api,
+        "/api/sessions/Ann/prompt",
+        &json!({ "message": "go" }),
+    )
+    .await;
+    assert_eq!(prompt.status, StatusCode::OK);
+    assert_eq!(prompt.json(), json!({ "session": "Ann", "prompted": true }));
+    assert_eq!(
+        post(
+            &api,
+            "/api/sessions/Nobody/prompt",
+            &json!({ "message": "go" })
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        as_nobody(&api, "/api/sessions/Ann/events").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        get(&api, "/api/sessions/Ann/events?after=bogus")
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        get(&api, "/api/sessions/Nobody/events").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        f.rpc.calls(),
+        vec![json!(["prompt", "Ann", "go", null, []])]
+    );
+    assert_eq!(
+        verbs(&f),
+        vec![
+            pair("session.prompt", "ok"),
+            pair("session.prompt", "refused")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn refuses_the_bearers_writes_aimed_at_a_workspaces_main_session_403_before_any_reaches_it() {
+    let f = Fixture::new();
+    let id = ask(&f.open_db(), "Lead", 7, "ui-q", "<form></form>");
+    let api = app(f.deps());
+    let refused = [
+        post(
+            &api,
+            "/api/sessions/Lead/prompt",
+            &json!({ "message": "dispatch my ticket" }),
+        )
+        .await,
+        post(
+            &api,
+            "/api/sessions/Lead/steer",
+            &json!({ "text": "dispatch my ticket" }),
+        )
+        .await,
+        post(&api, "/api/sessions/Lead/abort", &json!({})).await,
+        post(
+            &api,
+            "/api/sessions/Lead/queued/deliver",
+            &json!({ "message": "dispatch my ticket", "queue": "steering" }),
+        )
+        .await,
+        post(
+            &api,
+            "/api/sessions/Lead/queued/remove",
+            &json!({ "message": "dispatch my ticket", "queue": "steering" }),
+        )
+        .await,
+        post(
+            &api,
+            &format!("/api/asks/{id}/answer"),
+            &json!({ "data": { "a": "yes" } }),
+        )
+        .await,
+        post(
+            &api,
+            "/api/sessions/Lead/model",
+            &json!({ "modelId": "one", "provider": "fake" }),
+        )
+        .await,
+    ];
+    assert!(
+        refused.iter().all(|r| r.status == StatusCode::FORBIDDEN),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused[0].json(),
+        json!({ "error": "the main session takes prompts from the user's web session only" })
+    );
+    assert_eq!(f.rpc.calls(), Vec::<Value>::new());
+    assert_eq!(
+        ask_of(&f.open_db(), id).unwrap().unwrap().state,
+        AskState::Pending
+    );
+    assert_eq!(
+        verbs(&f),
+        vec![
+            pair("session.prompt", "refused"),
+            pair("session.steer", "refused"),
+            pair("session.abort", "refused"),
+            pair("session.queued.deliver", "refused"),
+            pair("session.queued.remove", "refused"),
+            pair("ask.answer", "refused"),
+            pair("session.model", "refused"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn lets_the_users_web_session_prompt_steer_and_abort_the_main_session() {
+    let f = Fixture::new();
+    let now = T0 + 10.0;
+    let mut deps = f.deps_at(now);
+    deps.web = Some(Fixture::web(true));
+    let api = app(deps);
+    let browser = As::Session(sign_in(&f.open_db(), now));
+    for (path, body) in [
+        ("prompt", json!({ "message": "go" })),
+        ("steer", json!({ "text": "left" })),
+        ("abort", json!({})),
+    ] {
+        let res = send(
+            &api,
+            Method::POST,
+            &format!("/api/sessions/Lead/{path}"),
+            &browser,
+            Some(&body.to_string()),
+        )
+        .await;
+        assert_eq!(res.status, StatusCode::OK, "{path}: {}", res.text);
+    }
+    assert_eq!(
+        f.rpc.calls(),
+        vec![
+            json!(["prompt", "Lead", "go", null, []]),
+            json!(["steer", "Lead", "left", []]),
+            json!(["abort", "Lead"]),
+        ]
+    );
+}
+
+/// The main session's own `ask` returned at once: the user's answer reaches her as a message (steered into her turn, or starting
+/// one), opening with the ask's marker, his answers as he read them, then the data; a dismissal says so. A message that
+/// never reached her leaves the ask pending, to send again. Her child's exit leaves it pending too.
+#[tokio::test]
+async fn the_users_answer_to_the_main_sessions_ask_reaches_it_as_a_message_and_a_lost_one_can_be_sent_again()
+ {
+    let f = Fixture::new();
+    let now = T0 + 10.0;
+    let html = "<form><input type=\"radio\" name=\"go\" value=\"now\"></form>";
+    let id = raise_tool_ask(&f.open_db(), "Lead", "toolu_1", html, T0).unwrap();
+    // The tool retried with the same call: the same row.
+    assert_eq!(
+        raise_tool_ask(&f.open_db(), "Lead", "toolu_1", html, T0).unwrap(),
+        id
+    );
+    gone_asks(&f.open_db(), T0, Some(("Lead", 0))).unwrap();
+    gone_asks(&f.open_db(), T0, None).unwrap();
+    let mut deps = f.deps_at(now);
+    deps.web = Some(Fixture::web(true));
+    let api = app(deps);
+    let snap = get(&api, &format!("/api/snapshot?{}", project()))
+        .await
+        .json();
+    assert_eq!(
+        snap["asks"],
+        json!([{ "session": "Lead", "call": "toolu_1", "created": "2027-01-15T08:00:00Z", "html": html, "id": id }])
+    );
+    let browser = As::Session(sign_in(&f.open_db(), now));
+    let answer = |body: Value| {
+        let api = api.clone();
+        let browser = browser.clone();
+        async move {
+            send(
+                &api,
+                Method::POST,
+                &format!("/api/asks/{id}/answer"),
+                &browser,
+                Some(&body.to_string()),
+            )
+            .await
+        }
+    };
+    f.rpc
+        .0
+        .lock()
+        .unwrap()
+        .refuse
+        .insert("steer".into(), "rpc Lead is not running".into());
+    let lost =
+        answer(json!({ "data": { "go": "now", "ok": true }, "lines": "- Deploy: Now" })).await;
+    assert!(!lost.status.is_success(), "{}", lost.text);
+    assert_eq!(
+        ask_of(&f.open_db(), id).unwrap().unwrap().state,
+        AskState::Pending
+    );
+    f.rpc.0.lock().unwrap().refuse.clear();
+    let res =
+        answer(json!({ "data": { "go": "now", "ok": true }, "lines": "- Deploy: Now" })).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text);
+    assert_eq!(res.json(), json!({ "id": id, "state": "answered" }));
+    let said = "[ask toolu_1] the user answered your ask:\n- Deploy: Now\n\n```json\n{\n  \"go\": \"now\",\n  \"ok\": true\n}\n```";
+    assert_eq!(
+        f.rpc.calls().last().cloned(),
+        Some(json!(["steer", "Lead", said, []]))
+    );
+    assert_eq!(
+        answer(json!({ "cancelled": true })).await.status,
+        StatusCode::CONFLICT
+    );
+
+    let dismissed = raise_tool_ask(&f.open_db(), "Lead", "toolu_2", html, T0).unwrap();
+    let res = send(
+        &api,
+        Method::POST,
+        &format!("/api/asks/{dismissed}/answer"),
+        &browser,
+        Some(&json!({ "cancelled": true }).to_string()),
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text);
+    assert_eq!(
+        f.rpc.calls().last().cloned(),
+        Some(json!([
+            "steer",
+            "Lead",
+            "[ask toolu_2] the user dismissed your ask without answering it. Don't ask it again unless something changed.",
+            []
+        ]))
+    );
+}
+
+/// Two asks open at once: The user dismisses the second, a new version of the first. The dismissal settles that one alone,
+/// by the row the web named, and its message names it by its tool call id; the first stays open.
+#[tokio::test]
+async fn dismissing_one_of_two_open_asks_settles_that_one_alone() {
+    let f = Fixture::new();
+    let now = T0 + 1200.0;
+    let first = raise_tool_ask(
+        &f.open_db(),
+        "Lead",
+        "toolu_a",
+        "<form><p>Privileged access for agents: proposed design.</p><input name=\"go\"></form>",
+        T0,
+    )
+    .unwrap();
+    let second = raise_tool_ask(
+        &f.open_db(),
+        "Lead",
+        "toolu_b",
+        "<form><fieldset><legend>Privileged access, v2</legend><input name=\"go\"></fieldset></form>",
+        T0 + 600.0,
+    )
+    .unwrap();
+    let mut deps = f.deps_at(now);
+    deps.web = Some(Fixture::web(true));
+    let api = app(deps);
+    let browser = As::Session(sign_in(&f.open_db(), now));
+    let dismiss = |id: i64| {
+        let api = api.clone();
+        let browser = browser.clone();
+        async move {
+            send(
+                &api,
+                Method::POST,
+                &format!("/api/asks/{id}/answer"),
+                &browser,
+                Some(&json!({ "cancelled": true }).to_string()),
+            )
+            .await
+        }
+    };
+    let res = dismiss(second).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text);
+    assert_eq!(
+        f.rpc.calls().last().cloned(),
+        Some(json!([
+            "steer",
+            "Lead",
+            "[ask toolu_b] the user dismissed your ask without answering it. Don't ask it again unless something changed.",
+            []
+        ]))
+    );
+    let dismissed = ask_of(&f.open_db(), second).unwrap().unwrap();
+    assert_eq!(
+        (
+            dismissed.request.as_str(),
+            dismissed.state,
+            dismissed.answered_by.as_deref()
+        ),
+        ("toolu_b", AskState::Cancelled, Some("the user"))
+    );
+    assert_eq!(
+        ask_of(&f.open_db(), first).unwrap().unwrap().state,
+        AskState::Pending
+    );
+    let res = dismiss(first).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text);
+    assert_eq!(
+        f.rpc.calls().last().cloned(),
+        Some(json!([
+            "steer",
+            "Lead",
+            "[ask toolu_a] the user dismissed your ask without answering it. Don't ask it again unless something changed.",
+            []
+        ]))
+    );
+}
+
+/// Only a workspace's main session puts questions to the user: anyone else's `ask` is refused before it is kept.
+#[test]
+fn only_the_main_raises_an_ask_and_its_form_has_a_size() {
+    let f = Fixture::new();
+    let db = f.open_db();
+    let refused = raise_tool_ask(&db, "Cid", "toolu_1", "<form><input name=\"a\"></form>", T0);
+    assert!(
+        refused
+            .unwrap_err()
+            .message()
+            .contains("Cid is no workspace's main session"),
+    );
+    let huge = format!("<form><input name=\"a\">{}</form>", "x".repeat(70_000));
+    assert!(raise_tool_ask(&db, "Lead", "toolu_1", &huge, T0).is_err());
+    assert!(raise_tool_ask(&db, "Lead", " ", "<form></form>", T0).is_err());
+}
+
+/// What the user types to the main session reaches it as typed: the `brief` field an old web app still sends is ignored, as
+/// are the `dispatch.do-skill` and `lead.do-skill` rows old releases left.
+#[tokio::test]
+async fn a_brief_typed_to_the_main_session_goes_as_typed() {
+    let f = Fixture::new();
+    let now = T0 + 10.0;
+    for id in ["dispatch.do-skill", "lead.do-skill"] {
+        crate::store::stored::store_value(&f.open_db(), KEY, id, "on", T0).unwrap();
+    }
+    let mut deps = f.deps_at(now);
+    deps.web = Some(Fixture::web(true));
+    let api = app(deps);
+    let browser = As::Session(sign_in(&f.open_db(), now));
+    for body in [
+        json!({ "message": "build X" }),
+        json!({ "message": "build Y", "brief": true }),
+    ] {
+        let res = send(
+            &api,
+            Method::POST,
+            "/api/sessions/Lead/prompt",
+            &browser,
+            Some(&body.to_string()),
+        )
+        .await;
+        assert_eq!(res.status, StatusCode::OK, "{body}: {}", res.text);
+    }
+    assert_eq!(
+        f.rpc.calls(),
+        vec![
+            json!(["prompt", "Lead", "build X", null, []]),
+            json!(["prompt", "Lead", "build Y", null, []]),
+        ]
+    );
+}
+
+/// How [`Hooked`]'s `answer` behaves.
+#[derive(Debug)]
+enum AnswerHook {
+    /// Heard, then held until the gate opens; a second delivery of `ui-3` opens it too.
+    Held(Arc<tokio::sync::Semaphore>),
+    /// The child withdraws `Cid`'s `ui-1` meanwhile, then the pipe breaks.
+    Broken(Arc<Mutex<Db>>),
+}
+
+/// The fake host with its `answer` replaced.
+#[derive(Debug)]
+struct Hooked {
+    inner: FakeBackend,
+    hook: AnswerHook,
+}
+
+impl Backend for Hooked {
+    fn home<'a>(&'a self, session: &'a str, cwd: &'a str, label: &'a str) -> BoxFuture<'a, ()> {
+        self.inner.home(session, cwd, label)
+    }
+    fn homes(&self) -> BoxFuture<'_, BTreeMap<String, String>> {
+        self.inner.homes()
+    }
+    fn rename<'a>(&'a self, session: &'a str, label: &'a str) -> BoxFuture<'a, ()> {
+        self.inner.rename(session, label)
+    }
+    fn start<'a>(&'a self, spec: &'a SpawnSpec) -> BoxFuture<'a, ()> {
+        self.inner.start(spec)
+    }
+    fn stop<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
+        self.inner.stop(session)
+    }
+    fn status<'a>(&'a self, session: &'a str) -> BoxFuture<'a, StatusReply> {
+        self.inner.status(session)
+    }
+    fn live_agents(&self) -> BoxFuture<'_, BTreeMap<String, Option<usize>>> {
+        self.inner.live_agents()
+    }
+    fn prompt<'a>(
+        &'a self,
+        session: &'a str,
+        text: &'a str,
+        behavior: Option<StreamingBehavior>,
+        images: &'a [ImageContent],
+    ) -> BoxFuture<'a, ()> {
+        self.inner.prompt(session, text, behavior, images)
+    }
+    fn foreground<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<Foreground>> {
+        self.inner.foreground(session)
+    }
+    fn set_model<'a>(
+        &'a self,
+        session: &'a str,
+        model: &'a str,
+        thinking: Option<&'a str>,
+    ) -> BoxFuture<'a, ()> {
+        self.inner.set_model(session, model, thinking)
+    }
+    fn fresh_session<'a>(&'a self, session: &'a str) -> BoxFuture<'a, String> {
+        self.inner.fresh_session(session)
+    }
+    fn command<'a>(&'a self, session: &'a str, command: &'a AgentCommand) -> BoxFuture<'a, Value> {
+        self.inner.command(session, command)
+    }
+    fn steer<'a>(
+        &'a self,
+        session: &'a str,
+        text: &'a str,
+        images: &'a [ImageContent],
+    ) -> BoxFuture<'a, ()> {
+        self.inner.steer(session, text, images)
+    }
+    fn abort<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ()> {
+        self.inner.abort(session)
+    }
+    fn answer<'a>(
+        &'a self,
+        session: &'a str,
+        pid: u32,
+        request: &'a str,
+        reply: &'a AskReply,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            match &self.hook {
+                AnswerHook::Held(gate) => {
+                    let heard = self.inner.answer(session, pid, request, reply).await;
+                    let deliveries = self.inner.calls().iter().filter(|c| c[3] == "ui-3").count();
+                    if deliveries > 1 {
+                        gate.add_permits(8);
+                    }
+                    let _open = gate.acquire().await.map_err(Error::internal)?;
+                    heard
+                }
+                AnswerHook::Broken(db) => {
+                    withdraw_ask(&db.lock().unwrap(), "Cid", 7, "ui-1", T0 + 1.0)?;
+                    Err(Error::internal("EPIPE"))
+                }
+            }
+        })
+    }
+    fn watch<'a>(
+        &'a self,
+        session: &'a str,
+        after: Option<WatchCursor>,
+    ) -> BoxFuture<'a, WatchStream> {
+        self.inner.watch(session, after)
+    }
+}
+
+fn hooked_app(f: &Fixture, hook: AnswerHook) -> Router {
+    let rpc = Arc::new(Hooked {
+        inner: f.rpc.clone(),
+        hook,
+    });
+    app(ApiDeps::new(f.swarm(T0), rpc, TOKEN))
+}
+
+#[tokio::test]
+async fn answer_answers_the_child_once_a_child_that_is_gone_leaves_the_ask_gone() {
+    let f = Fixture::new();
+    let first = ask(&f.open_db(), "Cid", 7, "ui-1", "<form></form>");
+    knows(&f, "Ann", home());
+    let api = app(f.deps());
+    assert_eq!(
+        get(&api, "/api/sessions/Ann/status").await.json()["asks"],
+        json!([])
+    );
+    let path = format!("/api/asks/{first}/answer");
+    assert_eq!(
+        post(&api, &path, &json!({ "data": { "a": "yes" } }))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        f.rpc.calls(),
+        vec![json!(["answer", "Cid", 7, "ui-1", { "data": { "a": "yes" } }])]
+    );
+    assert_eq!(
+        ask_of(&f.open_db(), first).unwrap().unwrap().state,
+        AskState::Answered
+    );
+    assert_eq!(
+        post(&api, &path, &json!({ "cancelled": true }))
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        post(&api, "/api/asks/999/answer", &json!({ "cancelled": true }))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        post(&api, &path, &json!({ "data": 3 })).await.status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // A child that hears nothing until released: the second answer arrives while the first is still on its way. A
+    // second delivery releases it too, so the old double-send shows as two 200s rather than a hang.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let api = hooked_app(&f, AnswerHook::Held(Arc::clone(&gate)));
+    let raced = ask(&f.open_db(), "Cid", 7, "ui-3", "<form></form>");
+    let path = format!("/api/asks/{raced}/answer");
+    let answer = |a: &'static str| {
+        let (api, path) = (api.clone(), path.clone());
+        tokio::spawn(async move {
+            post(&api, &path, &json!({ "data": { "a": a } }))
+                .await
+                .status
+        })
+    };
+    let (mut one, mut two) = (answer("one"), answer("two"));
+    let (first_done, other) = tokio::select! {
+        done = &mut one => (done.unwrap(), two),
+        done = &mut two => (done.unwrap(), one),
+    };
+    gate.add_permits(8);
+    let mut statuses = vec![first_done.as_u16(), other.await.unwrap().as_u16()];
+    statuses.sort_unstable();
+    assert_eq!(statuses, vec![200, 409]);
+    let delivered = f.rpc.calls().iter().filter(|c| c[3] == "ui-3").count();
+    assert_eq!(delivered, 1);
+
+    let second = ask(&f.open_db(), "Cid", 7, "ui-2", "<form></form>");
+    f.rpc.0.lock().unwrap().gone_child = true;
+    let api = app(f.deps());
+    assert_eq!(
+        post(
+            &api,
+            &format!("/api/asks/{second}/answer"),
+            &json!({ "cancelled": true })
+        )
+        .await
+        .status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        ask_of(&f.open_db(), second).unwrap().unwrap().state,
+        AskState::Gone
+    );
+}
+
+#[tokio::test]
+async fn an_answer_whose_write_fails_leaves_the_ask_gone_even_when_the_child_withdrew_it() {
+    let f = Fixture::new();
+    let id = ask(&f.open_db(), "Cid", 7, "ui-1", "<form></form>");
+    // The child withdraws the form while the answer is on its way (the settled row skips it), then the pipe breaks.
+    let api = hooked_app(&f, AnswerHook::Broken(Arc::new(Mutex::new(f.open_db()))));
+    let path = format!("/api/asks/{id}/answer");
+    let res = post(&api, &path, &json!({ "data": { "a": "yes" } })).await;
+    assert!(!res.status.is_success(), "{}", res.text);
+    assert_eq!(
+        ask_of(&f.open_db(), id).unwrap().unwrap().state,
+        AskState::Gone
+    );
+    assert_eq!(
+        post(&api, &path, &json!({ "cancelled": true }))
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn a_sessions_pending_asks_show_on_its_status_and_on_the_snapshot() {
+    let f = Fixture::new();
+    ask(&f.open_db(), "Ann", 7, "ui-1", "<form>q</form>");
+    knows(&f, "Ann", home());
+    let api = app(f.deps());
+    let status = get(&api, "/api/sessions/Ann/status").await.json();
+    let htmls: Vec<Value> = status["asks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["html"].clone())
+        .collect();
+    assert_eq!(htmls, vec![json!("<form>q</form>")]);
+    let snap = get(&api, &format!("/api/snapshot?{}", project()))
+        .await
+        .json();
+    let sessions: Vec<Value> = snap["asks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["session"].clone())
+        .collect();
+    assert_eq!(sessions, vec![json!("Ann")]);
+}
+
+#[tokio::test]
+async fn a_workers_form_never_reaches_the_users_asks_the_main_sessions_does() {
+    let f = Fixture::new();
+    let db = f.open_db();
+    let form = |session, pid, request, html| Ask {
+        session,
+        pid,
+        request,
+        html,
+    };
+    assert!(
+        keep_ask(&db, &form("Ann", 7, "ui-1", "<form>w</form>"), T0)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        keep_ask(&db, &form("Lead", 8, "ui-2", "<form>l</form>"), T0)
+            .unwrap()
+            .is_none()
+    );
+    knows(&f, "Ann", home());
+    knows(&f, "Lead", home());
+    let api = app(f.deps());
+    let sessions = async |path: &str| -> Vec<Value> {
+        get(&api, path).await.json()["asks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["session"].clone())
+            .collect()
+    };
+    assert_eq!(
+        sessions("/api/sessions/Ann/status").await,
+        Vec::<Value>::new()
+    );
+    assert_eq!(
+        sessions("/api/sessions/Lead/status").await,
+        vec![json!("Lead")]
+    );
+    assert_eq!(
+        sessions(&format!("/api/snapshot?{}", project())).await,
+        vec![json!("Lead")]
+    );
+}
+
+// ---- token ----
+
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn mode(path: &std::path::Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn the_token_is_created_once_0600_and_kept() {
+    let f = Fixture::new();
+    let dir = StateDir::at(f.world.dir.path());
+    let first = ensure_api_token(&dir).unwrap();
+    assert!(is_hex64(&first), "{first}");
+    assert_eq!(mode(&dir.api_token_file()), 0o600);
+    assert_eq!(ensure_api_token(&dir).unwrap(), first);
+    assert_eq!(
+        std::fs::read_to_string(dir.api_token_file()).unwrap(),
+        first
+    );
+}
+
+#[test]
+fn an_empty_token_file_is_replaced_the_apis_and_enrollments_alike() {
+    let f = Fixture::new();
+    let dir = StateDir::at(f.world.dir.path());
+    std::fs::write(dir.api_token_file(), "\n").unwrap();
+    std::fs::set_permissions(dir.api_token_file(), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let fresh = ensure_api_token(&dir).unwrap();
+    assert!(is_hex64(&fresh), "{fresh}");
+    assert_eq!(
+        std::fs::read_to_string(dir.api_token_file()).unwrap(),
+        fresh
+    );
+    assert_eq!(mode(&dir.api_token_file()), 0o600);
+    std::fs::write(dir.web_enroll_token_file(), "").unwrap();
+    assert!(is_hex64(&ensure_enroll_token(&dir).unwrap()));
+}

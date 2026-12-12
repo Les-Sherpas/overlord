@@ -1,0 +1,51 @@
+{
+  "source": "The `unparsed-merge` fallback (`Guard::fallback`, `reason`, in crates/overlord/src/guard/session.rs); crates/overlord/tests/it/guard_session.rs reads this file.",
+  "heading": "merge guard: refused before it ran (rule `unparsed-merge`)",
+  "own": {
+    "session": "Merges need a called merge slot: run the merge procedure from your system prompt (`merge_order`, `merge_attach`, `merge_update` with `ready: true`, then wait for the call notice); once called, name the pull request by number and --repo.",
+    "main": "The main session never merges: a session merges its own pull request once the orchestrator calls its merge slot."
+  },
+  "cases": [
+    { "tool": "bash", "input": { "command": "gh pr merge 5" }, "matched": "gh pr merge 5" },
+    {
+      "tool": "bash",
+      "input": { "command": "gh pr merge 5 --repo o/r --squash --match-head-commit abc123" },
+      "matched": "gh pr merge 5 --repo o/r --squash --match-head-commit abc123"
+    },
+    { "tool": "bash", "input": { "command": "gh pr merge 5 --repo o/r --auto" }, "matched": "gh pr merge 5 --repo o/r --auto" },
+    { "tool": "bash", "input": { "command": "echo x\n  gh pr merge 5  \nls" }, "matched": "gh pr merge 5" },
+    { "tool": "bash", "input": { "command": "gh\tpr\u00a0merge\u2003 5" }, "matched": "gh\tpr\u00a0merge\u2003 5" },
+    { "tool": "bash", "input": { "command": "gh\u3000pr\ufeffmerge 5" }, "matched": "gh\u3000pr\ufeffmerge 5" },
+    { "tool": "bash", "input": { "command": "\u00e9gh pr merge 5" }, "matched": "\u00e9gh pr merge 5" },
+    { "tool": "bash", "input": { "command": "gh pr merge 5\r\nls" }, "matched": "gh pr merge 5" },
+    { "tool": "bash", "input": { "command": "gh pr view 5" }, "matched": null },
+    { "tool": "bash", "input": { "command": "gh pr merged 5" }, "matched": null },
+    { "tool": "bash", "input": { "command": "ghx pr merge 5" }, "matched": null },
+    { "tool": "bash", "input": { "command": "gh pr\nmerge 5" }, "matched": null },
+    { "tool": "bash", "input": { "command": "git push origin feature" }, "matched": null },
+    { "tool": "bash", "input": { "command": "git push origin mainline" }, "matched": null },
+    { "tool": "bash", "input": { "command": "ls" }, "matched": null },
+    {
+      "tool": "eval",
+      "input": { "code": "const x = 1;\nawait $`git push origin main`;\n" },
+      "matched": "await $`git push origin main`;"
+    },
+    {
+      "tool": "eval",
+      "input": { "code": "sh(\"git -C repo push -f origin HEAD:master\")" },
+      "matched": "sh(\"git -C repo push -f origin HEAD:master\")"
+    },
+    { "tool": "eval", "input": { "code": "print('git')\nprint('push main')" }, "matched": null },
+    { "tool": "eval", "input": { "command": "gh pr merge 5" }, "matched": null },
+    {
+      "tool": "run_process",
+      "input": { "command": "curl -X PUT https://api.github.com/repos/o/r/pulls/5/merge" },
+      "matched": "curl -X PUT https://api.github.com/repos/o/r/pulls/5/merge"
+    },
+    { "tool": "run_process", "input": { "command": "gh pr merge 5" }, "matched": "gh pr merge 5" },
+    { "tool": "run_process", "input": { "command": "bun test ./test" }, "matched": null },
+    { "tool": "read", "input": { "path": "gh pr merge 5" }, "matched": null },
+    { "tool": "bash", "input": { "command": 5 }, "matched": null },
+    { "tool": "bash", "input": "gh pr merge 5", "matched": null }
+  ]
+}

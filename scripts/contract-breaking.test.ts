@@ -1,0 +1,144 @@
+import { describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { breakingChanges, check } from "./contract-breaking.ts";
+
+const object = (properties: Record<string, unknown>, required: string[] = []) => ({
+  additionalProperties: false,
+  properties,
+  required,
+  type: "object",
+});
+
+describe("breakingChanges", () => {
+  const base = object({ a: { type: "string" }, n: { maximum: 10, minimum: 1, type: "integer" } }, [
+    "a",
+  ]);
+
+  it("adding an optional property, widening a bound or a type is additive", () => {
+    const head = object(
+      {
+        a: { type: "string" },
+        b: { type: "string" },
+        n: { maximum: 20, minimum: 0, type: "number" },
+      },
+      ["a"],
+    );
+    expect(breakingChanges(base, head)).toEqual([]);
+  });
+
+  it("a removed property, a new required one and a changed type are named by their pointer", () => {
+    const head = object({ a: { type: "integer" }, b: { type: "string" } }, ["a", "b"]);
+    const found = breakingChanges(base, head);
+    expect(found.some((l) => l.startsWith("/properties/n: property was removed"))).toBe(true);
+    expect(found.some((l) => l.includes("`b` became required"))).toBe(true);
+    expect(found.some((l) => l.startsWith("/properties/a: type string changed to integer"))).toBe(
+      true,
+    );
+  });
+
+  it("a narrowed bound, a removed enum value and a changed const are breaking", () => {
+    const before = object({
+      e: { enum: ["x", "y"], type: "string" },
+      k: { const: "ready", type: "string" },
+      n: { maximum: 10, type: "integer" },
+    });
+    const after = object({
+      e: { enum: ["x"], type: "string" },
+      k: { const: "go", type: "string" },
+      n: { maximum: 5, type: "integer" },
+    });
+    const found = breakingChanges(before, after);
+    expect(found).toHaveLength(3);
+    expect(found.join("\n")).toContain('enum value "y" was removed');
+    expect(found.join("\n")).toContain("const");
+    expect(found.join("\n")).toContain("bound narrowed to 5");
+  });
+
+  it("a oneOf variant may be added but not removed", () => {
+    const a = object({ kind: { const: "a", type: "string" } }, ["kind"]);
+    const b = object({ kind: { const: "b", type: "string" } }, ["kind"]);
+    expect(breakingChanges({ oneOf: [a] }, { oneOf: [a, b] })).toEqual([]);
+    const removed = breakingChanges({ oneOf: [a, b] }, { oneOf: [a] });
+    expect(removed).toHaveLength(1);
+    expect(removed[0]).toContain("/oneOf/1: variant removed or changed");
+  });
+
+  it("a string that became a oneOf of objects changes its type, a oneOf of strings keeps it", () => {
+    const strings = {
+      oneOf: [
+        { const: "a", type: "string" },
+        { const: "b", type: "string" },
+      ],
+    };
+    expect(breakingChanges({ type: "string" }, strings)).toEqual([]);
+    const objects = { oneOf: [object({ kind: { type: "string" } })] };
+    expect(breakingChanges({ type: "string" }, objects)).toEqual([
+      ": type string changed to object",
+    ]);
+  });
+
+  it("a change behind a $ref is followed, and a recursive one terminates", () => {
+    const root = (value: unknown) => ({
+      $defs: { node: { properties: { next: { $ref: "#/$defs/node" }, v: value }, type: "object" } },
+      $ref: "#/$defs/node",
+    });
+    expect(breakingChanges(root({ type: "string" }), root({ type: "string" }))).toEqual([]);
+    const found = breakingChanges(root({ type: "string" }), root({ type: "number" }));
+    expect(found.length).toBeGreaterThan(0);
+  });
+});
+
+describe("check", () => {
+  const roots = (base: unknown, head: unknown, v2: boolean, contract = "plugin") => {
+    const dir = mkdtempSync(join(tmpdir(), "contract-"));
+    for (const [name, schema] of [
+      ["base", base],
+      ["head", head],
+    ] as const) {
+      mkdirSync(join(dir, name, `contract/${contract}/v1`), { recursive: true });
+      writeFileSync(
+        join(dir, name, `contract/${contract}/v1/x.schema.json`),
+        JSON.stringify(schema),
+      );
+    }
+    if (v2) {
+      mkdirSync(join(dir, `head/contract/${contract}/v2`), { recursive: true });
+    }
+    return [join(dir, "base"), join(dir, "head")] as const;
+  };
+
+  it("an additive change passes, a breaking one fails unless contract/plugin/v2 is added", () => {
+    const base = object({ a: { type: "string" } }, ["a"]);
+    const additive = object({ a: { type: "string" }, b: { type: "string" } }, ["a"]);
+    const breaking = object({});
+    expect(check(...roots(base, additive, false)).code).toBe(0);
+    const failed = check(...roots(base, breaking, false));
+    expect(failed.code).toBe(1);
+    expect(failed.lines.join("\n")).toContain(
+      "contract/plugin/v1/x.schema.json/properties/a: property was removed",
+    );
+    expect(check(...roots(base, breaking, true)).code).toBe(0);
+  });
+
+  it("holds the node protocol's v1 the same way, naming its contract", () => {
+    const base = object({ t: { type: "string" } }, ["t"]);
+    const failed = check(...roots(base, object({}), false, "node"));
+    expect(failed.code).toBe(1);
+    expect(failed.lines.join("\n")).toContain("node contract v1 changed incompatibly");
+    expect(failed.lines.join("\n")).toContain(
+      "contract/node/v1/x.schema.json/properties/t: property was removed",
+    );
+    expect(failed.lines).toContain("plugin contract v1: no breaking change");
+    expect(check(...roots(base, object({}), true, "node")).code).toBe(0);
+  });
+
+  it("a schema the head dropped is breaking, and a base with no contract has nothing to break", () => {
+    const [base, head] = roots({ type: "object" }, { type: "object" }, false);
+    expect(check(join(base, "missing"), head).code).toBe(0);
+    const [, other] = roots({ type: "object" }, { type: "object" }, false);
+    writeFileSync(join(other, "contract/plugin/v1/y.schema.json"), "{}");
+    expect(check(other, join(base, "nowhere")).code).toBe(1);
+  });
+});

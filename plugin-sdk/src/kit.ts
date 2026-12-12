@@ -1,0 +1,55 @@
+import type {
+  PluginBridgeToFrame,
+  PluginOperation,
+  PluginSessionEvent,
+  PluginThemeTokens,
+  PluginTopic,
+} from "./contract.gen.ts";
+
+/** The contract version this SDK describes, and the one `fakeHost` serves by default. */
+export const CONTRACT: { readonly major: 1; readonly minor: 4 } = { major: 1, minor: 4 };
+
+/** The host's answer to `ready`. */
+export type KitInit = Extract<PluginBridgeToFrame, { kind: "init" }>;
+
+/**
+ * What the kit defines as `window.overlordPlugin` inside a plugin's page, at the contract version the host serves. The
+ * kit (`web/src/features/plugins/kit/bridgeCore.ts`) builds its object as this type, so the two cannot drift. A minor
+ * of the contract only adds members (README section 8); each says the minor that brought it.
+ */
+export type OverlordPlugin = {
+  /** Resolves with the host's `init` once it arrives: `grants` holds the allowed kinds, `permissions` each with its scope. */
+  readonly ready: Promise<KitInit>;
+  /** Calls `callback` at each theme change after the first; returns the function that stops it. */
+  readonly onTheme: (callback: (theme: PluginThemeTokens) => void) => () => void;
+  /** Runs an `/api/plugin/v1` operation: resolves with its value, rejects with the host's typed error. */
+  readonly call: (op: PluginOperation, params?: unknown) => Promise<unknown>;
+  /**
+   * Asks for `topics` to be relayed to `onChanged`, replacing any earlier set. Rejects with `permission_denied`, and
+   * subscribes to nothing, when a topic needs a permission the plugin was not allowed (contract 1.1).
+   */
+  readonly subscribe: (topics: readonly PluginTopic[]) => Promise<void>;
+  /** Calls `callback` with the subscribed topics that moved: read again what depends on them. Returns the stop function (contract 1.1). */
+  readonly onChanged: (callback: (topics: readonly PluginTopic[]) => void) => () => void;
+  /** Opens a page of a granted `links` origin in a new tab; the host's own loopback over http from contract 1.4. */
+  readonly openUrl: (url: string) => Promise<void>;
+  /** Opens the workspace's artifact `id` in the dock's Artifacts tab; needs `artifacts.read` (contract 1.4). */
+  readonly openArtifact: (id: string) => Promise<void>;
+  /** Sets this screen's tab badge; a null or zero count removes it. `label` is what the count counts. */
+  readonly setBadge: (count: number | null, label: string) => Promise<void>;
+  /** Sets the text under this screen's tab name; null removes it. */
+  readonly setSubtitle: (text: string | null) => Promise<void>;
+  /**
+   * Follows `session`'s conversation live from `after`, the `next` of its `sessions.transcript` read: resolves once the
+   * host joined the stream, rejects with its typed error when no `transcript.read` covers the session. Its events reach
+   * `onSessionEvent` (contract 1.2).
+   */
+  readonly follow: (session: string, after: string) => Promise<void>;
+  /** Calls `callback` with each event of a followed session; returns the function that stops it. */
+  readonly onSessionEvent: (
+    callback: (session: string, event: PluginSessionEvent) => void,
+  ) => () => void;
+};
+
+/** The part of a window the SDK reads; a page outside Overlord has no `overlordPlugin`. */
+export type KitWindow = { readonly overlordPlugin?: OverlordPlugin };

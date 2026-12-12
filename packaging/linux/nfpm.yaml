@@ -1,0 +1,53 @@
+# The overlord Debian package, built by packaging/linux/build-deb.sh (which sets the OVERLORD_* variables below) and
+# published to apt.sherpas.com by .woodpecker/linux-apt.yaml. It carries the daemon, the web bundle it serves, the
+# version stamp the runtime reads as its install's identity, the systemd unit, and the upgrade unit the web app's Upgrade
+# now asks for (overlord-upgrade.path watching /var/lib/overlord-upgrade/queue, overlord-upgrade.service running
+# libexec/overlord-upgrade as root). It owns neither /opt/overlord/lib (the host's tools put the ONNX Runtime there) nor
+# /etc/overlord/overlord.env (the host's configuration writes it), and it never enables or starts the daemon's unit: the
+# host does, once; an upgrade restarts a running one, and every install enables the upgrade path unit (overlord.postinst).
+name: overlord
+arch: amd64
+platform: linux
+version: ${OVERLORD_VERSION}
+section: net
+priority: optional
+maintainer: Les Sherpas <noreply@les-sherpas.invalid>
+homepage: https://github.com/Les-Sherpas/overlord
+license: Proprietary
+description: |
+  Overlord, the agent orchestrator of Les Sherpas: its daemon and web app.
+  Runs under systemd as the overlord user; configured by /etc/overlord/overlord.env.
+depends:
+  - libc6
+  - adduser
+contents:
+  - src: ${OVERLORD_BIN}
+    dst: /opt/overlord/bin/overlord
+    file_info:
+      mode: 0755
+  - src: ${OVERLORD_WEB}
+    dst: /opt/overlord/web/dist
+    type: tree
+  - src: ${OVERLORD_VERSION_JSON}
+    dst: /opt/overlord/version.json
+    file_info:
+      mode: 0644
+  - src: ${OVERLORD_UNIT}
+    dst: /lib/systemd/system/overlord.service
+    file_info:
+      mode: 0644
+  - src: ${OVERLORD_UPGRADE_SCRIPT}
+    dst: /opt/overlord/libexec/overlord-upgrade
+    file_info:
+      mode: 0755
+  - src: ${OVERLORD_UPGRADE_SERVICE}
+    dst: /lib/systemd/system/overlord-upgrade.service
+    file_info:
+      mode: 0644
+  - src: ${OVERLORD_UPGRADE_PATH}
+    dst: /lib/systemd/system/overlord-upgrade.path
+    file_info:
+      mode: 0644
+scripts:
+  postinstall: ${OVERLORD_POSTINST}
+  preremove: ${OVERLORD_PRERM}

@@ -1,0 +1,15 @@
+{
+  "app": "lavish-axi",
+  "hosts": [
+    "127.0.0.1"
+  ],
+  "listeners": [],
+  "ok": true,
+  "process_id": "<process_id>",
+  "requested_hosts": [
+    "127.0.0.1"
+  ],
+  "state_dir": "<state_dir>",
+  "state_id": "<state_id>",
+  "version": "0.1.100"
+}

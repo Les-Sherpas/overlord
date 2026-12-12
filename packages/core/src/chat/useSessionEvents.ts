@@ -1,0 +1,274 @@
+import { joinSessionStream, readTranscript } from "@overlord/api/chat/transcript";
+import type { PromptBody, Transcript } from "@overlord/api/client/types.gen";
+import { messageOf } from "@overlord/api/errors";
+import type { SessionEventFrame, TranscriptEntry } from "@overlord/api/events";
+import type { EventStream } from "@overlord/api/platform";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { type ChatState, fold, initial, liveEntries } from "./fold";
+import {
+  begin as addSent,
+  carry,
+  claim,
+  dismiss as dropSent,
+  EMPTY,
+  type Outbox,
+  retry as retrySent,
+  type Sent,
+  sentOf,
+  settle as settleSent,
+} from "./outbox";
+
+/** The conversation, and what the user sent that it has not echoed yet. */
+type Session = { readonly chat: ChatState; readonly outbox: Outbox };
+
+type Action =
+  | { readonly type: "join"; readonly entries: readonly TranscriptEntry[] }
+  /** Another session: nothing of the last one stays. */
+  | { readonly type: "leave" }
+  /** A frame, stamped as it arrived: the reducer reads no clock. */
+  | { readonly type: "frame"; readonly frame: SessionEventFrame; readonly at: number }
+  | { readonly type: "begin"; readonly sent: Sent }
+  | { readonly type: "settle"; readonly cid: string; readonly error: string | null }
+  | { readonly type: "retry" | "dismiss"; readonly cid: string };
+
+function start(): Session {
+  return { chat: initial([]), outbox: EMPTY };
+}
+
+/** The entries of a read the page had not drawn: neither in its transcript nor streaming. */
+function unseen(chat: ChatState, entries: readonly TranscriptEntry[]): TranscriptEntry[] {
+  const live = new Set(liveEntries(chat).map(({ entry }) => entry.key));
+  return entries.filter((e) => e.key !== null && !chat.origins.has(e.key) && !live.has(e.key));
+}
+
+function reduce(state: Session, action: Action): Session {
+  switch (action.type) {
+    case "leave":
+      return start();
+    case "join":
+      return {
+        chat: initial(action.entries),
+        outbox: carry(state.outbox, unseen(state.chat, action.entries)),
+      };
+    case "frame":
+      return {
+        chat: fold(state.chat, action.frame, action.at),
+        outbox: claim(state.outbox, action.frame),
+      };
+    case "begin":
+      return { ...state, outbox: addSent(state.outbox, action.sent) };
+    case "settle":
+      return { ...state, outbox: settleSent(state.outbox, action.cid, action.error) };
+    case "retry":
+      return { ...state, outbox: retrySent(state.outbox, action.cid) };
+    case "dismiss":
+      return { ...state, outbox: dropSent(state.outbox, action.cid) };
+  }
+}
+
+/**
+ * Wait before joining again after a reset: overlordd ended the stream, the next read is a fresh one. Doubled for each
+ * reset that ends a join within `RESET_STABLE_MS`, up to `RESET_REJOIN_MAX_MS`: a stream that resets at every join is
+ * reread at a slowing pace, not in a loop.
+ */
+const RESET_REJOIN_MS = 500;
+const RESET_REJOIN_MAX_MS = 15_000;
+/** A join that lasted this long before its reset worked: the next reset waits `RESET_REJOIN_MS` again. */
+const RESET_STABLE_MS = 10_000;
+/** Wait before joining again after the transcript read failed or the stream closed for good (a session restarting). */
+const FAILED_REJOIN_MS = 3_000;
+
+type SessionEvents = {
+  readonly state: ChatState;
+  /** What the user sent that the conversation has not echoed yet, in the order sent. */
+  readonly sent: readonly Sent[];
+  /** Draws `body` as sent, in flight; its id. */
+  readonly begin: (body: PromptBody) => string;
+  /** `cid`'s POST answered: taken, or refused for `error`. */
+  readonly settle: (cid: string, error: string | null) => void;
+  /** `cid` is in flight again. */
+  readonly resend: (cid: string) => void;
+  readonly dismiss: (cid: string) => void;
+  /**
+   * Why the transcript could not be read; null once it was. A dropped frame or a closed stream is not one, nor is a
+   * session with no conversation recorded yet (`404`): that is an empty conversation, read again until it has one
+   * (once it runs, when it is known not to).
+   */
+  readonly error: string | null;
+  /** No conversation recorded for the session yet: nothing to stream until its first message. */
+  readonly unrecorded: boolean;
+  /** The transcript has been read, or answered as none recorded: before that, an empty `state` is not an empty conversation. */
+  readonly loaded: boolean;
+  readonly connected: boolean;
+  /** Reads the conversation again from the branch the agent is on now: after a rewind moved it. */
+  readonly reload: () => void;
+};
+
+/**
+ * One session's conversation, kept live: the transcript read, then one event stream joined to it with `after=<next>`,
+ * every frame folded through `fold`. A dropped connection resumes from the last event id (the transport sends
+ * `Last-Event-ID`); a `reset`, or a stream that closed for good, reads the transcript again and joins anew.
+ * `running` is the session's process as its status reads (undefined until read): while it is known not to run, a failed
+ * read or a lost stream waits for it to run again instead of retrying every few seconds.
+ */
+export function useSessionEvents(
+  session: string,
+  project: string,
+  running?: boolean,
+): SessionEvents {
+  const [{ chat: state, outbox }, dispatch] = useReducer(reduce, undefined, start);
+  const sends = useRef(0);
+  const begin = useCallback((body: PromptBody): string => {
+    sends.current += 1;
+    const cid = `sent-${sends.current}`;
+    dispatch({ sent: sentOf(cid, body, Date.now()), type: "begin" });
+    return cid;
+  }, []);
+  const settle = useCallback(
+    (cid: string, error: string | null) => dispatch({ cid, error, type: "settle" }),
+    [],
+  );
+  const resend = useCallback((cid: string) => dispatch({ cid, type: "retry" }), []);
+  const dismiss = useCallback((cid: string) => dispatch({ cid, type: "dismiss" }), []);
+  const [error, setError] = useState<string | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [unrecorded, setUnrecorded] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const runs = useRef(running);
+  /** Joins again if the last attempt parked while the session did not run; set by the joining effect. */
+  const wake = useRef<() => void>(() => undefined);
+  const reloadNow = useRef<() => void>(() => undefined);
+  const reload = useCallback(() => reloadNow.current(), []);
+
+  useEffect(() => {
+    // Another session starts blank: nothing of the last one shows while this one is read.
+    dispatch({ type: "leave" });
+    setConnected(false);
+    setError(null);
+    setUnrecorded(false);
+    setLoaded(false);
+    let source: EventStream | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    let parked = false;
+    /** Resets in a row that each ended their join within `RESET_STABLE_MS`, and when the current join opened. */
+    let resets = 0;
+    let joinedAt = 0;
+    /** Joins begun: a read that answers after a newer join began is dropped. */
+    let joins = 0;
+
+    const close = (): void => {
+      source?.close();
+      source = null;
+      setConnected(false);
+      clearTimeout(timer);
+    };
+
+    const rejoin = (ms: number): void => {
+      close();
+      timer = setTimeout(() => void join(), ms);
+    };
+
+    /** After a failure: retry, unless the session is known not to run, which parks until it runs. */
+    const retry = (): void => {
+      if (runs.current === false) {
+        close();
+        parked = true;
+      } else {
+        rejoin(FAILED_REJOIN_MS);
+      }
+    };
+
+    const join = async (): Promise<void> => {
+      joins += 1;
+      const mine = joins;
+      const stale = (): boolean => stopped || mine !== joins;
+      let transcript: Transcript;
+      try {
+        const read = await readTranscript(session, project);
+        if (read === null) {
+          if (!stale()) {
+            setError(null);
+            setUnrecorded(true);
+            setLoaded(true);
+            retry();
+          }
+          return;
+        }
+        transcript = read;
+      } catch (thrown) {
+        if (!stale()) {
+          setError(messageOf(thrown));
+          retry();
+        }
+        return;
+      }
+      if (stale()) {
+        return;
+      }
+      setError(null);
+      setUnrecorded(false);
+      setLoaded(true);
+      dispatch({ entries: transcript.entries, type: "join" });
+      joinedAt = Date.now();
+      source = joinSessionStream(session, project, transcript.next, {
+        onError: (closed) => {
+          if (closed || runs.current === false) {
+            retry();
+          } else {
+            setConnected(false);
+          }
+        },
+        onFrame: (frame) => {
+          dispatch({ at: Date.now(), frame, type: "frame" });
+          if (frame.event === "overlord" && frame.data.type === "reset") {
+            resets = Date.now() - joinedAt < RESET_STABLE_MS ? resets + 1 : 1;
+            rejoin(Math.min(RESET_REJOIN_MS * 2 ** (resets - 1), RESET_REJOIN_MAX_MS));
+          }
+        },
+        onOpen: () => setConnected(true),
+      });
+    };
+
+    wake.current = () => {
+      if (parked) {
+        parked = false;
+        void join();
+      }
+    };
+    reloadNow.current = () => {
+      parked = false;
+      resets = 0;
+      rejoin(0);
+    };
+    void join();
+    return () => {
+      stopped = true;
+      wake.current = () => undefined;
+      reloadNow.current = () => undefined;
+      clearTimeout(timer);
+      source?.close();
+    };
+  }, [session, project]);
+
+  useEffect(() => {
+    runs.current = running;
+    if (running === true) {
+      wake.current();
+    }
+  }, [running]);
+
+  return {
+    begin,
+    connected,
+    dismiss,
+    error,
+    loaded,
+    reload,
+    resend,
+    sent: outbox.sent,
+    settle,
+    state,
+    unrecorded,
+  };
+}

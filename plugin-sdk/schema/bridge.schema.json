@@ -1,0 +1,1198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Overlord plugin bridge, contract 1",
+  "description": "Both directions, for the one schema document the contract commits.",
+  "type": "object",
+  "properties": {
+    "to_host": {
+      "$ref": "#/$defs/PluginBridgeToHost"
+    },
+    "to_frame": {
+      "$ref": "#/$defs/PluginBridgeToFrame"
+    }
+  },
+  "required": [
+    "to_host",
+    "to_frame"
+  ],
+  "$defs": {
+    "PluginBridgeToHost": {
+      "description": "A frame the screen posts to the host.",
+      "oneOf": [
+        {
+          "description": "The kit runs in the frame: posted once, after the frame's document loaded.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ready"
+            },
+            "v": {
+              "description": "The bridge version: 1.",
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 1,
+              "maximum": 1
+            },
+            "token": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "token"
+          ]
+        },
+        {
+          "description": "A key the frame swallows that the app's own shortcuts need (Escape, the dock's fold): the host plays it again.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "key"
+            },
+            "v": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 1,
+              "maximum": 1
+            },
+            "token": {
+              "type": "string"
+            },
+            "key": {
+              "$ref": "#/$defs/PluginKey"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "token",
+            "key"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "action"
+            },
+            "v": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 1,
+              "maximum": 1
+            },
+            "token": {
+              "type": "string"
+            },
+            "id": {
+              "description": "Echoed in the `result` frame that answers it.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "action": {
+              "$ref": "#/$defs/PluginBridgeAction"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "token",
+            "id",
+            "action"
+          ]
+        },
+        {
+          "description": "Asks for these topics to be relayed as `changed` frames. The host answers with a `result` of the same `id`: ok when\nevery topic is one the plugin's grants open, else `permission_denied` and nothing is subscribed. A later `subscribe`\nreplaces the earlier set.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "subscribe"
+            },
+            "v": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 1,
+              "maximum": 1
+            },
+            "token": {
+              "type": "string"
+            },
+            "id": {
+              "description": "Echoed in the `result` frame that answers it.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "topics": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PluginTopic"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "token",
+            "id",
+            "topics"
+          ]
+        },
+        {
+          "description": "An operation of `/api/plugin/v1`. The host refuses it with `permission_denied`, before any request, when the\nplugin was not granted the operation's permission; otherwise it answers with the operation's value in `result`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "call"
+            },
+            "v": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 1,
+              "maximum": 1
+            },
+            "token": {
+              "type": "string"
+            },
+            "id": {
+              "description": "Echoed in the `result` frame that answers it.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "op": {
+              "$ref": "#/$defs/PluginOperation"
+            },
+            "params": {
+              "description": "The operation's parameters: an object, checked by the host against the operation's schema."
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "token",
+            "id",
+            "op",
+            "params"
+          ]
+        },
+        {
+          "description": "Follows a session's conversation live from `after`, the `next` of the `sessions.transcript` read it continues.\nThe host refuses it with `permission_denied` when the plugin was not granted `transcript.read` for that session;\notherwise it answers `result` once the stream is opened, then posts each event as a `session-event` frame until\nthe screen goes, a `reset` event, or another `follow` of the same session replaces it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "follow"
+            },
+            "v": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 1,
+              "maximum": 1
+            },
+            "token": {
+              "type": "string"
+            },
+            "id": {
+              "description": "Echoed in the `result` frame that answers it.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "session": {
+              "type": "string"
+            },
+            "after": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "token",
+            "id",
+            "session",
+            "after"
+          ]
+        }
+      ]
+    },
+    "PluginKey": {
+      "description": "The fields of a `KeyboardEvent` the app's shortcuts read.",
+      "type": "object",
+      "properties": {
+        "altKey": {
+          "type": "boolean"
+        },
+        "code": {
+          "type": "string"
+        },
+        "ctrlKey": {
+          "type": "boolean"
+        },
+        "key": {
+          "type": "string"
+        },
+        "metaKey": {
+          "type": "boolean"
+        },
+        "shiftKey": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "altKey",
+        "code",
+        "ctrlKey",
+        "key",
+        "metaKey",
+        "shiftKey"
+      ]
+    },
+    "PluginBridgeAction": {
+      "description": "What a screen asks the host to do, with nothing returned but an acknowledgement.",
+      "oneOf": [
+        {
+          "description": "The tab's badge: a count with the words a screen reader says after it, or none.",
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string",
+              "const": "setBadge"
+            },
+            "count": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "label": {
+              "description": "What the count counts, e.g. \"pages wait on you\".",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "a",
+            "label"
+          ]
+        },
+        {
+          "description": "The tab's sub-title, or none.",
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string",
+              "const": "setSubtitle"
+            },
+            "text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "a"
+          ]
+        },
+        {
+          "description": "Opens `url` in a new browser tab, when its origin is one the plugin's `links` permission names.",
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string",
+              "const": "openUrl"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "a",
+            "url"
+          ]
+        },
+        {
+          "description": "Opens the workspace's artifact `id` in the dock's Artifacts tab (needs `artifacts.read`; contract 1.4).",
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string",
+              "const": "openArtifact"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "a",
+            "id"
+          ]
+        }
+      ]
+    },
+    "PluginTopic": {
+      "description": "A live signal a screen may subscribe to (README section 6): the reads it makes are stale. A topic carries no data, so\nthe screen reads again through `call`. The topics of one plugin's own storage, settings and files carry no id: the\nhost only ever relays the screen's own.",
+      "oneOf": [
+        {
+          "description": "Tickets, pins and asks moved (needs `tickets.read`, `pins.read` or `asks.read`).",
+          "type": "string",
+          "const": "snapshot"
+        },
+        {
+          "description": "A session appeared, left, or changed (needs `sessions.read`).",
+          "type": "string",
+          "const": "sessions"
+        },
+        {
+          "description": "A session started or stopped working (needs `sessions.read`).",
+          "type": "string",
+          "const": "session-status"
+        },
+        {
+          "description": "The inbox's messages moved (needs `todos.read`).",
+          "type": "string",
+          "const": "todos"
+        },
+        {
+          "description": "The workspace's artifacts, or their state, moved (needs `artifacts.read`).",
+          "type": "string",
+          "const": "artifacts"
+        },
+        {
+          "description": "This plugin's storage or settings moved in this workspace (no permission).",
+          "type": "string",
+          "const": "plugin"
+        },
+        {
+          "description": "A file this plugin may read moved (needs `files.read`).",
+          "type": "string",
+          "const": "plugin-files"
+        }
+      ]
+    },
+    "PluginOperation": {
+      "description": "An operation of `/api/plugin/v1` a frame may call, named as the contract names it.",
+      "type": "string",
+      "enum": [
+        "workspace.get",
+        "sessions.list",
+        "tickets.list",
+        "tickets.get",
+        "pins.list",
+        "pins.done",
+        "pins.undone",
+        "asks.list",
+        "todos.list",
+        "artifacts.list",
+        "storage.get",
+        "storage.set",
+        "storage.delete",
+        "storage.list",
+        "settings.get",
+        "sessions.transcript",
+        "github.graphql",
+        "files.read"
+      ]
+    },
+    "PluginBridgeToFrame": {
+      "description": "A frame the host posts to the screen.",
+      "oneOf": [
+        {
+          "description": "The answer to `ready`: who and where the screen is, and the theme.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "init"
+            },
+            "v": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 1,
+              "maximum": 1
+            },
+            "host": {
+              "$ref": "#/$defs/PluginHostInfo"
+            },
+            "plugin": {
+              "$ref": "#/$defs/PluginContext"
+            },
+            "theme": {
+              "$ref": "#/$defs/PluginThemeTokens"
+            },
+            "grants": {
+              "description": "The kinds of permission the user allowed the plugin, e.g. `sessions.read`.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "permissions": {
+              "description": "The same permissions with their exact scopes (owners, paths, origins).",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Permission"
+              },
+              "default": []
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "host",
+            "plugin",
+            "theme",
+            "grants"
+          ]
+        },
+        {
+          "description": "The app's theme changed.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "theme"
+            },
+            "v": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 1,
+              "maximum": 1
+            },
+            "theme": {
+              "$ref": "#/$defs/PluginThemeTokens"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "theme"
+          ]
+        },
+        {
+          "description": "Topics the screen subscribed to moved: read again what depends on them.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "changed"
+            },
+            "v": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 1,
+              "maximum": 1
+            },
+            "topics": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PluginTopic"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "topics"
+          ]
+        },
+        {
+          "description": "The answer to the `action`, `call` or `subscribe` frame of the same `id`: `value` when `ok`, `error` otherwise.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "result"
+            },
+            "v": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 1,
+              "maximum": 1
+            },
+            "id": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "value": true,
+            "error": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PluginBridgeError"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "id",
+            "ok"
+          ]
+        },
+        {
+          "description": "What happened in a session the screen follows.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "session-event"
+            },
+            "v": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 1,
+              "maximum": 1
+            },
+            "session": {
+              "type": "string"
+            },
+            "event": {
+              "$ref": "#/$defs/PluginSessionEvent"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "session",
+            "event"
+          ]
+        }
+      ]
+    },
+    "PluginHostInfo": {
+      "description": "What the host says of itself.",
+      "type": "object",
+      "properties": {
+        "overlord_version": {
+          "type": "string"
+        },
+        "contract": {
+          "description": "The contract this host serves.",
+          "$ref": "#/$defs/ContractVersion"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "overlord_version",
+        "contract"
+      ]
+    },
+    "ContractVersion": {
+      "description": "The contract version a plugin was written for.",
+      "type": "object",
+      "properties": {
+        "major": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "minor": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "major",
+        "minor"
+      ]
+    },
+    "PluginContext": {
+      "description": "What a screen is told of itself.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The plugin's id, as omp names it.",
+          "type": "string"
+        },
+        "screen": {
+          "description": "The screen's id in the plugin's manifest.",
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/PluginWorkspace"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "screen",
+        "version",
+        "workspace"
+      ]
+    },
+    "PluginWorkspace": {
+      "description": "The workspace a screen is shown in.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "PluginThemeTokens": {
+      "description": "The app's theme as a frame draws it: the scheme, every colour token's resolved value for it (the kit sets each as\n`--<token>` on the frame's root), and the fonts.",
+      "type": "object",
+      "properties": {
+        "scheme": {
+          "$ref": "#/$defs/PluginScheme"
+        },
+        "colours": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "fonts": {
+          "$ref": "#/$defs/PluginFonts"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scheme",
+        "colours",
+        "fonts"
+      ]
+    },
+    "PluginScheme": {
+      "description": "The colour scheme the app draws.",
+      "type": "string",
+      "enum": [
+        "light",
+        "dark"
+      ]
+    },
+    "PluginFonts": {
+      "description": "The two font stacks a frame draws with.",
+      "type": "object",
+      "properties": {
+        "sans": {
+          "type": "string"
+        },
+        "mono": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sans",
+        "mono"
+      ]
+    },
+    "Permission": {
+      "description": "What a plugin may be allowed to do.",
+      "oneOf": [
+        {
+          "description": "Read the workspace's sessions: their names, roles and status.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "sessions.read"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Read what a session says and does, live.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "transcript.read"
+            },
+            "sessions": {
+              "$ref": "#/$defs/TranscriptScope"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "sessions"
+          ]
+        },
+        {
+          "description": "Read the workspace's tickets.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "tickets.read"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Read the Brief's pins.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pins.read"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Mark the Brief's pins done, or open again.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pins.write"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Read the questions sessions wait on the user for.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "asks.read"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Read the messages the inbox keeps for the user.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "todos.read"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Read the workspace's artifacts.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "artifacts.read"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Read what the GitHub account of each owner can read.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "github.read"
+            },
+            "owners": {
+              "$ref": "#/$defs/GithubOwners"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "owners"
+          ]
+        },
+        {
+          "description": "Read these files on the host: absolute or `~/` paths.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "files.read"
+            },
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "paths"
+          ]
+        },
+        {
+          "description": "Load content from, and send requests to, these https origins.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "network"
+            },
+            "origins": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "origins"
+          ]
+        },
+        {
+          "description": "Open pages on these origins: https ones, or `http://localhost:<port>` and `http://127.0.0.1:<port>` (contract 1.4).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "links"
+            },
+            "origins": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "origins"
+          ]
+        },
+        {
+          "description": "Put a citation in the chat composer.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "chat.cite"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "TranscriptScope": {
+      "description": "Which sessions `transcript.read` covers.",
+      "oneOf": [
+        {
+          "description": "The workspace's main session only.",
+          "type": "string",
+          "const": "main"
+        },
+        {
+          "description": "Any session of the workspace.",
+          "type": "string",
+          "const": "any"
+        }
+      ]
+    },
+    "GithubOwners": {
+      "description": "The GitHub owners whose account `github.read` may use: each named one, or every one.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EveryOwner"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "EveryOwner": {
+      "description": "The one value `\"any\"` of `github.read`'s `owners`: every GitHub account Overlord has.",
+      "type": "string",
+      "enum": [
+        "any"
+      ]
+    },
+    "PluginBridgeError": {
+      "description": "A failed request: a code to branch on and words for the person.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/PluginBridgeErrorCode"
+        },
+        "message": {
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why, beyond the code, when the host knows it (contract 1.3).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginBridgeErrorReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "PluginBridgeErrorCode": {
+      "description": "Why a host refused or failed a request.",
+      "type": "string",
+      "enum": [
+        "permission_denied",
+        "invalid_params",
+        "not_found",
+        "unavailable",
+        "upstream",
+        "rate_limited",
+        "unsupported"
+      ]
+    },
+    "PluginBridgeErrorReason": {
+      "description": "What a failure's code alone does not say, when the host knows it (contract 1.3).",
+      "oneOf": [
+        {
+          "description": "GitHub refused a field because the account's token lacks a scope (`INSUFFICIENT_SCOPES`). GitHub names the\nmissing scope only in its prose, so the screen names the scope its own query needs.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "missing_scope"
+            },
+            "granted": {
+              "description": "The scopes the token holds, as GitHub's `X-OAuth-Scopes` lists them; empty when it sent none.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "granted"
+          ]
+        }
+      ]
+    },
+    "PluginSessionEvent": {
+      "description": "What the host relays of a followed session, in a `session-event` frame.",
+      "oneOf": [
+        {
+          "description": "One more entry, in order after those already read or relayed.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "entry"
+            },
+            "entry": {
+              "$ref": "#/$defs/TranscriptEntryV1"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "entry"
+          ]
+        },
+        {
+          "description": "Whether the stream is joined: false while the host reconnects it, true once it is back.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "live"
+            },
+            "live": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "live"
+          ]
+        },
+        {
+          "description": "The stream ended and will not resume: read the transcript again and follow from its new `next`.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "reset"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "TranscriptEntryV1": {
+      "description": "One entry of a session's conversation.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "When its message was written (epoch ms); null when the agent recorded no time.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "role": {
+          "$ref": "#/$defs/TranscriptRoleV1"
+        },
+        "text": {
+          "type": "string"
+        },
+        "tool": {
+          "description": "The tool a `tool` entry calls or a `result` entry answers; null on other roles.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "A `result` whose tool failed; false on every other entry.",
+          "type": "boolean"
+        },
+        "from": {
+          "description": "Who sent an `irc` message: overlordd or a session's name; null on other roles.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "text",
+        "error"
+      ]
+    },
+    "TranscriptRoleV1": {
+      "description": "What a transcript entry is.",
+      "oneOf": [
+        {
+          "description": "What the user said.",
+          "type": "string",
+          "const": "user"
+        },
+        {
+          "description": "What the agent said.",
+          "type": "string",
+          "const": "assistant"
+        },
+        {
+          "description": "The agent's reasoning.",
+          "type": "string",
+          "const": "thinking"
+        },
+        {
+          "description": "A tool call: `text` is its arguments.",
+          "type": "string",
+          "const": "tool"
+        },
+        {
+          "description": "A tool call's result: `error` says whether it failed.",
+          "type": "string",
+          "const": "result"
+        },
+        {
+          "description": "A notice the harness put in the conversation.",
+          "type": "string",
+          "const": "notice"
+        },
+        {
+          "description": "A question the agent asked the user.",
+          "type": "string",
+          "const": "ask"
+        },
+        {
+          "description": "A ticket card.",
+          "type": "string",
+          "const": "card"
+        },
+        {
+          "description": "A message another agent or overlordd sent the session: `from` names the sender.",
+          "type": "string",
+          "const": "irc"
+        }
+      ]
+    }
+  }
+}

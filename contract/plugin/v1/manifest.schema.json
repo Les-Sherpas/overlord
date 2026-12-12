@@ -1,0 +1,610 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Overlord plugin manifest, contract 1",
+  "description": "The Overlord block of a plugin's `plugin.json`, contract 1.",
+  "type": "object",
+  "properties": {
+    "contract": {
+      "$ref": "#/$defs/ContractVersion"
+    },
+    "screens": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ScreenDecl"
+      },
+      "default": []
+    },
+    "permissions": {
+      "description": "What the plugin asks to be allowed; the user's consent covers the whole set.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Permission"
+      },
+      "default": []
+    },
+    "settings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SettingDecl"
+      },
+      "default": []
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "contract"
+  ],
+  "$defs": {
+    "ContractVersion": {
+      "description": "The contract version a plugin was written for.",
+      "type": "object",
+      "properties": {
+        "major": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "minor": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "major",
+        "minor"
+      ]
+    },
+    "ScreenDecl": {
+      "description": "One dock screen a plugin adds.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Unique within the plugin; the tab's key is `screen:<plugin id>/<screen id>`.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,31}$"
+        },
+        "title": {
+          "description": "The tab's label.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "icon": {
+          "$ref": "#/$defs/IconName"
+        },
+        "entry": {
+          "description": "The screen's HTML file, relative to the plugin's root and inside its `web/` folder.",
+          "type": "string",
+          "minLength": 1
+        },
+        "placement": {
+          "$ref": "#/$defs/Placement"
+        },
+        "order": {
+          "description": "The default position among plugin screens, after the core tabs; ties sort by title.",
+          "type": "integer",
+          "format": "int32",
+          "default": 0
+        },
+        "fill": {
+          "description": "The screen may take the dock's Full screen.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "icon",
+        "entry",
+        "placement"
+      ]
+    },
+    "IconName": {
+      "description": "The icon names a screen's tab may show: lucide's, kebab-case. The tab strip is outside the sandbox, so a plugin names\none of these and never sends markup.",
+      "type": "string",
+      "enum": [
+        "activity",
+        "archive",
+        "bell",
+        "book-open",
+        "bookmark",
+        "bot",
+        "calendar",
+        "chart-bar",
+        "circle-check",
+        "clipboard-list",
+        "clock",
+        "code",
+        "compass",
+        "database",
+        "file-text",
+        "flag",
+        "folder",
+        "git-branch",
+        "git-pull-request",
+        "globe",
+        "hash",
+        "inbox",
+        "kanban",
+        "layers",
+        "layout-dashboard",
+        "lightbulb",
+        "list-checks",
+        "list-todo",
+        "message-square",
+        "newspaper",
+        "package",
+        "puzzle",
+        "search",
+        "settings",
+        "shield",
+        "sparkles",
+        "square-terminal",
+        "star",
+        "tag",
+        "target",
+        "timer",
+        "users",
+        "workflow",
+        "zap"
+      ]
+    },
+    "Placement": {
+      "description": "Where a screen's tab sits: always in the strip, or opened from its **+** menu.",
+      "oneOf": [
+        {
+          "description": "Always in the strip, and cannot be closed.",
+          "type": "string",
+          "const": "resident"
+        },
+        {
+          "description": "Opened from the strip's **+** menu, and closable.",
+          "type": "string",
+          "const": "launcher"
+        }
+      ]
+    },
+    "Permission": {
+      "description": "What a plugin may be allowed to do.",
+      "oneOf": [
+        {
+          "description": "Read the workspace's sessions: their names, roles and status.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "sessions.read"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Read what a session says and does, live.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "transcript.read"
+            },
+            "sessions": {
+              "$ref": "#/$defs/TranscriptScope"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "sessions"
+          ]
+        },
+        {
+          "description": "Read the workspace's tickets.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "tickets.read"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Read the Brief's pins.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pins.read"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Mark the Brief's pins done, or open again.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pins.write"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Read the questions sessions wait on the user for.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "asks.read"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Read the messages the inbox keeps for the user.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "todos.read"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Read the workspace's artifacts.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "artifacts.read"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Read what the GitHub account of each owner can read.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "github.read"
+            },
+            "owners": {
+              "$ref": "#/$defs/GithubOwners"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "owners"
+          ]
+        },
+        {
+          "description": "Read these files on the host: absolute or `~/` paths.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "files.read"
+            },
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "paths"
+          ]
+        },
+        {
+          "description": "Load content from, and send requests to, these https origins.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "network"
+            },
+            "origins": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "origins"
+          ]
+        },
+        {
+          "description": "Open pages on these origins: https ones, or `http://localhost:<port>` and `http://127.0.0.1:<port>` (contract 1.4).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "links"
+            },
+            "origins": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "origins"
+          ]
+        },
+        {
+          "description": "Put a citation in the chat composer.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "chat.cite"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "TranscriptScope": {
+      "description": "Which sessions `transcript.read` covers.",
+      "oneOf": [
+        {
+          "description": "The workspace's main session only.",
+          "type": "string",
+          "const": "main"
+        },
+        {
+          "description": "Any session of the workspace.",
+          "type": "string",
+          "const": "any"
+        }
+      ]
+    },
+    "GithubOwners": {
+      "description": "The GitHub owners whose account `github.read` may use: each named one, or every one.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EveryOwner"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "EveryOwner": {
+      "description": "The one value `\"any\"` of `github.read`'s `owners`: every GitHub account Overlord has.",
+      "type": "string",
+      "enum": [
+        "any"
+      ]
+    },
+    "SettingDecl": {
+      "description": "One setting a plugin declares, which Settings will draw (a later ticket). No secret kind: a plugin never holds a secret.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "text"
+            },
+            "key": {
+              "type": "string",
+              "pattern": "^[a-z][a-zA-Z0-9_-]{0,31}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "default": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "pattern": {
+              "description": "A regular expression the value must match.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "max": {
+              "description": "The most characters.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0,
+              "default": null
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "key",
+            "title"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "number"
+            },
+            "key": {
+              "type": "string",
+              "pattern": "^[a-z][a-zA-Z0-9_-]{0,31}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "default": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
+            },
+            "min": {
+              "type": "number",
+              "format": "double"
+            },
+            "max": {
+              "type": "number",
+              "format": "double"
+            },
+            "step": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "key",
+            "title",
+            "min",
+            "max",
+            "step"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "switch"
+            },
+            "key": {
+              "type": "string",
+              "pattern": "^[a-z][a-zA-Z0-9_-]{0,31}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "default": {
+              "type": [
+                "boolean",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "key",
+            "title"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "choice"
+            },
+            "key": {
+              "type": "string",
+              "pattern": "^[a-z][a-zA-Z0-9_-]{0,31}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "default": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ChoiceOption"
+              },
+              "minItems": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "key",
+            "title",
+            "options"
+          ]
+        }
+      ]
+    },
+    "ChoiceOption": {
+      "description": "One choice of a [`SettingDecl::Choice`] setting.",
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "label"
+      ]
+    }
+  }
+}

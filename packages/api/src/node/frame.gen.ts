@@ -1,0 +1,563 @@
+// Generated from contract/node/v1/frame.schema.json by scripts/gen-node-types.ts. Do not edit.
+// Regenerate with `just node-schemas`.
+
+/**
+ * One frame of `overlord-node/1`, either direction; `node` is the node it comes from or goes to.
+ */
+export type Frame = {
+  /**
+   * The protocol's major: 1 in this contract.
+   */
+  v: number;
+  id: FrameId;
+  /**
+   * The sender's frame counter: strictly increasing per node and direction, kept across reconnects, so a frame
+   * replayed from the outbox keeps its `seq` and the receiver drops one it already took.
+   */
+  seq: number;
+  node: NodeId;
+} & (
+  | {
+      t: "hello";
+      body: HelloBody;
+    }
+  | {
+      t: "load";
+      body: LoadBody;
+    }
+  | {
+      t: "spawn";
+      body: SpawnBody;
+    }
+  | {
+      t: "send";
+      body: SendBody;
+    }
+  | {
+      t: "stop";
+      body: StopBody;
+    }
+  | {
+      t: "op";
+      body: OpBody;
+    }
+  | {
+      t: "approval";
+      body: ApprovalBody;
+    }
+  | {
+      t: "approve";
+      body: ApproveBody;
+    }
+  | {
+      t: "deny";
+      body: DenyBody;
+    }
+  | {
+      t: "event";
+      body: EventBody;
+    }
+  | {
+      t: "artifact";
+      body: ArtifactBody;
+    }
+  | {
+      t: "ask";
+      body: Ask;
+    }
+  | {
+      t: "ack";
+      body: AckBody;
+    }
+  | {
+      t: "error";
+      body: ErrorBody;
+    }
+);
+/**
+ * A frame's own id (a ULID): what an `ack` or an `error` names.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "FrameId".
+ */
+export type FrameId = string;
+/**
+ * A node, as the central's registry names it (minted at enrollment).
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "NodeId".
+ */
+export type NodeId = string;
+/**
+ * What `send` delivers.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "SendMessage".
+ */
+export type SendMessage =
+  | {
+      kind: "notice";
+      text: string;
+    }
+  | {
+      kind: "prompt";
+      text: string;
+      behavior?: StreamingBehavior | null;
+      images?: ImageContent[];
+    }
+  | {
+      kind: "ask_reply";
+      pid: number;
+      request: string;
+      reply: AskReply;
+    }
+  | {
+      kind: "abort";
+    };
+/**
+ * How a prompt joins a running turn (the agent's `streamingBehavior`): now (`steer`) or once it would stop
+ * (`followUp`).
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "StreamingBehavior".
+ */
+export type StreamingBehavior = "steer" | "followUp";
+/**
+ * A host's answer to a form: a cancellation, or the submitted values by control name.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "AskReply".
+ */
+export type AskReply =
+  | {
+      cancelled: true;
+    }
+  | {
+      data: {
+        [k: string]: string | number | boolean | string[] | undefined;
+      };
+    };
+/**
+ * How `stop` ends a session.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "StopMode".
+ */
+export type StopMode = "quiet" | "kill";
+/**
+ * What `op` does.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "Op".
+ */
+export type Op =
+  | {
+      kind: "snapshot";
+    }
+  | {
+      kind: "restore";
+      artifact: Sha256;
+    }
+  | {
+      kind: "fetch";
+      refs: string[];
+    }
+  | {
+      kind: "run";
+      request: string;
+      command: string;
+    };
+/**
+ * A SHA-256 digest: 64 lowercase hexadecimal digits.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "Sha256".
+ */
+export type Sha256 = string;
+/**
+ * What `event` reports.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "SessionEvent".
+ */
+export type SessionEvent =
+  | {
+      kind: "status";
+      status: SessionStatus;
+    }
+  | {
+      kind: "agent";
+      pid: number;
+      event: {
+        [k: string]: unknown | undefined;
+      };
+    }
+  | {
+      kind: "ask_withdrawn";
+      pid: number;
+      request: string;
+    };
+/**
+ * Why a frame was refused. Closed: a new code is a new major.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ErrorCode".
+ */
+export type ErrorCode =
+  | "version_unsupported"
+  | "node_unavailable"
+  | "approval_mismatch"
+  | "stale_epoch"
+  | "unknown_type"
+  | "unauthenticated"
+  | "replay"
+  | "malformed";
+
+/**
+ * `hello`: who the node is and what it can do.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "HelloBody".
+ */
+export interface HelloBody {
+  /**
+   * The majors the node speaks; the central refuses it with `version_unsupported` when it speaks none of them.
+   */
+  majors: number[];
+  caps: NodeCaps;
+  host: HostFacts;
+}
+/**
+ * Feature levels of the node's overlordd.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "NodeCaps".
+ */
+export interface NodeCaps {
+  /**
+   * The node feature's level: 1.
+   */
+  nodes: number;
+}
+/**
+ * The node's machine, as placement reads it.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "HostFacts".
+ */
+export interface HostFacts {
+  /**
+   * Rust's `std::env::consts::OS`: `macos`, `linux`.
+   */
+  os: string;
+  /**
+   * Rust's `std::env::consts::ARCH`: `aarch64`, `x86_64`.
+   */
+  arch: string;
+  cpus: number;
+  memory_total_bytes: number;
+  disk_free_bytes: number;
+  /**
+   * The tools found on the node (`brew`, `xcodebuild`): the capabilities placement matches a task's needs against.
+   */
+  tools: string[];
+}
+/**
+ * `load`: the node's heartbeat.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "LoadBody".
+ */
+export interface LoadBody {
+  /**
+   * The sessions whose child runs now, by name.
+   */
+  sessions: string[];
+  /**
+   * The one-minute load average.
+   */
+  load_average: number;
+  memory_free_bytes: number;
+  disk_free_bytes: number;
+  /**
+   * Spawns waiting to start.
+   */
+  queue_len: number;
+}
+/**
+ * `spawn`: start an omp session in one of the node's replicas. `spec` is the session host's own spec, unchanged:
+ * its `restore` names the session file to reopen, none starts a new one.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "SpawnBody".
+ */
+export interface SpawnBody {
+  /**
+   * The replica, as a path relative to the node's home (`worktrees/<slug>`, `folders/<name>`).
+   */
+  replica: string;
+  /**
+   * The ticket that owns the session, by slug.
+   */
+  ticket?: string | null;
+  spec: SpawnSpec;
+}
+/**
+ * What `RpcHost.start` asks the session host to run.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "SpawnSpec".
+ */
+export interface SpawnSpec {
+  session: string;
+  /**
+   * From `open_home`; `None` when the caller has no record of it (`overlord session set-model` runs in another
+   * process): the session host's own copy of the home wins.
+   */
+  cwd?: string | null;
+  env: {
+    [k: string]: string | undefined;
+  };
+  label?: string | null;
+  model?: string | null;
+  restore?: string | null;
+  /**
+   * The one file appended to the system prompt: the common prompt, then the session's profile (the agent keeps only
+   * the last `--append-system-prompt`).
+   */
+  appendSystemPrompt: string[];
+  /**
+   * Extra omp config overlays, each a `--config` after omp's own (an A/B arm's skill filter). Absent in a store
+   * older than the field.
+   */
+  config?: string[];
+  /**
+   * Plugin folders omp loads for this session, each a `--plugin-dir` (the dev folders of `plugins.dev_dirs`). Absent
+   * in a store older than the field.
+   */
+  plugin_dirs?: string[];
+}
+/**
+ * `send`: something for a session's agent.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "SendBody".
+ */
+export interface SendBody {
+  session: string;
+  message: SendMessage;
+}
+/**
+ * The agent's `ImageContent`: a picture a prompt carries, base64 in `data`.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ImageContent".
+ */
+export interface ImageContent {
+  type: "image";
+  data: string;
+  mimeType: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+}
+/**
+ * `stop`: end a session.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "StopBody".
+ */
+export interface StopBody {
+  session: string;
+  mode: StopMode;
+  /**
+   * How long a `quiet` stop waits for the turn to end before it kills the child.
+   */
+  deadline_secs: number;
+}
+/**
+ * `op`: a file or process operation on a replica the node holds the lease of.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "OpBody".
+ */
+export interface OpBody {
+  /**
+   * The replica, relative to the node's home.
+   */
+  replica: string;
+  /**
+   * The lease epoch the central holds for this node; a stale one is refused with `stale_epoch`.
+   */
+  epoch: number;
+  op: Op;
+}
+/**
+ * `approval`: a machine change a node's session wants to make, shown to the user before anything runs.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ApprovalBody".
+ */
+export interface ApprovalBody {
+  /**
+   * The node's id for the request, named by `approve`, `deny` and `op` `run`.
+   */
+  request: string;
+  session: string;
+  /**
+   * The exact command line.
+   */
+  command: string;
+  /**
+   * The digest of the script the command fetches and runs, when it does.
+   */
+  script_sha256?: Sha256 | null;
+  /**
+   * Why, for the user.
+   */
+  why: string;
+}
+/**
+ * `approve`: the user approved the request, bound to the exact command's digest.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ApproveBody".
+ */
+export interface ApproveBody {
+  request: string;
+  command_sha256: Sha256;
+}
+/**
+ * `deny`: the user refused the request; its command never runs.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "DenyBody".
+ */
+export interface DenyBody {
+  request: string;
+}
+/**
+ * `event`: what happened in a session on the node.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "EventBody".
+ */
+export interface EventBody {
+  session: string;
+  /**
+   * The session's event counter: in order, from 1; the central drops a `(node, session, seq)` it already took.
+   */
+  seq: number;
+  event: SessionEvent;
+}
+/**
+ * What the supervisor knows about one session's child.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "SessionStatus".
+ */
+export interface SessionStatus {
+  running: boolean;
+  ready: boolean;
+  session?: string | null;
+  settled?: boolean | null;
+  pid?: number | null;
+  argv: string[];
+  /**
+   * The child holds a form (`ask`) nobody answered yet: its status word reads `blocked` then.
+   */
+  asking: boolean;
+  /**
+   * Where its agent runs (`home`, or the spec's `cwd`); `None` before either named one, and from a session host
+   * older than the field.
+   */
+  cwd?: string | null;
+  /**
+   * How much of the model's context window the session fills, as the agent's `get_state` last said; `None` when it
+   * cannot say (a fresh session, a model without a known window) and from a session host older than the field.
+   */
+  context?: ContextUsage | null;
+  /**
+   * The agent is compacting the session now (`get_state`'s `isCompacting`).
+   */
+  compacting?: boolean;
+  /**
+   * The child's `ready` frame said `supportsComposerPredictions`: it takes the composer-prediction commands. Stock
+   * omp does not, and a session host older than the field never says it.
+   */
+  composer_predictions?: boolean;
+}
+/**
+ * `get_state`'s `contextUsage`: what the session holds against the model's window.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ContextUsage".
+ */
+export interface ContextUsage {
+  /**
+   * Tokens in context now; `None` right after a compaction, until the next turn measures it.
+   */
+  tokens?: number | null;
+  contextWindow: number;
+  /**
+   * 0 to 100 and beyond when over the window.
+   */
+  percent: number;
+}
+/**
+ * `artifact`: a piece of a bundle or file the central asked for; `sha256` is the digest of the whole artifact.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ArtifactBody".
+ */
+export interface ArtifactBody {
+  sha256: Sha256;
+  total_bytes: number;
+  /**
+   * Where this piece starts in the artifact.
+   */
+  offset: number;
+  /**
+   * The piece, base64.
+   */
+  data: string;
+}
+/**
+ * A form (`ask`) a child raised: `request` is the agent's id for it, `html` the form.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "Ask".
+ */
+export interface Ask {
+  session: string;
+  pid: number;
+  request: string;
+  html: string;
+}
+/**
+ * `ack`: every frame of the peer up to `through` (its `seq`) is taken; the sender may drop them from its outbox.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "AckBody".
+ */
+export interface AckBody {
+  through: number;
+}
+/**
+ * `error`: a frame was refused.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ErrorBody".
+ */
+export interface ErrorBody {
+  code: ErrorCode;
+  /**
+   * The refused frame, when its id could be read.
+   */
+  of?: FrameId | null;
+  /**
+   * The majors the refusing side speaks, with `version_unsupported`.
+   */
+  majors?: number[];
+  /**
+   * For a person; no program reads it.
+   */
+  detail: string;
+}

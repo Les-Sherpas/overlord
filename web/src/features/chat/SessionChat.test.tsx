@@ -1,0 +1,358 @@
+import type { SessionStatus } from "@overlord/api/client/types.gen";
+import { type Call, type Handler, serve } from "@overlord/api/testing/fakeOverlordd";
+import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SidebarProvider } from "@/components/ui/sidebar";
+import { FakeEventSource } from "@/test/fakeEventSource";
+import { SessionChat } from "./SessionChat";
+
+const PROJECT = "/test/workspace";
+
+const running: SessionStatus = {
+  asks: [],
+  compacting: false,
+  context: null,
+  main: false,
+  profile: null,
+  ready: true,
+  running: true,
+  session: "Ann",
+  session_file: null,
+  workspace: PROJECT,
+  working: false,
+};
+
+/** What `POST /api/sessions/:id/prompt` answers: a test holds or refuses it. */
+let onPrompt: Handler = () => ({ prompted: true, session: "Ann" });
+let calls: Call[] = [];
+/** What `POST /api/sessions/:id/composer-prediction` answers a subscribe: the offer omp holds now. */
+let heldOffer: string[] | null = null;
+
+/** One drawn message of the conversation the transcript route answers. */
+function said(role: "user" | "assistant", key: string, text: string) {
+  return { at: null, id: null, key, role, text, ts: null };
+}
+
+const QUOTE = said("assistant", "assistant:1", "A reply to quote.");
+let conversation = [QUOTE];
+
+beforeEach(() => {
+  conversation = [QUOTE];
+  onPrompt = () => ({ prompted: true, session: "Ann" });
+  heldOffer = null;
+  localStorage.clear();
+  calls = serve({
+    "POST /api/sessions/:id/composer-prediction": () => ({ choices: heldOffer, supported: true }),
+    "POST /api/sessions/:id/prompt": (received) => onPrompt(received),
+    "GET /api/sessions/:id/commands": () => ({ commands: [] }),
+    "GET /api/sessions/:id/files": () => ({ files: [] }),
+    "GET /api/sessions/:id/status": ({ params }) => ({ ...running, session: params.id }),
+    "GET /api/sessions/:id/thinking": () => ({
+      current: "low",
+      levels: ["off", "low"],
+      model: null,
+    }),
+    "GET /api/sessions/:id/transcript": () => ({
+      entries: conversation,
+      next: "0",
+      reset: null,
+      session: "/sessions/ann.jsonl",
+    }),
+    "GET /api/sessions/:id/tree": () => ({
+      leafId: "a2",
+      nodes: [
+        {
+          id: "u1",
+          message: { content: "first question", role: "user", timestamp: 1 },
+          parentId: null,
+        },
+        {
+          id: "a1",
+          message: { content: "first answer", role: "assistant", timestamp: 2 },
+          parentId: "u1",
+        },
+        {
+          id: "u2",
+          message: { content: "second question", role: "user", timestamp: 3 },
+          parentId: "a1",
+        },
+        {
+          id: "a2",
+          message: { content: "second answer", role: "assistant", timestamp: 4 },
+          parentId: "u2",
+        },
+      ],
+    }),
+    "POST /api/sessions/:id/tree/navigate": () => {
+      // The agent moved to before "second question": the transcript now ends at the first answer.
+      conversation = conversation.slice(0, 2);
+      return { cancelled: false, editorText: "second question" };
+    },
+    "GET /api/settings": () => ({ rows: [], sections: [], tabs: [] }),
+    "GET /api/snapshot": () => fixture,
+  });
+});
+
+/** The chat of Ann, with a button that moves it to Bob's: the page keeps the chat mounted across the move. */
+function Page() {
+  const [session, setSession] = useState("Ann");
+  return (
+    <SidebarProvider>
+      <button onClick={() => setSession("Bob")} type="button">
+        Go to Bob
+      </button>
+      <SessionChat project={PROJECT} session={session} />
+    </SidebarProvider>
+  );
+}
+
+function renderChat() {
+  const root = createRootRoute({ component: Page });
+  const router = createRouter({
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+    routeTree: root,
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+}
+
+afterEach(() => {
+  Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+  document.getSelection()?.removeAllRanges();
+  vi.restoreAllMocks();
+});
+
+async function messageBox(): Promise<HTMLTextAreaElement> {
+  const box = await screen.findByRole("combobox", { name: "Message" });
+  if (!(box instanceof HTMLTextAreaElement)) {
+    throw new Error("the composer has no textarea");
+  }
+  return box;
+}
+
+describe("SessionChat", () => {
+  it("starts another session's chat with an empty message box", async () => {
+    renderChat();
+    await userEvent.type(await messageBox(), "a draft for Ann");
+    expect((await messageBox()).value).toBe("a draft for Ann");
+    await userEvent.click(screen.getByRole("button", { name: "Go to Bob" }));
+    await waitFor(async () => expect((await messageBox()).value).toBe(""));
+    expect(screen.getByRole("heading", { name: "Bob" })).toBeTruthy();
+  });
+
+  it("rewinding to an earlier message draws the conversation up to it and puts that message back in the box", async () => {
+    conversation = [
+      said("user", "user:1", "first question"),
+      said("assistant", "assistant:2", "first answer"),
+      said("user", "user:3", "second question"),
+      said("assistant", "assistant:4", "second answer"),
+    ];
+    renderChat();
+    expect(await screen.findByText("second answer")).toBeTruthy();
+    const user = userEvent.setup();
+    await user.type(await messageBox(), "/tree{Enter}");
+    await user.click(await screen.findByRole("button", { name: /second question/u }));
+    await waitFor(() => expect(screen.queryByText("second answer")).toBeNull());
+    expect(screen.queryByText("second question", { selector: "p, div, span" })).toBeNull();
+    expect(screen.getByText("first answer")).toBeTruthy();
+    await waitFor(async () => expect((await messageBox()).value).toBe("second question"));
+  });
+
+  it("drops the excerpts cited in one session's chat when it moves to another's", async () => {
+    // jsdom lays nothing out: every box is the view, and the selection sits inside it.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 600, 400),
+    );
+    Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+      configurable: true,
+      value: () => new DOMRect(100, 100, 80, 20),
+    });
+    renderChat();
+    const reply = (await screen.findByText("A reply to quote.")).firstChild;
+    if (!(reply instanceof Text)) {
+      throw new Error("the reply has no text");
+    }
+    act(() => {
+      document.getSelection()?.setBaseAndExtent(reply, 0, reply, 7);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Cite" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(screen.getByRole("list", { name: "Cited in the next message" }).textContent).toContain(
+      "A reply",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Go to Bob" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("list", { name: "Cited in the next message" })).toBeNull(),
+    );
+  });
+
+  describe("omp's proposed next message", () => {
+    const predictions = () => calls.filter((c) => c.path.endsWith("/composer-prediction"));
+
+    async function openStream(): Promise<FakeEventSource> {
+      await waitFor(() => expect(FakeEventSource.all.length).toBeGreaterThan(0));
+      const source = FakeEventSource.last();
+      act(() => source.open());
+      return source;
+    }
+
+    it("subscribes when the stream opens, draws the offer it answers, and Tab inserts it for the user to send", async () => {
+      heldOffer = ["run the tests"];
+      renderChat();
+      await openStream();
+      expect(await screen.findByText("run the tests")).toBeTruthy();
+      expect(predictions()[0]?.body).toEqual({ event: "subscribe" });
+      await waitFor(() =>
+        expect(predictions().map((c) => c.body)).toContainEqual({ event: "shown" }),
+      );
+      const user = userEvent.setup();
+      (await messageBox()).focus();
+      await user.keyboard("{Tab}");
+      expect((await messageBox()).value).toBe("run the tests");
+      await waitFor(() =>
+        expect(predictions().map((c) => c.body)).toContainEqual({ event: "accepted", rank: 0 }),
+      );
+      expect(calls.filter((c) => c.path.endsWith("/prompt"))).toEqual([]);
+    });
+
+    it("follows the stream: an offer after a turn appears, and the next turn's start retires it", async () => {
+      renderChat();
+      const source = await openStream();
+      const frame = (data: object, id: string) =>
+        act(() => source.emit("agent", JSON.stringify(data), id));
+      frame({ choices: ["show the diff"], type: "composer_prediction" }, "1.1");
+      expect(await screen.findByText("show the diff")).toBeTruthy();
+      frame({ type: "agent_start" }, "1.2");
+      await waitFor(() => expect(screen.queryByText("show the diff")).toBeNull());
+    });
+
+    it("is never asked for when the user turned the proposal off in Reading", async () => {
+      localStorage.setItem("overlord-reading", JSON.stringify({ suggest: "off" }));
+      heldOffer = ["run the tests"];
+      renderChat();
+      const source = await openStream();
+      act(() =>
+        source.emit(
+          "agent",
+          JSON.stringify({ choices: ["show the diff"], type: "composer_prediction" }),
+          "1.1",
+        ),
+      );
+      await messageBox();
+      await act(async () => undefined);
+      expect(predictions()).toEqual([]);
+      expect(screen.queryByText("run the tests")).toBeNull();
+      expect(screen.queryByText("show the diff")).toBeNull();
+    });
+  });
+
+  describe("a message sent", () => {
+    const prompts = () => calls.filter((c) => c.method === "POST" && c.path.endsWith("/prompt"));
+
+    /** The conversation's stream, once joined and open. */
+    async function stream(): Promise<FakeEventSource> {
+      await waitFor(() => expect(FakeEventSource.all.length).toBeGreaterThan(0));
+      const source = FakeEventSource.last();
+      act(() => source.open());
+      return source;
+    }
+
+    const userMessage = (text: string, timestamp: number) => ({
+      message: { content: [{ text, type: "text" }], role: "user", timestamp },
+      messageId: `msg-${timestamp}`,
+      type: "message_start",
+    });
+
+    it("shows in the conversation and empties the box before the prompt lands, then is not drawn twice once echoed", async () => {
+      let land: () => void = () => undefined;
+      onPrompt = () =>
+        new Promise((resolve) => {
+          land = () => resolve({ prompted: true, session: "Ann" });
+        });
+      renderChat();
+      const source = await stream();
+      const user = userEvent.setup();
+      await user.type(await messageBox(), "Implement it now{Enter}");
+      expect((await messageBox()).value).toBe("");
+      expect(screen.getByText("Implement it now")).toBeTruthy();
+      expect(prompts()).toHaveLength(1);
+      await act(async () => land());
+      expect(screen.getAllByText("Implement it now")).toHaveLength(1);
+      act(() => source.emit("agent", JSON.stringify(userMessage("Implement it now", 5)), "1.1"));
+      await waitFor(() => expect(screen.getAllByText("Implement it now")).toHaveLength(1));
+      const entry = {
+        at: 5,
+        id: null,
+        key: "user:5",
+        role: "user",
+        text: "Implement it now",
+        ts: null,
+      };
+      act(() => source.emit("entry", JSON.stringify(entry), "2.1"));
+      expect(screen.getAllByText("Implement it now")).toHaveLength(1);
+    });
+
+    it("says why a refused one was not sent and sends it again on Retry, drawing it once", async () => {
+      onPrompt = () => Response.json({ error: "Ann is starting" }, { status: 409 });
+      renderChat();
+      await stream();
+      const user = userEvent.setup();
+      await user.type(await messageBox(), "Try me{Enter}");
+      const alert = await screen.findByText(/Not sent:/u);
+      expect(alert.textContent).toContain("Ann is starting");
+      expect(screen.getAllByText("Try me")).toHaveLength(1);
+      onPrompt = () => ({ prompted: true, session: "Ann" });
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(prompts()).toHaveLength(2));
+      expect(prompts()[1]?.body).toEqual({ message: "Try me" });
+      await waitFor(() => expect(screen.queryByText(/Not sent:/u)).toBeNull());
+      expect(screen.getAllByText("Try me")).toHaveLength(1);
+    });
+
+    it("can be dropped once refused", async () => {
+      onPrompt = () => Response.json({ error: "no" }, { status: 409 });
+      renderChat();
+      await stream();
+      const user = userEvent.setup();
+      await user.type(await messageBox(), "Never mind{Enter}");
+      await user.click(await screen.findByRole("button", { name: "Dismiss" }));
+      expect(screen.queryByText("Never mind")).toBeNull();
+    });
+
+    it("into a running turn waits in the queue, not in the conversation, until the agent lists it", async () => {
+      renderChat();
+      const source = await stream();
+      act(() => source.emit("agent", JSON.stringify({ type: "agent_start" }), "1.1"));
+      const user = userEvent.setup();
+      await user.type(await messageBox(), "Use https{Enter}");
+      expect(prompts()[0]?.body).toEqual({ message: "Use https", streamingBehavior: "steer" });
+      const queued = await screen.findByRole("region", { name: "Queued messages" });
+      expect(queued.textContent).toContain("Use https");
+      expect(screen.getAllByText("Use https")).toHaveLength(1);
+      act(() =>
+        source.emit(
+          "agent",
+          JSON.stringify({ followUp: [], steering: ["Use https"], type: "queue_update" }),
+          "1.2",
+        ),
+      );
+      expect(queued.textContent).not.toContain("Sending");
+      expect(screen.getAllByText("Use https")).toHaveLength(1);
+    });
+  });
+});

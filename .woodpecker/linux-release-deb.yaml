@@ -1,0 +1,81 @@
+# Builds the Debian package of a release, overlord_X.Y.Z_amd64.deb, and attaches it to that GitHub release:
+# linux-apt.yaml, which depends on this workflow, then publishes it to apt.sherpas.com. See
+# .woodpecker/scripts/linux-release-deb.sh for what it builds and from which tree. Triggers follow macos-release: the
+# release tag, or a manual run with the variable TAG=vX.Y.Z (a tag cut before packaging/linux/ existed builds from its
+# own source with this checkout's packaging; DRY_RUN=1 beside it builds and attaches nothing).
+# Two repository secrets, events tag and manual: `gh_app_id` and `gh_app_pem` (the GitHub App les-sherpas-woodpecker-ci),
+# only in the two mint steps (AGENTS.md "CI"): a token reading this repository before the build, which runs with no token,
+# and one writing it after, for the upload, minted only when there is a deb to attach. The upload runs the copy of
+# scripts/gh-release-asset.ts checked against the sha256 the step pins, never a workspace file the build could have
+# rewritten.
+# The image is Debian bookworm (glibc 2.36), older than the servers' (trixie, 2.41), so the binary runs on them. The
+# build mounts no volume: the toolchain, cargo's registry, the bun cache and the target dir start empty in its container.
+# A cache volume would be one a pull request's own YAML can write (trusted.volumes), so a release never reads one
+# (scripts/woodpecker-trust.ts).
+when:
+  - event: tag
+    ref: refs/tags/v*.*.*
+  - event: manual
+
+variables:
+  - &github_app
+    GH_APP_ID:
+      from_secret: gh_app_id
+    GH_APP_PEM:
+      from_secret: gh_app_pem
+
+steps:
+  - name: mint the read token
+    image: 'oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4'
+    environment: *github_app
+    commands:
+      - |
+        set -eu
+        t=$(mktemp -d)
+        cp scripts/gh-app-token.ts "$t/"
+        echo "731d1dfb685f24c2ac45c1301c3a7caea49a0c5e191b201047b319aea455f30e  $t/gh-app-token.ts" | sha256sum -c -
+        cd "$t"
+        mint() { env -i HOME="$t" PATH=/usr/local/bin:/usr/bin:/bin GH_APP_ID="$GH_APP_ID" GH_APP_PEM="$GH_APP_PEM" CI_PIPELINE_EVENT="$CI_PIPELINE_EVENT" bun gh-app-token.ts "$@"; }
+        mint --repo "$CI_REPO" --permission contents=read --out "$CI_WORKSPACE/.ci-tokens/release-read"
+
+  - name: look at the release
+    image: rust:1-bookworm
+    commands:
+      - bash .woodpecker/scripts/linux-release-deb.sh prepare
+
+  - name: build the package
+    image: rust:1-bookworm
+    commands:
+      - bash .woodpecker/scripts/linux-release-deb.sh build
+
+  # The build ran third-party code in this workspace: the minted script is the checked copy, never the workspace's file.
+  - name: mint the write token
+    image: 'oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4'
+    environment: *github_app
+    commands:
+      - |
+        set -eu
+        if [ ! -e dist/deb/ready ]; then echo "no deb to attach: no write token"; exit 0; fi
+        t=$(mktemp -d)
+        cp scripts/gh-app-token.ts "$t/"
+        echo "731d1dfb685f24c2ac45c1301c3a7caea49a0c5e191b201047b319aea455f30e  $t/gh-app-token.ts" | sha256sum -c -
+        cd "$t"
+        mint() { env -i HOME="$t" PATH=/usr/local/bin:/usr/bin:/bin GH_APP_ID="$GH_APP_ID" GH_APP_PEM="$GH_APP_PEM" CI_PIPELINE_EVENT="$CI_PIPELINE_EVENT" bun gh-app-token.ts "$@"; }
+        mint --repo "$CI_REPO" --permission contents=write --out "$CI_WORKSPACE/.ci-tokens/release-write"
+
+  # The same reason: the upload runs the checked copy of gh-release-asset.ts, from a temporary directory, with nothing
+  # else in its environment; the deb is the only workspace file it reads.
+  - name: attach the package
+    image: 'oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4'
+    commands:
+      - |
+        set -eu
+        if [ ! -e dist/deb/ready ]; then echo "no deb to attach"; exit 0; fi
+        if [ "$CI_PIPELINE_EVENT" = tag ]; then tag="$CI_COMMIT_TAG"; else tag="$${TAG:?}"; fi
+        deb="$PWD/dist/deb/overlord_$${tag#v}_amd64.deb"
+        t=$(mktemp -d)
+        cp scripts/gh-release-asset.ts "$t/"
+        echo "1b8eed1f0a917ec70a9b31fee0307559cd185bf483b18e27871a9a3524b5277a  $t/gh-release-asset.ts" | sha256sum -c -
+        cd "$t"
+        env -i HOME="$t" PATH=/usr/local/bin:/usr/bin:/bin bun gh-release-asset.ts --repo "$CI_REPO" --tag "$tag" \
+          --file "$deb" --token-file "$CI_WORKSPACE/.ci-tokens/release-write"

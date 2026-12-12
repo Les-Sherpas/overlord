@@ -1,0 +1,513 @@
+//! The processing queue's directory, `<state dir>/processes`.
+
+use std::collections::BTreeSet;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use serde::{Deserialize, Serialize};
+
+use super::load::Load;
+
+/// A heartbeat older than this means no overlordd admits: runners stop queueing and run directly.
+pub const FRESH_MS: f64 = 30_000.0;
+/// The longest command a request carries, in UTF-16 code units.
+pub const MAX_COMMAND: usize = 8192;
+
+/// Whether `command` is past [`MAX_COMMAND`]: the one measure the runner refuses by and the pass reads requests by.
+pub fn command_too_long(command: &str) -> bool {
+    command.encode_utf16().count() > MAX_COMMAND
+}
+
+const REQUEST_SUFFIX: &str = ".request.json";
+const SIDES: [&str; 6] = [
+    ".admit", ".cancel", ".done", ".untrack", ".output", ".sample",
+];
+
+pub fn processes_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join("processes")
+}
+
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    #[serde(rename = "agent")]
+    pub session: Option<String>,
+    pub at: f64,
+    pub command: String,
+    pub cwd: String,
+    pub pid: u32,
+    /// The service's port, when known (declared by its runner, or parsed from the command).
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// A long-lived process (a dev server, a watcher): exempt from the pool, shown in the Services group, and its
+    /// own group to be stopped and reaped, never to hold a slot.
+    #[serde(default)]
+    pub service: bool,
+    /// The ticket the service serves, when its runner resolved one: closed, the service is reaped.
+    #[serde(default)]
+    pub ticket: Option<String>,
+    pub workspace: String,
+}
+
+/// The price the pass charged, and when it admitted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Admit {
+    pub at: f64,
+    pub by: Option<super::load::Ranked>,
+    pub load: Load,
+}
+
+/// The pass's mark: when it last ran, whether it admits by the pool, how many sessions it counted, and the host's load
+/// it counted, which the panel reads so it shows the numbers the queue admits by.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Heartbeat {
+    #[serde(rename = "agents")]
+    pub sessions: f64,
+    pub at: f64,
+    pub enabled: bool,
+    /// Absent from an older overlordd's heartbeat: unsampled.
+    #[serde(default)]
+    pub host: super::measure::HostLoad,
+}
+
+/// Who stopped tracking a request and when (`<id>.untrack`): the pool stops charging it, and the row moves to the
+/// untracked group, but the process keeps whatever it was doing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Untrack {
+    pub at: f64,
+    pub by: String,
+}
+
+/// One request as the directory holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listed {
+    pub id: String,
+    pub request: Request,
+    pub admit: Option<Admit>,
+    pub cancelled: bool,
+    pub done: bool,
+    pub untracked: Option<Untrack>,
+}
+
+/// A side file with no request beside it, and its age.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Orphan {
+    pub name: String,
+    pub mtime_ms: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ListedDir {
+    pub requests: Vec<Listed>,
+    pub orphans: Vec<Orphan>,
+}
+
+fn parsed<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn parse_request(path: &Path) -> Option<Request> {
+    let req: Request = parsed(path)?;
+    if command_too_long(&req.command) {
+        return None;
+    }
+    Some(req)
+}
+
+/// Every request (half-written, foreign and unparsable files skipped), and the side files no request owns.
+pub fn list_requests(dir: &Path) -> ListedDir {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return ListedDir::default();
+    };
+    let names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    let present: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    let mut requests = Vec::new();
+    for name in &names {
+        let Some(id) = name.strip_suffix(REQUEST_SUFFIX) else {
+            continue;
+        };
+        if !valid_id(id) {
+            continue;
+        }
+        let Some(request) = parse_request(&dir.join(name)) else {
+            continue;
+        };
+        let admit = if present.contains(format!("{id}.admit").as_str()) {
+            parsed(&dir.join(format!("{id}.admit")))
+        } else {
+            None
+        };
+        let untracked = if present.contains(format!("{id}.untrack").as_str()) {
+            parsed(&dir.join(format!("{id}.untrack")))
+        } else {
+            None
+        };
+        requests.push(Listed {
+            id: id.to_owned(),
+            request,
+            admit,
+            cancelled: present.contains(format!("{id}.cancel").as_str()),
+            done: present.contains(format!("{id}.done").as_str()),
+            untracked,
+        });
+    }
+    let mut orphans = Vec::new();
+    for name in &names {
+        let side = SIDES.iter().copied().find(|s| name.ends_with(s));
+        let torn = name.starts_with('.') && name.strip_suffix(".tmp").is_some();
+        let owned = side.is_some_and(|s| {
+            let base = &name[..name.len() - s.len()];
+            present.contains(format!("{base}{REQUEST_SUFFIX}").as_str())
+        });
+        if !torn && (side.is_none() || owned) {
+            continue;
+        }
+        if let Ok(meta) = fs::metadata(dir.join(name))
+            && let Ok(mtime) = meta.modified()
+            && let Ok(dur) = mtime.duration_since(UNIX_EPOCH)
+        {
+            orphans.push(Orphan {
+                name: name.clone(),
+                mtime_ms: dur.as_secs_f64() * 1000.0,
+            });
+        }
+    }
+    ListedDir { requests, orphans }
+}
+
+fn write_atomic(dir: &Path, name: &str, body: &[u8]) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    builder.create(dir)?;
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    f.write_all(body)?;
+    fs::rename(&tmp, dir.join(name))
+}
+
+fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Result<()> {
+    write_atomic(dir, name, &serde_json::to_vec(value)?)
+}
+
+/// Queue a request: whole or not at all, since the pass lists `*.request.json` only. A failed write is the caller's
+/// to report.
+pub fn write_request(dir: &Path, id: &str, request: &Request) -> std::io::Result<()> {
+    write_json(dir, &format!("{id}{REQUEST_SUFFIX}"), request)
+}
+
+/// The request `id`, or `None` when there is none (or it does not parse).
+pub fn read_request(dir: &Path, id: &str) -> Option<Request> {
+    parse_request(&dir.join(format!("{id}{REQUEST_SUFFIX}")))
+}
+
+/// The port a command names in an assignment, for the Services group's "port if known": `FAKE_WEB_PORT=5274`,
+/// `PORT=8080`. `WEB_PORT` wins over any other `*PORT`; a `*PORT` assignment wins over a bare `PORT`; the first found
+/// otherwise. `0` is never a port.
+pub fn port_of(command: &str) -> Option<u16> {
+    let parse = |word: &str| -> Option<(u16, u8)> {
+        // Preference: WEB_PORT 3, any other *_PORT 2, bare PORT 1.
+        let (name, value) = word.split_once('=')?;
+        let rank = if name == "WEB_PORT" {
+            3
+        } else if name == "PORT" {
+            1
+        } else if name.ends_with("PORT") {
+            2
+        } else {
+            return None;
+        };
+        let port = value.parse::<u16>().ok().filter(|p| *p != 0)?;
+        Some((port, rank))
+    };
+    command
+        .split_whitespace()
+        .filter_map(parse)
+        .max_by_key(|(_, rank)| *rank)
+        .map(|(port, _)| port)
+}
+
+/// The pass's (or the panel's force) admit; a failed write is the caller's to report.
+pub fn write_admit(dir: &Path, id: &str, admit: &Admit) -> std::io::Result<()> {
+    write_json(dir, &format!("{id}.admit"), admit)
+}
+
+/// The panel's cancel; a failed write is the caller's to report.
+pub fn write_cancel(dir: &Path, id: &str) -> std::io::Result<()> {
+    write_atomic(dir, &format!("{id}.cancel"), b"")
+}
+
+/// Stop tracking `id`: the pool stops charging it, the process keeps running. A failed write is the caller's to report.
+pub fn write_untrack(dir: &Path, id: &str, untrack: &Untrack) -> std::io::Result<()> {
+    write_json(dir, &format!("{id}.untrack"), untrack)
+}
+
+pub fn write_done(dir: &Path, id: &str, code: i32) {
+    let _ = write_json(
+        dir,
+        &format!("{id}.done"),
+        &serde_json::json!({ "code": code }),
+    );
+}
+
+pub fn is_admitted(dir: &Path, id: &str) -> bool {
+    dir.join(format!("{id}.admit")).exists()
+}
+
+pub fn is_cancelled(dir: &Path, id: &str) -> bool {
+    dir.join(format!("{id}.cancel")).exists()
+}
+
+/// The runner's newest output report (`<id>.output`): when the command's output last grew, epoch ms on overlordd's clock
+/// (the file is written only when it did), and its last lines.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Output {
+    pub at: f64,
+    pub tail: Vec<String>,
+}
+
+/// Lines of output a report carries: what a stalled run's notice quotes.
+pub const OUTPUT_LINES: usize = 20;
+
+pub fn write_output(dir: &Path, id: &str, output: &Output) -> std::io::Result<()> {
+    write_json(dir, &format!("{id}.output"), output)
+}
+
+pub fn read_output(dir: &Path, id: &str) -> Option<Output> {
+    parsed(&dir.join(format!("{id}.output")))
+}
+
+/// The supervisor's last CPU reading of a request's process tree (`<id>.sample`), epoch seconds: the tree's total CPU
+/// time then, and when it last used more than an idle share of a core.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Sample {
+    pub cpu_ms: f64,
+    pub at: f64,
+    pub busy_at: f64,
+}
+
+pub fn write_sample(dir: &Path, id: &str, sample: &Sample) -> std::io::Result<()> {
+    write_json(dir, &format!("{id}.sample"), sample)
+}
+
+pub fn read_sample(dir: &Path, id: &str) -> Option<Sample> {
+    parsed(&dir.join(format!("{id}.sample")))
+}
+
+/// Remove a request and its side files; never fails.
+pub fn remove_request(dir: &Path, id: &str) {
+    let _ = fs::remove_file(dir.join(format!("{id}{REQUEST_SUFFIX}")));
+    for suffix in SIDES {
+        let _ = fs::remove_file(dir.join(format!("{id}{suffix}")));
+    }
+}
+
+pub fn remove_file(dir: &Path, name: &str) {
+    let _ = fs::remove_file(dir.join(name));
+}
+
+/// The pass's mark; a failed write is the caller's to report.
+pub fn write_heartbeat(dir: &Path, heartbeat: &Heartbeat) -> std::io::Result<()> {
+    write_json(dir, "daemon.json", heartbeat)
+}
+
+pub fn read_heartbeat(dir: &Path) -> Option<Heartbeat> {
+    parsed(&dir.join("daemon.json"))
+}
+
+/// Whether runners should queue: an overlordd wrote the heartbeat lately, with the queue on.
+pub fn queueing(dir: &Path, now_ms: f64) -> bool {
+    let Some(heartbeat) = read_heartbeat(dir) else {
+        return false;
+    };
+    heartbeat.enabled && (now_ms - heartbeat.at) < FRESH_MS
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn queueing_checks_enabled_and_freshness() {
+        let dir = TempDir::new().unwrap();
+        assert!(!queueing(dir.path(), 1_000_000.0));
+        write_heartbeat(
+            dir.path(),
+            &Heartbeat {
+                sessions: 1.0,
+                at: 1_000_000.0,
+                enabled: false,
+                host: crate::processes::measure::HostLoad::Unsampled,
+            },
+        )
+        .unwrap();
+        assert!(!queueing(dir.path(), 1_000_500.0));
+        write_heartbeat(
+            dir.path(),
+            &Heartbeat {
+                sessions: 1.0,
+                at: 1_000_000.0,
+                enabled: true,
+                host: crate::processes::measure::HostLoad::Unsampled,
+            },
+        )
+        .unwrap();
+        assert!(queueing(dir.path(), 1_000_500.0));
+        assert!(!queueing(dir.path(), 1_000_000.0 + FRESH_MS));
+    }
+    fn request() -> Request {
+        Request {
+            session: Some("Ann".to_owned()),
+            at: 1000.0,
+            command: "bun test ./test".to_owned(),
+            cwd: "/repo".to_owned(),
+            pid: 42,
+            port: None,
+            service: false,
+            ticket: None,
+            workspace: "/test/x".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_request_its_admit_cancel_and_done_read_back() {
+        let dir = TempDir::new().unwrap();
+        write_request(dir.path(), "a.r1", &request()).unwrap();
+        assert_eq!(
+            list_requests(dir.path()).requests,
+            [Listed {
+                id: "a.r1".to_owned(),
+                request: request(),
+                admit: None,
+                cancelled: false,
+                done: false,
+                untracked: None,
+            }]
+        );
+        let admit = Admit {
+            at: 2000.0,
+            by: None,
+            load: Load::Heavy,
+        };
+        write_admit(dir.path(), "a.r1", &admit).unwrap();
+        write_cancel(dir.path(), "a.r1").unwrap();
+        write_done(dir.path(), "a.r1", 0);
+        assert_eq!(
+            list_requests(dir.path()).requests[0],
+            Listed {
+                id: "a.r1".to_owned(),
+                request: request(),
+                admit: Some(admit),
+                cancelled: true,
+                done: true,
+                untracked: None,
+            }
+        );
+        remove_request(dir.path(), "a.r1");
+        assert_eq!(list_requests(dir.path()), ListedDir::default());
+    }
+
+    #[test]
+    fn a_command_is_bounded_in_utf16_units_so_the_runner_and_the_pass_agree() {
+        let dir = TempDir::new().unwrap();
+        let fits = Request {
+            command: "é".repeat(MAX_COMMAND),
+            ..request()
+        };
+        write_request(dir.path(), "a.r1", &fits).unwrap();
+        let past = Request {
+            command: "é".repeat(MAX_COMMAND + 1),
+            ..request()
+        };
+        write_request(dir.path(), "a.r2", &past).unwrap();
+        let listed: Vec<String> = list_requests(dir.path())
+            .requests
+            .into_iter()
+            .map(|l| l.id)
+            .collect();
+        assert_eq!(listed, ["a.r1"]);
+        assert!(!command_too_long(&fits.command));
+        assert!(command_too_long(&past.command));
+    }
+
+    #[test]
+    fn a_temp_file_a_bad_id_and_garbage_are_never_listed() {
+        let dir = TempDir::new().unwrap();
+        let body = serde_json::to_string(&request()).unwrap();
+        fs::write(dir.path().join(".a.r1.request.json.1.tmp"), &body).unwrap();
+        fs::write(dir.path().join("bad id.request.json"), &body).unwrap();
+        fs::write(dir.path().join("b.r1.request.json"), "{not json").unwrap();
+        fs::write(dir.path().join("c.r1.request.json"), r#"{"command":"x"}"#).unwrap();
+        assert_eq!(list_requests(dir.path()).requests, []);
+    }
+
+    #[test]
+    fn a_side_file_without_its_request_is_an_orphan() {
+        let dir = TempDir::new().unwrap();
+        let admit = Admit {
+            at: 1.0,
+            by: None,
+            load: Load::Light,
+        };
+        write_admit(dir.path(), "gone.r1", &admit).unwrap();
+        let names: Vec<String> = list_requests(dir.path())
+            .orphans
+            .into_iter()
+            .map(|o| o.name)
+            .collect();
+        assert_eq!(names, ["gone.r1.admit"]);
+    }
+
+    #[test]
+    fn a_missing_directory_lists_nothing() {
+        let dir = TempDir::new().unwrap();
+        assert_eq!(
+            list_requests(&dir.path().join("none")),
+            ListedDir::default()
+        );
+    }
+
+    #[test]
+    fn a_heartbeat_reads_back() {
+        let dir = TempDir::new().unwrap();
+        let heartbeat = Heartbeat {
+            sessions: 0.0,
+            at: 1000.0,
+            enabled: true,
+            host: crate::processes::measure::HostLoad::Measured {
+                cpu: 3000,
+                ram: 20_000,
+            },
+        };
+        write_heartbeat(dir.path(), &heartbeat).unwrap();
+        assert_eq!(read_heartbeat(dir.path()), Some(heartbeat));
+        assert!(queueing(dir.path(), 1000.0 + FRESH_MS - 1.0));
+    }
+}

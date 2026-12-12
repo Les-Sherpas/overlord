@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ask",
+  "description": "A form (`ask`) a child raised: `request` is the agent's id for it, `html` the form.",
+  "type": "object",
+  "properties": {
+    "session": {
+      "type": "string"
+    },
+    "pid": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "request": {
+      "type": "string"
+    },
+    "html": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "session",
+    "pid",
+    "request",
+    "html"
+  ]
+}

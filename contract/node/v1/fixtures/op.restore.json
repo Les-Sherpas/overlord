@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E10",
+  "seq": 10,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "op",
+  "body": {
+    "replica": "worktrees/brew",
+    "epoch": 4,
+    "op": {
+      "kind": "restore",
+      "artifact": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TicketState",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["updated_at","current_status","waiting_on","previous_status","summary","progress","remaining","remaining_minutes","confidence"],
+  "properties": {
+    "updated_at": {"type":"string","format":"date-time","description":"Last time the state was updated (ISO 8601)."},
+    "current_status": {"type":"string","minLength":1,"maxLength":24,"pattern":"^[a-z]+(-[a-z]+)* *( [a-z]+(-[a-z]+)*)?$","description":"What the ticket is doing now, as a status tag of one or two lowercase words (in progress, implementing, researching, analysing, testing, reviewing, waiting, blocked); never a sentence. waiting: the session waits on its own work (CI, a build, a merge call, a review, a sub-agent, a timer). blocked: only when it cannot progress without someone else (its BLOCKED: message, a question it waits on, a refused merge)."},
+    "waiting_on": {"type":"string","maxLength":48,"description":"What a waiting or blocked ticket waits on, in a few words (CI on vigie#2, merge call for #7, the user's answer, sub-agent V6); required for waiting and blocked, empty for any other status."},
+    "previous_status": {"type":"string","minLength":1,"maxLength":24,"pattern":"^[a-z]+(-[a-z]+)* *( [a-z]+(-[a-z]+)*)?$","description":"The status tag of the state before this update (not started for the first one)."},
+    "summary": {"type":"string","minLength":1,"description":"Very concise, straight-to-the-point summary of what has been done so far during this conversation."},
+    "progress": {"type":"number","minimum":0,"maximum":1,"description":"Percentage of advancement, as a fraction between 0 and 1, counting the whole delivery including the pull request, its review, the rebase and the merge. Overlord cuts it to the band its own milestones allow."},
+    "remaining": {"type":"string","minLength":1,"maxLength":200,"description":"The remainder in a few words, naming what is still to do including review, rebase and merge (finish the parser and its tests; open the PR; answer review; rebase and merge). Never a restatement of what is done."},
+    "remaining_minutes": {"type":"number","minimum":0,"description":"How many more minutes of wall clock the whole remainder takes, review, rebase and merge included, at the pace the turns show."},
+    "confidence": {"type":"object","additionalProperties":false,"required":["value","reason"],
+    "description":"How correct the agent judges the current values to be, and why.",
+    "properties": {"value":{"type":"number","minimum":0,"maximum":1},"reason":{"type":"string","minLength":1}}}
+  }
+}

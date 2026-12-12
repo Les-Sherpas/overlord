@@ -1,0 +1,323 @@
+//! The scheduler's stored fire times (`cron_schedule`), [`fire`] (a row's job queued, or the
+//! reason it was not), [`CronScheduler`] (TS's `upsertJob`, `removeJob` and `tick`), and the change feed's
+//! [`apply_change`], [`reconcile`] and [`apply_changes`]. The loops that call them are the daemon's (`daemon::loops`).
+//!
+//! Locks: the db guard is taken before the job state's, never the reverse, and [`apply_change`] and the others that
+//! take a caller's `&Db` lock the state only. No guard is held across an await.
+
+use overlord_core::json::slice_utf16;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use overlord_core::Clock;
+use overlord_core::Error;
+use overlord_db::Db;
+use rusqlite::OptionalExtension as _;
+use serde_json::{Map, Value};
+
+use super::row::{CronDbRow, all_rows, find_row};
+use super::trigger::{CronTrigger, trigger};
+use crate::jobs::queue::enqueue;
+
+/// How far behind its fire time a slot may be and still fire (TS `MISFIRE_GRACE`, 12 h).
+pub const MISFIRE_GRACE: f64 = 43_200.0;
+pub const RECONCILE_SECONDS: u64 = 300;
+/// How often overlordd reads `cron_changes` for what a verb changed.
+pub const CHANGES_POLL_SECONDS: u64 = 1;
+/// `status` a fire writes is cut to this many UTF-16 units.
+const STATUS_MAX: usize = 500;
+
+pub fn job_id(key: &str, name: &str) -> String {
+    format!("{key}#{name}")
+}
+
+/// What a firing may be given from outside: the clock the firing's `last_run_ts` reads.
+#[derive(Clone, Debug)]
+pub struct FireDeps {
+    pub clock: Arc<dyn Clock>,
+}
+
+fn lock(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
+    db.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What a cron firing does: queue the row's job and say which job it queued. A row gone or disabled since is skipped,
+/// not fired.
+#[allow(clippy::unused_async)] // a firing stays async for its callers: the scheduler's tick and `cron run`
+pub async fn fire(
+    db: &Arc<Mutex<Db>>,
+    key: &str,
+    name: &str,
+    deps: &FireDeps,
+) -> Result<Option<String>, Error> {
+    let row = find_row(&lock(db), key, name)?;
+    let row = match row {
+        Some(row) if row.enabled => row,
+        other => {
+            let why = if other.is_some() { "disabled" } else { "gone" };
+            tracing::info!(at = deps.clock.now(), "cron: {key}#{name} skipped: {why}");
+            return Ok(None);
+        }
+    };
+    let mut job = None;
+    let status = match queue_row(db, &row, deps.clock.now()) {
+        Ok(id) => {
+            let status = format!("queued {id}");
+            job = Some(id);
+            status
+        }
+        Err(e) => format!("enqueue failed: {}", e.message()),
+    };
+    let status = slice_utf16(&status, STATUS_MAX).to_owned();
+    let now = deps.clock.now();
+    lock(db).tx(|conn| {
+        conn.execute(
+            "UPDATE crons SET last_run_ts=?, last_status=? WHERE workspace=? AND name=?",
+            rusqlite::params![now, status, key, name],
+        )
+        .map(|_| ())
+    })?;
+    tracing::info!(at = now, "cron: {key}#{name} {status}");
+    Ok(job)
+}
+
+/// The job a firing of `row` queues at `now`: its args plus `cron` and `key`.
+fn queue_row(db: &Arc<Mutex<Db>>, row: &CronDbRow, now: f64) -> Result<String, Error> {
+    let mut payload: Map<String, Value> = serde_json::from_str(&row.args)?;
+    payload.insert("cron".to_owned(), Value::from(row.name.as_str()));
+    payload.insert("key".to_owned(), Value::from(row.workspace.as_str()));
+    enqueue(&lock(db), &row.action, &payload, now)
+}
+
+#[derive(Debug)]
+struct Scheduled {
+    key: String,
+    name: String,
+    schedule: String,
+    trigger: CronTrigger,
+    next_run: f64,
+    running: bool,
+}
+
+#[derive(Debug, Default)]
+struct Jobs {
+    by_id: BTreeMap<String, Scheduled>,
+}
+
+/// The scheduler: the jobs in memory and their stored fire times. Clones share both.
+#[derive(Clone, Debug)]
+pub struct CronScheduler {
+    db: Arc<Mutex<Db>>,
+    state: Arc<Mutex<Jobs>>,
+    fire_deps: FireDeps,
+}
+
+fn store(db: &Db, id: &str, schedule: &str, next_run: f64) -> Result<(), Error> {
+    db.conn().execute(
+        "INSERT INTO cron_schedule (job_id, schedule, next_run) VALUES (?, ?, ?)
+         ON CONFLICT (job_id) DO UPDATE SET schedule=excluded.schedule, next_run=excluded.next_run",
+        rusqlite::params![id, schedule, next_run.is_finite().then_some(next_run)],
+    )?;
+    Ok(())
+}
+
+/// TS `upsertJob` on an open db and the job map: keeps the stored fire time for an unchanged schedule, and never
+/// moves a job's fire time back.
+fn upsert_in(
+    db: &Db,
+    jobs: &mut Jobs,
+    key: &str,
+    name: &str,
+    schedule: &str,
+    now: f64,
+) -> Result<(), Error> {
+    let id = job_id(key, name);
+    let trig = trigger(schedule)?;
+    let stored: Option<(String, Option<f64>)> = db
+        .conn()
+        .query_row(
+            "SELECT schedule, next_run FROM cron_schedule WHERE job_id=?",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    // A schedule with no fire inside the matcher's window gets no fire time at all.
+    let mut next_run = match stored {
+        Some((stored_schedule, next)) if stored_schedule == schedule => {
+            next.unwrap_or(f64::INFINITY)
+        }
+        _ => trig.next_epoch(now, None).unwrap_or(f64::INFINITY),
+    };
+    match jobs.by_id.get_mut(&id) {
+        Some(held) => {
+            if held.schedule == schedule {
+                next_run = next_run.max(held.next_run);
+            }
+            schedule.clone_into(&mut held.schedule);
+            held.trigger = trig;
+            held.next_run = next_run;
+        }
+        None => {
+            jobs.by_id.insert(
+                id.clone(),
+                Scheduled {
+                    key: key.to_owned(),
+                    name: name.to_owned(),
+                    schedule: schedule.to_owned(),
+                    trigger: trig,
+                    next_run,
+                    running: false,
+                },
+            );
+        }
+    }
+    store(db, &id, schedule, next_run)
+}
+
+fn remove_in(db: &Db, jobs: &mut Jobs, id: &str) -> Result<(), Error> {
+    jobs.by_id.remove(id);
+    db.conn()
+        .execute("DELETE FROM cron_schedule WHERE job_id=?", [id])?;
+    Ok(())
+}
+
+/// Make one job match its row: upserted when enabled, removed otherwise.
+fn upsert_row(db: &Db, jobs: &mut Jobs, row: &CronDbRow, now: f64) -> Result<(), Error> {
+    if row.enabled {
+        upsert_in(db, jobs, &row.workspace, &row.name, &row.schedule, now)
+    } else {
+        remove_in(db, jobs, &job_id(&row.workspace, &row.name))
+    }
+}
+
+impl CronScheduler {
+    pub fn new(db: Arc<Mutex<Db>>, fire: FireDeps) -> Self {
+        CronScheduler {
+            db,
+            state: Arc::new(Mutex::new(Jobs::default())),
+            fire_deps: fire,
+        }
+    }
+
+    /// The ids of the jobs in memory, sorted.
+    pub fn job_ids(&self) -> Vec<String> {
+        lock_jobs(&self.state).by_id.keys().cloned().collect()
+    }
+
+    /// One pass over the jobs (TS `tick`): the due ones advance their fire time, then fire one after another, and
+    /// clear their `running` flag after the pass. A job whose slot is past [`MISFIRE_GRACE`] advances without firing.
+    pub async fn tick(&self, now: f64) {
+        let due = self.take_due(now);
+        for (id, key, name) in &due {
+            // The row's `last_status` carries an enqueue failure; any other failure is only this log line.
+            if let Err(e) = fire(&self.db, key, name, &self.fire_deps).await {
+                tracing::warn!("cron: {id} firing failed: {}", e.message());
+            }
+        }
+        let mut jobs = lock_jobs(&self.state);
+        for (id, _, _) in &due {
+            if let Some(job) = jobs.by_id.get_mut(id) {
+                job.running = false;
+            }
+        }
+    }
+
+    /// The jobs due at `now`, each advanced and marked running; `(id, key, name)`.
+    fn take_due(&self, now: f64) -> Vec<(String, String, String)> {
+        let db = lock(&self.db);
+        let mut jobs = lock_jobs(&self.state);
+        let mut due = Vec::new();
+        for (id, job) in &mut jobs.by_id {
+            if job.running || now < job.next_run {
+                continue;
+            }
+            let lateness = now - job.next_run;
+            job.next_run = job
+                .trigger
+                .next_epoch(now, Some(job.next_run))
+                .unwrap_or(f64::INFINITY);
+            if let Err(e) = store(&db, id, &job.schedule, job.next_run) {
+                // The slot fires all the same: memory holds the next one, and the next upsert or tick stores it.
+                tracing::info!("cron: {id} fire time not stored: {}", e.message());
+            }
+            if lateness <= MISFIRE_GRACE {
+                job.running = true;
+                due.push((id.clone(), job.key.clone(), job.name.clone()));
+            }
+        }
+        due
+    }
+}
+
+fn lock_jobs(state: &Mutex<Jobs>) -> MutexGuard<'_, Jobs> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Split a job id at its last `#`: TS's `lastIndexOf` (no `#`: an empty key).
+fn split_id(id: &str) -> (&str, &str) {
+    id.rsplit_once('#').unwrap_or(("", id))
+}
+
+/// Make one job match its row, whatever the change was (overlordd's listener).
+pub fn apply_change(db: &Db, s: &CronScheduler, job: &str, now: f64) -> Result<(), Error> {
+    let (key, name) = split_id(job);
+    let row = find_row(db, key, name)?;
+    let mut jobs = lock_jobs(&s.state);
+    match row {
+        Some(row) => upsert_row(db, &mut jobs, &row, now),
+        None => remove_in(db, &mut jobs, job),
+    }
+}
+
+/// Make the job store match the `crons` table: upsert every enabled row, drop every job and fire time without one.
+/// The job ids in memory afterwards, sorted.
+pub fn reconcile(db: &Db, s: &CronScheduler, now: f64) -> Result<Vec<String>, Error> {
+    let enabled: BTreeMap<String, CronDbRow> = all_rows(db)?
+        .into_iter()
+        .filter(|r| r.enabled)
+        .map(|r| (job_id(&r.workspace, &r.name), r))
+        .collect();
+    let mut jobs = lock_jobs(&s.state);
+    let orphans: Vec<String> = jobs
+        .by_id
+        .keys()
+        .filter(|id| !enabled.contains_key(*id))
+        .cloned()
+        .collect();
+    for id in &orphans {
+        remove_in(db, &mut jobs, id)?;
+    }
+    let mut stmt = db.conn().prepare("SELECT job_id FROM cron_schedule")?;
+    let stored = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    for id in stored.iter().filter(|id| !enabled.contains_key(*id)) {
+        db.conn()
+            .execute("DELETE FROM cron_schedule WHERE job_id=?", [id])?;
+    }
+    for row in enabled.values() {
+        upsert_row(db, &mut jobs, row, now)?;
+    }
+    Ok(jobs.by_id.keys().cloned().collect())
+}
+
+/// One read of the change feed: apply every change a verb appended, then drop them. Applying is idempotent. Answers
+/// how many changes there were.
+pub fn apply_changes(db: &Db, s: &CronScheduler, now: f64) -> Result<usize, Error> {
+    let mut stmt = db
+        .conn()
+        .prepare("SELECT id, job_id FROM cron_changes ORDER BY id")?;
+    let changes = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    for (_, job) in &changes {
+        apply_change(db, s, job, now)?;
+    }
+    if let Some((last, _)) = changes.last() {
+        db.conn()
+            .execute("DELETE FROM cron_changes WHERE id <= ?", [last])?;
+    }
+    Ok(changes.len())
+}

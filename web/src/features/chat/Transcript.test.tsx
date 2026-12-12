@@ -1,0 +1,232 @@
+import type { TranscriptEntry } from "@overlord/api/events";
+import { initial } from "@overlord/core/chat/fold";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+import { describe, expect, it } from "vitest";
+import { replyAbove, Transcript } from "./Transcript";
+
+const SESSION = "SpongyTesla";
+const AT = Date.UTC(2026, 11, 1, 9, 30);
+
+function entry(over: Partial<TranscriptEntry> & Pick<TranscriptEntry, "role" | "text">) {
+  const at = over.at ?? AT;
+  return { at, id: `${over.role}-${at}`, key: `${over.role}:${at}`, ts: null, ...over };
+}
+
+/** A user's question; the session's turn opening with its thinking and a call, then its reply; a turn that is a reply. */
+const ENTRIES: TranscriptEntry[] = [
+  entry({ at: AT - 1_000, role: "user", text: "Is the queue moving?" }),
+  entry({ at: AT, role: "thinking", text: "Check the queue." }),
+  entry({ at: AT + 1_000, call: { id: "c1", name: "bash" }, role: "tool", text: "bash: ls" }),
+  entry({ at: AT + 2_000, call: { id: "c1", name: "bash" }, role: "result", text: "ok" }),
+  entry({ at: AT + 30_000, role: "assistant", text: "It is moving." }),
+  entry({ at: AT + 60_000, role: "user", text: "And the review?" }),
+  entry({ at: AT + 90_000, role: "assistant", text: "Approved." }),
+];
+
+async function renderTranscript(): Promise<HTMLElement> {
+  const root = createRootRoute();
+  const page = createRoute({
+    component: () => (
+      <Transcript
+        act={() => undefined}
+        session={SESSION}
+        asks={[]}
+        details={false}
+        dismiss={() => undefined}
+        loading={false}
+        empty="Write below to start the conversation."
+        project="/p"
+        resend={() => undefined}
+        sends={0}
+        sent={[]}
+        state={initial(ENTRIES)}
+      />
+    ),
+    getParentRoute: () => root,
+    path: "/",
+  });
+  const router = createRouter({
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+    routeTree: root.addChildren([page]),
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return screen.findByRole("log");
+}
+
+/** The `<time>` stamping `at`, if one is drawn. */
+function stamp(log: HTMLElement, at: number): Element | null {
+  return log.querySelector(`time[datetime="${new Date(at).toISOString()}"]`);
+}
+
+describe("a session's turn", () => {
+  it("draws no header of its own: no mark, no name line, the page's header already says who", async () => {
+    const log = await renderTranscript();
+    await within(log).findByText("It is moving.");
+    expect(within(log).queryByText("ST")).toBeNull();
+    // Screen readers still hear who said each reply, in its hidden line; nothing visible names the session.
+    expect(within(log).queryByText(SESSION)).toBeNull();
+  });
+
+  it("puts its start on its first group's line, and on its reply when the turn opens with one", async () => {
+    const log = await renderTranscript();
+    await within(log).findByText(/^Worked for/u);
+    // The line's row: the group's toggle, then the time column.
+    expect(stamp(log, AT)?.parentElement?.parentElement?.textContent).toMatch(/^Worked for 30s/u);
+    expect(stamp(log, AT + 90_000)).not.toBeNull();
+    // A reply inside a turn that opened with a group draws no time of its own.
+    expect(stamp(log, AT + 30_000)).toBeNull();
+  });
+});
+
+/** Two turns, each opening with a group of thinking and a call. */
+const TWO_GROUPS: TranscriptEntry[] = [
+  entry({ at: AT, role: "user", text: "First?" }),
+  entry({ at: AT + 1_000, role: "thinking", text: "Looking." }),
+  entry({ at: AT + 2_000, call: { id: "c1", name: "bash" }, role: "tool", text: "bash: ls" }),
+  entry({ at: AT + 3_000, call: { id: "c1", name: "bash" }, role: "result", text: "ok" }),
+  entry({ at: AT + 30_000, role: "assistant", text: "One." }),
+  entry({ at: AT + 60_000, role: "user", text: "Second?" }),
+  entry({ at: AT + 61_000, role: "thinking", text: "Looking again." }),
+  entry({ at: AT + 62_000, call: { id: "c2", name: "bash" }, role: "tool", text: "bash: pwd" }),
+  entry({ at: AT + 63_000, call: { id: "c2", name: "bash" }, role: "result", text: "ok" }),
+  entry({ at: AT + 90_000, role: "assistant", text: "Two." }),
+];
+
+/** The transcript with the page's Details switch beside it. */
+function Details() {
+  const [details, setDetails] = useState(false);
+  return (
+    <>
+      <button onClick={() => setDetails((on) => !on)} type="button">
+        Details
+      </button>
+      <Transcript
+        act={() => undefined}
+        session={SESSION}
+        asks={[]}
+        details={details}
+        dismiss={() => undefined}
+        loading={false}
+        empty=""
+        project="/p"
+        resend={() => undefined}
+        sends={0}
+        sent={[]}
+        state={initial(TWO_GROUPS)}
+      />
+    </>
+  );
+}
+
+describe("the groups of thinking and calls", () => {
+  it("stay open as the user opened them, until flipping Details forgets their choice", async () => {
+    const root = createRootRoute({ component: Details });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: root,
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    await screen.findByRole("log");
+    const opened = () =>
+      screen.getAllByRole("button", { name: /^Worked for/u }).map((b) => b.ariaExpanded);
+    expect(opened()).toEqual(["false", "false"]);
+    await userEvent.click(
+      screen.getAllByRole("button", { name: /^Worked for/u })[0] as HTMLElement,
+    );
+    expect(opened()).toEqual(["true", "false"]);
+    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(opened()).toEqual(["true", "true"]);
+    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(opened()).toEqual(["false", "false"]);
+  });
+});
+
+describe("the rows inside a group", () => {
+  it("open with the Details switch, at every level, and fold again with it", async () => {
+    const root = createRootRoute({ component: Details });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: root,
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    await screen.findByRole("log");
+    expect(screen.queryByRole("button", { name: /^Thinking/u })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    const inner = screen.getAllByRole("button", { name: /^(Thinking|bash: )/u });
+    expect(inner.map((b) => b.ariaExpanded)).toEqual(["true", "true", "true", "true"]);
+    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.queryByRole("button", { name: /^Thinking/u })).toBeNull();
+  });
+});
+
+describe("the reply the view reads inside", () => {
+  /** A log 400 px tall at the page's top, its turns at the given tops, each holding replies at `[top, bottom]`. */
+  function layOut(turns: readonly { top: number; replies: readonly [number, number][] }[]) {
+    const log = document.createElement("div");
+    const rows = document.createElement("div");
+    const rect = (top: number, bottom: number) => () =>
+      ({ bottom, height: bottom - top, top }) as DOMRect;
+    log.getBoundingClientRect = rect(0, 400);
+    Object.defineProperty(log, "clientHeight", { value: 400 });
+    for (const t of turns) {
+      const turn = document.createElement("section");
+      turn.getBoundingClientRect = rect(t.top, t.top + 1);
+      for (const [top, bottom] of t.replies) {
+        const reply = document.createElement("div");
+        reply.setAttribute("data-reply", "");
+        reply.getBoundingClientRect = rect(top, bottom);
+        turn.append(reply);
+      }
+      rows.append(turn);
+    }
+    log.append(rows);
+    return { log, rows };
+  }
+
+  it("is a reply taller than the view that crosses its top edge and reaches past its middle", () => {
+    const { log, rows } = layOut([
+      { replies: [[-900, -500]], top: -1000 },
+      { replies: [[-300, 900]], top: -400 },
+      { replies: [[50, 90]], top: 20 },
+    ]);
+    expect(replyAbove(log, rows)).toBe(rows.children[1]?.firstElementChild);
+  });
+
+  it("is none when the reply fits the view, ends above its middle, or the view is above every turn", () => {
+    const fits = layOut([{ replies: [[-100, 300]], top: -200 }]);
+    expect(replyAbove(fits.log, fits.rows)).toBeNull();
+    const ends = layOut([{ replies: [[-900, 150]], top: -1000 }]);
+    expect(replyAbove(ends.log, ends.rows)).toBeNull();
+    const above = layOut([{ replies: [[-900, 900]], top: 100 }]);
+    expect(replyAbove(above.log, above.rows)).toBeNull();
+  });
+
+  it("counts a reply ending within the buttons' room of the middle, so they do not flicker", () => {
+    const { log, rows } = layOut([{ replies: [[-900, 190]], top: -1000 }]);
+    expect(replyAbove(log, rows)).toBeNull();
+    expect(replyAbove(log, rows, 40)).toBe(rows.firstElementChild?.firstElementChild);
+  });
+});

@@ -1,0 +1,182 @@
+/* Shared chrome for the three notification mockups: fonts, motion tokens, the kind language, the demo bar and the
+   app frame (rail, header, chat or settings page, footer strip). The proposals draw only their own notification
+   surface; everything here is identical in A, B and C so they are judged in the same neighbourhood. */
+
+@font-face { font-family: "Geist Variable"; src: url("fonts/geist-latin-wght-normal.woff2") format("woff2-variations"); font-weight: 100 900; font-style: normal; font-display: swap; }
+@font-face { font-family: "Geist Mono Variable"; src: url("fonts/geist-mono-latin-wght-normal.woff2") format("woff2-variations"); font-weight: 100 900; font-style: normal; font-display: swap; }
+
+:root {
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-move: cubic-bezier(0.4, 0, 0.2, 1);
+  --t-fast: 100ms;
+  --t: 150ms;
+  --t-slow: 240ms;
+  --travel: 10px;
+  --font-ui: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+  --ctl-h: 45px;
+}
+/* Reduced motion: the OS setting or the demo bar's switch. Travel goes, fades stay a blink, the spinner stops turning
+   (it breathes instead), and progress/countdown bars keep running because they carry information. */
+@media (prefers-reduced-motion: reduce) { :root { --t-fast: 1ms; --t: 1ms; --t-slow: 1ms; --travel: 0px; } }
+html.rm { --t-fast: 1ms; --t: 1ms; --t-slow: 1ms; --travel: 0px; }
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--background); color: var(--foreground); font: 400 14px/1.43 var(--font-ui); -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+p, h1, h2, h3, ul, ol, dl, dd { margin: 0; }
+ul, ol { list-style: none; padding: 0; }
+code { font: 400 0.875em/1.5 var(--font-mono); background: var(--reading-code); padding: 0 0.3em; border-radius: 4px; }
+:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.ic { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.mono { font-family: var(--font-mono); font-size: 12px; }
+kbd { font: 500 10.5px/1 var(--font-mono); padding: 2px 4px; border-radius: 4px; background: var(--muted); border: 1px solid var(--border); color: var(--muted-foreground); }
+
+@keyframes nk-spin { to { transform: rotate(360deg); } }
+@keyframes nk-breathe { 50% { opacity: 0.35; } }
+@keyframes nk-drain { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@keyframes nk-indeterminate { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
+.spin { animation: nk-spin 0.9s linear infinite; transform-origin: 50% 50%; }
+@media (prefers-reduced-motion: reduce) { .spin { animation: nk-breathe 1.6s ease-in-out infinite; } }
+html.rm .spin { animation: nk-breathe 1.6s ease-in-out infinite; }
+
+/* ---------- the kind language, shared by all three proposals ----------
+   Text and glyphs use the AA tones (`--ok`, `--warn`, `--info`, `--destructive`, `--purple`: 4.6:1 to 8.3:1 on the card
+   and on the soft tint, both themes). The `-core` tones measure 2.3 to 3.5:1 in light: decoration only, never a mark. */
+[data-kind="success"]  { --k: var(--ok);          --k-soft: var(--ok-soft);     --k-bd: var(--ok-border);     --k-core: var(--ok-core); }
+[data-kind="info"]     { --k: var(--info);        --k-soft: var(--info-soft);   --k-bd: var(--info-border);   --k-core: var(--info-core); }
+[data-kind="warning"]  { --k: var(--warn);        --k-soft: var(--warn-soft);   --k-bd: var(--warn-border);   --k-core: var(--warn-core); }
+[data-kind="error"]    { --k: var(--destructive); --k-soft: var(--danger-soft); --k-bd: var(--danger-border); --k-core: var(--danger-core); }
+[data-kind="decision"] { --k: var(--purple);      --k-soft: var(--purple-soft); --k-bd: var(--purple-border); --k-core: var(--purple); }
+[data-kind="loading"]  { --k: var(--primary);     --k-soft: var(--accent);      --k-bd: var(--accent-border); --k-core: var(--primary); }
+/* A kind's mark is a distinct SHAPE, not only a colour: ring-less disc (success), ring (info), triangle (warning),
+   octagon (error), rounded square (decision), open arc (loading). Drawn by kit.mark(kind). */
+.mark { width: 20px; height: 20px; flex: none; color: var(--k); }
+.mark .cut { fill: var(--card); stroke: none; }
+.mark .ink { fill: var(--k); stroke: none; }
+.mark .line { fill: none; stroke: var(--k); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.mark .glyph { fill: none; stroke: var(--card); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---------- demo chrome (not part of any proposal) ---------- */
+.controls { flex: none; z-index: 90; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 14px; background: var(--sidebar); border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted-foreground); min-height: var(--ctl-h); }
+.controls b { color: var(--foreground); font-weight: 600; }
+.controls .grp { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; background: var(--muted); border-radius: 8px; }
+.controls .grp > span { padding: 3px 4px 3px 8px; color: var(--subtle-foreground); font-size: 11px; align-self: center; }
+.controls .grp button { padding: 3px 9px; border-radius: 6px; color: var(--muted-foreground); white-space: nowrap; }
+.controls .grp button:hover { color: var(--foreground); }
+.controls .grp button[aria-pressed="true"] { background: var(--card); color: var(--foreground); box-shadow: var(--elevation-1); }
+.controls .fire button { background: var(--card); color: var(--foreground); box-shadow: var(--elevation-1); }
+.controls .fire button:hover { background: var(--accent); }
+.controls .note { margin-left: auto; color: var(--subtle-foreground); }
+body.bare .controls { display: none; }
+@media (max-width: 767px) { .nk-body { height: auto; overflow: visible; } .stage { overflow: visible; } .nk-frame { height: 720px; } .controls { position: static; } }
+
+/* ---------- the app frame, sized by --w and responsive to its own width (container queries) ---------- */
+.nk-body { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.nk-body.gal { height: auto; overflow: visible; }
+.nk-body.gal .stage { overflow: visible; }
+.nk-frame { position: relative; width: min(var(--w, 100%), 100%); margin: 0 auto; height: 100%; min-height: 560px; container: nk / inline-size; background: var(--background); overflow: hidden; border-inline: 1px solid var(--border); }
+body.bare .nk-frame { border: 0; }
+.nk-frame.in-gallery { height: 600px; border: 1px solid var(--border); border-radius: 10px; margin: 0; box-shadow: var(--elevation-1); }
+.nk-app { display: grid; grid-template-columns: 56px minmax(0, 1fr); height: 100%; }
+.nk-rail { background: var(--sidebar); border-right: 1px solid var(--sidebar-border); display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 0; }
+.nk-rail .brand { width: 24px; height: 24px; border-radius: 8px; background: var(--primary); color: var(--primary-foreground); display: grid; place-items: center; font-size: 12px; font-weight: 700; margin-bottom: 6px; }
+.nk-rail .item { position: relative; width: 32px; height: 32px; border-radius: 6px; display: grid; place-items: center; color: var(--muted-foreground); }
+.nk-rail .item[aria-current="page"] { background: var(--accent); color: var(--accent-foreground); }
+.nk-rail .spacer { flex: 1; }
+.nk-pane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--reading); }
+.nk-head { flex: none; display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 12px 0 16px; border-bottom: 1px solid var(--border); background: var(--card); font-size: 14px; font-weight: 600; position: relative; z-index: 3; }
+.nk-head .state { font-size: 11px; font-weight: 500; color: var(--muted-foreground); white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
+.nk-head .right { margin-left: auto; display: flex; align-items: center; gap: 6px; color: var(--muted-foreground); font-size: 12px; font-weight: 400; min-width: 0; }
+.nk-head .right .prof { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok-core); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok-core) 22%, transparent); flex: none; }
+.dot.quiet { background: var(--subtle-foreground); box-shadow: none; }
+.nk-view { flex: 1; min-height: 0; display: none; flex-direction: column; }
+.nk-frame[data-page="chat"] .nk-view[data-view="chat"], .nk-frame[data-page="settings"] .nk-view[data-view="settings"] { display: flex; }
+
+/* chat page */
+.nk-log { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: end; }
+.nk-log-inner { width: min(36rem, 100%); margin: 0 auto; padding: 18px 16px 10px; display: flex; flex-direction: column; gap: 12px; }
+.turn { font-size: 16px; line-height: 1.6; overflow-wrap: anywhere; }
+.turn.me { color: var(--foreground); }
+.turn .clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.eventline { display: flex; align-items: center; gap: 6px; height: 20px; font-size: 12px; color: var(--muted-foreground); }
+.eventline .ic { width: 14px; height: 14px; }
+.eventline .t { margin-left: auto; font-size: 11px; color: var(--subtle-foreground); font-variant-numeric: tabular-nums; }
+.fileref { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 2px 4px 2px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 12px; min-width: 0; }
+.fileref .ic { color: var(--muted-foreground); width: 14px; height: 14px; }
+.fileref .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); }
+.todorow { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 4px 4px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 13px; min-width: 0; }
+.todorow .box { width: 16px; height: 16px; border: 1.5px solid var(--field); border-radius: 4px; flex: none; }
+.todorow .tx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.todorow.done .box { background: var(--ok); border-color: var(--ok); display: grid; place-items: center; color: var(--card); }
+.todorow.done .tx { text-decoration: line-through; color: var(--muted-foreground); }
+.rowbtn { display: inline-grid; place-items: center; min-width: 28px; height: 28px; padding: 0 6px; border-radius: 6px; color: var(--muted-foreground); font-size: 12px; font-weight: 500; flex: none; }
+.rowbtn:hover { background: var(--muted); color: var(--foreground); }
+.rowbtn.words { display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; }
+.nk-dock { flex: none; padding: 0 12px 10px; }
+.nk-dock .room { width: min(39rem, 100%); margin: 0 auto; }
+.target { display: flex; align-items: center; gap: 8px; padding: 0 2px 6px; font-size: 12px; color: var(--muted-foreground); min-width: 0; }
+.target .nm { color: var(--foreground); font-weight: 600; }
+.target .now { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.target .tick { width: 6px; height: 6px; border-radius: 50%; background: var(--ok-core); flex: none; }
+.bar { position: relative; border: 1px solid var(--field); border-radius: 10px; background: var(--card); box-shadow: var(--elevation-1); }
+.bar .line { display: flex; gap: 8px; padding: 9px 12px 6px; font-size: 16px; line-height: 1.6; color: var(--subtle-foreground); min-height: 46px; }
+.bar .line .ic { color: var(--primary); margin-top: 4px; }
+.bar .belt { display: flex; align-items: center; gap: 4px; padding: 4px 6px 6px; border-top: 1px solid var(--border-faint); }
+.bar .tb { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; color: var(--muted-foreground); }
+.bar .mchip { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px; border-radius: 6px; background: var(--muted); font-size: 12px; font-weight: 500; }
+.bar .mchip .ic { width: 14px; height: 14px; color: var(--muted-foreground); }
+.bar .spring { flex: 1; }
+.bar .go { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; background: var(--primary); color: var(--primary-foreground); font-size: 12.5px; font-weight: 600; }
+.bar .go .ic { width: 14px; height: 14px; }
+.under { padding: 6px 2px 0; font-size: 12px; color: var(--muted-foreground); display: flex; gap: 6px; align-items: center; }
+
+/* settings page */
+.nk-settings { width: min(40rem, 100%); margin: 0 auto; padding: 20px 16px; display: flex; flex-direction: column; gap: 18px; overflow: hidden; }
+.nk-settings h2 { font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
+.nk-settings h3 { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted-foreground); margin-bottom: 6px; }
+.srows { border: 1px solid var(--border); border-radius: 10px; background: var(--card); overflow: hidden; }
+.srow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding: 12px 14px; border-top: 1px solid var(--border-faint); }
+.srow:first-child { border-top: 0; }
+.srow .lb { font-size: 14px; font-weight: 500; }
+.srow .ds { font-size: 12px; color: var(--muted-foreground); grid-column: 1; }
+.srow .ctl { grid-column: 2; grid-row: 1 / span 2; display: flex; align-items: center; gap: 8px; }
+.srow .slot { grid-column: 1 / -1; }
+.switch { width: 36px; height: 20px; border-radius: 10px; background: var(--primary); position: relative; flex: none; }
+.switch::after { content: ""; position: absolute; inset: 2px 2px 2px auto; width: 16px; border-radius: 50%; background: var(--primary-foreground); }
+.switch.off { background: var(--field); }
+.switch.off::after { inset: 2px auto 2px 2px; }
+.select { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border: 1px solid var(--field); border-radius: 6px; font-size: 13px; background: var(--card); }
+
+/* footer strip, as the app draws it (hidden under 768px: the phone has no strip) */
+.nk-strip { flex: none; display: flex; align-items: stretch; height: 28px; border-top: 1px solid var(--border); background: var(--sidebar); font-size: 12px; color: var(--muted-foreground); padding: 0 8px; overflow: hidden; position: relative; z-index: 2; }
+.nk-strip .cell { display: flex; align-items: center; gap: 6px; padding: 0 8px; white-space: nowrap; }
+.nk-strip .cell .dot { width: 6px; height: 6px; box-shadow: none; }
+.nk-strip .grow { flex: 1; }
+.nk-strip .pct { font-weight: 600; font-variant-numeric: tabular-nums; }
+.nk-strip .acct { display: inline-flex; align-items: center; gap: 5px; height: 100%; padding: 0 8px; color: var(--muted-foreground); }
+
+/* the layer every proposal draws its notifications into: it covers the frame, ignores the pointer except on its children */
+.nk-layer { position: absolute; inset: 0; z-index: 40; pointer-events: none; }
+.nk-layer > * { pointer-events: auto; }
+
+@container nk (max-width: 767px) {
+  .nk-app { grid-template-columns: minmax(0, 1fr); }
+  .nk-rail { display: none; }
+  .nk-strip { display: none; }
+  .nk-head { height: 56px; padding: 0 8px 0 12px; }
+  .nk-dock { padding: 0 8px 8px; }
+  .nk-head .right .prof { display: none; }
+}
+
+/* gallery: every scenario in its own frame */
+.gallery { display: flex; flex-direction: column; gap: 16px; padding: 16px; }
+.gal-intro h1 { font-size: 16px; font-weight: 600; margin-bottom: 4px; }
+.gal-intro p { font-size: 12px; color: var(--muted-foreground); max-width: 80ch; }
+.gal-grid { display: grid; gap: 18px; grid-template-columns: repeat(auto-fill, minmax(min(var(--w, 100%), 100%), 1fr)); justify-content: start; }
+.gal-cell { display: flex; flex-direction: column; gap: 6px; min-width: 0; width: min(var(--w, 100%), 100%); }
+.gal-cell > h3 { font-size: 11px; font-weight: 600; letter-spacing: 0.025em; text-transform: uppercase; color: var(--muted-foreground); }

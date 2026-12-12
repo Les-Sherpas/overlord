@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "command": "marketplace add",
+  "ok": false,
+  "error": {
+    "code": "MARKETPLACE_SOURCE_UNAVAILABLE",
+    "message": "Marketplace catalog not found at \"/tmp/ompfx/nowhere/.omp-plugin/marketplace.json\" or \"/tmp/ompfx/nowhere/.claude-plugin/marketplace.json\". Ensure the directory exists and contains one of: .omp-plugin/marketplace.json, .claude-plugin/marketplace.json."
+  }
+}

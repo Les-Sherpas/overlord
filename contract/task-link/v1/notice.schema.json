@@ -1,0 +1,272 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TaskLinkNotice",
+  "description": "The facts a task-link notice ends with.",
+  "type": "object",
+  "properties": {
+    "notice": {
+      "$ref": "#/$defs/TaskLinkKind"
+    },
+    "version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "task": {
+      "description": "The task's slug.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "notice",
+    "version",
+    "task"
+  ],
+  "oneOf": [
+    {
+      "description": "A check failed: on the head of merge slot `slot`'s pull request (`on` absent or `pr`), or on the push or tag\npipeline of its base after that pull request merged (`on` `push` or `tag`, `head` the commit it ran on).",
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "check-red"
+        },
+        "slot": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "repo": {
+          "description": "`owner/name`, lowercased.",
+          "type": "string"
+        },
+        "pr": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "head": {
+          "description": "The full sha the check ran on.",
+          "type": "string"
+        },
+        "check": {
+          "description": "The check's name (a Woodpecker status's workflow, `linux-rust`).",
+          "type": "string"
+        },
+        "url": {
+          "description": "The check's page; empty when it has none.",
+          "type": "string"
+        },
+        "failed_step": {
+          "description": "Its failed step, when Woodpecker could be read.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepFacts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "on": {
+          "description": "Which pipeline ran it; absent for the pull request's own.",
+          "$ref": "#/$defs/CheckOn"
+        }
+      },
+      "required": [
+        "event",
+        "slot",
+        "repo",
+        "pr",
+        "head",
+        "check",
+        "url"
+      ]
+    },
+    {
+      "description": "Merge slot `slot`'s pull request merged; `left` are the task's links still to land, never empty.",
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "pr-merged"
+        },
+        "slot": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "pr": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "merge_sha": {
+          "description": "The commit it merged as, when GitHub said.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "left": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LeftLink"
+          }
+        }
+      },
+      "required": [
+        "event",
+        "slot",
+        "repo",
+        "pr",
+        "left"
+      ]
+    },
+    {
+      "description": "Merge slot `slot`'s pull request was closed unmerged on GitHub: the slot is cancelled.",
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "pr-closed"
+        },
+        "slot": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "pr": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "event",
+        "slot",
+        "repo",
+        "pr"
+      ]
+    },
+    {
+      "description": "Merge slot `slot`'s pull request merged, and it was the task's last link to land: `prs` are every pull request\nof the task that merged.",
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "all-merged"
+        },
+        "slot": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "merge_sha": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MergedLink"
+          }
+        }
+      },
+      "required": [
+        "event",
+        "slot",
+        "prs"
+      ]
+    }
+  ],
+  "$defs": {
+    "TaskLinkKind": {
+      "description": "The notice kind its JSON names: `\"notice\": \"task-link\"`.",
+      "type": "string",
+      "enum": [
+        "task-link"
+      ]
+    },
+    "StepFacts": {
+      "description": "A check's failed step: `<workflow>/<step>` and its log around the cause.",
+      "type": "object",
+      "properties": {
+        "step": {
+          "type": "string"
+        },
+        "log": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "step",
+        "log"
+      ]
+    },
+    "CheckOn": {
+      "description": "Which pipeline a red check ran in.",
+      "oneOf": [
+        {
+          "description": "The pull request's own head.",
+          "type": "string",
+          "const": "pr"
+        },
+        {
+          "description": "A push pipeline on its base, on or after its merge commit.",
+          "type": "string",
+          "const": "push"
+        },
+        {
+          "description": "A tag pipeline (a release build) on a commit holding its merge.",
+          "type": "string",
+          "const": "tag"
+        }
+      ]
+    },
+    "LeftLink": {
+      "description": "A link of the task still to land: `pr` is null while its branch has no pull request yet.",
+      "type": "object",
+      "properties": {
+        "repo": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "pr": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        }
+      },
+      "required": [
+        "repo",
+        "branch"
+      ]
+    },
+    "MergedLink": {
+      "description": "A pull request of the task that merged.",
+      "type": "object",
+      "properties": {
+        "repo": {
+          "type": "string"
+        },
+        "pr": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "repo",
+        "pr"
+      ]
+    }
+  }
+}

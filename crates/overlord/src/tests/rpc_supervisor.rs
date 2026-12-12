@@ -1,0 +1,1360 @@
+//! The supervisor against `fake-agent`. A start is a handshake and a status, a crash
+//! (here a SIGKILL) restarts once at the backoff boundary on the recorded session, a SIGTERM from outside is never
+//! restarted; the asks and the fresh session. Time is a `FakeClock` moved by the test (TS's `t + 1000` is
+//! `advance(1000 ms)` then `tick()`). Plus the new cases of the quiet point (plan Task 4): the handshake's filter, the
+//! running calls and `wait_quiet`.
+
+use crate::tests::rpc_support as support;
+
+use std::collections::{BTreeMap, HashMap};
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::mesh::{Irc, RecordingIrc};
+use crate::rpc::agent_commands::{AgentCommand, QueuedMessageQueue};
+use crate::rpc::on_runtime::OnRuntime;
+use crate::rpc::supervisor::store::read_store;
+use crate::rpc::supervisor::tmpdir::{ORPHAN_AGE, ROOT_NAME as TMP_ROOT_NAME};
+use crate::rpc::supervisor::{QUIET_BOUND, QUIET_EVENTS};
+use crate::rpc::{Backend, StatusReply, Supervisor, WatchFrame, WatchStream};
+use crate::tests::fake_agent::script::{Assistant, Block, BlockKind, On, Script, Tool, Turn};
+use overlord_core::{Error, FakeClock};
+use overlord_node_proto::session::AskReply;
+use rustix::process::Signal;
+use serde_json::{Value, json};
+use support::{
+    AskAnswer, Asks, Fake, Logs, SESSION, T0, argvs, from_mode, recorded, spec, supervisor,
+    until_logged,
+};
+
+fn clock() -> FakeClock {
+    FakeClock::new(T0)
+}
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+/// The message the former native agent appended on opening a session whose previous process exited mid-turn: a session
+/// it cut before the upgrade to omp still resumes.
+fn exited_message() -> Value {
+    json!({
+        "message": {
+            "content": [],
+            "errorMessage": "Previous agent process exited before completing the turn.",
+            "role": "assistant",
+            "stopReason": "aborted",
+        },
+        "type": "message",
+    })
+}
+
+async fn pid_of(sup: &Supervisor) -> u32 {
+    sup.foreground(SESSION).await.unwrap().unwrap().pid
+}
+
+fn status_of(reply: StatusReply) -> overlord_node_proto::session::SessionStatus {
+    reply.status.unwrap()
+}
+
+#[tokio::test]
+async fn passes_the_launch_env_to_the_child_so_it_knows_whose_session_it_is() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    let mut s = spec(&fake);
+    s.env
+        .insert("OVERLORD_SESSION".to_owned(), SESSION.to_owned());
+    sup.start(&s).await.unwrap();
+    let first = recorded(&fake)
+        .into_iter()
+        .find(|e| e["argv"].is_array())
+        .unwrap();
+    assert_eq!(first["overlordSession"], SESSION);
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn queue_commands_queue_report_and_take_a_message_through_the_fake() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    sup.command(
+        SESSION,
+        &AgentCommand::FollowUp {
+            message: "then rebase".to_owned(),
+            images: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    sup.command(
+        SESSION,
+        &AgentCommand::FollowUp {
+            message: "tell me when it is live".to_owned(),
+            images: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let state = sup.command(SESSION, &AgentCommand::GetState).await.unwrap();
+    assert_eq!(
+        state["queuedMessages"]["followUp"],
+        json!(["then rebase", "tell me when it is live"])
+    );
+    let removed = sup
+        .command(
+            SESSION,
+            &AgentCommand::RemoveQueuedMessage {
+                message: "then rebase".to_owned(),
+                queue: QueuedMessageQueue::FollowUp,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(removed["removed"], json!(true));
+    let gone = sup
+        .command(
+            SESSION,
+            &AgentCommand::RemoveQueuedMessage {
+                message: "then rebase".to_owned(),
+                queue: QueuedMessageQueue::FollowUp,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(gone["removed"], json!(false));
+    let state = sup.command(SESSION, &AgentCommand::GetState).await.unwrap();
+    assert_eq!(
+        state["queuedMessages"]["followUp"],
+        json!(["tell me when it is live"])
+    );
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn starts_a_child_reports_it_ready_with_its_session_and_argv() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    let dir = fake.root().to_string_lossy().into_owned();
+    sup.home(SESSION, &dir, "probe").await.unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    let reply = sup.status(SESSION).await.unwrap();
+    assert!(reply.known);
+    let status = status_of(reply);
+    assert!(status.ready && status.running);
+    assert_eq!(status.session, Some(fake.session_text()));
+    assert_eq!(status.settled, Some(true));
+    assert!(status.pid.is_some());
+    assert_eq!(status.cwd, Some(dir));
+    assert_eq!(
+        from_mode(&status.argv),
+        ["--mode", "rpc-ui", "--no-ui", "--model", "m1"]
+    );
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn passes_a_role_session_s_procedure_file_to_the_child() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    let mut s = spec(&fake);
+    s.append_system_prompt = vec!["/b/w.role.md".to_owned()];
+    sup.start(&s).await.unwrap();
+    let status = status_of(sup.status(SESSION).await.unwrap());
+    assert_eq!(
+        from_mode(&status.argv),
+        [
+            "--mode",
+            "rpc-ui",
+            "--no-ui",
+            "--model",
+            "m1",
+            "--append-system-prompt",
+            "/b/w.role.md"
+        ]
+    );
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn appends_the_brief_file_to_the_child_s_system_prompt() {
+    let fake = Fake::new();
+    let brief = fake.root().join("brief.md");
+    std::fs::write(&brief, "read me first").unwrap();
+    let brief = brief.to_string_lossy().into_owned();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    let mut s = spec(&fake);
+    s.append_system_prompt = vec![brief.clone()];
+    sup.start(&s).await.unwrap();
+    let status = status_of(sup.status(SESSION).await.unwrap());
+    assert_eq!(
+        from_mode(&status.argv),
+        [
+            "--mode",
+            "rpc-ui",
+            "--no-ui",
+            "--model",
+            "m1",
+            "--append-system-prompt",
+            &brief
+        ]
+    );
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn restarts_a_crashed_child_once_at_1s_resuming_the_session_it_recorded() {
+    let fake = Fake::new();
+    let clock = clock();
+    let (sup, _, mut exits) = supervisor(&fake, &clock, |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    fake.kill(pid_of(&sup).await, Signal::KILL);
+    exits.next().await;
+    clock.advance(ms(999));
+    sup.tick().await;
+    assert_eq!(argvs(&fake).len(), 1);
+    clock.advance(ms(1));
+    sup.tick().await;
+    let started = argvs(&fake);
+    assert_eq!(started.len(), 2);
+    assert_eq!(
+        started[1][started[1].len() - 2..],
+        ["--resume".to_owned(), fake.session_text()]
+    );
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn starts_a_restore_on_its_session_with_resume_the_flag_agent_accepts_under_mode_rpc() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    let mut s = spec(&fake);
+    s.restore = Some(fake.session_text());
+    sup.start(&s).await.unwrap();
+    let status = status_of(sup.status(SESSION).await.unwrap());
+    assert!(status.ready && status.running);
+    assert_eq!(status.session, Some(fake.session_text()));
+    assert_eq!(
+        status.argv[status.argv.len() - 2..],
+        ["--resume".to_owned(), fake.session_text()]
+    );
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn starts_a_fresh_session_when_the_recorded_one_was_never_written_agent_writes_none_before_its_first_answer()
+ {
+    let fake = Fake::new();
+    let never = fake.root().join("never-answered.jsonl");
+    let (sup, logs, _) = supervisor(&fake, &clock(), |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    let mut s = spec(&fake);
+    s.restore = Some(never.to_string_lossy().into_owned());
+    sup.start(&s).await.unwrap();
+    let status = status_of(sup.status(SESSION).await.unwrap());
+    assert!(status.ready && status.running);
+    assert!(!status.argv.contains(&"--resume".to_owned()));
+    assert!(logs.has(&format!(
+        "rpc: {SESSION}: {} was never written; starting a fresh session",
+        never.display()
+    )));
+    sup.stop(SESSION).await.unwrap();
+}
+
+fn resumes(fake: &Fake) -> usize {
+    recorded(fake)
+        .iter()
+        .filter(|e| e["type"] == "resume")
+        .count()
+}
+
+fn prompts(fake: &Fake) -> Vec<Value> {
+    recorded(fake)
+        .into_iter()
+        .filter(|e| e["type"] == "prompt")
+        .collect()
+}
+
+/// A started child restored on the fake's session.
+async fn restored(fake: &Fake) -> Supervisor {
+    let (sup, _, _) = supervisor(fake, &clock(), |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    let mut s = spec(fake);
+    s.restore = Some(fake.session_text());
+    sup.start(&s).await.unwrap();
+    sup
+}
+
+#[tokio::test]
+async fn continues_an_interrupted_turn_after_resume_only_when_the_session_is_not_settled() {
+    let fake = Fake::new().with("FAKE_AGENT_SETTLED", "false");
+    let sup = restored(&fake).await;
+    sup.stop(SESSION).await.unwrap();
+    assert_eq!(resumes(&fake), 1);
+}
+
+#[tokio::test]
+async fn continues_a_turn_its_previous_process_was_killed_in_the_agent_closes_it_on_load_and_reads_settled()
+ {
+    let fake = Fake::new().with("FAKE_AGENT_INTERRUPTED", "1");
+    let sup = restored(&fake).await;
+    sup.stop(SESSION).await.unwrap();
+    assert_eq!(resumes(&fake), 1);
+}
+
+#[tokio::test]
+async fn never_resumes_a_cut_turn_the_session_already_went_on_from() {
+    let fake = Fake::new();
+    let later = json!({
+        "message": { "content": [], "role": "assistant", "stopReason": "stop" },
+        "type": "message",
+    });
+    std::fs::write(&fake.session, format!("{}\n{later}\n", exited_message())).unwrap();
+    let sup = restored(&fake).await;
+    sup.stop(SESSION).await.unwrap();
+    assert_eq!(resumes(&fake), 0);
+}
+
+#[tokio::test]
+async fn never_sends_resume_to_a_settled_session_that_would_start_a_turn_of_its_own() {
+    let fake = Fake::new().with("FAKE_AGENT_SETTLED", "true");
+    let sup = restored(&fake).await;
+    sup.stop(SESSION).await.unwrap();
+    assert_eq!(resumes(&fake), 0);
+}
+
+#[tokio::test]
+async fn prompts_a_cut_turn_on_when_the_agent_has_nothing_to_resume_a_session_no_user_message_started()
+ {
+    let fake = Fake::new()
+        .with("FAKE_AGENT_INTERRUPTED", "1")
+        .with("FAKE_AGENT_RESUME", "nothing");
+    let sup = restored(&fake).await;
+    let status = status_of(sup.status(SESSION).await.unwrap());
+    assert!(status.ready && status.running);
+    assert_eq!(status.session, Some(fake.session_text()));
+    sup.stop(SESSION).await.unwrap();
+    let prompts = prompts(&fake);
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0]["message"].as_str().unwrap().contains("restart"));
+}
+
+#[tokio::test]
+async fn doubles_the_delay_when_the_restart_crashes_too() {
+    let fake = Fake::new();
+    let clock = clock();
+    let (sup, _, mut exits) = supervisor(&fake, &clock, |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    fake.kill(pid_of(&sup).await, Signal::KILL);
+    exits.next().await;
+    clock.advance(ms(1000));
+    sup.tick().await;
+    fake.kill(pid_of(&sup).await, Signal::KILL);
+    exits.next().await;
+    clock.advance(ms(1999));
+    sup.tick().await;
+    assert_eq!(argvs(&fake).len(), 2);
+    clock.advance(ms(1));
+    sup.tick().await;
+    assert_eq!(argvs(&fake).len(), 3);
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn never_restarts_a_session_another_process_sigtermed() {
+    let fake = Fake::new();
+    let clock = clock();
+    let (sup, logs, mut exits) = supervisor(&fake, &clock, |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    fake.kill(pid_of(&sup).await, Signal::TERM);
+    exits.next().await;
+    clock.advance(Duration::from_secs(60));
+    sup.tick().await;
+    assert_eq!(
+        sup.status(SESSION).await.unwrap(),
+        StatusReply {
+            known: false,
+            status: None
+        }
+    );
+    assert_eq!(argvs(&fake).len(), 1);
+    assert!(logs.has(&format!("rpc: {SESSION} exited on SIGTERM: not restarted")));
+    // `overlord session set-model` sends the SIGTERM, then starts the session by name: the home it remembered is enough.
+    let mut s = spec(&fake);
+    s.cwd = None;
+    sup.start(&s).await.unwrap();
+    assert!(status_of(sup.status(SESSION).await.unwrap()).running);
+    assert_eq!(argvs(&fake).len(), 2);
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_rename_survives_the_sigterm_and_the_start_by_name_that_set_model_does() {
+    let fake = Fake::new();
+    let (sup, _, mut exits) = supervisor(&fake, &clock(), |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    sup.rename(SESSION, "renamed").await.unwrap();
+    fake.kill(pid_of(&sup).await, Signal::TERM);
+    exits.next().await;
+    let mut s = spec(&fake);
+    s.cwd = None;
+    s.label = None;
+    sup.start(&s).await.unwrap();
+    assert_eq!(
+        sup.homes().await.unwrap(),
+        BTreeMap::from([(SESSION.to_owned(), "renamed".to_owned())])
+    );
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn backs_off_a_restart_whose_spawn_throws_instead_of_retrying_on_every_tick() {
+    let fake = Fake::new();
+    // Not the world's `HOME`: omp's setup on each start writes under it.
+    let home = fake.root().join("worktree");
+    std::fs::create_dir(&home).unwrap();
+    let clock = clock();
+    let (sup, _, mut exits) = supervisor(&fake, &clock, |_| {});
+    let cwd = home.to_string_lossy().into_owned();
+    sup.home(SESSION, &cwd, "probe").await.unwrap();
+    let mut s = spec(&fake);
+    s.cwd = Some(cwd);
+    sup.start(&s).await.unwrap();
+    fake.kill(pid_of(&sup).await, Signal::KILL);
+    exits.next().await;
+    // The worktree goes away while the child is down: the restart at 1s cannot spawn at all.
+    std::fs::remove_dir_all(&home).unwrap();
+    clock.advance(ms(1000));
+    sup.tick().await;
+    std::fs::create_dir(&home).unwrap();
+    // The failed spawn is the second attempt in a row: its delay is 2s, counted from it.
+    clock.advance(ms(1999));
+    sup.tick().await;
+    assert_eq!(argvs(&fake).len(), 1);
+    clock.advance(ms(1));
+    sup.tick().await;
+    assert_eq!(argvs(&fake).len(), 2);
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn stop_ends_the_child_and_schedules_nothing() {
+    let fake = Fake::new();
+    let clock = clock();
+    let (sup, _, _) = supervisor(&fake, &clock, |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    assert_eq!(sup.stop(SESSION).await.unwrap(), None);
+    assert_eq!(
+        sup.status(SESSION).await.unwrap(),
+        StatusReply {
+            known: false,
+            status: None
+        }
+    );
+    clock.advance(Duration::from_secs(60));
+    sup.tick().await;
+    assert_eq!(argvs(&fake).len(), 1);
+}
+
+/// The temp directory the fake's `n`th child ran on: `TMPDIR`, `TMP` and `TEMP` all name it.
+fn tmpdir_of(fake: &Fake, n: usize) -> PathBuf {
+    let started: Vec<Value> = recorded(fake)
+        .into_iter()
+        .filter(|e| e["argv"].is_array())
+        .collect();
+    let env = &started[n]["env"];
+    let dir = env["TMPDIR"].as_str().unwrap();
+    assert_eq!(env["TMP"], dir);
+    assert_eq!(env["TEMP"], dir);
+    PathBuf::from(dir)
+}
+
+fn tmp_root(fake: &Fake) -> PathBuf {
+    fake.root().join("state").join(TMP_ROOT_NAME)
+}
+
+#[tokio::test]
+async fn each_session_runs_on_a_private_tmpdir_kept_across_a_crash_and_removed_at_its_stop() {
+    let fake = Fake::new();
+    let clock = clock();
+    let (sup, _, mut exits) = supervisor(&fake, &clock, |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let mine = tmpdir_of(&fake, 0);
+    assert_eq!(mine.parent(), Some(tmp_root(&fake).as_path()));
+    let meta = std::fs::symlink_metadata(&mine).unwrap();
+    assert!(meta.file_type().is_dir());
+    assert_eq!(meta.mode() & 0o7777, 0o700);
+    std::fs::write(mine.join("pr-body.md"), "mine").unwrap();
+
+    let mut other = spec(&fake);
+    other.session = "OtherAgent".to_owned();
+    sup.start(&other).await.unwrap();
+    let theirs = tmpdir_of(&fake, 1);
+    assert_ne!(theirs, mine);
+    assert!(theirs.is_dir());
+
+    fake.kill(pid_of(&sup).await, Signal::KILL);
+    exits.next().await;
+    clock.advance(ms(1000));
+    sup.tick().await;
+    assert_eq!(tmpdir_of(&fake, 2), mine);
+    assert_eq!(
+        std::fs::read_to_string(mine.join("pr-body.md")).unwrap(),
+        "mine"
+    );
+
+    assert_eq!(sup.stop(SESSION).await.unwrap(), None);
+    assert!(!mine.exists());
+    assert!(theirs.is_dir());
+    assert_eq!(sup.stop("OtherAgent").await.unwrap(), None);
+    assert!(!theirs.exists());
+    assert_eq!(std::fs::read_dir(tmp_root(&fake)).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn overlordd_stopping_keeps_its_sessions_tmpdirs_and_its_next_start_reaps_only_old_orphans() {
+    let fake = Fake::new();
+    let store = fake.root().join("state/session-host.json");
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    let (sup, _, _) = supervisor(&fake, &clock(), |o| o.store = Some(store.clone()));
+    sup.start(&spec(&fake)).await.unwrap();
+    let kept = tmpdir_of(&fake, 0);
+    let orphan = tmp_root(&fake).join("GoneAgent.abcdefghij");
+    std::fs::create_dir(&orphan).unwrap();
+    sup.shutdown().await;
+    assert!(kept.is_dir());
+    assert!(orphan.is_dir());
+
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let fresh = FakeClock::new(now.as_secs_f64());
+    let (next, _, _) = supervisor(&fake, &fresh, |o| o.store = Some(store.clone()));
+    next.load_stored().await;
+    assert!(orphan.is_dir(), "an orphan younger than ORPHAN_AGE stays");
+
+    let later = FakeClock::new((now + ORPHAN_AGE).as_secs_f64() + 60.0);
+    let (last, logs, _) = supervisor(&fake, &later, |o| o.store = Some(store.clone()));
+    last.load_stored().await;
+    assert!(kept.is_dir());
+    assert!(!orphan.exists());
+    assert!(
+        logs.has("rpc: 1 orphaned temp directories removed"),
+        "{:?}",
+        logs.lines()
+    );
+}
+
+#[tokio::test]
+async fn a_start_whose_tmpdir_root_is_a_link_is_refused_and_runs_nothing() {
+    let fake = Fake::new();
+    let elsewhere = fake.root().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::create_dir_all(tmp_root(&fake).parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, tmp_root(&fake)).unwrap();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    let err = sup.start(&spec(&fake)).await.unwrap_err();
+    assert!(
+        err.message()
+            .contains("is not a directory of overlordd's user"),
+        "{}",
+        err.message()
+    );
+    assert_eq!(argvs(&fake).len(), 0);
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn refuses_a_second_start_while_one_runs_and_a_prompt_on_an_unknown_session() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    let err = sup.start(&spec(&fake)).await.unwrap_err();
+    assert!(matches!(err, Error::Refused { .. }), "{err:?}");
+    assert!(err.message().contains("is still running"), "{err}");
+    let err = sup.prompt("Nobody", "hi", None, &[]).await.unwrap_err();
+    assert!(err.message().contains("is not running"), "{err}");
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_refused_start_leaves_the_stored_launch_on_the_running_childs_token() {
+    let fake = Fake::new();
+    let clock = clock();
+    let store = fake.root().join("session-host.json");
+    let (sup, logs, _) = supervisor(&fake, &clock, |o| o.store = Some(store.clone()));
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    let with_token = |token: &str| {
+        let mut s = spec(&fake);
+        s.env.insert("OVERLORD_TOKEN".to_owned(), token.to_owned());
+        s
+    };
+    sup.start(&with_token("held")).await.unwrap();
+    let err = sup.start(&with_token("refused")).await.unwrap_err();
+    assert!(err.message().contains("is still running"), "{err}");
+    // The child runs on `held`, and a resume or a restart starts it on the stored launch: the same token.
+    let kept = read_store(&store, &logs.log_fn());
+    assert_eq!(kept[SESSION].spec.env["OVERLORD_TOKEN"], "held");
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn steers_with_a_prompt_agent_queues_as_steering_and_aborts_a_turn() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    sup.steer(SESSION, "take the left branch", &[])
+        .await
+        .unwrap();
+    sup.abort(SESSION).await.unwrap();
+    sup.stop(SESSION).await.unwrap();
+    let commands = recorded(&fake);
+    assert!(commands.iter().any(|e| e["type"] == "prompt"
+        && e["message"] == "take the left branch"
+        && e["streamingBehavior"] == "steer"));
+    assert!(commands.iter().any(|e| e["type"] == "abort"));
+    let err = sup.steer("Nobody", "hi", &[]).await.unwrap_err();
+    assert!(err.message().contains("is not running"), "{err}");
+    let err = sup.abort("Nobody").await.unwrap_err();
+    assert!(err.message().contains("is not running"), "{err}");
+}
+
+/// A supervisor whose notices go to `irc`, its child started.
+async fn notifying(fake: &Fake, irc: &Arc<RecordingIrc>) -> (Supervisor, Logs, u32) {
+    let irc: Arc<dyn Irc> = Arc::<RecordingIrc>::clone(irc);
+    let (sup, logs, _) = supervisor(fake, &clock(), |o| o.irc = Some(irc));
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(fake)).await.unwrap();
+    let pid = status_of(sup.status(SESSION).await.unwrap()).pid.unwrap();
+    (sup, logs, pid)
+}
+
+fn prompted(fake: &Fake, text: &str) -> Vec<Value> {
+    recorded(fake)
+        .into_iter()
+        .filter(|e| e["type"] == "prompt" && e["message"] == text)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_notice_goes_over_irc_to_the_child_s_pid_and_not_as_a_prompt() {
+    let fake = Fake::new();
+    let irc = Arc::new(RecordingIrc::default());
+    let (sup, _, pid) = notifying(&fake, &irc).await;
+    sup.notify(SESSION, "[merge] s\nfrom overlord")
+        .await
+        .unwrap();
+    sup.stop(SESSION).await.unwrap();
+    assert_eq!(
+        *irc.told.lock().unwrap(),
+        [(pid, "[merge] s\nfrom overlord".to_owned())]
+    );
+    assert_eq!(
+        prompted(&fake, "[merge] s\nfrom overlord"),
+        Vec::<Value>::new()
+    );
+}
+
+#[tokio::test]
+async fn a_notice_irc_refuses_comes_as_a_logged_follow_up_prompt() {
+    let fake = Fake::new();
+    let irc = Arc::new(RecordingIrc::default());
+    irc.answers
+        .lock()
+        .unwrap()
+        .push_back(Err("Refused: at most 20".to_owned()));
+    let (sup, logs, _) = notifying(&fake, &irc).await;
+    sup.notify(SESSION, "[nudge] s").await.unwrap();
+    sup.stop(SESSION).await.unwrap();
+    let prompts = prompted(&fake, "[nudge] s");
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["streamingBehavior"], "followUp");
+    assert!(
+        logs.has(&format!(
+            "notice to {SESSION} by prompt, not IRC: Refused: at most 20"
+        )),
+        "{:?}",
+        logs.lines()
+    );
+}
+
+#[tokio::test]
+async fn a_notice_to_a_session_not_running_is_refused_and_never_told() {
+    let fake = Fake::new();
+    let irc = Arc::new(RecordingIrc::default());
+    let (sup, _, _) = notifying(&fake, &irc).await;
+    let err = sup.notify("Nobody", "hi").await.unwrap_err();
+    sup.stop(SESSION).await.unwrap();
+    assert!(err.message().contains("is not running"), "{err}");
+    assert_eq!(*irc.told.lock().unwrap(), []);
+}
+
+#[tokio::test]
+async fn a_live_child_counts_the_running_subagents_the_mesh_lists_for_its_pid() {
+    let fake = Fake::new();
+    let irc = Arc::new(RecordingIrc::default());
+    let (sup, _, pid) = notifying(&fake, &irc).await;
+    *irc.roster.lock().unwrap() = Some(HashMap::from([(pid, 3), (pid + 1, 9)]));
+    let with_mesh = sup.live_agents().await.unwrap();
+    *irc.roster.lock().unwrap() = Some(HashMap::new());
+    let not_listed_yet = sup.live_agents().await.unwrap();
+    *irc.roster.lock().unwrap() = None;
+    let no_mesh = sup.live_agents().await.unwrap();
+    sup.stop(SESSION).await.unwrap();
+    let stopped = sup.live_agents().await.unwrap();
+    assert_eq!(with_mesh, BTreeMap::from([(SESSION.to_owned(), Some(3))]));
+    assert_eq!(
+        not_listed_yet,
+        BTreeMap::from([(SESSION.to_owned(), Some(0))])
+    );
+    assert_eq!(no_mesh, BTreeMap::from([(SESSION.to_owned(), None)]));
+    assert_eq!(stopped, BTreeMap::new());
+}
+
+/// overlordd's session host is the supervisor behind `OnRuntime`: a notice through it still goes over IRC.
+#[tokio::test]
+async fn a_notice_through_on_runtime_goes_over_irc() {
+    let fake = Fake::new();
+    let irc = Arc::new(RecordingIrc::default());
+    let (sup, _, pid) = notifying(&fake, &irc).await;
+    let rpc: Arc<dyn Backend> = Arc::new(OnRuntime::new(
+        Arc::new(sup.clone()),
+        tokio::runtime::Handle::current(),
+    ));
+    rpc.notify(SESSION, "[alert] s").await.unwrap();
+    sup.stop(SESSION).await.unwrap();
+    assert_eq!(*irc.told.lock().unwrap(), [(pid, "[alert] s".to_owned())]);
+}
+
+#[tokio::test]
+async fn switches_the_model_in_place_same_child_and_a_crash_restart_keeps_the_new_model() {
+    let fake = Fake::new();
+    let clock = clock();
+    let (sup, _, mut exits) = supervisor(&fake, &clock, |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    let pid = status_of(sup.status(SESSION).await.unwrap()).pid;
+    sup.set_model(SESSION, "prov/m2", Some("high"))
+        .await
+        .unwrap();
+    assert_eq!(status_of(sup.status(SESSION).await.unwrap()).pid, pid);
+    let commands = recorded(&fake);
+    assert!(
+        commands
+            .iter()
+            .any(|e| e["type"] == "set_model" && e["modelId"] == "m2" && e["provider"] == "prov")
+    );
+    assert!(
+        commands
+            .iter()
+            .any(|e| e["type"] == "set_thinking_level" && e["level"] == "high")
+    );
+    fake.kill(pid.unwrap(), Signal::KILL);
+    exits.next().await;
+    clock.advance(ms(1000));
+    sup.tick().await;
+    let restarted = argvs(&fake).pop().unwrap();
+    let at = restarted.iter().position(|a| a == "--model").unwrap();
+    assert_eq!(restarted[at + 1], "prov/m2:high");
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn switches_without_a_thinking_level_and_refuses_a_bare_id_or_a_session_with_no_child() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    sup.set_model(SESSION, "prov/m3", None).await.unwrap();
+    let err = sup.set_model(SESSION, "m3", None).await.unwrap_err();
+    assert_eq!(
+        err.message(),
+        format!("rpc {SESSION}: \"m3\" is not a provider/id")
+    );
+    let err = sup.set_model("Nobody", "prov/m3", None).await.unwrap_err();
+    assert!(err.message().contains("is not running"), "{err}");
+    sup.stop(SESSION).await.unwrap();
+    let commands = recorded(&fake);
+    assert_eq!(
+        commands.iter().filter(|e| e["type"] == "set_model").count(),
+        1
+    );
+    assert!(!commands.iter().any(|e| e["type"] == "set_thinking_level"));
+}
+
+// asks
+
+/// A started child that raises `dialog` on its first prompt, with an ask sink answering `answer`.
+async fn asking(
+    fake: &Fake,
+    clock: &FakeClock,
+    dialog: &str,
+    answer: AskAnswer,
+) -> (
+    Supervisor,
+    Logs,
+    support::Exits,
+    std::sync::Arc<Asks>,
+    tokio::sync::mpsc::UnboundedReceiver<overlord_node_proto::session::Ask>,
+) {
+    let (asks, raised) = Asks::new(answer);
+    let sink = std::sync::Arc::clone(&asks);
+    let (sup, logs, exits) = supervisor(fake, clock, |o| {
+        o.env = o.env.clone().with("FAKE_AGENT_DIALOG", dialog);
+        o.asks = Some(sink);
+    });
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(fake)).await.unwrap();
+    sup.prompt(SESSION, "go", None, &[]).await.unwrap();
+    (sup, logs, exits, asks, raised)
+}
+
+#[tokio::test]
+async fn hands_a_form_to_the_ask_sink_and_an_answer_goes_back_to_that_child() {
+    let fake = Fake::new();
+    let (sup, _, _, _, mut raised) = asking(
+        &fake,
+        &clock(),
+        "form:<form><input name=a></form>",
+        AskAnswer::Keep,
+    )
+    .await;
+    let ask = raised.recv().await.unwrap();
+    assert_eq!(ask.session, SESSION);
+    assert_eq!(ask.html, "<form><input name=a></form>");
+    assert_eq!(ask.request, "ui-1");
+    let err = sup
+        .answer(SESSION, ask.pid + 1, "ui-1", &AskReply::Cancelled)
+        .await
+        .unwrap_err();
+    assert!(err.message().contains("gone"), "{err}");
+    let data = json!({ "a": "yes" }).as_object().unwrap().clone();
+    sup.answer(SESSION, ask.pid, "ui-1", &AskReply::Data(data))
+        .await
+        .unwrap();
+    let answered = until_logged(&sup, SESSION, &fake, |e| {
+        e["type"] == "extension_ui_response" && e["id"] == "ui-1"
+    })
+    .await;
+    assert_eq!(answered["data"], json!({ "a": "yes" }));
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn reports_a_child_asking_while_it_holds_a_form_and_not_once_the_form_is_answered() {
+    let fake = Fake::new();
+    let (sup, _, _, _, mut raised) =
+        asking(&fake, &clock(), "form:<form></form>", AskAnswer::Keep).await;
+    let ask = raised.recv().await.unwrap();
+    assert!(status_of(sup.status(SESSION).await.unwrap()).asking);
+    sup.answer(SESSION, ask.pid, &ask.request, &AskReply::Cancelled)
+        .await
+        .unwrap();
+    assert!(!status_of(sup.status(SESSION).await.unwrap()).asking);
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn forgets_a_crashed_child_s_forms_its_restart_is_not_asking() {
+    let fake = Fake::new();
+    let clock = clock();
+    let (sup, _, mut exits, _, mut raised) =
+        asking(&fake, &clock, "form:<form></form>", AskAnswer::Keep).await;
+    let ask = raised.recv().await.unwrap();
+    assert!(status_of(sup.status(SESSION).await.unwrap()).asking);
+    fake.kill(ask.pid, Signal::KILL);
+    exits.next().await;
+    clock.advance(ms(1000));
+    sup.tick().await;
+    let status = status_of(sup.status(SESSION).await.unwrap());
+    assert!(!status.asking && status.running);
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn cancels_a_form_nobody_can_store_and_any_other_dialog_at_once() {
+    let fake = Fake::new();
+    let (sup, logs, _, _, _) = asking(
+        &fake,
+        &clock(),
+        "form:<form></form>",
+        AskAnswer::Fail("db locked".to_owned()),
+    )
+    .await;
+    let cancel = until_logged(&sup, SESSION, &fake, |e| {
+        e["type"] == "extension_ui_response"
+    })
+    .await;
+    assert_eq!(cancel["cancelled"], true);
+    assert_eq!(cancel["id"], "ui-1");
+    assert!(logs.has(&format!(
+        "rpc: {SESSION} form not kept, cancelled: db locked"
+    )));
+    sup.stop(SESSION).await.unwrap();
+    std::fs::remove_file(&fake.log).unwrap();
+    let (confirm, _, _, _, mut raised) = asking(&fake, &clock(), "confirm", AskAnswer::Keep).await;
+    let cancel = until_logged(&confirm, SESSION, &fake, |e| {
+        e["type"] == "extension_ui_response"
+    })
+    .await;
+    assert_eq!(cancel["cancelled"], true);
+    assert_eq!(cancel["id"], "ui-1");
+    assert!(raised.try_recv().is_err());
+    confirm.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn cancels_a_refused_form_at_once_then_steers_the_child_with_the_refusal() {
+    let fake = Fake::new();
+    let (sup, _, _, _, _) = asking(
+        &fake,
+        &clock(),
+        "form:<form></form>",
+        AskAnswer::Refuse("mail the lead".to_owned()),
+    )
+    .await;
+    let cancel = until_logged(&sup, SESSION, &fake, |e| {
+        e["type"] == "extension_ui_response"
+    })
+    .await;
+    assert_eq!(cancel["cancelled"], true);
+    assert_eq!(cancel["id"], "ui-1");
+    let steer = until_logged(&sup, SESSION, &fake, |e| e["message"] == "mail the lead").await;
+    assert_eq!(steer["streamingBehavior"], "steer");
+    assert_eq!(steer["type"], "prompt");
+    assert!(!status_of(sup.status(SESSION).await.unwrap()).asking);
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn tells_whoever_stores_asks_that_a_child_s_are_gone_when_it_exits() {
+    let fake = Fake::new();
+    let (sup, _, mut exits, asks, mut raised) =
+        asking(&fake, &clock(), "form:<form></form>", AskAnswer::Keep).await;
+    let ask = raised.recv().await.unwrap();
+    sup.stop(SESSION).await.unwrap();
+    exits.next().await;
+    assert_eq!(
+        *asks.gone.lock().unwrap(),
+        [Some((SESSION.to_owned(), ask.pid))]
+    );
+}
+
+// fresh session
+
+#[tokio::test]
+async fn moves_a_settled_child_to_a_new_session_in_place_naming_the_old_one_its_parent() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    let pid = status_of(sup.status(SESSION).await.unwrap()).pid;
+    let fresh = sup.fresh_session(SESSION).await.unwrap();
+    assert_eq!(fresh, format!("{}.fresh", fake.session_text()));
+    let status = status_of(sup.status(SESSION).await.unwrap());
+    assert_eq!(status.session, Some(fresh));
+    assert_eq!(status.pid, pid);
+    assert!(
+        recorded(&fake)
+            .iter()
+            .any(|e| e["type"] == "new_session" && e["parentSession"] == fake.session_text())
+    );
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_crash_restart_after_a_new_conversation_resumes_the_new_session_file() {
+    let fake = Fake::new();
+    let clock = clock();
+    let (sup, _, mut exits) = supervisor(&fake, &clock, |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    let fresh = sup.fresh_session(SESSION).await.unwrap();
+    // The agent writes a new session file with its first message; a restart resumes only a file that exists.
+    std::fs::copy(fake.session_text(), &fresh).unwrap();
+    fake.kill(pid_of(&sup).await, Signal::KILL);
+    exits.next().await;
+    clock.advance(ms(1000));
+    sup.tick().await;
+    let restarted = argvs(&fake).pop().unwrap();
+    let at = restarted.iter().position(|a| a == "--resume").unwrap();
+    assert_eq!(restarted[at + 1], fresh);
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn refuses_a_child_mid_turn_and_one_whose_session_vetoes_the_switch_keeping_its_session() {
+    let fake = Fake::new();
+    let (busy, _, _) = supervisor(&fake, &clock(), |o| {
+        o.env = o.env.clone().with("FAKE_AGENT_SETTLED", "false");
+    });
+    busy.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    busy.start(&spec(&fake)).await.unwrap();
+    let err = busy.fresh_session(SESSION).await.unwrap_err();
+    assert_eq!(err.message(), format!("rpc {SESSION}: mid-turn"));
+    assert!(!recorded(&fake).iter().any(|e| e["type"] == "new_session"));
+    busy.stop(SESSION).await.unwrap();
+    let (vetoing, _, _) = supervisor(&fake, &clock(), |o| {
+        o.env = o.env.clone().with("FAKE_AGENT_VETO_NEW", "1");
+    });
+    vetoing
+        .home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    vetoing.start(&spec(&fake)).await.unwrap();
+    let err = vetoing.fresh_session(SESSION).await.unwrap_err();
+    assert!(err.message().contains("refused the switch"), "{err}");
+    assert_eq!(
+        status_of(vetoing.status(SESSION).await.unwrap()).session,
+        Some(fake.session_text())
+    );
+    vetoing.stop(SESSION).await.unwrap();
+    let err = vetoing.fresh_session("Nobody").await.unwrap_err();
+    assert!(err.message().contains("is not running"), "{err}");
+}
+
+// move session (new)
+
+#[tokio::test]
+async fn moves_a_settled_child_into_a_directory_confirmed_by_its_cwd_and_refuses_one_that_does_not_take()
+ {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    let dir = fake.root().join("wt");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.to_string_lossy().into_owned();
+    assert_eq!(sup.move_session(SESSION, &dir).await.unwrap(), dir);
+    assert_eq!(
+        status_of(sup.status(SESSION).await.unwrap()).cwd,
+        Some(dir.clone())
+    );
+    let sent = recorded(&fake);
+    let at = |want: &dyn Fn(&Value) -> bool| sent.iter().position(want).unwrap();
+    let moved = at(&|e| e["type"] == "prompt" && e["message"] == format!("/move {dir}"));
+    let read = at(&|e| e["type"] == "bash" && e["excludeFromContext"] == true);
+    assert!(moved < read);
+    let gone = fake.root().join("gone").to_string_lossy().into_owned();
+    let err = sup.move_session(SESSION, &gone).await.unwrap_err();
+    assert!(err.message().contains("did not take"), "{err}");
+    assert_eq!(status_of(sup.status(SESSION).await.unwrap()).cwd, Some(dir));
+    sup.stop(SESSION).await.unwrap();
+    let (busy, _, _) = supervisor(&fake, &clock(), |o| {
+        o.env = o.env.clone().with("FAKE_AGENT_SETTLED", "false");
+    });
+    busy.start(&spec(&fake)).await.unwrap();
+    let err = busy.move_session(SESSION, &gone).await.unwrap_err();
+    assert_eq!(err.message(), format!("rpc {SESSION}: mid-turn"));
+    busy.stop(SESSION).await.unwrap();
+}
+
+// the quiet point (new)
+
+#[tokio::test]
+async fn the_handshake_filter_keeps_the_quiet_events() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    sup.stop(SESSION).await.unwrap();
+    assert_eq!(
+        support::filters(&fake).first(),
+        Some(&json!({ "events": QUIET_EVENTS }))
+    );
+}
+
+/// A script whose prompt runs one `bash` call held until `release` exists.
+fn held(release: &Path) -> Script {
+    let mut script = Script::new(vec![Turn {
+        user: "u".to_owned(),
+        messages: vec![Assistant {
+            blocks: vec![Block {
+                kind: BlockKind::Text,
+                text: "on it".to_owned(),
+            }],
+            tools: vec![Tool {
+                name: "bash".to_owned(),
+                args: json!({ "command": "true" }).as_object().unwrap().clone(),
+                result: "ok".to_owned(),
+                release: Some(release.to_path_buf()),
+            }],
+        }],
+    }]);
+    script.on = On::Prompt;
+    script.every_ms = 0;
+    script
+}
+
+/// Frames of `stream` up to the first `tool_execution_start`: its `toolCallId`.
+async fn started_call(stream: &mut WatchStream) -> String {
+    loop {
+        match stream.next().await.unwrap() {
+            WatchFrame::Event { event, .. } if event["type"] == "tool_execution_start" => {
+                return event["toolCallId"].as_str().unwrap().to_owned();
+            }
+            WatchFrame::Reset { reason } => panic!("reset: {reason}"),
+            _ => {}
+        }
+    }
+}
+
+/// A started session running the held script, watched, prompted, its call started: the stream and the call id.
+async fn mid_call(fake: &Fake, sup: &Supervisor) -> (WatchStream, String) {
+    sup.start(&spec(fake)).await.unwrap();
+    let mut stream = sup.watch(SESSION, None).await.unwrap();
+    sup.prompt(SESSION, "go", None, &[]).await.unwrap();
+    let call = started_call(&mut stream).await;
+    (stream, call)
+}
+
+async fn sleepers_above(clock: &FakeClock, count: usize) {
+    while clock.sleepers() <= count {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn quiet_waits_for_a_running_call_and_returns_when_it_ends() {
+    let fake = Fake::new();
+    let release = fake.release("release");
+    fake.script(&held(&release));
+    let clock = clock();
+    let (sup, _, _) = supervisor(&fake, &clock, |_| {});
+    let (_stream, call) = mid_call(&fake, &sup).await;
+    assert_eq!(sup.running_calls(), [(SESSION.to_owned(), call)]);
+    let before = clock.sleepers();
+    let waiting = tokio::spawn({
+        let sup = sup.clone();
+        async move { sup.wait_quiet(QUIET_BOUND).await }
+    });
+    sleepers_above(&clock, before).await;
+    assert!(!waiting.is_finished());
+    std::fs::write(&release, "").unwrap();
+    let quiet = waiting.await.unwrap();
+    assert_eq!(quiet.cut, []);
+    assert_eq!(quiet.waited, Duration::ZERO);
+    assert_eq!(sup.running_calls(), []);
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn quiet_gives_up_at_the_bound_naming_the_cut_calls() {
+    let fake = Fake::new();
+    let release = fake.release("release");
+    fake.script(&held(&release));
+    let clock = clock();
+    let (sup, _, _) = supervisor(&fake, &clock, |_| {});
+    let (_stream, call) = mid_call(&fake, &sup).await;
+    let before = clock.sleepers();
+    let waiting = tokio::spawn({
+        let sup = sup.clone();
+        async move { sup.wait_quiet(QUIET_BOUND).await }
+    });
+    sleepers_above(&clock, before).await;
+    clock.advance(QUIET_BOUND);
+    let quiet = waiting.await.unwrap();
+    assert_eq!(quiet.cut, [(SESSION.to_owned(), call)]);
+    assert_eq!(quiet.waited, QUIET_BOUND);
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn quiesce_waits_for_the_running_call_then_stops_the_child_keeping_it_and_refuses_a_start() {
+    let fake = Fake::new();
+    let release = fake.release("release");
+    fake.script(&held(&release));
+    let clock = clock();
+    let store = fake.root().join("session-host.json");
+    let (sup, logs, _) = supervisor(&fake, &clock, |o| o.store = Some(store.clone()));
+    let (_stream, _call) = mid_call(&fake, &sup).await;
+    let before = clock.sleepers();
+    let quiescing = tokio::spawn({
+        let sup = sup.clone();
+        async move { sup.quiesce(QUIET_BOUND).await }
+    });
+    sleepers_above(&clock, before).await;
+    assert!(!quiescing.is_finished());
+    assert!(logs.has("overlordd: an upgrade's restart: waiting for a quiet point (at most 900 s)"));
+    std::fs::write(&release, "").unwrap();
+    let quiet = quiescing.await.unwrap();
+    assert_eq!(quiet.cut, []);
+    assert!(
+        logs.lines()
+            .iter()
+            .any(|l| l.starts_with("overlordd: quiet after ")
+                && l.ends_with(" s: stopping the sessions")),
+        "{:?}",
+        logs.lines()
+    );
+    assert!(
+        !sup.status(SESSION)
+            .await
+            .unwrap()
+            .status
+            .is_some_and(|s| s.running)
+    );
+    let kept = read_store(&store, &logs.log_fn());
+    assert_eq!(
+        kept[SESSION].session.as_deref(),
+        Some(fake.session_text().as_str())
+    );
+    let refused = sup.start(&spec(&fake)).await.unwrap_err();
+    assert_eq!(
+        refused.message(),
+        format!("rpc {SESSION}: overlordd is stopping its sessions to restart")
+    );
+}
+
+#[tokio::test]
+async fn a_restart_asked_resolves_the_daemons_wait_and_asking_twice_is_one_restart() {
+    let fake = Fake::new();
+    let (sup, logs, _) = supervisor(&fake, &clock(), |_| {});
+    let waiting = tokio::spawn({
+        let sup = sup.clone();
+        async move { sup.restart_requested().await }
+    });
+    tokio::task::yield_now().await;
+    assert!(!waiting.is_finished());
+    sup.request_restart().unwrap();
+    sup.request_restart().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(logs.has("overlordd: restart asked: stopping"));
+}
+
+#[tokio::test]
+async fn a_restart_is_refused_once_an_upgrades_stop_ran() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.quiesce(QUIET_BOUND).await;
+    assert_eq!(
+        sup.request_restart().unwrap_err().message(),
+        "an upgrade already stopped the sessions and restarts overlord itself"
+    );
+}
+
+#[tokio::test]
+async fn a_call_blocked_on_a_form_does_not_hold_the_quiet_point() {
+    let fake = Fake::new().with("FAKE_AGENT_DIALOG", "form:<form></form>");
+    let release = fake.release("release");
+    fake.script(&held(&release));
+    let (asks, mut raised) = Asks::new(AskAnswer::Keep);
+    let (sup, _, _) = supervisor(&fake, &clock(), |o| o.asks = Some(asks));
+    let (_stream, call) = mid_call(&fake, &sup).await;
+    let ask = raised.recv().await.unwrap();
+    assert!(status_of(sup.status(SESSION).await.unwrap()).asking);
+    assert_eq!(sup.running_calls(), []);
+    sup.answer(SESSION, ask.pid, &ask.request, &AskReply::Cancelled)
+        .await
+        .unwrap();
+    assert_eq!(sup.running_calls(), [(SESSION.to_owned(), call)]);
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_exit_clears_the_running_calls() {
+    let fake = Fake::new();
+    let release = fake.release("release");
+    fake.script(&held(&release));
+    let (sup, _, mut exits) = supervisor(&fake, &clock(), |_| {});
+    let (_stream, call) = mid_call(&fake, &sup).await;
+    assert_eq!(sup.running_calls(), [(SESSION.to_owned(), call)]);
+    fake.kill(pid_of(&sup).await, Signal::KILL);
+    exits.next().await;
+    assert_eq!(sup.running_calls(), []);
+}
+
+/// A verb runs on a runtime of its own that ends with it: a child started from there through `OnRuntime` still answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_started_from_a_runtime_that_ended_keeps_answering_through_on_runtime() {
+    let fake = Fake::new();
+    let clock = clock();
+    let (sup, _, _) = supervisor(&fake, &clock, |_| {});
+    let rpc: Arc<dyn Backend> = Arc::new(OnRuntime::new(
+        Arc::new(sup.clone()),
+        tokio::runtime::Handle::current(),
+    ));
+    let started = std::thread::spawn({
+        let rpc = Arc::clone(&rpc);
+        let spec = spec(&fake);
+        move || {
+            let verb = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            verb.block_on(rpc.start(&spec))
+        }
+    })
+    .join()
+    .unwrap();
+    started.unwrap();
+    let mut stream = rpc.watch(SESSION, None).await.unwrap();
+    rpc.prompt(SESSION, "hello", None, &[]).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            match stream.next().await.expect("the stream ended first") {
+                WatchFrame::Event { event, .. } if event["type"] == "session_settled" => return,
+                WatchFrame::Reset { reason } => panic!("reset: {reason}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the child's turn never settled: its reader died with the verb's runtime");
+    drop(stream);
+    sup.stop(SESSION).await.unwrap();
+}

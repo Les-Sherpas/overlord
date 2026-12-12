@@ -1,0 +1,1252 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "overlord-node/1 frame",
+  "description": "One frame of `overlord-node/1`, either direction; `node` is the node it comes from or goes to.",
+  "type": "object",
+  "properties": {
+    "v": {
+      "description": "The protocol's major: 1 in this contract.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1,
+      "maximum": 1
+    },
+    "id": {
+      "$ref": "#/$defs/FrameId"
+    },
+    "seq": {
+      "description": "The sender's frame counter: strictly increasing per node and direction, kept across reconnects, so a frame\nreplayed from the outbox keeps its `seq` and the receiver drops one it already took.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "node": {
+      "$ref": "#/$defs/NodeId"
+    }
+  },
+  "required": [
+    "v",
+    "id",
+    "seq",
+    "node"
+  ],
+  "oneOf": [
+    {
+      "description": "Node to central, first on every connection.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "hello"
+        },
+        "body": {
+          "$ref": "#/$defs/HelloBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Node to central, every 15 s: the central never polls a node.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "load"
+        },
+        "body": {
+          "$ref": "#/$defs/LoadBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Central to node.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "spawn"
+        },
+        "body": {
+          "$ref": "#/$defs/SpawnBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Central to node.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "send"
+        },
+        "body": {
+          "$ref": "#/$defs/SendBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Central to node.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "stop"
+        },
+        "body": {
+          "$ref": "#/$defs/StopBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Central to node.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "op"
+        },
+        "body": {
+          "$ref": "#/$defs/OpBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Node to central: a machine change waits for the user's answer.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "approval"
+        },
+        "body": {
+          "$ref": "#/$defs/ApprovalBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Central to node.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "approve"
+        },
+        "body": {
+          "$ref": "#/$defs/ApproveBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Central to node.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "deny"
+        },
+        "body": {
+          "$ref": "#/$defs/DenyBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Node to central.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "event"
+        },
+        "body": {
+          "$ref": "#/$defs/EventBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Node to central.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "artifact"
+        },
+        "body": {
+          "$ref": "#/$defs/ArtifactBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Node to central: a form a node's session raised, delivered as the central's own asks.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "ask"
+        },
+        "body": {
+          "$ref": "#/$defs/Ask"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Both directions.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "ack"
+        },
+        "body": {
+          "$ref": "#/$defs/AckBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Both directions.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "error"
+        },
+        "body": {
+          "$ref": "#/$defs/ErrorBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    }
+  ],
+  "$defs": {
+    "FrameId": {
+      "description": "A frame's own id (a ULID): what an `ack` or an `error` names.",
+      "type": "string"
+    },
+    "NodeId": {
+      "description": "A node, as the central's registry names it (minted at enrollment).",
+      "type": "string"
+    },
+    "HelloBody": {
+      "description": "`hello`: who the node is and what it can do.",
+      "type": "object",
+      "properties": {
+        "majors": {
+          "description": "The majors the node speaks; the central refuses it with `version_unsupported` when it speaks none of them.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "caps": {
+          "$ref": "#/$defs/NodeCaps"
+        },
+        "host": {
+          "$ref": "#/$defs/HostFacts"
+        }
+      },
+      "required": [
+        "majors",
+        "caps",
+        "host"
+      ]
+    },
+    "NodeCaps": {
+      "description": "Feature levels of the node's overlordd.",
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "description": "The node feature's level: 1.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "nodes"
+      ]
+    },
+    "HostFacts": {
+      "description": "The node's machine, as placement reads it.",
+      "type": "object",
+      "properties": {
+        "os": {
+          "description": "Rust's `std::env::consts::OS`: `macos`, `linux`.",
+          "type": "string"
+        },
+        "arch": {
+          "description": "Rust's `std::env::consts::ARCH`: `aarch64`, `x86_64`.",
+          "type": "string"
+        },
+        "cpus": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "memory_total_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "disk_free_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tools": {
+          "description": "The tools found on the node (`brew`, `xcodebuild`): the capabilities placement matches a task's needs against.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "os",
+        "arch",
+        "cpus",
+        "memory_total_bytes",
+        "disk_free_bytes",
+        "tools"
+      ]
+    },
+    "LoadBody": {
+      "description": "`load`: the node's heartbeat.",
+      "type": "object",
+      "properties": {
+        "sessions": {
+          "description": "The sessions whose child runs now, by name.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "load_average": {
+          "description": "The one-minute load average.",
+          "type": "number",
+          "format": "double"
+        },
+        "memory_free_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "disk_free_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "queue_len": {
+          "description": "Spawns waiting to start.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "sessions",
+        "load_average",
+        "memory_free_bytes",
+        "disk_free_bytes",
+        "queue_len"
+      ]
+    },
+    "SpawnBody": {
+      "description": "`spawn`: start an omp session in one of the node's replicas. `spec` is the session host's own spec, unchanged:\nits `restore` names the session file to reopen, none starts a new one.",
+      "type": "object",
+      "properties": {
+        "replica": {
+          "description": "The replica, as a path relative to the node's home (`worktrees/<slug>`, `folders/<name>`).",
+          "type": "string"
+        },
+        "ticket": {
+          "description": "The ticket that owns the session, by slug.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "spec": {
+          "$ref": "#/$defs/SpawnSpec"
+        }
+      },
+      "required": [
+        "replica",
+        "spec"
+      ]
+    },
+    "SpawnSpec": {
+      "description": "What `RpcHost.start` asks the session host to run.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "cwd": {
+          "description": "From `open_home`; `None` when the caller has no record of it (`overlord session set-model` runs in another\nprocess): the session host's own copy of the home wins.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "restore": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "appendSystemPrompt": {
+          "description": "The one file appended to the system prompt: the common prompt, then the session's profile (the agent keeps only\nthe last `--append-system-prompt`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "config": {
+          "description": "Extra omp config overlays, each a `--config` after omp's own (an A/B arm's skill filter). Absent in a store\nolder than the field.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "plugin_dirs": {
+          "description": "Plugin folders omp loads for this session, each a `--plugin-dir` (the dev folders of `plugins.dev_dirs`). Absent\nin a store older than the field.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "session",
+        "env",
+        "appendSystemPrompt"
+      ]
+    },
+    "SendBody": {
+      "description": "`send`: something for a session's agent.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "message": {
+          "$ref": "#/$defs/SendMessage"
+        }
+      },
+      "required": [
+        "session",
+        "message"
+      ]
+    },
+    "SendMessage": {
+      "description": "What `send` delivers.",
+      "oneOf": [
+        {
+          "description": "One of overlordd's notices: the node tells it on its local omp mesh as `overlord`, as the central does.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notice"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ]
+        },
+        {
+          "description": "A user's message; `behavior` queues it into a running turn.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "prompt"
+            },
+            "text": {
+              "type": "string"
+            },
+            "behavior": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StreamingBehavior"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "images": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ImageContent"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ]
+        },
+        {
+          "description": "The answer to form `request` that child `pid` raised.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ask_reply"
+            },
+            "pid": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "request": {
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/AskReply"
+            }
+          },
+          "required": [
+            "kind",
+            "pid",
+            "request",
+            "reply"
+          ]
+        },
+        {
+          "description": "Abort the running turn.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "abort"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "StreamingBehavior": {
+      "description": "How a prompt joins a running turn (the agent's `streamingBehavior`): now (`steer`) or once it would stop\n(`followUp`).",
+      "type": "string",
+      "enum": [
+        "steer",
+        "followUp"
+      ]
+    },
+    "ImageContent": {
+      "description": "The agent's `ImageContent`: a picture a prompt carries, base64 in `data`.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "image"
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mimeType": {
+          "enum": [
+            "image/png",
+            "image/jpeg",
+            "image/gif",
+            "image/webp"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "data",
+        "mimeType"
+      ],
+      "additionalProperties": false
+    },
+    "AskReply": {
+      "description": "A host's answer to a form: a cancellation, or the submitted values by control name.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "cancelled": {
+              "const": true
+            }
+          },
+          "required": [
+            "cancelled"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "required": [
+            "data"
+          ]
+        }
+      ]
+    },
+    "StopBody": {
+      "description": "`stop`: end a session.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/StopMode"
+        },
+        "deadline_secs": {
+          "description": "How long a `quiet` stop waits for the turn to end before it kills the child.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "session",
+        "mode",
+        "deadline_secs"
+      ]
+    },
+    "StopMode": {
+      "description": "How `stop` ends a session.",
+      "oneOf": [
+        {
+          "description": "Once the turn ended and no tool call runs; killed at the deadline.",
+          "type": "string",
+          "const": "quiet"
+        },
+        {
+          "description": "Now.",
+          "type": "string",
+          "const": "kill"
+        }
+      ]
+    },
+    "OpBody": {
+      "description": "`op`: a file or process operation on a replica the node holds the lease of.",
+      "type": "object",
+      "properties": {
+        "replica": {
+          "description": "The replica, relative to the node's home.",
+          "type": "string"
+        },
+        "epoch": {
+          "description": "The lease epoch the central holds for this node; a stale one is refused with `stale_epoch`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "op": {
+          "$ref": "#/$defs/Op"
+        }
+      },
+      "required": [
+        "replica",
+        "epoch",
+        "op"
+      ]
+    },
+    "Op": {
+      "description": "What `op` does.",
+      "oneOf": [
+        {
+          "description": "Snapshot the replica at its quiet point; the node answers with its manifest as an `artifact`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "snapshot"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Restore the replica from the artifact of digest `artifact`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "restore"
+            },
+            "artifact": {
+              "$ref": "#/$defs/Sha256"
+            }
+          },
+          "required": [
+            "kind",
+            "artifact"
+          ]
+        },
+        {
+          "description": "`git fetch` these refs from the central's remote.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fetch"
+            },
+            "refs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "refs"
+          ]
+        },
+        {
+          "description": "Run `command`, approved by the `approve` of `request`; the node runs it only when its SHA-256 is the approved\none (`approval_mismatch` otherwise).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "run"
+            },
+            "request": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "request",
+            "command"
+          ]
+        }
+      ]
+    },
+    "Sha256": {
+      "description": "A SHA-256 digest: 64 lowercase hexadecimal digits.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "ApprovalBody": {
+      "description": "`approval`: a machine change a node's session wants to make, shown to the user before anything runs.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "description": "The node's id for the request, named by `approve`, `deny` and `op` `run`.",
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        },
+        "command": {
+          "description": "The exact command line.",
+          "type": "string"
+        },
+        "script_sha256": {
+          "description": "The digest of the script the command fetches and runs, when it does.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "why": {
+          "description": "Why, for the user.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request",
+        "session",
+        "command",
+        "why"
+      ]
+    },
+    "ApproveBody": {
+      "description": "`approve`: the user approved the request, bound to the exact command's digest.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "string"
+        },
+        "command_sha256": {
+          "$ref": "#/$defs/Sha256"
+        }
+      },
+      "required": [
+        "request",
+        "command_sha256"
+      ]
+    },
+    "DenyBody": {
+      "description": "`deny`: the user refused the request; its command never runs.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "request"
+      ]
+    },
+    "EventBody": {
+      "description": "`event`: what happened in a session on the node.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "seq": {
+          "description": "The session's event counter: in order, from 1; the central drops a `(node, session, seq)` it already took.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "event": {
+          "$ref": "#/$defs/SessionEvent"
+        }
+      },
+      "required": [
+        "session",
+        "seq",
+        "event"
+      ]
+    },
+    "SessionEvent": {
+      "description": "What `event` reports.",
+      "oneOf": [
+        {
+          "description": "The session host's status of the session's child.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "status"
+            },
+            "status": {
+              "$ref": "#/$defs/SessionStatus"
+            }
+          },
+          "required": [
+            "kind",
+            "status"
+          ]
+        },
+        {
+          "description": "One event of child `pid`'s agent (a message, a tool call, its progress), as the agent wrote it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "agent"
+            },
+            "pid": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "event": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "kind",
+            "pid",
+            "event"
+          ]
+        },
+        {
+          "description": "The agent withdrew form `request` of child `pid`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ask_withdrawn"
+            },
+            "pid": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "request": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "pid",
+            "request"
+          ]
+        }
+      ]
+    },
+    "SessionStatus": {
+      "description": "What the supervisor knows about one session's child.",
+      "type": "object",
+      "properties": {
+        "running": {
+          "type": "boolean"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "asking": {
+          "description": "The child holds a form (`ask`) nobody answered yet: its status word reads `blocked` then.",
+          "type": "boolean"
+        },
+        "cwd": {
+          "description": "Where its agent runs (`home`, or the spec's `cwd`); `None` before either named one, and from a session host\nolder than the field.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "context": {
+          "description": "How much of the model's context window the session fills, as the agent's `get_state` last said; `None` when it\ncannot say (a fresh session, a model without a known window) and from a session host older than the field.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "compacting": {
+          "description": "The agent is compacting the session now (`get_state`'s `isCompacting`).",
+          "type": "boolean",
+          "default": false
+        },
+        "composer_predictions": {
+          "description": "The child's `ready` frame said `supportsComposerPredictions`: it takes the composer-prediction commands. Stock\nomp does not, and a session host older than the field never says it.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "running",
+        "ready",
+        "argv",
+        "asking"
+      ]
+    },
+    "ContextUsage": {
+      "description": "`get_state`'s `contextUsage`: what the session holds against the model's window.",
+      "type": "object",
+      "properties": {
+        "tokens": {
+          "description": "Tokens in context now; `None` right after a compaction, until the next turn measures it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "contextWindow": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "percent": {
+          "description": "0 to 100 and beyond when over the window.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "contextWindow",
+        "percent"
+      ]
+    },
+    "ArtifactBody": {
+      "description": "`artifact`: a piece of a bundle or file the central asked for; `sha256` is the digest of the whole artifact.",
+      "type": "object",
+      "properties": {
+        "sha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "total_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "offset": {
+          "description": "Where this piece starts in the artifact.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "data": {
+          "description": "The piece, base64.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha256",
+        "total_bytes",
+        "offset",
+        "data"
+      ]
+    },
+    "Ask": {
+      "description": "A form (`ask`) a child raised: `request` is the agent's id for it, `html` the form.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "request": {
+          "type": "string"
+        },
+        "html": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "pid",
+        "request",
+        "html"
+      ]
+    },
+    "AckBody": {
+      "description": "`ack`: every frame of the peer up to `through` (its `seq`) is taken; the sender may drop them from its outbox.",
+      "type": "object",
+      "properties": {
+        "through": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "through"
+      ]
+    },
+    "ErrorBody": {
+      "description": "`error`: a frame was refused.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "of": {
+          "description": "The refused frame, when its id could be read.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "majors": {
+          "description": "The majors the refusing side speaks, with `version_unsupported`.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "detail": {
+          "description": "For a person; no program reads it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "detail"
+      ]
+    },
+    "ErrorCode": {
+      "description": "Why a frame was refused. Closed: a new code is a new major.",
+      "oneOf": [
+        {
+          "description": "The frame's `v`, or every major of a `hello`, is one this side does not speak.",
+          "type": "string",
+          "const": "version_unsupported"
+        },
+        {
+          "description": "The target node is offline or unknown; a spawn on it is refused, never moved.",
+          "type": "string",
+          "const": "node_unavailable"
+        },
+        {
+          "description": "A command to run is not the one approved.",
+          "type": "string",
+          "const": "approval_mismatch"
+        },
+        {
+          "description": "The replica's lease epoch is not the current one.",
+          "type": "string",
+          "const": "stale_epoch"
+        },
+        {
+          "description": "The frame's `t` is not one of this major.",
+          "type": "string",
+          "const": "unknown_type"
+        },
+        {
+          "description": "The node is not enrolled, or its key was revoked.",
+          "type": "string",
+          "const": "unauthenticated"
+        },
+        {
+          "description": "The frame's `id` was already taken with another `seq`.",
+          "type": "string",
+          "const": "replay"
+        },
+        {
+          "description": "The frame is not JSON, or its envelope or body does not fit its type.",
+          "type": "string",
+          "const": "malformed"
+        }
+      ]
+    }
+  }
+}

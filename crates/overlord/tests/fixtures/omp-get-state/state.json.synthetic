@@ -1,0 +1,1 @@
+Hand-written synthetic omp get_state reply (systemPrompt and dumpTools); every name, id, path and tool description is invented. The `### overlord` section is the product's own builder MCP instructions.

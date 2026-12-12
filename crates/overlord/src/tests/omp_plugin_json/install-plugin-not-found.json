@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "command": "install",
+  "ok": false,
+  "error": {
+    "code": "PLUGIN_NOT_FOUND",
+    "message": "Plugin \"ghost\" not found in marketplace \"m\""
+  }
+}

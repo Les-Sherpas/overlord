@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Install: sed -e "s#@DEPLOY_DIR@#$PWD#g" -e "s#@HOME@#$HOME#g" docker/launchd/com.overlord.mem-guard.plist > ~/Library/LaunchAgents/com.overlord.mem-guard.plist && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.overlord.mem-guard.plist -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.overlord.mem-guard</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@DEPLOY_DIR@/docker/mem-guard</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>DOCKER_HOST</key>
+    <string>unix://@HOME@/.colima/default/docker.sock</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>@HOME@/Library/Logs/overlord-mem-guard.log</string>
+  <key>StandardErrorPath</key>
+  <string>@HOME@/Library/Logs/overlord-mem-guard.log</string>
+</dict>
+</plist>

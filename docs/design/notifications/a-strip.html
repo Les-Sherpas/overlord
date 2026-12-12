@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Proposal A · The strip — notifications redesign</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="base.css">
+<style>
+/* ===== Proposal A: the strip. One line under the header, never over content; it expands only on demand. ===== */
+
+/* The strip pushes the page down by its own height and the chat log is bottom-anchored, so the composer never moves. */
+.a-wrap { position: relative; z-index: 6; display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--t-slow) var(--ease-move); }
+.a-wrap[data-has="1"] { grid-template-rows: 1fr; }
+.a-clip { min-height: 0; overflow: hidden; }
+.a-strip { position: relative; display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 4px 0 12px; background: var(--card); border-bottom: 1px solid var(--border); color: var(--foreground); font-size: 14px; }
+
+/* Weight is part of the kind: the routine ones are thin and neutral, what failed is taller, tinted and barred, what needs
+   the owner is the tallest and says so in words. The mark's SHAPE differs too (kit.mark), so no kind depends on hue. */
+.a-strip[data-kind="warning"] { background: var(--k-soft); border-bottom-color: var(--k-bd); }
+.a-strip[data-kind="error"] { min-height: 40px; background: var(--k-soft); border-bottom-color: var(--k-bd); padding-left: 12px; }
+.a-strip[data-kind="error"] .a-title { color: var(--k); font-weight: 650; }
+.a-strip[data-kind="decision"] { min-height: 44px; background: var(--k-soft); border-bottom-color: var(--k-bd); padding-left: 12px; }
+.a-strip[data-kind="decision"] .a-title { font-weight: 650; }
+.a-flag { flex: none; font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--k); }
+
+.a-main { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 8px; border-radius: 4px; }
+.a-main:hover .a-title { text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; }
+.a-title { flex: 0 1 auto; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.a-body { flex: 1 1 0; min-width: 0; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.a-body.mono { font-size: 12px; }
+.a-count, .a-more { flex: none; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; padding: 1px 6px; border-radius: 9999px; background: var(--muted); color: var(--muted-foreground); border: 1px solid var(--border); }
+.a-more { background: var(--card); color: var(--foreground); }
+.a-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 28px; height: 28px; padding: 0 10px; border-radius: 6px; font-size: 12px; font-weight: 600; border: 1px solid var(--k-bd, var(--border)); color: var(--foreground); background: transparent; }
+.a-btn:hover { background: color-mix(in srgb, var(--k, var(--foreground)) 10%, transparent); }
+.a-btn.primary { background: var(--k); border-color: var(--k); color: var(--card); }
+.a-btn.primary:hover { background: color-mix(in srgb, var(--k) 88%, var(--foreground)); }
+.a-btn.icon { padding: 0; width: 28px; border-color: transparent; color: var(--muted-foreground); }
+.a-btn.icon:hover { color: var(--foreground); background: color-mix(in srgb, var(--foreground) 8%, transparent); }
+@media (pointer: coarse) { .a-btn { min-height: 44px; min-width: 44px; } .a-btn.icon { width: 44px; } }
+
+/* what time is left (undo only) and what is happening (loading) are drawn on the strip's bottom edge, 2px, never as a box */
+.a-edge { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; pointer-events: none; overflow: hidden; }
+.a-edge i { display: block; height: 100%; background: var(--k); transform-origin: left; }
+.timed .a-edge .drain { animation: nk-drain var(--ms) linear forwards; }
+.paused .a-edge .drain { animation-play-state: paused; }
+.a-edge .sweep { width: 100%; animation: nk-breathe 1.6s ease-in-out infinite; }
+.a-edge .fill { transition: width var(--t-slow) var(--ease-move); }
+
+/* a new kind arrives with its own fade; the mark of a resolved loading crossfades (100ms) */
+.a-strip .mark { animation: a-pop var(--t) var(--ease-out); }
+@keyframes a-pop { from { opacity: 0; transform: translateY(calc(var(--travel) * -0.4)); } }
+.a-strip.bumped .a-count { animation: a-bump var(--t) var(--ease-out); }
+@keyframes a-bump { 40% { transform: scale(1.18); } }
+
+/* ---- the expanded panel: on demand only ---- */
+.a-panel { position: absolute; right: 8px; top: calc(100% + 6px); z-index: 7; width: min(460px, calc(100% - 16px)); max-height: min(70vh, 460px); overflow: auto; background: var(--popover); color: var(--popover-foreground); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--elevation-3); animation: a-in var(--t) var(--ease-out); }
+@keyframes a-in { from { opacity: 0; transform: translateY(calc(var(--travel) * -0.4)); } }
+.a-panel[hidden] { display: none; }
+.a-ph { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 14px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted-foreground); border-bottom: 1px solid var(--border-faint); }
+.a-ph .sp { flex: 1; }
+.a-detail { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 8px; }
+.a-detail .top { display: flex; gap: 10px; align-items: flex-start; }
+.a-detail h2 { font-size: 14px; font-weight: 650; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.a-detail .why { font-size: 11px; color: var(--muted-foreground); margin-top: 1px; }
+.a-detail .txt { min-width: 0; flex: 1; }
+.a-detail .bd { font-size: 14px; color: var(--foreground); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.a-detail .bd.mono { -webkit-line-clamp: 1; font-size: 12px; overflow-wrap: anywhere; }
+.a-detail details { border: 1px solid var(--border); border-radius: 8px; background: var(--muted); }
+.a-detail summary { cursor: pointer; padding: 6px 10px; font-size: 12px; font-weight: 500; color: var(--muted-foreground); display: flex; align-items: center; gap: 6px; list-style: none; border-radius: 8px; }
+.a-detail summary::-webkit-details-marker { display: none; }
+.a-detail summary .ic { width: 14px; height: 14px; transition: transform var(--t) var(--ease-out); }
+.a-detail details[open] summary .ic { transform: rotate(90deg); }
+.a-detail pre { margin: 0; padding: 4px 10px 10px; max-height: 140px; overflow: auto; font: 400 12px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--foreground); }
+.a-detail .row { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.a-list { border-top: 1px solid var(--border-faint); }
+.a-list h3 { padding: 8px 14px 2px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted-foreground); }
+.a-item { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 4px 6px 4px 14px; font-size: 14px; }
+.a-item:hover { background: var(--muted); }
+.a-item[aria-current="true"] { background: var(--accent); }
+.a-item .mark { width: 16px; height: 16px; }
+.a-item .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.a-item .w { flex: none; font-size: 11px; color: var(--subtle-foreground); font-variant-numeric: tabular-nums; }
+.a-empty { padding: 18px 14px; font-size: 14px; color: var(--muted-foreground); }
+
+/* header bell: the only always-there trace, icon-only, a dot when something went by unseen */
+.a-bell { position: relative; display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 6px; color: var(--muted-foreground); }
+.a-bell:hover, .a-bell[aria-expanded="true"] { background: var(--muted); color: var(--foreground); }
+.a-bell .pip { position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 2px var(--card); }
+@media (pointer: coarse) { .a-bell { width: 44px; height: 44px; } }
+
+@container nk (max-width: 700px) {
+  .a-body { display: none; }
+  .a-title { flex: 1 1 auto; }
+}
+@container nk (max-width: 440px) {
+  .a-strip { padding-left: 10px; }
+  .a-btn.secondary { display: none; }
+  .a-flag { display: none; }
+  .a-strip[data-kind="decision"] .a-title::before { content: "Needs you · "; color: var(--k); font-weight: 700; }
+}
+</style>
+</head>
+<body class="nk-body">
+<div id="controls" class="controls" role="toolbar" aria-label="Demo controls"></div>
+<div id="stage" class="stage"></div>
+<script src="kit.js"></script>
+<script>
+
+/* The policy of this proposal, as data: how long each kind stays on the strip, and whether it may speak over the user. */
+const STAY_MS = { success: 3000, info: 6000, warning: 10000, error: Infinity, decision: Infinity, loading: Infinity };
+const stayOf = (it) => (it.undo ? it.undo.ms : it.kind === "info" && it.action ? 15000 : STAY_MS[it.kind]);
+const STALE_MS = 30000; // a quiet item that waited behind a louder one this long is no longer news: it goes to the history
+
+Kit.boot({
+  title: "A · The strip",
+  short: "A · Strip",
+  lede: "One quiet line under the header. It never covers anything, shows the most important thing, counts the rest, and expands only when asked.",
+  mount(els, kit) {
+    const wrap = document.createElement("div");
+    wrap.className = "a-wrap";
+    wrap.dataset.has = "0";
+    wrap.innerHTML = `<div class="a-clip"><section class="a-strip" aria-label="Notifications"></section></div>
+      <div class="a-panel" id="a-panel" role="dialog" aria-label="Notifications" hidden></div>`;
+    els.frame.querySelector(".nk-head").after(wrap);
+    const strip = wrap.querySelector(".a-strip");
+    const panel = wrap.querySelector(".a-panel");
+    els.headRight.innerHTML = `<button class="a-bell" type="button" aria-label="Notifications" aria-haspopup="dialog" aria-expanded="false" aria-controls="a-panel">${ic("bell")}<span class="pip" hidden></span></button>`;
+    const bell = els.headRight.querySelector(".a-bell");
+
+    let open = false;
+    let selected = null;
+    let timer = null;
+    let timerKey = "";
+
+    const store = kit.createStore((what, it) => {
+      if (what === "push" || what === "repeat" || what === "update") {
+        const loud = it.kind === "error" || it.kind === "decision";
+        const body = it.body && !it.mono ? ` ${it.body}` : "";
+        if (!(what === "update" && it.kind === "loading")) els.announce(`${KIND_WORD[it.kind]}: ${it.title}.${body}`, loud);
+      }
+      render();
+    });
+    store.seed(kit.HISTORY.slice(0, 3));
+
+    const liveItems = () => store.items.filter((i) => !i.gone);
+    const ranked = () => liveItems().sort((a, b) => kit.priority(b) - kit.priority(a) || b.t - a.t);
+
+    function render() {
+      for (const i of ranked().slice(1)) if (Number.isFinite(stayOf(i)) && Date.now() - i.t > STALE_MS) i.gone = true;
+      const [top, ...rest] = ranked();
+      wrap.dataset.has = top ? "1" : "0";
+      const unseen = store.items.some((i) => i.gone && !i.seen);
+      bell.querySelector(".pip").hidden = !unseen;
+      if (!top) {
+        strip.innerHTML = "";
+        cancelTimer();
+        renderPanel();
+        return;
+      }
+      strip.dataset.kind = top.kind;
+      strip.setAttribute("role", top.kind === "error" ? "alert" : "region");
+      const waiting = rest.length;
+      strip.innerHTML = `
+        ${mark(top.kind)}
+        <button class="a-main" type="button" aria-expanded="${open}" aria-controls="a-panel">
+          ${top.kind === "decision" ? `<span class="a-flag">Needs you</span>` : ""}
+          <span class="sr">${KIND_WORD[top.kind]}: </span>
+          <span class="a-title">${esc(top.title)}</span>
+          ${top.count > 1 ? `<span class="a-count" aria-label="${top.count} times">×${top.count}</span>` : ""}
+          ${top.body ? `<span class="a-body${top.mono ? " mono" : ""}">${esc(top.body)}</span>` : ""}
+          ${waiting ? `<span class="a-more">+${waiting}</span>` : ""}
+        </button>
+        ${top.secondary ? `<button class="a-btn secondary" type="button" data-do="secondary">${esc(top.secondary.label)}</button>` : ""}
+        ${top.undo ? `<button class="a-btn primary" type="button" data-do="undo">${ic("undo")}${esc(top.undo.label)}</button>` : ""}
+        ${top.details ? `<button class="a-btn" type="button" data-do="open" aria-expanded="${open}" aria-controls="a-panel">Details</button>` : top.action ? `<button class="a-btn primary" type="button" data-do="action">${esc(top.action.label)}</button>` : ""}
+        <button class="a-btn icon" type="button" data-do="close" aria-label="Dismiss ${esc(top.title)}">${ic("x")}</button>
+        <span class="a-edge" aria-hidden="true">${top.undo ? `<i class="drain"></i>` : top.kind === "loading" ? (typeof top.progress === "number" ? `<i class="fill" style="width:${Math.round(top.progress * 100)}%"></i>` : `<i class="sweep"></i>`) : ""}</span>`;
+      if (top.repeated) { top.repeated = false; strip.classList.remove("bumped"); void strip.offsetWidth; strip.classList.add("bumped"); }
+      schedule(top);
+      renderPanel();
+    }
+
+    function cancelTimer() { timer?.cancel(); timer = null; timerKey = ""; }
+    function schedule(top) {
+      const key = `${top.id}:${top.t}:${top.kind}:${open}`;
+      if (key === timerKey) return;
+      cancelTimer();
+      timerKey = key;
+      if (open) return; // a panel the owner opened holds everything still
+      const ms = stayOf(top);
+      if (Number.isFinite(ms)) timer = kit.autoDismiss(strip, ms, () => { store.archive(top.id); });
+      else { strip.classList.remove("timed", "paused"); }
+    }
+
+    function detail(it) {
+      const who = [it.source?.session, it.source?.ticket, it.source?.area].filter(Boolean).join(" · ");
+      return `<div class="a-detail" data-id="${it.id}" data-kind="${it.kind}">
+        <div class="top">${mark(it.kind)}<div class="txt"><h2 title="${esc(it.title)}"><span class="sr">${KIND_WORD[it.kind]}: </span>${esc(it.title)}${it.count > 1 ? ` <span class="a-count">×${it.count}</span>` : ""}</h2><p class="why">${esc(who)} · ${kit.ago(it.t)}</p></div></div>
+        ${it.body ? `<p class="bd${it.mono ? " mono" : ""}">${esc(it.body)}</p>` : ""}
+        ${it.details ? `<details><summary>${ic("chevronRight")}Details</summary><pre>${esc(it.details)}</pre></details>` : ""}
+        <div class="row">
+          ${it.details ? `<button class="a-btn" type="button" data-do="copy">${ic("copy")}Copy details</button>` : ""}
+          ${it.secondary ? `<button class="a-btn" type="button" data-do="secondary">${esc(it.secondary.label)}</button>` : ""}
+          ${it.undo ? `<button class="a-btn primary" type="button" data-do="undo">${ic("undo")}${esc(it.undo.label)}</button>` : ""}
+          ${it.action ? `<button class="a-btn primary" type="button" data-do="action">${esc(it.action.label)}</button>` : ""}
+        </div></div>`;
+    }
+
+    function renderPanel() {
+      panel.hidden = !open;
+      bell.setAttribute("aria-expanded", String(open));
+      strip.querySelector(".a-main")?.setAttribute("aria-expanded", String(open));
+      if (!open) return;
+      const all = ranked().concat(store.items.filter((i) => i.gone));
+      const cur = store.find(selected) ?? all[0];
+      for (const i of all) if (i.gone) i.seen = true;
+      panel.innerHTML = `<div class="a-ph"><span>Notifications</span><span class="sp"></span><button class="a-btn icon" type="button" data-do="shut" aria-label="Close notifications">${ic("x")}</button></div>
+        ${cur ? detail(cur) : `<p class="a-empty">Nothing yet. Errors, questions for you and finished chores show up here.</p>`}
+        ${all.length > 1 ? `<div class="a-list"><h3>${liveItems().length > 1 ? "Also" : "Earlier"}</h3>${all.filter((i) => i !== cur).slice(0, 6).map((i) => `<button class="a-item" type="button" data-pick="${i.id}">${mark(i.kind)}<span class="t"><span class="sr">${KIND_WORD[i.kind]}: </span>${esc(i.title)}</span><span class="w">${kit.ago(i.t)}</span></button>`).join("")}</div>` : ""}`;
+    }
+
+    function setOpen(v, focusBack = false) {
+      open = v;
+      if (v) selected = null;
+      cancelTimer();
+      render();
+      if (v) panel.querySelector("button, summary")?.focus({ preventScroll: true });
+      else if (focusBack) (strip.querySelector(".a-main") ?? bell).focus();
+    }
+
+    const doAction = (act, it) => {
+      if (act === "close") { store.archive(it.id); return; }
+      if (act === "shut") { setOpen(false, true); return; }
+      if (act === "open") { setOpen(!open); return; }
+      if (act === "copy") { navigator.clipboard?.writeText(it.details).catch(() => {}); return; }
+      // The mockup has no backend: an action settles the item the way the real one would.
+      if (act === "undo") { store.archive(it.id); notify.push({ kind: "success", title: `Undone: ${it.title.replace(/^Marked done$/, "Marked not done")}`, source: it.source, cause: "user", key: `undo-${it.key}` }); return; }
+      store.archive(it.id);
+    };
+
+    wrap.addEventListener("click", (e) => {
+      const pick = e.target.closest("[data-pick]");
+      if (pick) { selected = Number(pick.dataset.pick); renderPanel(); return; }
+      const b = e.target.closest("[data-do]");
+      if (b) {
+        const id = Number(b.closest("[data-id]")?.dataset.id ?? ranked()[0]?.id);
+        const it = store.find(id) ?? ranked()[0];
+        if (it) doAction(b.dataset.do, it);
+        return;
+      }
+      if (e.target.closest(".a-main")) setOpen(!open);
+    });
+    bell.addEventListener("click", () => setOpen(!open));
+
+    kit.swipe(strip, { axis: "y", dir: -1, onDismiss: () => { const t = ranked()[0]; if (t) store.archive(t.id); } });
+    kit.onEscape(() => { if (open) setOpen(false, true); else { const t = ranked()[0]; if (t) store.archive(t.id); } });
+    // Alt+N: the one shortcut. It moves focus to the strip (or opens the panel when the strip is empty); it never steals focus by itself.
+    document.addEventListener("keydown", (e) => {
+      if (!(e.altKey && e.code === "KeyN")) return;
+      e.preventDefault();
+      const main = strip.querySelector(".a-main");
+      if (main) main.focus(); else setOpen(true);
+    });
+
+    const notify = {
+      push: (s) => store.push(s),
+      update: (id, p) => store.update(id, p),
+      dismiss: (id) => store.archive(id),
+      clear: () => { store.items.length = 0; store.seed(kit.HISTORY.slice(0, 3)); open = false; render(); },
+    };
+    if (kit.params.get("open") === "1") setTimeout(() => setOpen(true), 60);
+    render();
+    return notify;
+  },
+});
+</script>
+</body>
+</html>

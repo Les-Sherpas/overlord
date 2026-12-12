@@ -1,0 +1,49 @@
+<!doctype html>
+<html data-theme="overlord">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Queue backends</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5.5.19/daisyui.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5.5.19/themes.css">
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.2.4/dist/index.global.js"></script>
+</head>
+<body class="bg-base-200 text-base-content min-h-screen p-4">
+<main class="mx-auto flex max-w-4xl flex-col gap-6">
+  <h1 class="text-2xl font-bold">Three queue backends</h1>
+  <div class="grid gap-4 md:grid-cols-3">
+    <div class="card card-border bg-base-100 min-w-0">
+      <div class="card-body">
+        <h2 class="card-title">Postgres</h2>
+        <span class="badge badge-soft badge-success">Recommended</span>
+        <p class="text-sm text-base-content/70">No new service; SKIP LOCKED is enough at 50 jobs per second.</p>
+      </div>
+    </div>
+    <div class="card card-border bg-base-100 min-w-0">
+      <div class="card-body">
+        <h2 class="card-title">Redis streams</h2>
+        <span class="badge badge-soft badge-warning">One more service</span>
+        <p class="text-sm text-base-content/70">Fast, but durability depends on how it is configured.</p>
+      </div>
+    </div>
+    <div class="card card-border bg-base-100 min-w-0">
+      <div class="card-body">
+        <h2 class="card-title">SQS</h2>
+        <span class="badge badge-soft badge-info">Managed</span>
+        <p class="text-sm text-base-content/70">At-least-once delivery, billed per request.</p>
+      </div>
+    </div>
+  </div>
+  <div class="overflow-x-auto rounded-box border border-base-content/10 bg-base-100">
+    <table class="table table-zebra">
+      <thead><tr><th>Backend</th><th>Setup</th><th>Delivery</th><th>Breaks first</th></tr></thead>
+      <tbody>
+        <tr><td>Postgres</td><td>None</td><td>Exactly once with a transaction</td><td>Lock contention above 500 jobs per second</td></tr>
+        <tr><td>Redis streams</td><td>A cluster</td><td>At least once</td><td>Memory</td></tr>
+        <tr><td>SQS</td><td>An account and a queue</td><td>At least once</td><td>Cost</td></tr>
+      </tbody>
+    </table>
+  </div>
+</main>
+</body>
+</html>

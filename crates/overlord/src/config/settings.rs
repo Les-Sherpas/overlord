@@ -1,0 +1,674 @@
+//! Every runtime setting the workspace has, in one read, and the writes no other verb
+//! covers.
+//!
+//! Each row says where the value lives, whether a change applies at once or waits for a restart, and the exact
+//! `overlord` argv that changes it. The web settings page (layer 19) draws these rows and writes through
+//! [`set_setting`] / [`unset_setting`], never a setting's file or row itself. A secret is a row with a null value, so
+//! no read here ever carries one.
+//!
+//! The rows come in a fixed sequence of slots. Three are filled by the layer owning their data, through
+//! [`register_slot`]: Schedules (11) and Scout (14); until one registers, its slot is empty.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError, RwLock};
+
+use overlord_core::json::{js_trim, repr};
+use overlord_core::main_only::main_only;
+use overlord_core::{Env, Error};
+use overlord_db::Db;
+
+use super::daemon::{DaemonFile, daemon_row, daemon_spec, write_daemon_row};
+use super::own_verb::OwnVerb;
+use super::panel::announce_section;
+use super::prompt_rows::prompt_rows;
+use super::row::{Applies, Control, PanelFlag, Section, Setting, Toggle, VALUE, config_set};
+use super::secret_rows::secret_rows;
+use super::stored::{
+    CAPACITY_SCALE_IN, CHAT_NOTICES, CI_RED_SETTING, DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING,
+    FALLBACK_SETTING, FOOTPRINT_MODEL, IDLE_HELD_SETTING, MEMORY_API_MODEL, MEMORY_BACKEND,
+    MEMORY_EMBEDDER, MEMORY_RERANK, MEMORY_SESSIONS, ORCHESTRATOR_MODEL, PANEL_INTERVAL,
+    PLACEMENT_LONG_TASK_SETTING, PLACEMENT_MIN_DISK_SETTING, POOL_MODEL, POOL_SIZE,
+    STALL_ESCALATE_SETTING, STALL_HUNG_SETTING, STALL_PROGRESS_SETTING, STUCK_SETTING,
+    SWEEPER_ENABLED, SWEEPER_MODEL, SWEEPER_RECHECK_SETTING, SWEEPER_TURN_SETTING,
+    TICKET_TTL_SETTING, TITLES_ENABLED, TITLES_MODEL, UPGRADE_AUTO, UPGRADE_CHANNEL, USAGE_RESET,
+    WATCHERS_ENABLED, WATCHERS_INTERVAL, WATCHERS_MODEL, WORKING_HELD_SETTING, forget_stored,
+    stored_row, stored_spec, write_stored,
+};
+use super::vocab_rows::{vocab_rows, vocab_term, write_vocab};
+use crate::profile::Profile;
+use crate::store::sessions::main_model;
+use crate::store::workspaces::{assert_workspace, read_workspace};
+use crate::vocab::{Say, TermId, Vocabulary, WordCase, vocabulary, word};
+
+/// The slots a later layer fills with its rows, writer and unset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Slot {
+    /// `crate::cron::settings`, layer 11.
+    Schedules,
+}
+
+/// A write a slot validated for one id and value, applied once [`set_setting`] has read the row before it.
+pub type SlotWrite = Box<dyn FnOnce(&Db, f64) -> Result<(), Error>>;
+
+/// What a slot's layer gives the settings: its rows, the writer of the ids it owns, and their unset.
+pub trait SlotSource: Send + Sync {
+    /// The slot's rows, in order. Its `STORED` rows come through [`stored_row`].
+    fn rows(&self, db: &Db, env: &Env, key: &str, v: &Vocabulary) -> Result<Vec<Setting>, Error>;
+
+    /// The write of `value` to `id`, checked; none when `id` is not this slot's (the default: a read-only slot). A
+    /// refusal stops the write. The slot sends any notice its write owes itself.
+    fn writer(
+        &self,
+        _db: &Db,
+        _env: &Env,
+        _key: &str,
+        _id: &str,
+        _value: &str,
+    ) -> Result<Option<SlotWrite>, Error> {
+        Ok(None)
+    }
+
+    /// Give `row` its default back; false when the row is not this slot's (the default: a read-only slot).
+    fn unset(&self, _db: &Db, _env: &Env, _key: &str, _row: &Setting) -> Result<bool, Error> {
+        Ok(false)
+    }
+}
+
+static SLOTS: RwLock<BTreeMap<Slot, Arc<dyn SlotSource>>> = RwLock::new(BTreeMap::new());
+
+/// Fill `slot` with `source`, replacing what it held: the owning layer calls it where the process starts.
+pub fn register_slot(slot: Slot, source: Arc<dyn SlotSource>) {
+    SLOTS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(slot, source);
+}
+
+fn slot(slot: Slot) -> Option<Arc<dyn SlotSource>> {
+    SLOTS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&slot)
+        .cloned()
+}
+
+fn slots() -> Vec<Arc<dyn SlotSource>> {
+    SLOTS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .values()
+        .cloned()
+        .collect()
+}
+
+fn slot_rows(
+    which: Slot,
+    db: &Db,
+    env: &Env,
+    key: &str,
+    v: &Vocabulary,
+) -> Result<Vec<Setting>, Error> {
+    slot(which).map_or_else(|| Ok(Vec::new()), |source| source.rows(db, env, key, v))
+}
+
+/// The settings a main-only id falls under: the page writes those itself.
+fn is_direct_id(id: &str) -> bool {
+    main_only(id).is_some()
+}
+
+/// A model row inheriting `own` when unset: its default, and the `set` argv with an empty model to give it back.
+fn inherits(row: &mut Setting, own: Option<&str>) {
+    if let (Some(own), Some(set)) = (own, &row.set) {
+        row.default = Some(own.to_owned());
+        row.unset = Some(
+            set.iter()
+                .map(|w| if w == VALUE { String::new() } else { w.clone() })
+                .collect(),
+        );
+    }
+}
+
+fn argv(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| (*w).to_owned()).collect()
+}
+
+/// The Models slot: the workspace's name (drawn under Roles) and model, one row per plain session, then the stored
+/// model settings: the fallback, the 429 watch, the reviewers' pool (its size drawn under Roles), the orchestrator, the
+/// footprint, the watchers, the navigator's titles and the scout.
+fn model_rows(db: &Db, key: &str, v: &Vocabulary) -> Result<Vec<Setting>, Error> {
+    let workspace = read_workspace(db, key)?;
+    let own = match &workspace.model {
+        Some(model) => Some(model.clone()),
+        None => main_model(db, key)?,
+    };
+    let section = Section::Models;
+    let mut rows = vec![
+        Setting {
+            note: "The panel and notices show it at once.".to_owned(),
+            set: Some(argv(&["rename", "--project", key, "--name", VALUE])),
+            source: "workspaces.name".to_owned(),
+            value: Some(workspace.name.clone().unwrap_or_default()),
+            ..Setting::new(
+                "workspace.name",
+                Section::Roles,
+                &format!(
+                    "{} name",
+                    word(v, TermId::Workspace, Say::case(WordCase::Title))
+                ),
+                Applies::Live,
+                Control::text(),
+            )
+        },
+        Setting {
+            note: format!(
+                "Used by the {}, and by every new {} started without a model of its own.",
+                word(v, TermId::MainSession, Say::ONE),
+                word(v, TermId::Session, Say::ONE)
+            ),
+            set: Some(config_set(key, "workspace.model")),
+            source: if workspace.model.is_none() {
+                "workspaces.model (unset: the main session's own)".to_owned()
+            } else {
+                "workspaces.model".to_owned()
+            },
+            value: Some(own.clone().unwrap_or_default()),
+            ..Setting::new(
+                "workspace.model",
+                section,
+                &format!(
+                    "{} model, the {} default",
+                    word(v, TermId::MainSession, Say::case(WordCase::Sentence)),
+                    word(v, TermId::Workspace, Say::ONE)
+                ),
+                Applies::Restart,
+                Control::Model {
+                    off: None,
+                    enforce: None,
+                },
+            )
+        },
+    ];
+    let mut stmt = db.conn().prepare(
+        "SELECT name, model FROM sessions
+          WHERE workspace=? AND (profile IN ('worker','documentalist') OR profile IS NULL) AND main=0 AND retired_ts IS NULL
+          ORDER BY name",
+    )?;
+    let plain = stmt
+        .query_map([key], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (name, model) in plain {
+        let mut row = Setting {
+            note: format!("Changing it restarts {name} on the new model, its conversation kept."),
+            set: Some(argv(&[
+                "session",
+                "set-model",
+                "--project",
+                key,
+                "--name",
+                &name,
+                "--model",
+                VALUE,
+            ])),
+            source: if model.is_none() {
+                "sessions.model (unset: workspace default)".to_owned()
+            } else {
+                "sessions.model".to_owned()
+            },
+            value: Some(model.or_else(|| own.clone()).unwrap_or_default()),
+            ..Setting::new(
+                &format!("model.session.{name}"),
+                section,
+                &format!(
+                    "{} {name}",
+                    word(v, TermId::Session, Say::case(WordCase::Title))
+                ),
+                Applies::Live,
+                Control::Model {
+                    off: None,
+                    enforce: None,
+                },
+            )
+        };
+        inherits(&mut row, own.as_deref());
+        rows.push(row);
+    }
+    for id in [
+        FALLBACK_SETTING,
+        crate::watch429::settings::MAC_SETTING,
+        crate::watch429::settings::COOLDOWN_SETTING,
+        POOL_SIZE,
+        IDLE_HELD_SETTING,
+        WORKING_HELD_SETTING,
+        POOL_MODEL,
+        ORCHESTRATOR_MODEL,
+        SWEEPER_MODEL,
+        FOOTPRINT_MODEL,
+        SWEEPER_ENABLED,
+        SWEEPER_RECHECK_SETTING,
+        SWEEPER_TURN_SETTING,
+        WATCHERS_ENABLED,
+        WATCHERS_INTERVAL,
+        WATCHERS_MODEL,
+        crate::session_access::mcp_setting_id(Profile::Lead),
+        crate::session_access::skills_setting_id(Profile::Lead),
+        crate::session_access::mcp_setting_id(Profile::Orchestrator),
+        crate::session_access::skills_setting_id(Profile::Orchestrator),
+        crate::session_access::mcp_setting_id(Profile::Sweeper),
+        crate::session_access::skills_setting_id(Profile::Sweeper),
+        crate::session_access::mcp_setting_id(Profile::Reviewer),
+        crate::session_access::skills_setting_id(Profile::Reviewer),
+        crate::session_access::mcp_setting_id(Profile::Worker),
+        crate::session_access::skills_setting_id(Profile::Worker),
+        crate::session_access::mcp_setting_id(Profile::Documentalist),
+        crate::session_access::skills_setting_id(Profile::Documentalist),
+        TITLES_ENABLED,
+        TITLES_MODEL,
+        MEMORY_BACKEND,
+        MEMORY_SESSIONS,
+        MEMORY_EMBEDDER,
+        MEMORY_API_MODEL,
+        MEMORY_RERANK,
+    ] {
+        rows.push(stored_row(db, key, id, v)?);
+    }
+    // Models first, then Roles, each in the order pushed: the page reads its sections in sequence.
+    rows.sort_by_key(|row| row.section);
+    Ok(rows)
+}
+
+/// A section flag's row: an on/off toggle (the panel flips it); `config set` writes it too.
+fn flag_row(db: &Db, key: &str, flag: PanelFlag, v: &Vocabulary) -> Result<Setting, Error> {
+    let id = flag.id();
+    let mut row = stored_row(db, key, id, v)?;
+    row.set = None;
+    let side = |value: &str| {
+        argv(&[
+            "config",
+            "set",
+            "--project",
+            key,
+            "--id",
+            id,
+            "--value",
+            value,
+        ])
+    };
+    row.toggle = Some(Toggle {
+        enabled: row.value.as_deref() == Some("on"),
+        off: side("off"),
+        on: side("on"),
+    });
+    Ok(row)
+}
+
+fn daemon(env: &Env, key: &str, id: &str) -> Result<Setting, Error> {
+    let spec = daemon_spec(id)
+        .ok_or_else(|| Error::internal(format!("no daemon setting {}", repr(id))))?;
+    daemon_row(env, key, spec)
+}
+
+/// `overlord config get`: every setting, in slot order.
+pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
+    let v = vocabulary(db, key)?;
+    let stored = |id: &str| stored_row(db, key, id, &v);
+    let mut rows = model_rows(db, key, &v)?;
+    // The user's name sits beside the workspace's name, under Roles.
+    let after_name = rows
+        .iter()
+        .position(|row| row.id == "workspace.name")
+        .map_or(0, |i| i + 1);
+    rows.insert(after_name, stored(crate::vocab::USER_NAME_SETTING)?);
+    // Mimic's address and key lead the list, hence the Models section: nothing below works without them.
+    rows.insert(0, crate::mimic::config::key_row(env, key)?);
+    rows.insert(0, daemon(env, key, crate::mimic::config::URL_ROW)?);
+    rows.extend(slot_rows(Slot::Schedules, db, env, key, &v)?);
+    // Integrations: whether Vigie is on, where it answers, and what it is reached with. Its own rows (scouts, models,
+    // prompts, delivery) join them when Vigie is on and answers.
+    rows.push(daemon(env, key, crate::vigie::config::ENABLED_ROW)?);
+    rows.push(daemon(env, key, crate::vigie::config::URL_ROW)?);
+    rows.push(daemon(env, key, crate::vigie::config::HOME_ROW)?);
+    rows.push(crate::vigie::config::token_row(env, key));
+    rows.push(crate::vigie::config::webhook_key_row(env, key));
+    rows.push(stored(CAPACITY_SCALE_IN)?);
+    rows.push(stored(STALL_HUNG_SETTING)?);
+    rows.push(stored(STALL_PROGRESS_SETTING)?);
+    rows.push(stored(STALL_ESCALATE_SETTING)?);
+    rows.push(daemon(env, key, "capacity.job-consumers")?);
+    rows.push(daemon(env, key, "processes.enabled")?);
+    rows.push(stored(PLACEMENT_LONG_TASK_SETTING)?);
+    rows.push(stored(PLACEMENT_MIN_DISK_SETTING)?);
+    // `merge.auto-merge` leads the Merge section, then the user's ladders: `--admin`, then a push to a protected branch.
+    rows.push(stored(crate::merge::policy::AUTO_MERGE)?);
+    rows.push(stored(crate::config::stored::ADMIN_MERGE)?);
+    rows.push(stored(crate::config::stored::ADMIN_MERGE_WINDOW)?);
+    rows.push(stored(crate::config::stored::PROTECTED_PUSH)?);
+    rows.push(stored(crate::config::stored::PROTECTED_PUSH_WINDOW)?);
+    rows.push(stored(STUCK_SETTING)?);
+    rows.push(stored(CI_RED_SETTING)?);
+    rows.push(stored(TICKET_TTL_SETTING)?);
+    rows.push(stored(crate::merge::gh::IGNORED_CHECKS)?);
+    for id in [
+        crate::merge::policy::GITHUB_ACCOUNTS,
+        crate::merge::policy::CONVENTIONAL_OWNERS,
+        crate::merge::policy::DEPLOYS,
+        crate::ci_main::pass::REPO_SETTING,
+        crate::ci_main::pass::WOODPECKER_SETTING,
+        crate::merge::facts::ASYNC_REPOS,
+        crate::merge::facts::ASYNC_ALLOW,
+        crate::merge::facts::ASYNC_PROTECTED,
+        crate::merge::facts::ASYNC_MAX_LINES,
+        DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING,
+    ] {
+        rows.push(stored(id)?);
+    }
+    for id in [
+        "backup.target",
+        "backup.workspace",
+        "backup.recipient",
+        "backup.identity",
+    ] {
+        rows.push(daemon(env, key, id)?);
+    }
+    rows.extend(secret_rows(db, env)?);
+    for id in [
+        "otel.enabled",
+        "otel.logs",
+        "otel.endpoint",
+        "otel.protocol",
+        "otel.service.name",
+        "otel.sample_ratio",
+    ] {
+        rows.push(daemon(env, key, id)?);
+    }
+    rows.extend(vocab_rows(db, key)?);
+    rows.push(stored(UPGRADE_AUTO)?);
+    rows.push(stored(UPGRADE_CHANNEL)?);
+    rows.push(stored(USAGE_RESET)?);
+    // The panel's own rows, then its section flags: `PanelFlag::ALL` puts the experimental ones last, and each flag's
+    // own `section()` sends it to its tab (the preferences to Panel, the experimental ones to Experimental).
+    for flag in PanelFlag::SECTIONS {
+        rows.push(flag_row(db, key, flag, &v)?);
+    }
+    rows.push(stored(PANEL_INTERVAL)?);
+    rows.push(daemon(env, key, crate::plugins::dev::DEV_DIRS_ID)?);
+    rows.push(stored(CHAT_NOTICES)?);
+    rows.push(stored(crate::config::stored::PLUGINS_ENABLED)?);
+    rows.extend(prompt_rows(db, key)?);
+    for flag in PanelFlag::EXPERIMENTAL {
+        rows.push(flag_row(db, key, flag, &v)?);
+    }
+    // The page writes these itself: their verb is main-only, or the change is the owner's keypress alone.
+    for row in &mut rows {
+        if (row.set.is_some() || row.toggle.is_some()) && is_direct_id(&row.id) {
+            row.direct = true;
+        }
+    }
+    Ok(rows)
+}
+
+/// One row of [`settings`] by id.
+pub fn setting(db: &Db, env: &Env, key: &str, id: &str) -> Result<Option<Setting>, Error> {
+    Ok(settings(db, env, key)?.into_iter().find(|row| row.id == id))
+}
+
+/// Who writes, and how. `caller`: who a slot's notice names. `own_verb`: runs a row whose editor is
+/// another verb (a schedule's switch, a session's model) through that verb; without it such a row is refused, naming
+/// the verb.
+#[derive(Default)]
+pub struct Writer<'a> {
+    pub caller: Option<&'a str>,
+    pub own_verb: Option<&'a dyn OwnVerb>,
+}
+
+impl std::fmt::Debug for Writer<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Writer")
+            .field("caller", &self.caller)
+            .field("own_verb", &self.own_verb.is_some())
+            .finish()
+    }
+}
+
+fn no_setting(id: &str) -> Error {
+    Error::refused(format!(
+        "no setting {}: overlord config get lists them",
+        repr(id)
+    ))
+}
+
+/// The argv of a row's own verb for `value`: its switch's side, else its `set` with the value in place of VALUE.
+fn own_argv(row: &Setting, value: &str) -> Result<Option<Vec<String>>, Error> {
+    if let Some(toggle) = &row.toggle {
+        return match js_trim(value) {
+            "on" => Ok(Some(toggle.on.clone())),
+            "off" => Ok(Some(toggle.off.clone())),
+            _ => Err(Error::refused(format!(
+                "{} takes on or off, not {}",
+                row.id,
+                repr(value)
+            ))),
+        };
+    }
+    // VALUE is a word of its own (`--name {value}`), or the end of a flag's explicit form (`--text={value}`): a value
+    // that starts with `-` reads as a flag on its own, never in the explicit form.
+    Ok(row.set.as_ref().map(|set| {
+        set.iter()
+            .map(|w| match w.strip_suffix(VALUE) {
+                Some(head) if head.is_empty() || head.ends_with('=') => format!("{head}{value}"),
+                _ => w.clone(),
+            })
+            .collect()
+    }))
+}
+
+/// The write of an id no other verb covers, or none.
+fn static_write(
+    db: &Db,
+    env: &Env,
+    key: &str,
+    id: &str,
+    value: &str,
+    v: &Vocabulary,
+    now: f64,
+) -> Option<Result<(), Error>> {
+    if id == "workspace.model" {
+        return Some((|| {
+            let model = js_trim(value);
+            if model.is_empty() {
+                return Err(Error::refused(
+                    "workspace.model needs a model, e.g. mimic/claude-opus-5-5:medium",
+                ));
+            }
+            assert_workspace(db, key)?;
+            db.conn().execute(
+                "UPDATE workspaces SET model=?, updated_ts=? WHERE key=?",
+                rusqlite::params![model, now, key],
+            )?;
+            Ok(())
+        })());
+    }
+    if let Some(spec) = stored_spec(id) {
+        return Some(write_stored(db, key, spec, value, v, now));
+    }
+    if id == crate::mimic::config::KEY_ROW {
+        return Some(crate::mimic::config::write_key(env, value));
+    }
+    if id == crate::vigie::config::TOKEN_ROW {
+        return Some(crate::vigie::config::write_token(env, value));
+    }
+    if id == crate::vigie::config::WEBHOOK_KEY_ROW {
+        return Some(crate::vigie::config::write_webhook_key(env, value));
+    }
+    if let Some(spec) = daemon_spec(id) {
+        return Some(write_daemon_row(env, spec, value));
+    }
+    vocab_term(id).map(|_| write_vocab(db, key, id, value, now))
+}
+
+/// A write as far as it goes under the db's guard: done, or a row's own verb for the caller to run before it reads the
+/// row back ([`reread`]). Planned only for a writer with an own-verb runner. A caller sharing its db runs the verb with
+/// the guard dropped: a verb can take minutes (a session's model restarts the session).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Planned {
+    Written(Box<Setting>),
+    OwnVerb(Vec<String>),
+}
+
+/// A row read back once its own verb ran; `reset` names an `unset` in the refusal.
+pub fn reread(db: &Db, env: &Env, key: &str, id: &str, reset: bool) -> Result<Setting, Error> {
+    let what = if reset { "reset" } else { "write" };
+    setting(db, env, key, id)?
+        .ok_or_else(|| Error::refused(format!("{id} vanished after its {what}")))
+}
+
+/// Run a planned own verb through the writer's runner, then read its row back.
+fn finish(
+    db: &Db,
+    env: &Env,
+    key: &str,
+    id: &str,
+    planned: Planned,
+    opts: &Writer<'_>,
+    reset: bool,
+) -> Result<Setting, Error> {
+    match planned {
+        Planned::Written(row) => Ok(*row),
+        Planned::OwnVerb(argv) => {
+            if let Some(own) = opts.own_verb {
+                own.run(&argv)?;
+            }
+            reread(db, env, key, id, reset)
+        }
+    }
+}
+
+/// `overlord config set`: write one setting no other verb covers (or run a row's own verb through `opts.own_verb`),
+/// then answer its row as `get` would.
+pub fn set_setting(
+    db: &Db,
+    env: &Env,
+    key: &str,
+    id: &str,
+    value: &str,
+    now: f64,
+    opts: &Writer<'_>,
+) -> Result<Setting, Error> {
+    let planned = plan_set(db, env, key, id, value, now, opts)?;
+    finish(db, env, key, id, planned, opts, false)
+}
+
+/// [`set_setting`] up to a row's own verb, which it leaves to the caller.
+pub fn plan_set(
+    db: &Db,
+    env: &Env,
+    key: &str,
+    id: &str,
+    value: &str,
+    now: f64,
+    opts: &Writer<'_>,
+) -> Result<Planned, Error> {
+    let mut dynamic: Option<SlotWrite> = None;
+    for source in slots() {
+        if let Some(write) = source.writer(db, env, key, id, value)? {
+            dynamic = Some(write);
+            break;
+        }
+    }
+    if let Some(write) = dynamic {
+        assert_workspace(db, key)?;
+        let before = setting(db, env, key, id)?;
+        write(db, now)?;
+        return match (setting(db, env, key, id)?, before) {
+            (Some(written), _) => Ok(Planned::Written(Box::new(written))),
+            // An emptied role is gone, as asked: its last row, emptied, says so.
+            (None, Some(before)) if js_trim(value).is_empty() => {
+                Ok(Planned::Written(Box::new(Setting {
+                    value: Some(String::new()),
+                    ..before
+                })))
+            }
+            (None, _) => Err(Error::refused(format!("{id} vanished after its write"))),
+        };
+    }
+    let v = vocabulary(db, key)?;
+    if let Some(written) = static_write(db, env, key, id, value, &v, now) {
+        written?;
+        announce_section(db, env, key, id, now)?;
+    } else {
+        let row = setting(db, env, key, id)?.ok_or_else(|| no_setting(id))?;
+        let Some(argv) = own_argv(&row, value)? else {
+            return Err(Error::refused(format!(
+                "{id} is read-only here ({})",
+                row.source
+            )));
+        };
+        if opts.own_verb.is_none() {
+            return Err(Error::refused(format!(
+                "{id} has its own verb: overlord {}",
+                argv.join(" ")
+            )));
+        }
+        return Ok(Planned::OwnVerb(argv));
+    }
+    reread(db, env, key, id, false).map(|row| Planned::Written(Box::new(row)))
+}
+
+/// `overlord config unset`: give a setting its default back, then answer its row as `get` would. No main gate of its
+/// own, like [`set_setting`]: the CLI's `MAIN_ONLY` gate guards it.
+pub fn unset_setting(
+    db: &Db,
+    env: &Env,
+    key: &str,
+    id: &str,
+    now: f64,
+    opts: &Writer<'_>,
+) -> Result<Setting, Error> {
+    let planned = plan_unset(db, env, key, id, now, opts)?;
+    finish(db, env, key, id, planned, opts, true)
+}
+
+/// [`unset_setting`] up to a row's own verb, which it leaves to the caller.
+pub fn plan_unset(
+    db: &Db,
+    env: &Env,
+    key: &str,
+    id: &str,
+    now: f64,
+    opts: &Writer<'_>,
+) -> Result<Planned, Error> {
+    let row = setting(db, env, key, id)?.ok_or_else(|| no_setting(id))?;
+    if row.default.is_none() {
+        return Err(Error::refused(format!(
+            "{id} has no default: overlord config set --id {id} --value …"
+        )));
+    }
+    let mut handled = false;
+    for source in slots() {
+        if source.unset(db, env, key, &row)? {
+            handled = true;
+            break;
+        }
+    }
+    if !handled {
+        if stored_spec(id).is_some() {
+            forget_stored(db, key, id)?;
+        } else if vocab_term(id).is_some() {
+            // Empty drops the stored word: the default's reads again.
+            write_vocab(db, key, id, "", now)?;
+        } else if let Some(spec) = daemon_spec(id) {
+            DaemonFile::of(env).write(spec.name, "")?;
+        } else {
+            return match (opts.own_verb, row.unset) {
+                (Some(_), Some(unset)) => Ok(Planned::OwnVerb(unset)),
+                (_, unset) => Err(Error::refused(format!(
+                    "{id} resets through its own verb: overlord {}",
+                    unset.unwrap_or_default().join(" ")
+                ))),
+            };
+        }
+    }
+    announce_section(db, env, key, id, now)?;
+    reread(db, env, key, id, true).map(|row| Planned::Written(Box::new(row)))
+}

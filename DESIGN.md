@@ -1,0 +1,507 @@
+---
+name: overlord
+description: A calm, dense terminal-style console for watching and steering a workspace of agent sessions.
+colors:
+  background: "rgb(233 235 239)"
+  foreground: "rgb(22 26 33)"
+  card: "rgb(249 250 251)"
+  sidebar: "rgb(240 242 245)"
+  primary: "rgb(10 110 125)"
+  primary-foreground: "rgb(255 255 255)"
+  muted: "rgb(226 229 234)"
+  muted-foreground: "rgb(70 78 90)"
+  subtle-foreground: "rgb(94 103 115)"
+  surface-3: "rgb(216 220 227)"
+  accent: "rgb(214 232 236)"
+  accent-foreground: "rgb(8 88 102)"
+  accent-border: "rgb(160 200 208)"
+  border: "rgb(200 205 213)"
+  border-faint: "rgb(222 226 231)"
+  border-strong: "rgb(165 172 183)"
+  field: "rgb(120 130 144)"
+  ring: "rgb(10 110 125)"
+  reading: "rgb(251 251 252)"
+  reading-code: "rgb(236 238 242)"
+  reading-link: "rgb(8 88 102)"
+  destructive: "rgb(168 40 52)"
+  danger-soft: "rgb(250 228 230)"
+  danger-border: "rgb(232 176 182)"
+  danger-core: "rgb(205 70 82)"
+  ok: "rgb(30 110 50)"
+  ok-soft: "rgb(222 241 226)"
+  ok-border: "rgb(160 208 170)"
+  ok-core: "rgb(52 160 80)"
+  warn: "rgb(133 85 0)"
+  warn-soft: "rgb(250 238 210)"
+  warn-border: "rgb(228 202 140)"
+  warn-core: "rgb(206 140 20)"
+  info: "rgb(30 90 170)"
+  info-soft: "rgb(222 235 252)"
+  info-border: "rgb(170 198 238)"
+  purple: "rgb(110 64 170)"
+  purple-soft: "rgb(238 230 250)"
+  purple-border: "rgb(210 192 238)"
+  background-dark: "rgb(14 16 20)"
+  foreground-dark: "rgb(212 217 225)"
+  card-dark: "rgb(26 29 36)"
+  sidebar-dark: "rgb(18 20 25)"
+  primary-dark: "rgb(94 202 216)"
+  primary-foreground-dark: "rgb(8 20 24)"
+  muted-dark: "rgb(34 38 46)"
+  muted-foreground-dark: "rgb(152 160 173)"
+  subtle-foreground-dark: "rgb(125 134 148)"
+  border-dark: "rgb(44 49 58)"
+  field-dark: "rgb(110 120 135)"
+  destructive-dark: "rgb(244 135 140)"
+typography:
+  headline:
+    fontFamily: "Geist Mono Variable, ui-monospace, SF Mono, Menlo, monospace"
+    fontSize: "1.25rem"
+    fontWeight: 600
+    lineHeight: 1.4
+  headline-entity:
+    fontFamily: "Geist Mono Variable, ui-monospace, SF Mono, Menlo, monospace"
+    fontSize: "1.125rem"
+    fontWeight: 600
+    lineHeight: 1.556
+  title:
+    fontFamily: "Geist Mono Variable, ui-monospace, SF Mono, Menlo, monospace"
+    fontSize: "0.875rem"
+    fontWeight: 600
+    lineHeight: 1.375
+    letterSpacing: "-0.005em"
+  body:
+    fontFamily: "Geist Mono Variable, ui-monospace, SF Mono, Menlo, monospace"
+    fontSize: "0.875rem"
+    fontWeight: 400
+    lineHeight: 1.43
+  section-label:
+    fontFamily: "Geist Mono Variable, ui-monospace, SF Mono, Menlo, monospace"
+    fontSize: "0.75rem"
+    fontWeight: 600
+    lineHeight: 1.33
+    letterSpacing: "0.025em"
+  meta:
+    fontFamily: "Geist Mono Variable, ui-monospace, SF Mono, Menlo, monospace"
+    fontSize: "0.6875rem"
+    fontWeight: 500
+    lineHeight: 1.4
+    letterSpacing: "0.01em"
+  mono:
+    fontFamily: "Geist Mono Variable, ui-monospace, SF Mono, Menlo, monospace"
+    fontSize: "0.75rem"
+    fontWeight: 400
+    lineHeight: 1.33
+rounded:
+  sm: "2px"
+  md: "3px"
+  lg: "4px"
+  xl: "6px"
+  full: "9999px"
+spacing:
+  "0.5": "2px"
+  "1": "4px"
+  "1.5": "6px"
+  "2": "8px"
+  "3": "12px"
+  "4": "16px"
+  "6": "24px"
+components:
+  button-primary:
+    backgroundColor: "{colors.primary}"
+    textColor: "{colors.primary-foreground}"
+    rounded: "{rounded.lg}"
+    padding: "0 10px"
+    height: "32px"
+  button-outline:
+    backgroundColor: "{colors.card}"
+    textColor: "{colors.foreground}"
+    rounded: "{rounded.lg}"
+    padding: "0 10px"
+    height: "32px"
+  button-outline-hover:
+    backgroundColor: "{colors.muted}"
+  button-ghost:
+    backgroundColor: "{colors.card}"
+    textColor: "{colors.muted-foreground}"
+    rounded: "{rounded.lg}"
+    height: "32px"
+  button-destructive:
+    backgroundColor: "{colors.danger-soft}"
+    textColor: "{colors.destructive}"
+    rounded: "{rounded.lg}"
+    padding: "0 10px"
+    height: "32px"
+  button-destructive-hover:
+    backgroundColor: "{colors.danger-border}"
+  button-sm:
+    rounded: "{rounded.md}"
+    padding: "0 8px"
+    height: "28px"
+  input:
+    backgroundColor: "{colors.card}"
+    textColor: "{colors.foreground}"
+    rounded: "{rounded.lg}"
+    padding: "4px 12px"
+    height: "32px"
+  badge:
+    backgroundColor: "{colors.muted}"
+    textColor: "{colors.muted-foreground}"
+    typography: "{typography.meta}"
+    rounded: "{rounded.full}"
+    padding: "0 8px"
+    height: "20px"
+  badge-ok:
+    backgroundColor: "{colors.ok-soft}"
+    textColor: "{colors.ok}"
+  badge-warn:
+    backgroundColor: "{colors.warn-soft}"
+    textColor: "{colors.warn}"
+  badge-danger:
+    backgroundColor: "{colors.danger-soft}"
+    textColor: "{colors.destructive}"
+  card:
+    backgroundColor: "{colors.card}"
+    textColor: "{colors.foreground}"
+    rounded: "{rounded.xl}"
+    padding: "16px"
+  sidebar-item:
+    textColor: "{colors.muted-foreground}"
+    rounded: "{rounded.md}"
+    padding: "8px"
+    height: "32px"
+  sidebar-item-active:
+    backgroundColor: "{colors.accent}"
+    textColor: "{colors.accent-foreground}"
+---
+
+# Design System: overlord
+
+overlord's interface is a calm, dense console for watching and steering a workspace of agent sessions, as a terminal given a browser's finish: one monospaced grid, ruled panes, one teal cursor colour. Colours, shadows and radii are spelled in one place, the semantic layer of `web/src/index.css`; the front matter above mirrors its tokens.
+
+## Rules for every screen
+
+- **Stay quiet until called.** A screen at rest shows neutrals and primary only; a status tone appears only on a row whose state it names. If everything is tinted, nothing is.
+- **Draw a status as its full triplet** (soft fill, border, text), never as a saturated fill behind white text. Destructive buttons too.
+- **Name tokens, never colours.** Components write `bg-ok-soft` or `text-destructive`, never an `rgb()` or a Tailwind palette colour. A new colour goes into the semantic layer, in both `:root` and `.dark`, before use.
+- **Keep controls at 32px and body text at 14px.** The chat's 16px text is the exception (see Typography). For a secondary fact use 11px meta, not a lighter grey on 14px.
+- **Use tabular numerals** for every count, duration and "ago", so refreshing columns don't jitter; mono for ids, commands and model names.
+- **Uppercase only section labels and step codes** (`BLD`, `RVW`). Nothing else shouts.
+- **Give elevation 2 or 3 only to what floats** (menu, popover, dialog, sheet, toast). In-flow surfaces stay at 1 or none.
+- **Keep pages fluid**: never centre a page's content in a fixed-width column (see Layout).
+- **Check both themes.** Dark mode has its own values; it is not an inversion.
+- **Settings never tint text to inform.** No yellow or red (text, icon, dot) on a settings row, pane or tab: information is neutral text, and text that states the obvious is left out. A tone appears only inside `features/settings/Callout`, a bordered box with a title, and only for something really important: a change that loses data, cannot be undone or stops a feature the field does not make obvious (the neutral `note` callout), or a fault to fix now (the `fault` callout: a refused write, a service that does not answer). `Row`'s `warning` is that first kind; the daemon never sends one for what a bad value obviously breaks. Two exceptions, the owner's (2026-12-11): an MCP server's status dot after its name (green mounted, red not mounted for a fault, grey switched off, a hollow ring while omp has not answered; its words on hover and to a screen reader), and Remove as a red trash icon button.
+- **No gradients, hero metrics or glossy cards; no fantasy, medieval or royal** motifs, icons or ornament.
+- **Read words from the workspace's vocabulary**; never hardcode one it owns.
+
+## Contents
+
+- [The Watch Room: calm at rest, loud on a state that needs the owner](#the-watch-room-calm-at-rest-loud-on-a-state-that-needs-the-owner)
+- [Colors](#colors) · [Typography](#typography) · [Layout](#layout) · [Elevation & Depth](#elevation--depth) · [Shapes](#shapes)
+- [Layers](#layers) · [Motion](#motion)
+- [Components](#components): controls, navigation, page header, list page, Tasks page, right dock, Brief, merge queue
+- [Code rules](#code-rules): no `unsafe`
+
+## The Watch Room: a terminal's grid, a browser's finish
+
+"The Watch Room" is still the north star: a quiet room where one person keeps an eye on many sessions at work. It is now drawn as a terminal: **the UI is set in Geist Mono on one grid**, panes are ruled with 1px lines, corners are 2 to 6px, nothing floats at rest, and one teal "cursor" colour marks where you are (the block before a page's title, the cursor line down the current row, the `❯` before the owner's own words). What the browser adds stays: real focus rings, tooltips and menus, a dock, smooth live updates, touch targets, both themes.
+
+At rest everything is neutral and still. Colour is held back so that when a task is down, stuck or asking, its row is the loudest line on the screen: a tinted row with a 2px cursor line down its left edge in the state's tone, and a **pulse line** over the table counting down, stuck, asking you and working before a row is read.
+
+Dark is the default scene (an owner at a desk beside their terminals, the lights low): graphite, not black. Light is a paper terminal: cool grey ground, ink text, the same teal.
+
+The console is neither a SaaS dashboard nor a consumer chat app (no bubbles everywhere, no emoji, no gradients), and carries no fantasy theming, whatever the vocabulary preset. The chat's reading column and prose that a person reads at length (`--reading-font`) are mono too by default (JetBrains Mono, ligatures on, Nerd Font symbols behind it); Settings → Reading offers Geist, Atkinson and Literata for those who want a proportional face.
+
+## Colors
+
+The palette is cool and neutral: graphite and paper greys, one teal accent and five ANSI-like status tones (green, amber, red, blue, violet).
+
+### Primary and accent
+
+- **Primary** (`primary`; dark `primary-dark`): the one accent. It fills primary buttons and colours links, focus rings (`ring`), the brand mark and the active sidebar item's text. Deep teal in light, bright cyan in dark.
+- **Accent** (`accent`, `accent-foreground`, `accent-border`): the primary's quiet fill, for the active sidebar item and selected states.
+
+### Neutrals
+
+- **Background** (`background`): the page itself, a cool light grey in light, near-black graphite in dark, never pure white or pure black.
+- **Card** (`card`): working surfaces (cards, inputs, outline buttons), near white in light, one step above the canvas in dark.
+- **Sidebar** (`sidebar`): the chrome: the rail, the right dock and the footer strip.
+- **Foreground** (`foreground`): body text, slate ink.
+- **Muted foreground** (`muted-foreground`): secondary text, section labels, counts.
+- **Subtle foreground** (`subtle-foreground`): placeholders, disabled text, icons in titles.
+- **Muted and surface 3** (`muted`, `surface-3`): hover fills, code blocks, secondary buttons; `surface-3` is the secondary button's hover.
+- **Borders** (`border`, `border-faint`, `border-strong`): three weights of rule. Faint separates header from body inside a card; default outlines controls and cards; strong is the hover border of outline controls.
+- **Field** (`field`): a text field's own edge, 3:1 against the card it sits on (WCAG 1.4.11), where `input` is decoration.
+- **Reading** (`reading`, `reading-code`, `reading-link`): the chat's paper, its code inset and its links. The paper is near white with a cool cast (the page background in dark). Links are a deep teal in light and a pale cyan in dark, both at body contrast. Prose outside the chat names `prose-link` and `prose-code`, which are `primary` and `muted` there.
+
+### Status tones
+
+| Tone | Tokens | Means |
+|---|---|---|
+| Ok | `ok`, `ok-soft`, `ok-border`, `ok-core` | done, healthy, merged |
+| Warn | `warn`, `warn-soft`, `warn-border`, `warn-core` | stalled, waiting, needs a look soon |
+| Info | `info`, `info-soft`, `info-border`, `info-core` | a neutral informational state, in a teal of its own so an info badge never reads as a primary control |
+| Purple | `purple`, `purple-soft`, `purple-border` | a distinct category tag, neither good nor bad |
+| Danger | `destructive`, `danger-soft`, `danger-border`, `danger-core` | failures, stuck sessions, destructive actions |
+
+Each tone is a triplet: a soft fill, a border one step darker, and a text colour dark enough for AA on the soft fill. `-core` is the saturated swatch for dots, bars and charts, never for text.
+
+### Planes
+
+Three surfaces, each a clear step from the next: the canvas (`background`, the deepest), the chrome (`sidebar`, the rail), and the working cards (`card`: the lightest in light, the raised one in dark) that carry tables, the page header and panels. In a table, the header row sits on the card under a full `border`, a group row is solid `muted` between full rules so a section reads at a glance, and row hairlines are `border-faint`.
+
+## Typography
+
+Geist Mono Variable sets the whole interface (`font-sans` and `font-mono` both resolve to it), with ligatures off and tabular figures on, so columns, ids and counts sit on one grid. The chat's reading column and long prose (`--reading-font`, Settings → Reading) default to JetBrains Mono Variable with contextual ligatures (only that face; the rest of the UI keeps them off) and a Symbols Nerd Font Mono subset for powerline and devicon glyphs; Geist stays a choice there. Body is 13px, not 14: a mono runs a third wider than the same sans.
+
+### Type scale
+
+| Style | Weight, size, line height, tracking | Used for |
+|---|---|---|
+| Headline | 600, 20px, 1.4 | the title of a destination page (Merge queue, Settings, the no-workspace empty state) |
+| Headline entity | 600, 18px | a page whose title is the thing itself: a workspace's name on its panel, a session's name on its chat |
+| Title | 600, 14px, -0.005em | card and dialog titles |
+| Body | 400, 13px, 1.5 | everything else, rows included |
+| Chat | 400, 16px, 1.6 | what sessions and the owner say in a chat, the composer, an inline question |
+| Section label | 600, 11px, 0.08em, uppercase | panel section headings, table column heads and group rows, muted, followed by a tabular count |
+| Meta | 500, 11px, 0.01em | badges, timestamps, the product's name under the workspace's in the rail's head, card descriptions |
+| Mono | 400, 12px | ids, commands, tool calls, model names; badges switch to mono with -0.01em tracking |
+
+**Chat text scales with the Reading setting.** Chat sizes are set in `em` of `--chat-text`, which Settings → Reading moves to 11.7, 12.5, 13.3, 15 or 16.7px, in JetBrains Mono (the default), Geist, Atkinson Hyperlegible Next or Literata. At the default size, code is 11.7px/1.6, tables 12.5px/1.5, headings 16.7px and 14.2px, names 11.7px, event lines (below) 10px, the prose of an opened one 11.7px and times 9.2px; all of them scale with the setting.
+
+## Layout
+
+**Pages are fluid**: content fills the space between fixed margins. `web/src/layout.test.ts` fails on `max-w-*` with `mx-auto` on a page. Width caps are allowed only on controls (dialogs, menus, inputs, chat bubbles, the login card) and on the chat's reading column.
+
+**The frame** is a collapsible left sidebar (16rem wide, 3rem as an icon rail; the fold control in its head and ⌘/Ctrl+B toggle it) beside an inset whose scrolling body has 16px padding. There is no top bar: every page heads itself (see Page header). Below 768px the sidebar becomes an 18rem sheet that closes on navigation.
+
+**Spacing runs on a 4px grid**, mostly 4, 8 and 16px: gaps of 2–6px inside rows, 16px between blocks. A list page is a header with its toolbar inside, then one table (see List page).
+
+### Chat reading column
+
+The chat is the one reading surface. Its turns, queue and composer fill the page beside the navigator and the right pane (Settings → Reading → Width: Fluid, the default); Narrow, Normal or Wide centre them at a measure (`--measure`: 32, 36 or 44em of the chat size, 64–67 characters a line at 36), on the near-white `reading` paper (the page background in dark).
+
+- **Turns have no header**, since the page's header already names the session. A turn's rows start at the column's left edge, and its start time ends its first line: the muted "Worked for…" event line, or, when a reply opens the turn, on hover (always on touch).
+- **Event lines** (`EventLine`) draw everything that happens behind the conversation: a turn's work summary ("Worked for 54s · Thought · 5 tool calls · 1 failed"), its thinking and tool calls, IRC messages in and out (overlord's notices included), notices (compaction, a stop, a provider error) and the messages queued for the session. One grammar, 12px, muted, no fill and no border: a 14px icon in a 16px column, the lead (who or what, medium weight), the detail (cut with an ellipsis), a status in the danger tone only for a failure, a chevron when the line opens, and the time (11px, in one right-aligned column; lines nested in a group carry none). The whole line is the toggle, with one hover and one focus ring, 44px tall on touch. An opened line shows its words once, under one rail, at 14px. A failed call opens by itself; the Details switch opens every level; what the user opened or closed themselves stays so. Notices and IRC messages stay in the page while closed, so the browser's find opens them.
+- **Code blocks** stop at the measure when there is one, and scroll inside themselves, or wrap (Settings → Reading → Code blocks); **tables** may grow right of a measure to 56em, never past the pane, then scroll inside themselves.
+- **A side panel** narrows the margins first with a capped width, and the lines only once the pane is narrower than the column; in Fluid the lines follow the pane.
+- **The thread follows its end** (`useStickToBottom`): while the view is at the bottom it stays there as content streams, grows or resizes; scrolling up stops it and shows the "Latest" button, which jumps back and follows again; sending a message and opening a thread land on the end.
+- **Spacing:** turns sit 32px apart, rows inside a turn 12px, paragraphs and lists 1em (0.5em tight, 2em relaxed). Event lines sit closer: 4px from one another, 12px from prose; the user's messages keep the 32px.
+
+The tokens and their reasons are in `docs/research/chat-readability.md`.
+
+## Elevation & Depth
+
+Surfaces are flat: structure comes from 1px rules and the step between `background`, `sidebar` and `card`. Nothing in the flow casts a shadow (`elevation-1` is none).
+
+- **Elevation 2**: popovers, menus, comboboxes: a soft drop plus a hairline ring.
+- **Elevation 3**: dialogs and sheets.
+
+## Layers
+
+One scale, named in `web/src/index.css`; no raw `z-10` to `z-50` in a component.
+
+| Utility | Step | For |
+|---|---|---|
+| `z-overlay` | 50 | portaled overlays: dialog, sheet, popover, menu, select, tooltip |
+| `z-chrome` | 30 | the shell's own floats: the selection bar, the sidebar's edge strip, an overlaid banner |
+| `z-pane-popover` | 20 | a popover anchored in a pane and clipped to it (cite, comment, a completion list, a chip hint) |
+| `z-float` | 10 | in-pane floats and sticky heads: header bars, a table's sticky header, the cats' strip |
+
+A component's own inner layers stay local (`z-[1]`, `z-[2]`) inside its own stacking context. Toasts keep their own.
+
+## Motion
+
+overlord is an Operate surface: motion explains where something came from or went and confirms an action, and is never decoration. It runs on user actions and live updates, never on a whole page mounting. The audit and the moments it covers are in `docs/design/2026-12-06-motion-audit.md`.
+
+| Token | Value | For |
+|---|---|---|
+| `--motion-fast` | 100ms | exits, a control leaving, press feedback |
+| `--motion-duration` | 150ms | routine change: a fold, a chip swap, a panel or bar coming in, a count rolling |
+| `--motion-slow` | 240ms | layout travel: rows closing up, a rail or column resizing, a side panel |
+| `--ease-out` | `cubic-bezier(0.16, 1, 0.3, 1)` | fades and shifts under 24px that arrive |
+| `--ease-move` | `cubic-bezier(0.4, 0, 0.2, 1)` | anything that travels or resizes, and every exit |
+| spring | `{ type: "spring", visualDuration: 0.24, bounce: 0 }` | Motion `layout` only |
+
+- **Exits run faster than entrances.** No bounce, no elastic, no linear.
+- **A width or height that moves uses `--ease-move`.** `--ease-out` jumps a 250px panel 130px in its first frame.
+- **A column and its neighbour move on one clock**, never one after the other.
+- **Reduced motion keeps the change and drops the movement**: fades and colour stay, slides and layout go (the rule in `index.css`; Motion's `reducedMotion="user"` does the same).
+- **Stay still where it would hurt**: the streaming reply (no per-token motion), layout animation inside the transcript, a fold that opens a group taller than a screen, whole tables on a refetch, and anything that ticks (ages, "Working for 12s"). Rolling digits are for discrete counts only.
+
+## Shapes
+
+Corners are nearly square: 4px (`lg`) on buttons and inputs; 3px (`md`) on small buttons and sidebar items; 6px (`xl`) on cards and tables; 2px on badges, which are square tags, never pills (a pill is opt-in, `shape="pill"`). Borders are 1px everywhere, and focus never thickens them (see Buttons and Inputs / Fields).
+
+## Components
+
+Every control is 1px-bordered, 32px tall by default, and moves only 1px when pressed.
+
+### Buttons
+
+| Variant | Look | Hover |
+|---|---|---|
+| Primary | filled teal, white text | 90% opacity |
+| Outline | white card fill, default border | strong border, muted fill |
+| Secondary | muted fill, default border | `surface-3` fill |
+| Ghost | like outline, with muted text; bordered here, not transparent | muted fill, text darkens |
+| Destructive | danger triplet: soft fill, danger border, danger text | fills with the border colour |
+
+- **Sizes:** default 32px tall with 10px horizontal padding and 14px medium text; xs 24px, sm 28px, lg 36px. Icon-only buttons are square at the same heights.
+- **Compact (`size="compact"`, `"icon-compact"`): the composer's one exception to the 32px rule.** 28px tall, 6px radius, 12px text, a 14px icon; 44px on a touch screen like every size. The command bar carries attach, more, the route, Stop and the action on one line, and at 32px each reads as a button competing with the message. It is for the composer's bar and the controls that live in it (the queue panel's row actions, the model and thinking chips); no page toolbar, header or form uses it, and nothing else in the app is 28px by this name.
+- **Focus, press, disabled:** focus draws a 2px ring-coloured outline offset by 2px; pressing translates the button down 1px; disabled is 50% opacity.
+- **Header controls share one height.** Every control in a header bar (page header, side-panel header, dialog and sheet close, file and image toolbars: search, buttons of every variant, toggles, segmented controls, chips, counts) is one outer height, border included: `--header-control-h`, 32px, or 44px on a touch screen. Use `size="header"` / `size="icon-header"` (Button), `size="header"` (Input, Toggle, TabsList) or `h-header-control`; icon-only ones are square at it. `features/shell/HeaderControls.stories.tsx` asserts it.
+
+### Terminal grammar
+
+- **Cursor:** the page's title is preceded by a 6×14px primary block (static, never blinking); the current sidebar item and the current table row carry a 2px primary line on their left edge; the text caret is a primary block.
+- **Prompt:** the owner's messages in the chat are a bordered line led by `❯` in primary; the sessions' replies stay unboxed prose.
+- **Statusline:** the footer strip is a row of cells ruled apart, its first cell (overlordd) on the accent fill like a terminal's mode indicator.
+- **Attention rows:** a table row for something stopped (danger), stuck (warn) or asking the owner (info) draws a 40% tint of the tone's soft fill and a 2px left line in its core colour (`rowAttention`). The Tasks page derives it in `@overlord/core/sessions/attention` and counts the classes in the pulse line over the table (`features/sessions/Pulse.tsx`).
+- **Tinted rows:** on an attention, selected or current row, faint text (`subtle-foreground`) rises to `muted-foreground`, so every row stays at 4.5:1 or better. A stuck ticket's activity dot takes the warn rim, so its tint, line and dot say one thing.
+- **Live dot:** the working activity dot pulses (still under reduced motion); it is the one pulsing element and always means a session in a turn.
+- **Keycaps:** 11px, `muted-foreground` glyphs; never smaller than the meta size.
+- **Tasks ID column:** off by default (`defaultHidden` on `useDataTable`); the ticket panel carries the id, and the columns menu turns the column on, after which the reader's choice is remembered.
+- **Table view menu:** Group by and the columns share one "View" menu (a sliders icon) on the right of the toolbar, so a phone header carries one labelled control for both.
+- **Tab bar signals:** one per tab: the main session's state dot and its asks count; a count on Tasks and Inbox, in the danger tone while a session needs attention (the item's name says so). No second dot.
+- **Composer:** idle, the line under the box says what Enter does and the route control is absent; the route control appears only while a turn runs. Touch targets are 44px under a coarse pointer, `icon-xs` included. On touch, where Enter is a new line and the button sends, no key caps show, the idle line is not drawn, and while a turn runs the line says what sending does; the route is one chooser naming the destination in a word ("Steer ▾", a sheet of the three), and a press on Send keeps the focus in the box. On a phone the page head carries the state alone: Navigator, Terminal and Details are rows of the composer's "…" sheet, and the line over the box shows only while a turn runs, as its activity and clock.
+- **Task ages** read "updated 40s ago" (when the summary was written; the Age column is the ticket's own age), right-aligned on the title line, and at the head of the summary line on a phone.
+- **Inbox filters:** a filter that is not set is a ghost button; one that is set is outline with the accent fill.
+- **Brand mark:** `›_` on a primary square.
+- **Markdown headings in settings:** a pane's title leads with a primary `##`, a part's heading with `#` (both drawn by CSS, never read), set in 11px uppercase for parts. Descriptions stay in the sans (`font-sans`), since they are sentences; labels, keys and controls are mono. A setting's key path is led by a primary `$`.
+- **State tags:** a row's state is a bracketed word, `[in progress]`, in the state's tone (`BRACKET_TAG` in `components/ui/badge.tsx`: Inbox todos, Processes place and load, Schedules on/off, Roles and merge-queue states). An Inbox row that waits on the owner (`ask`) or failed (`error`) is an attention row, as on Tasks.
+- **Composer:** the box is a 6px bordered pane whose focus is a 1px primary border; the prompt `❯` leads it, the text is mono (the replies above stay in the reading face), keys are drawn as keycaps with a thicker bottom edge, the queue is a bordered pane with an uppercase head.
+- **Phone:** the tab bar is a ruled row of cells on the `sidebar` surface; the current tab carries a 2px primary line on its top edge instead of a pill, and its badges are square. Every switch, meter and badge is square (1–2px radius) on a phone as on a desk.
+
+### Chips (Badges)
+
+Chips are 20px square tags (2px radius) with 11px medium text and a 1px border in the tone's border colour. Variants: neutral (secondary, outline, ghost), primary, accent and the five status triplets. The `square` shape and the `mono` font serve phase and step tags, such as the merge queue's gate badges.
+
+### Cards / Containers
+
+Cards sit on `card` at elevation 1, with a 1px default border and 16px internal padding (12px for the small size). A header separated from the body uses the faint border.
+
+### Inputs / Fields
+
+- **Style:** 32px tall, card fill, 1px `field` border, 12px horizontal padding, placeholder in subtle foreground. Hover strengthens the border.
+- **Focus:** the border turns ring-coloured and a 3px ring of the ring colour at 50% surrounds it; chips focus the same way.
+- **Error and disabled:** `aria-invalid` turns border and ring destructive; disabled fills muted with subtle text.
+- **Touch:** on touch devices fields render at 16px, so iOS doesn't zoom.
+
+### Navigation
+
+**The sidebar** sits on the `sidebar` surface. Its items are 32px (44px on a coarse pointer), 14px medium, 6px radius, in muted text, and every item is 4px from the next, across group boundaries; the first item is the same 4px under the head and the last the same 4px over the rail's foot; a group's label is a 24px separator in the flow, absent when folded. Hover fills muted, and the current page fills accent with accent-foreground text and a bolder icon stroke.
+
+- **Child rows:** a page under an item (a session's chat under Sessions) shows as an indented child row holding the fill, its item keeping the accent text.
+- **Counts:** an item may carry a muted tabular count on its right (Inbox's new todos, the merge queue's rows).
+- **Head:** on the header line (48px with its rule, 56px in the phone's sheet, the 16px inset): the brand mark (a 24px primary square, 8px radius, white initial), the workspace's name (14px semibold; its key when it has none) with the product's name, `overlord`, under it in meta size, and at the head's outer edge a ghost fold control (⌘B). It is identity, not a link.
+- **Home:** the rail's first item, one gap under the head and above the workspace's pages: the chat with the main session, named by the vocabulary's word for it. A quiet item like the others, with the accent fill while current (on `/` and on the main session's own chat). The main session's state is a dot on its chat icon (idle in subtle, working in ok, down in danger) and a word in its name and tooltip; the asks waiting on the user show as a warn count at its end.
+- **Icon rail:** folded, the head keeps only the brand mark, which unfolds the rail; each item is its icon's square, with no number on it: an item's counts are in its tooltip (and its accessible name). The home's state dot stays on the icon's lower right: it is a state, not a count.
+
+**The main-session-offline banner** runs the danger triplet across the whole window, above the rail and the page, only while no process holds the main session. It names the main session and since when, and links to its chat. The not-answering banner runs the same way in the warn triplet. A banner sits in the flow, so the header line moves down as one piece.
+
+**The tab bar (phone only)** appears below 768px: a card-surface bar under a 1px rule at the foot, above the home indicator's safe area. Its tabs are the main session's chat (under the vocabulary's word for it, with its state dot), the tickets and the inbox (under the workspace's words), and More, which opens the rail's sheet with the other pages: an icon over an 11px word, the current one on an accent pill, the rail's counts as small badges (the asks waiting on the user in the warn triplet on the home, the tickets running in neutral, the sessions needing attention as a danger dot). A state is never a tab, except that More carries a warn dot while overlordd is not answering; the sheet it opens says it in words (overlordd's row at its foot), and so does the not-answering banner. Each page's heading opens the rail's sheet too.
+
+### Footer strip
+
+One 28px strip (its 1px top rule included) across the whole window, under the rail and the page, on the sidebar surface, always drawn from 768px up so the floor never moves. Its cells are 12px muted text, each one line ending in an ellipsis, the first one's words on the heads' 16px inset. At the left, overlordd's cell: the health dot, `overlord` and the version, and the upgrade's state in its tone; it opens the actions menu (upgrade, settings, theme, one-key shortcuts, sign out). At the right: Usage (Mimic's usage line, opening the per-account details), the open session's context (the share in its tone and Summarise), and the process count linking to Processes. A cell with nothing to say draws nothing.
+
+A phone has no strip. overlordd's row, Usage and the process count sit at the foot of the rail's sheet, and the chat's context shows in the composer's row. Usage keeps the state, the share left (with a shorter gauge) and any warning part (a lockout, stale figures); the details hold the rest.
+
+### Page header
+
+Every page heads itself the same way, on one line, on the card surface under a 1px rule: on a phone the rail's menu button, then the title (14px semibold, ellipsed when long), then, on a list page, its toolbar filling the rest of the line. Nothing else rides in the bar but, at its outer edge while the right dock is not on screen, the dock's button: no facts, no actions, no meters. It is 48px tall on desktop and 56px on a phone, its rule included (`HEADER_BAR`), with a 16px inset (`HEADER_INSET`) so the title meets the content's edge. It is the one header line: the rail's head, the right dock's tab strip and a side panel's head sit on the same line, on the same rule (`border`), so every rule along the top of the window falls on one pixel row.
+
+The content starts right under the rule. A warning the page owes and no row carries (base CI red, on Tasks) is one line at the top of the body.
+
+### List page
+
+Tasks, Inbox, Processes, Roles & jobs, Schedules and the merge queue share one shape: a toolbar in the page header, one table, and optional sections below it.
+
+**Toolbar.** In the page header's line: search (`/`), one accent chip per active column filter, "+ Filter" (every filterable column, chosen values checked, Clear filters), the row count, then the View menu (Group by, columns) on the right. What a page hides by default (the Inbox's closed band) is a filter of its default view, never a Show toggle; the Tasks page's closed tasks are the one exception (see Tasks page).
+
+**Narrow toolbar.** Under 768px of toolbar it stays one row of borderless icons: search and Filter beside the title, the rest on the right.
+- Search is a magnifier until tapped. Then the field takes the whole line (the title steps aside) with a close ×, and stays open while it holds a query; the chips and the count step out.
+- Filter tints and carries a dot while filters hold.
+- A page's own tools fold to icons too (Inbox: Mark seen ✓✓, and New todo + in the primary tone).
+
+**Menus on a phone.** Under 768px of viewport, every menu and select in the app, the toolbar's included, opens as a sheet from the bottom edge instead of hanging off its trigger: full width, 44px rows with body-size words that wrap rather than truncate, the page dimmed behind; a tap outside or Escape closes it. Since the sheet covers the button that opened it, every menu leads with its name ("Postpone", "Mark as", "Group by"), and a submenu, a sheet in turn over its parent, repeats its row's words as that heading. Keyboard shortcuts are left off on touch. Comboboxes, driven by typing, stay under their field with the same 44px rows.
+
+**Table.** One full-width card (see Cards / Containers) with a muted header row of 12px medium labels.
+- Each label sorts on click, and a funnel opens its filter. On touch the funnel gives way to the toolbar's + Filter, and sort labels grow to 44px.
+- Rows are 14px with faint hairlines. A group row spans the table on a muted fill with a chevron, its label in semibold and a count, and folds on click.
+- Columns below a width drop out, and the title cell carries what they said on a second muted line. A column empty in every row drops out too, listed disabled as "empty" in the columns menu.
+- A row has one control in the tab order; a cell naming where the row leads (a ticket's session) is that link again for the pointer, in primary.
+- Below 640px the table reads as a list: the columns marked aside (the Tasks page's Status, progress and age) leave their columns for a line under the title, where a long reason wraps.
+
+**Status badge.** A session's or a task's live status, on the pages that show it with no tag beside it (Inbox, Home's Needs you, Roles, a chat's header), is a badge with its icon, readable without reading the word: stopped (danger), stalled and blocked (warn), working (ok, with a pulsing dot), merging and shipping (purple), between turns (neutral), paused, queued and done (outline).
+
+**Source marks.** Each todo source is a 24px round mark on the card fill with a hairline border, drawn everywhere by `components/SourceMark.tsx`. It shows the icon the user uploaded for the source filling the circle, else the service's own logo inset, else a neutral symbol (a pencil for typed by the user, an inbox for a source the build does not know). Two sources of one service share its logo and carry a corner letter (Gmail work `W`, Gmail personal `P`) in foreground-on-background, which reads in monochrome. Several marks overlap. Settings → Integrations → Scouts draws the same mark at 32px as the button that changes it.
+
+**Selection bar.** Checking rows raises a floating bar (elevation 3) at the foot with the count, the bulk actions and Clear.
+
+### Sections under a list table
+
+A section is a block below a list page's table (pins, usage): a small uppercase label, a tabular count and right-aligned actions over a 1px rule, then its rows directly underneath, with no card. The workspace's machinery folds.
+
+### Tasks page
+
+The Tasks page (`/tasks`) is a list page with one flat table of the tasks. "Task" is the vocabulary's word for a ticket, "task" by default. Chats stay at `/sessions/<name>`. No row is a session and no cell names one: which session runs a task, the main session's own work, idle sessions, scale-in and blocked commands, and how sessions are reused stay in the logs, never on this page.
+
+- **Order:** the open tasks first, what needs the eye first (stopped, working, waiting, then the ones nobody works yet), each status in queue order; then the closed tasks, newest first, in a "Closed tasks" group folded by default.
+- **Rows:** the activity dot and the title, Status, progress, pull request and age, and its menu.
+- **Activity dot:** an 8px circle before the title, on its first line: what the omp session on the task does now, as the session host reports it. Told apart by shape as well as colour: working `ok-core` with a soft halo (pulsing, still under reduced motion), asking `info-core` with a halo (its session holds a form for the user), provider incident `warn-core` with a `warn` rim, stopped `danger-core`, idle `subtle-foreground`, starting a half-filled ring, no session (unassigned or queued) a hollow ring. Named to a screen reader after the title and on hover. A closed task has none; its slot stays so titles align. The Activity filter offers each in words; it has no column.
+- **Status:** the watcher's tag as a square chip (`implementing`, `testing`, `waiting`), and under it, while the task does not progress, why: what it waits on (overlordd's fact, linked to the task it waits behind), else the state's own reason; a blocked one with none says "no reason recorded". An open task with neither reads "no state yet", muted. A wait on a Keep in mind note (a pin whose question the ticket ends) names it in one line with the note's Markdown stripped (bold, code, list markers and emoji kept, lines joined by " · "), and the panel draws the note itself as a block under it, the Brief's own Markdown, the whole note once its toggle is pressed. The ticket panel's head shows the dot and its word; its Status fact comes before Waiting on. A task row opens it in the right dock's Ticket tab (`?task=<slug>`), with a link to the chat working on it; the task banners head the body.
+- **Words:** every label (task, main session) comes from the vocabulary.
+
+### Right dock
+
+One dock on the right of every page of a workspace, on the `sidebar` surface behind a 1px left rule, running from the header line to the footer strip. It holds the windows that open on the right as tabs: **Brief** (resident, always first, never closed), **Files** (one file, replaced by the next one opened), **Ticket** (the Tasks page's selected task; in the strip on Tasks only) and **Artifacts** (one Lavish artifact). Files and Artifacts are in the strip once something was opened in them; Ticket is there on the Tasks page, empty ("No task selected") until a row is.
+
+**Head.** The tab strip, on the header line (`HEADER_BAR`, `HEADER_INSET`): 14px medium labels, the current one semibold with a 2px primary line on the head's rule; the strip scrolls sideways when the tabs outgrow it. The Brief's tab carries the main session's ask count in the warn tone; Files and Artifacts carry a small × on the shown or hovered tab (Delete or Backspace closes the focused one). At the head's outer edge a ghost Hide panel (⌥⌘B, Ctrl+Alt+B off a Mac); in a sheet, Close.
+
+**Second row.** Each tab draws one 36px row under the strip (`DockRow`; 48px on a phone, so its 44px buttons keep a margin), 12px muted text on a faint rule: its facts on the left (the main session; a file's back and forward arrows, name, folder and facts; a task's status and when its watcher wrote; an artifact's title and state), its actions on the right, icon buttons with their names in tooltips (Copy path, Full screen, Download) and worded ones (Open chat, Cite element, End review).
+
+**Citing from an artifact.** Cite element is a toggle in the Artifacts row, drawn like the row's ghost buttons (border, `card` fill, 12px) and selected in the accent triplet; its label stays down to a 320px row and the state badge goes first. While it is on, the page shows a crosshair, outlines the hovered element, and a muted line over the page's top edge says "Click an element of the page to cite it". A selection in the page (mouse, long press or Shift+Arrows) or a clicked element opens a popover over the frame, clipped to it and at `z-pane-popover`: a Cite button under a selection, which becomes the chat's comment field (320px, `shadow-md`), the field at once for an element. It stands under the cited part, else above it, else inside the frame's bottom edge for a part taller than the frame; it follows the page's scroll, and a draft is never replaced by a new pick. While the session's chat is not mounted the button, or the field, is the offer instead: "Ann's chat isn't open. Open it to cite this part." with a primary "Open Ann's chat". What was cited, or a form's answer, is said in a line over the page's top edge (a status region always in the panel, on `popover` with `shadow-md`; it wraps on a phone): "Added to Ann's next message.", with Show where the composer is out of sight (a sheet, Full screen), gone by itself after 6 seconds; a form's answer that finds no chat is held, "Waiting for Ann's chat to open to add your answer." with Open and Discard, and goes when the chat mounts.
+
+**Size.** One width for the whole dock, 384px until dragged, 320px at least and never leaving the page under 400px; its left edge resizes it (drag, ←/→, Home/End), remembered per workspace with the open tabs and the active one. Full screen (Files, Artifacts) covers the page column, the rail staying; Esc anywhere in the dock leaves it.
+
+**Narrow.** Below 960px of frame (the page and the dock together), and on a phone, the dock is a sheet from the right whose head is the tab strip; the page head's button opens it.
+
+**Folded.** The page head's outer edge holds the dock's button: the icon, and the ask count on the warn triplet while questions wait. A new ask moves nothing: it counts on the Brief's tab and on that button.
+
+**Motion.** Unfolding, the dock slides in over the page's edge (240ms, `--ease-move`; 150ms out) and docks, the page narrowing once at rest. A tab switch fades its body in (150ms); nothing slides.
+
+### Brief
+
+The Brief is the right dock's resident tab: what the main session needs from the user and what they should keep in mind. The main session's questions wait here alone; the chat carries no strip above it. Its second row names the main session and, off its chat, links to it. Under it come the question band (while one waits), then Keep in mind.
+
+**Question band.** While the main session waits on an answer, a card (border, 8px radius) sits under the column's title row, above Keep in mind's list: the question icon in warn, "<main session> waits on N answers" (12px semibold), and an "oldest 3h" tag in the warn soft tone, over a faint rule. One row per question follows, oldest first, parted by faint rules: the question on up to two lines (whole in its title), the whole row opening its ask; under it its age (11px tabular, warn and semibold past a day) and "Answer", or its one-tap answers as extra-small outline buttons; a quiet × dismisses it unanswered. Past about four rows the list scrolls inside the card (352px at most), "N before" and "N more" chips showing only while rows are hidden at that end, a tap scrolling by a screenful. From two questions on, a last line offers Dismiss all, which asks once ("End all N unanswered?") before it ends them.
+
+**Keep in mind.** One list of the main session's pins, notes and documents together, under the column's title row (and the question band while one waits), the most urgent level first, then the newest. A note is a card (below); a document's title is medium weight with its file name in 11px mono below (the whole path in its title), and the row opens the file. While both kinds are pinned, a one-line small outline toggle group above the list (All N, Notes N, Documents N) narrows it to one kind. Cards are parted by 4px, not rules. With nothing pinned, one line says what will appear and how it gets there.
+
+**A note is a card.** Each note, document and artifact is one 8px-radius bordered card, 4px from the next, so the list reads as a stack of things to scan and peel off. A note's head is two lines: its title (plain selectable text, two lines at most, whole in its tooltip) beside the done check (ghost, always last and never shrinking), then under the title the **ID chip**, the level, how it ends and **Cite**. Only the chevron toggles the body (`aria-expanded`, `aria-controls`); the title never does. A note with nothing to open has no chevron. A CRITICAL note and one pinned in the last 90 seconds start open (the latter holds a 2px ring for 5 seconds, none under reduced motion's movement), the others collapsed; a choice made by hand is kept for the session. The body is the Markdown (code spans stay whole up to a line, then wrap anywhere), the command as a copyable block with a labelled Copy, links as short chips (host and last two path parts, the whole URL in the title) and "Pinned 2h ago".
+
+**ID chip.** The pin's id (`DJ`) in 12px mono on a bordered chip; one press copies it and the chip says "Copied" for 1.5 seconds. It is the handle the owner cites in chat.
+
+**Level.** A four-bar gauge (4 bars critical, 3 high, 2 medium, 1 low, a dash for none) and its word, so colour is never the only signal. Only critical and high carry a tone: the card takes the danger or warn soft fill and border and the ID chip its border; the others stay on the neutral card.
+
+**Ends.** "Clears when" (sr-only) beside its icon (a pull request, a ticket, a todo) and what ends the note, else the expiry: muted while more than a day away, foreground inside a day with a timer icon, warn and semibold inside an hour, "expired" once past. A note that never ends says nothing.
+
+**Cite is never disabled.** With the main session's chat on screen it puts the note in the composer and reads "Cited" while it waits there. On any other page it keeps the citation (`DockApi.queueCite`) and goes to the main session's chat (`/`), which takes the waiting citations into its composer as it mounts.
+
+**Long lists.** The first five notes and documents show, then "Show N more" opens the rest in place; the section heading carries the total. An empty list says what appears here.
+
+### Merge queue
+
+The merge queue is a list page: every pull request of every lane in one table, grouped by default by where it stands (Needs you, Merging, Testing, In line, Rebasing, each reason it waits, and Merged, folded), the chain's rows in place order.
+
+- **State cell:** the gate badge, or what the row waits on. There is no place column: the order is the sort, and the row's panel says the place.
+- **Row panel:** a row is a link (`?pr=repo#pr`) opening its panel docked beside the table, like a side peek: no overlay, the table stays live, another row swaps the panel, and the open row is drawn current. The panel says the row's place, why it stands there, its gate runs and the user's order actions. Back or Escape closes it. On a phone the panel is the page, with a back arrow.
+- **Lanes down:** a lane whose gates are down says so in the danger triplet above the table.
+
+# Code rules
+
+## No `unsafe`
+
+Our Rust code has no `unsafe`: the workspace lint `unsafe_code` is `forbid` (root `Cargo.toml`, `[workspace.lints.rust]`), and OS calls go through crates with safe APIs (rustix, sysinfo, security-framework).

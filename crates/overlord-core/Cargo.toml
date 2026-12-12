@@ -1,0 +1,46 @@
+[package]
+name = "overlord-core"
+description = "The ports of src/core: the command tree (clap), env, errors, json, state dir, clock, exec, version"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+# The async parts (Clock::sleep, Exec::run_async, poll_until, the HTTP client, the RPC line reader): off, the crate runs without tokio, as
+# `overlord guard check` must (layer 09).
+rt = ["dep:tokio", "dep:tokio-util", "dep:futures-core", "dep:reqwest", "dep:url"]
+# `From<rusqlite::Error> for Error`, for overlord-db and its callers.
+sqlite = ["dep:rusqlite"]
+
+[dependencies]
+serde.workspace = true
+utoipa.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+rustix.workspace = true
+regex.workspace = true
+fancy-regex.workspace = true
+brush-parser.workspace = true
+minijinja.workspace = true
+toml = "1"
+clap.workspace = true
+shlex.workspace = true
+ryu-js.workspace = true
+http.workspace = true
+overlord-node-proto.workspace = true
+rusqlite = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tokio-util = { workspace = true, optional = true }
+futures-core = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

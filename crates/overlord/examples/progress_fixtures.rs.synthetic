@@ -1,0 +1,1 @@
+A generator, not data: it captures nothing itself. The fixtures it writes from a copy of a live state.db go to target/progress-calibration/ and stay out of the repository; the committed set is docs/reports/progress-calibration/fixtures.json (synthetic).

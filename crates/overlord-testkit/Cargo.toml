@@ -1,0 +1,19 @@
+[package]
+name = "overlord-testkit"
+description = "What overlord's unit tests share: the test world, its sealed in-process network and the fakes of its peers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+overlord-core.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+# The fakes' answers (`http::Request` in, `http::Response` out) and their delays.
+http.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

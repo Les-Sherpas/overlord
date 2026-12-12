@@ -1,0 +1,1287 @@
+[
+  {
+    "overlord": "GET /api/todos",
+    "vigie": "GET /v1/todos",
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "id": "x",
+          "title": "x",
+          "text": "x",
+          "source": "x",
+          "sources": [
+            {
+              "channel": "x",
+              "msg_id": "x",
+              "permalink": "x",
+              "sender": "x",
+              "msg_ts": 1.5,
+              "chat": "x"
+            }
+          ],
+          "subjects": [
+            "x"
+          ],
+          "tickets": [
+            {
+              "workspace": "x",
+              "slug": "x",
+              "closed": true
+            }
+          ],
+          "state": "new",
+          "level": "CRITICAL",
+          "postponed_until": 1.5,
+          "note": "x",
+          "recorded_by": "x",
+          "created_ts": 1.5,
+          "state_ts": 1.5,
+          "seen_ts": 1.5,
+          "channel": "x",
+          "cited_ts": 1.5,
+          "band": "needs",
+          "unseen": true,
+          "followups": [
+            {
+              "id": 1,
+              "todo_id": "x",
+              "kind": "decision",
+              "target": {
+                "channel": "x",
+                "msg_id": "x",
+                "permalink": "x",
+                "sender": "x",
+                "msg_ts": 1.5,
+                "chat": "x"
+              },
+              "decision": {
+                "question": "x",
+                "yes": "x",
+                "no": "x"
+              },
+              "calendar": {
+                "op": "create",
+                "calendar": "work",
+                "event": {
+                  "title": "x",
+                  "start": "x",
+                  "end": "x",
+                  "timezone": "x",
+                  "attendees": [],
+                  "location": "x",
+                  "description": "x"
+                },
+                "match": {
+                  "title": "x",
+                  "start": "x"
+                }
+              },
+              "commitment": {
+                "ask": "x",
+                "deadline": "x",
+                "language": "fr",
+                "origin": "asked",
+                "to": "x",
+                "due": "x"
+              },
+              "state": "open",
+              "answer": "yes",
+              "draft": "x",
+              "comment": "x",
+              "event_id": "x",
+              "current": {
+                "key": null
+              },
+              "scout": "x",
+              "dispatched_ts": 1.5,
+              "result": {
+                "key": null
+              },
+              "error": "x",
+              "created_ts": 1.5,
+              "updated_ts": 1.5
+            }
+          ],
+          "commitment": "asked",
+          "due_ts": 1.5
+        }
+      ],
+      "total": 1,
+      "counts": {
+        "band": {
+          "key": 1
+        },
+        "age": {
+          "key": 1
+        },
+        "source": {
+          "key": 1
+        },
+        "level": {
+          "key": 1
+        },
+        "state": {
+          "key": 1
+        },
+        "commitment": {
+          "key": 1
+        }
+      },
+      "summary": {
+        "bands": {
+          "key": 1
+        },
+        "unseen_needs": 1
+      },
+      "next_cursor": null
+    }
+  },
+  {
+    "overlord": "GET /api/todos/ids",
+    "vigie": "GET /v1/todos/ids",
+    "status": 200,
+    "body": [
+      {
+        "id": "x",
+        "state": "new",
+        "postponed_until": 1.5,
+        "level": "CRITICAL"
+      }
+    ]
+  },
+  {
+    "overlord": "GET /api/todos/{id}",
+    "vigie": "GET /v1/todos/{id}",
+    "status": 200,
+    "body": {
+      "id": "x",
+      "title": "x",
+      "text": "x",
+      "source": "x",
+      "sources": [
+        {
+          "channel": "x",
+          "msg_id": "x",
+          "permalink": "x",
+          "sender": "x",
+          "msg_ts": 1.5,
+          "chat": "x"
+        }
+      ],
+      "subjects": [
+        "x"
+      ],
+      "tickets": [
+        {
+          "workspace": "x",
+          "slug": "x",
+          "closed": true
+        }
+      ],
+      "state": "new",
+      "level": "CRITICAL",
+      "postponed_until": 1.5,
+      "note": "x",
+      "recorded_by": "x",
+      "created_ts": 1.5,
+      "state_ts": 1.5,
+      "seen_ts": 1.5,
+      "channel": "x",
+      "cited_ts": 1.5,
+      "band": "needs",
+      "unseen": true,
+      "followups": [
+        {
+          "id": 1,
+          "todo_id": "x",
+          "kind": "decision",
+          "target": {
+            "channel": "x",
+            "msg_id": "x",
+            "permalink": "x",
+            "sender": "x",
+            "msg_ts": 1.5,
+            "chat": "x"
+          },
+          "decision": {
+            "question": "x",
+            "yes": "x",
+            "no": "x"
+          },
+          "calendar": {
+            "op": "create",
+            "calendar": "work",
+            "event": {
+              "title": "x",
+              "start": "x",
+              "end": "x",
+              "timezone": "x",
+              "attendees": [
+                "x"
+              ],
+              "location": "x",
+              "description": "x"
+            },
+            "match": {
+              "title": "x",
+              "start": "x"
+            }
+          },
+          "commitment": {
+            "ask": "x",
+            "deadline": "x",
+            "language": "fr",
+            "origin": "asked",
+            "to": "x",
+            "due": "x"
+          },
+          "state": "open",
+          "answer": "yes",
+          "draft": "x",
+          "comment": "x",
+          "event_id": "x",
+          "current": {
+            "key": null
+          },
+          "scout": "x",
+          "dispatched_ts": 1.5,
+          "result": {
+            "key": null
+          },
+          "error": "x",
+          "created_ts": 1.5,
+          "updated_ts": 1.5
+        }
+      ],
+      "commitment": "asked",
+      "due_ts": 1.5
+    }
+  },
+  {
+    "overlord": "POST /api/todos/send",
+    "vigie": "POST /v1/todos",
+    "status": 200,
+    "body": {
+      "id": "x",
+      "title": "x",
+      "text": "x",
+      "source": "x",
+      "sources": [
+        {
+          "channel": "x",
+          "msg_id": "x",
+          "permalink": "x",
+          "sender": "x",
+          "msg_ts": 1.5,
+          "chat": "x"
+        }
+      ],
+      "subjects": [
+        "x"
+      ],
+      "tickets": [
+        {
+          "workspace": "x",
+          "slug": "x",
+          "closed": true
+        }
+      ],
+      "state": "new",
+      "level": "CRITICAL",
+      "postponed_until": 1.5,
+      "note": "x",
+      "recorded_by": "x",
+      "created_ts": 1.5,
+      "state_ts": 1.5,
+      "seen_ts": 1.5,
+      "channel": "x",
+      "cited_ts": 1.5,
+      "band": "needs",
+      "unseen": true,
+      "commitment": "asked",
+      "due_ts": 1.5
+    }
+  },
+  {
+    "overlord": "POST /api/todos/{id}/state",
+    "vigie": "POST /v1/todos/{id}/state",
+    "status": 200,
+    "body": {
+      "id": "x",
+      "title": "x",
+      "text": "x",
+      "source": "x",
+      "sources": [
+        {
+          "channel": "x",
+          "msg_id": "x",
+          "permalink": "x",
+          "sender": "x",
+          "msg_ts": 1.5,
+          "chat": "x"
+        }
+      ],
+      "subjects": [
+        "x"
+      ],
+      "tickets": [
+        {
+          "workspace": "x",
+          "slug": "x",
+          "closed": true
+        }
+      ],
+      "state": "new",
+      "level": "CRITICAL",
+      "postponed_until": 1.5,
+      "note": "x",
+      "recorded_by": "x",
+      "created_ts": 1.5,
+      "state_ts": 1.5,
+      "seen_ts": 1.5,
+      "channel": "x",
+      "cited_ts": 1.5,
+      "band": "needs",
+      "unseen": true,
+      "commitment": "asked",
+      "due_ts": 1.5
+    }
+  },
+  {
+    "overlord": "POST /api/todos/{id}/level",
+    "vigie": "POST /v1/todos/{id}/level",
+    "status": 200,
+    "body": {
+      "id": "x",
+      "title": "x",
+      "text": "x",
+      "source": "x",
+      "sources": [
+        {
+          "channel": "x",
+          "msg_id": "x",
+          "permalink": "x",
+          "sender": "x",
+          "msg_ts": 1.5,
+          "chat": "x"
+        }
+      ],
+      "subjects": [
+        "x"
+      ],
+      "tickets": [
+        {
+          "workspace": "x",
+          "slug": "x",
+          "closed": true
+        }
+      ],
+      "state": "new",
+      "level": "CRITICAL",
+      "postponed_until": 1.5,
+      "note": "x",
+      "recorded_by": "x",
+      "created_ts": 1.5,
+      "state_ts": 1.5,
+      "seen_ts": 1.5,
+      "channel": "x",
+      "cited_ts": 1.5,
+      "band": "needs",
+      "unseen": true,
+      "commitment": "asked",
+      "due_ts": 1.5
+    }
+  },
+  {
+    "overlord": "POST /api/todos/{id}/postpone",
+    "vigie": "POST /v1/todos/{id}/postpone",
+    "status": 200,
+    "body": {
+      "id": "x",
+      "title": "x",
+      "text": "x",
+      "source": "x",
+      "sources": [
+        {
+          "channel": "x",
+          "msg_id": "x",
+          "permalink": "x",
+          "sender": "x",
+          "msg_ts": 1.5,
+          "chat": "x"
+        }
+      ],
+      "subjects": [
+        "x"
+      ],
+      "tickets": [
+        {
+          "workspace": "x",
+          "slug": "x",
+          "closed": true
+        }
+      ],
+      "state": "new",
+      "level": "CRITICAL",
+      "postponed_until": 1.5,
+      "note": "x",
+      "recorded_by": "x",
+      "created_ts": 1.5,
+      "state_ts": 1.5,
+      "seen_ts": 1.5,
+      "channel": "x",
+      "cited_ts": 1.5,
+      "band": "needs",
+      "unseen": true,
+      "commitment": "asked",
+      "due_ts": 1.5
+    }
+  },
+  {
+    "overlord": "POST /api/todos/{id}/undo",
+    "vigie": "POST /v1/todos/{id}/undo",
+    "status": 200,
+    "body": {
+      "id": "x",
+      "title": "x",
+      "text": "x",
+      "source": "x",
+      "sources": [
+        {
+          "channel": "x",
+          "msg_id": "x",
+          "permalink": "x",
+          "sender": "x",
+          "msg_ts": 1.5,
+          "chat": "x"
+        }
+      ],
+      "subjects": [
+        "x"
+      ],
+      "tickets": [
+        {
+          "workspace": "x",
+          "slug": "x",
+          "closed": true
+        }
+      ],
+      "state": "new",
+      "level": "CRITICAL",
+      "postponed_until": 1.5,
+      "note": "x",
+      "recorded_by": "x",
+      "created_ts": 1.5,
+      "state_ts": 1.5,
+      "seen_ts": 1.5,
+      "channel": "x",
+      "cited_ts": 1.5,
+      "band": "needs",
+      "unseen": true,
+      "commitment": "asked",
+      "due_ts": 1.5
+    }
+  },
+  {
+    "overlord": "POST /api/todos/seen",
+    "vigie": "POST /v1/todos/seen",
+    "status": 200,
+    "body": {
+      "seen": 1.5
+    }
+  },
+  {
+    "overlord": "POST /api/followups/{id}/draft",
+    "vigie": "POST /v1/followups/{id}/draft",
+    "status": 200,
+    "body": {
+      "followup": {
+        "id": 1,
+        "todo_id": "x",
+        "kind": "decision",
+        "target": {
+          "channel": "x",
+          "msg_id": "x",
+          "permalink": "x",
+          "sender": "x",
+          "msg_ts": 1.5,
+          "chat": "x"
+        },
+        "decision": {
+          "question": "x",
+          "yes": "x",
+          "no": "x"
+        },
+        "calendar": {
+          "op": "create",
+          "calendar": "work",
+          "event": {
+            "title": "x",
+            "start": "x",
+            "end": "x",
+            "timezone": "x",
+            "attendees": [
+              "x"
+            ],
+            "location": "x",
+            "description": "x"
+          },
+          "match": {
+            "title": "x",
+            "start": "x"
+          }
+        },
+        "commitment": {
+          "ask": "x",
+          "deadline": "x",
+          "language": "fr",
+          "origin": "asked",
+          "to": "x",
+          "due": "x"
+        },
+        "state": "open",
+        "answer": "yes",
+        "draft": "x",
+        "comment": "x",
+        "event_id": "x",
+        "current": {
+          "key": null
+        },
+        "scout": "x",
+        "dispatched_ts": 1.5,
+        "result": {
+          "key": null
+        },
+        "error": "x",
+        "created_ts": 1.5,
+        "updated_ts": 1.5
+      },
+      "target": {
+        "channel": "x",
+        "msg_id": "x",
+        "recipient": "x"
+      }
+    }
+  },
+  {
+    "overlord": "POST /api/followups/{id}/send",
+    "vigie": "POST /v1/followups/{id}/send",
+    "status": 200,
+    "body": {
+      "followup": {
+        "id": 1,
+        "todo_id": "x",
+        "kind": "decision",
+        "target": {
+          "channel": "x",
+          "msg_id": "x",
+          "permalink": "x",
+          "sender": "x",
+          "msg_ts": 1.5,
+          "chat": "x"
+        },
+        "decision": {
+          "question": "x",
+          "yes": "x",
+          "no": "x"
+        },
+        "calendar": {
+          "op": "create",
+          "calendar": "work",
+          "event": {
+            "title": "x",
+            "start": "x",
+            "end": "x",
+            "timezone": "x",
+            "attendees": [
+              "x"
+            ],
+            "location": "x",
+            "description": "x"
+          },
+          "match": {
+            "title": "x",
+            "start": "x"
+          }
+        },
+        "commitment": {
+          "ask": "x",
+          "deadline": "x",
+          "language": "fr",
+          "origin": "asked",
+          "to": "x",
+          "due": "x"
+        },
+        "state": "open",
+        "answer": "yes",
+        "draft": "x",
+        "comment": "x",
+        "event_id": "x",
+        "current": {
+          "key": null
+        },
+        "scout": "x",
+        "dispatched_ts": 1.5,
+        "result": {
+          "key": null
+        },
+        "error": "x",
+        "created_ts": 1.5,
+        "updated_ts": 1.5
+      },
+      "todo_state": "x",
+      "body": "x",
+      "reason": "x"
+    }
+  },
+  {
+    "overlord": "POST /api/followups/{id}/accept",
+    "vigie": "POST /v1/followups/{id}/accept",
+    "status": 200,
+    "body": {
+      "followup": {
+        "id": 1,
+        "todo_id": "x",
+        "kind": "decision",
+        "target": {
+          "channel": "x",
+          "msg_id": "x",
+          "permalink": "x",
+          "sender": "x",
+          "msg_ts": 1.5,
+          "chat": "x"
+        },
+        "decision": {
+          "question": "x",
+          "yes": "x",
+          "no": "x"
+        },
+        "calendar": {
+          "op": "create",
+          "calendar": "work",
+          "event": {
+            "title": "x",
+            "start": "x",
+            "end": "x",
+            "timezone": "x",
+            "attendees": [
+              "x"
+            ],
+            "location": "x",
+            "description": "x"
+          },
+          "match": {
+            "title": "x",
+            "start": "x"
+          }
+        },
+        "commitment": {
+          "ask": "x",
+          "deadline": "x",
+          "language": "fr",
+          "origin": "asked",
+          "to": "x",
+          "due": "x"
+        },
+        "state": "open",
+        "answer": "yes",
+        "draft": "x",
+        "comment": "x",
+        "event_id": "x",
+        "current": {
+          "key": null
+        },
+        "scout": "x",
+        "dispatched_ts": 1.5,
+        "result": {
+          "key": null
+        },
+        "error": "x",
+        "created_ts": 1.5,
+        "updated_ts": 1.5
+      },
+      "todo_state": "x",
+      "body": "x",
+      "reason": "x"
+    }
+  },
+  {
+    "overlord": "POST /api/followups/{id}/lookup",
+    "vigie": "POST /v1/followups/{id}/lookup",
+    "status": 200,
+    "body": {
+      "id": 1,
+      "todo_id": "x",
+      "kind": "decision",
+      "target": {
+        "channel": "x",
+        "msg_id": "x",
+        "permalink": "x",
+        "sender": "x",
+        "msg_ts": 1.5,
+        "chat": "x"
+      },
+      "decision": {
+        "question": "x",
+        "yes": "x",
+        "no": "x"
+      },
+      "calendar": {
+        "op": "create",
+        "calendar": "work",
+        "event": {
+          "title": "x",
+          "start": "x",
+          "end": "x",
+          "timezone": "x",
+          "attendees": [
+            "x"
+          ],
+          "location": "x",
+          "description": "x"
+        },
+        "match": {
+          "title": "x",
+          "start": "x"
+        }
+      },
+      "commitment": {
+        "ask": "x",
+        "deadline": "x",
+        "language": "fr",
+        "origin": "asked",
+        "to": "x",
+        "due": "x"
+      },
+      "state": "open",
+      "answer": "yes",
+      "draft": "x",
+      "comment": "x",
+      "event_id": "x",
+      "current": {
+        "key": null
+      },
+      "scout": "x",
+      "dispatched_ts": 1.5,
+      "result": {
+        "key": null
+      },
+      "error": "x",
+      "created_ts": 1.5,
+      "updated_ts": 1.5
+    }
+  },
+  {
+    "overlord": "POST /api/followups/{id}/apply",
+    "vigie": "POST /v1/followups/{id}/apply",
+    "status": 200,
+    "body": {
+      "id": 1,
+      "todo_id": "x",
+      "kind": "decision",
+      "target": {
+        "channel": "x",
+        "msg_id": "x",
+        "permalink": "x",
+        "sender": "x",
+        "msg_ts": 1.5,
+        "chat": "x"
+      },
+      "decision": {
+        "question": "x",
+        "yes": "x",
+        "no": "x"
+      },
+      "calendar": {
+        "op": "create",
+        "calendar": "work",
+        "event": {
+          "title": "x",
+          "start": "x",
+          "end": "x",
+          "timezone": "x",
+          "attendees": [
+            "x"
+          ],
+          "location": "x",
+          "description": "x"
+        },
+        "match": {
+          "title": "x",
+          "start": "x"
+        }
+      },
+      "commitment": {
+        "ask": "x",
+        "deadline": "x",
+        "language": "fr",
+        "origin": "asked",
+        "to": "x",
+        "due": "x"
+      },
+      "state": "open",
+      "answer": "yes",
+      "draft": "x",
+      "comment": "x",
+      "event_id": "x",
+      "current": {
+        "key": null
+      },
+      "scout": "x",
+      "dispatched_ts": 1.5,
+      "result": {
+        "key": null
+      },
+      "error": "x",
+      "created_ts": 1.5,
+      "updated_ts": 1.5
+    }
+  },
+  {
+    "overlord": "POST /api/followups/{id}/dismiss",
+    "vigie": "POST /v1/followups/{id}/dismiss",
+    "status": 200,
+    "body": {
+      "id": 1,
+      "todo_id": "x",
+      "kind": "decision",
+      "target": {
+        "channel": "x",
+        "msg_id": "x",
+        "permalink": "x",
+        "sender": "x",
+        "msg_ts": 1.5,
+        "chat": "x"
+      },
+      "decision": {
+        "question": "x",
+        "yes": "x",
+        "no": "x"
+      },
+      "calendar": {
+        "op": "create",
+        "calendar": "work",
+        "event": {
+          "title": "x",
+          "start": "x",
+          "end": "x",
+          "timezone": "x",
+          "attendees": [
+            "x"
+          ],
+          "location": "x",
+          "description": "x"
+        },
+        "match": {
+          "title": "x",
+          "start": "x"
+        }
+      },
+      "commitment": {
+        "ask": "x",
+        "deadline": "x",
+        "language": "fr",
+        "origin": "asked",
+        "to": "x",
+        "due": "x"
+      },
+      "state": "open",
+      "answer": "yes",
+      "draft": "x",
+      "comment": "x",
+      "event_id": "x",
+      "current": {
+        "key": null
+      },
+      "scout": "x",
+      "dispatched_ts": 1.5,
+      "result": {
+        "key": null
+      },
+      "error": "x",
+      "created_ts": 1.5,
+      "updated_ts": 1.5
+    }
+  },
+  {
+    "overlord": "GET /api/sources/icons",
+    "vigie": "GET /v1/sources/icons",
+    "status": 200,
+    "body": {
+      "icons": [
+        {
+          "source": "slack",
+          "url": "x"
+        }
+      ]
+    }
+  },
+  {
+    "overlord": "PUT /api/sources/{source}/icon",
+    "vigie": "PUT /v1/sources/{source}/icon",
+    "status": 200,
+    "body": {
+      "source": "slack",
+      "url": "x"
+    }
+  },
+  {
+    "overlord": "DELETE /api/sources/{source}/icon",
+    "vigie": "DELETE /v1/sources/{source}/icon",
+    "status": 200,
+    "body": {
+      "source": "slack",
+      "url": null
+    }
+  },
+  {
+    "overlord": "PUT /api/settings/{id}",
+    "vigie": "PUT /v1/settings/{id}",
+    "status": 200,
+    "body": {
+      "id": "x",
+      "section": "Models",
+      "label": "x",
+      "value": "x",
+      "source": "x",
+      "applies": "live",
+      "note": "x",
+      "set": [
+        "x"
+      ],
+      "direct": true,
+      "draft": "x",
+      "warning": "x",
+      "control": {
+        "k": "switch"
+      },
+      "default": "x",
+      "unset": [
+        "x"
+      ],
+      "when": {
+        "id": "x",
+        "is": "x"
+      },
+      "env": {
+        "name": "x",
+        "mode": "fallback"
+      },
+      "toggle": {
+        "enabled": true,
+        "on": [
+          "x"
+        ],
+        "off": [
+          "x"
+        ]
+      },
+      "secret": true,
+      "sealed": {
+        "scope": "perso",
+        "stored": true,
+        "hint": "x",
+        "setTs": 1.5,
+        "rotatedTs": 1.5,
+        "rotatedBy": "x",
+        "lastReadTs": 1.5,
+        "usedBy": [
+          {
+            "consumer": "x",
+            "via": "header",
+            "applies": "live",
+            "note": "x",
+            "active": true
+          }
+        ],
+        "scopeWide": [
+          "x"
+        ],
+        "refs": true
+      },
+      "key": {
+        "path": "x",
+        "recipient": "x",
+        "state": "ok",
+        "add": [
+          "x"
+        ]
+      },
+      "stdinSet": [
+        "x"
+      ],
+      "remove": [
+        "x"
+      ],
+      "history": [
+        "x"
+      ],
+      "tab": "sessions",
+      "changed": true,
+      "visible": true,
+      "prompt": {
+        "overridden": true,
+        "defaultChanged": true,
+        "kind": "text",
+        "placeholders": [
+          {
+            "name": "x",
+            "what": "x"
+          }
+        ],
+        "words": [
+          "x"
+        ],
+        "required": [
+          "x"
+        ],
+        "setTs": 1
+      },
+      "channel": "x"
+    }
+  },
+  {
+    "overlord": "DELETE /api/settings/{id}",
+    "vigie": "DELETE /v1/settings/{id}",
+    "status": 200,
+    "body": {
+      "id": "x",
+      "section": "Models",
+      "label": "x",
+      "value": "x",
+      "source": "x",
+      "applies": "live",
+      "note": "x",
+      "set": [
+        "x"
+      ],
+      "direct": true,
+      "draft": "x",
+      "warning": "x",
+      "control": {
+        "k": "switch"
+      },
+      "default": "x",
+      "unset": [
+        "x"
+      ],
+      "when": {
+        "id": "x",
+        "is": "x"
+      },
+      "env": {
+        "name": "x",
+        "mode": "fallback"
+      },
+      "toggle": {
+        "enabled": true,
+        "on": [
+          "x"
+        ],
+        "off": [
+          "x"
+        ]
+      },
+      "secret": true,
+      "sealed": {
+        "scope": "perso",
+        "stored": true,
+        "hint": "x",
+        "setTs": 1.5,
+        "rotatedTs": 1.5,
+        "rotatedBy": "x",
+        "lastReadTs": 1.5,
+        "usedBy": [
+          {
+            "consumer": "x",
+            "via": "header",
+            "applies": "live",
+            "note": "x",
+            "active": true
+          }
+        ],
+        "scopeWide": [
+          "x"
+        ],
+        "refs": true
+      },
+      "key": {
+        "path": "x",
+        "recipient": "x",
+        "state": "ok",
+        "add": [
+          "x"
+        ]
+      },
+      "stdinSet": [
+        "x"
+      ],
+      "remove": [
+        "x"
+      ],
+      "history": [
+        "x"
+      ],
+      "tab": "sessions",
+      "changed": true,
+      "visible": true,
+      "prompt": {
+        "overridden": true,
+        "defaultChanged": true,
+        "kind": "text",
+        "placeholders": [
+          {
+            "name": "x",
+            "what": "x"
+          }
+        ],
+        "words": [
+          "x"
+        ],
+        "required": [
+          "x"
+        ],
+        "setTs": 1
+      },
+      "channel": "x"
+    }
+  },
+  {
+    "overlord": "POST /api/settings/{id}/remove",
+    "vigie": "POST /v1/settings/{id}/remove",
+    "status": 200,
+    "body": {
+      "removed": "x"
+    }
+  },
+  {
+    "overlord": "GET /api/settings/allowlists/{source}",
+    "vigie": "GET /v1/allowlists/{source}",
+    "status": 200,
+    "body": {
+      "available": [
+        {
+          "id": "x",
+          "label": "x"
+        }
+      ],
+      "error": "x",
+      "selected": [
+        {
+          "id": "x",
+          "label": "x"
+        }
+      ]
+    }
+  },
+  {
+    "overlord": "GET /api/settings",
+    "vigie": "GET /v1/settings",
+    "status": 200,
+    "body": [
+      {
+        "id": "x",
+        "section": "Models",
+        "label": "x",
+        "value": "x",
+        "source": "x",
+        "applies": "live",
+        "note": "x",
+        "set": [
+          "x"
+        ],
+        "direct": true,
+        "draft": "x",
+        "warning": "x",
+        "control": {
+          "k": "switch"
+        },
+        "default": "x",
+        "unset": [
+          "x"
+        ],
+        "when": {
+          "id": "x",
+          "is": "x"
+        },
+        "env": {
+          "name": "x",
+          "mode": "fallback"
+        },
+        "toggle": {
+          "enabled": true,
+          "on": [
+            "x"
+          ],
+          "off": [
+            "x"
+          ]
+        },
+        "secret": true,
+        "sealed": {
+          "scope": "perso",
+          "stored": true,
+          "hint": "x",
+          "setTs": 1.5,
+          "rotatedTs": 1.5,
+          "rotatedBy": "x",
+          "lastReadTs": 1.5,
+          "usedBy": [
+            {
+              "consumer": "x",
+              "via": "header",
+              "applies": "live",
+              "note": "x",
+              "active": true
+            }
+          ],
+          "scopeWide": [
+            "x"
+          ],
+          "refs": true
+        },
+        "key": {
+          "path": "x",
+          "recipient": "x",
+          "state": "ok",
+          "add": [
+            "x"
+          ]
+        },
+        "stdinSet": [
+          "x"
+        ],
+        "remove": [
+          "x"
+        ],
+        "history": [
+          "x"
+        ],
+        "tab": "sessions",
+        "changed": true,
+        "visible": true,
+        "prompt": {
+          "overridden": true,
+          "defaultChanged": true,
+          "kind": "text",
+          "placeholders": [
+            {
+              "name": "x",
+              "what": "x"
+            }
+          ],
+          "words": [
+            "x"
+          ],
+          "required": [
+            "x"
+          ],
+          "setTs": 1
+        },
+        "channel": "x"
+      }
+    ],
+    "within": "rows"
+  }
+]

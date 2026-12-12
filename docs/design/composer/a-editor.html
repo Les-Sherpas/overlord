@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Proposal A · The editor — composer redesign</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="base.css">
+<style>
+/* ===== Proposal A: the editor. One quiet line until you type; modes are chips, doors are popovers. ===== */
+
+.room { position: relative; width: min(calc(var(--measure) + 3rem), 100%); margin: 0 auto; container-type: inline-size; }
+
+/* -- queue: a slim stack above the box, one line per message -- */
+.a-queue { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.a-q {
+  display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 1px 2px 1px 8px;
+  border: 1px solid var(--border-faint); border-radius: 8px;
+  background: color-mix(in srgb, var(--muted) 40%, var(--card));
+  font-size: 13px; animation: qin var(--motion-duration) var(--ease-out) both;
+}
+@keyframes qin { from { opacity: 0; transform: translateY(4px); } }
+.a-q .who { display: inline-flex; align-items: center; gap: 5px; flex: none; font-size: 11px; font-weight: 500; color: var(--muted-foreground); }
+.a-q .who .ic { width: 13px; height: 13px; }
+.a-q .who.steer { color: var(--accent-foreground); }
+.a-q .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a-q .acts { display: flex; gap: 0; flex: none; opacity: 0; transition: opacity var(--motion-fast) var(--ease-out); }
+.a-q:hover .acts, .a-q:focus-within .acts { opacity: 1; }
+.a-q .acts .iconbtn { width: 26px; height: 26px; }
+.a-q.more { border-style: dashed; color: var(--muted-foreground); font-size: 12px; }
+.a-q.more .txt { color: var(--muted-foreground); }
+
+/* -- the box -- */
+.a-box {
+  border: 1px solid var(--border); border-radius: 12px; background: var(--card);
+  box-shadow: var(--elevation-1);
+  transition: border-color var(--motion-duration) var(--ease-out), box-shadow var(--motion-duration) var(--ease-out);
+}
+.a-box:focus-within { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 20%, transparent); }
+.a-box.error { border-color: var(--danger-border); }
+.a-att { display: flex; flex-direction: column; gap: 6px; padding: 10px 10px 0; }
+.thumbs { display: flex; flex-wrap: wrap; gap: 6px; }
+.thumbs .thumb { position: relative; width: 56px; height: 56px; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px color-mix(in srgb, var(--foreground) 12%, transparent); }
+.thumbs img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb .x { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; border-radius: 5px; background: var(--card); color: var(--foreground); display: grid; place-items: center; box-shadow: var(--elevation-1); }
+.thumb .x .ic { width: 11px; height: 11px; }
+.thumb .veil { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--card) 55%, transparent); color: var(--foreground); }
+.thumb.bad { box-shadow: 0 0 0 2px var(--danger-border); }
+.thumb.bad img { opacity: 0.55; }
+.thumb .retry { position: absolute; left: 4px; right: 4px; bottom: 4px; height: 20px; border-radius: 5px; background: var(--danger-soft); color: var(--destructive); font-size: 10px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 3px; }
+.thumb .retry .ic { width: 11px; height: 11px; }
+.files { display: flex; flex-wrap: wrap; gap: 6px; }
+.fchip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 4px 0 8px; border-radius: 6px; background: var(--muted); font-size: 12px; max-width: 100%; }
+.fchip .ic { width: 13px; height: 13px; color: var(--muted-foreground); }
+.fchip .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fchip .sz { color: var(--muted-foreground); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.fchip .x { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 4px; color: var(--muted-foreground); }
+.fchip .x:hover { background: var(--surface-3); }
+.fchip .x .ic { width: 12px; height: 12px; }
+
+.ed-wrap { position: relative; }
+.ed {
+  min-height: 44px; max-height: 240px; overflow-y: auto; padding: 11px 14px 2px;
+  font-size: var(--chat-text); line-height: var(--chat-leading); outline: none;
+  overflow-wrap: anywhere; white-space: pre-wrap;
+}
+.ed[data-placeholder]:empty::before { content: attr(data-placeholder); color: var(--subtle-foreground); pointer-events: none; }
+.ed .tchip { display: inline-flex; align-items: baseline; gap: 3px; margin: 0 1px; padding: 0 5px; border-radius: 5px; font-size: 0.92em; vertical-align: baseline; }
+.ed .tchip .ic { width: 0.78em; height: 0.78em; align-self: center; }
+.tchip { --fill: var(--muted); --ink: var(--muted-foreground); --edge: var(--border); }
+.tchip .ic { color: var(--ink); }
+.tchip-file, .tchip-folder { --fill: var(--muted); --ink: var(--muted-foreground); }
+.tchip-skill { --fill: var(--info-soft); --ink: var(--info); }
+.tchip-task { --fill: var(--accent); --ink: var(--accent-foreground); }
+.tchip-command { --fill: var(--muted); --ink: var(--foreground); font-family: var(--font-mono); font-size: 0.85em; }
+.tchip-missing { --fill: var(--warn-soft); --ink: var(--warn); }
+.ed-wrap .tchip { background: var(--fill); box-shadow: 0 0 0 1px var(--edge) inset; color: var(--ink); }
+
+/* -- the bar: doors left, intent + action right -- */
+.a-bar { display: flex; align-items: center; gap: 2px; padding: 3px 6px 6px 6px; }
+.a-bar .spring { flex: 1; min-width: 4px; }
+.tb {
+  display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 7px;
+  color: var(--muted-foreground); flex: none;
+  transition: background var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+}
+.tb:hover { background: var(--muted); color: var(--foreground); }
+.tb:disabled { opacity: 0.5; cursor: default; }
+.tb .ic { width: 17px; height: 17px; }
+.tb[aria-expanded="true"] { background: var(--muted); color: var(--foreground); }
+
+.a-model {
+  display: inline-flex; align-items: center; gap: 5px; height: 32px; max-width: 190px;
+  padding: 0 7px 0 8px; border-radius: 7px; font-size: 12px; color: var(--muted-foreground);
+}
+.a-model:hover { background: var(--muted); color: var(--foreground); }
+.a-model .ic { width: 14px; height: 14px; }
+.a-model .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a-model .ch { width: 12px; height: 12px; opacity: 0.7; }
+
+/* the intent chip: the only place the running turn is named, and it is always one click from flipping */
+.a-intent {
+  display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 6px 0 8px;
+  border-radius: 7px; font-size: 12px; font-weight: 500;
+  background: var(--accent); color: var(--accent-foreground); box-shadow: 0 0 0 1px var(--accent-border) inset;
+  margin-right: 6px; white-space: nowrap;
+}
+.a-intent:hover { background: color-mix(in srgb, var(--accent) 70%, var(--card)); }
+.a-intent .ic { width: 13px; height: 13px; }
+.a-intent .ch { width: 11px; height: 11px; opacity: 0.7; }
+.a-intent .n { display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 9999px; background: color-mix(in srgb, var(--accent-foreground) 14%, transparent); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.a-intent.queue { background: var(--muted); color: var(--foreground); box-shadow: 0 0 0 1px var(--border) inset; }
+.a-intent.queue .n { background: color-mix(in srgb, var(--foreground) 10%, transparent); }
+
+.a-stop {
+  width: 32px; height: 32px; border-radius: 7px; display: inline-grid; place-items: center;
+  background: var(--danger-soft); color: var(--destructive);
+  box-shadow: 0 0 0 1px var(--danger-border) inset; margin-right: 6px; flex: none;
+}
+.a-stop:hover { background: var(--danger-border); }
+.a-stop .ic { width: 13px; height: 13px; }
+.a-stop.armed { box-shadow: 0 0 0 3px color-mix(in srgb, var(--destructive) 28%, transparent), 0 0 0 1px var(--danger-border) inset; }
+
+.a-send {
+  display: inline-grid; place-items: center; width: 32px; height: 32px;
+  border-radius: 9999px; background: var(--primary); color: var(--primary-foreground);
+  flex: none; transition: background var(--motion-fast) var(--ease-out), opacity var(--motion-fast) var(--ease-out);
+}
+.a-send:hover { background: color-mix(in srgb, var(--primary) 88%, var(--foreground)); }
+.a-send:disabled { background: var(--muted); color: var(--subtle-foreground); cursor: default; }
+.a-send .ic { width: 16px; height: 16px; }
+.a-send.queue { background: var(--card); color: var(--foreground); box-shadow: 0 0 0 1px var(--border-strong) inset; }
+.a-send.queue:hover { background: var(--muted); }
+
+/* -- the line under the box: what Enter will do, and nothing else -- */
+.a-hint { display: flex; align-items: baseline; gap: 10px; padding: 0 4px; min-height: 18px; font-size: 12px; color: var(--muted-foreground); }
+.a-hint .now { color: var(--foreground); font-weight: 500; }
+.a-hint .now .ic { width: 12px; height: 12px; vertical-align: -1px; margin-right: 3px; }
+.a-hint .rest { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.a-hint kbd { font: 500 10.5px/1 var(--font-mono); padding: 2px 4px; border-radius: 3px; background: var(--muted); color: var(--muted-foreground); box-shadow: 0 0 0 1px var(--border-faint) inset; }
+.a-hint .why { color: var(--muted-foreground); }
+.a-hint .why .ic { width: 12px; height: 12px; vertical-align: -1px; margin-right: 4px; }
+.a-hint .err { color: var(--destructive); display: inline-flex; align-items: center; gap: 5px; }
+.a-hint .err .ic { width: 13px; height: 13px; }
+
+/* -- inline notices inside the box: sending, failure -- */
+.a-notice { display: flex; align-items: center; gap: 8px; padding: 8px 12px 0; font-size: 12px; color: var(--muted-foreground); }
+.a-notice .ic { width: 14px; height: 14px; }
+.a-notice .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a-notice.bad { color: var(--destructive); }
+.a-notice .btnxs { height: 24px; padding: 0 8px; border-radius: 5px; font-size: 12px; font-weight: 500; box-shadow: 0 0 0 1px var(--border) inset; background: var(--card); color: var(--foreground); }
+.a-notice .btnxs:hover { background: var(--muted); }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* -- popovers: one grammar, opening upward from the bar -- */
+.a-pop {
+  position: absolute; bottom: calc(100% - 46px); z-index: 20;
+  min-width: 260px; max-width: min(420px, 92cqi);
+  background: var(--popover); color: var(--popover-foreground);
+  border-radius: 10px; box-shadow: var(--elevation-2), 0 0 0 1px color-mix(in srgb, var(--foreground) 8%, transparent);
+  padding: 5px; animation: popin var(--motion-duration) var(--ease-out) both;
+}
+@keyframes popin { from { opacity: 0; transform: translateY(4px) scale(0.99); } }
+.a-pop.pop-model { bottom: calc(100% - 46px); left: 6px; width: min(340px, 100%); max-height: 340px; overflow-y: auto; }
+.a-pop.pop-attach { left: 6px; width: min(300px, 100%); }
+.a-pop.pop-more { left: 6px; width: min(280px, 100%); }
+.a-pop.pop-completion { left: 6px; width: min(420px, 100%); }
+.poph { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px 5px; font-size: 11px; font-weight: 600; letter-spacing: 0.025em; text-transform: uppercase; color: var(--muted-foreground); }
+.poph .keys { display: inline-flex; gap: 3px; }
+.poph kbd { font: 500 10px/1 var(--font-mono); padding: 2px 4px; border-radius: 3px; background: var(--muted); color: var(--muted-foreground); text-transform: none; letter-spacing: 0; }
+.pitem { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 5px 8px; border-radius: 6px; font-size: 13px; color: var(--foreground); }
+.pitem:hover, .pitem.hl { background: var(--accent); color: var(--accent-foreground); }
+.pitem .ic { width: 15px; height: 15px; color: var(--muted-foreground); flex: none; }
+.pitem.hl .ic { color: var(--accent-foreground); }
+.pitem .t { flex: none; }
+.pitem .d { margin-left: auto; font-size: 11px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pitem.hl .d { color: inherit; opacity: 0.8; }
+.psep { height: 1px; margin: 4px 6px; background: var(--border-faint); }
+.psearch { display: flex; align-items: center; gap: 7px; margin: 2px 4px 6px; height: 30px; padding: 0 8px; border-radius: 6px; box-shadow: 0 0 0 1px var(--border) inset; color: var(--subtle-foreground); font-size: 13px; }
+.psearch .ic { width: 14px; height: 14px; }
+.pmodel { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 6px 8px; border-radius: 6px; font-size: 13px; }
+.pmodel:hover, .pmodel.hl { background: var(--accent); color: var(--accent-foreground); }
+.pmodel .rf { font: 400 11px/1 var(--font-mono); color: var(--muted-foreground); }
+.pmodel .nt { margin-left: auto; font-size: 11px; color: var(--muted-foreground); }
+.pmodel .cur { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: var(--muted-foreground); }
+.pmodel .cur .ic { width: 11px; height: 11px; }
+.pthink { display: flex; align-items: center; gap: 8px; padding: 6px 8px; font-size: 13px; }
+.pseg { display: inline-flex; gap: 1px; margin-left: auto; padding: 2px; border-radius: 6px; background: var(--muted); }
+.pseg span { padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 500; color: var(--muted-foreground); }
+.pseg .on { background: var(--card); color: var(--foreground); box-shadow: var(--elevation-1); }
+
+/* -- narrow: one action, one hint, the rest behind the doors -- */
+@container (max-width: 430px) {
+  .room .a-model { max-width: 40px; padding: 0 6px; }
+  .room .a-model .nm, .room .a-model .ch { display: none; }
+  .a-hint .rest { display: none; }
+  .a-hint .now { display: inline-flex; align-items: center; }
+  .a-q .acts { opacity: 1; }
+  .a-intent .ct { max-width: 64px; overflow: hidden; text-overflow: ellipsis; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .a-q, .a-pop { animation: none; }
+  .a-box, .tb, .a-send { transition: none; }
+}
+</style>
+</head>
+<body>
+<div id="controls" class="controls"></div>
+<div id="root"></div>
+<script src="mock.js"></script>
+<script>
+/* Proposal A, rendered. `s` is a state from mock.js STATES; options carry the width for the gallery. */
+
+const sandbox = { width: undefined };
+
+function aQueue(s) {
+  if (!s.queue?.length) return "";
+  const rows = s.queue.slice(0, 2).map((q, i) => `
+    <div class="a-q">
+      <span class="who ${q.kind === "steer" ? "steer" : ""}">${ic(q.kind === "steer" ? "cornerDown" : "clock")}${q.kind === "steer" ? "at next step" : "after this turn"}</span>
+      <span class="txt">${esc(q.text)}</span>
+      <span class="acts">
+        <button class="iconbtn" type="button" aria-label="Send now: ${esc(q.text)}" title="Stop and send now">${ic("send")}</button>
+        <button class="iconbtn" type="button" aria-label="Edit: ${esc(q.text)}" title="Edit in the box">${ic("edit")}</button>
+        <button class="iconbtn" type="button" aria-label="Remove: ${esc(q.text)}" title="Remove from the queue">${ic("x")}</button>
+      </span>
+    </div>`).join("");
+  const extra = s.queue.length > 2
+    ? `<div class="a-q more"><span class="txt">${s.queue.length - 2} more queued · steering first</span></div>`
+    : "";
+  return `<div class="a-queue" role="list" aria-label="Queued messages" aria-live="polite">${rows}${extra}</div>`;
+}
+
+function aEditor(s) {
+  if (s.chips) {
+    return `<div class="ed" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Message">please ${chip("skill", "/skill:feature")} in ${chip("file", "@src/features/chat")} and check ${chip("task", "composer-redesign-proposals")} first</div>`;
+  }
+  const ph = s.stopped ? `Draft a message to ${D.session}…`
+    : s.busy ? `Steer ${D.session}'s running turn…`
+    : s.disabled ? `Write a draft for ${D.session}…`
+    : `Message ${D.session}…`;
+  return `<div class="ed" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Message" data-placeholder="${esc(ph)}">${s.text ? esc(s.text) : ""}</div>`;
+}
+
+function aIntent(s) {
+  if (!s.busy) return "";
+  const queueMode = s.selection === "queue";
+  const n = queueMode ? (s.queue?.length ?? 0) + 1 : (s.queue ?? []).filter((q) => q.kind === "steer").length;
+  return `<button class="a-intent${queueMode ? " queue" : ""}" type="button" aria-pressed="${queueMode}" aria-label="${queueMode ? `Queued after this turn (${n} waiting). Switch to steering the running turn` : `Steering the running turn${n ? ` (${n} waiting)` : ""}. Switch to queueing after it`}" title="${queueMode ? "Queued: sent once this turn ends. Click to steer instead (⌃Enter queues for one message either way)" : "Steers: delivered at the running turn's next step. Click to queue after it instead (⌃Enter queues for one message either way)"}">
+    ${ic(queueMode ? "clock" : "cornerDown")}<span class="ct">${queueMode ? "Queue" : "Steer"}</span>${n ? `<span class="n">${n}</span>` : ""}${ic("chevron", "ch")}
+  </button>`;
+}
+
+function aActions(s) {
+  const empty = !s.text && !s.images?.length && !s.files?.length && !s.chips;
+  const held = s.images?.some((i) => i.uploading || i.error) || s.files?.some((f) => f.uploading);
+  const disabled = !!s.disabled || !!s.stopped || empty || held || s.sending;
+  const queueMode = s.selection === "queue";
+  const label = s.busy ? (queueMode ? "Queue" : "Steer") : "Send";
+  return `
+    ${s.busy ? `<button class="a-stop" type="button" aria-label="Stop the running turn" title="Stop the running turn (Esc twice)">${ic("square", "fill")}</button>` : ""}
+    <button class="a-send${s.busy && queueMode ? " queue" : ""}" type="button" data-send aria-label="${label}" title="${label} (Enter)" ${disabled ? "disabled" : ""}>
+      ${s.busy && queueMode ? ic("clock") : ic("up")}
+    </button>`;
+}
+
+function aHint(s) {
+  if (s.error) return `<p class="a-hint" role="status"><span class="err">${ic("alert")}${esc(s.error)}</span></p>`;
+  if (s.failed) return `<p class="a-hint" role="status"><span class="err">${ic("alert")}${esc(s.failed)}</span><button class="btnxs" type="button">Retry</button></p>`;
+  if (s.disabled) return `<p class="a-hint" role="status"><span class="why">${ic("info")}${esc(s.disabled)}</span></p>`;
+  if (s.stopped) return `<p class="a-hint" role="status"><span class="why">${ic("info")}${D.session} stopped, so nothing can be sent. You can still write a draft.</span></p>`;
+  if (s.busy) {
+    const queueMode = s.selection === "queue";
+    return `<p class="a-hint"><span class="now">${ic("cornerDown")}Enter ${queueMode ? "queues after this turn" : "steers the running turn"}</span><span class="rest">· <kbd>⌃⏎</kbd> ${queueMode ? "steers" : "queues"} instead · <kbd>Esc</kbd> twice stops it</span></p>`;
+  }
+  return `<p class="a-hint"><span class="now">Enter sends</span><span class="rest">· <kbd>⇧⏎</kbd> new line · <kbd>/</kbd> commands · <kbd>@</kbd> files · <kbd>$</kbd> tasks</span></p>`;
+}
+
+function aPopover(s) {
+  if (s.menu === "slash") {
+    const rows = D.commands.map((c, i) => `<div class="pitem${i === 0 ? " hl" : ""}" role="option" aria-selected="${i === 0}">${ic(c.icon)}<span class="t mono">${esc(c.name)}</span><span class="d">${esc(c.detail)}</span></div>`).join("");
+    return `<div class="a-pop pop-completion" role="listbox" aria-label="Commands"><div class="poph"><span>Commands</span><span class="keys"><kbd>⇥</kbd> choose</span></div>${rows}</div>`;
+  }
+  if (s.menu === "attach") {
+    const items = [["image", "Image", "PNG, JPEG, GIF, WebP"], ["file", "File or video", "up to 100 MB"], ["folder", "Folder", "a path the agent reads"], ["history", "Conversation excerpt", "cite part of this chat"]];
+    return `<div class="a-pop pop-attach" role="menu" aria-label="Attach"><div class="poph"><span>Attach</span><span class="keys"><kbd>⌥</kbd><kbd>A</kbd></span></div>
+      ${items.map((it, i) => `<button class="pitem${i === 0 ? " hl" : ""}" role="menuitem" type="button">${ic(it[0])}<span class="t">${it[1]}</span><span class="d">${it[2]}</span></button>`).join("")}
+      <div class="psep"></div><div class="poph"><span>Or paste, or drop anywhere on the box</span></div></div>`;
+  }
+  if (s.menu === "model") {
+    const rows = [
+      ["Default", "mimic/default", "the workspace's", true],
+      ["Mimic Auto", "mimic/auto", "routes by task", false],
+      ["Mimic High", "mimic/high", "slower, careful", false],
+      ["Claude Opus 4.5", "anthropic/opus-4-5", "", false],
+      ["GPT-6 Sol", "openai/gpt-6-sol", "", false],
+    ].map(([n, r, nt, cur], i) => `<button class="pmodel${i === 0 ? " hl" : ""}" role="menuitemradio" aria-checked="${cur}" type="button"><span>${n}</span><span class="rf">${r}</span>${nt ? `<span class="nt">${nt}</span>` : ""}${cur ? `<span class="cur">${ic("check")}current</span>` : ""}</button>`).join("");
+    return `<div class="a-pop pop-model" role="menu" aria-label="Model and thinking">
+      <div class="poph"><span>Model and thinking</span><span class="keys"><kbd>⌥</kbd><kbd>P</kbd></span></div>
+      <div class="psearch">${ic("search")}Search models</div>${rows}
+      <div class="psep"></div>
+      <div class="pthink"><span>Thinking</span><span class="pseg"><span>Off</span><span class="on">Low</span><span>High</span></span></div>
+    </div>`;
+  }
+  if (s.menu === "more") {
+    return `<div class="a-pop pop-more" role="menu" aria-label="More conversation actions">
+      <div class="poph"><span>Conversation</span></div>
+      <button class="pitem" role="menuitem" type="button">${ic("history")}<span class="t">Rewind to an earlier message…</span></button>
+      <button class="pitem" role="menuitem" type="button">${ic("prune")}<span class="t">Summarise to make room…</span></button>
+      <button class="pitem" role="menuitem" type="button">${ic("message")}<span class="t">Start a new conversation</span></button>
+      <div class="psep"></div>
+      <button class="pitem" role="menuitem" type="button">${ic("keyboard")}<span class="t">Keyboard shortcuts</span><span class="d">?</span></button>
+    </div>`;
+  }
+  return "";
+}
+
+function aArea(s) {
+  const isErr = !!s.error || !!s.failed;
+  return `<div class="room">
+    ${aQueue(s)}
+    <div class="a-box${isErr ? " error" : ""}" role="group" aria-label="Message ${D.session}">
+      ${s.sending ? `<div class="a-notice" role="status">${ic("loader", "spin")}<span class="txt">Sending to ${D.session}…</span><button class="btnxs" type="button">Cancel</button></div>` : ""}
+      ${s.failed ? `<div class="a-notice bad" role="alert">${ic("alert")}<span class="txt">Not sent: ${esc(s.failed)}</span><button class="btnxs" type="button">Retry</button><button class="btnxs" type="button">Dismiss</button></div>` : ""}
+      ${s.images?.length || s.files?.length ? `<div class="a-att">${imageThumbs(s)}${fileChips(s)}</div>` : ""}
+      ${aEditor(s)}
+      <div class="a-bar">
+        <button class="tb" type="button" aria-label="Attach a file" aria-haspopup="menu" aria-expanded="${s.menu === "attach"}" title="Attach an image, a video or any file up to 100 MB (or paste or drop one)" ${s.stopped || s.disabled ? "disabled" : ""}>${ic("paperclip")}</button>
+        <button class="tb" type="button" aria-label="More conversation actions" aria-haspopup="menu" aria-expanded="${s.menu === "more"}" ${s.stopped || s.disabled ? "disabled" : ""}>${ic("ellipsis")}</button>
+        ${s.stopped || s.disabled ? "" : `<button class="a-model" type="button" aria-haspopup="menu" aria-expanded="${s.menu === "model"}" title="Change model (⌥P)">${ic("cpu")}<span class="nm">${D.model.name}</span>${ic("chevron", "ch")}</button>`}
+        <span class="spring"></span>
+        ${aIntent(s)}
+        ${aActions(s)}
+      </div>
+    </div>
+    ${aHint(s)}
+    ${aPopover(s)}
+  </div>`;
+}
+
+const ma = document.getElementById("root");
+const ctl = document.getElementById("controls");
+document.body.classList.toggle("bare", new URLSearchParams(location.search).has("bare"));
+boot({ title: "A · The editor", short: "A · Editor", lede: "One quiet line until you type. The running turn is a chip that flips; everything else waits behind its door." }, aArea);
+
+/* auto-grow the mock's editor, as the real box does */
+document.addEventListener("input", (e) => {
+  const ed = e.target.closest?.(".ed");
+  if (!ed) return;
+  ed.style.height = "auto";
+  ed.style.height = Math.min(240, ed.scrollHeight) + "px";
+});
+</script>
+</body>
+</html>

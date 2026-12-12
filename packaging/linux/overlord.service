@@ -1,0 +1,21 @@
+[Unit]
+Description=Overlord daemon
+After=network-online.target mimic-hub.service
+Wants=network-online.target
+
+[Service]
+User=overlord
+Group=overlord
+WorkingDirectory=/var/lib/overlord
+EnvironmentFile=/etc/overlord/overlord.env
+ExecStart=/opt/overlord/bin/overlord daemon
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+# The upgrade queue is the one place outside its home it writes: overlord-upgrade.path watches it (overlord.postinst).
+ReadWritePaths=/var/lib/overlord -/var/lib/overlord-upgrade/queue
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

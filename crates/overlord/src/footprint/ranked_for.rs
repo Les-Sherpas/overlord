@@ -1,0 +1,154 @@
+//! The process queue's door into the footprint: a request's repository's ranked
+//! commands, as `load_of` reads them, and where its analysis stands, for the page. Synchronous, as the process pass is;
+//! it never fails, so pricing never fails a pass (no ranks: the launcher's class prices the request).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use overlord_core::Exec;
+use overlord_db::Db;
+
+use super::git::repo_root_of;
+use super::status::{FootprintStatus, footprint_status};
+use super::store::{due, ranked_of, repo_row};
+use crate::processes::load::Ranked;
+use crate::processes::pass::RankRequest;
+
+/// Starts an analysis of workspace `key`'s repository `repo`, which is due one.
+pub type Want = Arc<dyn Fn(&str, &str) + Send + Sync>;
+/// Whether an analysis of `repo` runs now.
+pub type Running = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+/// Epoch seconds.
+pub type Now = Arc<dyn Fn() -> f64 + Send + Sync>;
+/// The main checkout's root a directory belongs to; `None` for no checkout.
+pub type RootOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// [`repo_root_of`] through `exec`.
+pub fn git_root_of(exec: Arc<dyn Exec>) -> RootOf {
+    Arc::new(move |cwd: &str| repo_root_of(exec.as_ref(), cwd))
+}
+
+/// What the door reads through.
+#[derive(Clone)]
+pub struct DoorOptions {
+    /// Starts an analysis of a repository that is due one; `None`, the door only reads (the panel).
+    pub want: Option<Want>,
+    pub running: Running,
+    pub now: Now,
+    pub root_of: RootOf,
+}
+
+impl std::fmt::Debug for DoorOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DoorOptions")
+            .field("want", &self.want.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The door: its options, and each directory's repository, resolved once (a request's cwd keeps its repository for
+/// the process's life: one git call per directory).
+#[derive(Debug)]
+pub struct FootprintDoor {
+    opts: DoorOptions,
+    roots: Mutex<HashMap<String, Option<String>>>,
+}
+
+impl FootprintDoor {
+    pub fn new(opts: DoorOptions) -> FootprintDoor {
+        FootprintDoor {
+            opts,
+            roots: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn root(&self, cwd: &str) -> Option<String> {
+        let mut roots = self.roots.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(found) = roots.get(cwd) {
+            return found.clone();
+        }
+        let found = (self.opts.root_of)(cwd);
+        roots.insert(cwd.to_owned(), found.clone());
+        found
+    }
+
+    /// The request's repository's ranks, asking for its analysis when due and the door can; none on any failure.
+    pub fn ranked_for(&self, db: &Db, request: RankRequest<'_>) -> Vec<Ranked> {
+        let Some(repo) = self.root(request.cwd) else {
+            return Vec::new();
+        };
+        let read = || -> Result<Vec<Ranked>, overlord_core::Error> {
+            if let Some(want) = &self.opts.want
+                && due(repo_row(db, &repo)?.as_ref(), (self.opts.now)())
+            {
+                want(request.workspace, &repo);
+            }
+            ranked_of(db, &repo)
+        };
+        read().unwrap_or_else(|e| {
+            tracing::info!("footprint: {repo}: ranks unread: {}", e.message());
+            Vec::new()
+        })
+    }
+
+    /// Where `cwd`'s repository's analysis stands; `None` for no checkout, or when it cannot be read.
+    pub fn status_of(&self, db: &Db, cwd: &str) -> Option<FootprintStatus> {
+        let root = self.root(cwd);
+        footprint_status(db, root.as_deref(), &*self.opts.running).unwrap_or_else(|e| {
+            tracing::info!("footprint: {cwd}: status unread: {}", e.message());
+            None
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use overlord_db::testdb;
+
+    use super::{DoorOptions, FootprintDoor};
+    use crate::processes::pass::RankRequest;
+
+    const KEY: &str = "/test/workspace";
+    const T0: f64 = 1_800_000_000.0;
+
+    fn request(cwd: &str) -> RankRequest<'_> {
+        RankRequest {
+            cwd,
+            workspace: KEY,
+        }
+    }
+
+    #[test]
+    fn resolves_a_directory_s_repository_once_and_has_nothing_for_a_non_checkout() {
+        let db = testdb();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let wanted = Arc::new(AtomicUsize::new(0));
+        let into = Arc::clone(&wanted);
+        let door = FootprintDoor::new(DoorOptions {
+            want: Some(Arc::new(move |_: &str, _: &str| {
+                into.fetch_add(1, Ordering::SeqCst);
+            })),
+            running: Arc::new(|_: &str| false),
+            now: Arc::new(|| T0),
+            root_of: Arc::new(move |_: &str| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                None
+            }),
+        });
+        assert_eq!(door.ranked_for(&db, request("/nowhere")), []);
+        assert_eq!(door.status_of(&db, "/nowhere"), None);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(wanted.load(Ordering::SeqCst), 0);
+    }
+}

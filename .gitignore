@@ -1,0 +1,22 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+.venv/
+*.db
+.env*
+node_modules/
+# Credential exports carry live tokens; one `git add -A` would publish them.
+credentials.json
+*.credentials.json
+/target
+# The private Vigie release docker/vigie-fetch downloads; the image needs it, the repo does not.
+/docker/vigie/
+*.profraw
+# `just coverage-extension`: the extensions' lcov report.
+/extension/coverage/
+.lavish/

@@ -1,0 +1,191 @@
+//! The guard's check of one tool call (`overlord guard check`, `overlord guard launches`, and the agent's hook): the
+//! request and reply of layer 09 Decision 2, and the session state the caller chains between calls (Decision 4). The
+//! state holds what the guard hook's process keeps in memory: the shell's definitions, the resolved role, the rc
+//! snapshot and the last checker failure. A state this build cannot read starts a fresh session.
+//!
+//! Each call splits the state into three cells, because `check_bash` holds the definitions mutably while the probe
+//! and the lazy role read the other two.
+
+use std::cell::RefCell;
+
+use overlord_core::Env;
+use overlord_core::Error;
+use overlord_core::exec::Exec;
+use overlord_core::guard::builds::launches as builds_launch;
+use overlord_core::guard::{Defs, Probe, ProbeError, Standing, Who};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use super::host::HostProbe;
+use super::session::{Guard, Identity, identity, reason};
+
+/// The standing resolved once for a session.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StandingMemo {
+    pub standing: Option<Standing>,
+}
+
+/// The rc snapshot and the stamp of the files it came from (TS `hostProbe`'s `shell`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RcSnapshot {
+    pub stamp: String,
+    pub defs: Defs,
+}
+
+/// What a session carries between two guard calls (layer 09 Decision 4).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionState {
+    pub defs: Defs,
+    pub standing: Option<StandingMemo>,
+    pub rc: Option<RcSnapshot>,
+    /// The last checker failure whose warning was shown; a passing check clears it.
+    pub failing: String,
+}
+
+/// The state split into the cells one call uses.
+struct Cells {
+    defs: RefCell<Defs>,
+    standing: RefCell<Option<StandingMemo>>,
+    rc: RefCell<Option<RcSnapshot>>,
+    failing: String,
+}
+
+impl Cells {
+    fn of(state: SessionState) -> Cells {
+        Cells {
+            defs: RefCell::new(state.defs),
+            standing: RefCell::new(state.standing),
+            rc: RefCell::new(state.rc),
+            failing: state.failing,
+        }
+    }
+
+    fn state(self, failing: String) -> SessionState {
+        SessionState {
+            defs: self.defs.into_inner(),
+            standing: self.standing.into_inner(),
+            rc: self.rc.into_inner(),
+            failing,
+        }
+    }
+}
+
+/// The state a request carries, or a fresh one when it carries none this build reads.
+fn state_of(request: &Value) -> SessionState {
+    request
+        .get("state")
+        .filter(|s| !s.is_null())
+        .and_then(|s| serde_json::from_value(s.clone()).ok())
+        .unwrap_or_default()
+}
+
+/// A request's string field, refused when absent or not a string.
+fn text_field<'a>(request: &'a Value, verb: &str, name: &str) -> Result<&'a str, Error> {
+    request.get(name).and_then(Value::as_str).ok_or_else(|| {
+        Error::refused(format!(
+            "{verb}: stdin is not a request: `{name}` is not a string"
+        ))
+    })
+}
+
+/// The guard's answer on one tool call (`overlord guard check`), from overlordd's facts as they are now.
+pub fn check(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error> {
+    super::facts::forget();
+    let Some(id) = identity(env) else {
+        return Ok(json!({"block": false, "reason": null, "notify": null, "state": null}));
+    };
+    let tool = text_field(request, "guard check", "tool")?;
+    let cwd = text_field(request, "guard check", "cwd")?;
+    let input = request.get("input").cloned().unwrap_or(Value::Null);
+    let state = state_of(request);
+    let cells = Cells::of(state);
+    let rc = &cells.rc;
+    let probe = HostProbe::new(env, exec, id.key.as_deref(), rc);
+    let guard = Guard::new(&id, env, exec, &probe, &cells.defs, &cells.standing);
+    match guard.check(tool, &input, cwd) {
+        Ok(Some(hit)) => {
+            let text = reason(&hit, guard.standing().as_ref());
+            Ok(block_reply(&text, cells.state(String::new())))
+        }
+        Ok(None) => Ok(pass_reply(cells.state(String::new()))),
+        Err(ProbeError(msg)) => {
+            let notify = (msg != cells.failing).then(|| {
+                format!("overlord-merge-guard: checker failed ({msg}); plain-text check only")
+            });
+            let failing = msg.clone();
+            let text =
+                Guard::fallback(tool, &input).map(|hit| reason(&hit, guard.standing().as_ref()));
+            let state = cells.state(failing);
+            let mut out = match text {
+                Some(text) => block_reply(&text, state),
+                None => pass_reply(state),
+            };
+            if let Some(object) = out.as_object_mut() {
+                object.insert("notify".to_owned(), notify.map_or(Value::Null, Value::from));
+            }
+            Ok(out)
+        }
+    }
+}
+
+fn block_reply(text: &str, state: SessionState) -> Value {
+    json!({"block": true, "reason": text, "notify": null, "state": state_value(state)})
+}
+
+fn pass_reply(state: SessionState) -> Value {
+    json!({"block": false, "reason": null, "notify": null, "state": state_value(state)})
+}
+
+fn state_value(state: SessionState) -> Value {
+    serde_json::to_value(state).unwrap_or(Value::Null)
+}
+
+/// Whether `command` starts a build, a test or a dev server (`overlord guard launches`, for overlord-processes): the
+/// checker's build detector, with the session's rc definitions. No rules run.
+pub fn launches(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error> {
+    let Some(Identity {
+        session,
+        standing,
+        key,
+    }) = identity(env)
+    else {
+        return Ok(json!({"launches": false, "state": null}));
+    };
+    let command = text_field(request, "guard launches", "command")?;
+    let cwd = text_field(request, "guard launches", "cwd")?;
+    let state = state_of(request);
+    let cells = Cells::of(state);
+    let probe = HostProbe::new(env, exec, key.as_deref(), &cells.rc);
+    // The rc definitions the probe loads; a probe that fails starts from none (TS `launches` catches the throw).
+    let mut defs = probe.shell_defs().unwrap_or_else(|_| Defs::empty());
+    let who = Who::new(session.as_deref(), standing);
+    let launched = builds_launch(command, cwd, &probe, &mut defs, &who);
+    let failing = cells.failing.clone();
+    Ok(json!({"launches": launched, "state": state_value(cells.state(failing))}))
+}
+
+/// The request's JSON object (`guard check` and `guard launches` read stdin as one).
+pub fn request_of(verb: &str, text: &str) -> Result<Map<String, Value>, Error> {
+    match serde_json::from_str::<Value>(text) {
+        Ok(Value::Object(map)) => Ok(map),
+        Ok(other) => Err(Error::refused(format!(
+            "{verb}: stdin is not a request: expected an object, got {}",
+            kind_of(&other)
+        ))),
+        Err(e) => Err(Error::refused(format!(
+            "{verb}: stdin is not a request: {e}"
+        ))),
+    }
+}
+
+fn kind_of(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}

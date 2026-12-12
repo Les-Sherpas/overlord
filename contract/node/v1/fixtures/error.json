@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E22",
+  "seq": 22,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "error",
+  "body": {
+    "code": "version_unsupported",
+    "of": "01JF7Q8M2X3Y4Z5A6B7C8D9E01",
+    "majors": [
+      1
+    ],
+    "detail": "major 2; this side speaks 1"
+  }
+}

@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Proposal B · The command bar — composer redesign</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="base.css">
+<style>
+/* ===== Proposal B: the command bar. A target, a destination and a key, all on the line. ===== */
+
+.b-room { position: relative; width: min(calc(var(--measure) + 3rem), 100%); margin: 0 auto; container-type: inline-size; }
+
+/* -- target line above the bar: who this goes to, and what that agent is doing right now -- */
+.b-target { display: flex; align-items: center; gap: 8px; padding: 0 2px 6px; font-size: 12px; color: var(--muted-foreground); min-width: 0; }
+.b-target .to { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.b-target .to .ic { width: 13px; height: 13px; }
+.b-target .nm { color: var(--foreground); font-weight: 600; }
+.b-target .now { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.b-target .now .tick { width: 6px; height: 6px; border-radius: 50%; background: var(--ok-core); }
+.b-target .now.idle .tick { background: var(--subtle-foreground); }
+.b-target .now .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.b-target .now .clock { font-variant-numeric: tabular-nums; color: var(--subtle-foreground); }
+.b-target .spring { flex: 1; }
+.b-target .undo { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border-radius: 5px; color: var(--muted-foreground); font-size: 11px; }
+.b-target .undo:hover { background: var(--muted); color: var(--foreground); }
+
+/* -- the bar itself -- */
+.b-bar {
+  position: relative;
+  border: 1px solid var(--field); border-radius: 10px; background: var(--card);
+  box-shadow: var(--elevation-1); overflow: hidden;
+  transition: border-color var(--motion-duration) var(--ease-out), box-shadow var(--motion-duration) var(--ease-out);
+}
+.b-bar:focus-within { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 20%, transparent); }
+.b-bar.error { border-color: var(--danger-border); }
+
+/* attachments: a strip of their own, above the input */
+.b-att { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 8px 0; }
+.thumbs { display: flex; flex-wrap: wrap; gap: 6px; }
+.thumbs .thumb { position: relative; width: 52px; height: 52px; border-radius: 7px; overflow: hidden; box-shadow: 0 0 0 1px color-mix(in srgb, var(--foreground) 12%, transparent); }
+.thumbs img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb .x { position: absolute; top: 2px; right: 2px; width: 17px; height: 17px; border-radius: 4px; background: var(--card); color: var(--foreground); display: grid; place-items: center; box-shadow: var(--elevation-1); }
+.thumb .x .ic { width: 10px; height: 10px; }
+.thumb .veil { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--card) 55%, transparent); }
+.thumb .veil .ic { width: 16px; height: 16px; color: var(--foreground); }
+.thumb.bad { box-shadow: 0 0 0 2px var(--danger-border); }
+.thumb.bad img { opacity: 0.5; }
+.thumb .retry { position: absolute; inset: auto 3px 3px; height: 18px; border-radius: 4px; background: var(--danger-soft); color: var(--destructive); font-size: 10px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 2px; }
+.thumb .retry .ic { width: 10px; height: 10px; }
+.files { display: flex; flex-wrap: wrap; gap: 6px; }
+.fchip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 3px 0 7px; border-radius: 5px; background: var(--muted); font-size: 12px; max-width: 100%; }
+.fchip .ic { width: 12px; height: 12px; color: var(--muted-foreground); }
+.fchip .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fchip .sz { color: var(--muted-foreground); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.fchip .x { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 3px; color: var(--muted-foreground); }
+.fchip .x .ic { width: 11px; height: 11px; }
+
+/* input row: a terminal's prompt glyph, then the line */
+.b-line { display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px 6px; }
+.b-line .sigil { flex: none; padding-top: 2px; color: var(--primary); }
+.b-line .sigil .ic { width: 15px; height: 15px; }
+.b-ed {
+  flex: 1; min-width: 0; min-height: 30px; max-height: 220px; overflow-y: auto; outline: none;
+  font-size: var(--chat-text); line-height: var(--chat-leading); overflow-wrap: anywhere; white-space: pre-wrap;
+}
+.b-ed:empty::before { content: attr(data-placeholder); color: var(--subtle-foreground); }
+.tchip { display: inline-flex; align-items: baseline; gap: 3px; padding: 0 5px; margin: 0 1px; border-radius: 5px; font-size: 0.92em; vertical-align: baseline; }
+.tchip .ic { width: 0.78em; height: 0.78em; align-self: center; color: var(--ink); }
+.tchip-file, .tchip-folder { background: var(--muted); --ink: var(--muted-foreground); box-shadow: 0 0 0 1px var(--border) inset; }
+.tchip-skill { background: var(--info-soft); --ink: var(--info); box-shadow: 0 0 0 1px var(--info-border) inset; }
+.tchip-task { background: var(--accent); --ink: var(--accent-foreground); box-shadow: 0 0 0 1px var(--accent-border) inset; }
+.tchip-command { background: var(--muted); --ink: var(--foreground); font-family: var(--font-mono); font-size: 0.85em; box-shadow: 0 0 0 1px var(--border) inset; }
+
+/* the toolbelt: doors, then the routing control, then the one action */
+/* The compact control size (28px) is this proposal's one exception to DESIGN.md's 32px rule: a command bar
+   carries six controls on one line, and 28px keeps them from reading as buttons competing with the message. */
+.b-belt { display: flex; align-items: center; gap: 2px; padding: 4px 6px 6px; border-top: 1px solid var(--border-faint); min-width: 0; }
+.b-belt .spring { flex: 1; min-width: 6px; }
+.tb { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; color: var(--muted-foreground); flex: none; }
+.tb:hover { background: var(--muted); color: var(--foreground); }
+.tb:disabled { opacity: 0.5; cursor: default; }
+.tb .ic { width: 14px; height: 14px; }
+.tb[aria-expanded="true"] { background: var(--muted); color: var(--foreground); }
+
+/* model and effort: a row of their own under the input, so both are readable without hovering anything */
+/* One control row: attach, ⋯, the model and thinking chips, then the switch and the action. */
+.mchip {
+  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 6px 0 7px;
+  border-radius: 6px; font-size: 12px; font-weight: 500; color: var(--foreground);
+  background: var(--muted); box-shadow: 0 0 0 1px var(--border-faint) inset; max-width: 60%; min-width: 0;
+}
+.mchip:hover { background: var(--surface-3); }
+.mchip .ic { width: 13px; height: 13px; color: var(--muted-foreground); flex: none; }
+.mchip .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mchip .ch { width: 11px; height: 11px; flex: none; }
+.mchip.effort { max-width: none; }
+.b-belt .mchip { margin-right: 2px; }
+.mchip.effort .on { color: var(--accent-foreground); }
+
+/* routing: three destinations, one checked, counts as pills */
+.route { display: inline-flex; align-items: center; gap: 1px; padding: 2px; border-radius: 8px; background: var(--muted); flex: none; }
+.route[aria-disabled="true"] { opacity: 0.75; }
+.route .seg {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 24px; min-width: 26px; padding: 0 6px; border-radius: 5px;
+  font-size: 12px; font-weight: 500; color: var(--muted-foreground); white-space: nowrap;
+}
+.route .seg:hover { color: var(--foreground); }
+.route .seg .ic { width: 12px; height: 12px; }
+.route .seg[aria-checked="true"] { background: var(--card); color: var(--foreground); box-shadow: var(--elevation-1), 0 0 0 1px color-mix(in srgb, var(--foreground) 8%, transparent); }
+.route .seg[aria-checked="true"].danger { background: var(--danger-soft); color: var(--destructive); box-shadow: 0 0 0 1px var(--danger-border) inset; }
+.route .seg:disabled { opacity: 0.55; }
+.route.idle .seg { pointer-events: none; }
+
+/* the action: its label is the destination, its key the hint */
+.b-act {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px 0 10px;
+  border-radius: 7px; background: var(--primary); color: var(--primary-foreground);
+  font-size: 12.5px; font-weight: 600; white-space: nowrap; flex: none; margin-left: 6px;
+}
+.b-act:hover { background: color-mix(in srgb, var(--primary) 88%, var(--foreground)); }
+.b-act:disabled { background: var(--muted); color: var(--subtle-foreground); cursor: default; }
+.b-act .ic { width: 13px; height: 13px; }
+.b-act kbd { font: 500 10.5px/1 var(--font-mono); padding: 2px 4px; border-radius: 3px; background: color-mix(in srgb, var(--primary-foreground) 16%, transparent); }
+.b-act:disabled kbd { background: color-mix(in srgb, var(--subtle-foreground) 14%, transparent); }
+.b-act.mode-queue { background: var(--card); color: var(--foreground); box-shadow: 0 0 0 1px var(--border-strong) inset; }
+.b-act.mode-queue kbd { background: var(--muted); }
+.b-act.mode-stop { background: var(--danger-soft); color: var(--destructive); box-shadow: 0 0 0 1px var(--danger-border) inset; }
+.b-act.mode-stop kbd { background: color-mix(in srgb, var(--destructive) 14%, transparent); }
+
+/* the line under the bar: the destination spelled out, then failures */
+.b-under { display: flex; align-items: center; gap: 8px; padding: 5px 3px 0; min-height: 18px; font-size: 12px; color: var(--muted-foreground); }
+.b-under .said { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.b-under .said .ic { width: 12.5px; height: 12.5px; }
+.b-under .said b { font-weight: 600; color: var(--foreground); }
+.b-under .said .short { display: none; }
+.b-under .alt { color: var(--subtle-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.b-under kbd { font: 500 10.5px/1 var(--font-mono); padding: 2px 4px; border-radius: 3px; background: var(--muted); color: var(--muted-foreground); box-shadow: 0 0 0 1px var(--border-faint) inset; }
+.b-under .spring { flex: 1; }
+.b-under .err { display: flex; flex: 1; align-items: center; gap: 5px; color: var(--destructive); min-width: 0; }
+.b-under .err .ic { width: 13px; height: 13px; flex: none; }
+.b-under .err .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.b-under .btnxs { flex: none; height: 22px; padding: 0 7px; border-radius: 5px; font-size: 11.5px; font-weight: 500; background: var(--card); color: var(--foreground); box-shadow: 0 0 0 1px var(--border) inset; }
+.b-under .btnxs:hover { background: var(--muted); }
+
+/* queue: numbered, above the bar, because a command bar has no room to list things twice */
+.b-queue { margin-bottom: 8px; border: 1px solid var(--border-faint); border-radius: 8px; background: color-mix(in srgb, var(--muted) 45%, var(--card)); overflow: hidden; }
+.b-queue .qhead { display: flex; align-items: center; gap: 6px; padding: 5px 9px; font-size: 11px; font-weight: 600; letter-spacing: 0.025em; color: var(--muted-foreground); border-bottom: 1px solid var(--border-faint); }
+.b-queue .qhead .ic { width: 12px; height: 12px; }
+.b-queue .qhead .n { font-variant-numeric: tabular-nums; }
+.b-queue .qhead .spring { flex: 1; }
+.b-queue .qhead .act { font-weight: 500; color: var(--muted-foreground); }
+.b-queue .qhead .act:hover { color: var(--foreground); }
+.b-q { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 2px 4px 2px 8px; font-size: 13px; border-top: 1px solid var(--border-faint); }
+.b-q:first-of-type { border-top: 0; }
+.b-q .idx { flex: none; width: 16px; font: 500 11px/1 var(--font-mono); color: var(--subtle-foreground); }
+.b-q .when { flex: none; font-size: 11px; color: var(--muted-foreground); }
+.b-q .when.steer { color: var(--accent-foreground); font-weight: 500; }
+.b-q .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.b-q .acts { display: flex; gap: 0; flex: none; }
+.b-q .acts .iconbtn { width: 26px; height: 26px; }
+.b-q.sending { background: color-mix(in srgb, var(--accent) 50%, transparent); }
+.b-q.sending .when { color: var(--muted-foreground); }
+
+/* notices inside the bar */
+.b-notice { display: flex; align-items: center; gap: 8px; margin: 8px 8px 0; padding: 6px 9px; border-radius: 6px; font-size: 12px; }
+.b-notice.info { background: var(--muted); color: var(--muted-foreground); }
+.b-notice.bad { background: var(--danger-soft); color: var(--destructive); box-shadow: 0 0 0 1px var(--danger-border) inset; }
+.b-notice .ic { width: 14px; height: 14px; flex: none; }
+.b-notice .txt { flex: 1; min-width: 0; }
+.b-notice .btnxs { height: 22px; padding: 0 8px; border-radius: 5px; font-size: 11.5px; font-weight: 500; background: var(--card); color: var(--foreground); box-shadow: 0 0 0 1px var(--border) inset; }
+
+/* popovers */
+.b-pop {
+  position: absolute; z-index: 20; background: var(--popover); color: var(--popover-foreground);
+  border-radius: 10px; padding: 5px;
+  box-shadow: var(--elevation-2), 0 0 0 1px color-mix(in srgb, var(--foreground) 8%, transparent);
+  animation: bpop var(--motion-duration) var(--ease-out) both;
+}
+@keyframes bpop { from { opacity: 0; transform: translateY(4px); } }
+/* Every popover opens above the bar's control row and stays inside the bar's own box: the bar is the containing
+   block (position: relative), so none of them can drift over the page around it. */
+.b-pop.model { bottom: 38px; left: 6px; width: min(320px, calc(100% - 12px)); max-height: min(340px, 60vh); overflow-y: auto; }
+.b-pop.attach { bottom: 38px; left: 6px; width: min(280px, calc(100% - 12px)); }
+.b-pop.more { bottom: 38px; left: 6px; width: min(260px, calc(100% - 12px)); }
+.b-pop.comp { bottom: 38px; left: 6px; width: min(420px, 100%); }
+.poph { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.025em; text-transform: uppercase; color: var(--muted-foreground); }
+.poph kbd { font: 500 10px/1 var(--font-mono); padding: 2px 4px; border-radius: 3px; background: var(--muted); text-transform: none; letter-spacing: 0; }
+.pitem { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; padding: 4px 8px; border-radius: 6px; font-size: 13px; }
+.pitem:hover, .pitem.hl { background: var(--accent); color: var(--accent-foreground); }
+.pitem .ic { width: 15px; height: 15px; color: var(--muted-foreground); flex: none; }
+.pitem.hl .ic { color: var(--accent-foreground); }
+.pitem .d { margin-left: auto; font-size: 11px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 55%; }
+.pitem.hl .d { color: inherit; opacity: 0.8; }
+.pitem .mono { font-family: var(--font-mono); font-size: 12px; }
+.psep { height: 1px; margin: 4px 6px; background: var(--border-faint); }
+.psearch { display: flex; align-items: center; gap: 7px; margin: 2px 4px 5px; height: 28px; padding: 0 8px; border-radius: 6px; box-shadow: 0 0 0 1px var(--border) inset; color: var(--subtle-foreground); font-size: 12.5px; }
+.psearch .ic { width: 13px; height: 13px; }
+.pmodelrow { display: flex; align-items: baseline; gap: 7px; width: 100%; padding: 5px 8px; border-radius: 6px; font-size: 13px; }
+.pmodelrow:hover, .pmodelrow.hl { background: var(--accent); color: var(--accent-foreground); }
+.pmodelrow .rf { font: 400 11px/1 var(--font-mono); color: var(--muted-foreground); }
+.pmodelrow .cur { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: var(--muted-foreground); }
+.pmodelrow .cur .ic { width: 11px; height: 11px; }
+.pthink { display: flex; align-items: center; gap: 8px; padding: 5px 8px; font-size: 12.5px; }
+.pseg { display: inline-flex; gap: 1px; margin-left: auto; padding: 2px; border-radius: 6px; background: var(--muted); }
+.pseg span { padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 500; color: var(--muted-foreground); }
+.pseg .on { background: var(--card); color: var(--foreground); box-shadow: var(--elevation-1); }
+
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* The row gives up words before it gives up controls. The switch is glyphs only at every width (the action
+   button already names the mode); then the target's activity goes, the action loses its keycap then its word, the
+   chips lose their caret and finally their value (the value stays in the tooltip and the accessible name). */
+@container (max-width: 640px) {
+  .b-target .now { display: none; }
+  .route .seg { padding: 0 6px; }
+  .b-under .alt, .b-under .spring { display: none; }
+  .b-under .said .long { display: none; }
+  .b-under .said .short { display: inline; }
+}
+@container (max-width: 520px) {
+  .mchip { max-width: 116px; padding: 0 6px; }
+  .b-belt { gap: 0; }
+  .b-act { padding: 0 8px; }
+  .b-act kbd { display: none; }
+}
+@container (max-width: 430px) {
+  .mchip { padding: 0 6px; gap: 4px; }
+  .mchip .ch { display: none; }
+  .mchip .nm { max-width: 78px; }
+  .route { padding: 1px; }
+}
+@container (max-width: 400px) {
+  .b-act span { display: none; }
+}
+@container (max-width: 360px) {
+  .mchip .nm { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .b-pop { animation: none; }
+  .b-bar { transition: none; }
+}
+</style>
+</head>
+<body>
+<div id="controls" class="controls"></div>
+<div id="root"></div>
+<script src="mock.js"></script>
+<script>
+/* Proposal B, rendered. The routed destination is the proposal's one idea; everything else defers to the bar. */
+
+const DEST = {
+  steer: { word: "Steer", icon: "cornerDown", mode: "steer", said: "steers the running turn at its next step", short: "steers" },
+  queue: { word: "Queue", icon: "clock", mode: "queue", said: "queues after this turn", short: "queues" },
+  stop: { word: "Stop & send", icon: "square", mode: "stop", said: "stops this turn, and starts the next with your message", short: "stops and sends" },
+};
+
+function destOf(s) {
+  if (!s.busy) return "new";
+  return s.dest ?? (s.selection === "queue" ? "queue" : "steer");
+}
+
+function bQueue(s) {
+  const rows = [...(s.steering ?? []), ...(s.queue ?? [])];
+  if (!rows.length) return "";
+  const steering = rows.filter((q) => q.kind === "steer").length;
+  return `<div class="b-queue" role="region" aria-label="Queued messages">
+    <div class="qhead">${ic("listend")}<span>Queue</span><span class="n">${rows.length}</span><span class="spring"></span><button class="act" type="button">Clear finished</button></div>
+    ${rows.map((q, i) => `
+      <div class="b-q${q.sending ? " sending" : ""}">
+        <span class="idx">${i + 1}</span>
+        <span class="when${q.kind === "steer" ? " steer" : ""}">${q.kind === "steer" ? "next step" : "after"}</span>
+        <span class="txt">${esc(q.text)}${q.sending ? " · sending…" : ""}</span>
+        <span class="acts">
+          ${q.sending ? `<span class="iconbtn" aria-hidden="true">${ic("loader", "spin")}</span>` : `<button class="iconbtn" type="button" aria-label="Send now: ${esc(q.text)}" title="Stop the turn and send this now">${ic("send")}</button>`}
+          <button class="iconbtn" type="button" aria-label="Move up: ${esc(q.text)}" title="Move earlier">${ic("up")}</button>
+          <button class="iconbtn" type="button" aria-label="Remove: ${esc(q.text)}" title="Remove from the queue">${ic("x")}</button>
+        </span>
+      </div>`).join("")}
+    ${steering ? `<div class="qhead" style="border-top:1px solid var(--border-faint);border-bottom:0;font-weight:400;color:var(--subtle-foreground)">${ic("info")}${steering} of these reaches the turn at its next step</div>` : ""}
+  </div>`;
+}
+
+function bRoute(s) {
+  const dest = destOf(s);
+  if (!s.busy) {
+    return `<div class="route idle" role="radiogroup" aria-label="Where this message goes" aria-disabled="true">
+      <span class="seg" aria-checked="true" role="radio" aria-label="A new turn: nothing is running">${ic("play")}<span class="lbl">New turn</span></span>
+    </div>`;
+  }
+  // Glyphs only: the words would repeat the action button's own label, which already changes with the mode.
+  // The word and its meaning live in the accessible name and the tooltip.
+  const seg = ([k, icon, label, danger]) => `<button class="seg${danger ? " danger" : ""}" type="button" role="radio" aria-checked="${dest === k}" ${s.sending ? "disabled" : ""} aria-label="${label}: ${DEST[k].said}" title="${label} · ${DEST[k].said}">
+    ${ic(icon)}</button>`;
+  return `<div class="route" role="radiogroup" aria-label="Where this message goes">
+    ${seg(["steer", "cornerDown", "Steer"])}
+    ${seg(["queue", "clock", "Queue"])}
+    ${seg(["stop", "square", "Stop & send", true])}
+  </div>`;
+}
+
+function bAct(s) {
+  const dest = destOf(s);
+  if (!s.busy) {
+    const empty = !s.text && !s.images?.length && !s.files?.length && !s.chips;
+    const held = s.images?.some((i) => i.uploading || i.error) || s.files?.some((f) => f.uploading);
+    const off = !!s.disabled || !!s.stopped || empty || held || s.sending;
+    return `<button class="b-act" type="button" data-send aria-label="Send" title="Send (Enter)" ${off ? "disabled" : ""}>${ic("up")}<span>Send</span><kbd>⏎</kbd></button>`;
+  }
+  const d = DEST[dest];
+  return `<button class="b-act mode-${d.mode}" type="button" data-send aria-label="${d.word}" title="${d.word} (Enter)" ${s.sending ? "disabled" : ""}>${ic(d.icon)}<span>${d.word}</span><kbd>⏎</kbd></button>`;
+}
+
+function bEditor(s) {
+  if (s.chips) return `<div class="b-ed" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Message">please ${chip("skill", "/skill:feature")} in ${chip("file", "@src/features/chat")} and check ${chip("task", "composer-redesign-proposals")} first</div>`;
+  const ph = s.stopped ? `Draft a message to ${D.session}…` : s.busy ? `Steer ${D.session}'s running turn…` : `Message ${D.session}…`;
+  return `<div class="b-ed" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Message" data-placeholder="${esc(ph)}">${s.text ? esc(s.text) : ""}</div>`;
+}
+
+function bUnder(s) {
+  if (s.failed) {
+    return `<div class="b-under" role="alert"><span class="err">${ic("alert")}<span class="txt">Not sent: ${esc(s.failed)}</span></span><span class="spring"></span><button class="btnxs" type="button">Retry</button><button class="btnxs" type="button">Dismiss</button></div>`;
+  }
+  if (s.error) return `<div class="b-under" role="status"><span class="err">${ic("alert")}<span class="txt">${esc(s.error)}</span></span></div>`;
+  if (s.disabled) return `<div class="b-under" role="status"><span class="said">${ic("info")}<span>${esc(s.disabled)}</span></span></div>`;
+  if (s.stopped) return `<div class="b-under" role="status"><span class="said">${ic("info")}<span>${D.session} stopped, so nothing can be sent. You can still write a draft.</span></span></div>`;
+  const dest = destOf(s);
+  if (!s.busy) {
+    return `<div class="b-under"><span class="said">${ic("play")}<span>Enter starts <b>a new turn</b></span></span><span class="alt">· <kbd>⇧⏎</kbd> new line · <kbd>/</kbd> commands · <kbd>@</kbd> files · <kbd>$</kbd> tasks</span></div>`;
+  }
+  const d = DEST[dest];
+  const alt = dest === "steer" ? `<kbd>⌃⏎</kbd> queues instead` : `<kbd>⌃⏎</kbd> steers instead`;
+  return `<div class="b-under"><span class="said">${ic(d.icon)}<span>Enter <b class="long">${d.said}</b><b class="short">${d.said}</b></span></span><span class="spring"></span><span class="alt">${alt} · <kbd>Esc</kbd> twice stops</span></div>`;
+}
+
+function bPopover(s) {
+  if (s.menu === "slash") {
+    return `<div class="b-pop comp" role="listbox" aria-label="Commands">
+      <div class="poph"><span>Commands</span><span><kbd>⇥</kbd> choose · <kbd>Esc</kbd> close</span></div>
+      ${D.commands.map((c, i) => `<div class="pitem${i === 0 ? " hl" : ""}" role="option" aria-selected="${i === 0}">${ic(c.icon)}<span class="mono">${esc(c.name)}</span><span class="d">${esc(c.detail)}</span></div>`).join("")}
+    </div>`;
+  }
+  if (s.menu === "attach") {
+    const items = [["image", "Image", "PNG, JPEG, GIF, WebP"], ["file", "File or video", "up to 100 MB"], ["folder", "Folder", "a path the agent reads"], ["history", "Conversation excerpt", "cite part of this chat"]];
+    return `<div class="b-pop attach" role="menu" aria-label="Attach"><div class="poph"><span>Attach</span><span><kbd>⌥</kbd><kbd>A</kbd></span></div>
+      ${items.map((it, i) => `<button class="pitem${i === 0 ? " hl" : ""}" role="menuitem" type="button">${ic(it[0])}<span>${it[1]}</span><span class="d">${it[2]}</span></button>`).join("")}
+      <div class="psep"></div><div class="poph" style="font-weight:400;text-transform:none;letter-spacing:0">Or paste, or drop anywhere on the bar</div></div>`;
+  }
+  if (s.menu === "model") {
+    const rows = [["Default", "mimic/default", true], ["Mimic Auto", "mimic/auto", false], ["Mimic High", "mimic/high", false], ["Claude Opus 4.5", "anthropic/opus-4-5", false], ["GPT-6 Sol", "openai/gpt-6-sol", false]];
+    return `<div class="b-pop model" role="menu" aria-label="Model and thinking">
+      <div class="poph"><span>Model and thinking</span><span><kbd>⌥</kbd><kbd>P</kbd></span></div>
+      <div class="psearch">${ic("search")}Search models</div>
+      ${rows.map(([n, r, cur], i) => `<button class="pmodelrow${i === 0 ? " hl" : ""}" role="menuitemradio" aria-checked="${cur}" type="button"><span>${n}</span><span class="rf">${r}</span>${cur ? `<span class="cur">${ic("check")}current</span>` : ""}</button>`).join("")}
+      <div class="psep"></div>
+      <div class="pthink"><span>Thinking</span><span class="pseg"><span>Off</span><span class="on">Low</span><span>High</span></span></div>
+    </div>`;
+  }
+  if (s.menu === "more") {
+    return `<div class="b-pop more" role="menu" aria-label="More conversation actions"><div class="poph"><span>Conversation</span></div>
+      <button class="pitem" role="menuitem" type="button">${ic("history")}<span>Rewind to an earlier message…</span></button>
+      <button class="pitem" role="menuitem" type="button">${ic("prune")}<span>Summarise to make room…</span></button>
+      <button class="pitem" role="menuitem" type="button">${ic("message")}<span>Start a new conversation</span></button>
+      <div class="psep"></div>
+      <button class="pitem" role="menuitem" type="button">${ic("keyboard")}<span>Keyboard shortcuts</span><span class="d">?</span></button></div>`;
+  }
+  return "";
+}
+
+function bArea(s) {
+  const isErr = !!s.error || !!s.failed;
+  return `<div class="b-room">
+    ${bQueue(s)}
+    <p class="b-target">
+      <span class="to">${ic("message")}To <span class="nm">${D.session}</span></span>
+      <span class="now${s.busy ? "" : " idle"}"><span class="tick"></span><span class="lbl">${s.busy ? `working · ${esc(s.activity ?? "Reading Composer.test.tsx")}` : s.stopped ? "stopped" : "between turns"}</span>${s.busy ? `<span class="clock">2m 14s</span>` : ""}</span>
+      <span class="spring"></span>
+    </p>
+    <div class="b-bar${isErr ? " error" : ""}" role="group" aria-label="Message ${D.session}">
+      ${s.sending ? `<div class="b-notice info" role="status">${ic("loader", "spin")}<span class="txt">Sending to ${D.session}…</span><button class="btnxs" type="button">Cancel</button></div>` : ""}
+      ${s.failed ? `<div class="b-notice bad" role="alert">${ic("alert")}<span class="txt">overlordd refused the prompt</span><button class="btnxs" type="button">Retry</button><button class="btnxs" type="button">Dismiss</button></div>` : ""}
+      ${s.images?.length || s.files?.length ? `<div class="b-att">${imageThumbs(s)}${fileChips(s)}</div>` : ""}
+      <div class="b-line">
+        <span class="sigil" aria-hidden="true">${ic(s.busy ? "cornerDown" : "chevronRight")}</span>
+        ${bEditor(s)}
+      </div>
+      <div class="b-belt">
+        <button class="tb" type="button" aria-label="Attach a file" aria-haspopup="menu" aria-expanded="${s.menu === "attach"}" title="Attach an image, a video or any file up to 100 MB (or paste or drop one)" ${s.stopped || s.disabled ? "disabled" : ""}>${ic("paperclip")}</button>
+        <button class="tb" type="button" aria-label="More conversation actions" aria-haspopup="menu" aria-expanded="${s.menu === "more"}" ${s.stopped || s.disabled ? "disabled" : ""}>${ic("ellipsis")}</button>
+        ${s.stopped || s.disabled ? "" : `<button class="mchip" type="button" aria-haspopup="menu" aria-expanded="${s.menu === "model"}" aria-label="Model: ${D.model.name}. Change model (⌥P)" title="Model: ${D.model.name} · change with ⌥P">${ic("cpu")}<span class="nm">${D.model.name}</span>${ic("chevron", "ch")}</button>
+        <button class="mchip effort" type="button" aria-haspopup="menu" aria-expanded="${s.menu === "model"}" aria-label="Thinking: Low. Change the thinking level" title="Thinking: Low · how long the model reasons before answering">${ic("zap")}<span class="nm on">Low</span>${ic("chevron", "ch")}</button>`}
+        <span class="spring"></span>
+        ${bRoute(s)}
+        ${bAct(s)}
+      </div>
+    </div>
+    ${bUnder(s)}
+    ${bPopover(s)}
+  </div>`;
+}
+
+boot({ title: "B · The command bar", short: "B · Command bar", lede: "A target line, a destination you can see and flip, and one action whose label is what Enter will do." }, bArea);
+
+document.addEventListener("input", (e) => {
+  const ed = e.target.closest?.(".b-ed");
+  if (!ed) return;
+  ed.style.height = "auto";
+  ed.style.height = Math.min(220, ed.scrollHeight) + "px";
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,1724 @@
+//! One contained `omp --mode rpc-ui` child per session, spawned, handshaken, restarted, stopped, in overlordd.
+//!
+//! The entries live behind one `std::sync::Mutex`, never held across an `.await`: a frame's side effects that call
+//! out (the ask sink, a steer) run after it is released, and a request writes its line under the lock (so lines reach
+//! the child in the order the state changed) and awaits its answer outside it. `child` is the process side (spawn,
+//! frames, handshake, exit), [`store`] the file side (the store, orphans, the exited-mid-turn marker).
+//!
+//! Beyond TS (plan decisions 1–3): the watch ring lingers [`WATCH_LINGER`] after its last watcher leaves; a child's
+//! event filter always lets [`QUIET_EVENTS`] through, so the running tool calls are known ([`Supervisor::running_calls`],
+//! [`Supervisor::wait_quiet`]); every wait reads the injected [`Clock`].
+
+mod child;
+pub mod process;
+pub mod store;
+pub mod tmpdir;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use overlord_core::{Clock, Env, Error};
+use serde_json::{Map, Value, json};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use process::Processes;
+use store::{StoredEntry, exited_mid_turn, orphan_alive, read_store, write_store};
+
+use super::agent_commands::{AgentCommand, COMPACT_TIMEOUT};
+use super::backend::{AskSink, Backend, BoxFuture, WatchStream};
+use super::protocol::{Foreground, StatusReply};
+use super::watch::{EventRing, Queue, RING_CAP, WatchCursor, WatchFrame};
+use crate::mesh::Irc;
+use overlord_node_proto::session::{
+    AskReply, ContextUsage, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior,
+};
+
+/// How long a child gets to send its `ready` frame.
+pub const READY_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long one rpc command may take.
+pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long an agent gets to exit after SIGTERM before SIGKILL.
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long an agent gets to exit after SIGKILL.
+pub const KILL_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long an orphan of a killed overlordd, or of the previous release's session host, gets after SIGTERM.
+pub const ORPHAN_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a prompt (or steer) may take to be accepted.
+pub const BRIEF_PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Seconds before the first restart attempt.
+pub const RESTART_BASE: f64 = 1.0;
+/// Seconds the restart delay doubles up to.
+pub const RESTART_MAX: f64 = 60.0;
+/// Seconds of uptime that reset the backoff.
+pub const STABLE_SECONDS: f64 = 60.0;
+/// How long a child's event ring and full event stream outlive its last watcher (plan decision 1).
+pub const WATCH_LINGER: Duration = Duration::from_secs(120);
+/// The longest a quiet-point restart waits for the running tool calls to end.
+pub const QUIET_BOUND: Duration = Duration::from_mins(15);
+/// The session events every child forwards, watched or not (plan decision 2): the running tool calls.
+pub const QUIET_EVENTS: [&str; 2] = ["tool_execution_start", "tool_execution_end"];
+/// The prompt that continues a cut turn the agent will not resume; user-authored, so the session's next `resume` works.
+pub const CUT_TURN_PROMPT: &str = "Your previous turn was cut by an overlord restart before it finished. Continue where you left off: check what the interrupted step did, then finish the work. A run_process that was running keeps running: call run_process again with the same command and cwd to get its result.";
+
+/// Where the supervisor's log lines go (an `info` event each, unless a test collects them).
+pub type LogFn = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// The `--config` access overlays a stored spawn environment's session gets now, rebuilt from the settings as they are
+/// ([`crate::session_access::overlays_for_spawn`]); `None`: the stored overlays stand.
+pub type AccessOverlays =
+    Arc<dyn Fn(&BTreeMap<String, String>) -> Result<Option<Vec<String>>, Error> + Send + Sync>;
+
+/// How a [`Supervisor`] runs its children.
+pub struct SupervisorOptions {
+    /// The environment every child starts from (its spec's `env` added).
+    pub env: Env,
+    /// What every wait and every `now` reads.
+    pub clock: Arc<dyn Clock>,
+    /// The file the entries are kept in: every change is written there, and `load_stored` + `resume` start them again
+    /// after a restart. `None`: nothing is kept (the supervisor tests).
+    pub store: Option<PathBuf>,
+    /// Where the forms the children raise go; `None`: each is cancelled at once.
+    pub asks: Option<Arc<dyn AskSink>>,
+    /// The log line sink.
+    pub log: LogFn,
+    /// How a child is spawned and signalled.
+    pub processes: Arc<dyn Processes>,
+    /// How overlordd's notices reach a child's agent over omp's IRC; `None`: by prompt only.
+    pub irc: Option<Arc<dyn Irc>>,
+    /// Test seam: called at the end of an exit, after the entry's next state is decided.
+    pub on_exit: Option<LogFn>,
+    /// Rebuilds a child's access overlays at each start the supervisor makes on a stored spec (overlordd's resume, a
+    /// restart after an exit): the stored spec names the files of its first launch, and the settings may have changed
+    /// since. `None`: the stored overlays stand (the supervisor tests).
+    pub access: Option<AccessOverlays>,
+    /// The root of the sessions' private temp directories ([`tmpdir`]): each child gets its own as `TMPDIR`, `TMP` and
+    /// `TEMP`, removed when its session closes. `None`: children keep the supervisor's (the supervisor tests).
+    pub tmp_root: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for SupervisorOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SupervisorOptions")
+            .field("clock", &self.clock)
+            .field("store", &self.store)
+            .field("asks", &self.asks)
+            .field("irc", &self.irc)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What [`Supervisor::wait_quiet`] found: how long it waited, and the tool calls still running at the bound
+/// (`(session, toolCallId)`, empty when it reached a quiet point).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Quiet {
+    /// How long it waited, on the clock.
+    pub waited: Duration,
+    /// The calls still running at the bound, `(session, toolCallId)`; empty at a quiet point.
+    pub cut: Vec<(String, String)>,
+}
+
+/// One contained `omp --mode rpc-ui` child per session. Clones share the children.
+#[derive(Debug, Clone)]
+pub struct Supervisor(Arc<Shared>);
+
+#[derive(Debug)]
+struct Shared {
+    opts: SupervisorOptions,
+    /// The Overlord executable omp gets as [`crate::omp::OVERLORD_EXE_VAR`], resolved once here.
+    overlord_exe: String,
+    state: Mutex<State>,
+    /// Bumped on every change of running calls, forms, entries or children: [`Supervisor::wait_quiet`] listens.
+    changes: watch::Sender<u64>,
+    /// Set once an upgrade's stop ([`Supervisor::quiesce`]) completed: overlordd's hosting waits on it for the restart.
+    quiesced: watch::Sender<bool>,
+    /// Set once the user asked overlordd to restart ([`Supervisor::request_restart`]): overlordd's `serve` stops on it.
+    restart: watch::Sender<bool>,
+    /// The last request id (`rpc-<n>`).
+    requests: AtomicU64,
+    /// The last id given to an entry, a child, a ring or a watcher.
+    ids: AtomicU64,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    entries: BTreeMap<String, Entry>,
+    /// Where each agent runs (cwd, label), kept after its entry is dropped (an external SIGTERM, an explicit
+    /// stop): a verb that only knows the name (`overlord session set-model`) still gets the home the host remembers.
+    known: BTreeMap<String, (String, String)>,
+    /// Set by [`Supervisor::shutdown`]: no child starts any more, and the store keeps what it held for the next start.
+    closing: bool,
+}
+
+/// The child an entry runs.
+#[derive(Debug)]
+struct ChildRef {
+    child_id: u64,
+    pid: u32,
+    /// True once its exit task waited on it: its pid may be another process's, so it is never signalled again.
+    reaped: bool,
+    /// Lines to its stdin, newline included.
+    stdin: mpsc::UnboundedSender<String>,
+    /// True once its exit has been handled.
+    exited: watch::Receiver<bool>,
+}
+
+/// One watcher of a child's events: it gets frames once its hello and replay are out (`live`).
+#[derive(Debug)]
+struct Watcher {
+    id: u64,
+    tx: mpsc::UnboundedSender<WatchFrame>,
+    live: bool,
+}
+
+type Reply = oneshot::Sender<Result<Value, Error>>;
+
+/// One agent: what to start it on, and the child that runs it.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "an entry is a bag of independent facts"
+)]
+#[derive(Debug)]
+struct Entry {
+    /// TS compared entry objects: a new entry gets a new id.
+    id: u64,
+    spec: SpawnSpec,
+    label: String,
+    child: Option<ChildRef>,
+    pid: Option<u32>,
+    argv: Vec<String>,
+    ready: bool,
+    ready_at: Option<f64>,
+    session: Option<String>,
+    settled: Option<bool>,
+    context: Option<ContextUsage>,
+    compacting: bool,
+    /// The current child's `ready` frame carried `supportsComposerPredictions: true`.
+    composer_predictions: bool,
+    stopping: bool,
+    failing: Option<String>,
+    attempts: u32,
+    /// Epoch seconds `tick` may start it again at.
+    next_start_at: f64,
+    pending: HashMap<String, Reply>,
+    last_stderr: Arc<Mutex<VecDeque<String>>>,
+    ready_waiter: Option<oneshot::Sender<Result<(), Error>>>,
+    /// Request ids of the forms the current child raised and nobody answered or withdrew yet.
+    forms: BTreeSet<String>,
+    watchers: Vec<Watcher>,
+    /// The current child's frames since its first watcher came; `None` while nobody watches (or lingers).
+    ring: Option<EventRing>,
+    /// The id of the ring: a watch that opened on one ring never continues on the next.
+    ring_id: u64,
+    /// The generation of the pending linger: bumped to cancel it.
+    linger: u64,
+    /// The tool calls the current child runs (`toolCallId`).
+    calls: BTreeSet<String>,
+}
+
+/// A request written to a child, its answer not yet in.
+struct Pending {
+    id: String,
+    what: String,
+    rx: oneshot::Receiver<Result<Value, Error>>,
+}
+
+/// How a launch treats an entry that already runs a child, or is not due.
+#[derive(Debug, Clone, Copy)]
+enum Mode<'a> {
+    /// `start` on this spec: a running child is a refusal. The spec replaces the entry's, and the stored launch, only
+    /// when overlordd is not closing and no child runs; a start refused for either leaves them as they were. A start
+    /// that fails later (no home, omp's setup, the spawn) keeps the spec it recorded: a tick retries on it.
+    Start(&'a SpawnSpec),
+    /// `resume`: a running child is left alone.
+    Resume,
+    /// `tick` at that epoch second: a running child, or one not due yet, is left alone.
+    Tick(f64),
+}
+
+/// Unwatches when its stream is dropped.
+struct Unwatch {
+    sup: Supervisor,
+    session: String,
+    entry: u64,
+    watcher: u64,
+}
+
+impl Drop for Unwatch {
+    fn drop(&mut self) {
+        self.sup.unwatch(&self.session, self.entry, self.watcher);
+    }
+}
+
+/// Run `future` on the current runtime; nothing when there is none (a drop after the runtime ended).
+fn spawn(future: impl Future<Output = ()> + Send + 'static) {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(future);
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A response's `data` field as a string, when it is one.
+fn str_of(data: &Value, key: &str) -> Option<String> {
+    data.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// `get_state`'s `queuedMessages` as the hello carries it; anything odd reads as an empty queue.
+fn queue_of(value: Option<&Value>) -> Queue {
+    let texts = |key: &str| -> Vec<String> {
+        value
+            .and_then(|q| q.get(key))
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+    };
+    Queue {
+        steering: texts("steering"),
+        follow_up: texts("followUp"),
+    }
+}
+
+/// The session file's size now; 0 when there is none (yet).
+fn session_size(session: Option<&str>) -> u64 {
+    session
+        .and_then(|s| std::fs::metadata(s).ok())
+        .map_or(0, |m| m.len())
+}
+
+/// The prompt command `prompt` and `steer` send: images only when there are some.
+fn prompt_command(
+    text: &str,
+    behavior: Option<StreamingBehavior>,
+    images: &[ImageContent],
+) -> Value {
+    let mut command = Map::new();
+    command.insert("type".to_owned(), Value::from("prompt"));
+    command.insert("message".to_owned(), Value::from(text));
+    if let Some(behavior) = behavior {
+        command.insert(
+            "streamingBehavior".to_owned(),
+            Value::from(behavior.as_str()),
+        );
+    }
+    if !images.is_empty() {
+        command.insert(
+            "images".to_owned(),
+            Value::Array(images.iter().map(ImageContent::to_json).collect()),
+        );
+    }
+    Value::Object(command)
+}
+
+/// The event filter a child runs on while nobody watches it.
+fn quiet_filter() -> Value {
+    json!({ "type": "set_event_filter", "events": QUIET_EVENTS })
+}
+
+impl Supervisor {
+    /// A supervisor with no entry yet.
+    pub fn new(options: SupervisorOptions) -> Supervisor {
+        let (changes, _) = watch::channel(0);
+        let overlord_exe = crate::omp::overlord_exe(&options.env);
+        Supervisor(Arc::new(Shared {
+            opts: options,
+            overlord_exe,
+            state: Mutex::new(State::default()),
+            changes,
+            quiesced: watch::Sender::new(false),
+            restart: watch::Sender::new(false),
+            requests: AtomicU64::new(0),
+            ids: AtomicU64::new(0),
+        }))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        lock(&self.0.state)
+    }
+
+    fn log(&self, line: &str) {
+        (self.0.opts.log)(line);
+    }
+
+    fn next_id(&self) -> u64 {
+        self.0.ids.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+    }
+
+    /// Wake [`Supervisor::wait_quiet`].
+    fn changed(&self) {
+        self.0.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    fn new_entry(&self, session: &str) -> Entry {
+        Entry {
+            id: self.next_id(),
+            spec: SpawnSpec::blank(session),
+            label: String::new(),
+            child: None,
+            pid: None,
+            argv: Vec::new(),
+            ready: false,
+            ready_at: None,
+            session: None,
+            settled: None,
+            context: None,
+            compacting: false,
+            composer_predictions: false,
+            stopping: false,
+            failing: None,
+            attempts: 0,
+            next_start_at: f64::INFINITY,
+            pending: HashMap::new(),
+            last_stderr: Arc::new(Mutex::new(VecDeque::new())),
+            ready_waiter: None,
+            forms: BTreeSet::new(),
+            watchers: Vec::new(),
+            ring: None,
+            ring_id: 0,
+            linger: 0,
+            calls: BTreeSet::new(),
+        }
+    }
+
+    /// Load every kept entry, before the socket is served: a child the previous host left running is stopped first
+    /// (at most [`ORPHAN_TIMEOUT`] each, all at once), so one session never has two agent processes. Returns the
+    /// sessions to [`Supervisor::resume`]: those with something to start on. A home whose session was never started
+    /// stays a home.
+    pub async fn load_stored(&self) -> Vec<String> {
+        let Some(path) = self.0.opts.store.clone() else {
+            return Vec::new();
+        };
+        let kept = read_store(&path, &self.0.opts.log);
+        self.reap_tmpdirs(&kept.keys().cloned().collect());
+        let mut reaps = tokio::task::JoinSet::new();
+        for pid in kept.values().filter_map(|stored| stored.pid) {
+            if orphan_alive(pid, self.0.opts.processes.as_ref()) {
+                reaps.spawn(reap(
+                    pid,
+                    Arc::clone(&self.0.opts.processes),
+                    Arc::clone(&self.0.opts.clock),
+                ));
+            }
+        }
+        while reaps.join_next().await.is_some() {}
+        let mut to_start = Vec::new();
+        let mut state = self.lock();
+        for (session, stored) in kept {
+            let mut entry = self.new_entry(&session);
+            if let Some(cwd) = &stored.spec.cwd {
+                state
+                    .known
+                    .insert(session.clone(), (cwd.clone(), stored.label.clone()));
+            }
+            let startable = stored.session.is_some()
+                || stored.spec.restore.is_some()
+                || !stored.spec.append_system_prompt.is_empty();
+            if startable {
+                to_start.push(session.clone());
+            }
+            entry.spec = stored.spec;
+            entry.label = stored.label;
+            entry.session = stored.session;
+            state.entries.insert(session, entry);
+        }
+        drop(state);
+        self.changed();
+        to_start
+    }
+
+    /// Start the loaded sessions again on their sessions (`--resume`, then `resume` when the turn was unfinished). One
+    /// a `start` already relaunched since the load is left alone; each child is spawned before this returns, its
+    /// handshake runs on.
+    pub fn resume(&self, sessions: &[String]) {
+        // omp's setup is blocking file IO, done once for every session this resumes, outside the state lock.
+        let omp = sessions
+            .iter()
+            .any(|s| self.would_spawn(s, &Mode::Resume))
+            .then(|| crate::omp::ensure(&self.0.opts.env, self.overlord_exe(), true));
+        for session in sessions {
+            match self.launch(session, Mode::Resume, omp.as_ref()) {
+                Ok(None) => {}
+                Ok(Some(launched)) => {
+                    let sup = self.clone();
+                    let session = session.clone();
+                    spawn(async move {
+                        if let Err(e) = sup.handshake(launched).await {
+                            sup.log(&format!("rpc: {session} resume failed: {e}"));
+                        }
+                    });
+                }
+                Err(e) => self.log(&format!("rpc: {session} resume failed: {e}")),
+            }
+        }
+    }
+
+    /// Write every entry to the store: a failure is logged, the children run on regardless.
+    fn persist(&self, state: &State) {
+        let Some(path) = &self.0.opts.store else {
+            return;
+        };
+        if state.closing {
+            return;
+        }
+        let sessions: BTreeMap<String, StoredEntry> = state
+            .entries
+            .iter()
+            .map(|(session, e)| {
+                (
+                    session.clone(),
+                    StoredEntry {
+                        label: e.label.clone(),
+                        pid: e.pid,
+                        session: e.session.clone(),
+                        spec: e.spec.clone(),
+                    },
+                )
+            })
+            .collect();
+        if let Err(e) = write_store(path, &sessions) {
+            self.log(&format!("rpc: {} not written: {e}", path.display()));
+        }
+    }
+
+    /// Record where the agent will run; nothing starts until `start`.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // a Backend op: async like the others
+    pub async fn home(&self, session: &str, cwd: &str, label: &str) -> Result<(), Error> {
+        let mut state = self.lock();
+        if !state.entries.contains_key(session) {
+            let entry = self.new_entry(session);
+            state.entries.insert(session.to_owned(), entry);
+        }
+        if let Some(entry) = state.entries.get_mut(session) {
+            entry.spec.cwd = Some(cwd.to_owned());
+            entry.spec.label = Some(label.to_owned());
+            label.clone_into(&mut entry.label);
+        }
+        state
+            .known
+            .insert(session.to_owned(), (cwd.to_owned(), label.to_owned()));
+        self.persist(&state);
+        Ok(())
+    }
+
+    /// session → label, for every known home, running or not.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // a Backend op: async like the others
+    pub async fn homes(&self) -> Result<BTreeMap<String, String>, Error> {
+        Ok(self
+            .lock()
+            .entries
+            .iter()
+            .map(|(session, e)| (session.clone(), e.label.clone()))
+            .collect())
+    }
+
+    /// session → running subagents, for every home whose child runs: its pid's count on omp's agent mesh, 0 for a
+    /// child the mesh does not list yet (it publishes its state once started), `None` with no mesh or none reachable.
+    pub async fn live_agents(&self) -> Result<BTreeMap<String, Option<usize>>, Error> {
+        let live: Vec<(String, Option<u32>)> = self
+            .lock()
+            .entries
+            .iter()
+            .filter(|(_, e)| e.child.is_some())
+            .map(|(session, e)| (session.clone(), e.pid))
+            .collect();
+        let mesh = match &self.0.opts.irc {
+            Some(irc) => irc.subagents().await.ok(),
+            None => None,
+        };
+        Ok(live
+            .into_iter()
+            .map(|(session, pid)| {
+                let running = mesh
+                    .as_ref()
+                    .map(|m| pid.and_then(|p| m.get(&p).copied()).unwrap_or(0));
+                (session, running)
+            })
+            .collect())
+    }
+
+    /// Relabel a home; the label a start by name falls back on too.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // a Backend op: async like the others
+    pub async fn rename(&self, session: &str, label: &str) -> Result<(), Error> {
+        let mut state = self.lock();
+        let Some(entry) = state.entries.get_mut(session) else {
+            return Err(Error::refused(format!("rpc {session}: no such home")));
+        };
+        label.clone_into(&mut entry.label);
+        entry.spec.label = Some(label.to_owned());
+        if let Some(remembered) = state.known.get_mut(session) {
+            label.clone_into(&mut remembered.1);
+        }
+        self.persist(&state);
+        Ok(())
+    }
+
+    /// Spawn the session now, or refuse naming the handshake failure. A later `tick` retries a transient one.
+    pub async fn start(&self, spec: &SpawnSpec) -> Result<(), Error> {
+        let session = spec.session.as_str();
+        let spec = {
+            let mut state = self.lock();
+            let remembered = state.known.get(session).cloned();
+            let entry = state
+                .entries
+                .entry(session.to_owned())
+                .or_insert_with(|| self.new_entry(session));
+            let cwd = spec
+                .cwd
+                .clone()
+                .or_else(|| entry.spec.cwd.clone())
+                .or_else(|| remembered.as_ref().map(|(cwd, _)| cwd.clone()));
+            let label = spec
+                .label
+                .clone()
+                .or_else(|| entry.spec.label.clone())
+                .or_else(|| remembered.as_ref().map(|(_, label)| label.clone()));
+            SpawnSpec {
+                cwd,
+                label,
+                ..spec.clone()
+            }
+        };
+        self.spawn_child(session, Mode::Start(&spec)).await
+    }
+
+    /// SIGTERM the child and wait for its exit (SIGKILL after [`STOP_TIMEOUT`]); the entry is gone once this returns
+    /// `None`, and so is its temp directory (but on overlordd's own stop, whose sessions resume). `Some` names a child
+    /// that outlived both.
+    pub async fn stop(&self, session: &str) -> Result<Option<String>, Error> {
+        let outlived = self.stop_child(session).await?;
+        if outlived.is_none()
+            && let Some(trash) = self.detach_tmpdir(session)
+        {
+            let purged = tokio::task::spawn_blocking(move || tmpdir::purge(&trash))
+                .await
+                .map_err(Error::internal)?;
+            if let Err(e) = purged {
+                self.log(&format!(
+                    "rpc: {session}: its temp directory not removed: {e}"
+                ));
+            }
+        }
+        Ok(outlived)
+    }
+
+    async fn stop_child(&self, session: &str) -> Result<Option<String>, Error> {
+        let (child_id, mut exited) = {
+            let mut state = self.lock();
+            let Some(entry) = state.entries.get_mut(session) else {
+                return Ok(None);
+            };
+            match &entry.child {
+                None => {
+                    state.entries.remove(session);
+                    self.persist(&state);
+                    drop(state);
+                    self.changed();
+                    return Ok(None);
+                }
+                Some(child) => {
+                    let found = (child.child_id, child.exited.clone());
+                    entry.stopping = true;
+                    found
+                }
+            }
+        };
+        self.signal_child(session, child_id, rustix::process::Signal::TERM);
+        if self.wait_exit(&mut exited, STOP_TIMEOUT).await {
+            return Ok(None);
+        }
+        self.signal_child(session, child_id, rustix::process::Signal::KILL);
+        if self.wait_exit(&mut exited, KILL_TIMEOUT).await {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            "{session} did not exit within {}s after SIGTERM",
+            STOP_TIMEOUT.as_secs()
+        )))
+    }
+
+    /// Drop the session's entry whatever its child does: a child still running gets `SIGKILL`, and the entry leaves
+    /// the store, so neither `resume` nor `tick` starts it again; its temp directory is removed. False when the
+    /// supervisor holds no such entry.
+    pub fn forget(&self, session: &str) -> bool {
+        let mut state = self.lock();
+        let Some(entry) = state.entries.remove(session) else {
+            return false;
+        };
+        if let Some(child) = entry.child.as_ref().filter(|c| !c.reaped) {
+            self.0
+                .opts
+                .processes
+                .signal(child.pid, rustix::process::Signal::KILL);
+        }
+        state.known.remove(session);
+        self.persist(&state);
+        drop(state);
+        self.changed();
+        if let Some(trash) = self.detach_tmpdir(session)
+            && let Err(e) = tmpdir::purge(&trash)
+        {
+            self.log(&format!(
+                "rpc: {session}: its temp directory not removed: {e}"
+            ));
+        }
+        true
+    }
+
+    /// Move the session's temp directory out of its reach, under the state lock so no start of it runs meanwhile; the
+    /// caller purges what this returns. `None` while overlordd stops (its sessions resume on theirs), while the
+    /// session has an entry again (a start since), or when it had no directory.
+    fn detach_tmpdir(&self, session: &str) -> Option<PathBuf> {
+        let root = self.0.opts.tmp_root.as_ref()?;
+        let state = self.lock();
+        if state.closing || state.entries.contains_key(session) {
+            return None;
+        }
+        match tmpdir::detach(root, session) {
+            Ok(trash) => trash,
+            Err(e) => {
+                self.log(&format!(
+                    "rpc: {session}: its temp directory not removed: {e}"
+                ));
+                None
+            }
+        }
+    }
+
+    /// Remove the temp directories no kept session owns, left by a crash; each failure is a log line.
+    fn reap_tmpdirs(&self, kept: &BTreeSet<String>) {
+        let Some(root) = &self.0.opts.tmp_root else {
+            return;
+        };
+        let now = std::time::UNIX_EPOCH + Duration::from_secs_f64(self.0.opts.clock.now().max(0.0));
+        match tmpdir::reap_orphans(root, kept, now) {
+            Ok(0) => {}
+            Ok(n) => self.log(&format!("rpc: {n} orphaned temp directories removed")),
+            Err(e) => self.log(&format!("rpc: orphaned temp directories not removed: {e}")),
+        }
+    }
+
+    /// True once the child's exit was handled within `wait`.
+    async fn wait_exit(&self, exited: &mut watch::Receiver<bool>, wait: Duration) -> bool {
+        let sleep = self.0.opts.clock.sleep(wait);
+        tokio::select! {
+            // Err: the exit task is gone (the runtime is ending): nothing will report it any more.
+            _ = exited.wait_for(|done| *done) => true,
+            () = sleep => false,
+        }
+    }
+
+    /// The session's child as the host knows it; a ready child is asked its session first (a switch since is recorded
+    /// and resets the watchers).
+    pub async fn status(&self, session: &str) -> Result<StatusReply, Error> {
+        let asked = {
+            let mut state = self.lock();
+            let Some(entry) = state.entries.get_mut(session) else {
+                return Ok(StatusReply {
+                    known: false,
+                    status: None,
+                });
+            };
+            if entry.ready && entry.child.is_some() {
+                Some((
+                    entry.id,
+                    self.begin(entry, session, json!({ "type": "get_state" })),
+                ))
+            } else {
+                None
+            }
+        };
+        if let Some((id, pending)) = asked {
+            let answer = match pending {
+                Ok(pending) => self.finish(session, pending, COMMAND_TIMEOUT).await,
+                Err(e) => Err(e),
+            };
+            match answer {
+                Ok(data) => self.record_session(session, id, &data, true),
+                Err(e) => self.log(&format!("rpc: {session} get_state: {e}")),
+            }
+        }
+        let state = self.lock();
+        let Some(entry) = state.entries.get(session) else {
+            return Ok(StatusReply {
+                known: false,
+                status: None,
+            });
+        };
+        let cwd = entry
+            .spec
+            .cwd
+            .clone()
+            .or_else(|| state.known.get(session).map(|(cwd, _)| cwd.clone()));
+        Ok(StatusReply {
+            known: true,
+            status: Some(SessionStatus {
+                running: entry.child.is_some(),
+                ready: entry.ready,
+                session: entry.session.clone(),
+                settled: entry.settled,
+                context: entry.context,
+                compacting: entry.compacting,
+                composer_predictions: entry.composer_predictions,
+                pid: entry.pid,
+                argv: entry.argv.clone(),
+                asking: !entry.forms.is_empty(),
+                cwd,
+            }),
+        })
+    }
+
+    /// A `get_state` answer: `settled` (when `with_settled`) and the session, whose change is persisted and resets
+    /// every watcher.
+    fn record_session(&self, session: &str, entry_id: u64, data: &Value, with_settled: bool) {
+        let mut state = self.lock();
+        let Some(entry) = state.entries.get_mut(session).filter(|e| e.id == entry_id) else {
+            return;
+        };
+        if with_settled {
+            entry.settled = data.get("isSettled").and_then(Value::as_bool);
+            entry.context = ContextUsage::from_state(data);
+            entry.compacting = data
+                .get("isCompacting")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        }
+        let session_file = str_of(data, "sessionFile");
+        if session_file == entry.session {
+            return;
+        }
+        entry.session = session_file;
+        self.reset_watchers(entry, session, "the session file changed");
+        self.persist(&state);
+    }
+
+    /// A prompt to the session. `behavior` queues it into a running turn (`steer`, or `followUp` for when the session
+    /// would otherwise stop); without one, the agent refuses it while the session streams.
+    pub async fn prompt(
+        &self,
+        session: &str,
+        text: &str,
+        behavior: Option<StreamingBehavior>,
+        images: &[ImageContent],
+    ) -> Result<(), Error> {
+        let id = self.ready(session)?;
+        self.request(
+            session,
+            Some(id),
+            prompt_command(text, behavior, images),
+            BRIEF_PROMPT_TIMEOUT,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// One of overlordd's notices: over omp's IRC to the child's pid when the supervisor has a mesh, else, and when IRC
+    /// cannot carry it (logged), as a follow-up prompt. A child that is not ready refuses it either way.
+    pub async fn notify(&self, session: &str, text: &str) -> Result<(), Error> {
+        self.ready(session)?;
+        let pid = self
+            .lock()
+            .entries
+            .get(session)
+            .and_then(|e| e.pid.filter(|_| e.child.is_some()));
+        if let (Some(irc), Some(pid)) = (&self.0.opts.irc, pid) {
+            match irc.tell(pid, text).await {
+                Ok(()) => return Ok(()),
+                Err(e) => self.log(&format!(
+                    "notice to {session} by prompt, not IRC: {}",
+                    e.message()
+                )),
+            }
+        }
+        self.prompt(session, text, Some(StreamingBehavior::FollowUp), &[])
+            .await
+    }
+
+    /// Steer the agent: an idle child starts a turn on `text`, a busy one takes it at its next step boundary.
+    pub async fn steer(
+        &self,
+        session: &str,
+        text: &str,
+        images: &[ImageContent],
+    ) -> Result<(), Error> {
+        let id = self.ready(session)?;
+        self.request(
+            session,
+            Some(id),
+            prompt_command(text, Some(StreamingBehavior::Steer), images),
+            BRIEF_PROMPT_TIMEOUT,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Abort the session's turn.
+    pub async fn abort(&self, session: &str) -> Result<(), Error> {
+        let id = self.ready(session)?;
+        self.request(
+            session,
+            Some(id),
+            json!({ "type": "abort" }),
+            COMMAND_TIMEOUT,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Answer a form the child raised; refused when the child that raised it (`pid`) is gone.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // a Backend op: async like the others
+    pub async fn answer(
+        &self,
+        session: &str,
+        pid: u32,
+        request: &str,
+        reply: &AskReply,
+    ) -> Result<(), Error> {
+        let mut state = self.lock();
+        let entry = state
+            .entries
+            .get_mut(session)
+            .filter(|e| e.child.is_some() && e.pid == Some(pid))
+            .ok_or_else(|| {
+                Error::refused(format!(
+                    "rpc {session}: the child that asked (pid {pid}) is gone"
+                ))
+            })?;
+        let mut line = match reply.to_json() {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        line.insert("id".to_owned(), Value::from(request));
+        line.insert("type".to_owned(), Value::from("extension_ui_response"));
+        Self::send(entry, session, &Value::Object(line))?;
+        entry.forms.remove(request);
+        drop(state);
+        self.changed();
+        Ok(())
+    }
+
+    /// Watch the agent events: one `hello`, the ring after `after` (all of it without one), then each event as
+    /// it comes, until a `reset`. The first watcher of a ring turns the agent's full event stream on; a ring lingering
+    /// after its last watcher is continued as it is. A resume the ring cannot serve gets a `reset` and nothing else:
+    /// the watcher must join again from the session file. Dropping the stream is the unwatch.
+    pub async fn watch(
+        &self,
+        session: &str,
+        after: Option<WatchCursor>,
+    ) -> Result<WatchStream, Error> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let watcher = self.next_id();
+        let (entry_id, ring_id, first) = {
+            let mut state = self.lock();
+            let entry = state
+                .entries
+                .get_mut(session)
+                .filter(|e| e.ready && e.child.is_some())
+                .ok_or_else(|| Error::refused(format!("rpc {session} is not running")))?;
+            let first = entry.ring.is_none();
+            if first {
+                // Before the filter request: whatever the agent sends once it lets events through lands in the ring.
+                entry.ring = Some(EventRing::new(
+                    entry.pid.unwrap_or(0),
+                    session_size(entry.session.as_deref()),
+                    RING_CAP,
+                ));
+                entry.ring_id = self.next_id();
+            } else if entry.watchers.is_empty() {
+                // A lingering ring: its linger is cancelled, its filter is still the full one.
+                entry.linger = entry.linger.wrapping_add(1);
+            }
+            entry.watchers.push(Watcher {
+                id: watcher,
+                tx: tx.clone(),
+                live: false,
+            });
+            (entry.id, entry.ring_id, first)
+        };
+        // From here on, dropping this future (or the stream it returns) is the unwatch.
+        let guard = Unwatch {
+            sup: self.clone(),
+            session: session.to_owned(),
+            entry: entry_id,
+            watcher,
+        };
+        let filtered = if first {
+            self.request(
+                session,
+                Some(entry_id),
+                json!({ "type": "set_event_filter", "events": null, "messageUpdates": "delta" }),
+                COMMAND_TIMEOUT,
+            )
+            .await
+            .map(drop)
+        } else {
+            Ok(())
+        };
+        if let Err(e) = filtered {
+            // A ring whose full stream never came on is not kept for whoever joins next: it goes at once, and every
+            // watcher that joined it meanwhile with it.
+            let mut state = self.lock();
+            if let Some(entry) = state
+                .entries
+                .get_mut(session)
+                .filter(|e| e.id == entry_id && e.ring_id == ring_id && e.ring.is_some())
+            {
+                let reason = format!("the session's event stream could not be turned on: {e}");
+                self.reset_watchers(entry, session, &reason);
+            }
+            drop(state);
+            return Err(e);
+        }
+        let state_data = self
+            .request(
+                session,
+                Some(entry_id),
+                json!({ "type": "get_state" }),
+                COMMAND_TIMEOUT,
+            )
+            .await?;
+        // The session the join reads is the one the agent runs now: a switch since the last status resets every watcher
+        // (this one too), whose ring was measured on the old file.
+        self.record_session(session, entry_id, &state_data, false);
+        let mut state = self.lock();
+        let Some(entry) = state.entries.get_mut(session).filter(|e| e.id == entry_id) else {
+            return Ok(WatchStream::new(rx, Box::new(guard)));
+        };
+        let live = entry.watchers.iter().any(|w| w.id == watcher);
+        let ring = match &entry.ring {
+            Some(ring) if entry.ring_id == ring_id && live => ring,
+            // The reset already told this watcher why: its child or its session changed while the watch opened.
+            _ => return Ok(WatchStream::new(rx, Box::new(guard))),
+        };
+        let pid = ring.pid();
+        let replay = ring.after(after.filter(|a| a.pid == pid).map(|a| a.seq));
+        let from = ring.from();
+        let replay = match (after, replay) {
+            (Some(a), replay) if a.pid != pid || replay.is_none() => {
+                let reason = if a.pid == pid {
+                    format!("the events after {} are no longer kept", a.seq)
+                } else {
+                    format!("the child {} is gone (now {pid})", a.pid)
+                };
+                self.unwatch_locked(entry, session, watcher);
+                drop(state);
+                let _ = tx.send(WatchFrame::Reset { reason });
+                return Ok(WatchStream::new(rx, Box::new(guard)));
+            }
+            (_, replay) => replay.unwrap_or_default(),
+        };
+        let _ = tx.send(WatchFrame::Hello {
+            pid,
+            busy: state_data.get("isStreaming").and_then(Value::as_bool) == Some(true),
+            queue: queue_of(state_data.get("queuedMessages")),
+            session: entry.session.clone(),
+            from,
+        });
+        for frame in replay {
+            let _ = tx.send(frame);
+        }
+        if let Some(w) = entry.watchers.iter_mut().find(|w| w.id == watcher) {
+            w.live = true;
+        }
+        drop(state);
+        Ok(WatchStream::new(rx, Box::new(guard)))
+    }
+
+    /// One watcher leaves.
+    fn unwatch(&self, session: &str, entry_id: u64, watcher: u64) {
+        let mut state = self.lock();
+        if let Some(entry) = state.entries.get_mut(session).filter(|e| e.id == entry_id) {
+            self.unwatch_locked(entry, session, watcher);
+        }
+    }
+
+    /// One watcher leaves; the last one starts the linger.
+    fn unwatch_locked(&self, entry: &mut Entry, session: &str, watcher: u64) {
+        let before = entry.watchers.len();
+        entry.watchers.retain(|w| w.id != watcher);
+        if entry.watchers.len() < before && entry.watchers.is_empty() {
+            self.linger(entry, session);
+        }
+    }
+
+    /// The last watcher left: the ring and the full event stream stay [`WATCH_LINGER`] for one joining again, then
+    /// the ring is dropped and the stream turned back to the quiet events. With no runtime left, at once and with no
+    /// filter request.
+    fn linger(&self, entry: &mut Entry, session: &str) {
+        entry.linger = entry.linger.wrapping_add(1);
+        let generation = entry.linger;
+        let entry_id = entry.id;
+        if tokio::runtime::Handle::try_current().is_err() {
+            entry.ring = None;
+            return;
+        }
+        let sup = self.clone();
+        let session = session.to_owned();
+        spawn(async move {
+            sup.0.opts.clock.sleep(WATCH_LINGER).await;
+            let mut state = sup.lock();
+            let Some(entry) = state
+                .entries
+                .get_mut(&session)
+                .filter(|e| e.id == entry_id && e.linger == generation && e.watchers.is_empty())
+            else {
+                return;
+            };
+            entry.ring = None;
+            if entry.child.is_some() && entry.ready {
+                sup.quiet_filter(entry, &session);
+            }
+        });
+    }
+
+    /// Every watcher gets a `reset` and is dropped: what they watched (that child, that session) is gone. A child
+    /// still running gets its event stream turned back to the quiet events at once.
+    fn reset_watchers(&self, entry: &mut Entry, session: &str, reason: &str) {
+        if entry.watchers.is_empty() && entry.ring.is_none() {
+            return;
+        }
+        let watchers = std::mem::take(&mut entry.watchers);
+        entry.ring = None;
+        entry.linger = entry.linger.wrapping_add(1);
+        if entry.child.is_some() && entry.ready {
+            self.quiet_filter(entry, session);
+        }
+        for w in watchers {
+            let _ = w.tx.send(WatchFrame::Reset {
+                reason: reason.to_owned(),
+            });
+        }
+    }
+
+    /// Turn the child's event stream back to the quiet events: the line now, the answer awaited on its own.
+    fn quiet_filter(&self, entry: &mut Entry, session: &str) {
+        match self.begin(entry, session, quiet_filter()) {
+            Ok(pending) => {
+                let sup = self.clone();
+                let session = session.to_owned();
+                spawn(async move {
+                    if let Err(e) = sup.finish(&session, pending, COMMAND_TIMEOUT).await {
+                        sup.log(&format!("rpc: {session} set_event_filter off: {e}"));
+                    }
+                });
+            }
+            Err(e) => self.log(&format!("rpc: {session} set_event_filter off: {e}")),
+        }
+    }
+
+    /// One event of the child `pid`, numbered into the ring and handed to the live watchers; none while unwatched.
+    fn relay(&self, entry: &mut Entry, session: &str, pid: u32, event: Map<String, Value>) {
+        let session_file = entry.session.clone();
+        let Some(ring) = entry.ring.as_mut() else {
+            return;
+        };
+        if entry.pid != Some(pid) || ring.pid() != pid {
+            return;
+        }
+        let frame = ring.push(event, &mut || session_size(session_file.as_deref()));
+        let before = entry.watchers.len();
+        // A watcher whose stream is gone leaves, as its unwatch would; one still opening, once its future is dropped.
+        entry.watchers.retain(|w| {
+            if w.live {
+                w.tx.send(frame.clone()).is_ok()
+            } else {
+                !w.tx.is_closed()
+            }
+        });
+        if entry.watchers.len() < before && entry.watchers.is_empty() {
+            self.linger(entry, session);
+        }
+    }
+
+    /// The session's entry id, when its child finished its handshake; refused otherwise.
+    fn ready(&self, session: &str) -> Result<u64, Error> {
+        self.lock()
+            .entries
+            .get(session)
+            .filter(|e| e.ready && e.child.is_some())
+            .map(|e| e.id)
+            .ok_or_else(|| Error::refused(format!("rpc {session} is not running")))
+    }
+
+    /// The child's pid and argv, while it runs.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // a Backend op: async like the others
+    pub async fn foreground(&self, session: &str) -> Result<Option<Foreground>, Error> {
+        Ok(self.lock().entries.get(session).and_then(|e| {
+            let pid = e.pid.filter(|_| e.child.is_some())?;
+            Some(Foreground {
+                pid,
+                argv: e.argv.clone(),
+            })
+        }))
+    }
+
+    /// Switch the running child to the agent's `provider/id`, then its thinking level when one is given: the agent
+    /// records both in the session, so a `--resume` keeps them. The entry's spec takes the same selector, so a crash
+    /// restart runs it too, and so does a session host restarted from its store.
+    pub async fn set_model(
+        &self,
+        session: &str,
+        model: &str,
+        thinking: Option<&str>,
+    ) -> Result<(), Error> {
+        let split = model
+            .split_once('/')
+            .filter(|(provider, id)| !provider.is_empty() && !id.is_empty());
+        let Some((provider, model_id)) = split else {
+            return Err(Error::refused(format!(
+                "rpc {session}: {} is not a provider/id",
+                Value::from(model)
+            )));
+        };
+        let id = self.ready(session)?;
+        self.request(
+            session,
+            Some(id),
+            json!({ "type": "set_model", "provider": provider, "modelId": model_id }),
+            COMMAND_TIMEOUT,
+        )
+        .await?;
+        if let Some(level) = thinking {
+            self.request(
+                session,
+                Some(id),
+                json!({ "type": "set_thinking_level", "level": level }),
+                COMMAND_TIMEOUT,
+            )
+            .await?;
+        }
+        let mut state = self.lock();
+        if let Some(entry) = state.entries.get_mut(session).filter(|e| e.id == id) {
+            entry.spec.model = Some(match thinking {
+                Some(level) => format!("{model}:{level}"),
+                None => model.to_owned(),
+            });
+        }
+        self.persist(&state);
+        Ok(())
+    }
+
+    /// One allowlisted agent command to the running child, answered with its `data`; a summarizing one gets
+    /// [`COMPACT_TIMEOUT`].
+    pub async fn command(&self, session: &str, command: &AgentCommand) -> Result<Value, Error> {
+        let timeout = if command.summarizing() {
+            COMPACT_TIMEOUT
+        } else {
+            COMMAND_TIMEOUT
+        };
+        let id = self.ready(session)?;
+        self.request(session, Some(id), command.to_json(), timeout)
+            .await
+    }
+
+    /// Move a settled child to a new session (`new_session`, the old file its `parentSession`), in place: same
+    /// process, same flags, so the brief and the model stay. Refused while it runs a turn or holds a form, since
+    /// `new_session` aborts the turn; `overlord-peers` vetoes a switch while a turn runs, which covers one started
+    /// between the two requests and which the agent answers `cancelled`. Returns the new session file.
+    pub async fn fresh_session(&self, session: &str) -> Result<String, Error> {
+        let (id, parent) = {
+            let state = self.lock();
+            let entry = state
+                .entries
+                .get(session)
+                .filter(|e| e.ready && e.child.is_some())
+                .ok_or_else(|| Error::refused(format!("rpc {session} is not running")))?;
+            if !entry.forms.is_empty() {
+                return Err(Error::refused(format!(
+                    "rpc {session}: it holds a form, so its turn is not over"
+                )));
+            }
+            (entry.id, entry.session.clone())
+        };
+        let before = self
+            .request(
+                session,
+                Some(id),
+                json!({ "type": "get_state" }),
+                COMMAND_TIMEOUT,
+            )
+            .await?;
+        if before.get("isSettled").and_then(Value::as_bool) != Some(true) {
+            return Err(Error::refused(format!("rpc {session}: mid-turn")));
+        }
+        let mut command = json!({ "type": "new_session" });
+        if let (Some(parent), Some(map)) = (parent, command.as_object_mut()) {
+            map.insert("parentSession".to_owned(), Value::from(parent));
+        }
+        let answer = self
+            .request(session, Some(id), command, COMMAND_TIMEOUT)
+            .await?;
+        if answer.get("cancelled").and_then(Value::as_bool) == Some(true) {
+            return Err(Error::refused(format!(
+                "rpc {session}: the session refused the switch, a turn started"
+            )));
+        }
+        let after = self
+            .request(
+                session,
+                Some(id),
+                json!({ "type": "get_state" }),
+                COMMAND_TIMEOUT,
+            )
+            .await?;
+        let Some(session_file) = str_of(&after, "sessionFile") else {
+            return Err(Error::refused(format!(
+                "rpc {session}: no session file after new_session"
+            )));
+        };
+        self.record_session(session, id, &after, true);
+        Ok(session_file)
+    }
+
+    /// Move a settled child's session to `dir` (the agent's `/move`: its cwd and session file), in place. The agent
+    /// answers `/move` the same whether it moved or not, so the move is confirmed by the cwd an excluded `bash` reads
+    /// back; refused unless that is `dir`. The entry's spec then runs in `dir`, so a crash restart stays there. Refused
+    /// while it runs a turn or holds a form. Returns the cwd read back.
+    pub async fn move_session(&self, session: &str, dir: &str) -> Result<String, Error> {
+        let id = {
+            let state = self.lock();
+            let entry = state
+                .entries
+                .get(session)
+                .filter(|e| e.ready && e.child.is_some())
+                .ok_or_else(|| Error::refused(format!("rpc {session} is not running")))?;
+            if !entry.forms.is_empty() {
+                return Err(Error::refused(format!(
+                    "rpc {session}: it holds a form, so its turn is not over"
+                )));
+            }
+            entry.id
+        };
+        let get_state = || {
+            self.request(
+                session,
+                Some(id),
+                json!({ "type": "get_state" }),
+                COMMAND_TIMEOUT,
+            )
+        };
+        let before = get_state().await?;
+        if before.get("isSettled").and_then(Value::as_bool) != Some(true) {
+            return Err(Error::refused(format!("rpc {session}: mid-turn")));
+        }
+        self.request(
+            session,
+            Some(id),
+            json!({ "type": "prompt", "message": format!("/move {dir}") }),
+            COMMAND_TIMEOUT,
+        )
+        .await?;
+        let read = self
+            .request(
+                session,
+                Some(id),
+                json!({ "type": "bash", "command": "true", "excludeFromContext": true }),
+                COMMAND_TIMEOUT,
+            )
+            .await?;
+        let cwd = str_of(&read, "workingDir").unwrap_or_default();
+        let same = |a: &str| overlord_core::physical_path::physical_path(std::path::Path::new(a));
+        if cwd.is_empty() || same(&cwd) != same(dir) {
+            return Err(Error::refused(format!(
+                "rpc {session}: /move {dir} did not take: its cwd is {}",
+                if cwd.is_empty() { "unknown" } else { &cwd }
+            )));
+        }
+        // The move took: the spec follows it at once, so a restart from here on starts where the session now runs. The
+        // session file moved with it, and its new path is best effort: a failed read is logged, not a failed move.
+        {
+            let mut state = self.lock();
+            if let Some(entry) = state.entries.get_mut(session).filter(|e| e.id == id) {
+                entry.spec.cwd = Some(dir.to_owned());
+            }
+            self.persist(&state);
+        }
+        match get_state().await {
+            Ok(after) => self.record_session(session, id, &after, true),
+            Err(e) => self.log(&format!(
+                "rpc: {session}: moved to {dir}, its session file unread: {}",
+                e.message()
+            )),
+        }
+        Ok(cwd)
+    }
+
+    /// Start every entry whose restart delay has elapsed, one after the other.
+    pub async fn tick(&self) {
+        let now = self.0.opts.clock.now();
+        let sessions: Vec<String> = self.lock().entries.keys().cloned().collect();
+        for session in sessions {
+            if let Err(e) = self.spawn_child(&session, Mode::Tick(now)).await {
+                self.log(&format!("rpc: {session} restart failed: {e}"));
+            }
+        }
+    }
+
+    /// Stop every child at once (SIGTERM, then SIGKILL after [`STOP_TIMEOUT`]), keeping each entry in the store for the
+    /// next start to resume; each failure is a log line. No child starts once this begins.
+    pub async fn shutdown(&self) {
+        let sessions: Vec<String> = {
+            let mut state = self.lock();
+            state.closing = true;
+            state.entries.keys().cloned().collect()
+        };
+        self.changed();
+        let mut stops = tokio::task::JoinSet::new();
+        for session in sessions {
+            let sup = self.clone();
+            stops.spawn(async move {
+                match sup.stop(&session).await {
+                    Ok(None) => {}
+                    Ok(Some(failure)) => sup.log(&format!("rpc: {failure}")),
+                    Err(e) => sup.log(&format!("rpc: stop {session}: {e}")),
+                }
+            });
+        }
+        while stops.join_next().await.is_some() {}
+    }
+
+    /// The tool calls that hold the quiet point, `(session, toolCallId)` sorted: those of children holding no form (a
+    /// call blocked on an unanswered form does not).
+    pub fn running_calls(&self) -> Vec<(String, String)> {
+        self.lock()
+            .entries
+            .iter()
+            .filter(|(_, e)| e.forms.is_empty())
+            .flat_map(|(session, e)| e.calls.iter().map(|call| (session.clone(), call.clone())))
+            .collect()
+    }
+
+    /// Wait until no tool call holds the quiet point, at most `bound` on the clock: the calls still running then are
+    /// the ones a restart cuts.
+    pub async fn wait_quiet(&self, bound: Duration) -> Quiet {
+        let clock = &self.0.opts.clock;
+        let start = clock.monotonic();
+        loop {
+            let mut changes = self.0.changes.subscribe();
+            let calls = self.running_calls();
+            let waited = clock.monotonic().saturating_sub(start);
+            if calls.is_empty() {
+                return Quiet {
+                    waited,
+                    cut: Vec::new(),
+                };
+            }
+            let left = bound.saturating_sub(waited);
+            if left.is_zero() {
+                return Quiet { waited, cut: calls };
+            }
+            let sleep = clock.sleep(left);
+            tokio::select! {
+                _ = changes.changed() => {}
+                () = sleep => {}
+            }
+        }
+    }
+
+    /// An upgrade's restart: wait for the quiet point, at most `bound` on the clock, then [`Supervisor::shutdown`]. What
+    /// it waited, and the calls the stop cut.
+    pub async fn quiesce(&self, bound: Duration) -> Quiet {
+        self.log(&format!(
+            "overlordd: an upgrade's restart: waiting for a quiet point (at most {} s)",
+            bound.as_secs()
+        ));
+        let quiet = self.wait_quiet(bound).await;
+        let waited = quiet.waited.as_secs_f64();
+        if quiet.cut.is_empty() {
+            self.log(&format!(
+                "overlordd: quiet after {waited:.1} s: stopping the sessions"
+            ));
+        } else {
+            let calls: Vec<String> = quiet
+                .cut
+                .iter()
+                .map(|(session, id)| format!("{session} {id}"))
+                .collect();
+            self.log(&format!(
+                "overlordd: no quiet point after {waited:.1} s: stopping the sessions anyway, cutting {} call(s): {}",
+                quiet.cut.len(),
+                calls.join(", ")
+            ));
+        }
+        self.shutdown().await;
+        self.0.quiesced.send_replace(true);
+        quiet
+    }
+
+    /// Resolves once a [`Supervisor::quiesce`] has completed (at once when one already did); a plain `shutdown` never
+    /// sets it.
+    pub async fn quiesced(&self) {
+        let mut done = self.0.quiesced.subscribe();
+        // `Err`: the sender is gone with the supervisor; nothing will quiesce it any more.
+        if done.wait_for(|q| *q).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Ask overlordd to restart: its `serve` stops as on SIGTERM ([`Supervisor::restart_requested`]), stopping every
+    /// child at once and keeping it for the next start, and exits so its supervisor starts it again. Refused once an
+    /// upgrade's stop ([`Supervisor::quiesce`]) ran: that upgrade restarts overlordd itself. Asking twice is one restart.
+    pub fn request_restart(&self) -> Result<(), Error> {
+        if *self.0.quiesced.borrow() {
+            return Err(Error::refused(
+                "an upgrade already stopped the sessions and restarts overlord itself",
+            ));
+        }
+        self.log("overlordd: restart asked: stopping");
+        self.0.restart.send_replace(true);
+        Ok(())
+    }
+
+    /// Resolves once a restart was asked ([`Supervisor::request_restart`]); never before one.
+    pub async fn restart_requested(&self) {
+        let mut asked = self.0.restart.subscribe();
+        // `Err`: the sender is gone with the supervisor; nothing will ask any more.
+        if asked.wait_for(|r| *r).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Write `command` (plus its id) to the session's child and register for its answer: under the lock, so lines
+    /// reach the child in the order the state changed.
+    fn begin(&self, entry: &mut Entry, session: &str, command: Value) -> Result<Pending, Error> {
+        let what = command
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("?")
+            .to_owned();
+        let Some(child) = &entry.child else {
+            return Err(Error::refused(format!("rpc {session} is not running")));
+        };
+        let n = self
+            .0
+            .requests
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        let id = format!("rpc-{n}");
+        let mut line = match command {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        line.insert("id".to_owned(), Value::from(id.clone()));
+        let (tx, rx) = oneshot::channel();
+        if child
+            .stdin
+            .send(format!("{}\n", Value::Object(line)))
+            .is_err()
+        {
+            return Err(Error::refused(format!(
+                "rpc {session} {what}: the child's stdin is closed"
+            )));
+        }
+        entry.pending.insert(id.clone(), tx);
+        Ok(Pending { id, what, rx })
+    }
+
+    /// The answer to a written request, or its timeout on the clock.
+    async fn finish(
+        &self,
+        session: &str,
+        pending: Pending,
+        timeout: Duration,
+    ) -> Result<Value, Error> {
+        let Pending { id, what, rx } = pending;
+        let sleep = self.0.opts.clock.sleep(timeout);
+        tokio::select! {
+            reply = rx => reply.unwrap_or_else(|_| Err(Error::refused(format!("rpc {session} is not running")))),
+            () = sleep => {
+                if let Some(entry) = self.lock().entries.get_mut(session) {
+                    entry.pending.remove(&id);
+                }
+                Err(Error::refused(format!(
+                    "rpc {session} {what}: no answer within {}s",
+                    timeout.as_secs()
+                )))
+            }
+        }
+    }
+
+    /// One command to the session's child (the entry `entry_id` when given), answered with its `data`.
+    async fn request(
+        &self,
+        session: &str,
+        entry_id: Option<u64>,
+        command: Value,
+        timeout: Duration,
+    ) -> Result<Value, Error> {
+        let pending = {
+            let mut state = self.lock();
+            let entry = state
+                .entries
+                .get_mut(session)
+                .filter(|e| entry_id.is_none_or(|id| e.id == id))
+                .ok_or_else(|| Error::refused(format!("rpc {session} is not running")))?;
+            self.begin(entry, session, command)?
+        };
+        self.finish(session, pending, timeout).await
+    }
+
+    /// One line to the child that is not a command: no id of ours, no response to wait for.
+    fn send(entry: &Entry, session: &str, line: &Value) -> Result<(), Error> {
+        let Some(child) = &entry.child else {
+            return Err(Error::refused(format!("rpc {session} is not running")));
+        };
+        child.stdin.send(format!("{line}\n")).map_err(|_| {
+            Error::refused(format!(
+                "rpc {session} {}: the child's stdin is closed",
+                line.get("type").and_then(Value::as_str).unwrap_or("?")
+            ))
+        })
+    }
+
+    /// Back off a failed child: `RESTART_BASE` doubling to `RESTART_MAX`, reset after `STABLE_SECONDS` up.
+    fn fail(&self, entry: &mut Entry, session: &str, why: &str) {
+        let now = self.0.opts.clock.now();
+        let stable = entry
+            .ready_at
+            .is_some_and(|ready_at| now - ready_at >= STABLE_SECONDS);
+        entry.attempts = if stable {
+            1
+        } else {
+            entry.attempts.saturating_add(1)
+        };
+        let power = i32::try_from(entry.attempts.saturating_sub(1)).unwrap_or(i32::MAX);
+        let delay = RESTART_MAX.min(RESTART_BASE * 2f64.powi(power));
+        entry.next_start_at = now + delay;
+        entry.settled = None;
+        entry.context = None;
+        entry.compacting = false;
+        entry.composer_predictions = false;
+        self.log(&format!("rpc: {session} {why}, restarting in {delay}s"));
+    }
+}
+
+/// SIGTERM an orphan, then SIGKILL after [`ORPHAN_TIMEOUT`]: it is not ours to wait on through an exit task.
+async fn reap(pid: u32, processes: Arc<dyn Processes>, clock: Arc<dyn Clock>) {
+    if !processes.signal(pid, rustix::process::Signal::TERM) {
+        return;
+    }
+    let start = clock.monotonic();
+    while clock.monotonic().saturating_sub(start) < ORPHAN_TIMEOUT {
+        if !orphan_alive(pid, processes.as_ref()) {
+            return;
+        }
+        // A wait for a process to exit, not a timer the test moves.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    processes.signal(pid, rustix::process::Signal::KILL);
+}
+
+impl Backend for Supervisor {
+    fn home<'a>(&'a self, session: &'a str, cwd: &'a str, label: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(Supervisor::home(self, session, cwd, label))
+    }
+
+    fn homes(&self) -> BoxFuture<'_, BTreeMap<String, String>> {
+        Box::pin(Supervisor::homes(self))
+    }
+
+    fn rename<'a>(&'a self, session: &'a str, label: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(Supervisor::rename(self, session, label))
+    }
+
+    fn start<'a>(&'a self, spec: &'a SpawnSpec) -> BoxFuture<'a, ()> {
+        Box::pin(Supervisor::start(self, spec))
+    }
+
+    fn stop<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(Supervisor::stop(self, session))
+    }
+
+    fn status<'a>(&'a self, session: &'a str) -> BoxFuture<'a, StatusReply> {
+        Box::pin(Supervisor::status(self, session))
+    }
+
+    fn live_agents(&self) -> BoxFuture<'_, BTreeMap<String, Option<usize>>> {
+        Box::pin(Supervisor::live_agents(self))
+    }
+
+    fn prompt<'a>(
+        &'a self,
+        session: &'a str,
+        text: &'a str,
+        behavior: Option<StreamingBehavior>,
+        images: &'a [ImageContent],
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(Supervisor::prompt(self, session, text, behavior, images))
+    }
+
+    fn notify<'a>(&'a self, session: &'a str, text: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(Supervisor::notify(self, session, text))
+    }
+
+    fn foreground<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<Foreground>> {
+        Box::pin(Supervisor::foreground(self, session))
+    }
+
+    fn set_model<'a>(
+        &'a self,
+        session: &'a str,
+        model: &'a str,
+        thinking: Option<&'a str>,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(Supervisor::set_model(self, session, model, thinking))
+    }
+
+    fn fresh_session<'a>(&'a self, session: &'a str) -> BoxFuture<'a, String> {
+        Box::pin(Supervisor::fresh_session(self, session))
+    }
+
+    fn move_session<'a>(&'a self, session: &'a str, dir: &'a str) -> BoxFuture<'a, String> {
+        Box::pin(Supervisor::move_session(self, session, dir))
+    }
+
+    fn quiesce(&self, bound: Duration) -> BoxFuture<'_, Quiet> {
+        Box::pin(async move { Ok(Supervisor::quiesce(self, bound).await) })
+    }
+
+    fn restart(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move { Supervisor::request_restart(self) })
+    }
+
+    fn command<'a>(&'a self, session: &'a str, command: &'a AgentCommand) -> BoxFuture<'a, Value> {
+        Box::pin(Supervisor::command(self, session, command))
+    }
+
+    fn steer<'a>(
+        &'a self,
+        session: &'a str,
+        text: &'a str,
+        images: &'a [ImageContent],
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(Supervisor::steer(self, session, text, images))
+    }
+
+    fn abort<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(Supervisor::abort(self, session))
+    }
+
+    fn answer<'a>(
+        &'a self,
+        session: &'a str,
+        pid: u32,
+        request: &'a str,
+        reply: &'a AskReply,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(Supervisor::answer(self, session, pid, request, reply))
+    }
+
+    fn watch<'a>(
+        &'a self,
+        session: &'a str,
+        after: Option<WatchCursor>,
+    ) -> BoxFuture<'a, WatchStream> {
+        Box::pin(Supervisor::watch(self, session, after))
+    }
+}

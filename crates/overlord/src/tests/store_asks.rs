@@ -1,0 +1,403 @@
+//! The asks table: which forms are kept, how each reads once settled, the answer messages, and the supervisor's sink.
+
+use std::sync::Arc;
+
+use crate::rpc::backend::AskSink;
+use crate::store::asks::{
+    Ask, AskKind, AskLine, AskRecord, AskState, MAX_TOOL_FORM, StoreAsks, ask_of, asks_by_request,
+    asks_of_session, gone_asks, gone_tool_asks, keep_ask, pending_ask_json, pending_asks,
+    raise_tool_ask, reopen_ask, settle_ask, tool_answer_text, undelivered_ask, withdraw_ask,
+};
+use crate::store::sessions::{NewSession, add_worker};
+use crate::store::workspaces::{WorkspaceFields, init_workspace};
+use overlord_core::FakeClock;
+use overlord_db::{Db, testdb};
+use overlord_node_proto::session::Ask as RaisedAsk;
+use serde_json::json;
+
+const KEY: &str = "/test/asks";
+const T0: f64 = 1_800_000_000.0;
+
+fn world() -> Db {
+    let db = testdb();
+    init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
+    add_worker(
+        &db,
+        KEY,
+        NewSession {
+            name: "Ann",
+            ..NewSession::default()
+        },
+        T0,
+    )
+    .unwrap();
+    db
+}
+
+fn form<'a>(session: &'a str, pid: i64, request: &'a str) -> Ask<'a> {
+    Ask {
+        session,
+        pid,
+        request,
+        html: "<p>Which <b>name</b>?</p>",
+    }
+}
+
+#[test]
+fn a_form_from_the_main_session_is_kept_and_any_other_is_steered_to_message_the_main_session() {
+    let db = world();
+    assert_eq!(keep_ask(&db, &form("Lead", 7, "r1"), T0).unwrap(), None);
+    let kept = pending_asks(&db, &["Lead".to_owned()]).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        (
+            kept[0].kind,
+            kept[0].state,
+            kept[0].pid,
+            kept[0].request.as_str()
+        ),
+        (AskKind::Form, AskState::Pending, 7, "r1")
+    );
+
+    let told = keep_ask(&db, &form("Ann", 8, "r2"), T0).unwrap().unwrap();
+    assert!(
+        told.contains("only the main session puts questions to the user")
+            && told.contains("to the main session Lead "),
+        "{told}"
+    );
+    assert_eq!(pending_asks(&db, &["Ann".to_owned()]).unwrap(), vec![]);
+    let stranger = keep_ask(&db, &form("Nobody", 9, "r3"), T0)
+        .unwrap()
+        .unwrap();
+    assert!(
+        stranger.contains("to your workspace's main session "),
+        "{stranger}"
+    );
+}
+
+#[test]
+fn a_session_name_two_workspaces_hold_is_steered_to_the_generic_main_session() {
+    let db = world();
+    init_workspace(&db, "/test/asks-2", "Boss", T0, &WorkspaceFields::default()).unwrap();
+    add_worker(
+        &db,
+        "/test/asks-2",
+        NewSession {
+            name: "Ann",
+            ..NewSession::default()
+        },
+        T0,
+    )
+    .unwrap();
+    let told = keep_ask(&db, &form("Ann", 8, "r"), T0).unwrap().unwrap();
+    assert!(told.contains("to your workspace's main session "), "{told}");
+}
+
+#[test]
+fn an_asks_outcome_names_how_it_ended_for_whoever_reads_it() {
+    let db = world();
+    let outcome = |id| ask_of(&db, id).unwrap().unwrap().outcome();
+    let form_id = |req: &str| -> Result<i64, overlord_core::Error> {
+        keep_ask(&db, &form("Lead", 7, req), T0)?;
+        Ok(asks_by_request(&db, req)?[0].id)
+    };
+    let open = form_id("open").unwrap();
+    assert_eq!(outcome(open), "open");
+
+    let answered = form_id("answered").unwrap();
+    assert!(
+        settle_ask(
+            &db,
+            answered,
+            AskState::Answered,
+            Some("{}"),
+            Some("user"),
+            T0 + 1.0
+        )
+        .unwrap()
+    );
+    assert_eq!(outcome(answered), "answered");
+
+    let dismissed = form_id("dismissed").unwrap();
+    settle_ask(
+        &db,
+        dismissed,
+        AskState::Cancelled,
+        None,
+        Some("user"),
+        T0 + 1.0,
+    )
+    .unwrap();
+    assert_eq!(outcome(dismissed), "dismissed");
+
+    let withdrawn = form_id("withdrawn").unwrap();
+    withdraw_ask(&db, "Lead", 7, "withdrawn", T0 + 1.0).unwrap();
+    assert_eq!(outcome(withdrawn), "withdrawn");
+
+    let gone = form_id("gone").unwrap();
+    gone_asks(&db, T0 + 1.0, Some(("Lead", 7))).unwrap();
+    assert_eq!(outcome(gone), "gone");
+    assert_eq!(
+        outcome(open),
+        "gone",
+        "the child's exit takes its every pending form"
+    );
+
+    let tool = raise_tool_ask(&db, "Lead", "call-9", "<p>q</p>", T0).unwrap();
+    settle_ask(&db, tool, AskState::Cancelled, None, None, T0 + 1.0).unwrap();
+    assert_eq!(
+        outcome(tool),
+        "dismissed",
+        "a tool ask is cancelled no other way"
+    );
+}
+
+#[test]
+fn a_settled_ask_moves_once_and_a_form_never_settles_back_to_pending() {
+    let db = world();
+    keep_ask(&db, &form("Lead", 7, "r"), T0).unwrap();
+    let id = asks_by_request(&db, "r").unwrap()[0].id;
+    let err = settle_ask(&db, id, AskState::Pending, None, None, T0).unwrap_err();
+    assert!(
+        err.message()
+            .contains("a form settles to answered, cancelled or gone")
+    );
+    assert!(
+        settle_ask(
+            &db,
+            id,
+            AskState::Answered,
+            Some("{\"a\":1}"),
+            Some("user"),
+            T0 + 5.0
+        )
+        .unwrap()
+    );
+    assert!(!settle_ask(&db, id, AskState::Cancelled, None, None, T0 + 6.0).unwrap());
+    let row = ask_of(&db, id).unwrap().unwrap();
+    assert_eq!(
+        (
+            row.state,
+            row.answer.as_deref(),
+            row.answered_by.as_deref(),
+            row.answered_ts
+        ),
+        (
+            AskState::Answered,
+            Some("{\"a\":1}"),
+            Some("user"),
+            Some(T0 + 5.0)
+        )
+    );
+    assert_eq!(ask_of(&db, id + 100).unwrap(), None);
+}
+
+#[test]
+fn a_tool_ask_is_kept_once_per_call_and_refused_for_anyone_but_a_main_session() {
+    let db = world();
+    let first = raise_tool_ask(&db, "Lead", "call-1", "<p>q</p>", T0).unwrap();
+    assert_eq!(
+        raise_tool_ask(&db, "Lead", "call-1", "<p>q</p>", T0 + 1.0).unwrap(),
+        first
+    );
+    assert_ne!(
+        raise_tool_ask(&db, "Lead", "call-2", "<p>q</p>", T0).unwrap(),
+        first
+    );
+    let err = raise_tool_ask(&db, "Ann", "call-3", "<p>q</p>", T0).unwrap_err();
+    assert!(
+        err.message().contains("Ann is no workspace's main session"),
+        "{}",
+        err.message()
+    );
+    let err = raise_tool_ask(&db, "Lead", "  ", "<p>q</p>", T0).unwrap_err();
+    assert_eq!(err.message(), "the ask names no tool call");
+    let big = "x".repeat(MAX_TOOL_FORM + 1);
+    let err = raise_tool_ask(&db, "Lead", "call-4", &big, T0).unwrap_err();
+    assert_eq!(
+        err.message(),
+        format!("the form is over {MAX_TOOL_FORM} bytes")
+    );
+}
+
+#[test]
+fn pending_forms_are_listed_oldest_first_with_the_call_of_a_tool_ask() {
+    let db = world();
+    assert_eq!(pending_ask_json(&db, &[]).unwrap(), vec![]);
+    raise_tool_ask(&db, "Lead", "call-1", "<p>tool</p>", T0 + 2.0).unwrap();
+    keep_ask(&db, &form("Lead", 7, "native"), T0 + 1.0).unwrap();
+    let json = pending_ask_json(&db, &["Lead".to_owned()]).unwrap();
+    assert_eq!(
+        json.iter().map(|a| a.call.as_deref()).collect::<Vec<_>>(),
+        [None, Some("call-1")]
+    );
+    assert_eq!(json[1].html, "<p>tool</p>");
+    assert_eq!(json[1].created.as_deref(), Some("2027-01-15T08:00:02Z"));
+}
+
+#[test]
+fn a_session_s_asks_list_the_open_ones_first_and_each_reads_as_a_record_and_a_line() {
+    let db = world();
+    keep_ask(&db, &form("Lead", 7, "old"), T0).unwrap();
+    keep_ask(&db, &form("Lead", 7, "new"), T0 + 10.0).unwrap();
+    let old = asks_by_request(&db, "old").unwrap()[0].id;
+    settle_ask(
+        &db,
+        old,
+        AskState::Answered,
+        Some("{\"name\":\"x\"}"),
+        Some("user"),
+        T0 + 20.0,
+    )
+    .unwrap();
+    keep_ask(&db, &form("Lead", 7, "newest"), T0 + 30.0).unwrap();
+    let rows = asks_of_session(&db, "Lead", 10).unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r.request.as_str()).collect::<Vec<_>>(),
+        ["newest", "new", "old"]
+    );
+    assert_eq!(asks_of_session(&db, "Lead", 2).unwrap().len(), 2);
+
+    let record = AskRecord::from(rows[2].clone());
+    assert_eq!(
+        (record.id.as_str(), record.state, record.kind),
+        ("old", "answered", "form")
+    );
+    assert_eq!(record.answer, Some(json!({"name": "x"})));
+    assert_eq!(record.answered_by.as_deref(), Some("user"));
+    let line = AskLine::from(&rows[0]);
+    assert_eq!(
+        (line.id.as_str(), line.state, line.excerpt.as_str()),
+        ("newest", "open", "Which name ?")
+    );
+}
+
+#[test]
+fn an_answer_that_is_not_json_reads_as_the_text_it_is() {
+    let db = world();
+    let id = raise_tool_ask(&db, "Lead", "call-1", "<p>q</p>", T0).unwrap();
+    settle_ask(
+        &db,
+        id,
+        AskState::Answered,
+        Some("plain words"),
+        Some("user"),
+        T0 + 1.0,
+    )
+    .unwrap();
+    let record = AskRecord::from(ask_of(&db, id).unwrap().unwrap());
+    assert_eq!(
+        (record.kind, record.answer),
+        ("tool", Some(json!("plain words")))
+    );
+}
+
+#[test]
+fn an_undelivered_answer_goes_gone_and_a_reopened_tool_ask_waits_again() {
+    let db = world();
+    let id = raise_tool_ask(&db, "Lead", "call-1", "<p>q</p>", T0).unwrap();
+    settle_ask(
+        &db,
+        id,
+        AskState::Answered,
+        Some("{}"),
+        Some("user"),
+        T0 + 1.0,
+    )
+    .unwrap();
+    reopen_ask(&db, id).unwrap();
+    let row = ask_of(&db, id).unwrap().unwrap();
+    assert_eq!(
+        (row.state, row.answer, row.answered_by, row.answered_ts),
+        (AskState::Pending, None, None, None)
+    );
+    settle_ask(
+        &db,
+        id,
+        AskState::Answered,
+        Some("{}"),
+        Some("user"),
+        T0 + 2.0,
+    )
+    .unwrap();
+    undelivered_ask(&db, id, T0 + 3.0).unwrap();
+    let row = ask_of(&db, id).unwrap().unwrap();
+    assert_eq!(
+        (row.state, row.answer, row.answered_ts),
+        (AskState::Gone, None, Some(T0 + 3.0))
+    );
+}
+
+#[test]
+fn a_moved_main_session_leaves_its_tool_asks_gone_and_a_restart_every_form_but_not_tool_asks() {
+    let db = world();
+    let tool = raise_tool_ask(&db, "Lead", "call-1", "<p>q</p>", T0).unwrap();
+    keep_ask(&db, &form("Lead", 7, "native"), T0).unwrap();
+    gone_asks(&db, T0 + 1.0, None).unwrap();
+    assert_eq!(ask_of(&db, tool).unwrap().unwrap().state, AskState::Pending);
+    assert_eq!(
+        asks_by_request(&db, "native").unwrap()[0].state,
+        AskState::Gone
+    );
+    gone_tool_asks(&db, "Lead").unwrap();
+    assert_eq!(ask_of(&db, tool).unwrap().unwrap().state, AskState::Gone);
+}
+
+#[test]
+fn the_answer_message_opens_with_the_calls_marker_and_a_dismissal_says_so() {
+    assert_eq!(
+        tool_answer_text("call-1", None, ""),
+        "[ask call-1] the user dismissed your ask without answering it. Don't ask it again unless something changed."
+    );
+    let data = json!({"name": "x"});
+    assert_eq!(
+        tool_answer_text("call-1", Some(&data), "  "),
+        "[ask call-1] the user answered your ask:\n\n```json\n{\n  \"name\": \"x\"\n}\n```"
+    );
+    assert_eq!(
+        tool_answer_text("call-1", Some(&data), "Name: x\n"),
+        "[ask call-1] the user answered your ask:\nName: x\n\n```json\n{\n  \"name\": \"x\"\n}\n```"
+    );
+}
+
+#[test]
+fn the_supervisors_sink_keeps_the_mains_form_withdraws_it_and_loses_it_with_its_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_file = dir.path().join("asks.db");
+    let env = overlord_core::Env::empty();
+    let db = Db::open(&db_file, &env).unwrap();
+    init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
+    add_worker(
+        &db,
+        KEY,
+        NewSession {
+            name: "Ann",
+            ..NewSession::default()
+        },
+        T0,
+    )
+    .unwrap();
+    let clock = Arc::new(FakeClock::new(T0 + 60.0));
+    let sink = StoreAsks::new(db, clock);
+    let ask = |session: &str, request: &str| RaisedAsk {
+        session: session.to_owned(),
+        pid: 11,
+        request: request.to_owned(),
+        html: "<p>q</p>".to_owned(),
+    };
+    assert_eq!(sink.raised(&ask("Lead", "a")).unwrap(), None);
+    assert_eq!(sink.raised(&ask("Lead", "b")).unwrap(), None);
+    let steered = sink.raised(&ask("Ann", "c")).unwrap().unwrap();
+    assert!(steered.contains("cancelled unseen"), "{steered}");
+
+    sink.withdrawn("Lead", 11, "a");
+    sink.gone(Some(("Lead", 11)));
+    let db = Db::open(&db_file, &env).unwrap();
+    let state = |req: &str| {
+        let row = &asks_by_request(&db, req).unwrap()[0];
+        (row.state, row.answered_ts)
+    };
+    assert_eq!(state("a"), (AskState::Cancelled, Some(T0 + 60.0)));
+    assert_eq!(state("b"), (AskState::Gone, Some(T0 + 60.0)));
+    assert_eq!(asks_by_request(&db, "c").unwrap(), vec![]);
+}

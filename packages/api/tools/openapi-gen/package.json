@@ -1,0 +1,13 @@
+{
+  "name": "overlord-web-openapi-gen",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@hey-api/openapi-ts": "0.99.0",
+    "typescript": "6.0.3"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.1",
+    "js-yaml": "4.3.2"
+  }
+}

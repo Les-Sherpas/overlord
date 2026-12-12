@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E11",
+  "seq": 11,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "op",
+  "body": {
+    "replica": "worktrees/brew",
+    "epoch": 4,
+    "op": {
+      "kind": "fetch",
+      "refs": [
+        "refs/heads/feat/brew"
+      ]
+    }
+  }
+}

@@ -1,0 +1,69 @@
+#!/bin/bash
+# `upgrade <X.Y.Z>`: what the Homebrew cask runs after it installs Overlord.app <X.Y.Z>, so `brew upgrade` moves the
+# runtime the LaunchAgents run ($OVERLORD_ROOT/current), not only the app. It queues <X.Y.Z> for the upgrade job the way
+# `overlord upgrade --ref` does (crates/overlord/src/upgrade/queue.rs): the job downloads the release, restarts overlord
+# on it and rolls back unless overlordd answers as it. It never waits for the job: the restart is the job's.
+#
+# Nothing is queued when there is no runtime yet (opening Overlord installs the newest release), when the runtime is
+# already at <X.Y.Z> or past it (a cask behind the runtime must never walk it back), when the runtime is no release
+# (a dev build), when the upgrade job is not loaded, or when a request already waits for it.
+#
+# Homebrew runs it in its sandbox, which lets it read and write only the runtime and the state's upgrade dir, and sets
+# HOME to a directory of its own: the defaults hang off the account's home instead.
+# Bash 3.2 (macOS's /bin/bash): Overlord.app runs its own copy of this file.
+set -euo pipefail
+
+semver='^([0-9]+)\.([0-9]+)\.([0-9]+)$'
+if [ $# != 1 ] || [[ ! $1 =~ $semver ]]; then
+  echo "usage: upgrade <X.Y.Z>" >&2
+  exit 2
+fi
+target=$1
+home=$(/usr/bin/perl -e 'print((getpwuid($<))[7])')
+root=${OVERLORD_ROOT:-$home/.local/share/overlord}
+state=${OVERLORD_STATE_DIR:-$home/.local/state/overlord}
+
+pin=$root/current/version.json
+if [ ! -e "$pin" ]; then
+  echo "overlord: no runtime at $root/current yet; opening Overlord installs the newest release"
+  exit 0
+fi
+installed=$(plutil -extract version raw -o - "$pin" 2>/dev/null || true)
+if [[ ! $installed =~ $semver ]]; then
+  echo "overlord: the runtime at $root/current is no release (${installed:-no version}); left as it is"
+  exit 0
+fi
+
+# Whether release $1 is newer than release $2, both X.Y.Z.
+newer() {
+  local a b i
+  [[ $1 =~ $semver ]] && a=("${BASH_REMATCH[@]:1}")
+  [[ $2 =~ $semver ]] && b=("${BASH_REMATCH[@]:1}")
+  for i in 0 1 2; do
+    [ "$((10#${a[i]}))" -gt "$((10#${b[i]}))" ] && return 0
+    [ "$((10#${a[i]}))" -lt "$((10#${b[i]}))" ] && return 1
+  done
+  return 1
+}
+if ! newer "$target" "$installed"; then
+  echo "overlord: the runtime is at $installed; nothing to upgrade to $target"
+  exit 0
+fi
+
+label=io.spare-cycles.overlord.upgrade${OVERLORD_LABEL_SUFFIX:-}
+if ! launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
+  echo "overlord: the upgrade job $label is not loaded; open Overlord to load it, then run: overlord upgrade --ref $target" >&2
+  exit 1
+fi
+
+dir=$state/upgrade
+queue=$dir/queue
+mkdir -p "$queue"
+if [ -e "$queue/request" ]; then
+  echo "overlord: the upgrade job already has a request waiting ($(tr -d '[:space:]' <"$queue/request")); $target not queued" >&2
+  exit 1
+fi
+# Written beside the queue, then renamed in: launchd wakes the job on the queue's first entry, never half a file.
+printf '%s\n' "$target" >"$dir/request.tmp"
+mv "$dir/request.tmp" "$queue/request"
+echo "overlord: $installed -> $target handed to the upgrade job, which restarts overlord on it; log: $state/logs/upgrade.log"

@@ -1,0 +1,607 @@
+//! `overlord-node/1`: the frames a node and the central exchange over the node's uplink
+//! (docs/design/distributed-overlord/README.md section 4), as types. Every frame is
+//! `{ "v": 1, "id", "seq", "node", "t", "body" }`: [`Frame`] is the envelope, [`Body`] has one variant per `t`.
+//!
+//! The JSON Schemas in `contract/node/v1/` are generated from these types (`frame.schema.json`, one `<t>.schema.json`
+//! per body); a test holds them to the committed copies, `just node-schemas` rewrites them, and
+//! `scripts/gen-node-types.ts` turns `frame.schema.json` into `packages/api/src/node/frame.gen.ts`.
+//!
+//! [`decode`] is the only way a frame comes in: a major other than [`MAJOR`] is `version_unsupported`, a `t` this
+//! major does not define is `unknown_type` (never ignored), a body that does not fit its type is `malformed`. Fields a
+//! later minor adds are ignored when unknown. No field is free text a program reads: a `detail` or `why` is for a
+//! person, and a session's own output travels as data inside `event`.
+
+pub mod enroll;
+pub mod session;
+
+use std::borrow::Cow;
+use std::fmt;
+
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
+
+use session::{Ask, AskReply, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior};
+
+/// The protocol's major, the envelope's `v`. A breaking change is a new major and a new `contract/node/v<N>/`.
+pub const MAJOR: u32 = 1;
+
+/// A node, as the central's registry names it (minted at enrollment).
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct NodeId(pub String);
+
+/// A frame's own id (a ULID): what an `ack` or an `error` names.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct FrameId(pub String);
+
+/// A SHA-256 digest: 64 lowercase hexadecimal digits.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
+pub struct Sha256(String);
+
+impl Sha256 {
+    /// `hex` when it is 64 lowercase hexadecimal digits.
+    pub fn parse(hex: &str) -> Result<Sha256, String> {
+        let digits = hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if digits {
+            Ok(Sha256(hex.to_owned()))
+        } else {
+            Err(format!(
+                "{} is not a SHA-256 digest: 64 lowercase hexadecimal digits",
+                Value::from(hex)
+            ))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Sha256 {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Sha256::parse(&String::deserialize(deserializer)?).map_err(D::Error::custom)
+    }
+}
+
+impl JsonSchema for Sha256 {
+    fn schema_name() -> Cow<'static, str> {
+        "Sha256".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "A SHA-256 digest: 64 lowercase hexadecimal digits.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+        })
+    }
+}
+
+/// One frame of `overlord-node/1`, either direction; `node` is the node it comes from or goes to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(title = "overlord-node/1 frame")]
+pub struct Frame {
+    /// The protocol's major: 1 in this contract.
+    #[schemars(range(min = 1, max = 1))]
+    pub v: u32,
+    pub id: FrameId,
+    /// The sender's frame counter: strictly increasing per node and direction, kept across reconnects, so a frame
+    /// replayed from the outbox keeps its `seq` and the receiver drops one it already took.
+    pub seq: u64,
+    pub node: NodeId,
+    #[serde(flatten)]
+    pub body: Body,
+}
+
+impl Frame {
+    /// A frame of this major.
+    pub fn new(id: FrameId, seq: u64, node: NodeId, body: Body) -> Frame {
+        Frame {
+            v: MAJOR,
+            id,
+            seq,
+            node,
+            body,
+        }
+    }
+}
+
+/// What a frame says, by its `t`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "t", content = "body", rename_all = "snake_case")]
+pub enum Body {
+    /// Node to central, first on every connection.
+    Hello(HelloBody),
+    /// Node to central, every 15 s: the central never polls a node.
+    Load(LoadBody),
+    /// Central to node.
+    Spawn(SpawnBody),
+    /// Central to node.
+    Send(SendBody),
+    /// Central to node.
+    Stop(StopBody),
+    /// Central to node.
+    Op(OpBody),
+    /// Node to central: a machine change waits for the user's answer.
+    Approval(ApprovalBody),
+    /// Central to node.
+    Approve(ApproveBody),
+    /// Central to node.
+    Deny(DenyBody),
+    /// Node to central.
+    Event(EventBody),
+    /// Node to central.
+    Artifact(ArtifactBody),
+    /// Node to central: a form a node's session raised, delivered as the central's own asks.
+    Ask(Ask),
+    /// Both directions.
+    Ack(AckBody),
+    /// Both directions.
+    Error(ErrorBody),
+}
+
+/// Every `t` of this major, the tag of [`Body`]'s variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameType {
+    Hello,
+    Load,
+    Spawn,
+    Send,
+    Stop,
+    Op,
+    Approval,
+    Approve,
+    Deny,
+    Event,
+    Artifact,
+    Ask,
+    Ack,
+    Error,
+}
+
+impl FrameType {
+    pub const ALL: [FrameType; 14] = [
+        FrameType::Hello,
+        FrameType::Load,
+        FrameType::Spawn,
+        FrameType::Send,
+        FrameType::Stop,
+        FrameType::Op,
+        FrameType::Approval,
+        FrameType::Approve,
+        FrameType::Deny,
+        FrameType::Event,
+        FrameType::Artifact,
+        FrameType::Ask,
+        FrameType::Ack,
+        FrameType::Error,
+    ];
+
+    /// Its `t`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FrameType::Hello => "hello",
+            FrameType::Load => "load",
+            FrameType::Spawn => "spawn",
+            FrameType::Send => "send",
+            FrameType::Stop => "stop",
+            FrameType::Op => "op",
+            FrameType::Approval => "approval",
+            FrameType::Approve => "approve",
+            FrameType::Deny => "deny",
+            FrameType::Event => "event",
+            FrameType::Artifact => "artifact",
+            FrameType::Ask => "ask",
+            FrameType::Ack => "ack",
+            FrameType::Error => "error",
+        }
+    }
+}
+
+impl Body {
+    /// Its `t`.
+    pub fn frame_type(&self) -> FrameType {
+        match self {
+            Body::Hello(_) => FrameType::Hello,
+            Body::Load(_) => FrameType::Load,
+            Body::Spawn(_) => FrameType::Spawn,
+            Body::Send(_) => FrameType::Send,
+            Body::Stop(_) => FrameType::Stop,
+            Body::Op(_) => FrameType::Op,
+            Body::Approval(_) => FrameType::Approval,
+            Body::Approve(_) => FrameType::Approve,
+            Body::Deny(_) => FrameType::Deny,
+            Body::Event(_) => FrameType::Event,
+            Body::Artifact(_) => FrameType::Artifact,
+            Body::Ask(_) => FrameType::Ask,
+            Body::Ack(_) => FrameType::Ack,
+            Body::Error(_) => FrameType::Error,
+        }
+    }
+}
+
+/// `hello`: who the node is and what it can do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HelloBody {
+    /// The majors the node speaks; the central refuses it with `version_unsupported` when it speaks none of them.
+    pub majors: Vec<u32>,
+    pub caps: NodeCaps,
+    pub host: HostFacts,
+}
+
+/// Feature levels of the node's overlordd.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeCaps {
+    /// The node feature's level: 1.
+    pub nodes: u32,
+}
+
+/// The node's machine, as placement reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HostFacts {
+    /// Rust's `std::env::consts::OS`: `macos`, `linux`.
+    pub os: String,
+    /// Rust's `std::env::consts::ARCH`: `aarch64`, `x86_64`.
+    pub arch: String,
+    pub cpus: u32,
+    pub memory_total_bytes: u64,
+    pub disk_free_bytes: u64,
+    /// The tools found on the node (`brew`, `xcodebuild`): the capabilities placement matches a task's needs against.
+    pub tools: Vec<String>,
+}
+
+/// `load`: the node's heartbeat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LoadBody {
+    /// The sessions whose child runs now, by name.
+    pub sessions: Vec<String>,
+    /// The one-minute load average.
+    pub load_average: f64,
+    pub memory_free_bytes: u64,
+    pub disk_free_bytes: u64,
+    /// Spawns waiting to start.
+    pub queue_len: u32,
+}
+
+/// `spawn`: start an omp session in one of the node's replicas. `spec` is the session host's own spec, unchanged:
+/// its `restore` names the session file to reopen, none starts a new one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SpawnBody {
+    /// The replica, as a path relative to the node's home (`worktrees/<slug>`, `folders/<name>`).
+    pub replica: String,
+    /// The ticket that owns the session, by slug.
+    pub ticket: Option<String>,
+    pub spec: SpawnSpec,
+}
+
+/// `send`: something for a session's agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SendBody {
+    pub session: String,
+    pub message: SendMessage,
+}
+
+/// What `send` delivers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SendMessage {
+    /// One of overlordd's notices: the node tells it on its local omp mesh as `overlord`, as the central does.
+    Notice { text: String },
+    /// A user's message; `behavior` queues it into a running turn.
+    Prompt {
+        text: String,
+        #[serde(default)]
+        behavior: Option<StreamingBehavior>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<ImageContent>,
+    },
+    /// The answer to form `request` that child `pid` raised.
+    AskReply {
+        pid: u32,
+        request: String,
+        reply: AskReply,
+    },
+    /// Abort the running turn.
+    Abort,
+}
+
+/// `stop`: end a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StopBody {
+    pub session: String,
+    pub mode: StopMode,
+    /// How long a `quiet` stop waits for the turn to end before it kills the child.
+    pub deadline_secs: u32,
+}
+
+/// How `stop` ends a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StopMode {
+    /// Once the turn ended and no tool call runs; killed at the deadline.
+    Quiet,
+    /// Now.
+    Kill,
+}
+
+/// `op`: a file or process operation on a replica the node holds the lease of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OpBody {
+    /// The replica, relative to the node's home.
+    pub replica: String,
+    /// The lease epoch the central holds for this node; a stale one is refused with `stale_epoch`.
+    pub epoch: u64,
+    pub op: Op,
+}
+
+/// What `op` does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Op {
+    /// Snapshot the replica at its quiet point; the node answers with its manifest as an `artifact`.
+    Snapshot,
+    /// Restore the replica from the artifact of digest `artifact`.
+    Restore { artifact: Sha256 },
+    /// `git fetch` these refs from the central's remote.
+    Fetch { refs: Vec<String> },
+    /// Run `command`, approved by the `approve` of `request`; the node runs it only when its SHA-256 is the approved
+    /// one (`approval_mismatch` otherwise).
+    Run { request: String, command: String },
+}
+
+/// `approval`: a machine change a node's session wants to make, shown to the user before anything runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ApprovalBody {
+    /// The node's id for the request, named by `approve`, `deny` and `op` `run`.
+    pub request: String,
+    pub session: String,
+    /// The exact command line.
+    pub command: String,
+    /// The digest of the script the command fetches and runs, when it does.
+    pub script_sha256: Option<Sha256>,
+    /// Why, for the user.
+    pub why: String,
+}
+
+/// `approve`: the user approved the request, bound to the exact command's digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ApproveBody {
+    pub request: String,
+    pub command_sha256: Sha256,
+}
+
+/// `deny`: the user refused the request; its command never runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DenyBody {
+    pub request: String,
+}
+
+/// `event`: what happened in a session on the node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EventBody {
+    pub session: String,
+    /// The session's event counter: in order, from 1; the central drops a `(node, session, seq)` it already took.
+    pub seq: u64,
+    pub event: SessionEvent,
+}
+
+/// What `event` reports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionEvent {
+    /// The session host's status of the session's child.
+    Status { status: SessionStatus },
+    /// One event of child `pid`'s agent (a message, a tool call, its progress), as the agent wrote it.
+    Agent { pid: u32, event: Map<String, Value> },
+    /// The agent withdrew form `request` of child `pid`.
+    AskWithdrawn { pid: u32, request: String },
+}
+
+/// `artifact`: a piece of a bundle or file the central asked for; `sha256` is the digest of the whole artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactBody {
+    pub sha256: Sha256,
+    pub total_bytes: u64,
+    /// Where this piece starts in the artifact.
+    pub offset: u64,
+    /// The piece, base64.
+    pub data: String,
+}
+
+/// `ack`: every frame of the peer up to `through` (its `seq`) is taken; the sender may drop them from its outbox.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AckBody {
+    pub through: u64,
+}
+
+/// `error`: a frame was refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ErrorBody {
+    pub code: ErrorCode,
+    /// The refused frame, when its id could be read.
+    pub of: Option<FrameId>,
+    /// The majors the refusing side speaks, with `version_unsupported`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub majors: Vec<u32>,
+    /// For a person; no program reads it.
+    pub detail: String,
+}
+
+/// Why a frame was refused. Closed: a new code is a new major.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    /// The frame's `v`, or every major of a `hello`, is one this side does not speak.
+    VersionUnsupported,
+    /// The target node is offline or unknown; a spawn on it is refused, never moved.
+    NodeUnavailable,
+    /// A command to run is not the one approved.
+    ApprovalMismatch,
+    /// The replica's lease epoch is not the current one.
+    StaleEpoch,
+    /// The frame's `t` is not one of this major.
+    UnknownType,
+    /// The node is not enrolled, or its key was revoked.
+    Unauthenticated,
+    /// The frame's `id` was already taken with another `seq`.
+    Replay,
+    /// The frame is not JSON, or its envelope or body does not fit its type.
+    Malformed,
+}
+
+impl ErrorCode {
+    /// Its wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ErrorCode::VersionUnsupported => "version_unsupported",
+            ErrorCode::NodeUnavailable => "node_unavailable",
+            ErrorCode::ApprovalMismatch => "approval_mismatch",
+            ErrorCode::StaleEpoch => "stale_epoch",
+            ErrorCode::UnknownType => "unknown_type",
+            ErrorCode::Unauthenticated => "unauthenticated",
+            ErrorCode::Replay => "replay",
+            ErrorCode::Malformed => "malformed",
+        }
+    }
+}
+
+/// Why [`decode`] refused a frame: what the receiver answers as an `error` frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: ErrorCode,
+    pub of: Option<FrameId>,
+    pub detail: String,
+}
+
+impl Refusal {
+    fn new(code: ErrorCode, of: Option<FrameId>, detail: String) -> Refusal {
+        Refusal { code, of, detail }
+    }
+
+    /// The `error` body that answers the refused frame.
+    pub fn to_body(&self) -> ErrorBody {
+        let majors = if self.code == ErrorCode::VersionUnsupported {
+            vec![MAJOR]
+        } else {
+            Vec::new()
+        };
+        ErrorBody {
+            code: self.code,
+            of: self.of.clone(),
+            majors,
+            detail: self.detail.clone(),
+        }
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code.as_str(), self.detail)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// One frame from its JSON text.
+pub fn decode(text: &str) -> Result<Frame, Refusal> {
+    let value: Value = serde_json::from_str(text)
+        .map_err(|e| Refusal::new(ErrorCode::Malformed, None, format!("not JSON: {e}")))?;
+    decode_value(value)
+}
+
+/// One frame from its JSON value: the major first, then the `t`, then the whole frame.
+pub fn decode_value(value: Value) -> Result<Frame, Refusal> {
+    let Value::Object(fields) = &value else {
+        return Err(Refusal::new(
+            ErrorCode::Malformed,
+            None,
+            "a frame is not a JSON object".to_owned(),
+        ));
+    };
+    let of = fields
+        .get("id")
+        .and_then(Value::as_str)
+        .map(|id| FrameId(id.to_owned()));
+    match fields.get("v").and_then(Value::as_u64) {
+        Some(v) if v == u64::from(MAJOR) => {}
+        Some(v) => {
+            return Err(Refusal::new(
+                ErrorCode::VersionUnsupported,
+                of,
+                format!("major {v}; this side speaks {MAJOR}"),
+            ));
+        }
+        None => {
+            return Err(Refusal::new(
+                ErrorCode::Malformed,
+                of,
+                "the frame's v is not a non-negative integer".to_owned(),
+            ));
+        }
+    }
+    let Some(t) = fields.get("t") else {
+        return Err(Refusal::new(
+            ErrorCode::Malformed,
+            of,
+            "the frame has no t".to_owned(),
+        ));
+    };
+    if FrameType::deserialize(t).is_err() {
+        return Err(Refusal::new(
+            ErrorCode::UnknownType,
+            of,
+            format!("t {t} is not a frame type of major {MAJOR}"),
+        ));
+    }
+    serde_json::from_value(value).map_err(|e| Refusal::new(ErrorCode::Malformed, of, e.to_string()))
+}
+
+/// The JSON Schemas `contract/node/v1/` commits, by file name: the envelope, one per body, then enrollment's request
+/// and reply, which travel before any frame.
+pub fn schemas() -> Vec<(String, Value)> {
+    let to_value = |schema: Schema| serde_json::to_value(schema).unwrap_or(Value::Null);
+    let mut files = vec![(
+        "frame.schema.json".to_owned(),
+        to_value(schemars::schema_for!(Frame)),
+    )];
+    for t in FrameType::ALL {
+        let schema = match t {
+            FrameType::Hello => schemars::schema_for!(HelloBody),
+            FrameType::Load => schemars::schema_for!(LoadBody),
+            FrameType::Spawn => schemars::schema_for!(SpawnBody),
+            FrameType::Send => schemars::schema_for!(SendBody),
+            FrameType::Stop => schemars::schema_for!(StopBody),
+            FrameType::Op => schemars::schema_for!(OpBody),
+            FrameType::Approval => schemars::schema_for!(ApprovalBody),
+            FrameType::Approve => schemars::schema_for!(ApproveBody),
+            FrameType::Deny => schemars::schema_for!(DenyBody),
+            FrameType::Event => schemars::schema_for!(EventBody),
+            FrameType::Artifact => schemars::schema_for!(ArtifactBody),
+            FrameType::Ask => schemars::schema_for!(Ask),
+            FrameType::Ack => schemars::schema_for!(AckBody),
+            FrameType::Error => schemars::schema_for!(ErrorBody),
+        };
+        files.push((format!("{}.schema.json", t.as_str()), to_value(schema)));
+    }
+    files.push((
+        "enroll-request.schema.json".to_owned(),
+        to_value(schemars::schema_for!(enroll::EnrollRequest)),
+    ));
+    files.push((
+        "enroll-reply.schema.json".to_owned(),
+        to_value(schemars::schema_for!(enroll::EnrollReply)),
+    ));
+    files
+}
+
+#[cfg(test)]
+mod tests;

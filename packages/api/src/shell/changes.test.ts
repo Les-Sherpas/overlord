@@ -1,0 +1,62 @@
+import { describe, expect, it } from "vitest";
+import { agentCountsQuery } from "../agentCounts/query";
+import { artifactsKey, frameKey } from "../artifacts/api";
+import { sessionStatusQuery } from "../chat/query";
+import { titlesKey } from "../chat/titles";
+import { pluginFramesKey, pluginSettingsKey, pluginsQuery } from "../plugins/query";
+import { processesQuery } from "../processes/query";
+import { mcpServersQuery } from "../settings/mcpServers";
+import { mimicQuery } from "../settings/mimic";
+import { skillsQuery } from "../settings/skills";
+import { preflightQuery } from "../setup/query";
+import { snapshotQuery } from "../snapshot";
+import { todosKey } from "../todos";
+import { upgradeQuery } from "../upgrade/query";
+import { usageStatusQuery } from "../usage/query";
+import { changedTopics, topicKeys } from "./changes";
+import { sessionsQuery } from "./query";
+
+const P = "/p";
+
+describe("a change's topics", () => {
+  it("reads the topics of a changed event, and nothing from data that does not fit", () => {
+    expect(changedTopics('{"topics":["snapshot","status:w1:p1"]}')).toEqual([
+      "snapshot",
+      "status:w1:p1",
+    ]);
+    expect(changedTopics("not json")).toEqual([]);
+    expect(changedTopics('{"topic":"snapshot"}')).toEqual([]);
+  });
+
+  it("maps a topic to its read's query, a session's after the first colon, and an unknown topic to none", () => {
+    expect(topicKeys(P, "snapshot")).toEqual([snapshotQuery(P).queryKey, artifactsKey(P)]);
+    expect(topicKeys(P, "sessions")).toEqual([sessionsQuery(P).queryKey]);
+    expect(topicKeys(P, "processes")).toEqual([processesQuery(P).queryKey]);
+    expect(topicKeys(P, "usage")).toEqual([usageStatusQuery(P).queryKey]);
+    expect(topicKeys(P, "agent-counts")).toEqual([agentCountsQuery(P).queryKey]);
+    expect(topicKeys(P, "upgrade")).toEqual([upgradeQuery.queryKey]);
+    expect(topicKeys(P, "preflight")).toEqual([preflightQuery.queryKey]);
+    expect(topicKeys(P, "mcp-auth")).toEqual([mcpServersQuery().queryKey]);
+    expect(topicKeys(P, "skills")).toEqual([skillsQuery().queryKey]);
+    expect(topicKeys(P, "todos")).toEqual([todosKey(P)]);
+    expect(topicKeys(P, "status:w1:p1")).toEqual([sessionStatusQuery("w1:p1", P).queryKey]);
+    expect(topicKeys(P, "titles:Ann")).toEqual([titlesKey("Ann", P)]);
+    expect(topicKeys(P, "artifact:art-k3j9x2qd")).toEqual([frameKey(P, "art-k3j9x2qd")]);
+    expect(topicKeys(P, "artifacts")).toEqual([artifactsKey(P)]);
+    expect(topicKeys(P, "plugin:probe@overlord")).toEqual([pluginSettingsKey(P, "probe@overlord")]);
+    expect(topicKeys(P, "plugin-files:probe@overlord")).toEqual([]);
+    expect(topicKeys(P, "coming-soon")).toEqual([]);
+    expect(topicKeys(P, "coming:soon")).toEqual([]);
+  });
+
+  it("loads a dev plugin's frames and manifest again when its folder changes, its id after the first colon", () => {
+    expect(topicKeys(P, "plugin-dev:my-plugin@dev")).toEqual([
+      pluginFramesKey("my-plugin@dev"),
+      pluginsQuery(P).queryKey,
+    ]);
+  });
+
+  it("reads the preflight again when Mimic's state moves: the preflight's own print is local", () => {
+    expect(topicKeys(P, "mimic")).toEqual([mimicQuery(P).queryKey, preflightQuery.queryKey]);
+  });
+});

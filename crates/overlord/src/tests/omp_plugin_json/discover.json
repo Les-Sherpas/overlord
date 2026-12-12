@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "command": "discover",
+  "ok": true,
+  "marketplace": null,
+  "plugins": [
+    {
+      "name": "ours",
+      "marketplace": "m",
+      "version": "1.0.0",
+      "description": "ours plugin"
+    }
+  ]
+}

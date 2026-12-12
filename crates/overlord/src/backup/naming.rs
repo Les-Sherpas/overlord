@@ -1,0 +1,102 @@
+//! Archive names and retention, `overlord-<UTC stamp>.tar.gz.age`, the newest hourlies and
+//! dailies kept.
+
+use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Span, Timestamp};
+use overlord_core::compare::compare_strings;
+use regex::Regex;
+
+use super::Failure;
+
+pub const KEEP_HOURLY: usize = 48;
+pub const KEEP_DAILY: usize = 30;
+pub const PREFIX: &str = "overlord-";
+pub const SUFFIX: &str = ".tar.gz.age";
+
+static STAMP: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$").ok());
+
+/// `20260120T080000Z`, UTC, as the archive name carries it; JS's `NaN` fields when no `Date` holds the instant.
+pub fn stamp(now: f64) -> String {
+    SignedDuration::try_from_secs_f64(now.floor())
+        .ok()
+        .and_then(|d| Timestamp::from_duration(d).ok())
+        .map_or_else(
+            || "NaNNaNNaNTNaNNaNNaNZ".to_owned(),
+            |t| t.strftime("%Y%m%dT%H%M%SZ").to_string(),
+        )
+}
+
+/// The UTC instant an archive name carries; fields past their range roll over, as `Date.UTC` does.
+pub fn stamp_of(name: &str) -> Result<Timestamp, Failure> {
+    let refuse = || Failure::Backup(format!("not an archive name: {name}"));
+    let middle = name
+        .get(PREFIX.len()..name.len().saturating_sub(SUFFIX.len()))
+        .unwrap_or("");
+    let caps = STAMP
+        .as_ref()
+        .and_then(|re| re.captures(middle))
+        .ok_or_else(refuse)?;
+    let field = |i: usize| -> Result<i64, Failure> {
+        caps.get(i)
+            .and_then(|m| m.as_str().parse::<i64>().ok())
+            .ok_or_else(refuse)
+    };
+    // `Date.UTC` reads a year 0..=99 as 1900 + year.
+    let year = field(1).map(|y| if y <= 99 { 1900 + y } else { y })?;
+    let year = i16::try_from(year).map_err(|_| refuse())?;
+    let (months, days) = (field(2)? - 1, field(3)? - 1);
+    let (hours, minutes, seconds) = (field(4)?, field(5)?, field(6)?);
+    let span = Span::new()
+        .try_months(months)
+        .and_then(|s| s.try_days(days))
+        .and_then(|s| s.try_hours(hours))
+        .and_then(|s| s.try_minutes(minutes))
+        .and_then(|s| s.try_seconds(seconds))
+        .map_err(|_| refuse())?;
+    Date::new(year, 1, 1)
+        .and_then(|jan1| jan1.at(0, 0, 0, 0).checked_add(span))
+        .and_then(|at| TimeZone::UTC.to_timestamp(at))
+        .map_err(|_| refuse())
+}
+
+/// Newest first: plain string order, reversed (TS `newestFirst`).
+pub fn newest_first(a: &str, b: &str) -> Ordering {
+    compare_strings(b, a)
+}
+
+/// Archive names outside retention: the newest [`KEEP_HOURLY`], plus the newest of each of [`KEEP_DAILY`] UTC days. A
+/// name that only looks like an archive, its stamp unreadable, is neither kept nor pruned.
+pub fn to_prune(names: &[String]) -> Vec<String> {
+    let mut snaps: Vec<(&String, Timestamp)> = names
+        .iter()
+        .filter(|n| n.starts_with(PREFIX) && n.ends_with(SUFFIX))
+        .filter_map(|n| stamp_of(n).ok().map(|at| (n, at)))
+        .collect();
+    snaps.sort_by(|a, b| newest_first(a.0, b.0));
+    let mut keep: HashSet<&str> = snaps
+        .iter()
+        .take(KEEP_HOURLY)
+        .map(|(n, _)| n.as_str())
+        .collect();
+    let mut days: Vec<String> = Vec::new();
+    for (name, at) in &snaps {
+        let day = at.strftime("%Y-%m-%d").to_string();
+        if !days.contains(&day) {
+            days.push(day);
+            if days.len() <= KEEP_DAILY {
+                keep.insert(name.as_str());
+            }
+        }
+    }
+    snaps
+        .into_iter()
+        .filter(|(n, _)| !keep.contains(n.as_str()))
+        .map(|(n, _)| n.clone())
+        .collect()
+}

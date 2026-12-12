@@ -1,0 +1,146 @@
+#!/bin/bash
+# `core-app <root> <overlord>`: make <root>/OverlordCore.app hold a copy of the release binary <overlord> as its
+# executable, and print the executable's path on stdout. The core job runs `overlord daemon` from there
+# (packaging/macos/supervise.sh). macOS keys a file/folder/Photos grant (TCC) to the program's path and code signature;
+# a release lives in a new versions/<X.Y.Z>/ and is signed ad hoc (a new hash per build), so a grant to it never held.
+# This bundle never moves, its identifier is the fixed CFBundleIdentifier io.spare-cycles.overlord.core, and its
+# designated requirement names this Mac's own signing certificate, so one grant survives every upgrade of overlord.
+# Contents/Resources/source-exe names <overlord>: overlord finds its install and tree from it, not from the copy
+# (overlord_core::version::installed_exe).
+#
+# The certificate is made here, once, self-signed, in a keychain of its own (<root>/signing/overlord-signing.keychain-db,
+# empty password, mode 0600): nothing is asked of the user, the login keychain and the trust settings are untouched.
+# The keychain is taken off the user's keychain search list (`security create-keychain` adds it): nothing that searches
+# the list finds the key by itself, and codesign reaches it by the explicit --keychain path. Its password is empty, so any
+# process of this user that names the file can still use the key: see README, "macOS privacy grants".
+# Rerunning is the repair: an existing certificate and an up-to-date bundle are left as they are.
+#
+# Bash 3.2 (macOS's /bin/bash): Overlord.app runs its own copy of this file.
+set -euo pipefail
+
+[ $# = 2 ] || { echo "usage: core-app <root> <overlord>" >&2; exit 2; }
+root=$1
+[ -x "$2" ] || { echo "core-app: $2 is not an executable" >&2; exit 2; }
+source_exe=$(cd "$(dirname "$2")" && pwd -P)/$(basename "$2")
+identifier=io.spare-cycles.overlord.core
+cert_name="Overlord Local Code Signing"
+app=$root/OverlordCore.app
+exe=$app/Contents/MacOS/overlord
+resources=$app/Contents/Resources
+dir=$root/signing
+keychain=$dir/overlord-signing.keychain-db
+openssl=/usr/bin/openssl
+
+mkdir -p "$dir"
+chmod 700 "$dir"
+
+# The SHA-1 of the certificate in the keychain, upper case; empty when there is none.
+leaf_hash() {
+  security find-certificate -c "$cert_name" -Z "$keychain" 2>/dev/null | awk '/^SHA-1 hash:/ { print $3; exit }'
+}
+
+make_identity() {
+  local work
+  work=$(mktemp -d)
+  cat >"$work/openssl.cnf" <<EOF
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = $cert_name
+[ext]
+basicConstraints = critical,CA:false
+keyUsage = critical,digitalSignature
+extendedKeyUsage = critical,codeSigning
+EOF
+  "$openssl" req -x509 -newkey rsa:2048 -nodes -days 36500 -config "$work/openssl.cnf" \
+    -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
+  "$openssl" pkcs12 -export -inkey "$work/key.pem" -in "$work/cert.pem" -out "$work/identity.p12" -passout pass:overlord
+  rm -f "$keychain"
+  security create-keychain -p "" "$keychain"
+  # No lock timeout and no lock on sleep: codesign must never meet a locked keychain.
+  security set-keychain-settings "$keychain"
+  security unlock-keychain -p "" "$keychain"
+  security import "$work/identity.p12" -k "$keychain" -P overlord -T /usr/bin/codesign >/dev/null
+  security set-key-partition-list -S apple-tool:,apple: -s -k "" "$keychain" >/dev/null 2>&1 || true
+  chmod 600 "$keychain"
+  rm -rf "$work"
+}
+
+# Takes $keychain off the user's search list when it is on it (matched by file name: the list may spell the path
+# through /private).
+unlist_keychain() {
+  local entry kept=() found=0
+  while IFS= read -r entry; do
+    entry=${entry#*\"}
+    entry=${entry%\"*}
+    [ -n "$entry" ] || continue
+    if [ "$(basename "$entry")" = "$(basename "$keychain")" ]; then
+      found=1
+    else
+      kept+=("$entry")
+    fi
+  done < <(security list-keychains -d user)
+  if [ "$found" = 1 ]; then
+    security list-keychains -d user -s ${kept[@]+"${kept[@]}"}
+  fi
+}
+
+hash=
+if [ -f "$keychain" ]; then
+  security unlock-keychain -p "" "$keychain" 2>/dev/null || true
+  hash=$(leaf_hash)
+fi
+if [ -z "$hash" ]; then
+  make_identity
+  hash=$(leaf_hash)
+fi
+if [ -z "$hash" ]; then
+  echo "core-app: could not make the signing certificate in $keychain" >&2
+  exit 1
+fi
+unlist_keychain
+
+requirement="designated => identifier \"$identifier\" and certificate leaf = H\"$hash\""
+
+# Already what it should be: a copy of this binary, signed with this requirement.
+if [ -x "$exe" ] && cmp -s "$source_exe" "$dir/source.reference" 2>/dev/null \
+  && [ "$(cat "$resources/source-exe" 2>/dev/null)" = "$source_exe" ] \
+  && codesign -dr - "$exe" 2>&1 | grep -qF "certificate leaf = H\"$(echo "$hash" | tr 'A-F' 'a-f')\"" \
+  && codesign --verify --strict "$app" 2>/dev/null; then
+  echo "$exe"
+  exit 0
+fi
+
+mkdir -p "$app/Contents/MacOS" "$resources"
+cat >"$app/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>overlord</string>
+  <key>CFBundleIdentifier</key>
+  <string>$identifier</string>
+  <key>CFBundleName</key>
+  <string>Overlord Core</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSUIElement</key>
+  <true/>
+</dict>
+</plist>
+EOF
+printf '%s' "$source_exe" >"$resources/source-exe"
+# The executable is replaced by a rename, so a running core job keeps its old file.
+cp "$source_exe" "$exe.new"
+chmod 755 "$exe.new"
+mv -f "$exe.new" "$exe"
+codesign --force --keychain "$keychain" --sign "$cert_name" --identifier "$identifier" \
+  -r="$requirement" "$app" >&2
+codesign --verify --strict "$app" >&2
+cp "$source_exe" "$dir/source.reference"
+echo "$exe"

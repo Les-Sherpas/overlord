@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "command": "install",
+  "ok": true,
+  "dryRun": false,
+  "plugin": "ours@m",
+  "marketplace": "m",
+  "scope": "user",
+  "from": null,
+  "to": "1.0.0",
+  "installPath": "/tmp/ompfx/home/.omp/plugins/cache/plugins/m___ours___1.0.0"
+}

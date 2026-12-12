@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ErrorBody",
+  "description": "`error`: a frame was refused.",
+  "type": "object",
+  "properties": {
+    "code": {
+      "$ref": "#/$defs/ErrorCode"
+    },
+    "of": {
+      "description": "The refused frame, when its id could be read.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FrameId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "majors": {
+      "description": "The majors the refusing side speaks, with `version_unsupported`.",
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
+      }
+    },
+    "detail": {
+      "description": "For a person; no program reads it.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "detail"
+  ],
+  "$defs": {
+    "ErrorCode": {
+      "description": "Why a frame was refused. Closed: a new code is a new major.",
+      "oneOf": [
+        {
+          "description": "The frame's `v`, or every major of a `hello`, is one this side does not speak.",
+          "type": "string",
+          "const": "version_unsupported"
+        },
+        {
+          "description": "The target node is offline or unknown; a spawn on it is refused, never moved.",
+          "type": "string",
+          "const": "node_unavailable"
+        },
+        {
+          "description": "A command to run is not the one approved.",
+          "type": "string",
+          "const": "approval_mismatch"
+        },
+        {
+          "description": "The replica's lease epoch is not the current one.",
+          "type": "string",
+          "const": "stale_epoch"
+        },
+        {
+          "description": "The frame's `t` is not one of this major.",
+          "type": "string",
+          "const": "unknown_type"
+        },
+        {
+          "description": "The node is not enrolled, or its key was revoked.",
+          "type": "string",
+          "const": "unauthenticated"
+        },
+        {
+          "description": "The frame's `id` was already taken with another `seq`.",
+          "type": "string",
+          "const": "replay"
+        },
+        {
+          "description": "The frame is not JSON, or its envelope or body does not fit its type.",
+          "type": "string",
+          "const": "malformed"
+        }
+      ]
+    },
+    "FrameId": {
+      "description": "A frame's own id (a ULID): what an `ack` or an `error` names.",
+      "type": "string"
+    }
+  }
+}

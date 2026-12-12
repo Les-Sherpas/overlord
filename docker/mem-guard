@@ -1,0 +1,49 @@
+#!/bin/bash
+# Host side of the overlord container's memory guard; kept alive by launchd (docker/launchd/com.overlord.mem-guard.plist).
+#
+#  1. sets memory.high on the container's cgroup to HIGH_PCT % of memory.max, so the kernel throttles the container's
+#     processes before memory.max would OOM-kill them. Docker has no flag for memory.high and the setting is lost with
+#     the container, so it is applied again every time the watcher starts;
+#  2. runs docker/mem-guard.inner in the container, which pauses cargo builds before that point.
+#
+# The loop below starts it again whenever the container restarts or is recreated.
+set -u
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+export DOCKER_HOST="${DOCKER_HOST:-unix://$HOME/.colima/default/docker.sock}"
+
+C=${OVERLORD_CONTAINER:-overlord-overlord-1}
+HIGH_PCT=${HIGH_PCT:-90}
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+log() { echo "$(date '+%F %T') $*"; }
+
+# An unreadable watcher script would run as an empty script that exits at once, over and over: refuse to start.
+if [ ! -r "$HERE/mem-guard.inner" ]; then
+  log "cannot read $HERE/mem-guard.inner"
+  exit 1
+fi
+
+while :; do
+  if [ "$(docker inspect -f '{{.State.Running}}' "$C" 2>/dev/null)" != true ]; then
+    sleep 10
+    continue
+  fi
+  id=$(docker inspect -f '{{.Id}}' "$C")
+  max=$(docker exec "$C" cat /sys/fs/cgroup/memory.max 2>/dev/null)
+  if [[ $max =~ ^[0-9]+$ ]]; then
+    high=$((max * HIGH_PCT / 100))
+    # Docker's cgroupfs driver puts the container at docker/<id>, its systemd driver at system.slice/docker-<id>.scope.
+    cg=$(colima ssh -- sh -c "ls -d /sys/fs/cgroup/docker/$id /sys/fs/cgroup/system.slice/docker-$id.scope 2>/dev/null | head -n 1")
+    if [ -n "$cg" ] && colima ssh -- sudo sh -c "echo $high > $cg/memory.high" 2>/dev/null; then
+      log "memory.high set to $high bytes (${HIGH_PCT}% of $max) on ${id:0:12}"
+    else
+      log "could not set memory.high on ${id:0:12}"
+    fi
+  else
+    log "the container has no memory limit (memory.max=$max): no memory.high"
+  fi
+  log "watcher starting"
+  docker exec "$C" sh -c "$(cat "$HERE/mem-guard.inner")"
+  log "watcher exited (rc=$?), restarting in 5s"
+  sleep 5
+done

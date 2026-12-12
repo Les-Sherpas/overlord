@@ -1,0 +1,9 @@
+[profile.default]
+# A test that hangs (a handler that never answers, a real sleep) is killed instead of blocking the run. Unit tests take
+# milliseconds; the 5 s period flags a slow one, the kill at 60 s leaves room for a loaded host.
+slow-timeout = { period = "5s", terminate-after = 12 }
+
+[profile.ci]
+# Explicit: the slow-timeout above is inherited, so a new test that only passes under a slower bound fails here too.
+inherits = "default"
+fail-fast = false

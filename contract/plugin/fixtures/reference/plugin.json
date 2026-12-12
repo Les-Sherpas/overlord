@@ -1,0 +1,25 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "reference",
+  "version": "1.0.0",
+  "description": "Shows the Overlord plugin contract at work: the workspace name, the live theme, a badge, and the sandbox's limits.",
+  "repository": "https://github.com/Les-Sherpas/overlord",
+  "extensions": {
+    "com.les-sherpas.overlord": {
+      "contract": { "major": 1, "minor": 0 },
+      "screens": [
+        {
+          "id": "hello",
+          "title": "Reference",
+          "icon": "puzzle",
+          "entry": "web/index.html",
+          "placement": "resident",
+          "order": 100,
+          "fill": false
+        }
+      ],
+      "permissions": [],
+      "settings": []
+    }
+  }
+}

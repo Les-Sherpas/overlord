@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OpBody",
+  "description": "`op`: a file or process operation on a replica the node holds the lease of.",
+  "type": "object",
+  "properties": {
+    "replica": {
+      "description": "The replica, relative to the node's home.",
+      "type": "string"
+    },
+    "epoch": {
+      "description": "The lease epoch the central holds for this node; a stale one is refused with `stale_epoch`.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "op": {
+      "$ref": "#/$defs/Op"
+    }
+  },
+  "required": [
+    "replica",
+    "epoch",
+    "op"
+  ],
+  "$defs": {
+    "Op": {
+      "description": "What `op` does.",
+      "oneOf": [
+        {
+          "description": "Snapshot the replica at its quiet point; the node answers with its manifest as an `artifact`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "snapshot"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Restore the replica from the artifact of digest `artifact`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "restore"
+            },
+            "artifact": {
+              "$ref": "#/$defs/Sha256"
+            }
+          },
+          "required": [
+            "kind",
+            "artifact"
+          ]
+        },
+        {
+          "description": "`git fetch` these refs from the central's remote.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fetch"
+            },
+            "refs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "refs"
+          ]
+        },
+        {
+          "description": "Run `command`, approved by the `approve` of `request`; the node runs it only when its SHA-256 is the approved\none (`approval_mismatch` otherwise).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "run"
+            },
+            "request": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "request",
+            "command"
+          ]
+        }
+      ]
+    },
+    "Sha256": {
+      "description": "A SHA-256 digest: 64 lowercase hexadecimal digits.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

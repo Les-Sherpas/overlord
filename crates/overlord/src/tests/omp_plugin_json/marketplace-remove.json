@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "command": "marketplace remove",
+  "ok": true,
+  "removed": "m"
+}

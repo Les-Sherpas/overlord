@@ -1,0 +1,24 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "my-plugin",
+  "version": "1.0.0",
+  "description": "A minimal Overlord plugin: one tab that says hello.",
+  "extensions": {
+    "com.les-sherpas.overlord": {
+      "contract": { "major": 1, "minor": 0 },
+      "screens": [
+        {
+          "id": "hello",
+          "title": "Hello",
+          "icon": "puzzle",
+          "entry": "web/index.html",
+          "placement": "resident",
+          "order": 100,
+          "fill": false
+        }
+      ],
+      "permissions": [],
+      "settings": []
+    }
+  }
+}

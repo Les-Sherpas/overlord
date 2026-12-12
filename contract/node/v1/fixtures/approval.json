@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E13",
+  "seq": 13,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "approval",
+  "body": {
+    "request": "apr-1",
+    "session": "BrewInstaller",
+    "command": "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"",
+    "script_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    "why": "Homebrew is not installed; the task needs brew."
+  }
+}

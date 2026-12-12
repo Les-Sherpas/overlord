@@ -1,0 +1,156 @@
+#!/bin/sh
+# MEMGUARD_ID_7f3a: the watcher that docker/mem-guard runs inside the overlord container (sh -c "$(cat this file)").
+#
+# Pauses cargo builds before the container reaches its memory limit, instead of letting the kernel OOM-kill the
+# container's processes. Memory is anon + shmem + kernel of the container cgroup as a percentage of memory.max.
+#
+#   >= PAUSE %    SIGSTOP every cargo/rustc build tree but the oldest one, which keeps running so memory comes back
+#                 when it finishes (a paused build keeps its memory, so pausing all of them would never recover)
+#   <= RESUME %   SIGCONT everything this watcher stopped
+#   paused for MAX_PAUSE s   resume anyway and leave them alone for COOLDOWN s (a deadlock breaker)
+#
+# memory.high, set by docker/mem-guard from the host, sits above PAUSE and makes the kernel throttle the cgroup before
+# memory.max would kill anything.
+PAUSE=${PAUSE:-80}
+RESUME=${RESUME:-65}
+TICK=${TICK:-3}
+MAX_PAUSE=${MAX_PAUSE:-600}
+COOLDOWN=${COOLDOWN:-60}
+BUILD_RE=${BUILD_RE:-'^(cargo|cargo-nextest|cargo-llvm-cov|cargo-clippy|clippy-driver|rustc|rustdoc)$'}
+CG=${CG:-/sys/fs/cgroup}
+STATE=${STATE:-/tmp/mem-guard.stopped}
+PIDFILE=${PIDFILE:-/tmp/mem-guard.pid}
+JSON=${JSON:-/home/overlord/.local/share/overlord/mem-guard.json}
+API=${OVERLORD_URL:-http://127.0.0.1:7380}
+ALERT_KEY=${ALERT_KEY:-memory-pressure}
+ALERT_TTL=${ALERT_TTL:-120}
+TOKEN_FILE=${TOKEN_FILE:-${OVERLORD_STATE_DIR:-/home/overlord/.local/state/overlord}/api-token}
+
+log() { echo "$(date '+%F %T') $*"; }
+
+# Raise (or renew) the host alert the app shows; a failure is only logged: the pause does not depend on it. The
+# alert lapses ALERT_TTL seconds after the last renewal, so a watcher that dies leaves no stale alert.
+alert_raise() {
+  tok=$(cat "$TOKEN_FILE" 2>/dev/null) || { log "no API token at $TOKEN_FILE: no alert"; return 0; }
+  curl -fsS -m 5 -X PUT -H "Authorization: Bearer $tok" -H 'Content-Type: application/json' \
+    --data "{\"what\":\"builds paused: container memory at $1%\",\"why\":\"$2\",\"ttl_seconds\":$ALERT_TTL}" \
+    "$API/api/host-alerts/$ALERT_KEY" >/dev/null 2>&1 || log "could not raise the host alert"
+}
+alert_clear() {
+  tok=$(cat "$TOKEN_FILE" 2>/dev/null) || return 0
+  curl -fsS -m 5 -X DELETE -H "Authorization: Bearer $tok" "$API/api/host-alerts/$ALERT_KEY" >/dev/null 2>&1 || log "could not clear the host alert"
+}
+
+# One watcher at a time: a docker exec that lost its client leaves its shell running, so the new one replaces it.
+if [ -f "$PIDFILE" ]; then
+  old=$(cat "$PIDFILE" 2>/dev/null)
+  if [ -n "$old" ] && [ "$old" != "$$" ] && tr '\0' ' ' 2>/dev/null < "/proc/$old/cmdline" | grep -q MEMGUARD_ID_7f3a; then
+    kill "$old" 2>/dev/null
+    # Its shell finishes the sleep it is in before it runs its exit trap (which resumes what it paused).
+    n=0
+    while kill -0 "$old" 2>/dev/null && [ "$n" -lt 10 ]; do sleep 1; n=$((n + 1)); done
+  fi
+fi
+echo $$ > "$PIDFILE"
+
+resume_all() {
+  [ -s "$STATE" ] || return 0
+  # shellcheck disable=SC2046
+  kill -CONT $(cat "$STATE") 2>/dev/null
+  : > "$STATE"
+}
+cleanup() { resume_all; alert_clear; [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] && rm -f "$PIDFILE"; }
+trap 'exit 0' INT TERM
+trap cleanup EXIT
+resume_all
+
+pct() {
+  max=$(cat "$CG/memory.max" 2>/dev/null)
+  case "$max" in ''|max) echo 0; return;; esac
+  used=$(awk '$1=="anon"||$1=="shmem"||$1=="kernel"{s+=$2} END{printf "%.0f", s}' "$CG/memory.stat")
+  echo $((used * 100 / max))
+}
+
+# Lines "S pid" for every process of a build tree but the oldest, "K pid" for the oldest tree. A build tree is a
+# cargo/rustc process that has no cargo/rustc ancestor, with everything below it (test binaries, linkers).
+classify() {
+  ps -eo pid=,ppid=,etimes=,comm= | awk -v re="$BUILD_RE" '
+    { n++; id[n]=$1; ppid[$1]=$2; et[$1]=$3; comm[$1]=$4 }
+    function top(p,   q, d, best) {
+      best=""; q=p; d=0
+      while ((q in ppid) && q > 1 && d < 64) { if (comm[q] ~ re) best=q; q=ppid[q]; d++ }
+      return best
+    }
+    END {
+      for (i=1; i<=n; i++) { g=top(id[i]); if (g != "") { grp[id[i]]=g; roots[g]=1 } }
+      keep=""
+      for (g in roots) if (keep=="" || et[g] > et[keep] || (et[g]==et[keep] && g+0 < keep+0)) keep=g
+      for (p in grp) print (grp[p]==keep ? "K" : "S"), p
+    }'
+}
+
+announce() {
+  msg="$1"
+  mkdir -p "$(dirname "$JSON")" 2>/dev/null
+  printf '{"paused":%s,"pct":%s,"since":%s,"stopped":%s,"message":"%s","updated":%s}\n' \
+    "$paused" "$p" "$since" "$(wc -w < "$STATE" 2>/dev/null || echo 0)" "$msg" "$(date +%s)" > "$JSON" 2>/dev/null
+  log "$msg"
+}
+
+paused=0; since=0; cool_until=0; noted=0; renewed=0
+while :; do
+  p=$(pct); now=$(date +%s)
+  if [ "$paused" -eq 0 ]; then
+    if [ "$p" -ge "$PAUSE" ] && [ "$now" -ge "$cool_until" ]; then
+      out=$(classify)
+      stops=$(echo "$out" | awk '$1=="S"{print $2}' | tr '\n' ' ')
+      if [ -n "$stops" ]; then
+        echo "$stops" > "$STATE"
+        # shellcheck disable=SC2086
+        kill -STOP $stops 2>/dev/null
+        paused=1; since=$now; noted=0; renewed=$now
+        announce "memory at ${p}%: paused $(echo "$stops" | wc -w) build processes, the oldest build keeps running"
+        alert_raise "$p" "The oldest build keeps running; the rest resume at ${RESUME}%."
+        timeout 10 overlord notify --title "Overlord memory" --message "Container memory at ${p}%: cargo builds paused until it drops to ${RESUME}%" >/dev/null 2>&1 &
+      elif [ "$noted" -eq 0 ]; then
+        noted=1
+        announce "memory at ${p}%: at most one build is running, nothing to pause (the kernel throttles from memory.high)"
+        alert_raise "$p" "Only one build is running, so nothing could be paused; the kernel is throttling."
+        renewed=$now
+      elif [ $((now - renewed)) -ge $((ALERT_TTL / 2)) ]; then
+        alert_raise "$p" "Only one build is running, so nothing could be paused; the kernel is throttling."
+        renewed=$now
+      fi
+    elif [ "$p" -lt "$PAUSE" ]; then
+      if [ "$noted" -eq 1 ]; then alert_clear; fi
+      noted=0
+    fi
+  else
+    if [ "$p" -le "$RESUME" ]; then
+      resume_all; paused=0
+      alert_clear
+      announce "memory back to ${p}%: builds resumed"
+    elif [ $((now - since)) -ge "$MAX_PAUSE" ]; then
+      resume_all; paused=0; cool_until=$((now + COOLDOWN))
+      alert_clear
+      announce "memory still ${p}% after ${MAX_PAUSE}s: builds resumed, no new pause for ${COOLDOWN}s"
+    elif [ "$p" -ge "$PAUSE" ]; then
+      # Builds that started since the pause, and a paused build that became the oldest because the oldest finished.
+      out=$(classify)
+      stops=$(echo "$out" | awk '$1=="S"{print $2}' | tr '\n' ' ')
+      keeps=$(echo "$out" | awk '$1=="K"{print $2}' | tr '\n' ' ')
+      # shellcheck disable=SC2086
+      [ -n "$keeps" ] && kill -CONT $keeps 2>/dev/null
+      if [ -n "$stops" ]; then
+        # shellcheck disable=SC2086
+        kill -STOP $stops 2>/dev/null
+        echo "$stops" > "$STATE"
+      fi
+    fi
+    if [ "$paused" -eq 1 ] && [ $((now - renewed)) -ge $((ALERT_TTL / 2)) ]; then
+      alert_raise "$p" "The oldest build keeps running; the rest resume at ${RESUME}%."
+      renewed=$now
+    fi
+  fi
+  sleep "$TICK"
+done

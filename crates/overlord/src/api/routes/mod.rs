@@ -1,0 +1,67 @@
+//! Each group's routes, each route with its `#[utoipa::path]`: the router and the document are built together.
+
+pub mod actions;
+pub mod artifacts;
+pub mod auth;
+pub mod commands;
+pub mod events;
+pub mod files;
+pub mod host_alerts;
+pub mod mcp;
+pub mod mcp_auth;
+pub mod mcp_servers;
+pub mod memory;
+pub mod panel;
+pub mod plugin_v1;
+pub mod plugins;
+pub mod reads;
+pub mod restart;
+pub mod role_access;
+pub mod rules;
+pub mod settings;
+pub mod setup;
+pub mod skills;
+pub mod sources;
+pub mod stream;
+pub mod terminals;
+pub mod titles;
+pub mod upgrade;
+pub mod verb;
+pub mod vigie;
+
+use utoipa_axum::router::OpenApiRouter;
+
+use super::Shared;
+
+/// Every route, paths under `/api`.
+pub fn router() -> OpenApiRouter<Shared> {
+    OpenApiRouter::new()
+        .merge(reads::router())
+        .merge(actions::router())
+        .merge(artifacts::router())
+        .merge(commands::router())
+        .merge(events::router())
+        .merge(stream::router())
+        .merge(panel::router())
+        .merge(host_alerts::router())
+        .merge(settings::router())
+        .merge(setup::router())
+        .merge(sources::router())
+        .merge(upgrade::router())
+        .merge(restart::router())
+        .merge(terminals::router())
+        .merge(files::router())
+        .merge(titles::router())
+        .merge(auth::router())
+        .merge(verb::router())
+        .merge(mcp::router())
+        .merge(mcp_auth::router())
+        .merge(mcp_servers::router())
+        .merge(memory::router())
+        .merge(skills::router())
+        .merge(plugins::router())
+        .merge(plugin_v1::router())
+        .merge(role_access::router())
+        .merge(rules::router())
+        .merge(vigie::router())
+}

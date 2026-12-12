@@ -1,0 +1,8 @@
+#!/bin/sh
+# Debian prerm of the overlord package: a removal stops and disables the upgrade request watch (overlord-upgrade.path),
+# whose service would run a binary the removal deletes. An upgrade keeps it running: the new postinst reloads it.
+set -e
+
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+  systemctl disable --now overlord-upgrade.path || true
+fi

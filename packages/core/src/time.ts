@@ -1,0 +1,110 @@
+/**
+ * The one locale every date, time, number and list the page writes is formatted in. The interface is written in English,
+ * so its dates are too: a browser set to French would otherwise print "15 janv." beside "2m ago".
+ */
+export const LOCALE = "en";
+
+/** A time of day in English (`9:05 AM`): every clock time the page shows. */
+export function clockTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString(LOCALE, { hour: "numeric", minute: "2-digit" });
+}
+
+/** An instant as epoch ms: an ISO string, or a number that is already ms. Null for none or an unreadable one. */
+export function instant(at: string | number | null | undefined): number | null {
+  if (at === null || at === undefined) {
+    return null;
+  }
+  const ms = typeof at === "number" ? at : Date.parse(at);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * The units a span reads in, largest first: their length in seconds and the options of their narrow form (`12m`), drawn
+ * even at 0 (a span under half a second reads `0s`). In English, as the page's own words around them are.
+ */
+const UNITS = [
+  ["day", 86_400, { daysDisplay: "always", style: "narrow" }],
+  ["hour", 3_600, { hoursDisplay: "always", style: "narrow" }],
+  ["minute", 60, { minutesDisplay: "always", style: "narrow" }],
+  ["second", 1, { secondsDisplay: "always", style: "narrow" }],
+] as const satisfies readonly (readonly [string, number, Intl.DurationFormatOptions])[];
+
+type Unit = (typeof UNITS)[number][0];
+
+/**
+ * Each unit's narrow form, built on first use, never at load: a browser without `Intl.DurationFormat` (before Firefox
+ * 136) still loads the page, and its sign-in says to change browsers (`lib/webauthn`).
+ */
+const NARROW = new Map<Unit, Intl.DurationFormat>();
+
+function narrow(unit: Unit, options: Intl.DurationFormatOptions): Intl.DurationFormat {
+  let format = NARROW.get(unit);
+  if (format === undefined) {
+    format = new Intl.DurationFormat("en", options);
+    NARROW.set(unit, format);
+  }
+  return format;
+}
+
+/** A span's size in its largest unit, whole units only: 3 h 59 min is 3 hours. */
+function largest(ms: number) {
+  const s = Math.round(Math.abs(ms) / 1000);
+  const [unit, size, options] = UNITS.find(([, size]) => s >= size) ?? UNITS[3];
+  return { count: Math.floor(s / size), options, unit };
+}
+
+/** A span of time in its largest unit only: `40s`, `12m`, `3h`, `5d`; a negative span reads as its size. */
+export function spanShort(ms: number): string {
+  const { count, options, unit } = largest(ms);
+  return narrow(unit, options).format({ [`${unit}s`]: count });
+}
+
+/** `12m ago`, `in 12m`. */
+const RELATIVE = new Intl.RelativeTimeFormat(LOCALE, { style: "narrow" });
+
+/**
+ * How long ago `at` was, `12m ago`, or `in 12m` for an instant still ahead (a deadline, a next run); empty for none. A
+ * past event's label ("Asked …", "updated …") reads `agoPast`, so a clock ahead of this one never dates it ahead.
+ */
+export function ago(at: string | number | null | undefined, now: number): string {
+  const ms = instant(at);
+  if (ms === null) {
+    return "";
+  }
+  const { count, unit } = largest(now - ms);
+  // Now itself is past: `-0` reads `0s ago`.
+  return RELATIVE.format(ms > now ? count : -count, unit);
+}
+
+/**
+ * How long ago a past event `at` was, `12m ago`; an instant ahead of this clock (a skewed one, or a fixture's) reads as
+ * now, `0s ago`, never `in 33d`. Empty for none.
+ */
+export function agoPast(at: string | number | null | undefined, now: number): string {
+  const ms = instant(at);
+  return ms === null ? "" : ago(Math.min(ms, now), now);
+}
+
+/** A week, in the page's milliseconds: past it an age reads as a day, not a count of days. */
+const WEEK_MS = 7 * 86_400_000;
+
+/** How long ago `ms` was under a week (`2h ago`), past it the day (`30 Oct`, the year too when not this one's). */
+export function agoOrDay(ms: number, now: number): string {
+  if (now - ms < WEEK_MS) {
+    return ago(ms, now);
+  }
+  const at = new Date(ms);
+  return at.toLocaleDateString(LOCALE, {
+    day: "numeric",
+    month: "short",
+    ...(at.getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" }),
+  });
+}
+
+/** Wire timestamps are epoch seconds; the page's clock and its formatters read epoch milliseconds. */
+const SECOND_MS = 1000;
+
+/** Epoch milliseconds of `seconds`, a wire timestamp. */
+export function msOf(seconds: number): number {
+  return seconds * SECOND_MS;
+}

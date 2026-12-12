@@ -1,0 +1,172 @@
+# Overlord on any Docker host. Deploy, and every upgrade after it, from this directory:
+#
+#   docker compose up -d --build
+#
+# Name no services. `tailscale` lives in the overlord container's network namespace, so it must be recreated whenever
+# overlord is; a bare `up` does that (`depends_on … restart: true`). `docker compose up -d --build overlord` leaves
+# tailscale in the old, dead namespace and the tailnet URL stops answering until
+# `docker compose up -d --force-recreate tailscale`. Restarts outside compose (an OOM kill, `docker restart overlord`)
+# are caught by docker/tailscale-entrypoint's watchdog, which restarts tailscale within about two minutes.
+#
+# Vigie (the to-do service beside Overlord) is behind the `vigie` profile: `docker/vigie-fetch` downloads its release
+# into docker/vigie/ (a private repo), then `docker compose --profile vigie up -d --build`. The plain deploy above
+# leaves it out, so it needs no Vigie release; Overlord reaches it at OVERLORD_VIGIE_URL.
+#
+# Everything is set by environment variables (shell, or a `.env` file beside this one). One has no default:
+# TS_TAILNET, or OVERLORD_WEB_ORIGIN and OVERLORD_WEB_RP_ID in its place; without them compose refuses to start.
+#
+#   OVERLORD_WORKSPACE        host directory the agents work in, mounted at /workspace      (default: ~/workspace)
+#   OVERLORD_EXTRA_WORKSPACE_1..3  more host directories, mounted at /extra-1 .. /extra-3     (default: an empty volume)
+#   OVERLORD_PORT, OVERLORD_BIND   where the web app is published on the host            (default: 127.0.0.1:7380)
+#   OVERLORD_WEB_ORIGIN, OVERLORD_WEB_RP_ID  the URL the browser uses and its host (default: the tailnet name below;
+#                             http://localhost:7380 and `localhost` for local-only use, which needs no TS_TAILNET)
+#   OVERLORD_MIMIC_URL        the model gateway's address (every model call goes to Mimic); its key is the `mimic_key`
+#                             secret (`docker/vault-secret set mimic`), or OVERLORD_MIMIC_KEY
+#   GH_TOKEN                  a GitHub token for gh and git over https (optional)
+#   OVERLORD_SECRETS_DIR      where the vault master passwords live on the host   (default: ~/.config/overlord/secrets)
+#   VIGIE_IMAGE               the Vigie image tag (default: vigie:local); the vigie service is behind the `vigie` profile
+#
+# The 1Password and Bitwarden master passwords are Docker secrets, never environment variables: store them once with
+# `docker/vault-secret init` then `docker/vault-secret set 1password` and `set bitwarden`
+# (hidden prompt, 0400 files outside this checkout). The container reads them under /run/secrets/: op_master_password
+# and bw_master_password.
+# The files keep the host owner's mode: set OVERLORD_UID/OVERLORD_GID to the host user (`id -u`, `id -g`) so the
+# container user can read them.
+#
+# First start: `docker compose exec overlord overlord-enroll-url`, open the URL it prints, create the passkey.
+#
+# Tailscale: the `tailscale` service (tailscaled) joins the tailnet as TS_HOSTNAME and serves Overlord over HTTPS at
+# https://$TS_HOSTNAME.$TS_TAILNET. Set TS_AUTHKEY (first start only; the node state persists in a volume), TS_HOSTNAME
+# and TS_TAILNET (your tailnet's MagicDNS suffix, e.g. example.ts.net). HTTPS certificates must be enabled in the
+# tailnet's admin console. Without TS_AUTHKEY, run `docker compose logs tailscale` for the login URL.
+name: overlord
+
+services:
+  overlord:
+    build:
+      context: .
+      args:
+        OVERLORD_UID: ${OVERLORD_UID:-1000}
+        OVERLORD_GID: ${OVERLORD_GID:-1000}
+    image: ${OVERLORD_IMAGE:-overlord:local}
+    restart: unless-stopped
+    # Worker sessions build Rust in here: cap the container so a burst of cargo jobs leaves the host and the daemon room.
+    cpus: ${OVERLORD_CPUS:-6}
+    mem_limit: ${OVERLORD_MEMORY:-11g}
+    memswap_limit: ${OVERLORD_MEMORY:-11g}
+    pids_limit: 2048
+    # Unhealthy once the data disk is 98% full: Overlord answers /healthz while every write fails with ENOSPC, so the
+    # image's own curl check alone reports "healthy" through a full disk. docker/disk-gc keeps the disk below that.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:7380/healthz >/dev/null && [ $$(df -P /home/overlord | awk 'NR==2{print $$5+0}') -lt 98 ] || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 40s
+      retries: 3
+    secrets:
+      - op_master_password
+      - bw_master_password
+      - mimic_key
+    environment:
+      OVERLORD_WEB_ORIGINS: ${OVERLORD_WEB_ORIGIN:-https://${TS_HOSTNAME:-overlord}.${TS_TAILNET:?set TS_TAILNET to your tailnet's MagicDNS suffix, or OVERLORD_WEB_ORIGIN and OVERLORD_WEB_RP_ID}}
+      OVERLORD_WEB_RP_ID: ${OVERLORD_WEB_RP_ID:-${TS_HOSTNAME:-overlord}.${TS_TAILNET:?set TS_TAILNET to your tailnet's MagicDNS suffix, or OVERLORD_WEB_ORIGIN and OVERLORD_WEB_RP_ID}}
+      OVERLORD_MIMIC_URL: ${OVERLORD_MIMIC_URL:-http://host.docker.internal:8787}
+      OVERLORD_VIGIE_URL: ${OVERLORD_VIGIE_URL:-http://vigie:8790}
+      OVERLORD_MIMIC_KEY: ${OVERLORD_MIMIC_KEY:-}
+      GH_TOKEN: ${GH_TOKEN:-}
+      CARGO_BUILD_JOBS: ${CARGO_BUILD_JOBS:-2}
+      TZ: ${TZ:-UTC}
+    ports:
+      - "${OVERLORD_BIND:-127.0.0.1}:${OVERLORD_PORT:-7380}:7380"
+    volumes:
+      - home:/home/overlord
+      - ${OVERLORD_WORKSPACE:-~/workspace}:/workspace
+      - ${OVERLORD_EXTRA_WORKSPACE_1:-extra-1}:/extra-1
+      - ${OVERLORD_EXTRA_WORKSPACE_2:-extra-2}:/extra-2
+      - ${OVERLORD_EXTRA_WORKSPACE_3:-extra-3}:/extra-3
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  # Vigie: the to-do service Overlord forwards its to-dos to, behind the `vigie` profile so the default deploy needs no
+  # Vigie release. `docker/vigie-fetch` puts the release in docker/vigie/, then `docker compose --profile vigie up -d
+  # --build`. Not published: Overlord reaches it at http://vigie:8790 on the compose network, and it reaches overlordd
+  # at http://overlord:7380. Its state (vigie.db, tokens, config) is the `vigie_home` volume.
+  vigie:
+    profiles: ["vigie"]
+    build:
+      context: .
+      dockerfile: docker/vigie.Dockerfile
+      args:
+        OVERLORD_UID: ${OVERLORD_UID:-1000}
+        OVERLORD_GID: ${OVERLORD_GID:-1000}
+        OVERLORD_IMAGE: ${OVERLORD_IMAGE:-overlord:local}
+    image: ${VIGIE_IMAGE:-vigie:local}
+    restart: unless-stopped
+    depends_on:
+      overlord:
+        condition: service_started
+        restart: true # recreate with overlord; vigie reaches it by name and re-resolves per call, so no namespace to strand
+    environment:
+      VIGIE_LISTEN: 0.0.0.0:8790
+      VIGIE_OVERLORD_URL: http://overlord:7380
+      VIGIE_MIMIC_URL: ${OVERLORD_MIMIC_URL:-http://host.docker.internal:8787}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - vigie_home:/home/vigie
+      - ${OVERLORD_WORKSPACE:-~/workspace}:/workspace:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "vigie", "health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  # tailscaled: reaches Overlord from the tailnet over HTTPS (a passkey needs a secure origin). It shares Overlord's
+  # network namespace, so its serve config proxies to Overlord's loopback; nothing more is published on the host. Its
+  # entrypoint restarts it when overlord restarts under it (see the header).
+  tailscale:
+    image: tailscale/tailscale:stable
+    restart: unless-stopped
+    network_mode: service:overlord
+    entrypoint: ["/bin/sh", "/usr/local/bin/overlord-tailscale-entrypoint"]
+    depends_on:
+      overlord:
+        condition: service_started
+        restart: true # the shared network namespace dies with the container: follow its restarts
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_HOSTNAME: ${TS_HOSTNAME:-overlord}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_EXTRA_ARGS: ${TS_EXTRA_ARGS:-}
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+    volumes:
+      - tailscale:/var/lib/tailscale
+      - ./docker/tailscale-serve.json:/config/serve.json:ro
+      - ./docker/tailscale-entrypoint:/usr/local/bin/overlord-tailscale-entrypoint:ro
+
+secrets:
+  op_master_password:
+    file: ${OVERLORD_SECRETS_DIR:-~/.config/overlord/secrets}/op_master_password
+  bw_master_password:
+    file: ${OVERLORD_SECRETS_DIR:-~/.config/overlord/secrets}/bw_master_password
+  mimic_key:
+    file: ${OVERLORD_SECRETS_DIR:-~/.config/overlord/secrets}/mimic_key
+
+volumes:
+  home:
+  vigie_home:
+  tailscale:
+  extra-1:
+  extra-2:
+  extra-3:

@@ -1,0 +1,359 @@
+//! A task's links as the panel shows them (docs/design/2026-12-12-task-prs, "Surfaces"): every pull request of the
+//! task in any repository, pending ones included, each with the merge slot carrying it, its review, and its checks as
+//! the passes last read them (`store::task_link_checks`), the failed ones with their failed step. `merge.ignored-checks`
+//! applies here: an ignored check is counted apart, never as passed, failed or running.
+
+use std::collections::HashMap;
+
+use overlord_core::Error;
+use overlord_core::github::CheckState;
+use overlord_db::Db;
+use serde::Serialize;
+
+use crate::merge::ci::is_ignored;
+use crate::merge::gh::ignored_checks;
+use crate::merge::slots::{SlotState, review_gate, review_label, slot_of_no};
+use crate::store::task_link_checks::{LinkCheck, checks_of, checks_of_tasks};
+use crate::store::task_links::{LinkRow, links_of_tasks};
+
+/// A failed check of a link's head.
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
+pub struct FailedCheck {
+    pub name: String,
+    /// Its page; empty when it has none.
+    pub url: String,
+    /// Its failed step, `linux-rust/test`, once overlordd read it from Woodpecker.
+    #[schema(required = true)]
+    pub step: Option<String>,
+    /// That step's log around its cause.
+    #[schema(required = true)]
+    pub log: Option<String>,
+}
+
+/// What a link's head's checks say, as last read.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, utoipa::ToSchema)]
+pub struct LinkChecks {
+    /// The head they were read on; null while none was read.
+    #[schema(required = true)]
+    pub head: Option<String>,
+    pub pass: usize,
+    pub pending: usize,
+    pub fail: Vec<FailedCheck>,
+    /// Checks `merge.ignored-checks` names: neither gate nor count.
+    pub ignored: usize,
+}
+
+/// One link of a task.
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
+pub struct TaskLink {
+    /// `task_links.link_id`, shown `L<n>`.
+    pub link: i64,
+    /// `owner/name`, lowercased.
+    pub repo: String,
+    pub base: String,
+    /// Its head branch; empty when it was never read.
+    pub branch: String,
+    /// Null while the branch has no pull request (a pending link).
+    #[schema(required = true)]
+    pub pr: Option<i64>,
+    #[schema(required = true)]
+    pub url: Option<String>,
+    /// `pending`, `open`, `merged`, `closed` or `refused`.
+    pub state: String,
+    /// The commit a merged link merged as, once read.
+    #[schema(required = true)]
+    pub merge_sha: Option<String>,
+    /// The merge slot carrying it; null for a pull request with no slot.
+    #[schema(required = true)]
+    pub slot: Option<i64>,
+    #[schema(required = true)]
+    pub slot_state: Option<SlotState>,
+    /// Its slot's review, as the board says it (`approved (abc1234)`, `waiting for a reviewer`…); null with no slot.
+    #[schema(required = true)]
+    pub review: Option<String>,
+    pub checks: LinkChecks,
+}
+
+/// The checks of link `link_id`, by what they say; `ignored` the patterns `merge.ignored-checks` names.
+pub fn link_checks(
+    db: &Db,
+    key: &str,
+    link_id: i64,
+    ignored: &[String],
+) -> Result<LinkChecks, Error> {
+    Ok(checks_view(checks_of(db, key, link_id)?, ignored))
+}
+
+/// `stored`, a link's head and its checks as last read, by what they say.
+fn checks_view(stored: Option<(String, Vec<LinkCheck>)>, ignored: &[String]) -> LinkChecks {
+    let Some((head, checks)) = stored else {
+        return LinkChecks::default();
+    };
+    let mut out = LinkChecks {
+        head: Some(head),
+        ..LinkChecks::default()
+    };
+    for c in checks {
+        if is_ignored(ignored, &c.check.name) {
+            out.ignored += 1;
+            continue;
+        }
+        match c.state {
+            CheckState::Pass => out.pass += 1,
+            CheckState::Pending => out.pending += 1,
+            CheckState::Fail => out.fail.push(FailedCheck {
+                name: c.check.name,
+                url: c.check.url,
+                step: c.step,
+                log: c.log,
+            }),
+        }
+    }
+    out
+}
+
+fn view_of(db: &Db, key: &str, row: LinkRow, checks: LinkChecks) -> Result<TaskLink, Error> {
+    let slot = match row.slot_no {
+        Some(n) => slot_of_no(db, key, n)?,
+        None => None,
+    };
+    let review = match &slot {
+        Some(s) => Some(review_label(db, key, s, review_gate(db, key, &s.repo)?)?),
+        None => None,
+    };
+    Ok(TaskLink {
+        link: row.link_id,
+        url: row
+            .pr
+            .map(|n| format!("https://github.com/{}/pull/{n}", row.repo)),
+        checks,
+        slot: row.slot_no,
+        slot_state: slot.map(|s| s.state),
+        review,
+        repo: row.repo,
+        base: row.base,
+        branch: row.branch,
+        pr: row.pr,
+        state: row.state,
+        merge_sha: row.merge_sha,
+    })
+}
+
+/// One task's links, oldest first, and whether every one landed: at least one merged and none still to land.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TaskLinks {
+    pub links: Vec<TaskLink>,
+    pub all_merged: bool,
+}
+
+/// The links of the tasks `slugs` of workspace `key`, by slug; a task with no link is absent. Links and checks are read
+/// once, whatever the number of tasks.
+pub fn task_links(
+    db: &Db,
+    key: &str,
+    slugs: &[String],
+) -> Result<HashMap<String, TaskLinks>, Error> {
+    let ignored = ignored_checks(db, key)?;
+    let mut checks = checks_of_tasks(db, key, slugs)?;
+    let mut by_task: HashMap<String, (TaskLinks, bool)> = HashMap::new();
+    for row in links_of_tasks(db, key, slugs)? {
+        let (task, any_left) = by_task.entry(row.slug.clone()).or_default();
+        *any_left |= row.left();
+        task.all_merged |= row.state == "merged";
+        let view = checks_view(checks.remove(&row.link_id), &ignored);
+        task.links.push(view_of(db, key, row, view)?);
+    }
+    Ok(by_task
+        .into_iter()
+        .map(|(slug, (mut task, any_left))| {
+            task.all_merged &= !any_left;
+            (slug, task)
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use overlord_core::github::{CheckRead, CiCheck};
+
+    use super::*;
+    use crate::store::task_link_checks::{record, record_step};
+
+    fn read(name: &str, state: CheckState) -> CheckRead {
+        CheckRead {
+            check: CiCheck {
+                name: name.to_owned(),
+                url: format!("https://ci/{name}"),
+            },
+            state,
+        }
+    }
+
+    #[test]
+    fn a_link_counts_its_checks_names_the_failed_ones_with_their_step_and_sets_the_ignored_apart() {
+        let db = overlord_db::testdb();
+        record(
+            &db,
+            "w",
+            1,
+            "h1",
+            &[
+                read("linux-rust", CheckState::Fail),
+                read("linux-web", CheckState::Pass),
+                read("lint", CheckState::Pending),
+                read("macos-app", CheckState::Fail),
+            ],
+            10.0,
+        )
+        .unwrap();
+        record_step(&db, "w", 1, "h1", "linux-rust", "linux-rust/test", "boom").unwrap();
+        let checks = link_checks(&db, "w", 1, &["macos-*".to_owned()]).unwrap();
+        assert_eq!(
+            (
+                checks.head.as_deref(),
+                checks.pass,
+                checks.pending,
+                checks.ignored
+            ),
+            (Some("h1"), 1, 1, 1)
+        );
+        assert_eq!(
+            checks.fail,
+            [FailedCheck {
+                name: "linux-rust".to_owned(),
+                url: "https://ci/linux-rust".to_owned(),
+                step: Some("linux-rust/test".to_owned()),
+                log: Some("boom".to_owned()),
+            }]
+        );
+        assert_eq!(
+            link_checks(&db, "w", 2, &[]).unwrap(),
+            LinkChecks::default()
+        );
+    }
+
+    #[test]
+    fn a_task_is_all_merged_once_a_link_merged_and_none_is_left() {
+        let db = overlord_db::testdb();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO task_links (workspace, slug, repo, base, branch, pr, state, how, seen_ts)
+                   VALUES ('w', 't', 'o/r', 'main', 'feat/t', 3, 'merged', 'branch', 0),
+                          ('w', 't', 'o/q', 'main', 'feat/t', 8, 'refused', 'branch', 0),
+                          ('w', 't', 'o/s', 'main', 'feat/t', NULL, 'pending', 'merge-slot', 0),
+                          ('w', 'u', 'o/r', 'main', 'feat/u', 4, 'open', 'branch', 0),
+                          ('w', 'v', 'o/r', 'main', 'feat/v', 5, 'refused', 'branch', 0);",
+            )
+            .unwrap();
+        let all = slugs(&["t", "u", "v", "none"]);
+        let tasks = task_links(&db, "w", &all).unwrap();
+        let t = &tasks["t"];
+        assert_eq!(t.links.len(), 3);
+        assert_eq!(
+            t.links[0].url.as_deref(),
+            Some("https://github.com/o/r/pull/3")
+        );
+        assert_eq!(
+            (t.links[2].pr, t.links[2].state.as_str()),
+            (None, "pending")
+        );
+        assert!(!t.all_merged, "a pending link is still to land");
+        assert!(!tasks["u"].all_merged, "an open link is still to land");
+        assert!(!tasks["v"].all_merged, "nothing merged");
+        db.conn()
+            .execute("DELETE FROM task_links WHERE state='pending'", [])
+            .unwrap();
+        assert!(
+            task_links(&db, "w", &all).unwrap()["t"].all_merged,
+            "a refused link is not left to land"
+        );
+        assert!(
+            !task_links(&db, "w", &all).unwrap().contains_key("none"),
+            "no link: no entry"
+        );
+    }
+
+    #[test]
+    fn a_read_of_listed_tasks_gives_each_its_own_links_in_order_with_their_own_checks_and_skips_the_rest()
+     {
+        let db = overlord_db::testdb();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO task_links (workspace, link_id, slug, repo, base, branch, pr, state, how, seen_ts)
+                   VALUES ('w', 1, 't', 'o/r', 'main', 'feat/t', 3, 'open', 'branch', 0),
+                          ('w', 2, 'u', 'o/r', 'main', 'feat/u', 4, 'open', 'branch', 0),
+                          ('w', 3, 't', 'o/s', 'main', 'feat/t', 9, 'open', 'branch', 0),
+                          ('w', 5, 'z', 'o/r', 'main', 'feat/z', 6, 'open', 'branch', 0),
+                          ('x', 4, 't', 'o/r', 'main', 'feat/t', 7, 'open', 'branch', 0);",
+            )
+            .unwrap();
+        record(
+            &db,
+            "w",
+            2,
+            "hu",
+            &[read("linux-rust", CheckState::Fail)],
+            1.0,
+        )
+        .unwrap();
+        record(
+            &db,
+            "w",
+            3,
+            "ht",
+            &[read("linux-web", CheckState::Pass)],
+            1.0,
+        )
+        .unwrap();
+        record(&db, "w", 5, "hz", &[read("lint", CheckState::Fail)], 1.0).unwrap();
+        let tasks = task_links(&db, "w", &slugs(&["t", "u"])).unwrap();
+        assert_eq!(
+            tasks.len(),
+            2,
+            "task z is not listed and workspace x's task is not read"
+        );
+        assert!(
+            !checks_of_tasks(&db, "w", &slugs(&["t", "u"]))
+                .unwrap()
+                .contains_key(&5),
+            "an unlisted task's checks are not read"
+        );
+        let t: Vec<(i64, Option<&str>, usize)> = tasks["t"]
+            .links
+            .iter()
+            .map(|l| (l.link, l.checks.head.as_deref(), l.checks.pass))
+            .collect();
+        assert_eq!(t, [(1, None, 0), (3, Some("ht"), 1)]);
+        let u = &tasks["u"].links;
+        assert_eq!(
+            (u.len(), u[0].checks.head.as_deref(), u[0].checks.fail.len()),
+            (1, Some("hu"), 1)
+        );
+    }
+
+    #[test]
+    fn a_link_an_attach_wrote_without_a_base_reads_its_slots() {
+        let db = overlord_db::testdb();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('w', 0, 0);
+                 INSERT INTO sessions (profile, workspace, name, main, created_ts) VALUES ('lead', 'w', 'Lead', 1, 0);
+                 INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts,
+                                         updated_ts)
+                   VALUES ('w', 4, 'o/r', 'release', 3, 't', 'Ann', 'h', 'ready', 0, 0);
+                 INSERT INTO task_links (workspace, slug, repo, base, branch, pr, state, how, slot_no, seen_ts)
+                   VALUES ('w', 't', 'o/r', '', 'feat/t', 3, 'open', 'merge-slot', 4, 0);",
+            )
+            .unwrap();
+        assert_eq!(
+            task_links(&db, "w", &slugs(&["t"])).unwrap()["t"].links[0].base,
+            "release"
+        );
+    }
+
+    fn slugs(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| (*n).to_owned()).collect()
+    }
+}

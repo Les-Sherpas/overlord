@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "overlord-node/1 enroll request",
+  "description": "What a node posts to the central to enroll: the code the user typed on it and the public key it generated.",
+  "type": "object",
+  "properties": {
+    "v": {
+      "description": "The protocol's major: 1 in this contract.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1,
+      "maximum": 1
+    },
+    "code": {
+      "description": "The one-time code `overlord node enroll` printed on the central.",
+      "type": "string"
+    },
+    "public_key": {
+      "$ref": "#/$defs/NodePublicKey"
+    }
+  },
+  "required": [
+    "v",
+    "code",
+    "public_key"
+  ],
+  "$defs": {
+    "NodePublicKey": {
+      "description": "A node's Ed25519 public key: 32 bytes, base64url without padding.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}$"
+    }
+  }
+}

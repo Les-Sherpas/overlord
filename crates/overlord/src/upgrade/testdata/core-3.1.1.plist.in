@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  overlord's core LaunchAgent: packaging/macos/supervise.sh, which runs and restarts `overlord session-host` and
+  `overlord daemon`.
+  Rendered and loaded by packaging/macos/install, which fills each placeholder.
+
+  AbandonProcessGroup: a stop or a restart of this job must not SIGKILL the agent children the session host started in
+  its process group; the next session host's start decides what happens to them (crates/overlord/src/rpc/host_main.rs).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>io.spare-cycles.overlord.core@SUFFIX@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@ROOT@/current/packaging/macos/supervise.sh</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>@HOME@</string>
+    <key>PATH</key>
+    <string>@PATH@</string>
+    <key>OVERLORD_STATE_DIR</key>
+    <string>@STATE@</string>
+    <key>OVERLORD_API_PORT</key>
+    <string>@API_PORT@</string>
+    <key>RAVEN_URL</key>
+    <string>http://127.0.0.1:@RAVEN_PORT@</string>
+    <key>OVERLORD_ROOT</key>
+    <string>@ROOT@</string>
+    <key>OVERLORD_LABEL_SUFFIX</key>
+    <string>@SUFFIX@</string>
+    <key>TZ</key>
+    <string>@TZ@</string>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>@STATE@/logs/core.log</string>
+  <key>StandardErrorPath</key>
+  <string>@STATE@/logs/core.log</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>AbandonProcessGroup</key>
+  <true/>
+</dict>
+</plist>

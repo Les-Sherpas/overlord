@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Proposal C · The inbox — notifications redesign</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="base.css">
+<style>
+/* ===== Proposal C: the inbox. Everything lands in a centre, grouped by session and ticket. Only two things ever pop:
+   what failed because of you, and what needs your decision. ===== */
+
+/* the bell in the rail (desktop) and in the header (phone), with an exact count */
+.c-bell { position: relative; display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 6px; color: var(--muted-foreground); }
+.c-bell:hover, .c-bell[aria-pressed="true"] { background: var(--accent); color: var(--accent-foreground); }
+.c-bell .n { position: absolute; top: 1px; right: -2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--primary); color: var(--primary-foreground); font-size: 11px; font-weight: 700; line-height: 16px; text-align: center; box-shadow: 0 0 0 2px var(--sidebar); font-variant-numeric: tabular-nums; }
+.c-bell .n.need { background: var(--purple); }
+.c-bell.tick { animation: c-tick var(--t-slow) var(--ease-out); }
+@keyframes c-tick { 30% { transform: translateY(-2px) rotate(-8deg); } 60% { transform: rotate(6deg); } }
+.c-hbell { display: none; }
+@container nk (max-width: 767px) { .c-hbell { display: inline-grid; } .c-hbell .n { box-shadow: 0 0 0 2px var(--card); } }
+@media (pointer: coarse) { .c-bell { width: 44px; height: 44px; } }
+
+/* the receipt: a success the owner caused never pops; the bell ticks, and the control that did it says so itself */
+.c-receipt { position: absolute; z-index: 5; display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px 0 6px; border-radius: 12px; background: var(--card); border: 1px solid var(--k-bd); font-size: 12px; font-weight: 600; color: var(--foreground); box-shadow: var(--elevation-1); white-space: nowrap; animation: c-fade var(--t) var(--ease-out); pointer-events: none; }
+.c-receipt .mark { width: 14px; height: 14px; }
+@keyframes c-fade { from { opacity: 0; } }
+
+/* ---- the pop: top centre, one at a time, never over the composer ---- */
+.c-popzone { position: absolute; left: 0; right: 0; top: 56px; display: flex; justify-content: center; padding: 0 12px; pointer-events: none; z-index: 30; }
+.c-pop { position: relative; pointer-events: auto; width: min(520px, 100%); display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 2px 10px; align-items: start; padding: 12px 8px 12px 14px; border-radius: 12px; background: var(--popover); color: var(--popover-foreground); border: 1px solid var(--k-bd); box-shadow: var(--elevation-3); border-width: 1.5px; animation: c-drop var(--t-slow) var(--ease-out); }
+@keyframes c-drop { from { opacity: 0; transform: translateY(calc(var(--travel) * -1.2)); } }
+.c-pop .mark { width: 22px; height: 22px; margin-top: 1px; }
+.c-pop .who { grid-column: 2; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; color: var(--k); text-transform: uppercase; }
+.c-pop .ti { grid-column: 2; font-size: 14px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.c-pop .bd { grid-column: 2; font-size: 14px; color: var(--muted-foreground); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.c-pop .acts { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 6px; padding-top: 8px; }
+.c-pop .x { grid-column: 3; grid-row: 1 / span 2; }
+.c-pop .more { position: absolute; left: 50%; bottom: -11px; transform: translateX(-50%); height: 22px; padding: 0 10px; border-radius: 9999px; background: var(--card); border: 1px solid var(--border); font-size: 11px; font-weight: 600; color: var(--foreground); box-shadow: var(--elevation-1); white-space: nowrap; }
+.c-pop.again { animation: c-again var(--t-slow) var(--ease-out); }
+@keyframes c-again { 30% { transform: translateY(2px); } }
+
+.c-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 30px; padding: 0 12px; border-radius: 6px; font-size: 12px; font-weight: 600; border: 1px solid var(--border); color: var(--foreground); background: var(--card); white-space: nowrap; }
+.c-btn:hover { background: var(--muted); }
+.c-btn.primary { background: var(--k, var(--primary)); border-color: var(--k, var(--primary)); color: var(--card); }
+.c-btn.primary:hover { background: color-mix(in srgb, var(--k, var(--primary)) 88%, var(--foreground)); }
+.c-btn.sm { height: 26px; padding: 0 9px; font-size: 12px; }
+.c-btn .ic { width: 14px; height: 14px; }
+.c-x { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; color: var(--muted-foreground); }
+.c-x:hover { background: var(--muted); color: var(--foreground); }
+.c-x .ic { width: 15px; height: 15px; }
+@media (pointer: coarse) { .c-btn { min-height: 44px; } .c-x { width: 44px; height: 44px; } }
+
+/* the undo bar: the one non-error that may appear, because it is the owner's own destructive act; it sits ABOVE the
+   composer, inside the dock column, so it pushes nothing and covers nothing */
+.c-undo { display: flex; align-items: center; gap: 8px; min-height: 36px; margin-bottom: 8px; padding: 4px 4px 4px 10px; border-radius: 8px; background: var(--foreground); color: var(--background); font-size: 14px; position: relative; overflow: hidden; animation: c-fade var(--t) var(--ease-out); }
+.c-undo .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.c-undo .t b { font-weight: 600; }
+.c-undo .c-btn { background: transparent; border-color: color-mix(in srgb, var(--background) 35%, transparent); color: var(--background); height: 28px; }
+.c-undo .c-btn:hover { background: color-mix(in srgb, var(--background) 14%, transparent); }
+.c-undo .drain { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; background: var(--background); opacity: 0.6; transform-origin: left; }
+.timed .drain, .c-undo.timed .drain { animation: nk-drain var(--ms) linear forwards; }
+.paused .drain { animation-play-state: paused; }
+
+/* progress is not a notification at all: it is a line in the place where the work is, and a row in the centre */
+.c-progress { display: flex; align-items: center; gap: 8px; min-height: 32px; margin-bottom: 8px; padding: 4px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); font-size: 12px; position: relative; overflow: hidden; }
+.c-progress .mark { width: 16px; height: 16px; }
+.c-progress .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.c-progress .v { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.c-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); }
+.c-bar i { display: block; height: 100%; background: var(--primary); transition: width var(--t-slow) var(--ease-move); }
+.c-bar i.sweep { width: 100%; animation: nk-breathe 1.6s ease-in-out infinite; }
+.srow .slot .c-progress { margin: 8px 0 0; }
+
+/* ---- the centre: a tab of the right dock (DESIGN rule: every side panel is a dock tab) ---- */
+.c-split { display: grid; grid-template-columns: minmax(0, 1fr); height: 100%; min-height: 0; }
+.c-split.docked { grid-template-columns: minmax(0, 1fr) min(380px, 42%); }
+.c-dock { display: none; min-height: 0; flex-direction: column; border-left: 1px solid var(--border); background: var(--card); }
+.c-split.docked .c-dock { display: flex; }
+.c-tabs { flex: none; display: flex; align-items: stretch; height: 40px; border-bottom: 1px solid var(--border); background: var(--sidebar); font-size: 12px; }
+.c-tab { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px 0 12px; color: var(--muted-foreground); border-right: 1px solid var(--border); }
+.c-tab[aria-selected="true"] { background: var(--card); color: var(--foreground); font-weight: 600; box-shadow: inset 0 -2px 0 var(--primary); }
+.c-tab .ic { width: 14px; height: 14px; }
+.c-tab .c-x { width: 22px; height: 22px; }
+.c-tab .c-x .ic { width: 12px; height: 12px; }
+.c-filter { flex: none; display: flex; gap: 2px; padding: 8px 10px; border-bottom: 1px solid var(--border-faint); }
+.c-filter button { height: 26px; padding: 0 9px; border-radius: 9999px; font-size: 12px; color: var(--muted-foreground); font-weight: 500; }
+.c-filter button[aria-pressed="true"] { background: var(--accent); color: var(--accent-foreground); font-weight: 600; }
+.c-filter .sp { flex: 1; }
+.c-feed { flex: 1; min-height: 0; overflow: auto; padding-bottom: 12px; }
+.c-sec { padding: 12px 12px 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted-foreground); display: flex; align-items: center; gap: 6px; }
+.c-sec[data-kind="decision"] { color: var(--k); }
+.c-grp { margin: 6px 8px 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--card); }
+.c-gh { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 4px 10px; background: var(--sidebar); font-size: 12px; color: var(--muted-foreground); border-bottom: 1px solid var(--border-faint); }
+.c-gh .nm { color: var(--foreground); font-weight: 600; }
+.c-gh .tk { font-family: var(--font-mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.c-gh .ct { font-variant-numeric: tabular-nums; }
+.c-it { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 1px 8px; padding: 8px 8px 8px 10px; border-top: 1px solid var(--border-faint); font-size: 14px; position: relative; }
+.c-it:first-of-type { border-top: 0; }
+.c-gh + .c-it { border-top: 0; }
+.c-it[data-unread="1"]::before { content: ""; position: absolute; left: 3px; top: 14px; width: 4px; height: 4px; border-radius: 50%; background: var(--primary); }
+.c-it .mark { width: 16px; height: 16px; margin-top: 2px; }
+.c-it .ti { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.c-it[data-unread="0"] .ti { font-weight: 500; }
+.c-it .w { font-size: 11px; color: var(--subtle-foreground); font-variant-numeric: tabular-nums; padding-top: 2px; }
+.c-it .bd { grid-column: 2; font-size: 12px; color: var(--muted-foreground); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.c-it .bd.mono { -webkit-line-clamp: 1; font-size: 12px; overflow-wrap: anywhere; }
+.c-it details { grid-column: 2 / -1; }
+.c-it summary { cursor: pointer; font-size: 12px; color: var(--muted-foreground); padding: 3px 0; list-style: none; display: inline-flex; gap: 4px; align-items: center; }
+.c-it summary::-webkit-details-marker { display: none; }
+.c-it summary .ic { width: 12px; height: 12px; }
+.c-it pre { margin: 2px 0 0; padding: 8px; border-radius: 6px; background: var(--muted); font: 400 11.5px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 130px; overflow: auto; }
+.c-it .acts { grid-column: 2 / -1; display: flex; gap: 6px; padding-top: 6px; flex-wrap: wrap; }
+.c-it .c-prog { grid-column: 2 / -1; height: 3px; border-radius: 9999px; background: var(--accent); overflow: hidden; margin-top: 6px; }
+.c-it .c-prog i { display: block; height: 100%; background: var(--primary); transition: width var(--t-slow) var(--ease-move); }
+.c-it .c-prog i.sweep { width: 100%; animation: nk-breathe 1.6s ease-in-out infinite; }
+.c-it[data-kind="decision"] { background: color-mix(in srgb, var(--purple-soft) 55%, var(--card)); }
+.c-empty { padding: 32px 18px; text-align: center; font-size: 14px; color: var(--muted-foreground); }
+.c-empty b { display: block; color: var(--foreground); font-size: 14px; margin-bottom: 4px; }
+
+/* phone: the centre takes the pane (a dock tab is the whole screen there), back arrow in its own header */
+@container nk (max-width: 767px) {
+  .c-split.docked { grid-template-columns: minmax(0, 1fr); }
+  .c-split.docked > .c-main { display: none; }
+  .c-popzone { top: 64px; padding: 0 8px; }
+  .c-pop { grid-template-columns: 20px minmax(0, 1fr) auto; padding: 10px 4px 10px 10px; }
+  .c-pop .acts .c-btn { flex: 1; }
+}
+</style>
+</head>
+<body class="nk-body">
+<div id="controls" class="controls" role="toolbar" aria-label="Demo controls"></div>
+<div id="stage" class="stage"></div>
+<script src="kit.js"></script>
+<script>
+/* Policy of this proposal, as data.
+   POPS: an error the owner caused (role=alert) and a decision (needs you). One at a time; the next waits as "+N".
+   SILENT: everything else lands in the centre with a count on the bell. A success the owner caused gets a 1.2 s receipt
+   on the control that did it and is NOT kept (it was seen). Progress lives where the work is, never in a toast.
+   STAYS: a pop stays until answered or dismissed; dismissing keeps it in the centre, unread -> read. */
+const pops = (it) => (it.kind === "error" && it.cause === "user") || it.kind === "decision";
+
+Kit.boot({
+  title: "C · The inbox",
+  short: "C · Inbox",
+  lede: "A notification centre, grouped by session and ticket, docked as a tab of the right zone. Only what failed because of you and what needs your decision ever pops.",
+  mount(els, kit) {
+    const { ic, esc, mark, KIND_WORD } = kit;
+    const pane = els.frame.querySelector(".nk-pane");
+    const head = pane.querySelector(".nk-head");
+    /* wrap the pane body in a split: main | dock (the dock is the app's right zone; the centre is one of its tabs) */
+    const split = document.createElement("div");
+    split.className = "c-split";
+    const main = document.createElement("div");
+    main.className = "c-main";
+    main.style.cssText = "display:flex;flex-direction:column;min-height:0;min-width:0";
+    for (const v of pane.querySelectorAll(".nk-view")) main.append(v);
+    const dock = document.createElement("aside");
+    dock.className = "c-dock";
+    dock.setAttribute("aria-label", "Right zone");
+    split.append(main, dock);
+    head.after(split);
+    split.style.flex = "1"; split.style.minHeight = "0";
+
+    els.railEnd.innerHTML = `<button class="c-bell item" type="button" aria-pressed="false" aria-controls="c-centre">${ic("bell")}<span class="n" hidden></span></button>`;
+    els.headRight.innerHTML = `<button class="c-bell c-hbell" type="button" aria-pressed="false" aria-controls="c-centre">${ic("bell")}<span class="n" hidden></span></button>`;
+    const bells = [...els.frame.querySelectorAll(".c-bell")];
+    const popzone = document.createElement("div");
+    popzone.className = "c-popzone";
+    popzone.setAttribute("aria-live", "off");
+    els.layer.append(popzone);
+
+    let docked = false;
+    let filter = "all";
+    let popId = null;
+    let popQueue = [];
+    const inline = new Map(); // progress/undo lines where the work is: id -> el
+
+    const store = kit.createStore((what, it) => {
+      if (it && (what === "push" || what === "repeat" || what === "update")) arrive(it, what);
+      draw();
+    });
+    store.seed(kit.HISTORY);
+    store.items.find((i) => i.key === "h2").seen = false;
+    store.items.find((i) => i.key === "h3").seen = false;
+
+    function arrive(it, what) {
+      it.gone = true; // in C nothing "lives on screen" except the pop; the centre is the home of everything
+      if (it.kind === "loading") { it.seen = true; showInline(it); return; }
+      hideInline(it.id, it.undo ? false : true);
+      if (it.kind === "success" && it.cause === "user" && !it.undo) {
+        receipt(it);
+        it.seen = true;
+        it.receipted = true;
+        els.announce(`${it.title}`);
+        return;
+      }
+      if (it.undo) { it.seen = true; showUndo(it); els.announce(`${it.title}. Undo available for ${Math.round(it.undo.ms / 1000)} seconds`); return; }
+      if (pops(it) && !docked) {
+        if (popId === it.id) { const el = popzone.firstElementChild; el?.classList.remove("again"); void el?.offsetWidth; el?.classList.add("again"); }
+        else if (popId === null) popId = it.id; else if (!popQueue.includes(it.id)) popQueue.push(it.id);
+        els.announce(`${KIND_WORD[it.kind]}: ${it.title}. ${it.body ?? ""}`, true);
+      } else {
+        for (const b of bells) { b.classList.remove("tick"); void b.offsetWidth; b.classList.add("tick"); }
+        els.announce(`New in notifications: ${it.title}`);
+      }
+    }
+
+    /* ---- the receipt: on the control, 1.2 s, then nothing ---- */
+    function receipt(it) {
+      const host = els.anchor(it.anchor);
+      if (!host) return;
+      const f = els.frame.getBoundingClientRect(); const a = host.getBoundingClientRect();
+      const el = document.createElement("span");
+      el.className = "c-receipt"; el.dataset.kind = it.kind;
+      el.innerHTML = `${mark(it.kind)}${esc(it.count > 1 ? `${it.title} ×${it.count}` : it.title)}`;
+      el.style.right = `${f.right - a.right + 36}px`;
+      el.style.top = `${a.top - f.top + a.height / 2 - 12}px`;
+      els.layer.querySelectorAll(".c-receipt").forEach((r) => r.remove());
+      els.layer.append(el);
+      if (!kit.frozen) setTimeout(() => el.remove(), 1200);
+    }
+
+    /* ---- the work line (progress, undo) where the work is ---- */
+    function lineHost(it) {
+      const host = els.anchor(it.anchor);
+      if (!host) return null;
+      if (host.dataset.anchor?.startsWith("settings:")) return { el: host.querySelector('[data-slot="row-slot"]'), how: "append" };
+      if (host.dataset.anchor === "todo:row" || host.dataset.anchor === "files:path") return { el: els.frame.querySelector(".nk-dock .room"), how: "prepend" };
+      if (host.dataset.anchor === "composer") return { el: host.parentElement, how: "prepend" };
+      return { el: els.frame.querySelector(".nk-dock .room"), how: "prepend" };
+    }
+    function place(it, el) {
+      const h = lineHost(it) ?? { el: els.frame.querySelector(".nk-dock .room"), how: "prepend" };
+      if (!el.isConnected) (h.how === "append" ? h.el.append(el) : h.el.prepend(el));
+    }
+    function showInline(it) {
+      let el = inline.get(it.id);
+      if (!el) { el = document.createElement("div"); inline.set(it.id, el); }
+      el.className = "c-progress"; el.dataset.kind = "loading"; el.setAttribute("role", "status");
+      const p = it.progress;
+      el.innerHTML = `${mark("loading")}<span class="t">${esc(it.title)}</span>${it.body ? `<span class="v">${esc(it.body)}</span>` : ""}<span class="c-bar" aria-hidden="true"><i class="${typeof p === "number" ? "" : "sweep"}" style="${typeof p === "number" ? `width:${Math.round(p * 100)}%` : ""}"></i></span>`;
+      place(it, el);
+    }
+    function hideInline(id) { const el = inline.get(id); if (el) { el.remove(); inline.delete(id); } }
+    function showUndo(it) {
+      const el = document.createElement("div");
+      el.className = "c-undo"; el.setAttribute("role", "status");
+      el.innerHTML = `<span class="t"><b>${esc(it.title)}</b>${it.body ? ` · ${esc(it.body)}` : ""}</span><button class="c-btn sm" type="button">${ic("undo")}${esc(it.undo.label)}</button><button class="c-x" type="button" aria-label="Dismiss" style="color:inherit">${ic("x")}</button><span class="drain" aria-hidden="true"></span>`;
+      inline.set(it.id, el);
+      place(it, el);
+      const auto = kit.autoDismiss(el, it.undo.ms, () => hideInline(it.id));
+      el.addEventListener("click", (e) => {
+        if (e.target.closest(".c-x")) { auto.cancel(); hideInline(it.id); return; }
+        if (!e.target.closest(".c-btn")) return;
+        auto.cancel(); hideInline(it.id); store.remove(it.id);
+        notify.push({ kind: "success", title: it.title === "Marked done" ? "Marked not done" : `Undone: ${it.title}`, anchor: it.anchor, source: it.source, cause: "user", key: `undo-${it.key}` });
+      });
+      kit.swipe(el, { axis: "x", dir: 1, onDismiss: () => { auto.cancel(); hideInline(it.id); } });
+    }
+
+    /* ---- drawing ---- */
+    const counted = () => store.items.filter((i) => !i.seen && !i.receipted && i.kind !== "loading");
+    function draw() {
+      const unread = counted();
+      const need = unread.some((i) => i.kind === "decision");
+      for (const b of bells) {
+        const n = b.querySelector(".n");
+        n.hidden = unread.length === 0;
+        n.textContent = unread.length > 9 ? "9+" : unread.length;
+        n.classList.toggle("need", need);
+        b.setAttribute("aria-pressed", String(docked));
+        b.setAttribute("aria-label", `Notifications${unread.length ? `, ${unread.length} unread${need ? ", one needs you" : ""}` : ""}`);
+      }
+      drawPop();
+      if (docked) drawCentre();
+    }
+
+    function drawPop() {
+      const it = popId === null ? null : store.find(popId);
+      if (!it || docked) { popzone.innerHTML = ""; return; }
+      const waiting = popQueue.filter((id) => store.find(id)).length;
+      const who = it.kind === "decision" ? `Needs you · ${it.source.session}` : `Failed · ${it.source.area}`;
+      popzone.innerHTML = `<div class="c-pop" data-kind="${it.kind}" role="${it.kind === "decision" ? "alertdialog" : "alert"}" aria-labelledby="c-pop-t" aria-describedby="c-pop-b" data-id="${it.id}">
+        ${mark(it.kind)}
+        <span class="who">${esc(who)}</span>
+        <button class="c-x x" type="button" data-do="close" aria-label="Dismiss, keep it in notifications">${ic("x")}</button>
+        <span class="ti" id="c-pop-t">${esc(it.title)}${it.count > 1 ? ` <span style="color:var(--muted-foreground);font-weight:600">×${it.count}</span>` : ""}</span>
+        ${it.body ? `<span class="bd" id="c-pop-b">${esc(it.body)}</span>` : ""}
+        <span class="acts">
+          ${it.secondary ? `<button class="c-btn" type="button" data-do="secondary">${esc(it.secondary.label)}</button>` : ""}
+          ${it.action ? `<button class="c-btn primary" type="button" data-do="action">${esc(it.action.label)}</button>` : ""}
+          ${it.details ? `<button class="c-btn" type="button" data-do="open">Details</button>` : ""}
+        </span>
+        ${waiting ? `<button class="more" type="button" data-do="next">+${waiting} more</button>` : ""}
+      </div>`;
+      kit.swipe(popzone.firstElementChild, { axis: "y", dir: -1, onDismiss: () => closePop(true) });
+    }
+    function closePop(keepUnread) {
+      const it = store.find(popId);
+      if (it && !keepUnread) it.seen = true;
+      popId = null;
+      while (popQueue.length && popId === null) { const n = popQueue.shift(); if (store.find(n)) popId = n; }
+      draw();
+    }
+    popzone.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-do]"); if (!b) return;
+      const it = store.find(popId);
+      const d = b.dataset.do;
+      if (d === "close") return closePop(false);
+      if (d === "next") { if (it) popQueue.push(it.id); return closePop(true); }
+      if (d === "open") { setDock(true); return; }
+      if (it) { it.seen = true; if (it.kind === "decision") store.remove(it.id); }
+      closePop(false);
+    });
+
+    function groupKey(i) { return `${i.source.session}|${i.source.ticket ?? ""}`; }
+    function drawCentre() {
+      const rows = store.items.filter((i) => !i.receipted && (filter === "all" || (filter === "needs" ? i.kind === "decision" || (i.kind === "error" && !i.seen) : !i.seen)));
+      const asks = rows.filter((i) => i.kind === "decision");
+      const rest = rows.filter((i) => i.kind !== "decision").sort((a, b) => b.t - a.t);
+      const groups = new Map();
+      for (const i of rest) { const k = groupKey(i); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }
+      const item = (i) => `<div class="c-it" data-kind="${i.kind}" data-id="${i.id}" data-unread="${i.seen ? 0 : 1}">
+          ${mark(i.kind)}<span class="ti"><span class="sr">${KIND_WORD[i.kind]}${i.seen ? "" : ", unread"}: </span>${esc(i.title)}${i.count > 1 ? ` ×${i.count}` : ""}</span><span class="w">${kit.ago(i.t)}</span>
+          ${i.body ? `<span class="bd${i.mono ? " mono" : ""}">${esc(i.body)}</span>` : ""}
+          ${i.kind === "loading" ? `<span class="c-prog"><i class="${typeof i.progress === "number" ? "" : "sweep"}" style="${typeof i.progress === "number" ? `width:${Math.round(i.progress * 100)}%` : ""}"></i></span>` : ""}
+          ${i.details ? `<details><summary>${ic("chevronRight")}Details</summary><pre>${esc(i.details)}</pre></details>` : ""}
+          ${i.action || i.secondary || i.details ? `<span class="acts">${i.secondary ? `<button class="c-btn sm" type="button" data-do="secondary">${esc(i.secondary.label)}</button>` : ""}${i.action ? `<button class="c-btn sm primary" type="button" data-do="action">${esc(i.action.label)}</button>` : ""}${i.details ? `<button class="c-btn sm" type="button" data-do="copy">${ic("copy")}Copy</button>` : ""}</span>` : ""}
+        </div>`;
+      dock.innerHTML = `<div class="c-tabs" role="tablist"><span class="c-tab" role="tab" aria-selected="false">${ic("file")}toast.tsx</span><span class="c-tab" role="tab" aria-selected="true" id="c-centre">${ic("bell")}Notifications<button class="c-x" type="button" data-do="undock" aria-label="Close the Notifications tab">${ic("x")}</button></span></div>
+        <div class="c-filter" role="group" aria-label="Show">${[["all", "All"], ["unread", "Unread"], ["needs", "Needs you"]].map(([k, l]) => `<button type="button" data-filter="${k}" aria-pressed="${filter === k}">${l}</button>`).join("")}<span class="sp"></span><button type="button" data-do="read-all">Mark all read</button></div>
+        <div class="c-feed">
+          ${asks.length ? `<div class="c-sec" data-kind="decision">${mark("decision")}Needs you · ${asks.length}</div><div class="c-grp">${asks.map(item).join("")}</div>` : ""}
+          ${[...groups.entries()].map(([k, list], gi, all) => { const [s, t] = k.split("|"); const when = (l) => (Date.now() - l[0].t < 600000 ? "Last 10 minutes" : "Earlier today"); const head = gi === 0 || when(all[gi - 1][1]) !== when(list) ? `<div class="c-sec">${when(list)}</div>` : ""; return `${head}<div class="c-grp"><div class="c-gh"><span class="nm">${esc(s)}</span>${t ? `<span class="tk">${esc(t)}</span>` : `<span class="tk"></span>`}<span class="ct">${list.length}</span></div>${list.map(item).join("")}</div>`; }).join("")}
+          ${!rows.length ? `<div class="c-empty"><b>All caught up</b>Failures and questions for you also pop up; everything else waits here.</div>` : ""}
+        </div>`;
+    }
+    dock.addEventListener("click", (e) => {
+      const f = e.target.closest("[data-filter]");
+      if (f) { filter = f.dataset.filter; drawCentre(); return; }
+      const b = e.target.closest("[data-do]"); if (!b) return;
+      if (b.dataset.do === "undock") return setDock(false, true);
+      if (b.dataset.do === "read-all") { for (const i of store.items) i.seen = true; draw(); return; }
+      const it = store.find(Number(b.closest("[data-id]")?.dataset.id));
+      if (!it) return;
+      if (b.dataset.do === "copy") { navigator.clipboard?.writeText(it.details).catch(() => {}); return; }
+      it.seen = true;
+      if (it.kind === "decision") store.remove(it.id); else draw();
+    });
+    // Reading an item marks it read once it has been on screen (hover or focus), never on open
+    dock.addEventListener("pointerover", (e) => { const r = e.target.closest(".c-it[data-unread='1']"); if (r) { const it = store.find(Number(r.dataset.id)); if (it && it.kind !== "decision") { it.seen = true; r.dataset.unread = "0"; setTimeout(draw, 400); } } });
+
+    function setDock(v, focusBack) {
+      docked = v;
+      split.classList.toggle("docked", v);
+      if (v) { popQueue = popId === null ? popQueue : [popId, ...popQueue]; popId = null; }
+      draw();
+      if (v) dock.querySelector('[data-filter="all"]')?.focus({ preventScroll: true });
+      else if (focusBack) bells.find((b) => b.offsetParent)?.focus();
+    }
+    for (const b of bells) b.addEventListener("click", () => setDock(!docked));
+
+    kit.onEscape(() => { if (popId !== null) closePop(false); });
+    document.addEventListener("keydown", (e) => { if (e.altKey && e.code === "KeyN") { e.preventDefault(); setDock(!docked, true); } });
+
+    const notify = {
+      push: (s) => store.push(s),
+      update: (id, p) => store.update(id, p),
+      dismiss: (id) => { if (popId === id) closePop(false); },
+      clear: () => { store.items.length = 0; store.seed(kit.HISTORY); store.items.find((i) => i.key === "h2").seen = false; store.items.find((i) => i.key === "h3").seen = false; popId = null; popQueue = []; for (const id of [...inline.keys()]) hideInline(id); els.layer.querySelectorAll(".c-receipt").forEach((r) => r.remove()); setDock(false); },
+    };
+    els.onPage(() => { for (const id of [...inline.keys()]) hideInline(id); });
+    if (kit.params.get("open") === "1") setDock(true);
+    draw();
+    return notify;
+  },
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,71 @@
+//! Why a call to Mimic gave nothing, in the words `preflight`, `doctor --host`, a failed one-shot and the setup say.
+
+use std::fmt;
+
+use overlord_core::Error;
+
+/// What went wrong between overlordd and Mimic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MimicError {
+    /// `mimic.url` or the key is not set: `missing` names which row.
+    NotConfigured { missing: &'static str },
+    /// The configuration cannot be read (a malformed `overlordd.json`, an unreadable key file, no HTTP client).
+    Config(String),
+    /// Nothing answered at `url`, or what answered is not Mimic's JSON: `why`.
+    Unreachable { url: String, why: String },
+    /// No Mimic control API on this host: `path`, its `control.json`, is absent.
+    NoControl { path: String },
+    /// Mimic answered `status`; `text` is `"<status> <type>: <message>"`.
+    Status {
+        url: String,
+        status: u16,
+        text: String,
+    },
+}
+
+impl MimicError {
+    /// The HTTP status Mimic answered, when it answered one.
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            MimicError::Status { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+
+    /// The message: `Mimic unreachable at <url>: <why>`, `Mimic at <url> refused its key (<status>)`, …
+    pub fn report(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl fmt::Display for MimicError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MimicError::NotConfigured { missing } => write!(
+                f,
+                "Mimic is not set up: give overlord its address and key ({missing}) in Settings › Models, or with `overlord config set --id {missing}`"
+            ),
+            MimicError::Config(why) => f.write_str(why),
+            MimicError::Unreachable { url, why } => write!(f, "Mimic unreachable at {url}: {why}"),
+            MimicError::NoControl { path } => {
+                write!(f, "Mimic's control API is not on this host: no {path}")
+            }
+            MimicError::Status {
+                url,
+                status: 401 | 403,
+                ..
+            } => {
+                write!(f, "Mimic at {url} refused its key: set the key again")
+            }
+            MimicError::Status { url, text, .. } => write!(f, "Mimic at {url} answered {text}"),
+        }
+    }
+}
+
+impl std::error::Error for MimicError {}
+
+impl From<MimicError> for Error {
+    fn from(e: MimicError) -> Error {
+        Error::refused(e.report())
+    }
+}

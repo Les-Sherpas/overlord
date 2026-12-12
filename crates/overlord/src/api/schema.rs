@@ -1,0 +1,2932 @@
+//! The types the API reads and answers. An answer's type is the type the route serializes (`http::ok` accepts only a
+//! type utoipa derives a schema from), so `openapi.json`, and the web client generated from it, describe the bytes the
+//! daemon sends. A request body (`…Body`) and a query (`Project`, …) deserialize: the routes decode their input into
+//! them ([`super::extract`]), their `#[schema]` bounds enforced by the `deserialize_with` check beside each.
+#![allow(
+    clippy::large_enum_variant,
+    clippy::struct_excessive_bools,
+    clippy::doc_markdown,
+    reason = "the shapes and words of the document: a type's doc comment is its description"
+)]
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use utoipa::openapi::schema::{
+    AdditionalProperties, AnyOfBuilder, Array, ArrayBuilder, Object, ObjectBuilder, Schema,
+    SchemaType,
+};
+use utoipa::openapi::{RefOr, Type as OasType};
+use utoipa::{IntoParams, PartialSchema, ToSchema};
+
+use super::extract::{self, ANY};
+use crate::config::row::{Section, SettingRow, Tab};
+use crate::footprint::status::FootprintStatus;
+use crate::processes::load::Load;
+use crate::processes::measure::LoadSource;
+use crate::processes::pass::{Axis, LoadBy};
+use crate::profile::Profile;
+use crate::secrets::Scope;
+
+/// A boolean that is always `true` when present (`{"type": "boolean", "enum": [true]}`).
+fn only_true() -> Object {
+    ObjectBuilder::new()
+        .schema_type(OasType::Boolean)
+        .enum_values(Some([true]))
+        .build()
+}
+
+/// `true`, the one value an answer's flag holds (`{"type": "boolean", "enum": [true]}`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct True;
+
+/// `false`, the one value an answer's flag holds (`{"type": "boolean", "enum": [false]}`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct False;
+
+/// The boolean literal `VALUE` as JSON reads and writes it, for [`True`] and [`False`].
+macro_rules! bool_literal {
+    ($name:ident, $value:literal) => {
+        impl Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.serialize_bool($value)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                if bool::deserialize(d)? == $value {
+                    Ok($name)
+                } else {
+                    Err(serde::de::Error::custom(concat!("expected ", $value)))
+                }
+            }
+        }
+
+        impl PartialSchema for $name {
+            fn schema() -> RefOr<Schema> {
+                ObjectBuilder::new()
+                    .schema_type(OasType::Boolean)
+                    .enum_values(Some([$value]))
+                    .build()
+                    .into()
+            }
+        }
+
+        impl ToSchema for $name {}
+    };
+}
+bool_literal!(True, true);
+bool_literal!(False, false);
+
+/// A list of strings with its count and each string's length bounded, as `extract::texts` checks them: utoipa's field
+/// attributes bound the list, never its items.
+fn texts(items: (Option<usize>, Option<usize>), length: (usize, Option<usize>)) -> Array {
+    let item = ObjectBuilder::new()
+        .schema_type(OasType::String)
+        .min_length(Some(length.0))
+        .max_length(length.1);
+    ArrayBuilder::new()
+        .items(item)
+        .min_items(items.0)
+        .max_items(items.1)
+        .build()
+}
+
+/// `SeenBody.ids`: todo ids, none empty.
+fn todo_ids() -> Array {
+    texts((None, None), (1, None))
+}
+
+/// `ResolveBody.paths`: at most 50, each of 1 to 4096.
+fn resolved_paths() -> Array {
+    texts((None, Some(50)), (1, Some(4096)))
+}
+
+/// `null`, the one value (`{"type": "null"}`).
+fn only_null() -> Object {
+    ObjectBuilder::new().schema_type(OasType::Null).build()
+}
+
+/// `T`'s branches (utoipa writes an enum as `oneOf`) as `anyOf`: a value may fit more than one.
+fn any_of<T: PartialSchema>() -> RefOr<Schema> {
+    match T::schema() {
+        RefOr::T(Schema::OneOf(one)) => one
+            .items
+            .into_iter()
+            .fold(AnyOfBuilder::new(), AnyOfBuilder::item)
+            .into(),
+        other => other,
+    }
+}
+
+/// `T`'s object open to more properties than it names (`additionalProperties: {}`): what the agent or a store adds
+/// passes through.
+fn open<T: PartialSchema>() -> RefOr<Schema> {
+    match T::schema() {
+        RefOr::T(Schema::Object(mut object)) => {
+            let any = ObjectBuilder::new()
+                .schema_type(SchemaType::AnyValue)
+                .build();
+            object.additional_properties = Some(Box::new(AdditionalProperties::RefOr(RefOr::T(
+                Schema::Object(any),
+            ))));
+            RefOr::T(Schema::Object(object))
+        }
+        other => other,
+    }
+}
+
+/// A component whose schema is another type's, reshaped: `$name` is `$shape::<$of>()`, and holds what `$of` refers
+/// to.
+macro_rules! reshaped {
+    ($(#[$doc:meta])* $name:ident = $shape:ident($of:ty)) => {
+        $(#[$doc])*
+        #[derive(Debug, Serialize)]
+        pub struct $name;
+
+        impl PartialSchema for $name {
+            fn schema() -> RefOr<Schema> {
+                $shape::<$of>()
+            }
+        }
+
+        impl ToSchema for $name {
+            fn schemas(schemas: &mut Vec<(String, RefOr<Schema>)>) {
+                <$of as ToSchema>::schemas(schemas);
+            }
+        }
+    };
+}
+
+reshaped!(
+    /// A form's answer: its fields, or its cancellation.
+    AnswerBody = any_of(FormAnswer)
+);
+reshaped!(
+    /// One frame of a session's event stream.
+    SessionEvent = any_of(SessionEventFrame)
+);
+reshaped!(
+    /// overlordd's own frame: the stream's hello, or its reset.
+    OverlordFrame = any_of(SessionEventOverlordData)
+);
+reshaped!(
+    /// A ticket, as the ticket store prints it.
+    Ticket = open(TicketFields)
+);
+reshaped!(
+    /// An agent event, as the agent wrote it.
+    SessionEventAgentData = open(SessionEventAgentDataFields)
+);
+reshaped!(
+    /// A form field's value.
+    AnswerValue = any_of(AnswerBodyV0DataValue)
+);
+
+/// A request enum's value as the wire spells it (`"xhigh"`, `"image/png"`).
+pub fn wire_name<T: Serialize>(value: &T) -> String {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(name)) => name,
+        _ => String::new(),
+    }
+}
+
+/// A file's bytes, typed by its media type.
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(value_type = String, format = Binary)]
+pub struct Binary(pub Vec<u8>);
+
+/// The workspace a read or an action is about, required.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct Project {
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[param(min_length = 1)]
+    pub project: String,
+}
+
+/// The workspace an action is about, when the caller names one.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct MaybeProject {
+    #[serde(default, deserialize_with = "extract::opt_text::<_, 1, ANY>")]
+    #[param(min_length = 1, nullable = false)]
+    pub project: Option<String>,
+}
+
+/// A finished registration: the challenge its options carried, and the credential `PublicKeyCredential#toJSON` wrote.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RegisterBody {
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub challenge: String,
+    #[schema(value_type = RegistrationResponse)]
+    pub credential: webauthn_rs::prelude::RegisterPublicKeyCredential,
+}
+
+/// `RegistrationResponseJSON`, as far as the server reads it. A member the spec omits when null may come as null from
+/// a browser that writes it anyway; `clientExtensionResults` may be missing (some passkey providers leave it out), as
+/// webauthn-rs reads its absence as no extension output.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RegistrationResponse {
+    pub id: String,
+    #[serde(rename = "rawId")]
+    pub raw_id: String,
+    #[serde(rename = "type")]
+    pub type_: String,
+    #[schema(inline)]
+    pub response: AttestationResponse,
+    #[serde(rename = "clientExtensionResults")]
+    #[schema(required = false)]
+    pub client_extension_results: serde_json::Value,
+    #[serde(rename = "authenticatorAttachment")]
+    pub authenticator_attachment: Option<String>,
+}
+
+/// `AuthenticatorAttestationResponseJSON`, as far as the server reads it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AttestationResponse {
+    #[serde(rename = "attestationObject")]
+    pub attestation_object: String,
+    #[serde(rename = "clientDataJSON")]
+    pub client_data_json: String,
+    pub transports: Option<Vec<String>>,
+}
+
+/// A finished login: the challenge its options carried, and the credential `PublicKeyCredential#toJSON` wrote.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct LoginBody {
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub challenge: String,
+    #[schema(value_type = AuthenticationResponse)]
+    pub credential: webauthn_rs::prelude::PublicKeyCredential,
+}
+
+/// `AuthenticationResponseJSON`, as far as the server reads it; `clientExtensionResults` may be missing, as in
+/// [`RegistrationResponse`].
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AuthenticationResponse {
+    pub id: String,
+    #[serde(rename = "rawId")]
+    pub raw_id: String,
+    #[serde(rename = "type")]
+    pub type_: String,
+    #[schema(inline)]
+    pub response: AssertionResponse,
+    #[serde(rename = "clientExtensionResults")]
+    #[schema(required = false)]
+    pub client_extension_results: serde_json::Value,
+    #[serde(rename = "authenticatorAttachment")]
+    pub authenticator_attachment: Option<String>,
+}
+
+/// `AuthenticatorAssertionResponseJSON`.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AssertionResponse {
+    #[serde(rename = "authenticatorData")]
+    pub authenticator_data: String,
+    #[serde(rename = "clientDataJSON")]
+    pub client_data_json: String,
+    pub signature: String,
+    #[serde(rename = "userHandle")]
+    pub user_handle: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct RevokeBody {
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub id: String,
+}
+
+pub use overlord_core::levels::Level;
+
+/// Why an open ticket waits, first match wins: no session, its session gone, queued behind its session's head, its
+/// start prompt pending, an ask or a pin for the user, a declared wait, failing checks, its merge slot (held for the user, called, call
+/// expired, changes asked, waiting for a reviewer, under review, gate running, behind its base's call, waiting for its
+/// call), running checks; `unknown` when nothing overlord holds explains it.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingKind {
+    Unassigned,
+    SessionGone,
+    Queued,
+    Starting,
+    Ask,
+    Question,
+    Wait,
+    CiFailing,
+    MergeAwaitsUser,
+    MergeCalled,
+    MergeExpired,
+    ReviewChanges,
+    ReviewWaiting,
+    InReview,
+    BaseBusy,
+    MergePreparing,
+    MergeCall,
+    CiRunning,
+    Unknown,
+}
+
+/// What an open ticket waits on: the few words under its status, its tooltip's sentence, the ticket it waits
+/// behind (its slug), when one does, and the pin that asks the user: its title, one line of plain text, and its optional
+/// Markdown body, drawn as a block rather than inlined in a sentence.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TicketWaiting {
+    pub kind: WaitingKind,
+    pub text: String,
+    pub detail: String,
+    #[schema(nullable = false)]
+    pub ticket: Option<String>,
+    #[schema(nullable = false)]
+    pub note: Option<String>,
+    #[schema(nullable = false)]
+    pub note_body: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct Error {
+    pub error: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TodoCounts {
+    pub band: TodoTally,
+    pub age: TodoTally,
+    pub source: TodoTally,
+    pub level: TodoTally,
+    pub state: TodoTally,
+    pub commitment: TodoTally,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TodoSummary {
+    pub bands: TodoTally,
+    pub unseen_needs: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TodoTally(pub BTreeMap<String, i64>);
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TodosPage {
+    pub items: Todos,
+    pub total: i64,
+    pub counts: TodoCounts,
+    pub summary: TodoSummary,
+    /// Absent from a Vigie older than 0.2, whose page is the last one: null.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct Todos(pub Vec<TodoListed>);
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TodoMatchesItem {
+    pub id: String,
+    #[schema(inline)]
+    pub state: TodoState,
+    #[schema(required = true)]
+    pub postponed_until: Option<f64>,
+    #[schema(inline)]
+    pub level: Level,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TodoMatches(pub Vec<TodoMatchesItem>);
+
+#[derive(Debug, Serialize, ToSchema)]
+pub enum UsageReset {
+    #[serde(rename = "absolute")]
+    Absolute,
+    #[serde(rename = "delta")]
+    Delta,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Json(pub serde_json::Value);
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Pool {
+    #[serde(rename = "usedPct")]
+    pub used_pct: f64,
+    #[serde(rename = "nextResetAt")]
+    #[schema(required = true)]
+    pub next_reset_at: Option<f64>,
+    pub approx: bool,
+    #[serde(rename = "staleSince")]
+    #[schema(required = true)]
+    pub stale_since: Option<f64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub enum State {
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "stale")]
+    Stale,
+    #[serde(rename = "collecting")]
+    Collecting,
+    #[serde(rename = "no-reset")]
+    NoReset,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Projection {
+    #[schema(inline)]
+    pub state: State,
+    #[serde(rename = "usedPctAtReset")]
+    #[schema(required = true)]
+    pub used_pct_at_reset: Option<f64>,
+    #[schema(required = true)]
+    pub at: Option<f64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Pace {
+    #[schema(required = true)]
+    pub short: Option<f64>,
+    #[schema(required = true)]
+    pub sustainable: Option<f64>,
+    /// The pace over the whole history, × the weekly pace; absent from a Mimic that does not send it.
+    pub long: Option<f64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Lockout {
+    pub at: f64,
+    #[schema(required = true)]
+    pub back: Option<f64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub enum PredictionState {
+    #[serde(rename = "learning")]
+    Learning,
+    #[serde(rename = "ready")]
+    Ready,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Prediction {
+    #[schema(inline)]
+    pub state: PredictionState,
+    #[serde(rename = "pLockout")]
+    #[schema(required = true)]
+    pub p_lockout: Option<f64>,
+    #[serde(rename = "atP10")]
+    #[schema(required = true)]
+    pub at_p10: Option<f64>,
+    #[serde(rename = "atP50")]
+    #[schema(required = true)]
+    pub at_p50: Option<f64>,
+    #[serde(rename = "atP90")]
+    #[schema(required = true)]
+    pub at_p90: Option<f64>,
+    #[serde(rename = "forHoursP50")]
+    #[schema(required = true)]
+    pub for_hours_p50: Option<f64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SevenDay {
+    #[serde(rename = "usedPct")]
+    pub used_pct: f64,
+    #[serde(rename = "resetsAt")]
+    #[schema(required = true)]
+    pub resets_at: Option<f64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct FiveHour {
+    #[serde(rename = "usedPct")]
+    pub used_pct: f64,
+    #[serde(rename = "resetsAt")]
+    #[schema(required = true)]
+    pub resets_at: Option<f64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LastError {
+    #[schema(required = true)]
+    pub status: Option<f64>,
+    pub at: f64,
+    #[serde(rename = "retryAt")]
+    pub retry_at: f64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UsageAccountsItem {
+    pub label: Option<String>,
+    /// The plan's weekly allowance in Pro units (Pro 1, Max 5x 5, Ultra 10); `null` while the plan is unknown, absent
+    /// from a Mimic older than its usage forecast.
+    pub weight: Option<f64>,
+    #[serde(rename = "sevenDay")]
+    #[schema(inline, required = true)]
+    pub seven_day: Option<SevenDay>,
+    #[serde(rename = "fiveHour")]
+    #[schema(inline, required = true)]
+    pub five_hour: Option<FiveHour>,
+    pub stale: bool,
+    #[serde(rename = "lastError")]
+    #[schema(inline, required = true)]
+    pub last_error: Option<LastError>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Usage {
+    #[schema(inline)]
+    pub pool: Pool,
+    #[schema(inline)]
+    pub projection: Projection,
+    #[schema(inline)]
+    pub pace: Pace,
+    #[schema(inline, required = true)]
+    pub lockout: Option<Lockout>,
+    #[schema(inline)]
+    pub prediction: Option<Prediction>,
+    #[schema(inline, nullable = false)]
+    pub accounts: Option<Vec<UsageAccountsItem>>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Status {
+    #[serde(rename = "proxyRunning")]
+    pub proxy_running: bool,
+    #[schema(nullable = false)]
+    pub restoring: Option<bool>,
+    #[serde(rename = "poolLocked")]
+    #[schema(nullable = false)]
+    pub pool_locked: Option<bool>,
+    #[serde(rename = "fallbackReady")]
+    #[schema(nullable = false)]
+    pub fallback_ready: Option<bool>,
+    #[schema(inline)]
+    pub usage: Option<Usage>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UsageStatus {
+    #[schema(inline, required = true)]
+    pub status: Option<Status>,
+    pub at: f64,
+}
+
+/// Every workspace's sessions, how many of their omp agents run, and how many subagents (`task` children) those agents
+/// run now; `subagents` is null when omp's agent mesh cannot say.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Prompted {
+    pub session: String,
+    #[schema(schema_with = only_true)]
+    pub prompted: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum StreamingBehavior {
+    #[serde(rename = "steer")]
+    Steer,
+    #[serde(rename = "followUp")]
+    FollowUp,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct PromptBody {
+    pub message: String,
+    #[serde(
+        default,
+        deserialize_with = "extract::present",
+        rename = "streamingBehavior"
+    )]
+    #[schema(inline, nullable = false)]
+    pub streaming_behavior: Option<StreamingBehavior>,
+    #[serde(deserialize_with = "extract::opt_items::<_, _, 0, 4>", default)]
+    #[schema(max_items = 4, nullable = false)]
+    pub images: Option<Vec<ImageContent>>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum Type {
+    #[serde(rename = "image")]
+    Image,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum MimeType {
+    #[serde(rename = "image/png")]
+    ImagePng,
+    #[serde(rename = "image/jpeg")]
+    ImageJpeg,
+    #[serde(rename = "image/gif")]
+    ImageGif,
+    #[serde(rename = "image/webp")]
+    ImageWebp,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImageContent {
+    #[serde(rename = "type")]
+    #[schema(inline)]
+    pub type_: Type,
+    pub data: String,
+    #[serde(rename = "mimeType")]
+    #[schema(inline)]
+    pub mime_type: MimeType,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Steered {
+    pub session: String,
+    #[schema(schema_with = only_true)]
+    pub steered: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct SteerBody {
+    pub text: String,
+    #[serde(deserialize_with = "extract::opt_items::<_, _, 0, 4>", default)]
+    #[schema(max_items = 4, nullable = false)]
+    pub images: Option<Vec<ImageContent>>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Aborted {
+    pub session: String,
+    #[schema(schema_with = only_true)]
+    pub aborted: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct AbortBody {}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum Queue {
+    #[serde(rename = "steering")]
+    Steering,
+    #[serde(rename = "followUp")]
+    FollowUp,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct QueuedMessageBody {
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub message: String,
+    #[schema(inline)]
+    pub queue: Queue,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Delivered {
+    pub session: String,
+    #[schema(schema_with = only_true)]
+    pub delivered: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Removed {
+    pub session: String,
+    pub removed: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub enum AnsweredState {
+    #[serde(rename = "answered")]
+    Answered,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Answered {
+    pub id: i64,
+    #[schema(inline)]
+    pub state: AnsweredState,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum AnswerBodyV0DataValue {
+    V0(String),
+    V1(f64),
+    V2(bool),
+    V3(Vec<String>),
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum FormAnswer {
+    V0 {
+        #[schema(value_type = BTreeMap<String, AnswerValue>, inline)]
+        data: BTreeMap<String, AnswerBodyV0DataValue>,
+        #[serde(deserialize_with = "extract::opt_text::<_, 0, 8192>", default)]
+        #[schema(max_length = 8192, nullable = false)]
+        lines: Option<String>,
+    },
+    V1 {
+        #[schema(schema_with = only_true)]
+        cancelled: bool,
+    },
+}
+
+/// The agent's model picker, passed through: the keys it adds beside the named ones are kept.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ModelPicker {
+    /// One row per model, as omp writes it.
+    pub rows: Vec<serde_json::Value>,
+    pub recent: u64,
+    pub total: u64,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ModelSet {
+    pub session: String,
+    pub model: String,
+}
+
+/// What `POST /sessions/{id}/new` answers: the session, and the session file its new conversation writes.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct NewConversation {
+    pub session: String,
+    #[serde(rename = "sessionFile")]
+    pub session_file: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum ThinkingLevel {
+    #[serde(rename = "inherit")]
+    Inherit,
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "minimal")]
+    Minimal,
+    #[serde(rename = "low")]
+    Low,
+    #[serde(rename = "medium")]
+    Medium,
+    #[serde(rename = "high")]
+    High,
+    #[serde(rename = "xhigh")]
+    Xhigh,
+    #[serde(rename = "max")]
+    Max,
+    #[serde(rename = "auto")]
+    Auto,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ModelBody {
+    #[serde(deserialize_with = "extract::opt_text::<_, 1, ANY>", default)]
+    #[schema(min_length = 1, nullable = false)]
+    pub model: Option<String>,
+    #[serde(deserialize_with = "extract::opt_text::<_, 1, ANY>", default)]
+    #[schema(min_length = 1, nullable = false)]
+    pub provider: Option<String>,
+    #[serde(
+        deserialize_with = "extract::opt_text::<_, 1, ANY>",
+        default,
+        rename = "modelId"
+    )]
+    #[schema(min_length = 1, nullable = false)]
+    pub model_id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "extract::present",
+        rename = "thinkingLevel"
+    )]
+    #[schema(inline, nullable = false)]
+    pub thinking_level: Option<ThinkingLevel>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Model {
+    #[serde(rename = "ref")]
+    pub ref_: String,
+    #[schema(required = true)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Thinking {
+    pub levels: Vec<String>,
+    #[schema(required = true)]
+    pub current: Option<String>,
+    #[schema(inline, required = true)]
+    pub model: Option<Model>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ThinkingSet {
+    pub session: String,
+    pub level: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ThinkingBody {
+    #[schema(inline)]
+    pub level: ThinkingLevel,
+}
+
+/// What the agent's compaction answered, passed through: the keys it adds beside the named ones are kept.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct Compacted {
+    pub summary: String,
+    #[serde(rename = "shortSummary")]
+    pub short_summary: String,
+    #[serde(rename = "firstKeptEntryId")]
+    pub first_kept_entry_id: String,
+    #[serde(rename = "tokensBefore")]
+    pub tokens_before: u64,
+    /// The files the compacted turns read and changed, as omp writes them.
+    pub details: serde_json::Value,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CompactBody {
+    #[serde(
+        default,
+        deserialize_with = "extract::present",
+        rename = "customInstructions"
+    )]
+    #[schema(nullable = false)]
+    pub custom_instructions: Option<String>,
+}
+
+/// One slash command, passed through: the keys omp adds beside its name are kept.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CommandsCommandsItem {
+    pub name: String,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The slash commands the agent lists, passed through: the keys it adds beside `commands` are kept.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct Commands {
+    #[schema(inline)]
+    pub commands: Vec<CommandsCommandsItem>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// What the agent's move in the tree answered, passed through: the keys it adds beside `cancelled` are kept.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct Navigated {
+    pub cancelled: bool,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct NavigateBody {
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>", rename = "entryId")]
+    #[schema(min_length = 1)]
+    pub entry_id: String,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub summarize: Option<bool>,
+}
+
+/// What the composer tells omp about its next-message offer.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum ComposerPredictionEvent {
+    /// The chat renders offers: omp requests one after each completed turn from now on, and this answers the current
+    /// one.
+    #[serde(rename = "subscribe")]
+    Subscribe,
+    /// The chat painted the current offer.
+    #[serde(rename = "shown")]
+    Shown,
+    /// The chat inserted choice `rank` into its draft.
+    #[serde(rename = "accepted")]
+    Accepted,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ComposerPredictionBody {
+    #[schema(inline)]
+    pub event: ComposerPredictionEvent,
+    /// The inserted choice, 0 for the first; required with `accepted`.
+    #[serde(deserialize_with = "extract::opt_int::<_, 0, 3>", default)]
+    #[schema(minimum = 0, maximum = 3, nullable = false)]
+    pub rank: Option<i64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ComposerPrediction {
+    /// The session's omp takes the composer-prediction commands (a fork build); a stock omp does not, and nothing was
+    /// sent to it.
+    pub supported: bool,
+    /// The offer as omp holds it, most likely first; `null` when there is none (or the call was not `subscribe`).
+    #[schema(required = true)]
+    pub choices: Option<Vec<String>>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Files {
+    pub files: Vec<String>,
+}
+
+/// The `type` of an overlordd frame that opens a stream.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+pub enum HelloType {
+    #[serde(rename = "hello")]
+    Hello,
+}
+
+/// The `type` of an overlordd frame that ends a stream.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+pub enum ResetType {
+    #[serde(rename = "reset")]
+    Reset,
+}
+
+/// What the stream opens with: whether the agent is busy, and what it holds queued.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OverlordHello {
+    pub busy: bool,
+    pub pid: u32,
+    pub queue: crate::rpc::watch::Queue,
+    #[serde(rename = "type")]
+    pub type_: HelloType,
+}
+
+/// Why the stream ends.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OverlordReset {
+    pub reason: String,
+    #[serde(rename = "type")]
+    pub type_: ResetType,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(untagged)]
+pub enum SessionEventOverlordData {
+    Hello(OverlordHello),
+    Reset(OverlordReset),
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SessionEventAgentDataFields {
+    #[serde(rename = "type")]
+    pub type_: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(tag = "event")]
+pub enum SessionEventFrame {
+    #[serde(rename = "overlord")]
+    Overlord {
+        #[schema(inline)]
+        data: OverlordFrame,
+    },
+    #[serde(rename = "entry")]
+    Entry {
+        id: String,
+        #[schema(inline)]
+        data: crate::api::transcript::TranscriptEntry,
+    },
+    #[serde(rename = "agent")]
+    Agent {
+        id: String,
+        #[schema(inline)]
+        data: SessionEventAgentData,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct EventsAfter(pub String);
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SessionSummariesItem {
+    pub session: String,
+    #[schema(inline, required = true)]
+    pub profile: Option<Profile>,
+    pub main: bool,
+    pub running: bool,
+    #[schema(required = true)]
+    pub working: Option<bool>,
+    #[schema(required = true)]
+    pub ticket: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SessionSummaries(pub Vec<SessionSummariesItem>);
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Pr {
+    pub number: f64,
+    #[schema(required = true)]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TicketAlertsItem {
+    pub kind: String,
+    #[schema(required = true)]
+    pub since: Option<String>,
+    pub detail: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TicketFields {
+    pub slug: String,
+    #[schema(required = true)]
+    pub id: Option<String>,
+    pub title: String,
+    pub body: String,
+    #[schema(required = true)]
+    pub session: Option<String>,
+    #[schema(required = true)]
+    pub pane: Option<String>,
+    #[schema(required = true)]
+    pub home: Option<String>,
+    #[schema(required = true)]
+    pub tab: Option<String>,
+    #[schema(inline)]
+    pub level: Level,
+    #[schema(required = true)]
+    pub repo: Option<String>,
+    pub worktree: Option<String>,
+    #[schema(required = true)]
+    pub branch: Option<String>,
+    #[schema(required = true)]
+    pub created: Option<String>,
+    #[schema(required = true)]
+    pub closed: Option<String>,
+    #[schema(inline, nullable = false)]
+    pub pr: Option<Pr>,
+    #[schema(inline, nullable = false)]
+    pub alerts: Option<Vec<TicketAlertsItem>>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AsideSent {
+    pub sent: True,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum Action {
+    #[serde(rename = "steer")]
+    Steer,
+    #[serde(rename = "rename")]
+    Rename,
+    #[serde(rename = "close")]
+    Close,
+    #[serde(rename = "pause")]
+    Pause,
+    #[serde(rename = "delete")]
+    Delete,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct AsideBody {
+    #[schema(inline)]
+    pub action: Action,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TodoSourcesItem {
+    pub channel: String,
+    pub msg_id: String,
+    #[schema(required = true)]
+    pub permalink: Option<String>,
+    #[schema(required = true)]
+    pub sender: Option<String>,
+    #[schema(required = true)]
+    pub msg_ts: Option<f64>,
+    #[schema(required = true)]
+    pub chat: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum TodoState {
+    #[serde(rename = "new")]
+    New,
+    #[serde(rename = "postponed")]
+    Postponed,
+    #[serde(rename = "in_progress")]
+    InProgress,
+    #[serde(rename = "delegating")]
+    Delegating,
+    #[serde(rename = "done")]
+    Done,
+    #[serde(rename = "stale")]
+    Stale,
+    #[serde(rename = "ask")]
+    Ask,
+    #[serde(rename = "error")]
+    Error,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+    #[serde(rename = "noise")]
+    Noise,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum Band {
+    #[serde(rename = "needs")]
+    Needs,
+    #[serde(rename = "hand")]
+    Hand,
+    #[serde(rename = "later")]
+    Later,
+    #[serde(rename = "closed")]
+    Closed,
+}
+
+/// whom the user's commitment to it came from: asked (they accepted what the sender asked them to take on) or made (they wrote they would do it); null when they did not commit to it
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum Commitment {
+    #[serde(rename = "asked")]
+    Asked,
+    #[serde(rename = "made")]
+    Made,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct Todo {
+    pub id: String,
+    pub title: String,
+    pub text: String,
+    pub source: String,
+    #[schema(inline)]
+    pub sources: Vec<TodoSourcesItem>,
+    pub subjects: Vec<String>,
+    #[schema(inline)]
+    pub state: TodoState,
+    #[schema(inline)]
+    pub level: Level,
+    #[schema(required = true)]
+    pub postponed_until: Option<f64>,
+    pub note: String,
+    #[schema(required = true)]
+    pub recorded_by: Option<String>,
+    pub created_ts: f64,
+    pub state_ts: f64,
+    #[schema(required = true)]
+    pub seen_ts: Option<f64>,
+    /// the channel it came from: its first cited message's, a scan finding's cited channel, else its source
+    pub channel: String,
+    /// when the message it rests on was sent (the earliest), as its citation or its message id says; null when unknown
+    #[schema(required = true)]
+    pub cited_ts: Option<f64>,
+    #[schema(inline)]
+    pub band: Band,
+    pub unseen: bool,
+    #[schema(inline, required = true)]
+    pub commitment: Option<Commitment>,
+    /// when the commitment is due, stated or implied by its message; null without one
+    #[schema(required = true)]
+    pub due_ts: Option<f64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum TodoStateBodyState {
+    #[serde(rename = "done")]
+    Done,
+    #[serde(rename = "stale")]
+    Stale,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+    #[serde(rename = "noise")]
+    Noise,
+    #[serde(rename = "in_progress")]
+    InProgress,
+    #[serde(rename = "ask")]
+    Ask,
+    #[serde(rename = "error")]
+    Error,
+    #[serde(rename = "new")]
+    New,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TodoStateBody {
+    #[schema(inline)]
+    pub state: TodoStateBodyState,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum TodoLevelBodyLevel {
+    #[serde(rename = "CRITICAL")]
+    Critical,
+    #[serde(rename = "HIGH")]
+    High,
+    #[serde(rename = "MEDIUM")]
+    Medium,
+    #[serde(rename = "LOW")]
+    Low,
+    #[serde(rename = "NONE")]
+    None,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TodoLevelBody {
+    #[schema(inline)]
+    pub level: TodoLevelBodyLevel,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct PostponeBody {
+    pub window: PostponeWindow,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum PostponeWindow {
+    #[serde(rename = "1h")]
+    V1h,
+    #[serde(rename = "1d")]
+    V1d,
+    #[serde(rename = "1w")]
+    V1w,
+    #[serde(rename = "1m")]
+    V1m,
+    #[serde(rename = "forever")]
+    Forever,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TodoSendBody {
+    pub title: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub enum BulkAction {
+    #[serde(rename = "state")]
+    State,
+    #[serde(rename = "level")]
+    Level,
+    #[serde(rename = "postpone")]
+    Postpone,
+    #[serde(rename = "hand-off")]
+    HandOff,
+    #[serde(rename = "undo")]
+    Undo,
+}
+
+/// One action over many todos: `ids` is 1 to 1000 (1 to 20 for `hand-off`); `state` (and `note`), `level` or `window`
+/// go with their action.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BulkBody {
+    #[schema(inline)]
+    pub action: BulkAction,
+    #[serde(deserialize_with = "extract::texts::<_, 1, 1000, 1, ANY>")]
+    #[schema(min_items = 1, max_items = 1000)]
+    pub ids: Vec<String>,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(inline, nullable = false)]
+    pub state: Option<TodoStateBodyState>,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub note: Option<String>,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(inline, nullable = false)]
+    pub level: Option<TodoLevelBodyLevel>,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub window: Option<PostponeWindow>,
+}
+
+/// One id's outcome: the todo as it is now, or the status and words its own route would have answered.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum BulkResult {
+    Done {
+        id: String,
+        ok: True,
+        todo: Todo,
+    },
+    Refused {
+        id: String,
+        ok: False,
+        status: u16,
+        error: String,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct BulkResults {
+    pub results: Vec<BulkResult>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct InvestigatingTodoSourcesItem {
+    pub channel: String,
+    pub msg_id: String,
+    #[schema(required = true)]
+    pub permalink: Option<String>,
+    #[schema(required = true)]
+    pub sender: Option<String>,
+    #[schema(required = true)]
+    pub msg_ts: Option<f64>,
+    #[schema(required = true)]
+    pub chat: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct InvestigatingTodo {
+    pub id: String,
+    pub title: String,
+    pub text: String,
+    pub source: String,
+    #[schema(inline)]
+    pub sources: Vec<InvestigatingTodoSourcesItem>,
+    pub subjects: Vec<String>,
+    #[schema(inline)]
+    pub state: TodoState,
+    #[schema(inline)]
+    pub level: Level,
+    #[schema(required = true)]
+    pub postponed_until: Option<f64>,
+    pub note: String,
+    #[schema(required = true)]
+    pub recorded_by: Option<String>,
+    pub created_ts: f64,
+    pub state_ts: f64,
+    #[schema(required = true)]
+    pub seen_ts: Option<f64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct Investigating {
+    #[schema(inline)]
+    pub todo: InvestigatingTodo,
+    pub slug: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct Seen {
+    pub seen: f64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct SeenBody {
+    #[serde(deserialize_with = "extract::texts::<_, 0, ANY, 1, ANY>")]
+    #[schema(schema_with = todo_ids)]
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Dismissed {
+    pub id: String,
+    pub dismissed: True,
+}
+
+/// The body of `PUT /host-alerts/{key}`: what an outside process says is wrong.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct HostAlertBody {
+    /// What happened, in a few words (1 to 200 characters).
+    #[schema(min_length = 1, max_length = 200)]
+    pub what: String,
+    /// What it means or the detail (up to 1000 characters).
+    #[serde(default)]
+    #[schema(nullable = false, max_length = 1000)]
+    pub why: Option<String>,
+    /// Seconds the alert lasts unless the caller renews it (1 to 86400); absent: until cleared.
+    #[serde(default)]
+    #[schema(nullable = false, minimum = 1, maximum = 86400)]
+    pub ttl_seconds: Option<u32>,
+}
+
+/// An open host alert.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct HostAlert {
+    /// The episode id a dismissal names: `host:<key>:<since>`.
+    pub id: String,
+    pub key: String,
+    pub what: String,
+    pub why: String,
+    pub since: String,
+    #[schema(required = true)]
+    pub expires: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct HostAlertCleared {
+    pub key: String,
+    /// Whether the key was raised; clearing one that is not is not an error.
+    pub cleared: bool,
+}
+
+/// The queue: the pool, then running processes and the queue in admission order.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProcessesView {
+    pub enabled: bool,
+    pub sessions: u32,
+    pub cpu: Axis,
+    pub ram: Axis,
+    pub entries: Vec<ProcessEntry>,
+    #[schema(inline)]
+    pub source: LoadSource,
+}
+
+/// A session's head ticket in a process's workspace.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProcessEntryTicket {
+    #[schema(required = true)]
+    pub id: Option<String>,
+    pub title: String,
+}
+
+/// One request as the page draws it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProcessEntry {
+    pub id: String,
+    #[schema(required = true)]
+    pub session: Option<String>,
+    pub workspace: String,
+    #[schema(inline, required = true)]
+    pub ticket: Option<ProcessEntryTicket>,
+    pub command: String,
+    pub cwd: String,
+    #[schema(inline)]
+    pub load: Load,
+    #[serde(rename = "loadBy")]
+    #[schema(required = true)]
+    pub load_by: Option<LoadBy>,
+    #[schema(required = true)]
+    pub footprint: Option<FootprintStatus>,
+    pub running: bool,
+    pub position: usize,
+    pub since: f64,
+    pub service: bool,
+    #[serde(rename = "untrackedBy")]
+    #[schema(required = true)]
+    pub untracked_by: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Settings {
+    pub tabs: Vec<SettingsTab>,
+    #[schema(inline)]
+    pub sections: Vec<Section>,
+    pub rows: Vec<SettingRow>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SettingsTab {
+    #[schema(inline)]
+    pub id: Tab,
+    pub label: String,
+    pub lead: String,
+    #[schema(inline)]
+    pub groups: Vec<Section>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Models {
+    pub models: Vec<String>,
+    /// The enabled models whose provider cannot force a tool call; still offered, marked "validated after the call"
+    pub no_tool_choice: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct Allowlist {
+    pub selected: Vec<AllowlistChat>,
+    pub available: Vec<AllowlistChat>,
+    #[schema(required = true)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct AllowlistChat {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ValueBody {
+    pub value: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct SettingRemoved {
+    pub removed: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SecretState {
+    #[schema(inline)]
+    pub scope: Scope,
+    pub name: String,
+    pub set: bool,
+}
+
+/// Mimic's address and key, for the setup to check and keep.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MimicBody {
+    #[serde(deserialize_with = "extract::text::<_, 1, 2048>")]
+    #[schema(min_length = 1, max_length = 2048)]
+    pub url: String,
+    #[serde(deserialize_with = "extract::text::<_, 1, 512>")]
+    #[schema(min_length = 1, max_length = 512)]
+    pub key: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CreateWorkspaceBody {
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub model: String,
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub name: String,
+    /// How many sessions to start besides the main session: none when absent, which leaves the main session to start
+    /// the ones it wants.
+    #[serde(deserialize_with = "extract::opt_int::<_, 0, 20>", default)]
+    #[schema(minimum = 0, maximum = 20, nullable = false)]
+    pub size: Option<i64>,
+    #[serde(deserialize_with = "extract::opt_text::<_, 1, ANY>", default)]
+    #[schema(min_length = 1, nullable = false)]
+    pub repo: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct UpgradeBody {
+    #[serde(deserialize_with = "extract::version")]
+    #[schema(pattern = r"^[0-9]+\.[0-9]+\.[0-9]+$")]
+    pub target: String,
+}
+
+/// What `POST /api/upgrade/quiesce` found: how long overlordd waited for its quiet point, and the tool calls its stop
+/// cut (none at a quiet point).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UpgradeQuiesce {
+    pub waited_s: f64,
+    #[schema(inline)]
+    pub cut: Vec<UpgradeQuiesceCutItem>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UpgradeQuiesceCutItem {
+    pub session: String,
+    pub call: String,
+}
+
+/// overlordd as a restart sees it: when this run started (epoch seconds, which a restarted overlordd answers anew), and
+/// why a restart is refused now (an upgrade's own restart runs), `null` while one may run.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RestartStatus {
+    pub started_ts: f64,
+    pub refusal: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ResolvedFiles {
+    pub files: Vec<crate::api::files::Resolved>,
+}
+
+/// A file attached to a prompt, stored on the host: where it is, and its size in bytes.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Uploaded {
+    pub path: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ResolveBody {
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub project: String,
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub session: String,
+    #[serde(deserialize_with = "extract::texts::<_, 0, 50, 1, 4096>")]
+    #[schema(schema_with = resolved_paths)]
+    pub paths: Vec<String>,
+}
+
+/// `UserVerificationRequirement`; overlordd requires it in both ceremonies.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum UserVerification {
+    Required,
+    Preferred,
+    Discouraged,
+}
+
+/// `ResidentKeyRequirement`.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ResidentKey {
+    Required,
+    Preferred,
+    Discouraged,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AuthenticatorSelection {
+    #[serde(rename = "residentKey", skip_serializing_if = "Option::is_none")]
+    #[schema(inline, nullable = false)]
+    pub resident_key: Option<ResidentKey>,
+    #[serde(rename = "requireResidentKey")]
+    pub require_resident_key: bool,
+    #[serde(rename = "userVerification")]
+    #[schema(inline)]
+    pub user_verification: UserVerification,
+}
+
+/// The one credential type WebAuthn has.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+pub enum RegisterOptionsPubKeyCredParamsItemType {
+    #[serde(rename = "public-key")]
+    PublicKey,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RegisterOptionsPubKeyCredParamsItem {
+    pub alg: i64,
+    #[serde(rename = "type")]
+    #[schema(inline)]
+    pub type_: RegisterOptionsPubKeyCredParamsItemType,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Rp {
+    pub id: String,
+    pub name: String,
+}
+
+/// `PublicKeyCredentialUserEntityJSON`: `id` is the user handle, base64url.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct User {
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+    pub id: String,
+    pub name: String,
+}
+
+/// `AuthenticatorTransport`.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Transport {
+    Usb,
+    Nfc,
+    Ble,
+    Internal,
+    Hybrid,
+    Test,
+    Unknown,
+}
+
+/// `PublicKeyCredentialDescriptorJSON`: a credential the browser may use, or must not register again.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CredentialDescriptor {
+    pub id: String,
+    #[serde(rename = "type")]
+    #[schema(inline)]
+    pub type_: RegisterOptionsPubKeyCredParamsItemType,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(inline, nullable = false)]
+    pub transports: Option<Vec<Transport>>,
+}
+
+/// `AttestationConveyancePreference`.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Attestation {
+    None,
+    Indirect,
+    Direct,
+}
+
+/// `credProtect`'s policies.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum CredentialProtectionPolicy {
+    UserVerificationOptional,
+    UserVerificationOptionalWithCredentialIDList,
+    UserVerificationRequired,
+}
+
+/// The registration's extension inputs: credProtect (user verification required), uvm and credProps.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RegistrationExtensions {
+    #[serde(
+        rename = "credentialProtectionPolicy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(inline, nullable = false)]
+    pub credential_protection_policy: Option<CredentialProtectionPolicy>,
+    #[serde(
+        rename = "enforceCredentialProtectionPolicy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(nullable = false)]
+    pub enforce_credential_protection_policy: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub uvm: Option<bool>,
+    #[serde(rename = "credProps", skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub cred_props: Option<bool>,
+}
+
+/// `PublicKeyCredentialCreationOptionsJSON`, as webauthn-rs writes it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RegisterOptions {
+    #[schema(inline)]
+    pub rp: Rp,
+    #[schema(inline)]
+    pub user: User,
+    pub challenge: String,
+    #[serde(rename = "pubKeyCredParams")]
+    #[schema(inline)]
+    pub pub_key_cred_params: Vec<RegisterOptionsPubKeyCredParamsItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub timeout: Option<u32>,
+    #[serde(rename = "excludeCredentials", skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub exclude_credentials: Option<Vec<CredentialDescriptor>>,
+    #[serde(
+        rename = "authenticatorSelection",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(inline, nullable = false)]
+    pub authenticator_selection: Option<AuthenticatorSelection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(inline, nullable = false)]
+    pub attestation: Option<Attestation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(inline, nullable = false)]
+    pub extensions: Option<RegistrationExtensions>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Registered {
+    pub id: String,
+}
+
+/// The login's extension inputs: uvm.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LoginExtensions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub uvm: Option<bool>,
+}
+
+/// `PublicKeyCredentialRequestOptionsJSON`, as webauthn-rs writes it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LoginOptions {
+    pub challenge: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub timeout: Option<u32>,
+    #[serde(rename = "rpId")]
+    pub rp_id: String,
+    #[serde(rename = "allowCredentials")]
+    pub allow_credentials: Vec<CredentialDescriptor>,
+    #[serde(rename = "userVerification")]
+    #[schema(inline)]
+    pub user_verification: UserVerification,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(inline, nullable = false)]
+    pub extensions: Option<LoginExtensions>,
+}
+
+/// Whether the first passkey is still to be made.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Enrollment {
+    pub open: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WebSession {
+    pub csrf: String,
+    pub subject: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Done {
+    #[schema(schema_with = only_true)]
+    pub ok: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PasskeysItem {
+    #[serde(rename = "createdTs")]
+    pub created_ts: f64,
+    pub id: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Passkeys(pub Vec<PasskeysItem>);
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum SourceIconSource {
+    #[serde(rename = "slack")]
+    Slack,
+    #[serde(rename = "gmail-work")]
+    GmailWork,
+    #[serde(rename = "gmail-perso")]
+    GmailPerso,
+    #[serde(rename = "whatsapp")]
+    Whatsapp,
+    #[serde(rename = "imessage")]
+    Imessage,
+}
+
+/// A source's uploaded icon: where to fetch it, its content hash in the URL
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceIcon {
+    #[schema(inline)]
+    pub source: SourceIconSource,
+    pub url: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceIcons {
+    pub icons: Vec<SourceIcon>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceIconReset {
+    #[schema(inline)]
+    pub source: SourceIconSource,
+    #[schema(schema_with = only_null)]
+    pub url: (),
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum SourceIconUploadMimeType {
+    #[serde(rename = "image/png")]
+    ImagePng,
+    #[serde(rename = "image/jpeg")]
+    ImageJpeg,
+    #[serde(rename = "image/webp")]
+    ImageWebp,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceIconUpload {
+    /// The picture's bytes, base64
+    pub data: String,
+    #[serde(rename = "mimeType")]
+    #[schema(inline)]
+    pub mime_type: SourceIconUploadMimeType,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct FollowupTarget {
+    pub channel: String,
+    pub msg_id: String,
+    #[schema(required = true)]
+    pub permalink: Option<String>,
+    #[schema(required = true)]
+    pub sender: Option<String>,
+    #[schema(required = true)]
+    pub msg_ts: Option<f64>,
+    #[schema(required = true)]
+    pub chat: Option<String>,
+}
+
+/// an event's fields as a change names them; null ones stay as they are (update) or unset (create)
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct EventFields {
+    #[schema(required = true)]
+    pub title: Option<String>,
+    /// RFC 3339 with its offset
+    #[schema(required = true)]
+    pub start: Option<String>,
+    #[schema(required = true)]
+    pub end: Option<String>,
+    /// IANA zone
+    #[schema(required = true)]
+    pub timezone: Option<String>,
+    pub attendees: Vec<String>,
+    #[schema(required = true)]
+    pub location: Option<String>,
+    #[schema(required = true)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct FollowupDecision {
+    pub question: String,
+    /// what Yes tells the sender
+    pub yes: String,
+    /// what No tells the sender
+    pub no: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum Op {
+    #[serde(rename = "create")]
+    Create,
+    #[serde(rename = "update")]
+    Update,
+    #[serde(rename = "delete")]
+    Delete,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum Calendar {
+    #[serde(rename = "work")]
+    Work,
+    #[serde(rename = "perso")]
+    Perso,
+}
+
+/// the existing event an update or a delete acts on
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct Match {
+    #[schema(required = true)]
+    pub title: Option<String>,
+    #[schema(required = true)]
+    pub start: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct FollowupCalendar {
+    #[schema(inline)]
+    pub op: Op,
+    #[schema(inline)]
+    pub calendar: Calendar,
+    pub event: EventFields,
+    #[serde(rename = "match")]
+    #[schema(inline, required = true)]
+    pub match_: Option<Match>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum FollowupKind {
+    #[serde(rename = "decision")]
+    Decision,
+    #[serde(rename = "calendar")]
+    Calendar,
+    #[serde(rename = "commitment")]
+    Commitment,
+    #[serde(rename = "done")]
+    Done,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum FollowupState {
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "looking")]
+    Looking,
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "sending")]
+    Sending,
+    #[serde(rename = "done")]
+    Done,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "dismissed")]
+    Dismissed,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum Answer {
+    #[serde(rename = "yes")]
+    Yes,
+    #[serde(rename = "no")]
+    No,
+}
+
+/// what the scan proposed the user do about a todo's message: a yes/no answer, one calendar change, a commitment (asked of them, to accept or refuse; or made by them, done at once), or once a commitment's todo is done the reply telling its person so, run only on their click
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct Followup {
+    pub id: i64,
+    pub todo_id: String,
+    #[schema(inline)]
+    pub kind: FollowupKind,
+    pub target: FollowupTarget,
+    #[schema(required = true)]
+    pub decision: Option<FollowupDecision>,
+    #[schema(required = true)]
+    pub calendar: Option<FollowupCalendar>,
+    #[schema(required = true)]
+    pub commitment: Option<FollowupCommitment>,
+    #[schema(inline)]
+    pub state: FollowupState,
+    #[schema(inline, required = true)]
+    pub answer: Option<Answer>,
+    #[schema(required = true)]
+    pub draft: Option<String>,
+    /// a commitment refusal's reason, in the user's words, as they last wrote it
+    #[schema(required = true)]
+    pub comment: Option<String>,
+    #[schema(required = true)]
+    pub event_id: Option<String>,
+    /// the event an update or a delete acts on, as overlord's run read it: title, start, end, location, attendees, link
+    #[schema(required = true)]
+    pub current: Option<serde_json::Map<String, serde_json::Value>>,
+    /// who carries the order out: `overlord`
+    #[schema(required = true)]
+    pub scout: Option<String>,
+    /// when the order went out
+    #[schema(required = true)]
+    pub dispatched_ts: Option<f64>,
+    /// a decision's {sent_id} or {copied}; a calendar change's {event_id, link}
+    #[schema(required = true)]
+    pub result: Option<serde_json::Map<String, serde_json::Value>>,
+    #[schema(required = true)]
+    pub error: Option<String>,
+    pub created_ts: f64,
+    pub updated_ts: f64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TodoListedSourcesItem {
+    pub channel: String,
+    pub msg_id: String,
+    #[schema(required = true)]
+    pub permalink: Option<String>,
+    #[schema(required = true)]
+    pub sender: Option<String>,
+    #[schema(required = true)]
+    pub msg_ts: Option<f64>,
+    #[schema(required = true)]
+    pub chat: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TodoListed {
+    pub id: String,
+    pub title: String,
+    pub text: String,
+    pub source: String,
+    #[schema(inline)]
+    pub sources: Vec<TodoListedSourcesItem>,
+    pub subjects: Vec<String>,
+    #[schema(inline)]
+    pub state: TodoState,
+    #[schema(inline)]
+    pub level: Level,
+    #[schema(required = true)]
+    pub postponed_until: Option<f64>,
+    pub note: String,
+    #[schema(required = true)]
+    pub recorded_by: Option<String>,
+    pub created_ts: f64,
+    pub state_ts: f64,
+    #[schema(required = true)]
+    pub seen_ts: Option<f64>,
+    /// the channel it came from: its first cited message's, a scan finding's cited channel, else its source
+    pub channel: String,
+    /// when the message it rests on was sent (the earliest), as its citation or its message id says; null when unknown
+    #[schema(required = true)]
+    pub cited_ts: Option<f64>,
+    #[schema(inline)]
+    pub band: Band,
+    pub unseen: bool,
+    pub followups: Vec<Followup>,
+    #[schema(inline, required = true)]
+    pub commitment: Option<Commitment>,
+    /// when the commitment is due, stated or implied by its message; null without one
+    #[schema(required = true)]
+    pub due_ts: Option<f64>,
+}
+
+/// a decision's yes or no; a commitment's no (its refusal), or done once its todo is: the reply telling its person so
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum FollowupAnswerBodyAnswer {
+    #[serde(rename = "yes")]
+    Yes,
+    #[serde(rename = "no")]
+    No,
+    #[serde(rename = "done")]
+    Done,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct FollowupAnswerBody {
+    #[schema(inline)]
+    pub answer: FollowupAnswerBodyAnswer,
+    /// a commitment refusal (answer no): why, in the user's words
+    #[serde(deserialize_with = "extract::opt_text::<_, 0, 1000>", default)]
+    #[schema(max_length = 1000, nullable = false)]
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum FollowupSendBodyAnswer {
+    #[serde(rename = "yes")]
+    Yes,
+    #[serde(rename = "no")]
+    No,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct FollowupSendBody {
+    #[schema(inline)]
+    pub answer: FollowupSendBodyAnswer,
+    #[serde(deserialize_with = "extract::text::<_, 1, 10000>")]
+    #[schema(min_length = 1, max_length = 10000)]
+    pub body: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct FollowupApplyBody {
+    /// send the guests Google's update
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub notify: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct Target {
+    pub channel: String,
+    pub msg_id: String,
+    pub recipient: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct FollowupDraft {
+    pub followup: Followup,
+    #[schema(inline)]
+    pub target: Target,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct FollowupAnswered {
+    pub followup: Followup,
+    pub todo_state: String,
+    /// when the answer was copied, not sent: the body for the clipboard
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub body: Option<String>,
+    /// why it was copied
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub reason: Option<String>,
+}
+
+/// the thread's language, which every answer follows
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum Language {
+    #[serde(rename = "fr")]
+    Fr,
+    #[serde(rename = "en")]
+    En,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct FollowupCommitment {
+    /// what the user takes on, in one line
+    pub ask: String,
+    /// the deadline as the message words it, if any
+    #[schema(required = true)]
+    pub deadline: Option<String>,
+    #[schema(inline)]
+    pub language: Language,
+    #[schema(inline)]
+    pub origin: Commitment,
+    /// whom the user made it to, as the message names them
+    #[schema(required = true)]
+    pub to: Option<String>,
+    /// the deadline resolved: a date (due by its end) or an RFC 3339 time
+    #[schema(required = true)]
+    pub due: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerbBody {
+    /// the verb and its options, as typed after `overlord`
+    #[serde(deserialize_with = "extract::items::<_, _, 1, ANY>")]
+    #[schema(min_items = 1)]
+    pub argv: Vec<String>,
+    /// the client's stdin, base64
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub stdin: Option<String>,
+    /// each file option's contents, base64, by the path as the option gives it
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub files: Option<BTreeMap<String, String>>,
+    /// the client's working directory, absolute
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub cwd: Option<String>,
+    /// the origin remote URL of the client's checkout
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub origin: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub enum MimicStateStatus {
+    #[serde(rename = "not-configured")]
+    NotConfigured,
+    #[serde(rename = "unreachable")]
+    Unreachable,
+    #[serde(rename = "running")]
+    Running,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MimicState {
+    /// `mimic.url`, when set.
+    #[schema(nullable = false)]
+    pub url: Option<String>,
+    #[schema(inline)]
+    pub status: MimicStateStatus,
+    /// Why it is not running.
+    #[schema(nullable = false)]
+    pub detail: Option<String>,
+    /// The ids Mimic lists, in its order.
+    pub models: Vec<String>,
+    #[serde(rename = "fallbackReady")]
+    #[schema(nullable = false)]
+    pub fallback_ready: Option<bool>,
+    #[schema(nullable = false)]
+    pub restoring: Option<bool>,
+    #[serde(rename = "poolLocked")]
+    #[schema(nullable = false)]
+    pub pool_locked: Option<bool>,
+    #[serde(rename = "checkedAt")]
+    pub checked_at: f64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub enum TitlesBodyItemsItemRole {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "assistant")]
+    Assistant,
+    #[serde(rename = "ask")]
+    Ask,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TitlesBodyItemsItem {
+    #[serde(deserialize_with = "extract::text::<_, 1, 512>")]
+    #[schema(min_length = 1, max_length = 512)]
+    pub key: String,
+    #[schema(inline)]
+    pub role: TitlesBodyItemsItemRole,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TitlesBody {
+    #[serde(deserialize_with = "extract::items::<_, _, 0, 4000>")]
+    #[schema(max_items = 4000, inline)]
+    pub items: Vec<TitlesBodyItemsItem>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub enum TitlesTitlesItemRole {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "assistant")]
+    Assistant,
+    #[serde(rename = "ask")]
+    Ask,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TitlesTitlesItem {
+    pub key: String,
+    #[schema(inline)]
+    pub role: TitlesTitlesItemRole,
+    pub title: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Titles {
+    pub enabled: bool,
+    pub pending: usize,
+    #[schema(inline)]
+    pub titles: Vec<TitlesTitlesItem>,
+}
+
+/// A `changed` event of `GET /stream`: the topics whose reads changed since the stream's last event.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct StreamChanged {
+    /// `snapshot`, `sessions`, `todos`, `processes`, `usage`, `upgrade`, `preflight`, `mcp-auth`, `skills`, `mimic`; per session `status:<session>` and `titles:<session>`; per framed open artifact `artifact:<id>`
+    pub topics: Vec<String>,
+}
+
+/// An empty JSON object.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct McpEmpty {}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct McpServerInfo {
+    pub name: String,
+    pub version: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct McpCapabilities {
+    pub tools: McpEmpty,
+}
+
+/// `initialize`'s result.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct McpInitialized {
+    pub protocol_version: String,
+    pub capabilities: McpCapabilities,
+    pub server_info: McpServerInfo,
+    pub instructions: String,
+}
+
+/// `tools/list`'s result.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct McpToolList {
+    pub tools: Vec<crate::cli::tools::ListedTool>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub enum McpTextKind {
+    #[serde(rename = "text")]
+    Text,
+}
+
+/// One text block of a tool's answer.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct McpText {
+    #[serde(rename = "type")]
+    #[schema(inline)]
+    pub kind: McpTextKind,
+    pub text: String,
+}
+
+/// `tools/call`'s result: `isError` when the verb refused or failed.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolResult {
+    pub content: Vec<McpText>,
+    pub is_error: bool,
+}
+
+/// A JSON-RPC result: `initialize`'s, `tools/list`'s, `tools/call`'s, or `{}` (`ping`).
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(untagged)]
+pub enum McpResult {
+    Initialized(McpInitialized),
+    Tools(McpToolList),
+    Called(McpToolResult),
+    Empty(McpEmpty),
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct McpAnswerError {
+    pub code: i64,
+    pub message: String,
+}
+
+/// The JSON-RPC answer. `id` echoes the request's, whatever JSON it was (null for a message that did not parse).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct McpAnswer {
+    pub jsonrpc: String,
+    pub id: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub result: Option<McpResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(inline, nullable = false)]
+    pub error: Option<McpAnswerError>,
+}
+
+/// A webhook from Vigie, as its signature covers it.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct VigieEvent {
+    /// The event's id (a ULID), also `Vigie-Event-Id`: the idempotency key
+    pub id: String,
+    /// `scan.report`, `todo.closed`, `todos.changed` or `ping`
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// When Vigie made it, epoch seconds
+    pub ts: f64,
+    /// The type's payload
+    #[schema(value_type = BTreeMap<String, String>)]
+    pub data: serde_json::Map<String, serde_json::Value>,
+}
+
+/// What a taken webhook answers: the effect's own answer on its first delivery, the stored answer again on a
+/// repeated id, or the refusal (`error`).
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(untagged)]
+pub enum VigieEventTaken {
+    /// The id was taken before: nothing ran again.
+    Duplicate(VigieEventDuplicate),
+    /// The effect's answer.
+    Result(VigieEventResult),
+    Error(Error),
+}
+
+/// A repeated id's answer: what the first delivery answered, as stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct VigieEventDuplicate {
+    pub duplicate: bool,
+    #[schema(required = true)]
+    pub result: Option<VigieEventResult>,
+}
+
+/// An effect's answer: `ping` and the notices answer `ok`; `todo.closed` answers the pins it ended.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum VigieEventResult {
+    Ended(VigieEventEnded),
+    Ok(VigieEventOk),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct VigieEventOk {
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct VigieEventEnded {
+    pub ended: Vec<VigieEndedPin>,
+}
+
+/// A pin a closed to-do ended.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct VigieEndedPin {
+    pub workspace: String,
+    pub id: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct McpLoginServers {
+    pub servers: Vec<crate::mcp_auth::ServerState>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct McpLoginBody {
+    /// The server's name in mcp.json
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub server: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct McpLoginStarted {
+    pub server: String,
+    /// The authorization URL to open: omp waits there in the background until the login completes, fails or times out
+    pub url: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct McpLoginRedirectBody {
+    /// The server's name in mcp.json
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub server: String,
+    /// The whole address the browser showed once the authorization page sent it on (`http://localhost:<port>/callback?code=…&state=…`)
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub address: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct McpLoginRelayed {
+    pub server: String,
+}
+
+/// A login omp runs for the server now, or the last one, which failed
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(tag = "state")]
+pub enum McpServerLogin {
+    /// omp waits for the browser at `url`; `paste`: its redirect comes back to overlordd's machine, so the address a browser on another machine ends on can be pasted back (`POST /mcp-auth/redirect`); `since`: epoch milliseconds
+    #[serde(rename = "waiting")]
+    Waiting {
+        url: String,
+        paste: bool,
+        since: i64,
+    },
+    /// The login failed or timed out: `error` is omp's words; `since`: epoch milliseconds
+    #[serde(rename = "failed")]
+    Failed { error: String, since: i64 },
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub enum McpServerTransport {
+    #[serde(rename = "stdio")]
+    Stdio,
+    #[serde(rename = "http")]
+    Http,
+    #[serde(rename = "sse")]
+    Sse,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub enum McpServerState {
+    #[serde(rename = "mounted")]
+    Mounted,
+    #[serde(rename = "disabled")]
+    Disabled,
+    #[serde(rename = "needs-login")]
+    NeedsLogin,
+    #[serde(rename = "checking")]
+    Checking,
+    #[serde(rename = "error")]
+    Error,
+}
+
+/// One server of mcp.json. Environment variables and headers are listed by name: their values are never read back
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServer {
+    pub name: String,
+    #[schema(inline)]
+    pub transport: McpServerTransport,
+    /// Overlord's own entry: it can be neither removed nor disabled
+    pub managed: bool,
+    pub enabled: bool,
+    // mounted (sessions started now mount it; an HTTP one omp connected), disabled, needs-login (omp was refused for want of a login), checking (omp has not answered for it yet), or error (it could not be asked)
+    #[schema(inline)]
+    pub state: McpServerState,
+    #[schema(nullable = false)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    #[schema(nullable = false)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[schema(nullable = false)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub env_names: Vec<String>,
+    pub header_names: Vec<String>,
+    /// An HTTP server that sends no Authorization of its own: an MCP OAuth login applies to it
+    pub loginable: bool,
+    /// Why the server could not be asked
+    #[schema(nullable = false)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// omp is being asked of the server now: state is its last answer, or checking when it has none yet
+    pub checking: bool,
+    /// How many tools omp listed when it last connected the server
+    #[schema(nullable = false)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<u32>,
+    /// When omp last answered for the server, epoch milliseconds
+    #[schema(nullable = false)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<i64>,
+    /// A login omp runs for the server now, or the last one when it failed
+    #[schema(nullable = false)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login: Option<McpServerLogin>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct McpServers {
+    pub servers: Vec<McpServer>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub enum McpServerAddTransport {
+    #[serde(rename = "stdio")]
+    Stdio,
+    #[serde(rename = "http")]
+    Http,
+}
+
+/// A server to add: a stdio one by command, or an HTTP one by url, each with the fields of its kind
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct McpServerAdd {
+    /// 1 to 64 letters, digits, - _ or .; not overlord
+    pub name: String,
+    #[schema(inline)]
+    pub transport: McpServerAddTransport,
+    /// stdio: the program
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub command: Option<String>,
+    /// stdio: its arguments
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// stdio: its working directory
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub cwd: Option<String>,
+    /// stdio: its environment variables
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// http: the server's URL
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub url: Option<String>,
+    /// http: its request headers
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// http: a bearer token, sent as the Authorization header
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct McpServerName {
+    /// The server's name in mcp.json
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub name: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct McpServerEnabled {
+    /// The server's name in mcp.json
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub name: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Skill {
+    pub name: String,
+    /// The SKILL.md frontmatter's description
+    pub description: String,
+    /// Where omp found it: the marketplace name, ~/.agents/skills, or omp's provider name; null: one of omp's built-in skills
+    pub source: Option<String>,
+    /// Sessions load it; false: turned off (omp's disabledExtensions), listed so it can be turned on again
+    pub enabled: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Skills {
+    pub skills: Vec<Skill>,
+}
+
+/// What the roles' access is read against, and where each running session of the workspace stands
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RoleAccess {
+    /// The MCP servers of mcp.json a role may name, Overlord's own left out (always loaded)
+    pub servers: Vec<String>,
+    /// The skills a role may name: every skill omp lists, turned off ones included
+    pub skills: Vec<String>,
+    /// Each session of the workspace with a running agent, in the order the sessions were created, the main one first
+    pub sessions: Vec<RoleAccessSession>,
+}
+
+/// A running session and whether it runs the access its role has saved now
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RoleAccessSession {
+    pub name: String,
+    /// The role whose access it starts with: lead (the main session), orchestrator, reviewer or worker (a bare session too)
+    pub role: Profile,
+    /// It started with the servers and skills its role has saved now; false: it gets them at its next start
+    pub current: bool,
+}
+
+/// Skills to turn on or off for the sessions started from now on
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillsEnabled {
+    /// Skill names as the list gives them
+    #[schema(min_items = 1)]
+    pub names: Vec<String>,
+    pub enabled: bool,
+}
+
+/// A role skill entry naming a removed skill source that could not be turned into skill names, and so was dropped
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DroppedSkillEntry {
+    /// The workspace whose role setting held it
+    pub workspace: String,
+    /// The role setting it was in, `sessions.skills.<role>`
+    pub setting: String,
+    /// The entry as it was stored, `@<source>` or `-@<source>`
+    pub entry: String,
+}
+
+/// The dropped role skill entries nobody dismissed yet
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DroppedSkillEntries {
+    pub entries: Vec<DroppedSkillEntry>,
+}
+
+/// A scout source with an icon of its own, as a path parameter.
+#[derive(Debug, Serialize, ToSchema)]
+pub enum IconSource {
+    #[serde(rename = "slack")]
+    Slack,
+    #[serde(rename = "gmail-work")]
+    GmailWork,
+    #[serde(rename = "gmail-perso")]
+    GmailPerso,
+    #[serde(rename = "whatsapp")]
+    Whatsapp,
+    #[serde(rename = "imessage")]
+    Imessage,
+}
+
+/// What the Memory page reads: which docs, newest first, or a query's hits ranked
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct MemoryQuery {
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[param(min_length = 1)]
+    pub project: String,
+    /// Search text, ranked as `overlord memory search` ranks it; absent or empty: list newest first
+    #[serde(default, deserialize_with = "extract::opt_text::<_, 0, ANY>")]
+    #[param(nullable = false)]
+    pub q: Option<String>,
+    /// Sources to keep, comma-separated: subject, note, pin, session, retain; absent: all
+    #[serde(default, deserialize_with = "extract::opt_text::<_, 0, ANY>")]
+    #[param(nullable = false)]
+    pub source: Option<String>,
+    /// Keep rows stamped at or after this time (epoch seconds)
+    #[serde(default)]
+    #[param(nullable = false)]
+    pub since: Option<f64>,
+    /// Keep rows stamped at or before this time (epoch seconds)
+    #[serde(default)]
+    #[param(nullable = false)]
+    pub until: Option<f64>,
+    /// At most this many rows, 1 to 50; default 20
+    #[serde(default)]
+    #[param(nullable = false, minimum = 1, maximum = 50)]
+    pub limit: Option<i64>,
+    /// Rows to skip when listing (a search has no pages)
+    #[serde(default)]
+    #[param(nullable = false, minimum = 0)]
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub enum MemoryBackendName {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "local")]
+    Local,
+    #[serde(rename = "hindsight")]
+    Hindsight,
+}
+
+/// A hit's place in one of the two rankings, with the raw score (BM25 or cosine)
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MemoryRanking {
+    pub rank: usize,
+    pub score: f64,
+}
+
+/// One memory row, and for a search hit the scores that ranked it
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryRow {
+    pub id: i64,
+    /// subject, note, pin, session or retain
+    pub source: String,
+    /// The row's key within its source
+    pub reference: String,
+    /// The ticket it comes from, when it has one
+    #[schema(required = true)]
+    pub subject: Option<String>,
+    /// When the record was written, epoch seconds
+    pub ts: f64,
+    pub text: String,
+    pub tags: Vec<String>,
+    /// Only a retained row can be deleted
+    pub deletable: bool,
+    /// Why it cannot be deleted
+    #[schema(required = true)]
+    pub undeletable_reason: Option<String>,
+    /// Position among the hits, from 1; null when listing
+    #[schema(required = true)]
+    pub rank: Option<usize>,
+    #[schema(inline, required = true)]
+    pub lexical: Option<MemoryRanking>,
+    #[schema(inline, required = true)]
+    pub vector: Option<MemoryRanking>,
+    /// The two rankings fused
+    #[schema(required = true)]
+    pub rrf: Option<f64>,
+    /// The cross-encoder's score, when it read the hit
+    #[schema(required = true)]
+    pub rerank: Option<f64>,
+    /// What the hits are ordered by
+    #[schema(required = true)]
+    pub score: Option<f64>,
+}
+
+/// The workspace's memory as the page shows it
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryPage {
+    #[schema(inline)]
+    pub backend: MemoryBackendName,
+    /// Why there are no rows, when the backend is not local
+    #[schema(required = true)]
+    pub reason: Option<String>,
+    /// The search text; empty when listing
+    pub query: String,
+    /// Rows the index holds for the workspace
+    pub docs: usize,
+    /// Rows matching the filter; a search shows at most the limit of them
+    pub total: usize,
+    /// What the meaning ranking did on a search: used, or why skipped
+    #[schema(required = true)]
+    pub vector: Option<String>,
+    /// What the cross-encoder did on a search: used, or why skipped
+    #[schema(required = true)]
+    pub rerank: Option<String>,
+    pub rows: Vec<MemoryRow>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MemoryDeleted {
+    pub id: i64,
+}
+
+/// One session rule of the brief: the repo's, amended or added by this workspace
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Rule {
+    /// The rule's id, as `<rule id="…">` writes it
+    pub id: String,
+    /// The prompt whose rule it is, as Settings → Prompts names it
+    pub prompt: String,
+    /// The template file the rule lives in
+    pub file: String,
+    /// This workspace added the rule: the repo has none of this id
+    pub added: bool,
+    /// This workspace's text replaces the repo's
+    pub amended: bool,
+    /// The repo's text changed since the amendment was set over it
+    pub base_moved: bool,
+    /// The text a session reads, rendered with this workspace's values (the session a stand-in named `Agent`)
+    pub text: String,
+    /// The template a session reads, placeholders and `{% if %}` tags kept: the text a write takes
+    pub template: String,
+    /// The repo's template of the rule; null for a rule this workspace added
+    #[schema(required = true)]
+    pub repo: Option<String>,
+}
+
+/// Every session rule of the brief, in the order a session reads them
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Rules {
+    pub rules: Vec<Rule>,
+    /// The workspace's brief version
+    pub version: i64,
+}
+
+/// A rule's new text for this workspace
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleBody {
+    /// The rule's body as a template, with no `<rule>` tags
+    #[schema(min_length = 1)]
+    pub text: String,
+    /// Add a rule the repo lacks, before the brief's last rule; false amends a repo rule
+    #[serde(default)]
+    pub new: bool,
+}
+
+/// What rewriting every brief after a rule change did
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Rebriefed {
+    /// Some session reads other rules than before
+    pub changed: bool,
+    /// Sessions holding a ticket, told now to re-read their brief
+    pub rebriefed: Vec<String>,
+    /// Sessions owed a re-read, which their next dispatch or nudge carries
+    pub pending: Vec<String>,
+    /// Sessions whose pane the host no longer knows
+    pub pane_gone: Vec<String>,
+    /// The workspace's brief version after the rewrite
+    pub version: i64,
+}
+
+/// A rule set for this workspace, and the briefs rewritten after it
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RuleWritten {
+    pub rule: Rule,
+    pub briefs: Rebriefed,
+}
+
+/// A rule's amendment dropped, and the briefs rewritten after it
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RuleCleared {
+    /// There was an amendment to drop
+    pub cleared: bool,
+    pub briefs: Rebriefed,
+}

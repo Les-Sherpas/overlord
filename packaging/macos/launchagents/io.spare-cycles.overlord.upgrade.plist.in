@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  overlord's upgrade job: upgrade-job.sh, which runs `overlord upgrade --apply <sha>`. Never scheduled: launchd starts it
+  while the state dir's upgrade/queue holds anything (QueueDirectories), where overlord renames the request.
+  Outside the core job, so the core restart an upgrade performs cannot kill it; run from the copy at @ROOT@/upgrade
+  (outside `current`), so a version that cannot upgrade cannot stop its own rollback.
+  Rendered and loaded by packaging/macos/install, which fills each placeholder.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>io.spare-cycles.overlord.upgrade@SUFFIX@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@ROOT@/upgrade/upgrade-job.sh</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>@HOME@</string>
+    <key>PATH</key>
+    <string>@PATH@</string>
+    <key>OVERLORD_STATE_DIR</key>
+    <string>@STATE@</string>
+    <key>OVERLORD_API_PORT</key>
+    <string>@API_PORT@</string>
+    <key>OVERLORD_ROOT</key>
+    <string>@ROOT@</string>
+    <key>OVERLORD_LABEL_SUFFIX</key>
+    <string>@SUFFIX@</string>
+    <key>TZ</key>
+    <string>@TZ@</string>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>@STATE@/logs/upgrade.log</string>
+  <key>StandardErrorPath</key>
+  <string>@STATE@/logs/upgrade.log</string>
+  <key>QueueDirectories</key>
+  <array>
+    <string>@STATE@/upgrade/queue</string>
+  </array>
+</dict>
+</plist>

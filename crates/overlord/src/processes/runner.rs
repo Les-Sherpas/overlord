@@ -1,0 +1,719 @@
+//! `run_process`, as the agent's tool and `overlord guard run-process` run it: queue the command on the processing queue ([`super::queue`]: overlordd's, through
+//! its API), wait for its admit, run it in its own process group, and always remove its request. A queue that goes
+//! off or out of reach while it waits ends the wait and runs the command at once (no overlordd admits, or the queue
+//! was switched off).
+
+use std::collections::VecDeque;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use overlord_core::exec::Abort;
+use rustix::process::{Pid, Signal, kill_process_group};
+use tokio::io::{AsyncBufReadExt as _, BufReader};
+use tokio::time::{Instant, interval_at, timeout_at};
+
+use super::files::{MAX_COMMAND, Request, command_too_long};
+use super::queue::{Queue, QueueState};
+
+/// Lines of each stream kept: the tail a session reads.
+pub const TAIL_LINES: usize = 200;
+/// How long a request waits for its admit, and a run may take, by default; neither more than [`MAX_S`].
+pub const QUEUED_S: f64 = 900.0;
+pub const RUN_S: f64 = 1800.0;
+pub const MAX_S: f64 = 7200.0;
+/// The exit code of a run its deadline killed, as `timeout(1)` has it.
+pub const DEADLINE_CODE: i32 = 124;
+/// How long the pipes may stay open once the command exited: a descendant it left in the background (a dev server)
+/// holds them no longer, and is killed with its group.
+pub const DRAIN_GRACE: Duration = Duration::from_secs(1);
+
+/// What to run: the command, where, the bound on the wait and the run (seconds), and whether it is a long-lived
+/// service (the declared port and the ticket it serves, when the caller resolved them).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Params {
+    pub command: String,
+    pub cwd: String,
+    pub timeout_s: Option<f64>,
+    /// A long-lived process (a dev server, a watcher): runs at once, detached, exempt from the pool; the runner
+    /// records it and returns, the pass reaps it.
+    pub service: bool,
+    /// The service's port, when the caller declares one.
+    pub port: Option<u16>,
+    /// The ticket the service serves, when the caller resolved its session's head ticket.
+    pub ticket: Option<String>,
+}
+
+/// What a call answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Ran { code: i32, output: String },
+    Refused(String),
+}
+
+/// A running process's tail, reported while it runs.
+pub type Update<'a> = &'a (dyn Fn(&str) + Send + Sync);
+
+/// What identifies one request and how it polls.
+#[derive(Clone)]
+pub struct RunnerDeps {
+    pub queue: Arc<dyn Queue>,
+    pub session: String,
+    pub workspace: String,
+    /// This request's id: `<session uuid>.r<n>`.
+    pub id: String,
+    /// Epoch ms.
+    pub now: Arc<dyn Fn() -> f64 + Send + Sync>,
+    /// How often it looks for its admit or its cancel.
+    pub tick: Duration,
+    /// How often a running process reports its tail.
+    pub report: Duration,
+    /// At most one output report to the queue per this long, and only when the output grew since the last one.
+    pub output_every: Duration,
+}
+
+impl std::fmt::Debug for RunnerDeps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunnerDeps")
+            .field("queue", &self.queue)
+            .field("agent", &self.session)
+            .field("workspace", &self.workspace)
+            .field("id", &self.id)
+            .field("tick", &self.tick)
+            .field("report", &self.report)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The system clock in epoch ms (`Date.now`).
+pub fn system_now_ms() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
+impl RunnerDeps {
+    /// A request of `agent` in `workspace` on `queue`, by the default clock and polls (1 s, 2 s).
+    pub fn new(queue: Arc<dyn Queue>, session: &str, workspace: &str, id: &str) -> RunnerDeps {
+        RunnerDeps {
+            queue,
+            session: session.to_owned(),
+            workspace: workspace.to_owned(),
+            id: id.to_owned(),
+            now: Arc::new(system_now_ms),
+            tick: Duration::from_millis(1000),
+            report: Duration::from_millis(2000),
+            output_every: OUTPUT_EVERY,
+        }
+    }
+}
+
+/// How often, at most, a running command's grown output is reported to the queue: the supervisor reads it once a
+/// minute, so a report every half minute keeps "no output for N minutes" within one pass of the truth.
+pub const OUTPUT_EVERY: Duration = Duration::from_secs(30);
+
+/// The output reports' throttle: the tail the runner last saw, offered on each of its tail reports, goes out at most
+/// once per `every` and only when it differs from the last one sent (a command that prints nothing sends nothing).
+#[derive(Debug)]
+pub struct OutputReports {
+    every: Duration,
+    sent: Option<String>,
+    sent_at: Option<std::time::Instant>,
+}
+
+impl OutputReports {
+    pub fn new(every: Duration) -> OutputReports {
+        OutputReports {
+            every,
+            sent: None,
+            sent_at: None,
+        }
+    }
+
+    /// The lines to report now for the newest tail `seen`, if any; recorded as sent.
+    pub fn due(&mut self, seen: Option<&str>, now: std::time::Instant) -> Option<Vec<String>> {
+        let seen = seen.filter(|s| !s.is_empty())?;
+        if self.sent.as_deref() == Some(seen)
+            || self
+                .sent_at
+                .is_some_and(|at| now.duration_since(at) < self.every)
+        {
+            return None;
+        }
+        self.sent = Some(seen.to_owned());
+        self.sent_at = Some(now);
+        let lines: Vec<&str> = seen.lines().collect();
+        let from = lines.len().saturating_sub(super::files::OUTPUT_LINES);
+        Some(
+            lines
+                .get(from..)
+                .unwrap_or_default()
+                .iter()
+                .map(|l| (*l).to_owned())
+                .collect(),
+        )
+    }
+}
+
+/// How [`run_command`] watches its child.
+#[derive(Default)]
+pub struct CommandOpts<'a> {
+    pub abort: Option<&'a Abort>,
+    pub on_update: Option<Update<'a>>,
+    /// Polled every `tick`: true kills the group.
+    pub cancelled: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
+    pub tick: Duration,
+    pub report: Duration,
+}
+
+impl std::fmt::Debug for CommandOpts<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandOpts")
+            .field("tick", &self.tick)
+            .field("report", &self.report)
+            .finish_non_exhaustive()
+    }
+}
+
+type Tail = Arc<Mutex<VecDeque<String>>>;
+
+/// Every non-empty line of `stream` into `tail`, the last [`TAIL_LINES`] kept.
+async fn keep(stream: impl tokio::io::AsyncRead + Unpin, tail: Tail) {
+    let mut reader = BufReader::new(stream);
+    let mut chunk = Vec::new();
+    loop {
+        chunk.clear();
+        match reader.read_until(b'\n', &mut chunk).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let text = String::from_utf8_lossy(&chunk);
+        let mut lines = tail.lock().unwrap_or_else(PoisonError::into_inner);
+        for line in text.split('\n').filter(|line| !line.is_empty()) {
+            lines.push_back(line.to_owned());
+            if lines.len() > TAIL_LINES {
+                lines.pop_front();
+            }
+        }
+    }
+}
+
+fn lines_of(tail: &Tail) -> Vec<String> {
+    tail.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .cloned()
+        .collect()
+}
+
+/// The text a finished run answers: stdout's tail, then stderr's after a blank line when it has any.
+fn output_of(out: &Tail, err: &Tail) -> String {
+    let (mut all, err) = (lines_of(out), lines_of(err));
+    if !err.is_empty() {
+        all.push(String::new());
+        all.extend(err);
+    }
+    all.join("\n")
+}
+
+fn kill_group(pid: Option<u32>) {
+    let group = pid
+        .and_then(|pid| i32::try_from(pid).ok())
+        .and_then(Pid::from_raw);
+    if let Some(group) = group {
+        // The group is gone already: nothing to kill.
+        let _ = kill_process_group(group, Signal::KILL);
+    }
+}
+
+/// `sh -c command` in its own process group: the last [`TAIL_LINES`] lines of each stream, a report every
+/// `opts.report`, the whole group killed on its deadline (exit [`DEADLINE_CODE`]), when `opts.cancelled` says so
+/// (polled every `opts.tick`) or on `opts.abort`.
+pub async fn run_command(params: &Params, opts: &CommandOpts<'_>) -> (i32, String) {
+    let run_s = params.timeout_s.unwrap_or(RUN_S).clamp(0.0, MAX_S);
+    let spawned = tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg(&params.command)
+        .current_dir(&params.cwd)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(e) => return (127, format!("cannot run in {}: {e}", params.cwd)),
+    };
+    let pid = child.id();
+    let (out, err): (Tail, Tail) = (Tail::default(), Tail::default());
+    let mut readers = Vec::new();
+    if let Some(stream) = child.stdout.take() {
+        readers.push(tokio::spawn(keep(stream, Arc::clone(&out))));
+    }
+    if let Some(stream) = child.stderr.take() {
+        readers.push(tokio::spawn(keep(stream, Arc::clone(&err))));
+    }
+    let deadline = Instant::now() + Duration::from_secs_f64(run_s);
+    let at = |period: Duration| {
+        let period = period.max(Duration::from_millis(1));
+        interval_at(Instant::now() + period, period)
+    };
+    let (mut report, mut poll) = (at(opts.report), at(opts.tick));
+    let mut aborted = false;
+    let status = loop {
+        tokio::select! {
+            status = child.wait() => break status,
+            () = tokio::time::sleep_until(deadline) => {
+                kill_group(pid);
+                return (DEADLINE_CODE, output_of(&out, &err));
+            }
+            _ = report.tick(), if opts.on_update.is_some() => {
+                if let Some(update) = opts.on_update {
+                    let mut all = lines_of(&out);
+                    all.extend(lines_of(&err));
+                    let from = all.len().saturating_sub(TAIL_LINES);
+                    update(&all.get(from..).unwrap_or_default().join("\n"));
+                }
+            }
+            _ = poll.tick(), if opts.cancelled.is_some() => {
+                if opts.cancelled.is_some_and(|cancelled| cancelled()) {
+                    kill_group(pid);
+                }
+            }
+            () = async {
+                if let Some(abort) = opts.abort {
+                    abort.fired().await;
+                }
+            }, if opts.abort.is_some() && !aborted => {
+                aborted = true;
+                kill_group(pid);
+            }
+        }
+    };
+    // The pipes close with the group; a descendant that keeps one open past the grace is killed with it, and the
+    // command's own exit code stands unless the run's deadline came first.
+    let grace = Instant::now() + DRAIN_GRACE;
+    let drained = timeout_at(deadline.min(grace), async {
+        for reader in readers {
+            let _ = reader.await;
+        }
+    })
+    .await;
+    if drained.is_err() {
+        kill_group(pid);
+        if deadline <= grace {
+            return (DEADLINE_CODE, output_of(&out, &err));
+        }
+    }
+    let code = status.ok().map_or(127, |s| s.code().unwrap_or(137));
+    (code, output_of(&out, &err))
+}
+
+/// Start a service: spawn `sh -c command` detached in its own process group (output to null; the server talks over
+/// its socket), record the child's pid as the request's own, and return at once. A service never waits for admission
+/// and is never charged to the pool: the pass shows it in the Services group, and reaps it when it exits, is stopped
+/// (`.cancel`), its session is retired, or its ticket closes.
+fn run_service(deps: &RunnerDeps, params: &Params) -> Outcome {
+    let spawned = tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg(&params.command)
+        .current_dir(&params.cwd)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let child = match spawned {
+        Ok(child) => child,
+        Err(e) => return Outcome::Refused(format!("cannot run in {}: {e}", params.cwd)),
+    };
+    let Some(pid) = child.id() else {
+        return Outcome::Refused("could not read the service's pid".to_owned());
+    };
+    let recorded = deps.queue.request(
+        &deps.id,
+        &Request {
+            session: Some(deps.session.clone()),
+            at: (deps.now)(),
+            command: params.command.clone(),
+            cwd: params.cwd.clone(),
+            pid,
+            port: params.port,
+            service: true,
+            ticket: params.ticket.clone(),
+            workspace: deps.workspace.clone(),
+        },
+    );
+    if !recorded {
+        // A service overlordd never heard of is one nothing reaps: stop it rather than leave it running.
+        kill_group(Some(pid));
+        return Outcome::Refused(
+            "overlordd did not record the service, so nothing would stop it: not started"
+                .to_owned(),
+        );
+    }
+    Outcome::Ran {
+        code: 0,
+        output: format!("service started (pid {pid})"),
+    }
+}
+
+/// One `run_process` call: run at once while no overlordd admits ([`QueueState::queueing`] false); else queue, wait for
+/// the admit (queue wait `timeout_s`, default [`QUEUED_S`], at most [`MAX_S`]), run, mark done. The request's files go
+/// whatever the outcome: a request never outlives the call that made it.
+pub async fn run_process(
+    deps: &RunnerDeps,
+    params: &Params,
+    abort: Option<&Abort>,
+    on_update: Option<Update<'_>>,
+) -> Outcome {
+    if command_too_long(&params.command) {
+        return Outcome::Refused(format!("command is longer than {MAX_COMMAND} characters"));
+    }
+    if params.service {
+        return run_service(deps, params);
+    }
+    if !deps.queue.queueing() {
+        let opts = CommandOpts {
+            abort,
+            on_update,
+            cancelled: None,
+            tick: deps.tick,
+            report: deps.report,
+        };
+        let (code, output) = run_command(params, &opts).await;
+        return Outcome::Ran { code, output };
+    }
+    let queued_s = params.timeout_s.unwrap_or(QUEUED_S).min(MAX_S);
+    let outcome = queued(deps, params, abort, on_update, queued_s).await;
+    deps.queue.remove(&deps.id);
+    outcome
+}
+
+async fn queued(
+    deps: &RunnerDeps,
+    params: &Params,
+    abort: Option<&Abort>,
+    on_update: Option<Update<'_>>,
+    queued_s: f64,
+) -> Outcome {
+    let recorded = deps.queue.request(
+        &deps.id,
+        &Request {
+            session: Some(deps.session.clone()),
+            at: (deps.now)(),
+            command: params.command.clone(),
+            cwd: params.cwd.clone(),
+            pid: std::process::id(),
+            port: None,
+            service: false,
+            ticket: None,
+            workspace: deps.workspace.clone(),
+        },
+    );
+    if !recorded {
+        // No request exists to admit: waiting would wait for nobody, so run now, as with no queue.
+        let (code, output) = run_command(
+            params,
+            &CommandOpts {
+                abort,
+                on_update,
+                cancelled: None,
+                tick: deps.tick,
+                report: deps.report,
+            },
+        )
+        .await;
+        return Outcome::Ran { code, output };
+    }
+    let since = (deps.now)();
+    loop {
+        let waited = ((deps.now)() - since) / 1000.0;
+        if abort.is_some_and(Abort::is_aborted) || waited.round() >= queued_s {
+            return Outcome::Refused("cancelled before admission".to_owned());
+        }
+        let Some(state) = settled_or_tick(deps, abort).await else {
+            return Outcome::Refused("cancelled before admission".to_owned());
+        };
+        if state.admitted {
+            break;
+        }
+        if state.cancelled {
+            return Outcome::Refused("cancelled before admission".to_owned());
+        }
+        if !state.queueing {
+            // No overlordd admits any more, or the queue went off: run now rather than wait for nobody.
+            break;
+        }
+        if let Some(update) = on_update {
+            update(&format!("queued, {}s", waited.round()));
+        }
+    }
+    // The queue is asked off the runtime, on a thread of its own: its calls block (an HTTP round trip to overlordd),
+    // and the command's output is read on this runtime meanwhile. The same thread reports the output as it grows, so
+    // the supervisor can tell a silent run from a talking one.
+    let flag = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+    let tail: Arc<Mutex<Option<String>>> = Arc::default();
+    {
+        let (queue, id, tick) = (Arc::clone(&deps.queue), deps.id.clone(), deps.tick);
+        let (flag, stop, tail) = (Arc::clone(&flag), Arc::clone(&stop), Arc::clone(&tail));
+        let mut reports = OutputReports::new(deps.output_every);
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                if queue.state(&id, Duration::ZERO).cancelled {
+                    flag.store(true, Ordering::Relaxed);
+                    return;
+                }
+                let seen = tail.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                if let Some(lines) = reports.due(seen.as_deref(), std::time::Instant::now()) {
+                    queue.output(&id, &lines);
+                }
+                std::thread::sleep(tick);
+            }
+        });
+    }
+    let seen = Arc::clone(&flag);
+    let cancelled = move || seen.load(Ordering::Relaxed);
+    let report = |text: &str| {
+        *tail.lock().unwrap_or_else(PoisonError::into_inner) = Some(text.to_owned());
+        if let Some(update) = on_update {
+            update(text);
+        }
+    };
+    let (code, output) = run_command(
+        params,
+        &CommandOpts {
+            abort,
+            on_update: Some(&report),
+            cancelled: Some(&cancelled),
+            tick: deps.tick,
+            report: deps.report,
+        },
+    )
+    .await;
+    // The watcher ends at its next look; nothing waits for it.
+    stop.store(true, Ordering::Relaxed);
+    deps.queue.done(&deps.id, code);
+    Outcome::Ran { code, output }
+}
+
+/// The request's state once it settles or a tick passed, off the runtime (a queue's call blocks); `None` once
+/// `abort` fires first.
+async fn settled_or_tick(deps: &RunnerDeps, abort: Option<&Abort>) -> Option<QueueState> {
+    let (queue, id, tick) = (Arc::clone(&deps.queue), deps.id.clone(), deps.tick);
+    let asked = tokio::task::spawn_blocking(move || queue.state(&id, tick));
+    tokio::select! {
+        state = asked => Some(state.unwrap_or_default()),
+        () = async {
+            match abort {
+                Some(abort) => abort.fired().await,
+                None => std::future::pending().await,
+            }
+        } => None,
+    }
+}
+
+/// The text a tool result carries: the tail, then the exit code.
+pub fn answer_text(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Refused(why) => why.clone(),
+        Outcome::Ran { code, output } => format!("{output}\nexit code: {code}").trim().to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The `run_process` cases on the file protocol: a fake
+    //! admitter plays overlordd's pass.
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
+
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use overlord_core::exec::Abort;
+
+    use super::{Outcome, Params, RunnerDeps, run_process, system_now_ms};
+    use crate::processes::files::{Heartbeat, list_requests, write_cancel, write_heartbeat};
+    use crate::processes::queue::FileQueue;
+
+    fn queue_on(dir: &Path) {
+        write_heartbeat(
+            dir,
+            &Heartbeat {
+                sessions: 1.0,
+                at: system_now_ms(),
+                enabled: true,
+                host: crate::processes::measure::HostLoad::Unsampled,
+            },
+        )
+        .unwrap();
+    }
+
+    /// Plays the pass: keeps the heartbeat fresh, and cancels each request it sees.
+    struct Admitter {
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Admitter {
+        fn start(dir: &Path) -> Admitter {
+            let stop = Arc::new(AtomicBool::new(false));
+            let (dir, stop2) = (dir.to_path_buf(), Arc::clone(&stop));
+            tokio::spawn(async move {
+                let mut seen = Vec::new();
+                while !stop2.load(Ordering::SeqCst) {
+                    queue_on(&dir);
+                    for listed in list_requests(&dir).requests {
+                        if seen.contains(&listed.id) {
+                            continue;
+                        }
+                        seen.push(listed.id.clone());
+                        write_cancel(&dir, &listed.id).unwrap();
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            });
+            Admitter { stop }
+        }
+
+        fn stop(&self) {
+            self.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    struct Setup {
+        _tmp: tempfile::TempDir,
+        dir: PathBuf,
+        cwd: String,
+    }
+
+    fn setup() -> Setup {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("processes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = tmp.path().to_string_lossy().into_owned();
+        Setup {
+            _tmp: tmp,
+            dir,
+            cwd,
+        }
+    }
+
+    fn deps(s: &Setup, id: &str) -> RunnerDeps {
+        RunnerDeps {
+            tick: Duration::from_millis(5),
+            report: Duration::from_millis(20),
+            ..RunnerDeps::new(
+                Arc::new(FileQueue {
+                    dir: s.dir.clone(),
+                    now_ms: Box::new(system_now_ms),
+                }),
+                "Ann",
+                "/test/x",
+                id,
+            )
+        }
+    }
+
+    async fn run(s: &Setup, id: &str, command: &str, timeout_s: Option<f64>) -> Outcome {
+        let params = Params {
+            command: command.to_owned(),
+            cwd: s.cwd.clone(),
+            timeout_s,
+            service: false,
+            port: None,
+            ticket: None,
+        };
+        run_process(&deps(s, id), &params, None, None).await
+    }
+
+    fn leftover(s: &Setup) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&s.dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "daemon.json")
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn cancelled_while_queued_or_aborted_never_run_no_file_left() {
+        let s = setup();
+        queue_on(&s.dir);
+        let pass = Admitter::start(&s.dir);
+        let ran = s.dir.join("ran");
+        let out = run(&s, "e.r1", &format!("touch {}", ran.display()), None).await;
+        pass.stop();
+        assert_eq!(
+            out,
+            Outcome::Refused("cancelled before admission".to_owned())
+        );
+        let abort = Abort::new();
+        abort.abort();
+        queue_on(&s.dir);
+        let params = Params {
+            command: "true".to_owned(),
+            cwd: s.cwd.clone(),
+            timeout_s: None,
+            service: false,
+            port: None,
+            ticket: None,
+        };
+        let out = run_process(&deps(&s, "e.r2"), &params, Some(&abort), None).await;
+        assert_eq!(
+            out,
+            Outcome::Refused("cancelled before admission".to_owned())
+        );
+        assert!(!ran.exists());
+        assert_eq!(leftover(&s), Vec::<String>::new());
+    }
+}
+
+#[cfg(test)]
+mod output_reports {
+    #![allow(clippy::unwrap_used)]
+
+    use std::time::{Duration, Instant};
+
+    use super::OutputReports;
+
+    #[test]
+    fn output_is_reported_once_per_change_and_at_most_once_per_period() {
+        let mut reports = OutputReports::new(Duration::from_secs(30));
+        let t0 = Instant::now();
+        assert_eq!(reports.due(None, t0), None);
+        assert_eq!(reports.due(Some(""), t0), None);
+        assert_eq!(
+            reports.due(Some("a\nb"), t0),
+            Some(vec!["a".to_owned(), "b".to_owned()])
+        );
+        // The same tail again: nothing grew, nothing goes.
+        assert_eq!(
+            reports.due(Some("a\nb"), t0 + Duration::from_secs(60)),
+            None
+        );
+        // Grown, but within the period: held until it passes.
+        assert_eq!(
+            reports.due(Some("a\nb\nc"), t0 + Duration::from_secs(10)),
+            None
+        );
+        let long = (0..50)
+            .map(|i| format!("l{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let sent = reports
+            .due(Some(&long), t0 + Duration::from_secs(31))
+            .unwrap();
+        assert_eq!(sent.len(), super::super::files::OUTPUT_LINES);
+        assert_eq!(sent.last().map(String::as_str), Some("l49"));
+    }
+}

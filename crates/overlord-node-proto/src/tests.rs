@@ -1,0 +1,298 @@
+//! The contract: the committed schemas are the ones the types generate, every fixture decodes, round-trips and fits
+//! its schemas, and `decode` refuses what the major does not define.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use super::*;
+
+fn contract_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contract/node/v1")
+}
+
+fn committed_schema(name: &str) -> Value {
+    let path = contract_dir().join(name);
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}; run `just node-schemas`", path.display()));
+    serde_json::from_str(&text).unwrap()
+}
+
+/// Every fixture, by file name (`<t>.json` or `<t>.<case>.json`); a `.synthetic` marker beside one is no fixture.
+fn fixtures() -> BTreeMap<String, Value> {
+    let dir = contract_dir().join("fixtures");
+    let mut fixtures = BTreeMap::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        let text = std::fs::read_to_string(&path).unwrap();
+        fixtures.insert(name, serde_json::from_str(&text).unwrap());
+    }
+    fixtures
+}
+
+fn validator(name: &str) -> jsonschema::Validator {
+    jsonschema::validator_for(&committed_schema(name)).unwrap()
+}
+
+fn errors(validator: &jsonschema::Validator, value: &Value) -> Vec<String> {
+    validator
+        .iter_errors(value)
+        .map(|e| e.to_string())
+        .collect()
+}
+
+fn hello() -> Value {
+    json!({
+        "v": 1, "id": "01JF7Q8M2X3Y4Z5A6B7C8D9EZZ", "seq": 1, "node": "nd_a", "t": "hello",
+        "body": {
+            "majors": [1], "caps": { "nodes": 1 },
+            "host": { "os": "linux", "arch": "x86_64", "cpus": 4, "memory_total_bytes": 1,
+                "disk_free_bytes": 1, "tools": [] }
+        }
+    })
+}
+
+#[test]
+fn the_committed_schemas_are_the_ones_the_types_generate() {
+    let bless = std::env::var("OVERLORD_NODE_SCHEMA_BLESS").as_deref() == Ok("1");
+    let mut stale = Vec::new();
+    for (name, schema) in schemas() {
+        let path = contract_dir().join(&name);
+        let text = format!("{}\n", serde_json::to_string_pretty(&schema).unwrap());
+        if bless {
+            std::fs::write(&path, &text).unwrap();
+        }
+        if std::fs::read_to_string(&path).unwrap_or_default() != text {
+            stale.push(name);
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "{stale:?} in contract/node/v1 are not the schemas the Rust types generate: run `just node-schemas`"
+    );
+}
+
+#[test]
+fn every_frame_type_has_a_fixture_and_its_own_schema() {
+    let fixtures = fixtures();
+    for t in FrameType::ALL {
+        let name = t.as_str();
+        assert!(
+            fixtures
+                .keys()
+                .any(|f| f == &format!("{name}.json") || f.starts_with(&format!("{name}."))),
+            "no fixture for t {name} in contract/node/v1/fixtures"
+        );
+        assert_eq!(
+            serde_json::to_value(t).unwrap(),
+            json!(name),
+            "FrameType::as_str and serde disagree"
+        );
+        committed_schema(&format!("{name}.schema.json"));
+    }
+}
+
+#[test]
+fn every_fixture_decodes_round_trips_and_fits_the_envelope_and_its_body_schema() {
+    let envelope = validator("frame.schema.json");
+    for (name, fixture) in fixtures() {
+        let frame = decode(&fixture.to_string()).unwrap_or_else(|r| panic!("{name}: {r}"));
+        let t = frame.body.frame_type().as_str();
+        assert!(
+            name.starts_with(&format!("{t}.")),
+            "{name} decodes as t {t}"
+        );
+        assert_eq!(serde_json::to_value(&frame).unwrap(), fixture, "{name}");
+        assert_eq!(errors(&envelope, &fixture), Vec::<String>::new(), "{name}");
+        let body = validator(&format!("{t}.schema.json"));
+        assert_eq!(
+            errors(&body, &fixture["body"]),
+            Vec::<String>::new(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_type_is_refused_with_unknown_type_never_ignored() {
+    let mut frame = hello();
+    frame["t"] = json!("teleport");
+    let refusal = decode(&frame.to_string()).unwrap_err();
+    assert_eq!(refusal.code, ErrorCode::UnknownType);
+    assert_eq!(
+        refusal.of,
+        Some(FrameId("01JF7Q8M2X3Y4Z5A6B7C8D9EZZ".to_owned()))
+    );
+    assert!(!validator("frame.schema.json").is_valid(&frame));
+}
+
+#[test]
+fn an_unknown_major_is_refused_with_version_unsupported_before_anything_else() {
+    for v in [0, 2, 17] {
+        // A later major may change the rest of the envelope: only `v` is read.
+        let frame = json!({ "v": v, "id": "x", "t": "teleport", "shape": "new" });
+        let refusal = decode(&frame.to_string()).unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::VersionUnsupported, "v {v}");
+        let body = refusal.to_body();
+        assert_eq!(body.majors, vec![MAJOR]);
+        assert_eq!(body.of, Some(FrameId("x".to_owned())));
+    }
+    let mut frame = hello();
+    frame["v"] = json!(2);
+    assert!(!validator("frame.schema.json").is_valid(&frame));
+}
+
+#[test]
+fn fields_a_later_minor_adds_are_ignored_on_the_envelope_and_in_bodies() {
+    let mut frame = hello();
+    frame["trace"] = json!("abc");
+    frame["body"]["region"] = json!("eu");
+    frame["body"]["host"]["gpu"] = json!({ "model": "m3" });
+    let decoded = decode(&frame.to_string()).unwrap();
+    assert_eq!(decoded, decode(&hello().to_string()).unwrap());
+    assert!(validator("frame.schema.json").is_valid(&frame));
+    assert!(validator("hello.schema.json").is_valid(&frame["body"]));
+}
+
+#[test]
+fn a_known_type_whose_body_does_not_fit_is_malformed() {
+    let mut frame = hello();
+    frame["body"]["majors"] = json!("one");
+    let refusal = decode(&frame.to_string()).unwrap_err();
+    assert_eq!(refusal.code, ErrorCode::Malformed);
+    assert!(refusal.of.is_some());
+
+    let approve = json!({ "v": 1, "id": "a", "seq": 2, "node": "nd_a", "t": "approve",
+        "body": { "request": "r", "command_sha256": "ABC" } });
+    assert_eq!(
+        decode(&approve.to_string()).unwrap_err().code,
+        ErrorCode::Malformed
+    );
+    assert!(!validator("frame.schema.json").is_valid(&approve));
+
+    for text in [
+        "not json",
+        "[1]",
+        r#"{"id":"a","t":"hello"}"#,
+        r#"{"v":1,"id":"a"}"#,
+    ] {
+        assert_eq!(
+            decode(text).unwrap_err().code,
+            ErrorCode::Malformed,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn an_encoded_frame_decodes_to_itself() {
+    let frame = Frame::new(
+        FrameId("01JF7Q8M2X3Y4Z5A6B7C8D9E99".to_owned()),
+        9,
+        NodeId("nd_a".to_owned()),
+        Body::Stop(StopBody {
+            session: "S".to_owned(),
+            mode: StopMode::Kill,
+            deadline_secs: 0,
+        }),
+    );
+    let text = serde_json::to_string(&frame).unwrap();
+    assert_eq!(decode(&text).unwrap(), frame);
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap()["t"],
+        json!("stop")
+    );
+}
+
+#[test]
+fn error_codes_are_the_closed_list_the_contract_names() {
+    let codes: Vec<Value> = [
+        ErrorCode::VersionUnsupported,
+        ErrorCode::NodeUnavailable,
+        ErrorCode::ApprovalMismatch,
+        ErrorCode::StaleEpoch,
+        ErrorCode::UnknownType,
+        ErrorCode::Unauthenticated,
+        ErrorCode::Replay,
+        ErrorCode::Malformed,
+    ]
+    .into_iter()
+    .map(|c| {
+        assert_eq!(serde_json::to_value(c).unwrap(), json!(c.as_str()));
+        json!(c.as_str())
+    })
+    .collect();
+    let schema = committed_schema("error.schema.json");
+    let committed: Vec<Value> = schema["$defs"]["ErrorCode"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|code| code["const"].clone())
+        .collect();
+    assert_eq!(committed, codes);
+}
+
+#[test]
+fn a_digest_is_64_lowercase_hex_digits() {
+    let hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    assert_eq!(Sha256::parse(hex).unwrap().as_str(), hex);
+    for bad in [
+        &hex[1..],
+        &hex.to_uppercase(),
+        "",
+        &format!("{}g", &hex[1..]),
+    ] {
+        assert!(Sha256::parse(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn an_enroll_request_and_reply_round_trip_and_fit_their_schemas() {
+    let key = "A".repeat(43);
+    let request = json!({ "v": 1, "code": "ovl_ne_x", "public_key": key });
+    let decoded: enroll::EnrollRequest = serde_json::from_value(request.clone()).unwrap();
+    assert_eq!(decoded.public_key, enroll::NodePublicKey(key));
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), request);
+    let schema = validator("enroll-request.schema.json");
+    assert_eq!(errors(&schema, &request), Vec::<String>::new());
+    for bad in [
+        json!({ "v": 2, "code": "c", "public_key": "A".repeat(43) }),
+        json!({ "v": 1, "code": "c", "public_key": "A".repeat(42) }),
+        json!({ "v": 1, "code": "c", "public_key": format!("{}=", "A".repeat(42)) }),
+        json!({ "v": 1, "public_key": "A".repeat(43) }),
+    ] {
+        assert_ne!(errors(&schema, &bad), Vec::<String>::new(), "{bad}");
+    }
+    let reply = json!({ "node": "nd_0123" });
+    let decoded: enroll::EnrollReply = serde_json::from_value(reply.clone()).unwrap();
+    assert_eq!(decoded.node, NodeId("nd_0123".to_owned()));
+    assert_eq!(
+        errors(&validator("enroll-reply.schema.json"), &reply),
+        Vec::<String>::new()
+    );
+}
+
+/// The bytes a node signs are pinned: the node and the central must sign and verify the same ones.
+#[test]
+fn a_challenge_s_signed_bytes_name_the_protocol_the_purpose_and_the_node() {
+    let challenge = enroll::Challenge("AAAA".to_owned());
+    assert_eq!(
+        challenge.signed_bytes(&NodeId("nd_1".to_owned())),
+        b"overlord-node/1 challenge\nnd_1\nAAAA".to_vec()
+    );
+    assert_ne!(
+        challenge.signed_bytes(&NodeId("nd_1".to_owned())),
+        challenge.signed_bytes(&NodeId("nd_2".to_owned()))
+    );
+}

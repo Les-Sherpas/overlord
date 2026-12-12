@@ -1,0 +1,12 @@
+[Unit]
+Description=Overlord upgrade: install the release Upgrade now asked for, with apt
+Documentation=https://github.com/Les-Sherpas/overlord
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/overlord/libexec/overlord-upgrade
+StandardOutput=truncate:/var/lib/overlord-upgrade/upgrade.log
+StandardError=inherit
+TimeoutStartSec=20min

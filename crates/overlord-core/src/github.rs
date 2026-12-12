@@ -1,0 +1,509 @@
+//! GitHub as overlord reads it: which repository a remote names, the token of an account, and a
+//! branch's pull request. Sync over [`Exec`]; async callers wrap it in `spawn_blocking`.
+
+use std::path::Path;
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde::Deserialize;
+
+use crate::errors::Error;
+use crate::exec::{Call, Exec};
+use crate::json::js_trim;
+
+/// A GitHub repository, spelled as the remote or URL naming it spells it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GithubRepo {
+    pub owner: String,
+    pub repo: String,
+}
+
+/// The host stands alone (`github.com`, `www.github.com`), or as an ssh alias (`github.com-perso`): a host that merely
+/// contains it (`notgithub.com`, `github.com.example.net`) names no GitHub repository.
+static REMOTE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?:^|[@/])(?:www\.)?github\.com(?:-[A-Za-z0-9_-]+)?(?::\d+)?[:/]+([^/\s]+)/([^/\s]+?)(?:\.git)?/?$",
+    )
+    .ok()
+});
+
+/// The `owner/repo` a GitHub remote names: https or `ssh://`, a port included, or scp-like with a host alias
+/// (`git@github.com-perso:o/r`). `None` when the URL names no GitHub repository.
+pub fn repo_of(url: &str) -> Option<GithubRepo> {
+    let caps = REMOTE.as_ref()?.captures(js_trim(url))?;
+    let owner = caps.get(1)?.as_str();
+    let repo = caps.get(2)?.as_str();
+    Some(GithubRepo {
+        owner: owner.to_owned(),
+        repo: repo.to_owned(),
+    })
+}
+
+/// `owner/repo`, the form merge slots, wait targets and `--repo` spell a repository in.
+pub fn repo_name(r: &GithubRepo) -> String {
+    format!("{}/{}", r.owner, r.repo)
+}
+
+/// The URL `dir`'s `origin` remote names; `None` when git cannot read one.
+pub fn origin_url(exec: &dyn Exec, dir: &Path) -> Option<String> {
+    let out = exec.run(&Call::new([
+        "git".to_owned(),
+        "-C".to_owned(),
+        dir.to_string_lossy().into_owned(),
+        "remote".to_owned(),
+        "get-url".to_owned(),
+        "origin".to_owned(),
+    ]));
+    (out.code == 0).then(|| js_trim(&out.out).to_owned())
+}
+
+/// The GitHub repository `dir`'s `origin` names, its case kept. `None` when git cannot read `origin` or it names no
+/// GitHub repository.
+pub fn origin_repo_of(exec: &dyn Exec, dir: &Path) -> Option<GithubRepo> {
+    repo_of(&origin_url(exec, dir)?)
+}
+
+/// `gh auth token` for one signed-in account; `None` when it is not signed in here.
+pub(crate) fn gh_token(exec: &dyn Exec, account: &str) -> Option<String> {
+    let out = exec.run(&Call::new(["gh", "auth", "token", "-u", account]));
+    let token = js_trim(&out.out);
+    (out.code == 0 && !token.is_empty()).then(|| token.to_owned())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum PrState {
+    Open,
+    Merged,
+    Closed,
+}
+
+impl PrState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PrState::Open => "OPEN",
+            PrState::Merged => "MERGED",
+            PrState::Closed => "CLOSED",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrChecks {
+    Pass,
+    Fail,
+    Pending,
+    None,
+}
+
+impl PrChecks {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PrChecks::Pass => "pass",
+            PrChecks::Fail => "fail",
+            PrChecks::Pending => "pending",
+            PrChecks::None => "none",
+        }
+    }
+}
+
+/// A branch's newest pull request, as `overlord table` shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequest {
+    pub number: i64,
+    pub url: String,
+    pub state: PrState,
+    pub checks: PrChecks,
+    pub merge_sha: Option<String>,
+    pub head_sha: Option<String>,
+}
+
+/// One check on a pull request's head, as `gh pr view --json statusCheckRollup` lists it: a check run (`name`,
+/// `status`, `conclusion`, `detailsUrl`) or a commit status context (`context`, `state`, `targetUrl`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct RollupItem {
+    pub name: Option<String>,
+    pub context: Option<String>,
+    pub conclusion: Option<String>,
+    pub state: Option<String>,
+    pub status: Option<String>,
+    #[serde(rename = "detailsUrl")]
+    pub details_url: Option<String>,
+    #[serde(rename = "targetUrl")]
+    pub target_url: Option<String>,
+}
+
+impl RollupItem {
+    /// What the check is called: a check run's `name`, else a status context's `context`.
+    pub fn label(&self) -> &str {
+        self.name
+            .as_deref()
+            .or(self.context.as_deref())
+            .unwrap_or_default()
+    }
+}
+
+/// One check of a head's CI: its name (a Woodpecker status reads `linux-rust`, not `ci/woodpecker/pr/linux-rust`) and
+/// the page that shows why.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CiCheck {
+    pub name: String,
+    pub url: String,
+}
+
+impl CiCheck {
+    /// `linux-rust (https://ci.example/repos/1/pipeline/7)`, or the name alone when it has no page.
+    pub fn describe(&self) -> String {
+        if self.url.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{} ({})", self.name, self.url)
+        }
+    }
+}
+
+/// What a head's checks say, by name: the ones that failed and the ones still running. A head with neither is green,
+/// or has no check at all (`total` 0).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ci {
+    pub red: Vec<CiCheck>,
+    pub pending: Vec<CiCheck>,
+    pub total: usize,
+}
+
+impl Ci {
+    pub fn is_red(&self) -> bool {
+        !self.red.is_empty()
+    }
+
+    /// Nothing failed and something still runs.
+    pub fn is_running(&self) -> bool {
+        self.red.is_empty() && !self.pending.is_empty()
+    }
+}
+
+const WOODPECKER_PREFIXES: [&str; 2] = ["ci/woodpecker/pr/", "ci/woodpecker/push/"];
+
+fn check_name(item: &RollupItem) -> String {
+    let name = item
+        .name
+        .as_deref()
+        .filter(|n| !n.is_empty())
+        .or(item.context.as_deref())
+        .unwrap_or("unnamed check");
+    WOODPECKER_PREFIXES
+        .iter()
+        .find_map(|p| name.strip_prefix(p))
+        .unwrap_or(name)
+        .to_owned()
+}
+
+/// `PrChecks`'s rule per item: a check run reads its `conclusion` once `COMPLETED`, a commit status its `state`; a
+/// missing verdict is pending.
+fn item_verdict(c: &RollupItem) -> &str {
+    let verdict = match c.status.as_deref() {
+        Some(status) if !status.is_empty() => {
+            if status == "COMPLETED" {
+                c.conclusion.as_deref()
+            } else {
+                Some("PENDING")
+            }
+        }
+        _ => c.state.as_deref(),
+    };
+    verdict.unwrap_or("PENDING")
+}
+
+/// What one check says: failed, passed (or neutral, or skipped), or not finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckState {
+    Pass,
+    Fail,
+    Pending,
+}
+
+impl CheckState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            CheckState::Pass => "pass",
+            CheckState::Fail => "fail",
+            CheckState::Pending => "pending",
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<CheckState> {
+        [CheckState::Pass, CheckState::Fail, CheckState::Pending]
+            .into_iter()
+            .find(|s| s.as_str() == word)
+    }
+}
+
+/// One check of a `statusCheckRollup` and what it says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckRead {
+    pub check: CiCheck,
+    pub state: CheckState,
+}
+
+/// Every check of a `statusCheckRollup`, by name, with what it says.
+pub fn check_reads(rollup: &[RollupItem]) -> Vec<CheckRead> {
+    rollup
+        .iter()
+        .map(|item| {
+            let verdict = item_verdict(item);
+            let state = if FAILED.contains(&verdict) {
+                CheckState::Fail
+            } else if matches!(verdict, "SUCCESS" | "NEUTRAL" | "SKIPPED") {
+                CheckState::Pass
+            } else {
+                CheckState::Pending
+            };
+            CheckRead {
+                check: CiCheck {
+                    name: check_name(item),
+                    url: item
+                        .details_url
+                        .as_deref()
+                        .or(item.target_url.as_deref())
+                        .unwrap_or_default()
+                        .to_owned(),
+                },
+                state,
+            }
+        })
+        .collect()
+}
+
+/// The checks of a `statusCheckRollup`, by name.
+pub fn ci_of(rollup: &[RollupItem]) -> Ci {
+    let mut ci = Ci {
+        total: rollup.len(),
+        ..Ci::default()
+    };
+    for read in check_reads(rollup) {
+        match read.state {
+            CheckState::Fail => ci.red.push(read.check),
+            CheckState::Pending => ci.pending.push(read.check),
+            CheckState::Pass => {}
+        }
+    }
+    ci
+}
+
+#[derive(Deserialize)]
+struct MergeCommit {
+    oid: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PrJson {
+    number: i64,
+    url: String,
+    state: PrState,
+    merge_commit: Option<MergeCommit>,
+    head_ref_oid: Option<String>,
+    status_check_rollup: Option<Vec<RollupItem>>,
+}
+
+const PR_FIELDS: &str = "number,url,state,mergeCommit,statusCheckRollup,headRefOid";
+
+const FAILED: [&str; 6] = [
+    "ACTION_REQUIRED",
+    "CANCELLED",
+    "ERROR",
+    "FAILURE",
+    "STARTUP_FAILURE",
+    "TIMED_OUT",
+];
+
+/// The checks' verdict: any failure fails, else anything unfinished is pending, else they pass; none when empty.
+pub fn checks_of(rollup: &[RollupItem]) -> PrChecks {
+    if rollup.is_empty() {
+        return PrChecks::None;
+    }
+    let verdicts: Vec<&str> = rollup.iter().map(item_verdict).collect();
+    if verdicts.iter().any(|v| FAILED.contains(v)) {
+        PrChecks::Fail
+    } else if verdicts
+        .iter()
+        .all(|v| matches!(*v, "SUCCESS" | "NEUTRAL" | "SKIPPED"))
+    {
+        PrChecks::Pass
+    } else {
+        PrChecks::Pending
+    }
+}
+
+fn pull_request_of(pr: PrJson) -> PullRequest {
+    PullRequest {
+        checks: checks_of(pr.status_check_rollup.as_deref().unwrap_or(&[])),
+        head_sha: pr.head_ref_oid,
+        merge_sha: pr.merge_commit.map(|m| m.oid),
+        number: pr.number,
+        state: pr.state,
+        url: pr.url,
+    }
+}
+
+/// The github.com accounts `gh auth status --json hosts` reports as working, each with whether it is the active one.
+fn working_accounts(status: &str) -> Vec<(bool, String)> {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(status) else {
+        return Vec::new();
+    };
+    let Some(accounts) = parsed
+        .get("hosts")
+        .and_then(|h| h.get("github.com"))
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Vec::new();
+    };
+    accounts
+        .iter()
+        .filter(|a| a.get("state").and_then(serde_json::Value::as_str) == Some("success"))
+        .filter_map(|a| {
+            let login = a.get("login").and_then(serde_json::Value::as_str)?;
+            let active = a
+                .get("active")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            Some((active, login.to_owned()))
+        })
+        .collect()
+}
+
+/// The github.com logins `gh auth status --json hosts` reports as working, the active one first.
+pub fn logins(status: &str) -> Vec<String> {
+    let mut ok = working_accounts(status);
+    ok.sort_by_key(|(active, _)| !*active);
+    ok.into_iter().map(|(_, login)| login).collect()
+}
+
+/// The working logins other than the active one: the active account was already tried without a token, and one whose
+/// token is broken is not listed at all.
+fn other_logins(status: &str) -> Vec<String> {
+    working_accounts(status)
+        .into_iter()
+        .filter(|(active, _)| !active)
+        .map(|(_, login)| login)
+        .collect()
+}
+
+/// A `gh` read's output. The active `gh` account is tried first, then the token of every other working signed-in
+/// account in turn (`gh auth status` read once, on the first failure): a repository one account cannot see, another
+/// may. Errors when none can read it, so the caller keeps what it last knew.
+fn gh_read(exec: &dyn Exec, argv: &[String], what: &str) -> Result<String, Error> {
+    let mut out = exec.run(&Call::new(argv.iter().cloned()));
+    if out.code != 0 {
+        // `auth status` exits 1 when any account's token is broken; its JSON still lists the working ones.
+        let status = exec.run(&Call::new(["gh", "auth", "status", "--json", "hosts"]));
+        for account in &other_logins(&status.out) {
+            if out.code == 0 {
+                break;
+            }
+            if let Some(token) = gh_token(exec, account) {
+                out = exec.run(&Call::new(argv.iter().cloned()).env_add("GH_TOKEN", token));
+            }
+        }
+    }
+    if out.code != 0 {
+        let text = if out.err.is_empty() {
+            &out.out
+        } else {
+            &out.err
+        };
+        return Err(Error::internal(format!("{what}: {}", js_trim(text))));
+    }
+    Ok(out.out)
+}
+
+fn malformed(what: &str, e: &serde_json::Error) -> Error {
+    Error::internal(format!("{what}: malformed gh reply: {e}"))
+}
+
+/// The newest pull request whose head is `branch`, or `None` when there is none. Errors as `gh_read` does.
+pub fn branch_pr(
+    exec: &dyn Exec,
+    repo: &GithubRepo,
+    branch: &str,
+) -> Result<Option<PullRequest>, Error> {
+    let name = repo_name(repo);
+    let argv: Vec<String> = [
+        "gh", "pr", "list", "--repo", &name, "--head", branch, "--state", "all", "--limit", "1",
+        "--json", PR_FIELDS,
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    let what = format!("gh pr list {name} {branch}");
+    let out = gh_read(exec, &argv, &what)?;
+    let prs: Vec<PrJson> = serde_json::from_str(&out).map_err(|e| malformed(&what, &e))?;
+    Ok(prs.into_iter().next().map(pull_request_of))
+}
+
+/// One open pull request of a repository, drafts included, with what decides whose it is: its head and base branches
+/// and its body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenPr {
+    pub number: i64,
+    pub head: String,
+    pub base: String,
+    pub body: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenPrJson {
+    number: i64,
+    head_ref_name: String,
+    base_ref_name: String,
+    body: Option<String>,
+}
+
+/// How many open pull requests one read lists: past it the oldest are not seen.
+const OPEN_PR_LIMIT: &str = "300";
+
+/// Every open pull request of `repo`, drafts included (`gh pr list` lists them). Errors as `gh_read` does.
+pub fn open_prs(exec: &dyn Exec, repo: &GithubRepo) -> Result<Vec<OpenPr>, Error> {
+    let name = repo_name(repo);
+    let argv: Vec<String> = [
+        "gh",
+        "pr",
+        "list",
+        "--repo",
+        &name,
+        "--state",
+        "open",
+        "--limit",
+        OPEN_PR_LIMIT,
+        "--json",
+        "number,headRefName,baseRefName,body",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    let what = format!("gh pr list {name} --state open");
+    let out = gh_read(exec, &argv, &what)?;
+    let prs: Vec<OpenPrJson> = serde_json::from_str(&out).map_err(|e| malformed(&what, &e))?;
+    Ok(prs
+        .into_iter()
+        .map(|p| OpenPr {
+            number: p.number,
+            head: p.head_ref_name,
+            base: p.base_ref_name,
+            body: p.body.unwrap_or_default(),
+        })
+        .collect())
+}
+
+/// The pull request at `url`, as [`branch_pr`] reads it. Errors as `gh_read` does.
+pub fn url_pr(exec: &dyn Exec, url: &str) -> Result<PullRequest, Error> {
+    let argv: Vec<String> = ["gh", "pr", "view", url, "--json", PR_FIELDS]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    let what = format!("gh pr view {url}");
+    let out = gh_read(exec, &argv, &what)?;
+    let pr: PrJson = serde_json::from_str(&out).map_err(|e| malformed(&what, &e))?;
+    Ok(pull_request_of(pr))
+}

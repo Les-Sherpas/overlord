@@ -1,0 +1,52 @@
+#!/bin/bash
+# Boot out overlord's two LaunchAgents and remove their plists, and OverlordCore.app with its signing/ directory (the
+# certificate and its keychain, which is also taken off the user's keychain search list). The state and the rest of the
+# runtime under $OVERLORD_ROOT stay: packaging/macos/install puts the jobs back as they were (a new certificate, so the
+# Full Disk Access grant to OverlordCore is given again).
+#
+#   uninstall                  the live jobs
+#   uninstall --scratch <dir>  the .scratch jobs `install --scratch <dir>` loaded
+#
+# Bash 3.2 (macOS's /bin/bash): Overlord.app runs its own copy of this file.
+set -euo pipefail
+
+usage() {
+  echo "usage: uninstall [--scratch <dir>]" >&2
+  exit 2
+}
+
+suffix=
+root=${OVERLORD_ROOT:-$HOME/.local/share/overlord}
+case $# in
+  0) ;;
+  2) [ "$1" = --scratch ] || usage; suffix=.scratch; root=$2/root ;;
+  *) usage ;;
+esac
+
+domain=gui/$(id -u)
+for name in core upgrade; do
+  label=io.spare-cycles.overlord.$name$suffix
+  launchctl bootout "$domain/$label" 2>/dev/null || true
+  rm -f "$HOME/Library/LaunchAgents/$label.plist"
+done
+
+# The signing keychain leaves the user's search list (core-app takes it off at its creation; this is the repair).
+keychain=$root/signing/overlord-signing.keychain-db
+kept=()
+found=0
+while IFS= read -r entry; do
+  entry=${entry#*\"}
+  entry=${entry%\"*}
+  [ -n "$entry" ] || continue
+  if [ "$(basename "$entry")" = "$(basename "$keychain")" ] && [ "$(dirname "$entry" | sed 's|^/private||')" = "$(dirname "$keychain" | sed 's|^/private||')" ]; then
+    found=1
+  else
+    kept+=("$entry")
+  fi
+done < <(security list-keychains -d user)
+if [ "$found" = 1 ]; then
+  security list-keychains -d user -s ${kept[@]+"${kept[@]}"}
+fi
+[ -f "$keychain" ] && security delete-keychain "$keychain" 2>/dev/null || true
+rm -rf "$root/OverlordCore.app" "$root/signing"
+echo "uninstall: io.spare-cycles.overlord.{core,upgrade}$suffix, OverlordCore.app and signing/ removed; state and runtime kept"

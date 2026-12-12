@@ -1,0 +1,289 @@
+# Distributed Overlord: a central Overlord with remote nodes
+
+Status: approved by the owner on 2026-12-11. Decisions with their reversal are in [decisions.md](decisions.md);
+implementation tickets are in [plan.md](plan.md); the one-page summary is
+[docs/reports/2026-12-11-distributed-overlord.md](../../reports/2026-12-11-distributed-overlord.md).
+
+## 1. What exists today (verified in the repository and in omp 19.x sources)
+
+| Piece | Where | What it gives the design | What it does not give |
+|---|---|---|---|
+| Overlord server mode | `docker-compose.yml`: `overlord`, `tailscale`, `vigie` (profile), Mimic at `OVERLORD_MIMIC_URL` | An always-on central on a server, on the tailnet, with model calls through Mimic | Any second machine. Every session runs in this one container |
+| Session host seam | `crates/overlord/src/session_host.rs` (`SessionHost`, `RpcHost`, `SessionPane`, `home_id`, `cwd`) and `rpc/backend.rs` (`trait Backend`, incl. `move_session`) | One session = one contained omp `--mode rpc-ui` child, addressed by name. The board and chat read it through this seam | A child on another machine. The seam is in-process |
+| Session host store | `rpc/hosting.rs`, `session-host.json` | Children are kept across an overlordd restart and resumed | Anything across hosts |
+| Mesh unit | `crates/overlord/src/mesh.rs`, `AGENTS_CAP = 3` | overlordd is a peer of the local omp daemon: it tells a session a notice as an IRC message from `overlord` | Reaching a daemon on another host: the mesh is a Unix socket |
+| Signed webhook precedent | `crates/overlord/src/vigie/sign.rs` | HMAC-SHA256 `v1=` signature over `timestamp.id.body`, 300 s skew, pinned test vectors shared by two repositories. This is the existing typed, signed inter-service channel | A channel that a node opens outward |
+| omp daemon | `packages/coding-agent/src/daemon/protocol.ts` | One daemon per user; JSONL control protocol, `DAEMON_PROTOCOL_VERSION = 1`, `caps` per module kind, `open`/`attach`/`register`/`logs`. | Cross-host use. `OMP_DAEMON_TCP` makes it listen on **loopback** TCP only. A remote host's daemon is always reached through that host |
+| omp auth broker and gateway | `omp://auth-broker-gateway.md` | Broker is the only writer of OAuth refresh tokens. Gateway is a forward proxy: clients get provider responses, never the access token. `OMP_AUTH_BROKER_URL` selects broker mode | Nothing for a node by itself; Mimic already plays this role for Overlord (hub mode) |
+| omp session resume | `omp://session-operations-export-share-fork-resume.md` | A session file re-opens in place in protocol modes; a missing recorded cwd is re-rooted with `moveTo`. `open_session` in RPC | Moving a live process |
+| Vigie to-do hand-off and merge slots | `crates/overlord/src/vigie/handoff.rs`, `docs/design/2026-12-08-merge-slots.md` | Central-owned state that a remote session must reach through the central | n/a |
+
+Two findings change the design:
+
+1. **omp has no cross-host daemon.** A node must run its own omp daemon on its own machine, and the central drives it
+   through the node's overlordd. The central never opens a socket into another machine's omp.
+2. **overlordd already is the thing to replicate.** Its session host, its `Backend` seam, its mesh peer and its
+   store are per-state-dir. A node is the same overlordd binary started in node mode, with an uplink to the central
+   instead of a board of its own. No second session engine is built.
+
+## 2. Requirements (the owner's words, made testable)
+
+- R1. One always-on central Overlord on a server. Remote nodes (headless overlordd on other machines) take work from it
+   with no change in how the user talks to it.
+- R2. "Overlord, install Homebrew on my laptop": the central runs a sub-agent **on the laptop** and manages it like any
+   agent: a row on the board, chat, merge slots through the central, logs back to the central.
+- R3. "Overlord, run this huge refactoring": the central picks the server for a long task that must not stop.
+- R4. Repositories and worktrees live under the central's home. Nodes hold replicas, so sessions and processes can move
+   between machines.
+- R5. Every boundary is typed and deterministic (JSON Schema, generated types), versioned; a breaking change is a major.
+- R6. omp does what omp already does. Forked tools (omp, lavish) are augmented, not modified.
+- R7. A user who never adds a node sees no change.
+
+## 3. Topology and trust
+
+```
+            tailnet (Headscale, WireGuard)
+ +-----------------------------------------------------+
+ |  central (server, always on)                        |
+ |  overlordd  -- board, tickets, merge slots, DB      |
+ |     | session host -> omp rpc children (server)     |
+ |     | node registry, placement, replicas            |
+ |     | Mimic hub (model calls)                       |
+ +-----^-----------------------------^-----------------+
+       | node opens, outbound (WSS) | node opens, outbound
+ +-----+-----------+        +--------+-----------+
+ | node: laptop    |        | node: build box     |
+ | overlordd --node|        | overlordd --node    |
+ | omp daemon (own)|        | omp daemon (own)    |
+ | replicas        |        | replicas            |
+ +-----------------+        +---------------------+
+```
+
+- **Central** is the single source of truth: database, board, tickets, merge slots, placement, approvals, the node
+  registry. A node has no board of its own.
+- **Node** is `overlordd --node <central-url>`: same binary, same session host and `Backend` seam, plus an uplink. It
+  runs its own omp daemon and its own omp children. It is a worker, never an authority.
+- **Enrollment** (decision D1): the central issues a one-time code (`overlord node enroll`, valid 15 minutes, single
+  use). The node generates an Ed25519 key pair on its disk and posts the code and its public key over the tailnet URL.
+  The central stores the public key against a node id and a human name. The code is never reused.
+- **Identity of a node on every connection**: the node signs a fresh challenge with its private key. No bearer token
+  lives in a config file. Revocation = the central deletes the public key; the next connection is refused and the
+  node's sessions are parked.
+- **Transport** (decision D2): outbound WebSocket over HTTPS to the central's tailnet name, opened by the node. NAT and
+  laptop sleep need no inbound port. The tailnet provides the network encryption; the Ed25519 challenge provides node
+  identity; per-frame messages carry a sequence number and an id so a replay is refused.
+- **What never leaves a node**: the node's `gh` and git credentials, its SSH keys, its keychain, its
+  `~/.omp` credentials. A node's model calls go to the server's Mimic hub with a **per-node hub instance key**
+  (`proxyd hub instance add <node>` on the server, decision N6), revocable alone; no node reaches a provider directly.
+  OAuth refresh tokens never reach a node.
+- **What the central never holds**: a node's private key, a node's local files outside declared replicas.
+
+## 4. Control channel and protocol
+
+One versioned, typed protocol: `overlord-node/1`. Its schema is a JSON Schema document in `contract/node/v1/`
+(alongside the existing `contract/plugin`), generated into Rust types (`crates/overlord-node-proto`) and TypeScript types
+(`packages/api`). Every frame:
+
+```json
+{ "v": 1, "id": "<ulid>", "seq": 1842, "t": "<type>", "node": "<node id>", "body": { } }
+```
+
+Message types (all typed; failures are typed `error` frames with a code from a closed enum):
+
+| Direction | `t` | Purpose |
+|---|---|---|
+| node to central | `hello` | version, node id, capabilities, host facts (os, arch, cpu, memory, disk free, installed tools) |
+| node to central | `load` | heartbeat every 15 s: running sessions, load average, free disk, free memory, queue length |
+| central to node | `spawn` | start an omp session in a named replica, with its session file (or a new one), model role, owner ticket |
+| central to node | `send` | deliver an IRC notice or a user message to a session, by session name, through the node's mesh |
+| central to node | `stop` | stop a session at its quiet point or kill it, with a deadline |
+| central to node | `op` | file and process operations on a replica, with its lease epoch: `snapshot`, `restore`, `fetch`, `run` (a command approved by an `approve`) |
+| node to central | `approval` | a machine change a node's session wants to make: request id, session, exact command, script digest, why |
+| central to node | `approve` / `deny` | the answer to an `approval`, bound to the exact command's SHA-256 |
+| node to central | `event` | session events (state, progress, tool calls, asks), in order per session, with `seq` |
+| node to central | `artifact` | a bundle or file the central asked for, by digest |
+| node to central | `ask` | a form the node's session raises, delivered as the existing ask |
+| both | `ack` / `error` | `ack { through }`: every frame of the peer up to that envelope `seq` is taken. `error { code, of }`: a frame refused, with a code from the closed `ErrorCode` |
+
+The schemas are generated from the Rust types into `contract/node/v1/` (`frame.schema.json`, one `<t>.schema.json` per
+body, fixtures in `fixtures/`), and from `frame.schema.json` into `packages/api/src/node/frame.gen.ts`; `just
+node-schemas` regenerates both, the tests fail on drift, and CI's `scripts/contract-breaking.ts` refuses a breaking
+change to v1 unless `contract/node/v2/` is added. `ErrorCode` (closed): `version_unsupported`, `node_unavailable`,
+`approval_mismatch`, `stale_epoch`, `unknown_type`, `unauthenticated`, `replay`, `malformed` (not JSON, or an envelope
+or body that does not fit its type).
+
+Rules:
+
+- The **existing** session-host wire types (`SpawnSpec`, `SessionStatus`, `ImageContent`, `StreamingBehavior`,
+  `AskReply`, `Ask`) are carried **unchanged** inside `spawn`, `send`, `event` and `ask` bodies. They live in
+  `overlord_node_proto::session`, which overlordd's session host uses too. The protocol does not define a second session
+  model.
+- The existing mesh notice (`mesh.rs`, `Irc::tell`) is carried by `send`. The node's overlordd delivers it on its
+  local daemon exactly as the central does today.
+- `load` replaces a "who is alive" poll; the central never polls a node.
+- Ordering: the envelope `seq` counts the sender's frames, strictly increasing per node and direction and kept across
+  reconnects; `ack { through }` names the highest contiguous one taken and a reconnect replays the outbox after it; a
+  frame already taken is dropped, an `id` taken with another `seq` is refused with `replay`. Events also carry a
+  per-session `seq`; duplicates are dropped by `(node, session, seq)`.
+- Versioning: `v` is the major. The `hello` carries the supported majors; a node whose major the central does not
+  support is refused with `version_unsupported` and its sessions park. Additive fields are minor and ignored when
+  unknown.
+- No free text is parsed anywhere. Log lines are data in `event` bodies, never a field the central reads by pattern.
+
+## 5. Where work runs (placement)
+
+A **placement** is decided by the central, for each `spawn`, by a pure function in `overlord-core` (no IO, unit
+tested). Inputs: the request (explicit target, kind, expected duration), each node's last `hello` and `load`, and the
+replicas it holds.
+
+Order of rules, first match wins:
+
+1. **Explicit target.** The user names a node ("on my laptop"): that node, or the spawn is refused with
+   `node_unavailable` and the user is told which node is offline. Never silently moved.
+2. **Replica locality.** A task on a repository whose replica is current on exactly one node runs there, unless it is
+   long (rule 3).
+3. **Long-running.** A task whose estimate is over 1 h, or marked `durable`, goes to the central server. The server is
+   always on and not a laptop.
+4. **Capabilities.** A task that needs a tool (`brew`, a GUI, a macOS-only binary) goes to a node that reports it.
+5. **Load.** Among eligible nodes, the lowest queue length, then the most free memory. Ties go to the central.
+
+Who decides: the central, always. The user overrides with an explicit target. A session never picks its own node.
+
+Policy file: `settings` (central) `nodes.placement` with the defaults above; editable in the panel, typed.
+
+## 6. Repositories, worktrees and folders
+
+**Central home** is the canonical layout, `~/.overlord/home/` on the server (decision D5): `repos/<owner>/<name>` (clones),
+`worktrees/<slug>` (ticket worktrees, as today under `~/.herdr/worktrees`), `folders/<name>` (plain folders, no git).
+Git is the only truth for committed state.
+
+**Replicas.** A node holds a replica of a repository or folder under its own home, same relative path. Two kinds of
+state move:
+
+| State | How it moves | When |
+|---|---|---|
+| committed | `git fetch` from the central's bare remote over the tailnet | on spawn, and on each `load` if behind |
+| uncommitted and untracked work | `git bundle` of the branch plus a tar of every untracked file that is not generated, ignored or not, with a manifest of digests | at a quiet point (a session's `stop` or a checkpoint the central asks for) |
+| folder (no git) | `snapshot` of the folder: a manifest of paths, sizes and digests; only changed files travel | at a quiet point |
+| generated content | never | rebuilt on the target |
+
+A replica is a **perfect copy** (decision N3): secrets in the tree (`.env*`, `*.pem`, `*.key`) travel with it. Only
+**generated content** stays behind. A path is generated when both hold: git ignores it (`git check-ignore`; in a folder
+without git this test is skipped), and it matches an entry of the typed list `nodes.replica.generated` (settings, each
+entry `{ glob, kind: build_output | dependencies | cache }`). Default list: `target/`, `dist/`, `build/`, `.next/`,
+`out/` (build output); `node_modules/`, `.venv/`, `vendor/bundle/` (dependencies); `.cache/`, `.turbo/`,
+`__pycache__/`, `.pytest_cache/`, `coverage/`, `.gradle/` (cache). An ignored path off the list travels; a listed path
+git tracks travels.
+
+Invariants:
+
+- **Single writer per worktree.** A replica is writable on exactly one machine at a time. The central holds the
+  **lease** (`replica_lease` row: replica, holder node, epoch). A move = quiet-point snapshot on the old holder, transfer,
+  restore on the new holder, lease epoch +1. A holder whose epoch is stale is refused on every `op` and its sessions
+  are stopped.
+- **No size limit** (decision N4): a replica moves whatever its size; the manifest's digests make a repeated move send
+  only what changed.
+- **Conflicts** cannot arise from a single-writer lease. A replica that diverged (a node wrote while parked) is
+  restored as a new branch `node/<node>/<slug>` and the central opens a `QUESTION` to FizzyMeitner instead of merging.
+- A "folder, not a repo" is a replica without git: the lease and snapshot rules still apply; there is no merge.
+
+## 7. Session and process movement
+
+- **Session files move; transcripts follow.** The omp session file and its subagent transcripts (the session directory)
+  are copied with the replica snapshot at a quiet point. The new holder opens the file with `open_session`; the
+  recorded cwd is re-rooted by omp's existing missing-directory move, so no omp change is needed.
+- **Live sessions stop at a quiet point, then resume.** A session never moves while streaming. `stop` waits for the
+  turn to end (omp's `resume` after abort is not used: a turn ends and the session is idle), snapshots, then the new
+  holder resumes it.
+- **Processes**: omp daemon units (dev servers, watchers, long test runs) do not move. Each unit's spec declares
+  `on_move: restart | stop | none`. The default is `restart`: the unit starts again on the new holder; a unit whose
+  output is needed by a running session is listed in the move's notice. A process the user started by hand is
+  never moved.
+
+## 8. Sessions on a node, as any other agent
+
+- The board, chat and merge slots show a node session with a **node badge** (`laptop`, `server`) and its status. It is
+  the same row, the same pane, the same `SessionPane`; `home_id` and `cwd` name the node replica.
+- **Merge slots stay on the central.** A session on a node orders its slot, attaches its PR, marks `ready` and is
+  called through the central exactly as today (the merge procedure in AGENTS.md is unchanged). The node's `gh` account
+  is not used to merge.
+- **The guard runs on the node** (`crates/overlord/src/guard/`): the node's overlordd holds the same guard rules,
+  pushed as typed `policy` data in `spawn`, so a session on a node cannot do what a session on the central cannot.
+  The central's access overlays (`session_access.rs`) are sent as typed data, not rebuilt on the node.
+- **Models**: every model call goes to Mimic (the central's hub, or a per-node key), never to a provider from the node.
+- **Logs and artifacts** come back as `event` and `artifact` frames; the central stores them by digest. A node keeps its
+  own copy until the central acknowledges it, then may delete it.
+
+## 9. The two examples, step by step
+
+### 9.1 "Overlord, please install Homebrew on my laptop"
+
+1. The user writes in chat (central). Overlord decides this is a machine change on node `laptop`: explicit target.
+2. The central spawns a sub-agent on `laptop` with the task and the policy. The node's session plans the install and
+   proposes the exact command: `/bin/bash -c "$(curl -fsSL …)"`, its SHA-256 of the script, and that it needs `sudo`.
+3. The node sends an `approval` request to the central (typed: node, command, script digest, why). The central shows it
+   in the panel, in the user's chat, as an approval card. Nothing runs before the user approves.
+4. The user approves the exact command. The central sends `approve` with the command hash. The node runs the command
+   only if its hash matches; otherwise it refuses with `approval_mismatch`.
+5. The `sudo` password is not sent. The install prompt appears in the laptop's terminal; the user types it there. This
+   is the only place a secret is typed; the central never sees it.
+6. Output streams back as `event` frames; the session reports done with the `brew --version` line it observed. The
+   board shows the node session as done; its ticket gets the note.
+
+### 9.2 "Overlord, run this huge refactoring"
+
+1. The central receives the task. It is long (flagged `durable` by the planner, or estimated over 1 h): placement rule 3
+   picks `server`.
+2. The central creates the worktree `~/.overlord/home/worktrees/<slug>` on the server (as today) and spawns the session
+   there, on the central's own omp daemon. No node is involved.
+3. The session runs, merges through slots as usual, and survives a laptop sleeping: it is on the server.
+4. If the user adds a node later and asks to move the work there, the flow is the replica move of section 6 and 7.
+
+## 10. Security and failure modes
+
+| Risk | Control |
+|---|---|
+| Stolen node key | Revoke by deleting its public key; sessions park; its Mimic hub instance key is revoked with it. Node keys are per-node, never shared |
+| Central compromised | Out of scope for nodes; limit the blast radius by keeping node secrets local (section 3) |
+| A node runs an unapproved machine change | Approval bound to the exact command hash; the node refuses any other command |
+| Replay of a frame | `id` and `seq` per node; duplicates dropped |
+| Two machines write one worktree | Single-writer lease with epoch; stale epoch refused |
+| A prompt in a node's target content asks the central to do something | Content is data: no free-text parsing, approvals gate every machine change |
+| Node offline mid-task | The session is parked at its last `event` seq; the ticket waits (`subject_wait` on `node:<name>`); no automatic move of a live session. The user chooses: wait, move to the server (replica move), or fail. Default: wait |
+| Central unreachable | Nodes keep their sessions running (their omp is local). Events go to a local outbox (`nodes.outbox.max_bytes`, 256 MiB); on reconnect the node replays from the central's last ack. Merge slots and board update wait for the central; a node session can only write to its replica, never merge |
+| Clock skew | Ordering uses `seq`, not time. Times are display only |
+| Disk full on a node | `load` reports free disk; placement skips a node under 5 GiB free |
+
+## 11. Migration
+
+- No node enrolled means the node registry is empty and the placement function returns the central for every spawn:
+  today's behaviour, byte for byte in the session host path.
+- The protocol ships as `caps.nodes = 1` in `hello`; overlordd without the feature never opens an uplink.
+- The database gets three tables (`nodes`, `node_keys`, `replica_leases`) in a forward migration; no existing table
+  changes.
+- Snapshot and bundle formats are versioned in their manifest, so a later format needs no flag day.
+
+## 12. Smallest first slice
+
+Proves the whole loop with one node and one remote session, one command. Scope:
+
+1. `overlord node enroll` and `overlord node run` for one node (the laptop), enrollment and the Ed25519 challenge.
+2. The `hello` and `load` frames, shown in the panel as a node row.
+3. `spawn` of one omp session on the node in one replica folder (no git movement yet), `send` of one message, `event`
+   stream back to the board, `stop`.
+4. Acceptance: the node session appears as a row with the node badge, answers a message sent from the central, and its
+   events arrive in order after a dropped connection (replayed from the last ack).
+
+Not in the slice: approvals, replica leases, snapshots, moving sessions, placement beyond an explicit target, the
+Homebrew flow (its approval is the first follow-up).
+
+## 13. Testing
+
+Unit tests only, as AGENTS.md requires: the protocol round-trips and rejects unknown majors; placement is a pure table
+test; the lease and epoch rules are pure; the outbox replay is driven by an in-process fake node (`overlord-testkit`
+pattern). No real network, no spawned omp in tests: `Exec` and `Processes` are scripted, as the existing `fake.rs`
+backends do.
+
+## 14. Questions for the owner
+
+Answered by the owner on 2026-12-11: [decisions.md](decisions.md), "Decided by the owner".

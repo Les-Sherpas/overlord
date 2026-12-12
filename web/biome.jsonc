@@ -1,0 +1,80 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.8/schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": { "includes": ["**", "!src/routeTree.gen.ts"] },
+  "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2, "lineWidth": 100 },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      // The root's `preset: all` also turns on Solid, Qwik and React Native rules that a React 19
+      // app fails by construction (`noReactSpecificProps`, `useSolidForComponent`, …) and
+      // `useImportExtensions`, which Vite resolves without an extension. The complexity and size
+      // rules are the ones this tree is held to: what a function split is measured by.
+      "complexity": {
+        "noExcessiveCognitiveComplexity": "on",
+        "noExcessiveLinesPerFunction": "on",
+        "useMaxParams": "on"
+      },
+      // A dropped promise loses its rejection; `void` says the drop is meant.
+      "nursery": { "noFloatingPromises": "on", "noMisusedPromises": "on" },
+      "preset": "recommended",
+      "style": {
+        "noExcessiveLinesPerFile": "on",
+        // A value picked by a condition is a ternary; banning it forces a mutable `let`.
+        "noTernary": "off"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["src/lib/fuzzy.ts"],
+      "linter": { "rules": { "style": { "noNonNullAssertion": "off" } } }
+    },
+    {
+      "includes": ["src/components/ui/**"],
+      "linter": {
+        "rules": {
+          "a11y": {
+            "noLabelWithoutControl": "off",
+            "useFocusableInteractive": "off",
+            "useKeyWithClickEvents": "off",
+            "useSemanticElements": "off"
+          },
+          // Vendored shadcn primitives keep upstream's shape; the size rules measure our own code.
+          "complexity": { "noExcessiveLinesPerFunction": "off" },
+          "correctness": { "useExhaustiveDependencies": "off" },
+          "style": {
+            "noExcessiveLinesPerFile": "off",
+            "noInlineStyles": "off",
+            "useGlobalThis": "off"
+          },
+          "suspicious": {
+            "noArrayIndexKey": "off",
+            "noDocumentCookie": "off",
+            "noDoubleEquals": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/index.css"],
+      "linter": {
+        "rules": {
+          // The reduced-motion block must beat every utility and animation class it overrides.
+          "complexity": { "noImportantStyles": "off" }
+        }
+      }
+    },
+    {
+      "includes": ["**/*.test.ts", "**/*.test.tsx"],
+      "linter": {
+        "rules": {
+          // A describe() callback holds its cases; its length is the suite's, not one function's.
+          "complexity": { "noExcessiveLinesPerFunction": "off" }
+        }
+      }
+    }
+  ],
+  "css": { "parser": { "tailwindDirectives": true } },
+  "assist": { "enabled": true, "actions": { "source": { "organizeImports": "on" } } }
+}

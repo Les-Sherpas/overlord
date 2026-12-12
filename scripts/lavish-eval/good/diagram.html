@@ -1,0 +1,30 @@
+<!doctype html>
+<html data-theme="overlord">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Request flow</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5.5.19/daisyui.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5.5.19/themes.css">
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.2.4/dist/index.global.js"></script>
+</head>
+<body class="bg-base-200 text-base-content min-h-screen p-4">
+<main class="mx-auto flex max-w-3xl flex-col gap-4">
+  <h1 class="text-2xl font-bold">How a message travels</h1>
+  <svg viewBox="0 0 320 80" class="w-full max-w-md" role="img" aria-label="Request flow: client, API, database">
+    <rect x="4" y="20" width="80" height="40" style="fill: var(--color-base-200); stroke: var(--color-base-content)"/>
+    <text x="44" y="45" text-anchor="middle" class="text-xs" style="fill: var(--color-base-content)">Client</text>
+    <path d="M84 40h36" style="stroke: var(--color-base-content)"/>
+    <rect x="120" y="20" width="80" height="40" style="fill: var(--color-base-200); stroke: var(--color-base-content)"/>
+    <text x="160" y="45" text-anchor="middle" class="text-xs" style="fill: var(--color-base-content)">API</text>
+    <path d="M200 40h36" style="stroke: var(--color-base-content)"/>
+    <rect x="236" y="20" width="80" height="40" style="fill: var(--color-base-200); stroke: var(--color-base-content)"/>
+    <text x="276" y="45" text-anchor="middle" class="text-xs" style="fill: var(--color-base-content)">Database</text>
+  </svg>
+  <div class="mockup-code w-full overflow-x-auto">
+    <pre data-prefix="1"><code>POST /api/sessions/Ann/prompt</code></pre>
+    <pre data-prefix="2"><code>200 {"queued": true}</code></pre>
+  </div>
+</main>
+</body>
+</html>

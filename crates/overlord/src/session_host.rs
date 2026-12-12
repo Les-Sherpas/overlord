@@ -1,0 +1,473 @@
+//! Where overlord's sessions run, as the swarm sees it: the `SessionHost` seam and its types, `RpcHost` (that seam over
+//! the session host's backend: one session, one contained `omp --mode rpc-ui` process, addressed by name) and the
+//! agent a host runs for a pane.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use overlord_core::Error;
+use overlord_db::Db;
+use rusqlite::OptionalExtension as _;
+
+use crate::rpc::agent_commands::AgentCommand;
+use crate::rpc::backend::{Backend, BoxFuture};
+use crate::session_files::session::SessionModel;
+use overlord_node_proto::session::{SessionStatus, SpawnSpec};
+
+/// The program label a session's pane records (persisted): a session-host-owned rpc child, which runs omp.
+pub const PROGRAM: &str = "overlord";
+
+/// The session a host reports for a pane: `{kind: "path", value: "…"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PaneSession {
+    pub kind: Option<String>,
+    pub value: Option<String>,
+}
+
+/// One session's home as the host reports it, addressed by the session's name.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SessionPane {
+    pub pane_id: String,
+    /// `agent` while its child runs; `None` between starts.
+    pub session: Option<String>,
+    /// The session file its child runs, or none.
+    pub env_session: Option<PaneSession>,
+    /// `working`, `idle` or `blocked` (an unanswered ask); `None` before the child's first state.
+    pub status: Option<String>,
+    pub home_id: Option<String>,
+    /// Where its agent runs, as the host last recorded it (its home, or where a `move_session` took it).
+    pub cwd: Option<String>,
+}
+
+/// A process a host shows in a pane's foreground.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ForegroundProcess {
+    pub name: String,
+    pub pid: u32,
+    pub argv: Option<Vec<String>>,
+    /// Its working directory, when the host reports one.
+    pub cwd: Option<String>,
+}
+
+/// A new top-level home for one agent: the handle to start it on, and the home that holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Home {
+    pub pane: String,
+    pub home: String,
+}
+
+/// What to start a session on.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Launch {
+    pub model: Option<String>,
+    /// Session file to resume, the same conversation continued.
+    pub restore: Option<String>,
+    /// Extra environment for the session process.
+    pub env: BTreeMap<String, String>,
+    /// The file appended to the system prompt (`--append-system-prompt`), passed on every start, a restore included:
+    /// The agent rebuilds its system prompt from its flags at each start, so the common prompt and the profile both
+    /// survive compaction and relaunch. One file: the agent keeps only the last value of the flag.
+    pub append_system_prompt: Vec<String>,
+    /// Extra omp config overlays (`--config`), loaded after Overlord's own: the A/B treatment's skill filter.
+    pub config: Vec<String>,
+    /// Plugin folders omp loads (`--plugin-dir`): the dev folders of `plugins.dev_dirs`.
+    pub plugin_dirs: Vec<String>,
+    /// The directory the session runs in; `None` keeps the one its home was opened in.
+    pub cwd: Option<String>,
+}
+
+/// The session file a host reports for a pane, or `None`.
+pub fn pane_session(p: Option<&SessionPane>) -> Option<String> {
+    let s = p?.env_session.as_ref()?;
+    if s.kind.as_deref() == Some("path") {
+        s.value.clone()
+    } else {
+        None
+    }
+}
+
+/// Each method is one host request: `status` and the label reads read; `start`, `prompt`, `stop`, renames act.
+pub trait SessionHost: Send + Sync + std::fmt::Debug {
+    /// A new top-level home for one session, labelled `label`, its process to run in `cwd`; `agent` is its name.
+    fn open_home<'a>(
+        &'a self,
+        cwd: &'a str,
+        label: &'a str,
+        session: &'a str,
+    ) -> BoxFuture<'a, Home>;
+    /// Start the session of `pane` as its own supervised process.
+    fn start<'a>(&'a self, pane: &'a str, launch: &'a Launch) -> BoxFuture<'a, ()>;
+    /// Stop the session of `pane` and close its home; the host's error message, or `None`.
+    fn stop<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>>;
+    /// Submit `text` to the session of `pane`.
+    fn prompt<'a>(&'a self, pane: &'a str, text: &'a str) -> BoxFuture<'a, ()>;
+    /// The pane, or `None` when the host knows no such home.
+    fn status<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionPane>>;
+    /// The session file the pane's session runs on, or `None`.
+    fn session_path(&self, pane: Option<&SessionPane>) -> Option<String>;
+    fn foreground<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Vec<ForegroundProcess>>;
+    /// True when the pane is a workspace's main session's.
+    fn is_main<'a>(&'a self, pane: &'a SessionPane) -> BoxFuture<'a, bool>;
+    /// home id → label.
+    fn homes(&self) -> BoxFuture<'_, BTreeMap<String, String>>;
+    /// Switch the agent running in `pane` to `want` in place, without restarting it.
+    fn switch_model<'a>(&'a self, pane: &'a str, want: &'a SessionModel) -> BoxFuture<'a, ()>;
+    /// The `provider/id` the agent of `pane` runs now, or `None` when the host cannot tell.
+    fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>> {
+        let _ = pane;
+        Box::pin(async move { Ok(None) })
+    }
+    /// Move the settled agent of `pane` to a new session in place; the new session file. Refused mid-turn.
+    fn fresh_session<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, String>;
+    /// Move the settled agent of `pane` into `dir` in place (the agent's `/move`, confirmed); the cwd read back.
+    /// Refused mid-turn, and by a host that cannot move one.
+    fn move_session<'a>(&'a self, pane: &'a str, dir: &'a str) -> BoxFuture<'a, String> {
+        let _ = dir;
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "{pane}: this host cannot move a session"
+            )))
+        })
+    }
+}
+
+/// The session's status word: `blocked` while it holds a form, then `idle` or `working` from the agent's own settled
+/// state; nothing before its first `get_state` answered.
+pub fn status_word(status: Option<&SessionStatus>) -> Option<&'static str> {
+    let status = status?;
+    if status.asking {
+        return Some("blocked");
+    }
+    status
+        .settled
+        .map(|settled| if settled { "idle" } else { "working" })
+}
+
+/// `SessionHost` over the session host's backend: the session's name is its handle.
+pub struct RpcHost {
+    backend: Arc<dyn Backend>,
+    db: Arc<Mutex<Db>>,
+    /// cwd and label per session this process opened; empty in a verb that only knows the name.
+    opened: Mutex<BTreeMap<String, (String, String)>>,
+}
+
+impl std::fmt::Debug for RpcHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RpcHost")
+            .field("backend", &self.backend)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RpcHost {
+    /// The host over `backend`; `db` answers `is_main`.
+    pub fn new(backend: Arc<dyn Backend>, db: Arc<Mutex<Db>>) -> RpcHost {
+        RpcHost {
+            backend,
+            db,
+            opened: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn opened(&self, pane: &str) -> Option<(String, String)> {
+        self.opened
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(pane)
+            .cloned()
+    }
+}
+
+impl SessionHost for RpcHost {
+    fn open_home<'a>(
+        &'a self,
+        cwd: &'a str,
+        label: &'a str,
+        session: &'a str,
+    ) -> BoxFuture<'a, Home> {
+        Box::pin(async move {
+            self.backend.home(session, cwd, label).await?;
+            self.opened
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(session.to_owned(), (cwd.to_owned(), label.to_owned()));
+            Ok(Home {
+                pane: session.to_owned(),
+                home: session.to_owned(),
+            })
+        })
+    }
+
+    /// `None` cwd and label when neither the launch nor this process names them: the supervisor's own copy wins.
+    fn start<'a>(&'a self, pane: &'a str, launch: &'a Launch) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let home = self.opened(pane);
+            let model = launch.model.clone();
+            let spec = SpawnSpec {
+                session: pane.to_owned(),
+                append_system_prompt: launch.append_system_prompt.clone(),
+                config: launch.config.clone(),
+                plugin_dirs: launch.plugin_dirs.clone(),
+                cwd: launch
+                    .cwd
+                    .clone()
+                    .or_else(|| home.as_ref().map(|(cwd, _)| cwd.clone())),
+                env: launch.env.clone(),
+                label: home.map(|(_, label)| label),
+                model,
+                restore: launch.restore.clone(),
+            };
+            self.backend.start(&spec).await
+        })
+    }
+
+    fn stop<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>> {
+        self.backend.stop(pane)
+    }
+
+    fn prompt<'a>(&'a self, pane: &'a str, text: &'a str) -> BoxFuture<'a, ()> {
+        self.backend.prompt(pane, text, None, &[])
+    }
+
+    fn status<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionPane>> {
+        Box::pin(async move {
+            let reply = self.backend.status(pane).await?;
+            if !reply.known {
+                return Ok(None);
+            }
+            let status = reply.status.as_ref();
+            Ok(Some(SessionPane {
+                pane_id: pane.to_owned(),
+                session: status.filter(|s| s.running).map(|_| PROGRAM.to_owned()),
+                env_session: status
+                    .and_then(|s| s.session.clone())
+                    .filter(|session| !session.is_empty())
+                    .map(|session| PaneSession {
+                        kind: Some("path".to_owned()),
+                        value: Some(session),
+                    }),
+                status: status_word(status).map(str::to_owned),
+                home_id: Some(pane.to_owned()),
+                cwd: status.and_then(|s| s.cwd.clone()),
+            }))
+        })
+    }
+
+    fn session_path(&self, pane: Option<&SessionPane>) -> Option<String> {
+        pane_session(pane)
+    }
+
+    fn foreground<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Vec<ForegroundProcess>> {
+        Box::pin(async move {
+            Ok(self
+                .backend
+                .foreground(pane)
+                .await?
+                .map(|proc| ForegroundProcess {
+                    name: PROGRAM.to_owned(),
+                    pid: proc.pid,
+                    argv: Some(proc.argv),
+                    cwd: None,
+                })
+                .into_iter()
+                .collect())
+        })
+    }
+
+    /// The db decides: a pane some workspace's main session runs in.
+    fn is_main<'a>(&'a self, pane: &'a SessionPane) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+            let found: Option<i64> = db
+                .conn()
+                .query_row(
+                    "SELECT 1 AS one FROM sessions WHERE main=1 AND pane=?1 LIMIT 1",
+                    [&pane.pane_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(Error::from)?;
+            Ok(found.is_some())
+        })
+    }
+
+    fn homes(&self) -> BoxFuture<'_, BTreeMap<String, String>> {
+        self.backend.homes()
+    }
+
+    /// The agent's `get_state`: the model the child runs, `provider/id`.
+    fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let state = self.backend.command(pane, &AgentCommand::GetState).await?;
+            let model = state.get("model");
+            let part = |k: &str| model.and_then(|m| m.get(k)).and_then(|v| v.as_str());
+            Ok(part("provider")
+                .zip(part("id"))
+                .map(|(provider, id)| format!("{provider}/{id}")))
+        })
+    }
+
+    /// The agent's `set_model` on the running child: same process, same turn, the session records the new model.
+    fn switch_model<'a>(&'a self, pane: &'a str, want: &'a SessionModel) -> BoxFuture<'a, ()> {
+        self.backend
+            .set_model(pane, &want.model, want.thinking.as_deref())
+    }
+
+    /// The agent's `new_session` on the settled child: its next turn starts with nothing but its system prompt.
+    fn fresh_session<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, String> {
+        self.backend.fresh_session(pane)
+    }
+
+    fn move_session<'a>(&'a self, pane: &'a str, dir: &'a str) -> BoxFuture<'a, String> {
+        self.backend.move_session(pane, dir)
+    }
+}
+
+/// The agent running in a home, as the host's foreground list shows it: what relaunching a session reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentProcess {
+    pub pid: u32,
+    pub argv: Vec<String>,
+    /// The directory it runs in; `None` when the host does not say.
+    pub cwd: Option<String>,
+}
+
+/// The agent in the pane's foreground, with its argv and cwd; `None` when none runs there.
+pub async fn agent_pid(host: &dyn SessionHost, pane: &str) -> Result<Option<AgentProcess>, Error> {
+    Ok(host
+        .foreground(pane)
+        .await?
+        .into_iter()
+        .find(|p| p.name == PROGRAM)
+        .map(|p| AgentProcess {
+            pid: p.pid,
+            argv: p.argv.unwrap_or_default(),
+            cwd: p.cwd,
+        }))
+}
+
+/// The `--model` an agent argv names, or `None`.
+pub fn argv_model(argv: &[String]) -> Option<String> {
+    let at = argv.iter().position(|a| a == "--model")?;
+    argv.get(at + 1).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    //! New tests (the TS module has none of its own): the status word, the pane mapping, `is_main`, `agent_pid` and
+    //! `argv_model`, over the fake session host.
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
+
+    use std::sync::{Arc, Mutex};
+
+    use super::{
+        Launch, PaneSession, RpcHost, SessionHost, SessionPane, agent_pid, argv_model,
+        pane_session, status_word,
+    };
+    use crate::rpc::fake::{FakeHost, FakeRpc};
+    use overlord_node_proto::session::SessionStatus;
+
+    fn status(asking: bool, settled: Option<bool>) -> SessionStatus {
+        SessionStatus {
+            running: true,
+            ready: true,
+            session: None,
+            settled,
+            pid: Some(1),
+            argv: Vec::new(),
+            asking,
+            cwd: None,
+            context: None,
+            compacting: false,
+            composer_predictions: false,
+        }
+    }
+
+    #[test]
+    fn the_status_word_is_blocked_then_idle_or_working_then_nothing() {
+        assert_eq!(
+            status_word(Some(&status(true, Some(true)))),
+            Some("blocked")
+        );
+        assert_eq!(status_word(Some(&status(false, Some(true)))), Some("idle"));
+        assert_eq!(
+            status_word(Some(&status(false, Some(false)))),
+            Some("working")
+        );
+        assert_eq!(status_word(Some(&status(false, None))), None);
+        assert_eq!(status_word(None), None);
+    }
+
+    #[test]
+    fn argv_model_reads_the_flag() {
+        let argv: Vec<String> = ["agent", "--model", "p/m", "--no-ui"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(argv_model(&argv).as_deref(), Some("p/m"));
+        assert_eq!(argv_model(&argv[..2]), None);
+        let pane = SessionPane {
+            env_session: Some(PaneSession {
+                kind: Some("path".into()),
+                value: Some("/s.jsonl".into()),
+            }),
+            ..SessionPane::default()
+        };
+        assert_eq!(pane_session(Some(&pane)).as_deref(), Some("/s.jsonl"));
+        assert_eq!(pane_session(None), None);
+    }
+
+    #[tokio::test]
+    async fn rpc_host_maps_the_hosts_answers_and_the_db_names_the_main() {
+        let rpc = Arc::new(Mutex::new(FakeRpc::new()));
+        let db = overlord_db::testdb();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 1, 1);
+                 INSERT INTO sessions (workspace, name, profile, main, pane, created_ts)
+                   VALUES ('/w', 'Lead', 'lead', 1, 'w:p0', 1);",
+            )
+            .unwrap();
+        let host = RpcHost::new(
+            Arc::new(FakeHost::of(Arc::clone(&rpc))),
+            Arc::new(Mutex::new(db)),
+        );
+        assert_eq!(host.status("A").await.unwrap(), None);
+        let home = host.open_home("/w/a", "a home", "A").await.unwrap();
+        assert_eq!((home.pane.as_str(), home.home.as_str()), ("A", "A"));
+        let pane = host.status("A").await.unwrap().unwrap();
+        assert_eq!(pane.session, None);
+        assert_eq!(pane.status, None);
+        host.start(
+            "A",
+            &Launch {
+                model: Some("p/m".into()),
+                ..Launch::default()
+            },
+        )
+        .await
+        .unwrap();
+        let spec = rpc.lock().unwrap().specs[0].clone();
+        assert_eq!(spec["cwd"], "/w/a");
+        assert_eq!(spec["label"], "a home");
+        let pane = host.status("A").await.unwrap().unwrap();
+        assert_eq!(pane.session.as_deref(), Some(super::PROGRAM));
+        assert_eq!(pane.status.as_deref(), Some("idle"));
+        assert_eq!(
+            host.session_path(Some(&pane)).as_deref(),
+            Some("/s/A.jsonl")
+        );
+        let proc = agent_pid(&host, "A").await.unwrap().unwrap();
+        assert_eq!(argv_model(&proc.argv).as_deref(), Some("p/m"));
+        assert!(!host.is_main(&pane).await.unwrap());
+        let main_session = SessionPane {
+            pane_id: "w:p0".into(),
+            ..SessionPane::default()
+        };
+        assert!(host.is_main(&main_session).await.unwrap());
+    }
+}

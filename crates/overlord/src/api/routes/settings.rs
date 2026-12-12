@@ -1,0 +1,615 @@
+//! The settings page as API operations: every row `overlord config get` builds, with
+//! its tab, whether it differs from its default and whether its `when` shows it; the writes `config set|unset` make
+//! (a row whose editor is another verb runs that verb for the user's session alone); the catalog's models; the allowlists'
+//! chats (Vigie's); and the sealed secrets, whose value is never answered nor recorded.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::sync::Arc;
+
+use axum::Extension;
+use axum::http::StatusCode;
+use overlord_core::http::encode_uri_component;
+use overlord_core::main_only::main_only;
+use overlord_core::{Env, Error};
+use overlord_db::Db;
+use serde_json::{Value, json};
+use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouterExt};
+use utoipa_axum::routes;
+
+use crate::api::extract::{Json, Path, Query, RawBody, decode};
+use crate::api::gate::{BodyCap, audited, read};
+use crate::api::http::{Params, param};
+use crate::api::routes::upgrade::upgrade_source;
+use crate::api::schema::{self, Project};
+use crate::api::setup::{CatalogFn, model_keys, no_tool_choice, read_catalog};
+use crate::api::{ApiError, BODY_MAX, Call, Principal, Reply, Shared, Target, Verbs, ok};
+use crate::config::row::{
+    AllowlistSource, Control, Section, SettingRow, TAB_META, is_changed, tab_of, visible_rows,
+};
+use crate::config::stored::UPGRADE_AUTO;
+use crate::config::{OwnVerb, Planned, Setting, Writer, plan_set, plan_unset, reread, settings};
+use crate::secrets::store::valid_name;
+use crate::secrets::{PutKind, Scope, SecretStore};
+use crate::store::sessions::main_name;
+use crate::store::workspaces::assert_workspace;
+use crate::vigie::client::{Request, Timeout};
+use crate::vigie::config;
+use crate::vigie::forward;
+use crate::vigie::merge::{health, health_row, in_workspace_row, merge, owned};
+
+/// How long one catalog read answers `GET /models`, in seconds.
+const MODELS_TTL: f64 = 60.0;
+
+/// What this group may be handed instead of its production default: TS's `fetchCatalog`. A row's own verb (TS
+/// `ownVerb`) runs through `ApiDeps::verbs`.
+#[derive(Default, Clone)]
+pub struct SettingsSeams {
+    pub fetch_catalog: Option<CatalogFn>,
+}
+
+impl fmt::Debug for SettingsSeams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SettingsSeams")
+            .field("fetch_catalog", &self.fetch_catalog.is_some())
+            .finish()
+    }
+}
+
+/// A row's own `overlord` verb, run in-process for the user's session.
+struct OwnVerbs<'a>(&'a dyn Verbs);
+
+impl OwnVerb for OwnVerbs<'_> {
+    fn run(&self, argv: &[String]) -> Result<(), Error> {
+        self.0.run(argv).map(|_| ())
+    }
+}
+
+/// A row as the API answers it: its tab, changed, visible (its id among `shown`); a sealed secret reads set or unset.
+fn api_row(row: &Setting, shown: &HashSet<String>) -> Result<SettingRow, Error> {
+    let tab = tab_of(row.section)
+        .ok_or_else(|| Error::internal(format!("section {} is on no tab", row.section.name())))?;
+    let mut shown_row = row.clone();
+    if let Some(sealed) = &row.sealed {
+        let word = if sealed.stored { "set" } else { "unset" };
+        shown_row.value = Some(word.to_owned());
+    }
+    Ok(SettingRow {
+        row: shown_row,
+        changed: is_changed(row),
+        tab,
+        visible: shown.contains(&row.id),
+    })
+}
+
+/// The kind of editor a row has, when its audit detail says something of it.
+fn control_kind(control: &Control) -> Option<&'static str> {
+    match control {
+        Control::Allowlist { .. } => Some("allowlist"),
+        Control::Prompt => Some("prompt"),
+        _ => None,
+    }
+}
+
+/// The ids `when` keeps among `rows`: the API holds no edit in flight.
+fn shown_ids(rows: &[Setting]) -> HashSet<String> {
+    visible_rows(rows, &BTreeMap::new())
+        .into_iter()
+        .map(|r| r.id.clone())
+        .collect()
+}
+
+/// A written row, re-read with every other so its `when` is judged against the values after the write.
+fn written(db: &Db, env: &Env, key: &str, row: &Setting) -> Result<SettingRow, Error> {
+    let mut rows: Vec<Setting> = settings(db, env, key)?
+        .into_iter()
+        .filter(|r| r.id != row.id)
+        .collect();
+    rows.push(row.clone());
+    api_row(row, &shown_ids(&rows))
+}
+
+/// `overlord config set`'s main gate: a main-only id is refused the bearer, a caller with no workspace identity, in
+/// its gate's words; the user's session passes as their panel did.
+fn main_gate(call: &Call, key: &str, id: &str) -> Result<(), Error> {
+    if let Some((_, does)) = main_only(id)
+        && !call.from_web_session()
+    {
+        let main = main_name(&call.deps.db(), key)?;
+        return Err(Error::refused(format!(
+            "only {main}, this workspace's main session, {does}: message it what should change"
+        )));
+    }
+    Ok(())
+}
+
+/// Who writes: a session as the user's panel did, its row's own verb run for it; the bearer as `api`.
+fn caller_of(call: &Call) -> Option<String> {
+    match &call.principal {
+        Some(Principal::Session { subject, .. }) => Some(format!("web:{subject}")),
+        _ => None,
+    }
+}
+
+/// Run one `config set|unset` write off the async workers, then answer the row. A row's own verb runs a whole verb (a
+/// session's model restarts the session): it runs with the db's guard dropped, and the row is read back after it.
+async fn write_setting<F>(
+    call: &Call,
+    key: String,
+    id: String,
+    reset: bool,
+    plan: F,
+) -> Result<(Setting, SettingRow), Error>
+where
+    F: FnOnce(&Db, &Env, &Writer<'_>) -> Result<Planned, Error> + Send + 'static,
+{
+    let session = caller_of(call);
+    let deps = Arc::clone(&call.deps);
+    tokio::task::spawn_blocking(move || {
+        let own = OwnVerbs(deps.verbs.as_ref());
+        let writer = match &session {
+            Some(caller) => Writer {
+                caller: Some(caller.as_str()),
+                own_verb: Some(&own),
+            },
+            None => Writer {
+                caller: Some("api"),
+                own_verb: None,
+            },
+        };
+        let db = deps.db();
+        let (row, db) = match plan(&db, &deps.env, &writer)? {
+            Planned::Written(row) => (*row, db),
+            Planned::OwnVerb(argv) => {
+                drop(db);
+                own.run(&argv)?;
+                let db = deps.db();
+                (reread(&db, &deps.env, &key, &id, reset)?, db)
+            }
+        };
+        let answer = written(&db, &deps.env, &key, &row)?;
+        Ok((row, answer))
+    })
+    .await
+    .map_err(Error::internal)?
+}
+
+fn setting_target(params: Params<'_>) -> String {
+    param(params, "id").to_owned()
+}
+
+fn secret_target(params: Params<'_>) -> String {
+    format!("{}/{}", param(params, "scope"), param(params, "name"))
+}
+
+/// The `{scope}` parameter: a secret's scope ([`Scope`]).
+fn scope_of(scope: &str) -> Result<Scope, ApiError> {
+    Scope::parse(scope).ok_or_else(|| ApiError::Invalid(format!("no secret scope {scope}")))
+}
+
+/// A memoized read: its time and its answer.
+type Memo<T> = Arc<tokio::sync::Mutex<Option<(f64, T)>>>;
+
+/// The catalog's models, read at most once a [`MODELS_TTL`].
+#[derive(Clone, Default)]
+struct Models(Memo<(Vec<String>, Vec<String>)>);
+
+/// A setting's path.
+#[derive(Debug, serde::Deserialize)]
+struct SettingId {
+    id: String,
+}
+
+/// A secret's path.
+#[derive(Debug, serde::Deserialize)]
+struct SecretPath {
+    scope: String,
+    name: String,
+}
+
+pub fn router() -> OpenApiRouter<Shared> {
+    OpenApiRouter::new()
+        .routes(read().on(routes!(settings_read)))
+        .routes(read().on(routes!(models).layer(Extension(Models::default()))))
+        .routes(read().on(routes!(allowlist_read)))
+        .routes(
+            audited("setting.set", Target::Params(setting_target))
+                .cap(BodyCap::setting())
+                .on(routes!(setting_set)),
+        )
+        .routes(
+            audited("setting.remove", Target::Params(setting_target)).on(routes!(setting_remove)),
+        )
+        .routes(audited("setting.unset", Target::Params(setting_target)).on(routes!(setting_unset)))
+        .routes(
+            audited("secret.set", Target::Params(secret_target))
+                .cap(BodyCap::secret())
+                .on(routes!(secret_set)),
+        )
+        .routes(audited("secret.delete", Target::Params(secret_target)).on(routes!(secret_delete)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/settings",
+    tag = "settings",
+    params(Project),
+    responses(
+        (status = 200, description = "The tabs, the sections in drawing order, and every row of `overlord config get`; while Vigie is on, Vigie's rows (the Scouts section, its models and prompts), or none of them while Vigie does not answer, and `vigie.url` carrying Vigie's health: its note the scheduler, the outbox and the last scans, its warning the events stuck, a clock off by more than 60 s, or Vigie not answering", body = schema::Settings),
+        (status = 400, description = "The query does not fit", body = schema::Error),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 409, description = "No such workspace", body = schema::Error)
+    )
+)]
+async fn settings_read(
+    call: Call,
+    Query(Project { project }): Query<Project>,
+) -> Result<Reply, ApiError> {
+    let deps = Arc::clone(&call.deps);
+    let key = project.clone();
+    let rows = tokio::task::spawn_blocking(move || -> Result<Vec<SettingRow>, Error> {
+        let db = deps.db();
+        assert_workspace(&db, &key)?;
+        let rows = settings(&db, &deps.env, &key)?;
+        let shown = shown_ids(&rows);
+        rows.iter().map(|row| api_row(row, &shown)).collect()
+    })
+    .await
+    .map_err(Error::internal)??;
+    let rows = if config::enabled(&call.deps.env)? {
+        // Vigie down, or answering anything but its rows: the page shows Overlord's own (§12 D11).
+        let (vigie, found) = tokio::join!(
+            forward::send_as(&call, Request::get("/settings"), false),
+            health(&call.deps.env)
+        );
+        // Vigie not answering, refusing or not answering a list leaves the page Overlord's own; a list whose rows do
+        // not fit is an error answer.
+        let vigie = match vigie.ok().and_then(|answer| answer.json()) {
+            Some(rows @ Value::Array(_)) => Some(
+                serde_json::from_value::<Vec<SettingRow>>(rows).map_err(|why| {
+                    Error::refused(format!("Vigie answered what does not fit: {why}"))
+                })?,
+            ),
+            _ => None,
+        };
+        let mut rows = merge(rows, vigie, &project);
+        health_row(&mut rows, &found, call.now());
+        rows
+    } else {
+        rows
+    };
+    let tabs = TAB_META
+        .iter()
+        .map(|meta| schema::SettingsTab {
+            id: meta.tab,
+            groups: meta.groups.to_vec(),
+            label: meta.label.to_owned(),
+            lead: meta.lead.to_owned(),
+        })
+        .collect();
+    ok(schema::Settings {
+        rows,
+        sections: Section::ALL.to_vec(),
+        tabs,
+    })
+}
+
+#[utoipa::path(
+    get,
+    path = "/models",
+    tag = "settings",
+    responses(
+        (status = 200, description = "The catalog's models (`overlord config models`), `provider/id`, read at most once a minute", body = schema::Models),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 409, description = "The model catalog could not be read", body = schema::Error)
+    )
+)]
+async fn models(
+    call: Call,
+    Extension(Models(models)): Extension<Models>,
+) -> Result<Reply, ApiError> {
+    let at = call.now();
+    // Held across the read: a request arriving meanwhile waits for it rather than reading the catalog again.
+    let mut memo = models.lock().await;
+    if let Some((read_at, (list, strict))) = memo.as_ref()
+        && at - read_at < MODELS_TTL
+    {
+        return ok(schema::Models {
+            models: list.clone(),
+            no_tool_choice: strict.clone(),
+        });
+    }
+    // A failed read is not remembered: the next request reads the catalog again.
+    let seam = call.deps.seams.settings.fetch_catalog.as_ref();
+    let catalog = read_catalog(&call.deps.env, seam).await?;
+    let list = model_keys(&catalog);
+    let strict = no_tool_choice(&catalog);
+    *memo = Some((at, (list.clone(), strict.clone())));
+    ok(schema::Models {
+        models: list,
+        no_tool_choice: strict,
+    })
+}
+
+#[utoipa::path(
+    get,
+    path = "/settings/allowlists/{source}",
+    tag = "settings",
+    params(("source" = inline(AllowlistSource), Path)),
+    responses(
+        (status = 200, description = "The allowlist's chats by name, then the source's others, read at most once a minute; the user's session only", body = schema::Allowlist),
+        (status = 400, description = "The body, the path or the query does not fit", body = schema::Error),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 404, description = "Vigie has no such source", body = schema::Error),
+        (status = 409, description = "Not the user's session", body = schema::Error),
+        (status = 503, description = "Vigie is off or does not answer", body = schema::Error)
+    )
+)]
+async fn allowlist_read(call: Call, Path(name): Path<String>) -> Result<Reply, ApiError> {
+    // The names are private contacts: the bearer, any session's hand, gets the count `config get` shows and no more.
+    call.user_only("the allowlists' chat names show only in the user's signed-in browser")?;
+    let path = format!("/allowlists/{}", encode_uri_component(&name));
+    forward::send_as(&call, Request::get(&path), false)
+        .await?
+        .reply::<schema::Allowlist>()
+}
+
+/// A setting's body: a default prompt's override (`prompt.<id>`) may be as long as its text, any other setting's is
+/// held to the standard cap.
+fn value_of(id: &str, body: &[u8]) -> Result<String, ApiError> {
+    if !id.starts_with("prompt.") && body.len() > BODY_MAX {
+        return Err(ApiError::http(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("the body is larger than {BODY_MAX} bytes"),
+        ));
+    }
+    decode::<schema::ValueBody>(body).map(|body| body.value)
+}
+
+#[utoipa::path(
+    put,
+    path = "/settings/{id}",
+    tag = "settings",
+    params(("id" = String, Path, min_length = 1), Project),
+    request_body(content = schema::ValueBody),
+    responses(
+        (status = 200, description = "The row after `overlord config set`, or its own verb's write", body = SettingRow),
+        (status = 400, description = "The body, the path or the query does not fit", body = schema::Error),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 404, description = "The setting is Vigie's, and Vigie has no such setting", body = schema::Error),
+        (status = 409, description = "Refused, in the CLI's own words", body = schema::Error),
+        (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
+        (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error),
+        (status = 503, description = "The setting is Vigie's and Vigie is off or does not answer", body = schema::Error)
+    )
+)]
+async fn setting_set(
+    call: Call,
+    Query(Project { project }): Query<Project>,
+    Path(SettingId { id }): Path<SettingId>,
+    RawBody(body): RawBody,
+) -> Result<Reply, ApiError> {
+    let value = value_of(&id, &body)?;
+    main_gate(&call, &project, &id)?;
+    if id == UPGRADE_AUTO && value == "on" {
+        // Only the upgrade job installs a release and restarts overlord; a host that installs them itself never arms one.
+        upgrade_source(&call.deps).ensure_launchd("Upgrade automatically")?;
+    }
+    if owned(&id) {
+        assert_workspace(&call.deps.db(), &project)?;
+        let path = format!("/settings/{}", encode_uri_component(&id));
+        let request = Request {
+            body: Some(json!({ "value": value }).to_string()),
+            ..Request::new("PUT", &path, Timeout::Mutation)
+        };
+        let forwarded = forward::send_as(&call, request, false).await?;
+        if !forwarded.ok() {
+            return forwarded.into_reply();
+        }
+        let mut row = forwarded.answer::<SettingRow>()?;
+        in_workspace_row(&mut row, &project);
+        let detail = written_detail(row.row.secret, control_kind(&row.row.control), &value);
+        return Ok(ok(row)?.detail(detail));
+    }
+    let now = call.now();
+    let (key, wid, wvalue) = (project.clone(), id.clone(), value.clone());
+    let (row, answer) = write_setting(
+        &call,
+        project.clone(),
+        id.clone(),
+        false,
+        move |db, env, w| plan_set(db, env, &key, &wid, &wvalue, now, w),
+    )
+    .await?;
+    Ok(ok(answer)?.detail(written_detail(
+        row.secret,
+        control_kind(&row.control),
+        &value,
+    )))
+}
+
+/// What a write's audit row says of its value: nothing of a secret, added or removed of an allowlist's contact, the
+/// length of a prompt (the user's own writing), else the value.
+fn written_detail(secret: bool, control: Option<&str>, value: &str) -> String {
+    match control {
+        _ if secret => String::new(),
+        Some("allowlist") if value.trim().starts_with('-') => "removed one".to_owned(),
+        Some("allowlist") => "added one".to_owned(),
+        Some("prompt") => format!("{} bytes", value.len()),
+        _ => value.to_owned(),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/settings/{id}/remove",
+    tag = "settings",
+    params(("id" = String, Path, min_length = 1), Project),
+    responses(
+        (status = 200, description = "The row's own `remove` verb ran (a listed scout: turned off first when it is on); the row is gone", body = schema::SettingRemoved),
+        (status = 400, description = "The body, the path or the query does not fit", body = schema::Error),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 409, description = "Refused, in the CLI's own words", body = schema::Error),
+        (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
+        (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error),
+        (status = 503, description = "Vigie is off or does not answer", body = schema::Error)
+    )
+)]
+async fn setting_remove(
+    call: Call,
+    Query(Project { project }): Query<Project>,
+    Path(SettingId { id }): Path<SettingId>,
+) -> Result<Reply, ApiError> {
+    // A secret's remove has its own route (`DELETE /secrets/...`); only a listed scout is removed here.
+    let Some(source) = id.strip_prefix("scout.source.") else {
+        return Err(Error::refused(format!(
+            "{id} is not removed here: only a listed scout (scout.source.*) is"
+        ))
+        .into());
+    };
+    main_gate(&call, &project, &id)?;
+    assert_workspace(&call.deps.db(), &project)?;
+    if !call.from_web_session() {
+        return Err(Error::refused(format!(
+            "{id} is removed by its own verb: overlord scout remove --project {project} --source {source}"
+        ))
+        .into());
+    }
+    let path = format!("/settings/{}/remove", encode_uri_component(&id));
+    let request = Request::new("POST", &path, Timeout::Mutation);
+    forward::send_as(&call, request, false)
+        .await?
+        .reply::<schema::SettingRemoved>()
+}
+
+#[utoipa::path(
+    delete,
+    path = "/settings/{id}",
+    tag = "settings",
+    params(("id" = String, Path, min_length = 1), Project),
+    responses(
+        (status = 200, description = "The row with its default back, as `overlord config unset` leaves it", body = SettingRow),
+        (status = 400, description = "The body, the path or the query does not fit", body = schema::Error),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 404, description = "The setting is Vigie's, and Vigie has no such setting", body = schema::Error),
+        (status = 409, description = "Refused, in the CLI's own words", body = schema::Error),
+        (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error),
+        (status = 503, description = "The setting is Vigie's and Vigie is off or does not answer", body = schema::Error)
+    )
+)]
+async fn setting_unset(
+    call: Call,
+    Query(Project { project }): Query<Project>,
+    Path(SettingId { id }): Path<SettingId>,
+) -> Result<Reply, ApiError> {
+    main_gate(&call, &project, &id)?;
+    if owned(&id) {
+        assert_workspace(&call.deps.db(), &project)?;
+        let path = format!("/settings/{}", encode_uri_component(&id));
+        let request = Request::new("DELETE", &path, Timeout::Mutation);
+        let forwarded = forward::send_as(&call, request, false).await?;
+        if !forwarded.ok() {
+            return forwarded.into_reply();
+        }
+        let mut row = forwarded.answer::<SettingRow>()?;
+        in_workspace_row(&mut row, &project);
+        return ok(row);
+    }
+    let now = call.now();
+    let (key, wid) = (project.clone(), id.clone());
+    let (_, answer) = write_setting(
+        &call,
+        project.clone(),
+        id.clone(),
+        true,
+        move |db, env, w| plan_unset(db, env, &key, &wid, now, w),
+    )
+    .await?;
+    ok(answer)
+}
+
+#[utoipa::path(
+    put,
+    path = "/secrets/{scope}/{name}",
+    tag = "settings",
+    params(
+        ("scope" = inline(Scope), Path),
+        ("name" = String, Path, min_length = 1)
+    ),
+    request_body(content = schema::ValueBody),
+    responses(
+        (status = 200, description = "The value is sealed and stored, as `overlord secret set` stores it; it is never answered", body = schema::SecretState),
+        (status = 400, description = "The body, the path or the query does not fit", body = schema::Error),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 409, description = "Refused, in the CLI's own words", body = schema::Error),
+        (status = 413, description = "The body is larger than 128 KiB", body = schema::Error),
+        (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
+    )
+)]
+async fn secret_set(
+    call: Call,
+    Path(SecretPath { scope, name }): Path<SecretPath>,
+    Json(schema::ValueBody { value }): Json<schema::ValueBody>,
+) -> Result<Reply, ApiError> {
+    let scope = scope_of(&scope)?;
+    let now = call.now();
+    let deps = Arc::clone(&call.deps);
+    let stored = name.clone();
+    tokio::task::spawn_blocking(move || {
+        let db = deps.db();
+        SecretStore::new(&db, &deps.env)
+            .put(scope, &stored, &value, now, PutKind::Set, false)
+            .map(|_| ())
+    })
+    .await
+    .map_err(Error::internal)??;
+    let answer = ok(schema::SecretState {
+        scope,
+        name: name.clone(),
+        set: true,
+    })?;
+    Ok(answer.detail(format!("{}/{name}", scope.name())))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/secrets/{scope}/{name}",
+    tag = "settings",
+    params(
+        ("scope" = inline(Scope), Path),
+        ("name" = String, Path, min_length = 1)
+    ),
+    responses(
+        (status = 200, description = "The secret is deleted; its history stays", body = schema::SecretState),
+        (status = 400, description = "The body, the path or the query does not fit", body = schema::Error),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 404, description = "The secret is not stored", body = schema::Error),
+        (status = 409, description = "Refused, in the CLI's own words", body = schema::Error),
+        (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
+    )
+)]
+async fn secret_delete(
+    call: Call,
+    Path(SecretPath { scope, name }): Path<SecretPath>,
+) -> Result<Reply, ApiError> {
+    let scope = scope_of(&scope)?;
+    valid_name(&name)?;
+    let gone = {
+        let db = call.deps.db();
+        SecretStore::new(&db, &call.deps.env).remove(scope, &name, call.now())?
+    };
+    if !gone {
+        return Err(Error::NotFound(format!("{}/{name} not set", scope.name())).into());
+    }
+    let answer = ok(schema::SecretState {
+        scope,
+        name: name.clone(),
+        set: false,
+    })?;
+    Ok(answer.detail(format!("{}/{name}", scope.name())))
+}

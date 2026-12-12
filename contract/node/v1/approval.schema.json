@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ApprovalBody",
+  "description": "`approval`: a machine change a node's session wants to make, shown to the user before anything runs.",
+  "type": "object",
+  "properties": {
+    "request": {
+      "description": "The node's id for the request, named by `approve`, `deny` and `op` `run`.",
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "command": {
+      "description": "The exact command line.",
+      "type": "string"
+    },
+    "script_sha256": {
+      "description": "The digest of the script the command fetches and runs, when it does.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Sha256"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "why": {
+      "description": "Why, for the user.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request",
+    "session",
+    "command",
+    "why"
+  ],
+  "$defs": {
+    "Sha256": {
+      "description": "A SHA-256 digest: 64 lowercase hexadecimal digits.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

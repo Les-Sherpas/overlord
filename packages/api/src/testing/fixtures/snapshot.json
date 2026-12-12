@@ -1,0 +1,742 @@
+{
+  "asks": [
+    {
+      "session": "Ann",
+      "created": "2027-01-15T08:00:10Z",
+      "html": "<form><p>Ship it?</p><label><input type=\"radio\" name=\"go\" value=\"yes\" checked> Yes</label><label><input type=\"radio\" name=\"go\" value=\"no\"> No</label></form>",
+      "id": 1,
+      "call": null
+    }
+  ],
+  "coordinators": false,
+  "researchers": false,
+  "sections": {
+    "roles": true,
+    "pins": true,
+    "idle": true,
+    "todos": true,
+    "progress": true
+  },
+  "vigie": true,
+  "crons": [
+    {
+      "name": "scout-scan:slack",
+      "schedule": "0 * * * *",
+      "action": "scout.scan",
+      "args": {
+        "source": "slack"
+      },
+      "enabled": true,
+      "created": "2027-01-15T08:00:00Z",
+      "updated": "2027-01-15T08:00:00Z",
+      "last_run": null,
+      "last_status": null,
+      "next_run": null
+    }
+  ],
+  "interval": 3000,
+  "main_now": null,
+  "status": {
+    "workspace": "/test/workspace",
+    "main": "Lead",
+    "main_pane": "p0",
+    "main_bound": false,
+    "pins": [
+      {
+        "cmd": null,
+        "created": "2027-01-15T08:00:07Z",
+        "done": null,
+        "evidence": null,
+        "expires": null,
+        "id": "H",
+        "kind": "note",
+        "level": "NONE",
+        "links": [],
+        "path": null,
+        "source": null,
+        "text": "",
+        "until": {
+          "kind": "ticket",
+          "ref": "fix-login"
+        },
+        "updated": "2027-01-15T08:00:07Z",
+        "title": "Freeze deploys until Friday",
+        "keep_kind": null,
+        "resolved_by": null
+      },
+      {
+        "cmd": "overlord upgrade",
+        "created": "2027-01-15T08:00:00Z",
+        "done": null,
+        "evidence": null,
+        "expires": null,
+        "id": "J",
+        "kind": "note",
+        "level": "NONE",
+        "links": [],
+        "path": null,
+        "source": "upgrade",
+        "text": "",
+        "until": null,
+        "updated": "2027-01-15T08:00:00Z",
+        "title": "Upgrade to 1.2.0",
+        "keep_kind": null,
+        "resolved_by": null
+      },
+      {
+        "cmd": null,
+        "created": "2027-01-15T08:00:07Z",
+        "done": null,
+        "evidence": null,
+        "expires": "2027-01-22T08:00:07Z",
+        "id": "K",
+        "kind": "doc",
+        "level": "NONE",
+        "links": [],
+        "path": "/tmp/ws/reports/merge-queue-review.md",
+        "source": null,
+        "text": "",
+        "until": null,
+        "updated": "2027-01-15T08:00:07Z",
+        "title": "Merge queue review",
+        "keep_kind": null,
+        "resolved_by": null
+      }
+    ],
+    "sessions": [
+      {
+        "name": "Ann",
+        "profile": "worker",
+        "instance": null,
+        "pane": "p1",
+        "home": null,
+        "tab": "t1",
+        "idle": false,
+        "joined": null,
+        "bound": false,
+        "agent": "overlord",
+        "status": "working",
+        "pane_gone": false
+      },
+      {
+        "name": "Bob",
+        "profile": "worker",
+        "instance": null,
+        "pane": "p2",
+        "home": null,
+        "tab": "t2",
+        "idle": false,
+        "joined": null,
+        "bound": false,
+        "agent": "overlord",
+        "status": "idle",
+        "pane_gone": false
+      },
+      {
+        "name": "Cy",
+        "profile": "worker",
+        "instance": null,
+        "pane": "p3",
+        "home": null,
+        "tab": "t3",
+        "idle": true,
+        "joined": null,
+        "bound": false,
+        "agent": "overlord",
+        "status": "idle",
+        "pane_gone": false
+      },
+      {
+        "name": "Rex",
+        "profile": "reviewer",
+        "instance": "r1",
+        "pane": null,
+        "home": null,
+        "slot": "r1",
+        "state": "idle",
+        "reviewing": null,
+        "idle_since": "1970-01-01T00:00:00Z",
+        "bound": false,
+        "agent": null,
+        "status": null,
+        "pane_gone": true,
+        "model": null,
+        "last_activity": null,
+        "held_minutes": null
+      }
+    ],
+    "scouts": [
+      {
+        "source": "slack",
+        "next_scan": "2026-11-25T23:00:00Z",
+        "run": {
+          "at": null,
+          "detail": null,
+          "phase": "never"
+        },
+        "scan_start_ts": null,
+        "scan_end_ts": null
+      }
+    ],
+    "merge_slots": [],
+    "merge_trains": [],
+    "auto_merge": "no",
+    "auto_merge_change": null,
+    "watchers": {
+      "model": "mimic/claude-sonnet-5-5:low",
+      "enabled": true,
+      "interval": 30
+    },
+    "pins_done": []
+  },
+  "table": {
+    "workspace": {
+      "key": "/test/workspace",
+      "name": null,
+      "main": "Lead",
+      "main_pane": "p0",
+      "model": null,
+      "home": null,
+      "cwd": null,
+      "created": "2027-01-15T08:00:00Z",
+      "updated": "2027-01-15T08:00:00Z"
+    },
+    "subjects": [
+      {
+        "slug": "fix-login",
+        "id": "B",
+        "title": "Fix the login redirect",
+        "body": "",
+        "session": "Ann",
+        "pane": "p1",
+        "home": null,
+        "tab": "t1",
+        "level": "NONE",
+        "repo": null,
+        "worktree": null,
+        "branch": null,
+        "created": "2027-01-15T08:00:00Z",
+        "closed": null,
+        "waiting": {
+          "kind": "unknown",
+          "text": "Waiting on: unknown",
+          "detail": "Nothing overlord holds explains it: no queue, wait, ask, pin, CI run or merge slot. Ask Ann where it stands."
+        },
+        "watcher": {
+          "state": {
+            "updated_at": "2027-01-15T08:00:00Z",
+            "current_status": "implementing",
+            "previous_status": "researching",
+            "summary": "Read the router and reproduced the bounce; the fix is in the guard.",
+            "progress": 0.42,
+            "confidence": {
+              "value": 0.8,
+              "reason": "The turns name the file and the failing test."
+            },
+            "remaining": "the review, the rebase and the merge",
+            "remaining_minutes": 35
+          },
+          "last_ok": "2027-01-15T07:59:40Z",
+          "error": null,
+          "stale": false,
+          "held": false
+        },
+        "links": [
+          {
+            "link": 11,
+            "repo": "les-sherpas/overlord",
+            "base": "main",
+            "branch": "fix/login-redirect",
+            "pr": 1077,
+            "url": "https://github.com/les-sherpas/overlord/pull/1077",
+            "state": "open",
+            "merge_sha": null,
+            "slot": 88,
+            "slot_state": "called",
+            "review": "approved (6df827f)",
+            "checks": {
+              "head": "6df827ff",
+              "pass": 11,
+              "pending": 1,
+              "fail": [
+                {
+                  "name": "linux-rust",
+                  "url": "https://ci.example/repos/1/pipeline/412",
+                  "step": "linux-rust/test",
+                  "log": "thread 'login::redirect' panicked at src/login.rs:42:5:\nassertion failed: guard ran before the cookie"
+                }
+              ],
+              "ignored": 2
+            }
+          }
+        ],
+        "all_merged": false
+      },
+      {
+        "slug": "docs-sweep",
+        "id": "C",
+        "title": "Sweep the README",
+        "body": "",
+        "session": null,
+        "pane": null,
+        "home": null,
+        "tab": null,
+        "level": "NONE",
+        "repo": null,
+        "worktree": null,
+        "branch": null,
+        "created": "2027-01-15T08:00:01Z",
+        "closed": null,
+        "waiting": {
+          "kind": "unassigned",
+          "text": "Not given to a session yet",
+          "detail": "Nobody holds it yet: it waits to be handed to a session."
+        },
+        "links": [],
+        "all_merged": false
+      },
+      {
+        "slug": "cache-bust",
+        "id": "D",
+        "title": "Bust the asset cache",
+        "body": "",
+        "session": "Bob",
+        "pane": "p2",
+        "home": null,
+        "tab": "t2",
+        "level": "NONE",
+        "repo": null,
+        "worktree": null,
+        "branch": null,
+        "created": "2027-01-15T08:00:02Z",
+        "closed": null,
+        "waiting": {
+          "kind": "review_waiting",
+          "text": "Waiting for a reviewer · #12",
+          "detail": "#12's review waits for a free pool reviewer."
+        },
+        "watcher": {
+          "state": {
+            "updated_at": "2027-01-15T08:00:00Z",
+            "current_status": "testing",
+            "previous_status": "implementing",
+            "summary": "Cleared the stale keys; one test still fails.",
+            "progress": 0.7,
+            "confidence": {
+              "value": 0.8,
+              "reason": "The turns name the file and the failing test."
+            },
+            "remaining": "the review, the rebase and the merge",
+            "remaining_minutes": 35
+          },
+          "last_ok": "2027-01-15T07:40:00Z",
+          "error": "the model run failed (exit 2): 429 overloaded",
+          "stale": true,
+          "held": false
+        },
+        "links": [
+          {
+            "link": 12,
+            "repo": "les-sherpas/overlord",
+            "base": "main",
+            "branch": "fix/cache-bust",
+            "pr": null,
+            "url": null,
+            "state": "pending",
+            "merge_sha": null,
+            "slot": null,
+            "slot_state": null,
+            "review": null,
+            "checks": {
+              "head": null,
+              "pass": 0,
+              "pending": 0,
+              "fail": [],
+              "ignored": 0
+            }
+          }
+        ],
+        "all_merged": false
+      },
+      {
+        "slug": "tidy-logs",
+        "id": "G",
+        "title": "Tidy the log rotation",
+        "body": "",
+        "session": "Cy",
+        "pane": "p3",
+        "home": null,
+        "tab": "t3",
+        "level": "NONE",
+        "repo": null,
+        "worktree": null,
+        "branch": null,
+        "created": "2027-01-15T07:00:00Z",
+        "closed": "2027-01-15T08:00:06Z",
+        "watcher": {
+          "state": null,
+          "last_ok": null,
+          "error": null,
+          "stale": false,
+          "held": false
+        },
+        "links": [
+          {
+            "link": 13,
+            "repo": "les-sherpas/overlord",
+            "base": "main",
+            "branch": "chore/tidy-logs",
+            "pr": 1076,
+            "url": "https://github.com/les-sherpas/overlord/pull/1076",
+            "state": "merged",
+            "merge_sha": "9a1b2c3d",
+            "slot": null,
+            "slot_state": null,
+            "review": null,
+            "checks": {
+              "head": "9a1b2c3d",
+              "pass": 14,
+              "pending": 0,
+              "fail": [],
+              "ignored": 2
+            }
+          }
+        ],
+        "all_merged": true
+      }
+    ],
+    "sessions": [
+      {
+        "name": "Ann",
+        "profile": "worker",
+        "main": false,
+        "pane": "p1",
+        "home": null,
+        "tab": "t1",
+        "brief": "/b/ann.md",
+        "model": null,
+        "joined": null,
+        "last_activity": null,
+        "retired": null,
+        "open_subjects": "fix-login",
+        "idle": false,
+        "idle_since": null,
+        "scale_in": false,
+        "fallback": null
+      },
+      {
+        "name": "Bob",
+        "profile": "worker",
+        "main": false,
+        "pane": "p2",
+        "home": null,
+        "tab": "t2",
+        "brief": "/b/bob.md",
+        "model": null,
+        "joined": null,
+        "last_activity": null,
+        "retired": null,
+        "open_subjects": "cache-bust",
+        "idle": false,
+        "idle_since": null,
+        "scale_in": false,
+        "fallback": null
+      },
+      {
+        "name": "Cy",
+        "profile": "worker",
+        "main": false,
+        "pane": "p3",
+        "home": null,
+        "tab": "t3",
+        "brief": "/b/cy.md",
+        "model": null,
+        "joined": null,
+        "last_activity": null,
+        "retired": null,
+        "open_subjects": "",
+        "idle": true,
+        "idle_since": "2027-01-15T08:00:00Z",
+        "scale_in": false,
+        "fallback": null
+      }
+    ]
+  },
+  "todos": [
+    {
+      "id": "F",
+      "title": "Answer billing thread",
+      "text": "Answer the Slack thread about billing",
+      "source": "slack",
+      "sources": [],
+      "subjects": [],
+      "state": "new",
+      "level": "NONE",
+      "postponed_until": null,
+      "note": "",
+      "recorded_by": null,
+      "created_ts": 1800000005,
+      "state_ts": 1800000005,
+      "seen_ts": null,
+      "band": "needs",
+      "unseen": true,
+      "channel": "slack",
+      "cited_ts": null,
+      "followups": [],
+      "commitment": null,
+      "due_ts": null
+    },
+    {
+      "id": "E",
+      "title": "Renew the domain",
+      "text": "Renew the domain before it lapses",
+      "source": "scout",
+      "sources": [],
+      "subjects": [],
+      "state": "new",
+      "level": "NONE",
+      "postponed_until": null,
+      "note": "",
+      "recorded_by": null,
+      "created_ts": 1800000004,
+      "state_ts": 1800000004,
+      "seen_ts": null,
+      "band": "needs",
+      "unseen": true,
+      "channel": "scout",
+      "cited_ts": null,
+      "followups": [],
+      "commitment": null,
+      "due_ts": null
+    }
+  ],
+  "usage_reset": "absolute",
+  "vocab": {
+    "workspace": {
+      "one": "workspace",
+      "many": "workspaces"
+    },
+    "main-session": {
+      "one": "lead",
+      "many": "leads"
+    },
+    "session": {
+      "one": "agent",
+      "many": "agents"
+    },
+    "ticket": {
+      "one": "task",
+      "many": "tasks"
+    },
+    "todo": {
+      "one": "todo",
+      "many": "todos"
+    },
+    "scout": {
+      "one": "scout",
+      "many": "scouts"
+    },
+    "reviewer": {
+      "one": "reviewer",
+      "many": "reviewers"
+    },
+    "supervisor": {
+      "one": "supervisor",
+      "many": "supervisors"
+    },
+    "pin": {
+      "one": "pin",
+      "many": "pins"
+    },
+    "pinned": {
+      "one": "pinned",
+      "many": "pinned"
+    },
+    "special-roles": {
+      "one": "role & job",
+      "many": "roles & jobs"
+    },
+    "idle": {
+      "one": "idle",
+      "many": "idle"
+    },
+    "scan": {
+      "one": "scan",
+      "many": "scans"
+    },
+    "pass": {
+      "one": "pass",
+      "many": "passes"
+    },
+    "state.ticket.open": {
+      "one": "open",
+      "many": "open"
+    },
+    "state.ticket.done": {
+      "one": "done",
+      "many": "done"
+    },
+    "state.live.working": {
+      "one": "working",
+      "many": "working"
+    },
+    "state.live.idle": {
+      "one": "idle",
+      "many": "idle"
+    },
+    "state.live.gone": {
+      "one": "gone",
+      "many": "gone"
+    },
+    "state.live.between": {
+      "one": "waiting",
+      "many": "waiting"
+    },
+    "state.todo.new": {
+      "one": "not started",
+      "many": "not started"
+    },
+    "state.todo.postponed": {
+      "one": "postponed",
+      "many": "postponed"
+    },
+    "state.todo.in_progress": {
+      "one": "in progress",
+      "many": "in progress"
+    },
+    "state.todo.done": {
+      "one": "done",
+      "many": "done"
+    },
+    "state.todo.stale": {
+      "one": "stale",
+      "many": "stale"
+    },
+    "state.todo.ask": {
+      "one": "ask",
+      "many": "ask"
+    },
+    "state.todo.error": {
+      "one": "error",
+      "many": "error"
+    },
+    "state.todo.cancelled": {
+      "one": "cancelled",
+      "many": "cancelled"
+    },
+    "state.todo.noise": {
+      "one": "noise",
+      "many": "noise"
+    },
+    "menu.todo.noise": {
+      "one": "Noise",
+      "many": "Noise"
+    },
+    "menu.todo.done": {
+      "one": "Done",
+      "many": "Done"
+    },
+    "menu.todo.stale": {
+      "one": "Stale",
+      "many": "Stale"
+    },
+    "menu.todo.cancelled": {
+      "one": "Cancelled",
+      "many": "Cancelled"
+    },
+    "menu.todo.in_progress": {
+      "one": "In progress",
+      "many": "In progress"
+    },
+    "menu.todo.ask": {
+      "one": "Needs an answer",
+      "many": "Needs an answer"
+    },
+    "menu.todo.error": {
+      "one": "Error",
+      "many": "Error"
+    },
+    "alert.stalled": {
+      "one": "stalled on",
+      "many": "stalled on"
+    },
+    "alert.stuck": {
+      "one": "stuck on",
+      "many": "stuck on"
+    },
+    "alert.pane-gone": {
+      "one": "pane gone",
+      "many": "pane gone"
+    },
+    "alert.no-turn": {
+      "one": "never started",
+      "many": "never started"
+    },
+    "now.asking": {
+      "one": "waiting on you",
+      "many": "waiting on you"
+    },
+    "when.today": {
+      "one": "today",
+      "many": "today"
+    },
+    "when.yesterday": {
+      "one": "yesterday",
+      "many": "yesterday"
+    },
+    "when.week": {
+      "one": "last week",
+      "many": "last week"
+    },
+    "when.month": {
+      "one": "last month",
+      "many": "last month"
+    },
+    "when.quarter": {
+      "one": "last quarter",
+      "many": "last quarter"
+    },
+    "when.year": {
+      "one": "last year",
+      "many": "last year"
+    },
+    "when.older": {
+      "one": "older",
+      "many": "older"
+    },
+    "group.working": {
+      "one": "working",
+      "many": "working"
+    },
+    "group.review": {
+      "one": "in review",
+      "many": "in review"
+    },
+    "group.merging": {
+      "one": "merging",
+      "many": "merging"
+    },
+    "group.shipping": {
+      "one": "shipping",
+      "many": "shipping"
+    },
+    "group.live": {
+      "one": "live",
+      "many": "live"
+    },
+    "group.idle": {
+      "one": "idle",
+      "many": "idle"
+    },
+    "time.in": {
+      "one": "in",
+      "many": "in"
+    },
+    "time.now": {
+      "one": "now",
+      "many": "now"
+    }
+  },
+  "dismissed": [],
+  "host_alerts": []
+}

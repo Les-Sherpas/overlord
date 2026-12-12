@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "command": "upgrade",
+  "ok": false,
+  "error": {
+    "code": "PLUGIN_NOT_INSTALLED",
+    "message": "Plugin \"ours@m\" is not installed"
+  }
+}

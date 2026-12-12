@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EventBody",
+  "description": "`event`: what happened in a session on the node.",
+  "type": "object",
+  "properties": {
+    "session": {
+      "type": "string"
+    },
+    "seq": {
+      "description": "The session's event counter: in order, from 1; the central drops a `(node, session, seq)` it already took.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "event": {
+      "$ref": "#/$defs/SessionEvent"
+    }
+  },
+  "required": [
+    "session",
+    "seq",
+    "event"
+  ],
+  "$defs": {
+    "SessionEvent": {
+      "description": "What `event` reports.",
+      "oneOf": [
+        {
+          "description": "The session host's status of the session's child.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "status"
+            },
+            "status": {
+              "$ref": "#/$defs/SessionStatus"
+            }
+          },
+          "required": [
+            "kind",
+            "status"
+          ]
+        },
+        {
+          "description": "One event of child `pid`'s agent (a message, a tool call, its progress), as the agent wrote it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "agent"
+            },
+            "pid": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "event": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "kind",
+            "pid",
+            "event"
+          ]
+        },
+        {
+          "description": "The agent withdrew form `request` of child `pid`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ask_withdrawn"
+            },
+            "pid": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "request": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "pid",
+            "request"
+          ]
+        }
+      ]
+    },
+    "SessionStatus": {
+      "description": "What the supervisor knows about one session's child.",
+      "type": "object",
+      "properties": {
+        "running": {
+          "type": "boolean"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "asking": {
+          "description": "The child holds a form (`ask`) nobody answered yet: its status word reads `blocked` then.",
+          "type": "boolean"
+        },
+        "cwd": {
+          "description": "Where its agent runs (`home`, or the spec's `cwd`); `None` before either named one, and from a session host\nolder than the field.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "context": {
+          "description": "How much of the model's context window the session fills, as the agent's `get_state` last said; `None` when it\ncannot say (a fresh session, a model without a known window) and from a session host older than the field.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "compacting": {
+          "description": "The agent is compacting the session now (`get_state`'s `isCompacting`).",
+          "type": "boolean",
+          "default": false
+        },
+        "composer_predictions": {
+          "description": "The child's `ready` frame said `supportsComposerPredictions`: it takes the composer-prediction commands. Stock\nomp does not, and a session host older than the field never says it.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "running",
+        "ready",
+        "argv",
+        "asking"
+      ]
+    },
+    "ContextUsage": {
+      "description": "`get_state`'s `contextUsage`: what the session holds against the model's window.",
+      "type": "object",
+      "properties": {
+        "tokens": {
+          "description": "Tokens in context now; `None` right after a compaction, until the next turn measures it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "contextWindow": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "percent": {
+          "description": "0 to 100 and beyond when over the window.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "contextWindow",
+        "percent"
+      ]
+    }
+  }
+}

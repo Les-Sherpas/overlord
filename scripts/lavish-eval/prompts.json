@@ -1,0 +1,102 @@
+[
+  {
+    "id": "comparison-queue-backends",
+    "playbooks": ["comparison"],
+    "prompt": "Compare three ways to run a job queue for a small web service: Postgres with SKIP LOCKED, Redis streams, and SQS. Cover setup effort, delivery guarantees, cost at 50 jobs per second, and what breaks first under load. Recommend one."
+  },
+  {
+    "id": "table-open-tickets",
+    "playbooks": ["table"],
+    "prompt": "Show these open tickets as a scannable table: billing-export (Ann, blocked on schema review, 3 days old), retry-backoff (Bob, in review, 1 day), invoice-pdf (Ann, working, 5 days), audit-log (Cy, waiting on CI, 2 days), sso-setup (Dee, working, 8 days, over its estimate). Make the stale and blocked ones obvious."
+  },
+  {
+    "id": "plan-database-migration",
+    "playbooks": ["plan"],
+    "prompt": "Explain the plan to move the orders table from a single Postgres instance to one partitioned by month: add the partitioned table, dual-write for a week, backfill 18 months of rows in batches, switch reads, drop the old table. Show the order of steps, what can be rolled back at each step, and the risks."
+  },
+  {
+    "id": "diagram-request-flow",
+    "playbooks": ["diagram"],
+    "prompt": "Draw how a chat message travels through a coding-agent service: the browser posts to the API, the API writes the message to the database and wakes the session's worker process, the worker calls the model provider, streams tokens back through the API's event stream to the browser. Label every hop."
+  },
+  {
+    "id": "code-retry-patch",
+    "playbooks": ["code"],
+    "prompt": "Show this patch for review. File client.ts, before: `const res = await fetch(url); return res.json();`. After: a loop of at most 3 attempts that retries on network errors and on 502, 503 and 504 with a delay of 200 ms doubled each attempt, never retries a 4xx, and throws the last error. Add a short note on what the change does not cover."
+  },
+  {
+    "id": "input-release-channel",
+    "playbooks": ["input"],
+    "prompt": "Ask me which release channel the next build ships to: stable (weekly, full test run), beta (daily, smoke tests only), or canary (every merge, no gate). Explain each in one line, let me pick one, and add an optional free-text note for conditions I want attached."
+  },
+  {
+    "id": "explanation-cache-incident",
+    "playbooks": ["explanation"],
+    "prompt": "Explain to someone who was not there why last Tuesday's checkout page was slow for 40 minutes: a deploy changed the cache key to include the user agent, the hit rate fell from 94% to 11%, the database hit its connection limit, and requests queued. Give the timeline, the cause, and the fix that shipped."
+  },
+  {
+    "id": "slides-quarterly-review",
+    "playbooks": ["slides"],
+    "prompt": "Make a five-slide quarterly review: shipped (billing export, SSO, audit log), numbers (p95 latency 480 ms down to 310 ms, weekly active teams 120 up to 175, incidents 7 down to 3), what slipped and why, the next quarter's three bets, and the asks."
+  },
+  {
+    "id": "design-merge-queue",
+    "playbooks": ["comparison", "input"],
+    "prompt": "I need to choose how pull requests are merged by a fleet of coding agents. Option A: each agent merges its own pull request when its checks are green. Option B: one merge queue serializes merges and rebases each head on the last. Option C: a human approves every merge. Show 3 alternatives with tradeoffs on throughput, conflicts and safety, and let me pick one and comment."
+  },
+  {
+    "id": "design-notice-routing",
+    "playbooks": ["comparison", "input"],
+    "prompt": "Design question: when an agent session finishes a task, who should be told? Alternative 1: only the main session, which relays. Alternative 2: the main session and the person, both at once. Alternative 3: the person only, with a digest every morning. Compare them on noise, latency and the risk of a missed failure, and let me choose."
+  },
+  {
+    "id": "design-brief-layout",
+    "playbooks": ["comparison", "input"],
+    "prompt": "Show 3 layouts for the daily brief page: one column of asks with pinned notes above, two columns with asks left and activity right, and a board with a column per ticket state. Describe what each is good at, the screen width it needs, and let me vote for one with a comment."
+  },
+  {
+    "id": "review-small-fix",
+    "playbooks": ["code", "explanation"],
+    "prompt": "Review a small pull request: it changes `if (items.length > 0)` to `if (items?.length)` in three places in cart.ts, fixes a crash when items is undefined, and adds one test that passes undefined. Show the diffs, say what is right about it, and list the one thing I should still check (the empty-array case reads differently)."
+  },
+  {
+    "id": "review-schema-migration",
+    "playbooks": ["code", "table"],
+    "prompt": "Review a migration pull request: it adds a NOT NULL column `region` to the 40-million-row users table with a default of 'eu', creates an index on (region, created_at) without CONCURRENTLY, and drops the unused column `legacy_flag`. Show the SQL, a table of each statement with its lock level and risk, and your recommendation."
+  },
+  {
+    "id": "review-large-refactor",
+    "playbooks": ["explanation", "diagram"],
+    "prompt": "Explain a large refactor pull request to a reviewer: 62 files, the payment module split from one 1,800-line file into a gateway interface, a Stripe adapter and a ledger, no behaviour change intended, 14 tests moved, 3 added. Show the before and after structure and where a reviewer should spend their time."
+  },
+  {
+    "id": "report-weekly-throughput",
+    "playbooks": ["table", "explanation"],
+    "prompt": "Write the weekly throughput report: 31 tickets opened, 27 closed, median time to merge 6.5 hours (last week 9 hours), 4 tickets blocked longer than two days, review wait the main delay at a median of 2.5 hours. Include a table by team (platform 12 closed, web 9, data 6) and three observations."
+  },
+  {
+    "id": "report-incident-postmortem",
+    "playbooks": ["explanation", "plan"],
+    "prompt": "Write an incident report: on Friday the notification worker retried a poison message forever, filled the disk with logs in 3 hours, and stopped delivering for 52 minutes. Detected by a customer report, not an alert. Give the timeline, root cause, what went well and badly, and 4 follow-ups with owners and dates."
+  },
+  {
+    "id": "report-eval-round",
+    "playbooks": ["table", "diagram"],
+    "prompt": "Report an evaluation round of a prompt change: 60 cases, 2 runs each. Baseline passes 71 of 120, the change passes 86 of 120. By category: delegation 18 to 24 of 30, escalation 20 to 22 of 30, formatting 33 to 40 of 60. Two cases regressed. Show the numbers, a simple chart of baseline against change, and the regressed cases."
+  },
+  {
+    "id": "triage-todos",
+    "playbooks": ["input", "table"],
+    "prompt": "Make a triage form for 6 inbox todos: update the TLS certificate (expires in 9 days), reply to the vendor invoice question, fix the flaky checkout test, review the data-retention policy draft, rotate the staging API key, answer the customer about SSO. For each, let me choose Do now, Later, or Drop, and add a comment box per item and one Submit."
+  },
+  {
+    "id": "triage-stalled-tickets",
+    "playbooks": ["input", "table"],
+    "prompt": "Make a form to decide what to do with 5 stalled tickets: sso-setup (no activity for 4 days, last note says waiting on IT), audit-log (CI red for two days), invoice-pdf (agent stopped, asked a question nobody answered), retry-backoff (waiting for a reviewer), billing-export (blocked on schema review). For each: Nudge, Reassign, Close, or Leave. One Submit sends all answers."
+  },
+  {
+    "id": "triage-failed-checks",
+    "playbooks": ["input", "table"],
+    "prompt": "Make a triage form for 4 pull requests whose checks failed overnight: web-1042 (lint error in a generated file), api-877 (one flaky integration test, passed on rerun elsewhere), data-310 (migration test times out after 10 minutes), infra-55 (build cache miss, build took 40 minutes). For each: Rerun, Fix, Escalate, or Ignore, with a reason field. One Submit sends the whole form."
+  }
+]
