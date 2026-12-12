@@ -55,6 +55,7 @@ fn working() -> SessionStatus {
         context: None,
         compacting: false,
         composer_predictions: false,
+        failed: None,
     }
 }
 
@@ -72,6 +73,7 @@ fn stopped() -> SessionStatus {
         context: None,
         compacting: false,
         composer_predictions: false,
+        failed: None,
     }
 }
 

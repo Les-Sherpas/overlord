@@ -413,6 +413,7 @@ fn running() -> SessionStatus {
         context: None,
         compacting: false,
         composer_predictions: false,
+        failed: None,
     }
 }
 

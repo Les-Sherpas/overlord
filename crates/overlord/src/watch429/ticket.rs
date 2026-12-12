@@ -154,22 +154,23 @@ pub fn open_ticket(db: &Db, workspace: &str) -> Result<Option<OpenTicket>, Error
         .optional()?)
 }
 
-/// What a 429 ticket's dispatch sends.
+/// What a 429 ticket's dispatch sends: to a fresh session the dispatch spawns on `model`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TicketDispatch {
-    pub to: String,
+    pub model: String,
     pub slug: String,
     pub title: String,
     pub body: String,
 }
 
-/// What the watch asks of the swarm: the agent's enabled catalog, a session spawned on a model, a ticket dispatched.
-/// The real one is `pass::SwarmHost` (`set_model`'s live catalog, `spawn_session`, `dispatch`).
+/// What the watch asks of the swarm: the agent's enabled catalog, a ticket's dispatch checked, a ticket dispatched. The
+/// real one is `pass::SwarmHost` (`set_model`'s live catalog, `validate_dispatch`, `dispatch`).
 pub trait WatchHost: Send + Sync + std::fmt::Debug {
     fn catalog(&self) -> BoxFuture<'_, Catalog>;
-    /// The spawned session's name.
-    fn spawn<'a>(&'a self, key: &'a str, model: &'a str) -> BoxFuture<'a, String>;
-    fn dispatch<'a>(&'a self, key: &'a str, d: &'a TicketDispatch) -> BoxFuture<'a, ()>;
+    /// The refusal the dispatch of `d` would meet before it spawns anything (a workspace that names no repository).
+    fn check(&self, key: &str, d: &TicketDispatch) -> Result<(), Error>;
+    /// Dispatch `d` to a session it spawns on `d.model`; that session's name. A failed dispatch leaves no session.
+    fn dispatch<'a>(&'a self, key: &'a str, d: &'a TicketDispatch) -> BoxFuture<'a, String>;
 }
 
 /// The ticket's slug: the minute, then the account in eight characters. A mimic account is `mimic:<key>`; an episode
@@ -236,29 +237,26 @@ pub(crate) fn tell_main(key: &str, tag: &str, subject: &str, body: &str) {
     );
 }
 
-/// The episode's ticket: the model checked against the agent's catalog, a session spawned on it, the dispatch and the
-/// episode settled (the main session's notice logged, quiet). Returns the slug. An error leaves the episode pending;
-/// the session spawned for a failed dispatch is retired by it, and the next try spawns another.
+/// The episode's ticket: the dispatch checked, the model checked against the agent's catalog, the ticket dispatched to
+/// a session spawned on it, and the episode settled (the main session's notice logged, quiet). Returns the slug. An
+/// error leaves the episode pending, and nothing spawned: the dispatch is checked before the catalog read (an `omp`
+/// process) and the spawn (an agent), so a refusal that holds every minute (a workspace with no repository) costs
+/// neither.
 pub async fn launch(deps: &LaunchDeps<'_>, e: &Episode, mac: &MacState) -> Result<String, Error> {
-    validate_model(MODEL, &deps.host.catalog().await?)?;
     let slug = slug_of(e, deps.now)?;
     let body = {
         let db = lock(deps.db);
         ticket_body(e, mac, &vocabulary(&db, deps.key)?)?
     };
-    // Spawned last, right before its dispatch: the dispatch retires it when it fails, so no session is left idle.
-    let to = deps.host.spawn(deps.key, MODEL).await?;
-    deps.host
-        .dispatch(
-            deps.key,
-            &TicketDispatch {
-                body,
-                slug: slug.clone(),
-                title: format!("Why Anthropic refused {} with 429", account_words(e)),
-                to: to.clone(),
-            },
-        )
-        .await?;
+    let ticket = TicketDispatch {
+        model: MODEL.to_owned(),
+        body,
+        slug: slug.clone(),
+        title: format!("Why Anthropic refused {} with 429", account_words(e)),
+    };
+    deps.host.check(deps.key, &ticket)?;
+    validate_model(MODEL, &deps.host.catalog().await?)?;
+    let to = deps.host.dispatch(deps.key, &ticket).await?;
     settle(&lock(deps.db), e.id, &slug, deps.now)?;
     tell_main(
         deps.key,
