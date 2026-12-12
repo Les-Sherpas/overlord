@@ -19,7 +19,7 @@ use overlord_node_proto::{
     NodeId, SendBody, SendMessage, decode,
 };
 
-use super::{LOAD_STALE, Links};
+use super::{ANSWER_MAX_BYTES, HANDSHAKES_MAX, LOAD_STALE, Links};
 use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
 use crate::node::registry::revoke;
@@ -251,6 +251,84 @@ async fn each_frame_is_taken_once_by_seq_and_an_id_taken_with_another_seq_is_a_r
     );
     again.send("n5", 5, Body::Load(load()));
     assert_eq!(again.ack().await, 5);
+}
+
+/// A hello an earlier connection left ahead of frames that never came (the link dropped), then a node that restarted
+/// and numbers again from the central's ack: its frame of that seq is taken, not dropped as taken already.
+#[tokio::test]
+async fn a_hello_left_ahead_by_a_dropped_connection_never_swallows_a_restarted_node_s_frame() {
+    let (central, identity) = central();
+    let (mut node, _) = NodeEnd::answer(central.connect(), &identity).await;
+    for seq in 1..=9 {
+        node.send(&format!("a{seq}"), seq, Body::Load(load()));
+        assert_eq!(node.ack().await, seq);
+    }
+    // The node held 10 to 20 and sent its hello 21 first; the link drops before 10 arrives.
+    node.send("a21", 21, Body::Hello(hello(vec![MAJOR])));
+    assert_eq!(node.ack().await, 9);
+    drop(node);
+    let (mut node, first) = NodeEnd::answer(central.connect(), &identity).await;
+    assert_eq!(first.body, Body::Ack(AckBody { through: 9 }));
+    let mut restarted = load();
+    restarted.queue_len = 21;
+    for seq in 10..=21 {
+        let body = if seq == 21 {
+            Body::Load(restarted.clone())
+        } else {
+            Body::Load(load())
+        };
+        node.send(&format!("b{seq}"), seq, body);
+        assert_eq!(node.ack().await, seq);
+    }
+    assert_eq!(central.links.live()[0].load.as_ref().unwrap().queue_len, 21);
+}
+
+#[tokio::test]
+async fn an_answer_too_long_or_naming_no_issued_id_is_refused_without_echoing_it() {
+    let (central, identity) = central();
+    let mut wire = central.connect();
+    let offer: ChallengeOffer = serde_json::from_str(&wire.rx.recv().await.unwrap()).unwrap();
+    let mut answer = identity.answer(&offer.challenge);
+    answer.node = NodeId("x".repeat(ANSWER_MAX_BYTES));
+    wire.send(serde_json::to_string(&answer).unwrap());
+    let refused = decode(&wire.rx.recv().await.unwrap()).unwrap();
+    assert!(
+        matches!(&refused.body, Body::Error(e) if e.code == ErrorCode::Malformed),
+        "{refused:?}"
+    );
+    assert_eq!(refused.node, NodeId(String::new()));
+    let mut wire = central.connect();
+    let offer: ChallengeOffer = serde_json::from_str(&wire.rx.recv().await.unwrap()).unwrap();
+    let mut answer = identity.answer(&offer.challenge);
+    answer.node = NodeId("nd_<script>".to_owned());
+    wire.send(serde_json::to_string(&answer).unwrap());
+    let refused = decode(&wire.rx.recv().await.unwrap()).unwrap();
+    assert!(
+        matches!(&refused.body, Body::Error(e) if e.code == ErrorCode::Unauthenticated),
+        "{refused:?}"
+    );
+    assert_eq!(refused.node, NodeId(String::new()), "the id is not echoed");
+}
+
+#[tokio::test]
+async fn connections_past_the_handshake_cap_are_closed_before_anything_is_read() {
+    let (central, identity) = central();
+    let mut waiting = Vec::new();
+    for _ in 0..HANDSHAKES_MAX {
+        let mut wire = central.connect();
+        wire.rx.recv().await.expect("a challenge");
+        waiting.push(wire);
+    }
+    let mut refused = central.connect();
+    assert_eq!(refused.rx.recv().await, None, "closed with no challenge");
+    // One that leaves frees its place.
+    let answered = waiting.pop().unwrap();
+    drop(answered);
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    let (_, first) = NodeEnd::answer(central.connect(), &identity).await;
+    assert_eq!(first.body, Body::Ack(AckBody { through: 0 }));
 }
 
 #[tokio::test]

@@ -14,6 +14,7 @@ use overlord_node_proto::enroll::{EnrollReply, EnrollRequest};
 use serde_json::json;
 
 use super::enroll;
+use super::link::MESSAGE_MAX_BYTES;
 use super::wire::axum_wire;
 use crate::api::Shared;
 
@@ -65,9 +66,13 @@ async fn enroll_node(State(deps): State<Shared>, body: Bytes) -> Response {
     }
 }
 
-/// A node's uplink: the challenge, then its frames ([`super::link::Links::serve`]).
+/// A node's uplink: the challenge, then its frames ([`super::link::Links::serve`]); a message or frame past
+/// [`MESSAGE_MAX_BYTES`] ends the connection before it is buffered.
 async fn uplink(State(deps): State<Shared>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.on_upgrade(move |socket| async move {
-        deps.nodes.serve(&deps.db, axum_wire(socket)).await;
-    })
+    upgrade
+        .max_message_size(MESSAGE_MAX_BYTES)
+        .max_frame_size(MESSAGE_MAX_BYTES)
+        .on_upgrade(move |socket| async move {
+            deps.nodes.serve(&deps.db, axum_wire(socket)).await;
+        })
 }

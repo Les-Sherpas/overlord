@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::daemon::write_private;
 
-/// What the identity file holds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What the identity file holds. No `Debug`: it holds the private key.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Stored {
     /// The central's base URL, as `node join` was given it (`https://central.tailnet.ts.net`).
     central: String,
@@ -32,12 +32,21 @@ struct Stored {
 }
 
 /// A node's enrolled identity.
-#[derive(Debug)]
 pub struct NodeIdentity {
     central: String,
     node: NodeId,
     key: Ed25519KeyPair,
     pkcs8: String,
+}
+
+/// The central and the node, never the key.
+impl std::fmt::Debug for NodeIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeIdentity")
+            .field("central", &self.central)
+            .field("node", &self.node)
+            .finish_non_exhaustive()
+    }
 }
 
 impl NodeIdentity {

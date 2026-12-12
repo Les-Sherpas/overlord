@@ -25,17 +25,26 @@ use overlord_node_proto::enroll::{Challenge, ChallengeAnswer, ChallengeOffer};
 use overlord_node_proto::{
     AckBody, Body, ErrorBody, ErrorCode, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId, decode,
 };
+use tokio::sync::Semaphore;
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::registry;
 use super::wire::Wire;
+use super::{enroll, registry};
 
 /// A node whose last `load` is older than this is offline: three heartbeats missed.
 pub const LOAD_STALE: Duration = Duration::from_secs(45);
 /// How long the central waits for a node's answer to its challenge.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+/// How many connections may wait in the challenge at once: past it, a new one is closed before anything is read, so
+/// clients that never answer cannot pile up on the central.
+pub const HANDSHAKES_MAX: usize = 16;
+/// The longest challenge answer the central reads: a node id and a signature fit well within it.
+pub const ANSWER_MAX_BYTES: usize = 1024;
 /// How many frame ids of a node the central remembers, to refuse one replayed with another `seq`.
 const RECENT_IDS: usize = 4096;
+/// The largest message the central reads on an uplink: a frame carries at most one agent event, which the agent's
+/// own rpc caps at 1 MiB, with room to spare.
+pub const MESSAGE_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 /// Which of a node's frames the central took: every one up to `through`, and those it took past it.
 #[derive(Debug, Default)]
@@ -120,6 +129,8 @@ pub struct Links {
     nodes: Mutex<BTreeMap<NodeId, NodeLink>>,
     clock: Arc<dyn Clock>,
     generations: Mutex<u64>,
+    /// The connections that have not answered their challenge yet.
+    handshakes: Semaphore,
 }
 
 impl fmt::Debug for Links {
@@ -156,6 +167,7 @@ impl Links {
             nodes: Mutex::new(BTreeMap::new()),
             clock,
             generations: Mutex::new(0),
+            handshakes: Semaphore::new(HANDSHAKES_MAX),
         })
     }
 
@@ -212,7 +224,14 @@ impl Links {
     }
 
     /// Run one node's connection `wire` to its end: the challenge, then every frame. `db` checks the node's answer.
+    /// Closed at once while [`HANDSHAKES_MAX`] others wait in their challenge.
     pub async fn serve(self: &Arc<Self>, db: &Mutex<Db>, mut wire: Wire) {
+        let Ok(handshake) = self.handshakes.try_acquire() else {
+            tracing::warn!(
+                "node uplink: {HANDSHAKES_MAX} connections wait in their challenge already: one more closed"
+            );
+            return;
+        };
         let Ok(bytes) = crate::digest::random_bytes(32) else {
             return;
         };
@@ -232,6 +251,7 @@ impl Links {
         let Some((node, name)) = self.check(db, &challenge, &text, &wire) else {
             return;
         };
+        drop(handshake);
         let generation = self.next_generation();
         {
             let mut nodes = self.nodes();
@@ -241,6 +261,10 @@ impl Links {
                 tx: wire.tx.clone(),
                 generation,
             });
+            // Only a `hello` goes ahead of frames still to come, and a connection's hello is its own: one an earlier
+            // connection left ahead is forgotten, so a node that restarted and numbers again from the ack reuses no
+            // `seq` the central would drop as taken.
+            link.taken.ahead.clear();
             let through = link.taken.through;
             self.send_on(link, &node, Body::Ack(AckBody { through }));
         }
@@ -277,6 +301,19 @@ impl Links {
             wire.send(serde_json::to_string(&frame).unwrap_or_default());
             None
         };
+        if text.len() > ANSWER_MAX_BYTES {
+            return refuse(
+                NodeId(String::new()),
+                refusal(
+                    ErrorCode::Malformed,
+                    None,
+                    format!(
+                        "a challenge answer of {} bytes: one is at most {ANSWER_MAX_BYTES}",
+                        text.len()
+                    ),
+                ),
+            );
+        }
         let answer: ChallengeAnswer = match serde_json::from_str(text) {
             Ok(answer) => answer,
             Err(e) => {
@@ -290,6 +327,16 @@ impl Links {
                 );
             }
         };
+        if !enroll::is_node_id(&answer.node.0) {
+            return refuse(
+                NodeId(String::new()),
+                refusal(
+                    ErrorCode::Unauthenticated,
+                    None,
+                    "not a node id the central issues (nd_ and 32 hexadecimal digits)",
+                ),
+            );
+        }
         if answer.v != MAJOR {
             return refuse(
                 answer.node,
