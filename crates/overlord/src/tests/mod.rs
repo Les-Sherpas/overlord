@@ -55,7 +55,7 @@ mod api_mcp_auth;
 mod api_memory;
 mod api_openapi;
 mod api_panel;
-mod api_rules;
+mod api_prompts;
 mod api_server;
 mod api_session;
 mod api_session_reads;

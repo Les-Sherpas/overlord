@@ -160,3 +160,7 @@ GET /api/tickets removed the required property `items/allOf[subschema #2]/pr_sta
 GET /api/snapshot removed the required property `allOf[#/components/schemas/PanelRead]/table/subjects/items/allOf[subschema #2]/pr_state` from the response with the `200` status
 GET /api/settings added the new `Marketplaces` enum value to the `sections/items` response property for the response status `200`
 GET /api/settings added the new `Marketplaces` enum value to the `tabs/items/groups/items` response property for the response status `200`
+GET /api/rules API path removed without deprecation
+GET /api/rules/{id} API path removed without deprecation
+PUT /api/rules/{id} API path removed without deprecation
+DELETE /api/rules/{id} API path removed without deprecation

@@ -515,3 +515,22 @@ pub async fn rebrief_after<T>(
     drop(fd);
     out
 }
+
+/// A prompt change, then the rebrief it owes, under the workspace's lock: the change's answer, and what the rebrief did
+/// or why it failed. The change stands either way (the Prompts & Roles study §15): a failed rebrief is named, never
+/// thrown, and the sessions it did not reach read the change at the next rebrief or their next start.
+pub async fn rebrief_after_write<T, E: From<Error>>(
+    s: &Swarm,
+    key: &str,
+    write: impl FnOnce(&overlord_db::Db) -> Result<T, E>,
+) -> Result<(T, Result<RebriefOut, Error>), E> {
+    let fd = open_lock_file(&rebrief_lock(key, s.state_dir()?.path()))?;
+    fd.lock().map_err(Error::from)?;
+    let written = write(&s.db());
+    let out = match written {
+        Ok(t) => Ok((t, rebrief_held(s, key, false).await)),
+        Err(e) => Err(e),
+    };
+    drop(fd);
+    out
+}

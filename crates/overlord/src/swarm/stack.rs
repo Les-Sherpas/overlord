@@ -23,12 +23,14 @@
 //! part's layer runs it for each role that reads the part ([`check_part_change`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 use overlord_core::Error;
 use overlord_core::prompt_doc::PromptDoc;
 use overlord_core::template::{Values, render, unknown_placeholders};
 use overlord_db::Db;
-use rusqlite::OptionalExtension as _;
+use regex::Regex;
+use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
 use crate::profile::{LEAD_PERSONALITY_PROMPT_ID, Profile};
@@ -36,6 +38,7 @@ use crate::swarm::brief::{PromptFields, prompt_values};
 use crate::swarm::parts::{
     COMMON, IDENTITY_RULE, Kind, MERGE, Part, Scope, effective_doc, effective_prose, part,
 };
+use crate::swarm::rules::digest;
 
 /// One part of a role's stack, and the rules of it this role does not read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +103,83 @@ pub fn role_stack(db: &Db, key: &str, role: Profile) -> Result<Vec<Include>, Err
         Some(json) => serde_json::from_str(&json)
             .map_err(|e| Error::internal(format!("role_stacks {key} {role}: {e}"))),
     }
+}
+
+/// The hash a set stack remembers of the shipped one it was set over.
+fn stack_hash(stack: &[Include]) -> Result<String, Error> {
+    Ok(digest(
+        &serde_json::to_string(stack).map_err(Error::internal)?,
+    ))
+}
+
+/// Whether workspace `key` set its own stack for `role`, and whether the shipped one changed since.
+pub fn stack_state(db: &Db, key: &str, role: Profile) -> Result<(bool, bool), Error> {
+    let row: Option<Option<String>> = db
+        .conn()
+        .query_row(
+            "SELECT base_hash FROM role_stacks WHERE workspace=? AND role=?",
+            [key, role.name()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let shipped = stack_hash(&shipped_stack(role))?;
+    Ok(match row {
+        None => (false, false),
+        Some(base) => (true, base.is_some_and(|b| b != shipped)),
+    })
+}
+
+/// Workspace `key`'s revision of `role`'s stack: its newest save, 0 before any.
+pub fn stack_revision(db: &Db, key: &str, role: Profile) -> Result<i64, Error> {
+    Ok(db.conn().query_row(
+        "SELECT coalesce(max(rev), 0) FROM role_stack_revisions WHERE workspace=? AND role=?",
+        [key, role.name()],
+        |r| r.get(0),
+    )?)
+}
+
+/// Set workspace `key`'s stack for `role` (`None`, or the shipped stack itself: the shipped one, no row) and append the
+/// revision holding it, in one transaction. Unchecked: the caller holds the stack to its invariants. The revision.
+pub fn save_stack(
+    db: &Db,
+    key: &str,
+    role: Profile,
+    stack: Option<&[Include]>,
+    by: &str,
+    now: f64,
+) -> Result<i64, Error> {
+    let shipped = shipped_stack(role);
+    let stack = stack.filter(|s| *s != shipped.as_slice());
+    let includes = stack
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(Error::internal)?;
+    let base = stack_hash(&shipped)?;
+    db.atomically(|| -> Result<i64, Error> {
+        let c = db.conn();
+        match &includes {
+            None => {
+                c.execute(
+                    "DELETE FROM role_stacks WHERE workspace=? AND role=?",
+                    [key, role.name()],
+                )?;
+            }
+            Some(json) => {
+                c.execute(
+                    "INSERT INTO role_stacks (workspace, role, includes, base_hash, set_ts) VALUES (?, ?, ?, ?, ?)
+                     ON CONFLICT (workspace, role) DO UPDATE SET includes=excluded.includes,
+                        base_hash=excluded.base_hash, set_ts=excluded.set_ts",
+                    params![key, role.name(), json, base, now],
+                )?;
+            }
+        }
+        let rev = stack_revision(db, key, role)? + 1;
+        c.execute(
+            "INSERT INTO role_stack_revisions (workspace, role, rev, includes, by, ts) VALUES (?, ?, ?, ?, ?, ?)",
+            params![key, role.name(), rev, includes, by, now],
+        )?;
+        Ok(rev)
+    })
 }
 
 /// One part of a stack as a session reads it: its rules this role switched off already left out.
@@ -167,18 +247,87 @@ fn check_with(
     stack: &[Include],
     candidate: Option<(&str, &Read)>,
 ) -> Result<(), Error> {
+    match problems_with(db, key, role, stack, candidate)?
+        .into_iter()
+        .find(Problem::blocks)
+    {
+        Some(p) => Err(Error::refused(p.detail)),
+        None => Ok(()),
+    }
+}
+
+/// What breaks, or may break, a role's stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProblemKind {
+    /// A template reads a value the stack's value set does not fill.
+    PlaceholderMissing,
+    /// Two parts of the stack give a rule the same id.
+    IdCollision,
+    /// A text cites a rule by id (``rule `gate` ``) that the stack does not read: a warning, never a refusal.
+    DanglingRef,
+    /// The stack's own shape: Common first and once, a part twice, another role's part, the role's own parts apart, a
+    /// switched-off rule the part lacks or that carries the session's identity, a part the workspace does not have.
+    Stack,
+    /// A template the engine does not render.
+    Template,
+}
+
+/// One problem of one role's stack, in words that name the part, the rule or the value.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Problem {
+    pub kind: ProblemKind,
+    pub role: Profile,
+    pub detail: String,
+}
+
+impl Problem {
+    /// Whether a write that brings it is refused: every kind but a dangling reference.
+    pub fn blocks(&self) -> bool {
+        self.kind != ProblemKind::DanglingRef
+    }
+}
+
+/// A rule cited by id in a prompt's text: ``rule `gate` ``.
+static RULE_REF: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"rule `([a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)?)`").unwrap_or_else(|_| unreachable!())
+});
+
+/// Every problem of `stack` as `role`'s in workspace `key`, in the order the checks meet them. A broken shape stops the
+/// checks at it; the parts' problems are each listed.
+pub fn stack_problems(
+    db: &Db,
+    key: &str,
+    role: Profile,
+    stack: &[Include],
+) -> Result<Vec<Problem>, Error> {
+    problems_with(db, key, role, stack, None)
+}
+
+fn problems_with(
+    db: &Db,
+    key: &str,
+    role: Profile,
+    stack: &[Include],
+    candidate: Option<(&str, &Read)>,
+) -> Result<Vec<Problem>, Error> {
+    let problem = |kind: ProblemKind, detail: String| Problem { kind, role, detail };
+    let shape = |detail: String| Ok(vec![problem(ProblemKind::Stack, detail)]);
     if stack.first().map(|i| i.part.as_str()) != Some(COMMON) {
-        return Err(Error::refused(format!(
+        return shape(format!(
             "the {role} stack must open with the common prompt: it carries the session's identity"
-        )));
+        ));
     }
     let mut seen = BTreeSet::new();
     for inc in stack {
         if !seen.insert(inc.part.as_str()) {
-            return Err(Error::refused(format!(
-                "the {role} stack reads part `{}` twice",
-                inc.part
-            )));
+            return shape(format!("the {role} stack reads part `{}` twice", inc.part));
+        }
+        if let Err(e) = part(db, key, &inc.part) {
+            if e.is_refusal() {
+                return shape(e.message().to_owned());
+            }
+            return Err(e);
         }
     }
     let parts = read_parts(db, key, stack, candidate)?;
@@ -192,23 +341,20 @@ fn check_with(
         .windows(2)
         .any(|w| w.first().map(|a| a + 1) != w.get(1).copied())
     {
-        return Err(Error::refused(format!(
+        return shape(format!(
             "the {role} stack must read its own parts together: its brief is one text"
-        )));
+        ));
     }
-    let values = check_values(db, key, role)?;
-    let names: BTreeSet<String> = values.keys().cloned().collect();
-    let mut ids: BTreeMap<String, String> = BTreeMap::new();
-    for ((p, read), inc) in parts.iter().zip(stack) {
+    for ((p, _), inc) in parts.iter().zip(stack) {
         if let Scope::Local(other) = p.scope
             && other != role
         {
-            return Err(Error::refused(format!(
+            return shape(format!(
                 "part `{}` is the {other}'s own: the {role} stack cannot read it",
                 p.id
-            )));
+            ));
         }
-        let shipped_ids: BTreeSet<String> = match p.kind {
+        let part_ids: BTreeSet<String> = match p.kind {
             Kind::Ruled => effective_doc(db, key, p)?
                 .rules
                 .into_iter()
@@ -218,26 +364,36 @@ fn check_with(
         };
         for off in &inc.disabled_rules {
             if p.id == COMMON && off == IDENTITY_RULE {
-                return Err(Error::refused(format!(
+                return shape(format!(
                     "rule `{IDENTITY_RULE}` of the common prompt carries the session's identity: no role switches it off"
-                )));
+                ));
             }
-            if !shipped_ids.contains(off) {
-                return Err(Error::refused(format!(
+            if !part_ids.contains(off) {
+                return shape(format!(
                     "the {role} stack switches off `{off}`, which part `{}` does not read",
                     p.id
-                )));
+                ));
             }
         }
+    }
+    let values = check_values(db, key, role)?;
+    let names: BTreeSet<String> = values.keys().cloned().collect();
+    let mut out = Vec::new();
+    let mut ids: BTreeMap<String, String> = BTreeMap::new();
+    let mut cited: BTreeSet<(String, String)> = BTreeSet::new();
+    for (p, read) in &parts {
         let texts: Vec<String> = match read {
             Read::Ruled(doc) => {
                 for r in &doc.rules {
                     if let Some(first) = ids.insert(r.id.clone(), p.id.clone()) {
-                        return Err(Error::refused(format!(
-                            "rule `{}` is in part `{first}` and in part `{}`, both in the {role} stack: a rule id names one rule \
-                             of a session's prompt, so give one of them another id",
-                            r.id, p.id
-                        )));
+                        out.push(problem(
+                            ProblemKind::IdCollision,
+                            format!(
+                                "rule `{}` is in part `{first}` and in part `{}`, both in the {role} stack: a rule id names one \
+                                 rule of a session's prompt, so give one of them another id",
+                                r.id, p.id
+                            ),
+                        ));
                     }
                 }
                 [doc.header.clone(), doc.footer.clone()]
@@ -253,14 +409,32 @@ fn check_with(
         for text in texts {
             let unknown = unknown_placeholders(&text, &names);
             if let Some(name) = unknown.first() {
-                return Err(Error::refused(format!(
-                    "part `{}` reads {{{{ {name} }}}}, which the {role} stack does not fill",
-                    p.id
-                )));
+                out.push(problem(
+                    ProblemKind::PlaceholderMissing,
+                    format!(
+                        "part `{}` reads {{{{ {name} }}}}, which the {role} stack does not fill",
+                        p.id
+                    ),
+                ));
+            } else if let Err(e) = render(&text, &values, &format!("part `{}`", p.id)) {
+                out.push(problem(ProblemKind::Template, e.message().to_owned()));
+            }
+            for c in RULE_REF.captures_iter(&text) {
+                if let Some(id) = c.get(1) {
+                    cited.insert((p.id.clone(), id.as_str().to_owned()));
+                }
             }
         }
     }
-    Ok(())
+    for (from, id) in cited {
+        if !ids.contains_key(&id) {
+            out.push(problem(
+                ProblemKind::DanglingRef,
+                format!("part `{from}` cites rule `{id}`, which the {role} stack does not read"),
+            ));
+        }
+    }
+    Ok(out)
 }
 
 /// The roles workspace `key`'s stacks read part `id` in.

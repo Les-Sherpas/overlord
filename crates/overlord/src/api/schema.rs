@@ -2857,56 +2857,26 @@ pub struct MemoryDeleted {
     pub id: i64,
 }
 
-/// One session rule of the brief: the repo's, amended or added by this workspace
-#[derive(Debug, Serialize, ToSchema)]
-pub struct Rule {
-    /// The rule's id, as `<rule id="…">` writes it
-    pub id: String,
-    /// The prompt whose rule it is, as Settings → Prompts names it
-    pub prompt: String,
-    /// The template file the rule lives in
-    pub file: String,
-    /// This workspace added the rule: the repo has none of this id
-    pub added: bool,
-    /// This workspace's text replaces the repo's
-    pub amended: bool,
-    /// The repo's text changed since the amendment was set over it
-    pub base_moved: bool,
-    /// The text a session reads, rendered with this workspace's values (the session a stand-in named `Agent`)
-    pub text: String,
-    /// The template a session reads, placeholders and `{% if %}` tags kept: the text a write takes
-    pub template: String,
-    /// The repo's template of the rule; null for a rule this workspace added
-    #[schema(required = true)]
-    pub repo: Option<String>,
+// ── Prompts: the roles, the parts their stacks read, and every write to them (the Prompts & Roles study §9) ──────
+
+/// What a write restates of its preview (`BlastRadiusV1.confirm`): the revision it edits over and the roles its change
+/// reaches. The write is refused 409 when either moved since
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConfirmV1 {
+    /// The part's revision (its newest save, 0 before any), or the role stack's
+    pub revision: i64,
+    /// The roles reading the part, or the one role whose stack it is
+    pub roles: Vec<Profile>,
 }
 
-/// Every session rule of the brief, in the order a session reads them
-#[derive(Debug, Serialize, ToSchema)]
-pub struct Rules {
-    pub rules: Vec<Rule>,
-    /// The workspace's brief version
-    pub version: i64,
-}
-
-/// A rule's new text for this workspace
-#[derive(Debug, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RuleBody {
-    /// The rule's body as a template, with no `<rule>` tags
-    #[schema(min_length = 1)]
-    pub text: String,
-    /// Add a rule the repo lacks, before the brief's last rule; false amends a repo rule
-    #[serde(default)]
-    pub new: bool,
-}
-
-/// What rewriting every brief after a rule change did
+/// What rewriting every brief after a prompt change did. The change is saved either way: `error` names a rewrite that
+/// failed, every session then owing the change (`pending`)
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Rebriefed {
     /// Some session reads other rules than before
     pub changed: bool,
-    /// Sessions holding a ticket, told now to re-read their brief
+    /// Sessions told now to re-read their prompt: a session holding a ticket, a standing session, the main session
     pub rebriefed: Vec<String>,
     /// Sessions owed a re-read, which their next dispatch or nudge carries
     pub pending: Vec<String>,
@@ -2914,19 +2884,648 @@ pub struct Rebriefed {
     pub pane_gone: Vec<String>,
     /// The workspace's brief version after the rewrite
     pub version: i64,
+    /// Why the rewrite failed; null when it ran
+    #[schema(required = true)]
+    pub error: Option<String>,
 }
 
-/// A rule set for this workspace, and the briefs rewritten after it
+/// Who reads a part: every role that includes it, or one role alone
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PartScopeV1 {
+    Shared,
+    Local,
+}
+
+/// A part's text: a header, rules and a footer; or one prose text
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PartKindV1 {
+    #[default]
+    Ruled,
+    Prose,
+}
+
+/// Who wrote a part: the binary ships it, or this workspace made it
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PartOwnerV1 {
+    Repo,
+    Workspace,
+}
+
+/// One part of a role's stack, in reading order
 #[derive(Debug, Serialize, ToSchema)]
-pub struct RuleWritten {
-    pub rule: Rule,
+#[serde(rename_all = "camelCase")]
+pub struct IncludeV1 {
+    pub part: String,
+    pub title: String,
+    /// 1 for the common prompt, which every stack reads first
+    pub position: usize,
+    pub scope: PartScopeV1,
+    pub kind: PartKindV1,
+    /// The part's rules this role does not read
+    pub disabled_rules: Vec<String>,
+    /// How many roles read the part
+    pub used_by: usize,
+}
+
+/// A role, and the stack of parts its sessions read
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleV1 {
+    pub role: Profile,
+    /// The workspace's word for a session of the role
+    pub word: String,
+    pub icon: String,
+    pub stack: Vec<IncludeV1>,
+    /// The workspace set the stack; false: the shipped one
+    pub stack_edited: bool,
+    /// The shipped stack changed since the workspace set its own
+    pub shipped_stack_moved: bool,
+    /// The stack's revision: what a write to it restates
+    pub revision: i64,
+    /// The sessions of the role, retired ones left out
+    pub live_sessions: Vec<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RolesV1 {
+    pub roles: Vec<RoleV1>,
+}
+
+/// One part of a stack as a write sets it
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StackIncludeBodyV1 {
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub part: String,
+    /// The part's rules this role does not read
+    #[serde(default)]
+    pub disabled_rules: Vec<String>,
+}
+
+/// A role's new stack, in reading order, the common prompt first
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StackBodyV1 {
+    pub includes: Vec<StackIncludeBodyV1>,
+    pub confirm: ConfirmV1,
+}
+
+/// A stack to preview; null: back to the shipped one
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StackPreviewBodyV1 {
+    #[schema(required = true)]
+    pub includes: Option<Vec<StackIncludeBodyV1>>,
+}
+
+/// The confirm of a write that takes nothing else, and its note for History
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmBodyV1 {
+    pub confirm: ConfirmV1,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub note: Option<String>,
+}
+
+/// A role's stack saved, and the briefs rewritten after it
+#[derive(Debug, Serialize, ToSchema)]
+pub struct StackWrittenV1 {
+    pub role: Profile,
+    pub revision: i64,
     pub briefs: Rebriefed,
 }
 
-/// A rule's amendment dropped, and the briefs rewritten after it
+/// How many rules a ruled part has; zeros for a prose part
 #[derive(Debug, Serialize, ToSchema)]
-pub struct RuleCleared {
-    /// There was an amendment to drop
-    pub cleared: bool,
+#[serde(rename_all = "camelCase")]
+pub struct RuleCountsV1 {
+    pub total: usize,
+    pub active: usize,
+    /// The workspace's own rules
+    pub workspace: usize,
+    /// Switched off in the part
+    pub off: usize,
+    /// With at least one pass and one fail example
+    pub with_example_pair: usize,
+    /// Written by overlord, not editable
+    pub generated: usize,
+}
+
+/// A role reading a part
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UsedByV1 {
+    pub role: Profile,
+    /// Its place in the role's stack, 1 for the first
+    pub position: usize,
+    pub disabled_rules: Vec<String>,
+}
+
+/// The shared part a role's own part was forked from
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkedFromV1 {
+    pub part: String,
+    /// The source's revision when it was forked
+    pub revision: i64,
+    /// The source was saved since
+    pub source_moved: bool,
+}
+
+/// One part, without its text
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PartSummaryV1 {
+    pub id: String,
+    pub title: String,
+    pub owner: PartOwnerV1,
+    pub scope: PartScopeV1,
+    /// The role a local part belongs to; null for a shared one
+    #[schema(required = true)]
+    pub role: Option<Profile>,
+    pub kind: PartKindV1,
+    pub used_by: Vec<UsedByV1>,
+    pub counts: RuleCountsV1,
+    /// Lines of its text: a prose part's, or a ruled part's header, rule bodies and footer
+    pub lines: usize,
+    /// Its newest save, 0 before any: what a write to it restates
+    pub revision: i64,
+    /// The workspace changed it from what ships
+    pub edited: bool,
+    /// The shipped text changed under an edit of the workspace's
+    pub base_moved: bool,
+    #[schema(required = true)]
+    pub forked_from: Option<ForkedFromV1>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PartsV1 {
+    pub parts: Vec<PartSummaryV1>,
+}
+
+/// A part's header, footer or prose text
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockV1 {
+    /// The template a session reads, placeholders kept: what a write takes
+    pub template: String,
+    /// Rendered as a session of the first role reading the part reads it; null when it does not render
+    #[schema(required = true)]
+    pub text: Option<String>,
+    /// The shipped template; null for a part the workspace made
+    #[schema(required = true)]
+    pub repo_template: Option<String>,
+    pub edited: bool,
+    pub base_moved: bool,
+}
+
+/// Read always, or only while the user has not given their name
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum WhenV1 {
+    #[default]
+    Always,
+    UserUnnamed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ExampleKindV1 {
+    Pass,
+    Fail,
+}
+
+/// An example of a rule: the rule followed (`pass`) or broken (`fail`), as a template
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExampleV1 {
+    pub kind: ExampleKindV1,
+    pub text: String,
+}
+
+/// Where a rule is read among its part's rules: a repo rule's shipped place (a workspace rule's: last, before the
+/// footer), first, or right after another rule
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "at", rename_all = "camelCase", deny_unknown_fields)]
+pub enum RulePlaceV1 {
+    Shipped,
+    First,
+    After { rule: String },
+}
+
+/// Who wrote a rule
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleOriginV1 {
+    Repo,
+    Workspace,
+}
+
+/// One rule of a ruled part, a switched-off one included
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleV1 {
+    /// The rule's id, as `<rule id="…">` writes it
+    pub id: String,
+    pub part: String,
+    pub origin: RuleOriginV1,
+    /// The rule's body as a template, placeholders kept: what a write takes
+    pub template: String,
+    /// The body rendered as a session of the first role reading the part reads it; null when it does not render
+    #[schema(required = true)]
+    pub text: Option<String>,
+    /// The shipped body; null for a rule of the workspace's own
+    #[schema(required = true)]
+    pub repo_template: Option<String>,
+    /// The workspace changed the rule (text, examples, flag, place, switch) or wrote it
+    pub edited: bool,
+    /// The shipped body changed since the workspace's text was set over it
+    pub base_moved: bool,
+    pub active: bool,
+    pub when: WhenV1,
+    pub examples: Vec<ExampleV1>,
+    pub place: RulePlaceV1,
+}
+
+/// The rules of a part, in reading order
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RulesV1 {
+    pub part: String,
+    pub rules: Vec<RuleV1>,
+    /// The workspace's brief version
+    pub version: i64,
+}
+
+/// One part with its text: a ruled part's header, rules and footer, or a prose part's body
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PartV1 {
+    pub part: PartSummaryV1,
+    #[schema(required = true)]
+    pub header: Option<BlockV1>,
+    #[schema(required = true)]
+    pub footer: Option<BlockV1>,
+    #[schema(required = true)]
+    pub body: Option<BlockV1>,
+    pub rules: Vec<RuleV1>,
+}
+
+/// A block of a part a write names
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum BlockNameV1 {
+    Header,
+    Footer,
+    /// A prose part's whole text
+    Body,
+}
+
+/// A ruled part's block
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RuledBlockV1 {
+    Header,
+    Footer,
+}
+
+/// A block's new text
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlockBodyV1 {
+    pub text: String,
+    pub confirm: ConfirmV1,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub note: Option<String>,
+}
+
+/// A rule the workspace adds to a ruled part
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewRuleBodyV1 {
+    pub id: String,
+    /// The body as a template, with no `<rule>` or `<example>` tag lines
+    pub text: String,
+    #[serde(default)]
+    pub examples: Vec<ExampleV1>,
+    #[serde(default)]
+    pub when: WhenV1,
+    /// Absent: last, before the footer
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub place: Option<RulePlaceV1>,
+    pub confirm: ConfirmV1,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub note: Option<String>,
+}
+
+/// What an edit of one rule changes; an absent field keeps it
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RulePatchBodyV1 {
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub text: Option<String>,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub examples: Option<Vec<ExampleV1>>,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub active: Option<bool>,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub when: Option<WhenV1>,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub place: Option<RulePlaceV1>,
+    pub confirm: ConfirmV1,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub note: Option<String>,
+}
+
+/// A revision to restore, as a new revision
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreBodyV1 {
+    pub rev: i64,
+    pub confirm: ConfirmV1,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub note: Option<String>,
+}
+
+/// The role a shared part is forked for: it reads the copy, its own, in the part's place
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForkBodyV1 {
+    pub role: Profile,
+    pub confirm: ConfirmV1,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub note: Option<String>,
+}
+
+/// A role reading a new part, at its 1-based place in the role's stack (2 or more: the common prompt is first)
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PositionV1 {
+    pub role: Profile,
+    pub position: usize,
+}
+
+/// What a new shared part takes from a ruled part: rules, its header or its footer. A repo rule is copied and switched
+/// off in its part; a rule of the workspace's own moves
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PromoteFromV1 {
+    pub part: String,
+    #[serde(default)]
+    pub rules: Vec<String>,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub block: Option<RuledBlockV1>,
+}
+
+/// A new shared part: empty, or promoted from another part's rules or block (`from`, which takes `confirm`: the
+/// source part's)
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewPartBodyV1 {
+    pub id: String,
+    pub title: String,
+    /// An empty part's kind; a promoted part is ruled
+    #[serde(default)]
+    pub kind: PartKindV1,
+    pub roles: Vec<PositionV1>,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub from: Option<PromoteFromV1>,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub confirm: Option<ConfirmV1>,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub note: Option<String>,
+}
+
+/// One change of a part, unsaved, to preview: what each write route takes, but its confirm and note
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
+pub enum PartChangeV1 {
+    SetBlock {
+        block: BlockNameV1,
+        text: String,
+    },
+    ResetBlock {
+        block: BlockNameV1,
+    },
+    AddRule {
+        id: String,
+        text: String,
+        #[serde(default)]
+        examples: Vec<ExampleV1>,
+        #[serde(default)]
+        when: WhenV1,
+        #[serde(default, deserialize_with = "extract::present")]
+        #[schema(nullable = false)]
+        place: Option<RulePlaceV1>,
+    },
+    EditRule {
+        rule: String,
+        #[serde(default, deserialize_with = "extract::present")]
+        #[schema(nullable = false)]
+        text: Option<String>,
+        #[serde(default, deserialize_with = "extract::present")]
+        #[schema(nullable = false)]
+        examples: Option<Vec<ExampleV1>>,
+        #[serde(default, deserialize_with = "extract::present")]
+        #[schema(nullable = false)]
+        active: Option<bool>,
+        #[serde(default, deserialize_with = "extract::present")]
+        #[schema(nullable = false)]
+        when: Option<WhenV1>,
+        #[serde(default, deserialize_with = "extract::present")]
+        #[schema(nullable = false)]
+        place: Option<RulePlaceV1>,
+    },
+    DeleteRule {
+        rule: String,
+    },
+    Restore {
+        rev: i64,
+    },
+    Reset,
+    Fork {
+        role: Profile,
+    },
+    Promote {
+        id: String,
+        title: String,
+        #[serde(default)]
+        rules: Vec<String>,
+        #[serde(default, deserialize_with = "extract::present")]
+        #[schema(nullable = false)]
+        block: Option<RuledBlockV1>,
+        roles: Vec<PositionV1>,
+    },
+    Delete,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewBodyV1 {
+    pub change: PartChangeV1,
+}
+
+/// A part saved (a fork's or a promotion's new part, the part itself otherwise), and the briefs rewritten after it
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PartWrittenV1 {
+    pub part: String,
+    pub revision: i64,
     pub briefs: Rebriefed,
+}
+
+/// One save of a part
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RevisionV1 {
+    pub rev: i64,
+    /// Who saved it: `user`, `migration`
+    pub by: String,
+    #[schema(required = true)]
+    pub note: Option<String>,
+    /// Epoch seconds
+    pub ts: f64,
+    /// The part as that revision reads over today's shipped text: a ruled part's TOML, a prose part's text
+    pub source: String,
+}
+
+/// Every save of a part, oldest first
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RevisionsV1 {
+    pub part: String,
+    pub revisions: Vec<RevisionV1>,
+}
+
+/// What a problem breaks: a value the stack does not fill, a rule id given twice, a rule cited that the stack does not
+/// read (a warning), the stack's own shape, a template that does not render
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ProblemKindV1 {
+    PlaceholderMissing,
+    IdCollision,
+    DanglingRef,
+    Stack,
+    Template,
+}
+
+/// A problem a change brings to a role's stack: every kind but `danglingRef` refuses the write
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProblemV1 {
+    pub kind: ProblemKindV1,
+    pub role: Profile,
+    pub detail: String,
+}
+
+/// The rule ids that differ, each list sorted
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RuleDiffV1 {
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+/// How a role's prompt changes
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleReachV1 {
+    pub role: Profile,
+    pub rule_diff: RuleDiffV1,
+    /// A unified diff of the role's prompt, before then after
+    pub text_diff: String,
+}
+
+/// Who a change reaches, as of now (from the database, no pane asked)
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionsReachV1 {
+    /// Told to re-read at once: a session holding a ticket, a standing session, the main session
+    pub told_now: Vec<String>,
+    /// Owed a re-read their next dispatch or nudge carries
+    pub next_dispatch: Vec<String>,
+    /// Every session of a reached role: its system prompt takes the change at its next start
+    pub next_start: Vec<String>,
+    /// Sessions with no pane recorded
+    pub pane_gone: Vec<String>,
+}
+
+/// What a write would do, nothing saved
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BlastRadiusV1 {
+    /// What the write restates
+    pub confirm: ConfirmV1,
+    /// The roles whose prompt changes
+    pub roles: Vec<RoleReachV1>,
+    pub sessions: SessionsReachV1,
+    /// The problems the change brings
+    pub problems: Vec<ProblemV1>,
+}
+
+/// How much of a session's system prompt an assembly is: overlord's part alone (omp's blocks come first)
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AssemblyExactV1 {
+    OverlordOnly,
+}
+
+/// Where a piece of a prompt comes from
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SourceV1 {
+    /// The fixed section: overlord's own text, never edited
+    OverlordFixed,
+    OverlordBlock {
+        part: String,
+        block: BlockNameV1,
+    },
+    OverlordRule {
+        part: String,
+        id: String,
+        origin: RuleOriginV1,
+    },
+}
+
+/// What a write edits to change a piece
+#[derive(Debug, Serialize, ToSchema)]
+pub struct EditRefV1 {
+    pub part: String,
+    #[schema(required = true)]
+    pub block: Option<BlockNameV1>,
+    #[schema(required = true)]
+    pub rule: Option<String>,
+}
+
+/// One piece of a role's prompt, filled
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PartTextV1 {
+    pub source: SourceV1,
+    pub text: String,
+    /// Null for the fixed section
+    #[schema(required = true)]
+    pub editable: Option<EditRefV1>,
+}
+
+/// What a session of a role reads of overlord's prompt, rendered for a stand-in session named `Session` (the main
+/// session as itself): the whole prompt file, and its pieces in order
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AssemblyV1 {
+    pub exact: AssemblyExactV1,
+    pub role: Profile,
+    pub text: String,
+    pub parts: Vec<PartTextV1>,
 }

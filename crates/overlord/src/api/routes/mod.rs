@@ -14,10 +14,10 @@ pub mod memory;
 pub mod panel;
 pub mod plugin_v1;
 pub mod plugins;
+pub mod prompts;
 pub mod reads;
 pub mod restart;
 pub mod role_access;
-pub mod rules;
 pub mod settings;
 pub mod setup;
 pub mod skills;
@@ -62,6 +62,6 @@ pub fn router() -> OpenApiRouter<Shared> {
         .merge(plugins::router())
         .merge(plugin_v1::router())
         .merge(role_access::router())
-        .merge(rules::router())
+        .merge(prompts::router())
         .merge(vigie::router())
 }

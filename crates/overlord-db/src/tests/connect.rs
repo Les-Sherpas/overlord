@@ -633,6 +633,34 @@ fn tx_commits_on_return_rolls_back_on_error() {
     assert_eq!(keys, ["/a"]);
 }
 
+/// A preview's transaction: its writes are read inside it and gone after, whatever it returns; inside another
+/// transaction it is refused, since it could not undo that one's writes alone.
+#[test]
+fn rolled_back_reads_its_writes_then_undoes_them() {
+    let w = world();
+    let db = Db::open(&w.path, &w.env).unwrap();
+    let count = |db: &Db| -> i64 {
+        db.conn()
+            .query_row("SELECT count(*) FROM workspaces", [], |r| r.get(0))
+            .unwrap()
+    };
+    let seen = db
+        .rolled_back(|| -> rusqlite::Result<i64> {
+            add_workspace_in(db.conn(), "/a")?;
+            Ok(count(&db))
+        })
+        .unwrap();
+    assert_eq!((seen, count(&db)), (1, 0));
+    assert!(!db.in_transaction());
+    let nested = db
+        .tx(|_| db.rolled_back(|| -> rusqlite::Result<()> { Ok(()) }))
+        .unwrap_err();
+    assert!(
+        matches!(nested, rusqlite::Error::InvalidQuery),
+        "{nested:?}"
+    );
+}
+
 #[test]
 fn tx_a_row_of_the_wrong_shape_fails_at_the_read() {
     let w = world();

@@ -1118,6 +1118,22 @@ END;",
     // main session's amendments (`rule_amendments`, dropped) and the overrides of a session prompt (`prompt_overrides`,
     // global) become each workspace's layer, every part rendering exactly as before ([`prompt_layers`]).
     &|c: &Connection| prompt_layers(c),
+    // 88: `role_stack_revisions`, one row per save of a role's stack in a workspace (`overlord::swarm::stack`): the
+    // stack as set (`includes`, JSON; NULL: back to the shipped one), who set it, and when. A stack's revision is its
+    // newest `rev`, 0 before any, which the Prompts API's confirm compares against what its preview showed.
+    &|c: &Connection| {
+        c.execute_batch(
+            "CREATE TABLE role_stack_revisions (
+                workspace TEXT NOT NULL REFERENCES workspaces(key),
+                role TEXT NOT NULL,
+                rev INTEGER NOT NULL,
+                includes TEXT,
+                by TEXT NOT NULL,
+                ts REAL NOT NULL,
+                PRIMARY KEY (workspace, role, rev)
+            );",
+        )
+    },
 ];
 
 /// When Les-Sherpas/oh-my-pi (GitHub id 1488753519) was renamed oh-my-pi-archive and the public fork (id 1492117122)

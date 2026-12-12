@@ -1,6 +1,6 @@
 //! `overlord rule list|show|set|clear`, the session rules a workspace renders and the main session's (or the user's)
-//! amendments to them. Under the light ticket model the rules are the brief's alone (`swarm::rule_store`); Settings →
-//! Prompts → Rules runs the same functions through `/api/rules`.
+//! amendments to them. Under the light ticket model the rules are the brief's alone (`swarm::rule_store`); the API
+//! edits the same layer, of any part, through `/api/parts/{id}/rules` (`api::routes::prompts`).
 
 use std::sync::Arc;
 

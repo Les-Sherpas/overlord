@@ -435,6 +435,21 @@ impl Db {
         }
     }
 
+    /// `f` inside `BEGIN IMMEDIATE`, then rolled back whatever it returns: what a write would do, read and undone (a
+    /// preview). Refused inside an open transaction, whose writes it could not undo alone.
+    pub fn rolled_back<T, E: From<rusqlite::Error>>(
+        &self,
+        f: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        if self.in_transaction() {
+            return Err(E::from(rusqlite::Error::InvalidQuery));
+        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let out = f();
+        tx.rollback()?;
+        out
+    }
+
     pub fn user_version(&self) -> rusqlite::Result<i64> {
         read_user_version(&self.conn)
     }
