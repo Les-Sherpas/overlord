@@ -1,7 +1,8 @@
 # Ships a release to the Les Sherpas tap once macos-release attached Overlord-X.Y.Z.zip to it: the same pipeline, after
 # that workflow succeeds, so the tap never runs before the zip and never when the build failed. See
 # .woodpecker/scripts/linux-homebrew-tap.sh for what it writes and where. Triggers follow macos-release: the release tag,
-# or a manual run with the variable TAG=vX.Y.Z (DRY_RUN=1 beside it prints the cask and touches nothing in the tap).
+# or a manual run with the variable TAG=vX.Y.Z (DRY_RUN=1 beside it prints the cask and touches nothing in the tap); a
+# manual run without TAG does not start it (`evaluate`), so a run started for another workflow never reaches the tap.
 # Two repository secrets, events tag and manual: `gh_app_id` and `gh_app_pem`, the GitHub App les-sherpas-woodpecker-ci,
 # only in the mint step (AGENTS.md "CI"): it writes a token reading this repository and one writing
 # Les-Sherpas/homebrew-tap, for the ship step, which never holds the key. Two publishes at once would race on the tap's
@@ -10,6 +11,7 @@ when:
   - event: tag
     ref: refs/tags/v*.*.*
   - event: manual
+    evaluate: 'TAG != ""'
 
 depends_on:
   - macos-release

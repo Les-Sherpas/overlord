@@ -109,10 +109,26 @@ fn find_session_finds_the_main_session_a_standing_one_and_a_worker() {
 }
 
 #[test]
-fn renaming_the_main_session_moves_tickets_and_frees_a_worker_holding_the_name() {
+fn renaming_the_main_session_moves_tickets_and_live_slots_and_frees_a_worker_holding_the_name() {
     let db = base_db();
     subject(&db, "t1", Some("Lead"), T0, None);
     subject(&db, "t2", Some("Bob"), T0, None);
+    for (slot_no, state) in [(1, "ready"), (2, "merged")] {
+        db.conn()
+            .execute(
+                "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, state, ordered_ts, updated_ts)
+                 VALUES (?1, ?2, 'acme/app', 'main', 't1', 'Lead', ?3, ?4, ?4)",
+                rusqlite::params![KEY, slot_no, state, T0],
+            )
+            .unwrap();
+    }
+    db.conn()
+        .execute(
+            "INSERT INTO merge_train (workspace, repo, base, driver, state, created_ts, updated_ts)
+             VALUES (?1, 'acme/app', 'main', 'Lead', 'assembling', ?2, ?2)",
+            rusqlite::params![KEY, T0],
+        )
+        .unwrap();
     init_workspace(&db, KEY, "Bob", T0 + 10.0, &WorkspaceFields::default()).unwrap();
     let held: Vec<(String, Option<String>)> = db
         .conn()
@@ -131,6 +147,24 @@ fn renaming_the_main_session_moves_tickets_and_frees_a_worker_holding_the_name()
     );
     assert_eq!(main_name(&db, KEY).unwrap(), "Bob");
     assert!(read_session(&db, KEY, "Ann").unwrap().is_some());
+    let slots: Vec<(i64, String)> = db
+        .conn()
+        .prepare("SELECT slot_no, session FROM merge_slot ORDER BY slot_no")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        slots,
+        [(1, "Bob".to_owned()), (2, "Lead".to_owned())],
+        "a live slot follows the name; a merged one keeps who merged it"
+    );
+    let driver: String = db
+        .conn()
+        .query_row("SELECT driver FROM merge_train", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(driver, "Bob", "a train it declared follows the name");
 }
 
 #[test]

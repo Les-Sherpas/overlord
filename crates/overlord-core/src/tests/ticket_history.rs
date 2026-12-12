@@ -197,6 +197,17 @@ fn a_slot_event_becomes_an_entry_naming_the_slot_and_a_merge_needs_its_pull_requ
     .unwrap();
     assert!(revoked.text.ends_with("revoked: stuck"), "{}", revoked.text);
     assert_eq!(revoked.tier, Tier::Milestone);
+    let moved = slot_event_entry(
+        9.0,
+        "holder-moved",
+        "from Ann to Bob",
+        452,
+        "acme/app",
+        Some(7),
+        "merge_event:7",
+    )
+    .expect("a slot that changed hands is told");
+    assert_eq!(moved.text, "Merge slot #452 moved from Ann to Bob.");
     let merged = slot_event_entry(
         9.0,
         "merged",
