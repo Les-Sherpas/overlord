@@ -87,9 +87,11 @@ def next_version(previous: str, commits: list[dict[str, str]]) -> str:
     return f"{major}.{minor}.{patch + 1}"
 
 
-def entry(version: str, previous: str, commits: list[dict[str, str]]) -> str:
+def entry(version: str, since: str, commits: list[dict[str, str]]) -> str:
+    """The changelog entry; `since` is the ref the commits are read from: `v<previous>`, or the bootstrap sha before
+    this history's first release."""
     date = datetime.date.today().isoformat()
-    compare = f"https://github.com/{repo.REPO}/compare/v{previous}...v{version}"
+    compare = f"https://github.com/{repo.REPO}/compare/{since}...v{version}"
     sections, breaking, _ = parse(commits)
     lines = [f"## [{version}]({compare}) ({date})", ""]
     if breaking:
@@ -136,10 +138,13 @@ def prepend_changelog(body: str) -> None:
 def main(want: str | None, *, dry_run: bool = False, self_merge: bool = False) -> str:
     repo.run(["git", "fetch", "--tags", "--quiet", "origin", "main"])
     previous = repo.previous_version()
-    newest = repo.latest_tag().removeprefix("v")
+    latest = repo.latest_tag()
+    # Before this history's first release no tag exists: the manifest's version was inherited with the root commit
+    # (released in the archived history), so it is never resumed or tagged here and commits read from bootstrap-sha.
+    since = f"v{previous}" if latest is not None else repo.bootstrap_sha()
     version = repo.resolve_version(want) if want not in (None, "", "auto") else None
 
-    if version is None and previous != newest:
+    if version is None and latest is not None and previous != latest.removeprefix("v"):
         # The manifest names a release with no tag: its merge landed and the tag did not.
         version = previous
     if version is not None:
@@ -148,6 +153,11 @@ def main(want: str | None, *, dry_run: bool = False, self_merge: bool = False) -
             repo.log(f"{tag} already exists: nothing to bump")
             return version
         if version == previous:
+            if latest is None:
+                repo.die(
+                    f"{version} is the version this history started from (bootstrap-sha {since[:7]}): "
+                    "it was released in the archived repository and is never tagged here"
+                )
             # Resume: the release commit is on main, its tag is not. v<previous> does not exist: never read it.
             sha = repo.release_commit(version)
             if sha is None:
@@ -159,12 +169,12 @@ def main(want: str | None, *, dry_run: bool = False, self_merge: bool = False) -
             repo.log(f"pushed {tag} at {sha[:7]}")
             return version
 
-    commits = repo.commits_since(f"v{previous}")
+    commits = repo.commits_since(since)
     if version is None:
         # release-please cuts nothing when nothing releasable landed: a patch bump of no change is an empty release.
         sections, breaking, _ = parse(commits)
         if not sections and not breaking:
-            repo.die(f"nothing to release since v{previous}: no feat, fix, perf, revert or refactor commit")
+            repo.die(f"nothing to release since {since}: no feat, fix, perf, revert or refactor commit")
         version = next_version(previous, commits)
     tag = f"v{version}"
 
@@ -174,7 +184,7 @@ def main(want: str | None, *, dry_run: bool = False, self_merge: bool = False) -
         repo.die("HEAD is not origin/main: `git switch main && git pull --ff-only` first")
 
     sections, breaking, ignored = parse(commits)
-    body = entry(version, previous, commits)
+    body = entry(version, since, commits)
     repo.log(f"cutting {version} from {previous}: {len(commits)} commit(s)")
     repo.log("\n" + body)
     if ignored:

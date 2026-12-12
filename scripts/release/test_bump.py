@@ -19,6 +19,7 @@ from release import bump, repo  # noqa: E402
 from release.ui import ReleaseError  # noqa: E402
 
 RELEASE_SHA = "r" * 40
+BOOTSTRAP_SHA = "b" * 40
 
 
 class FakeRepo:
@@ -46,8 +47,8 @@ class FakeRepo:
             self.tags.add(args[1])
         return {"rev-parse": "same-head", "diff": "CHANGELOG.md"}.get(args[0], "")
 
-    def commits_since(self, tag):
-        assert tag in self.tags, f"commits_since({tag}): that tag does not exist"
+    def commits_since(self, ref):
+        assert ref in self.tags or ref == BOOTSTRAP_SHA, f"commits_since({ref}): no such tag, nor the bootstrap sha"
         return self.commits
 
     def commands(self, *prefix: str) -> list[list[str]]:
@@ -59,7 +60,8 @@ class FakeRepo:
             run=self.run,
             git=self.git,
             tag_exists=lambda tag: tag in self.tags,
-            latest_tag=lambda: max(self.tags, key=lambda t: repo.version_key(t[1:])),
+            latest_tag=lambda: max(self.tags, key=lambda t: repo.version_key(t[1:])) if self.tags else None,
+            bootstrap_sha=lambda: BOOTSTRAP_SHA,
             release_commit=lambda version: self.release_sha,
             commits_since=self.commits_since,
             env_for=lambda kind: {},
@@ -143,6 +145,29 @@ class BumpTest(unittest.TestCase):
         with fake.patched(), self.assertRaises(ReleaseError) as failed:
             bump.main("auto")
         self.assertIn("nothing to release", str(failed.exception))
+
+    def test_first_release_of_a_fresh_history_reads_from_the_bootstrap_sha_and_links_it(self):
+        fake = self.fake(manifest="10.7.0", tags=[], commits=["feat(web): a screen"], release_commit=RELEASE_SHA)
+        with fake.patched():
+            self.assertEqual(bump.main("auto", self_merge=True), "10.8.0")
+        self.assertIn(f"compare/{BOOTSTRAP_SHA}...v10.8.0", fake.changelog.read_text())
+        self.assertEqual(fake.commands("git", "tag"), [["git", "tag", "v10.8.0", RELEASE_SHA]])
+
+    def test_the_version_a_fresh_history_inherited_is_never_tagged(self):
+        for want in ("10.7.0", "v10.7.0"):
+            with self.subTest(want=want):
+                fake = self.fake(manifest="10.7.0", tags=[], commits=[], release_commit=RELEASE_SHA)
+                with fake.patched(), self.assertRaises(ReleaseError) as refused:
+                    bump.main(want)
+                self.assertIn("archived repository", str(refused.exception))
+                self.assertEqual(fake.commands("git", "tag"), [])
+                self.assertEqual(fake.commands("git", "push"), [])
+
+    def test_auto_on_a_fresh_history_with_nothing_releasable_names_the_bootstrap_sha(self):
+        fake = self.fake(manifest="10.7.0", tags=[], commits=["chore: deps"])
+        with fake.patched(), self.assertRaises(ReleaseError) as failed:
+            bump.main("auto")
+        self.assertIn(f"nothing to release since {BOOTSTRAP_SHA}", str(failed.exception))
 
 
 class BumpCargoLockTest(unittest.TestCase):
