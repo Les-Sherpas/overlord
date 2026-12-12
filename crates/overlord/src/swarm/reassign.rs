@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use super::Swarm;
 use super::set_model::{StopFn, stop_and_wait};
 use super::start::{clear_starting, mark_starting, set_pending, start_prompt};
+use crate::merge::slots::{MovedSlot, tell_slots_moved};
 use crate::session_host::agent_pid;
 use crate::store::sessions::{is_member, main_session, session_load};
 use crate::store::tickets::{self, TicketRecord, record_of};

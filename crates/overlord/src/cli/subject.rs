@@ -265,8 +265,15 @@ async fn assign(mut ctx: Ctx) -> Result<Output, Error> {
             &ctx.caller(),
         )?;
     }
-    let db = swarm.db();
-    json(tickets::assign(&db, &key, &slug, &session, ctx.now)?)
+    let assigned = tickets::assign(&swarm.db(), &key, &slug, &session, ctx.now)?;
+    tell_slots_moved(
+        &swarm.db,
+        swarm.notify.as_ref(),
+        &assigned.moved_slots,
+        None,
+    )
+    .await;
+    json(assigned.ticket)
 }
 
 /// The manual replace of a stalled session: the holder's agent stopped, the ticket and its worktree given to `--to`, whose start prompt names it.
