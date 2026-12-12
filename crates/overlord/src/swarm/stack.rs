@@ -37,6 +37,7 @@ use crate::profile::{LEAD_PERSONALITY_PROMPT_ID, Profile};
 use crate::swarm::brief::{PromptFields, prompt_values};
 use crate::swarm::parts::{
     COMMON, IDENTITY_RULE, Kind, MERGE, Part, Scope, effective_doc, effective_prose, part,
+    rule_places_peers,
 };
 use crate::swarm::rules::digest;
 
@@ -138,8 +139,33 @@ pub fn stack_revision(db: &Db, key: &str, role: Profile) -> Result<i64, Error> {
     )?)
 }
 
+/// The rules placing overlord's peers text that `stack` reads, as (part, rule): its parts that resolve, less the rules
+/// it switches off. That text is read-only, so a stack that stops reading one the saved stack reads (switching it off,
+/// or leaving its part out) is refused ([`save_stack`]). A part that is gone holds none.
+fn peers_read(db: &Db, key: &str, stack: &[Include]) -> Result<BTreeSet<(String, String)>, Error> {
+    let mut out = BTreeSet::new();
+    for inc in stack {
+        let p = match part(db, key, &inc.part) {
+            Ok(p) => p,
+            Err(e) if e.is_refusal() => continue,
+            Err(e) => return Err(e),
+        };
+        if p.kind != Kind::Ruled {
+            continue;
+        }
+        for r in effective_doc(db, key, &p)?.rules {
+            if !inc.disabled_rules.contains(&r.id) && rule_places_peers(&r) {
+                out.insert((p.id.clone(), r.id));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Set workspace `key`'s stack for `role` (`None`, or the shipped stack itself: the shipped one, no row) and append the
-/// revision holding it, in one transaction. Unchecked: the caller holds the stack to its invariants. The revision.
+/// revision holding it, in one transaction. Unchecked but for overlord's peers text: a stack that stops reading a rule
+/// placing it that the saved stack reads is refused (a stack saved without it stays). The caller holds the stack to
+/// its other invariants. The revision.
 pub fn save_stack(
     db: &Db,
     key: &str,
@@ -149,6 +175,14 @@ pub fn save_stack(
     now: f64,
 ) -> Result<i64, Error> {
     let shipped = shipped_stack(role);
+    let before = peers_read(db, key, &role_stack(db, key, role)?)?;
+    let after = peers_read(db, key, stack.unwrap_or(shipped.as_slice()))?;
+    if let Some((part, rule)) = before.difference(&after).next() {
+        return Err(Error::refused(format!(
+            "rule `{rule}` of part `{part}` holds overlord's generated peers text: the {role} stack cannot switch it \
+             off or leave its part out"
+        )));
+    }
     let stack = stack.filter(|s| *s != shipped.as_slice());
     let includes = stack
         .map(serde_json::to_string)

@@ -2,6 +2,10 @@
 //! with a stand-in session: the whole text, and the same text cut into its pieces (the fixed section, each part's
 //! header, rules, footer or prose text), each labelled with where it comes from. The Prompts API shows it per role,
 //! and diffs it before and after an edit (`swarm::part_edit`).
+//!
+//! Overlord also writes texts no setting edits: in the prompt file the fixed section and the peers text a rule places
+//! with `{{ PEERS_START }}` ([`Generated`]); outside it, its MCP server's instructions and verb tools for the role
+//! (`cli::tools`, [`tool_role`]), which omp shows the model ahead of the prompt file.
 
 use overlord_core::Error;
 use overlord_core::prompt_doc::PromptDoc;
@@ -9,17 +13,32 @@ use overlord_core::prompt_layer::Origin;
 use overlord_core::template::{Values, render};
 use overlord_db::Db;
 
+use crate::cli::tools::Role as ToolRole;
 use crate::profile::Profile;
 use crate::store::sessions::main_name;
 use crate::store::workspaces::{read_workspace, workspace_label};
 use crate::swarm::brief::{PromptFields, prompt_values};
 use crate::swarm::launch::{fixed_for, render_brief, render_session_prompt};
-use crate::swarm::parts::{Kind, effective_doc, effective_prose, part};
+use crate::swarm::parts::{Kind, effective_doc, effective_prose, part, rule_places_peers};
 use crate::swarm::stack::{RenderedPart, role_stack};
 use crate::vocab::{Vocabulary, vocabulary};
 
 /// The name a role's prompt is rendered for when no session of it is meant: the main session renders as itself.
 pub const STAND_IN: &str = "Session";
+
+/// A text of the prompt file overlord writes for a role's sessions: read-only, no setting edits it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Generated {
+    /// The fixed section, first in the prompt file: how to read it, and the brief's version.
+    Fixed,
+    /// The peers text, which a rule places with `{{ PEERS_START }}` (`parts::rule_places_peers`).
+    Peers,
+}
+
+/// The tools' role of `role`'s sessions: the lead is the main session.
+pub fn tool_role(role: Profile) -> ToolRole {
+    ToolRole::of(Some((role, role == Profile::Lead)))
+}
 
 /// A block of a part: the text around its rules, or a prose part's whole text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +69,8 @@ pub enum Source {
 pub struct Piece {
     pub source: Source,
     pub text: String,
+    /// The text overlord writes here; `None`: the piece is a setting's.
+    pub generated: Option<Generated>,
 }
 
 /// A role's prompt: the whole text its sessions' prompt file holds, and its pieces in order.
@@ -139,6 +160,7 @@ pub fn assembly(db: &Db, key: &str, role: Profile) -> Result<Assembly, Error> {
                 block,
             },
             text,
+            generated: None,
         };
         match p.kind {
             Kind::Prose => {
@@ -174,6 +196,7 @@ pub fn assembly(db: &Db, key: &str, role: Profile) -> Result<Assembly, Error> {
                             },
                         },
                         text: text.trim_end().to_owned(),
+                        generated: rule_places_peers(rule).then_some(Generated::Peers),
                     });
                 }
                 if !doc.footer.is_empty() {
@@ -188,6 +211,7 @@ pub fn assembly(db: &Db, key: &str, role: Profile) -> Result<Assembly, Error> {
         Piece {
             source: Source::Fixed,
             text: fixed.trim_end().to_owned(),
+            generated: Some(Generated::Fixed),
         },
     );
     Ok(Assembly {
@@ -206,7 +230,7 @@ pub fn assembly(db: &Db, key: &str, role: Profile) -> Result<Assembly, Error> {
 mod tests {
     use overlord_db::{Db, testdb};
 
-    use super::{Source, assembly};
+    use super::{Generated, Source, assembly};
     use crate::profile::Profile;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
 
@@ -237,6 +261,35 @@ mod tests {
             let text: String = a.text.split_whitespace().collect();
             let joined: String = pieces.split_whitespace().collect();
             assert_eq!(joined, text, "{role}: the pieces hold the whole text");
+        }
+    }
+
+    /// Every role but the lead reads the peers text once, in one rule; every role reads the fixed section first; no
+    /// other piece is overlord's.
+    #[test]
+    fn each_role_marks_its_fixed_section_and_its_peers_rule_generated() {
+        let db = world();
+        for role in Profile::ALL {
+            let a = assembly(&db, KEY, role).unwrap();
+            let generated: Vec<_> = a.pieces.iter().filter_map(|p| p.generated).collect();
+            let want = if role == Profile::Lead {
+                vec![Generated::Fixed]
+            } else {
+                vec![Generated::Fixed, Generated::Peers]
+            };
+            assert_eq!(generated, want, "{role}");
+            assert_eq!(a.pieces[0].generated, Some(Generated::Fixed), "{role}");
+            for p in a
+                .pieces
+                .iter()
+                .filter(|p| p.generated == Some(Generated::Peers))
+            {
+                assert!(
+                    matches!(&p.source, Source::Rule { id, .. } if id == "peers"),
+                    "{role}"
+                );
+                assert!(p.text.contains("Never take another name."), "{role}");
+            }
         }
     }
 }

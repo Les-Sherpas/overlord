@@ -164,3 +164,4 @@ GET /api/rules API path removed without deprecation
 GET /api/rules/{id} API path removed without deprecation
 PUT /api/rules/{id} API path removed without deprecation
 DELETE /api/rules/{id} API path removed without deprecation
+GET /api/roles/{role}/assembly added `subschema #4, subschema #5` to the `parts/items/source` response property `oneOf` list for the response status `200`

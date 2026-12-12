@@ -1,7 +1,7 @@
 import type { Profile } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { roleAssemblyQuery } from "@overlord/api/prompts/finalPrompt";
-import { rolePromptView } from "@overlord/core/prompts/finalPrompt";
+import { GENERATED, rolePromptView } from "@overlord/core/prompts/finalPrompt";
 import { useQuery } from "@tanstack/react-query";
 import { RotateCwIcon } from "lucide-react";
 import { useMemo } from "react";
@@ -12,13 +12,15 @@ import {
   PromptPieceList,
   SizeLine,
   SourceFilter,
+  ToolsLayer,
   useFilteredPieces,
 } from "./PromptPieces";
 
 /**
- * A role's Final prompt, as a preview: what a session of role `profile` reads of Overlord's prompt, rendered for a stand-in
- * session, every piece under the part, block or rule it comes from. omp's own blocks (base prompt, skills, the repo's
- * AGENTS.md, MCP instructions, tools) depend on the session and its directory: a live session's prompt tab shows them.
+ * A role's Final prompt, as a preview: what a session of role `profile` reads of Overlord's texts, rendered for a
+ * stand-in session, every piece under the part, block, rule or server text it comes from; Overlord's own (the fixed
+ * section, the peers text, its MCP instructions and tools) marked as generated. omp's own blocks (base prompt, skills,
+ * the repo's AGENTS.md, other servers) depend on the session and its directory: a live session's prompt tab shows them.
  * Self-contained, so Settings → Roles mounts it as the role's Final prompt tab.
  */
 export function RoleFinalPrompt({
@@ -33,7 +35,8 @@ export function RoleFinalPrompt({
     () => (read.data === undefined ? null : rolePromptView(read.data)),
     [read.data],
   );
-  const { filter, shown } = useFilteredPieces(view?.pieces ?? []);
+  const all = useMemo(() => [...(view?.pieces ?? []), ...(view?.tools ?? [])], [view]);
+  const { filter, shown } = useFilteredPieces(all);
   if (view === null) {
     return read.isError ? (
       <div className="flex flex-col items-start gap-2 px-3 py-2 text-sm">
@@ -49,6 +52,7 @@ export function RoleFinalPrompt({
       <p className={`${META} px-3 py-2`}>Reading the {profile} role's prompt…</p>
     );
   }
+  const shownSet = new Set(shown);
   return (
     <section aria-label={`Final prompt of the ${profile} role`} className="flex min-w-0 flex-col">
       <div className="flex flex-col gap-2 border-b border-border px-3 py-2">
@@ -60,12 +64,17 @@ export function RoleFinalPrompt({
           </span>
         </div>
         <p className={META}>
-          omp reads its base prompt, skills, the repo's AGENTS.md, MCP instructions and tools before
+          omp reads its base prompt, skills, the repo's AGENTS.md and other MCP servers' text before
           this: they depend on the session, so a live session's prompt tab shows them.
         </p>
-        <SourceFilter filter={filter} pieces={view.pieces} />
+        <SourceFilter filter={filter} pieces={all} />
       </div>
-      <PromptPieceList pieces={shown} />
+      <PromptPieceList pieces={view.pieces.filter((piece) => shownSet.has(piece))} />
+      <ToolsLayer
+        note={GENERATED}
+        title="Tools"
+        tools={view.tools.filter((piece) => shownSet.has(piece))}
+      />
     </section>
   );
 }
