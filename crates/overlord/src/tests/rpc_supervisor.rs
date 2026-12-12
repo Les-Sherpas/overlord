@@ -17,7 +17,7 @@ use crate::rpc::agent_commands::{AgentCommand, QueuedMessageQueue};
 use crate::rpc::on_runtime::OnRuntime;
 use crate::rpc::supervisor::store::read_store;
 use crate::rpc::supervisor::tmpdir::{ORPHAN_AGE, ROOT_NAME as TMP_ROOT_NAME};
-use crate::rpc::supervisor::{QUIET_BOUND, QUIET_EVENTS};
+use crate::rpc::supervisor::{QUIET_BOUND, QUIET_EVENTS, RESTART_CAP, STABLE_SECONDS};
 use crate::rpc::{Backend, StatusReply, Supervisor, WatchFrame, WatchStream};
 use crate::tests::fake_agent::script::{Assistant, Block, BlockKind, On, Script, Tool, Turn};
 use overlord_core::{Error, FakeClock};
@@ -378,6 +378,34 @@ async fn doubles_the_delay_when_the_restart_crashes_too() {
     clock.advance(ms(1));
     sup.tick().await;
     assert_eq!(argvs(&fake).len(), 3);
+    sup.stop(SESSION).await.unwrap();
+}
+
+/// The cap counts fast deaths only: a session up `STABLE_SECONDS` between its crashes restarts at 1 s every time, past
+/// any number of crashes, and is never marked failed.
+#[tokio::test]
+async fn a_session_that_runs_a_while_between_crashes_always_restarts_and_never_fails() {
+    let fake = Fake::new();
+    let clock = clock();
+    let (sup, logs, mut exits) = supervisor(&fake, &clock, |_| {});
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    let crashes = usize::try_from(RESTART_CAP).unwrap() + 2;
+    let stable = Duration::from_secs_f64(STABLE_SECONDS);
+    for n in 0..crashes {
+        clock.advance(stable);
+        fake.kill(pid_of(&sup).await, Signal::KILL);
+        exits.next().await;
+        clock.advance(ms(1000));
+        sup.tick().await;
+        assert_eq!(argvs(&fake).len(), n + 2);
+    }
+    let status = status_of(sup.status(SESSION).await.unwrap());
+    assert!(status.running);
+    assert_eq!(status.failed, None);
+    assert!(!logs.lines().iter().any(|l| l.contains("not restarted")));
     sup.stop(SESSION).await.unwrap();
 }
 

@@ -9,6 +9,7 @@ import {
   ListTreeIcon,
   MessageSquarePlusIcon,
   PaperclipIcon,
+  ScrollTextIcon,
   SquareTerminalIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -138,7 +139,8 @@ export function ChatViewItems({
 }) {
   const navigator = useNavigatorSwitch();
   const openTerminal = useOpenTerminal(project);
-  const main = useDockOrNull()?.main;
+  const dock = useDockOrNull();
+  const main = dock?.main;
   return (
     <DropdownMenuGroup>
       <DropdownMenuLabel className={HEADING}>This chat</DropdownMenuLabel>
@@ -168,6 +170,12 @@ export function ChatViewItems({
         <SquareTerminalIcon />
         Open a terminal
       </DropdownMenuItem>
+      {dock === null ? null : (
+        <DropdownMenuItem className={ROW} onClick={() => dock.prompts.open(session)}>
+          <ScrollTextIcon />
+          System prompt
+        </DropdownMenuItem>
+      )}
     </DropdownMenuGroup>
   );
 }

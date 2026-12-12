@@ -602,6 +602,7 @@ impl CiHost for SwarmHost<'_> {
                     opened_by: None,
                     follows: None,
                     profile: crate::profile::Profile::Worker,
+                    model: None,
                 },
             )
             .await

@@ -82,6 +82,10 @@ pub struct SessionStatus {
     /// omp does not, and a session host older than the field never says it.
     #[serde(default)]
     pub composer_predictions: bool,
+    /// Why the session host stopped restarting its agent: it died at start too many times in a row. `None` while it
+    /// runs or may still restart, and from a session host older than the field. A start clears it.
+    #[serde(default)]
+    pub failed: Option<String>,
 }
 
 impl SessionStatus {
@@ -99,6 +103,7 @@ impl SessionStatus {
             context: None,
             compacting: false,
             composer_predictions: false,
+            failed: None,
         });
         SessionStatus {
             running: false,

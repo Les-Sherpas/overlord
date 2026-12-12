@@ -373,6 +373,7 @@ mod tests {
                     home_id: None,
                     cwd: None,
                     node: None,
+                    failed: None,
                 }))
             })
         }

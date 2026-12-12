@@ -22,6 +22,7 @@ import {
   type ItemKind,
   type ItemTab,
   modeOf,
+  type PromptTab,
   persistedOf,
   restore,
   type ScreenBadge,
@@ -259,6 +260,14 @@ export function useDockController({
             ? dispatch({ item, mode, type: "open-item" })
             : setItemOpensWaiting((w) => [...w, item]),
         sync: syncItem,
+      },
+      prompts: {
+        close: (key: PromptTab) => dispatch({ key, type: "close-prompt" }),
+        /** Opens `session`'s system prompt in a tab of its own and shows it. */
+        open: (session: string) => {
+          dispatch({ mode, session, type: "open-prompt" });
+          requestFocus("tab");
+        },
       },
       terminals: {
         /**

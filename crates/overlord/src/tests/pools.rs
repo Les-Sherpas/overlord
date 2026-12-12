@@ -153,6 +153,7 @@ impl Panes {
                 home_id: Some(name.to_owned()),
                 cwd: None,
                 node: None,
+                failed: None,
             },
         );
     }
@@ -292,6 +293,7 @@ impl PoolOps for PoolFake<'_> {
                 home_id: None,
                 cwd: None,
                 node: None,
+                failed: None,
             }))
         })
     }

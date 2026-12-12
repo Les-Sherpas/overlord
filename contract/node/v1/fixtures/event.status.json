@@ -28,7 +28,8 @@
           "percent": 0.6
         },
         "compacting": false,
-        "composer_predictions": false
+        "composer_predictions": false,
+        "failed": null
       }
     }
   }

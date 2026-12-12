@@ -149,6 +149,7 @@ async fn dispatch_verb(mut ctx: Ctx) -> Result<Output, Error> {
         opened_by: by.as_deref(),
         follows: ctx.args.str("follows"),
         profile,
+        model: None,
     };
     json(dispatch(&k.swarm, ctx.exec.as_ref(), &k.key, &d).await?)
 }

@@ -43,6 +43,8 @@ pub struct FakeChild {
     pub composer_predictions: bool,
     /// The offer `get_composer_prediction` answers: the choices, `None` for no offer.
     pub prediction: Option<Vec<String>>,
+    /// Why the host stopped restarting it, as the supervisor says once its restarts hit their cap.
+    pub failed: Option<String>,
 }
 
 /// The default session of a started child whose spec restores none: `/s/<session>.jsonl`.
@@ -227,6 +229,7 @@ impl FakeRpc {
             subagents: 0,
             composer_predictions: false,
             prediction: None,
+            failed: None,
         };
         self.sessions.insert(session, child);
         Ok(())
@@ -258,6 +261,7 @@ impl FakeRpc {
                 context: None,
                 compacting: false,
                 composer_predictions: c.composer_predictions,
+                failed: c.failed.clone(),
             }),
         }
     }

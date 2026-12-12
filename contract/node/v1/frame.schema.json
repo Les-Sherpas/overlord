@@ -1058,6 +1058,14 @@
           "description": "The child's `ready` frame said `supportsComposerPredictions`: it takes the composer-prediction commands. Stock\nomp does not, and a session host older than the field never says it.",
           "type": "boolean",
           "default": false
+        },
+        "failed": {
+          "description": "Why the session host stopped restarting its agent: it died at start too many times in a row. `None` while it\nruns or may still restart, and from a session host older than the field. A start clears it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
