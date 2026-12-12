@@ -6,6 +6,7 @@ import {
   zNavigated,
   zPartChangeV1,
   zPartWrittenV1,
+  zRolesV1,
   zRuleV1,
 } from "./client/zod.gen";
 
@@ -57,22 +58,47 @@ describe("the prompts contract", () => {
     ).toBe(false);
   });
 
-  it("takes an assembly's pieces, each source tagged by its kind", () => {
+  it("takes an assembly's pieces, each source tagged by its kind, overlord's own marked generated", () => {
     const answer = {
       exact: "overlordOnly",
-      role: "lead",
-      text: 'How to read this prompt.\n\n<rule id="session">\nYou are Lead.\n</rule>\n',
+      role: "worker",
+      text: 'How to read this prompt.\n\n<rule id="peers">\nYou are Session.\n</rule>\n',
       parts: [
-        { source: { kind: "overlordFixed" }, text: "How to read this prompt.", editable: null },
         {
-          source: { kind: "overlordRule", part: "common", id: "session", origin: "repo" },
-          text: '<rule id="session">\nYou are Lead.\n</rule>',
-          editable: { part: "common", block: null, rule: "session" },
+          source: { kind: "overlordMcpInstructions", server: "overlord" },
+          text: "These tools are your overlord verbs.",
+          editable: null,
+          generated: "mcpInstructions",
         },
         {
-          source: { kind: "overlordBlock", part: "lead-personality", block: "body" },
-          text: "Calm.",
-          editable: { part: "lead-personality", block: "body", rule: null },
+          source: { kind: "overlordTool", server: "overlord", name: "subject_note" },
+          text: "Add a milestone note to your ticket's record.",
+          editable: null,
+          generated: "tools",
+        },
+        {
+          source: { kind: "overlordFixed" },
+          text: "How to read this prompt.",
+          editable: null,
+          generated: "fixed",
+        },
+        {
+          source: { kind: "overlordRule", part: "worker", id: "peers", origin: "repo" },
+          text: '<rule id="peers">\nYou are Session.\n</rule>',
+          editable: null,
+          generated: "peers",
+        },
+        {
+          source: { kind: "overlordRule", part: "common", id: "session", origin: "repo" },
+          text: '<rule id="session">\nYou are Session.\n</rule>',
+          editable: { part: "common", block: null, rule: "session" },
+          generated: null,
+        },
+        {
+          source: { kind: "overlordBlock", part: "worker", block: "footer" },
+          text: "Start.",
+          editable: { part: "worker", block: "footer", rule: null },
+          generated: null,
         },
       ],
     };
@@ -80,9 +106,49 @@ describe("the prompts contract", () => {
     expect(
       zAssemblyV1.safeParse({
         ...answer,
-        parts: [{ source: { kind: "omp" }, text: "", editable: null }],
+        parts: [{ source: { kind: "omp" }, text: "", editable: null, generated: null }],
       }).success,
     ).toBe(false);
+    expect(
+      zAssemblyV1.safeParse({
+        ...answer,
+        parts: [{ ...answer.parts[0], generated: "omp" }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("takes a role's generated texts, each placed in its reading order", () => {
+    const answer = {
+      roles: [
+        {
+          role: "worker",
+          word: "worker",
+          icon: "🛠️",
+          stack: [
+            {
+              part: "worker",
+              title: "Worker",
+              position: 1,
+              scope: "local",
+              kind: "ruled",
+              disabledRules: [],
+              usedBy: 1,
+            },
+          ],
+          stackEdited: false,
+          shippedStackMoved: false,
+          revision: 0,
+          liveSessions: ["Ann"],
+          generated: [
+            { what: "mcpInstructions", at: { at: "beforeStack" }, size: 1 },
+            { what: "tools", at: { at: "beforeStack" }, size: 21 },
+            { what: "fixed", at: { at: "first" }, size: 6 },
+            { what: "peers", at: { at: "rule", part: "worker", rule: "peers" }, size: 17 },
+          ],
+        },
+      ],
+    };
+    expect(zRolesV1.parse(answer)).toEqual(answer);
   });
 
   it("takes a rule with its place, and a write whose rebrief failed, named", () => {
@@ -99,6 +165,7 @@ describe("the prompts contract", () => {
       when: "always",
       examples: [{ kind: "pass", text: "Two lines." }],
       place: { at: "after", rule: "slot-roles" },
+      generated: null,
     };
     expect(zRuleV1.parse(rule)).toEqual(rule);
     const written = {

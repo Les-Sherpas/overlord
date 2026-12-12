@@ -647,8 +647,8 @@ async fn a_stack_switches_a_common_rule_off_for_one_role_and_resets_to_the_shipp
     assert!(a.assembly("sweeper").await.contains("<rule id=\"voice\">"));
 }
 
-/// A role's assembly is its prompt file and the same text cut into labelled pieces, the fixed section first and
-/// locked, every other piece naming what a write edits.
+/// A role's assembly is its prompt file and the same text cut into labelled pieces, after its MCP server's texts: the
+/// fixed section first and locked, every other piece naming what a write edits.
 #[tokio::test]
 async fn a_roles_assembly_is_its_prompt_file_cut_into_labelled_editable_pieces() {
     let a = api();
@@ -675,7 +675,7 @@ async fn a_roles_assembly_is_its_prompt_file_cut_into_labelled_editable_pieces()
         .unwrap();
     assert_eq!(body["source"]["block"], json!("body"));
     let text = lead["text"].as_str().unwrap();
-    for p in parts {
+    for p in &parts {
         assert!(
             text.contains(p["text"].as_str().unwrap()),
             "{}",

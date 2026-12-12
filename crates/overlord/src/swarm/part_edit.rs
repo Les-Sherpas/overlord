@@ -21,7 +21,7 @@ use crate::profile::Profile;
 use crate::store::sessions::{
     ListOptions, ListScope, list_sessions, main_session, sessions, standing_sessions,
 };
-use crate::swarm::assembly::role_text;
+use crate::swarm::assembly::{places_peers, role_text};
 use crate::swarm::parts::{
     COMMON, IDENTITY_RULE, Kind, NewPartRow, Part, RuleView, Scope, block_hash, delete_part,
     effective_doc, effective_prose, insert_part, load_layer, part, part_id_taken, part_revision,
@@ -339,6 +339,19 @@ fn patch_rule(
         .iter()
         .find(|v| v.rule.id == rule)
         .ok_or_else(|| Error::NotFound(format!("part `{}` has no rule `{rule}`", p.id)))?;
+    if places_peers(&view.rule.body) {
+        return Err(refused(format!(
+            "rule `{rule}` of part `{}` holds overlord's generated peers text: it is read-only (delete drops a \
+             workspace edit of it)",
+            p.id
+        )));
+    }
+    if patch.text.as_deref().is_some_and(places_peers) {
+        return Err(refused(format!(
+            "rule `{rule}` would place {{{{ PEERS_START }}}}, overlord's generated peers text: only the read-only \
+             rule `peers` carries it"
+        )));
+    }
     let shipped = view.shipped.as_ref();
     let mut row = view.row.clone().unwrap_or_else(|| RuleLayer {
         id: rule.to_owned(),
@@ -468,6 +481,13 @@ fn next_layer(
                 )));
             }
             check_text(&format!("rule `{}`", r.id), &r.text, false)?;
+            if places_peers(&r.text) {
+                return Err(refused(format!(
+                    "rule `{}` places {{{{ PEERS_START }}}}, overlord's generated peers text: only the read-only rule \
+                     `peers` carries it",
+                    r.id
+                )));
+            }
             check_examples(&r.id, &r.examples)?;
             let views = rule_views(p, &layer)?;
             if views.iter().any(|v| v.rule.id == r.id) || layer.rule(&r.id).is_some() {

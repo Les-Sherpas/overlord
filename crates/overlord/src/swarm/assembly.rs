@@ -2,13 +2,20 @@
 //! with a stand-in session: the whole text, and the same text cut into its pieces (the fixed section, each part's
 //! header, rules, footer or prose text), each labelled with where it comes from. The Prompts API shows it per role,
 //! and diffs it before and after an edit (`swarm::part_edit`).
+//!
+//! Overlord also writes texts no setting edits: in the prompt file the fixed section and the peers text a rule places
+//! with `{{ PEERS_START }}` ([`Generated`]); outside it, its MCP server's instructions and verb tools for the role
+//! (`cli::tools`, [`tool_role`]), which omp shows the model ahead of the prompt file.
+
+use std::collections::BTreeSet;
 
 use overlord_core::Error;
 use overlord_core::prompt_doc::PromptDoc;
 use overlord_core::prompt_layer::Origin;
-use overlord_core::template::{Values, render};
+use overlord_core::template::{Values, known_placeholders, render};
 use overlord_db::Db;
 
+use crate::cli::tools::Role as ToolRole;
 use crate::profile::Profile;
 use crate::store::sessions::main_name;
 use crate::store::workspaces::{read_workspace, workspace_label};
@@ -20,6 +27,28 @@ use crate::vocab::{Vocabulary, vocabulary};
 
 /// The name a role's prompt is rendered for when no session of it is meant: the main session renders as itself.
 pub const STAND_IN: &str = "Session";
+
+/// The placeholder whose value is overlord's peers text (`swarm::peers`).
+pub const PEERS_PLACEHOLDER: &str = "PEERS_START";
+
+/// A text of the prompt file overlord writes for a role's sessions: read-only, no setting edits it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Generated {
+    /// The fixed section, first in the prompt file: how to read it, and the brief's version.
+    Fixed,
+    /// The peers text, which a rule places with `{{ PEERS_START }}`.
+    Peers,
+}
+
+/// Whether `template` places overlord's peers text: a rule that does is generated, read-only.
+pub fn places_peers(template: &str) -> bool {
+    !known_placeholders(template, &BTreeSet::from([PEERS_PLACEHOLDER.to_owned()])).is_empty()
+}
+
+/// The tools' role of `role`'s sessions: the lead is the main session.
+pub fn tool_role(role: Profile) -> ToolRole {
+    ToolRole::of(Some((role, role == Profile::Lead)))
+}
 
 /// A block of a part: the text around its rules, or a prose part's whole text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +79,8 @@ pub enum Source {
 pub struct Piece {
     pub source: Source,
     pub text: String,
+    /// The text overlord writes here; `None`: the piece is a setting's.
+    pub generated: Option<Generated>,
 }
 
 /// A role's prompt: the whole text its sessions' prompt file holds, and its pieces in order.
@@ -139,6 +170,7 @@ pub fn assembly(db: &Db, key: &str, role: Profile) -> Result<Assembly, Error> {
                 block,
             },
             text,
+            generated: None,
         };
         match p.kind {
             Kind::Prose => {
@@ -174,6 +206,7 @@ pub fn assembly(db: &Db, key: &str, role: Profile) -> Result<Assembly, Error> {
                             },
                         },
                         text: text.trim_end().to_owned(),
+                        generated: places_peers(&rule.body).then_some(Generated::Peers),
                     });
                 }
                 if !doc.footer.is_empty() {
@@ -188,6 +221,7 @@ pub fn assembly(db: &Db, key: &str, role: Profile) -> Result<Assembly, Error> {
         Piece {
             source: Source::Fixed,
             text: fixed.trim_end().to_owned(),
+            generated: Some(Generated::Fixed),
         },
     );
     Ok(Assembly {
@@ -206,7 +240,7 @@ pub fn assembly(db: &Db, key: &str, role: Profile) -> Result<Assembly, Error> {
 mod tests {
     use overlord_db::{Db, testdb};
 
-    use super::{Source, assembly};
+    use super::{Generated, Source, assembly, places_peers};
     use crate::profile::Profile;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
 
