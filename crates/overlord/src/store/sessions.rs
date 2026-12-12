@@ -575,8 +575,18 @@ pub fn write_main(
                AND state IN ('ordered','preparing','ready','called','expired')",
             rusqlite::params![main, key, old, now],
         )?;
-        // OR IGNORE: where the new name already declares a train on the same base, the old name's stays its own (one
-        // declared train per driver per base).
+        // One declared train per driver per base: where the new name already declares one, the old name's cannot
+        // follow, and no session would drive it under the old name.
+        ended = crate::merge::train::end_trains_shadowed_in(
+            db,
+            key,
+            old,
+            main,
+            &format!(
+                "the main session {old} became {main}, who already declares a train on this base"
+            ),
+            now,
+        )?;
         conn.execute(
             "UPDATE merge_train SET driver=?1, updated_ts=?4 WHERE workspace=?2 AND driver=?3
                AND state IN ('assembling','live')",

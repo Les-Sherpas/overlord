@@ -168,6 +168,33 @@ fn renaming_the_main_session_moves_tickets_and_live_slots_and_frees_a_worker_hol
 }
 
 #[test]
+fn renaming_the_main_session_keeps_the_call_of_a_called_slot_for_the_new_name() {
+    let db = base_db();
+    subject(&db, "t1", Some("Lead"), T0, None);
+    db.conn()
+        .execute(
+            "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, state, called_ts, expires_ts,
+                                     ordered_ts, updated_ts)
+             VALUES (?1, 1, 'acme/app', 'main', 't1', 'Lead', 10, 'called', ?2, ?3, ?2, ?2)",
+            rusqlite::params![KEY, T0, T0 + 1800.0],
+        )
+        .unwrap();
+    let now = T0 + 60.0;
+
+    init_workspace(&db, KEY, "Bob", now, &WorkspaceFields::default()).unwrap();
+
+    let slot = crate::merge::slots::slot_of_no(&db, KEY, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (slot.session.as_str(), slot.state.as_str()),
+        ("Bob", "called")
+    );
+    assert!(crate::merge::slots::holds_call(&db, KEY, "Bob", "acme/app", 10, now).unwrap());
+    assert!(!crate::merge::slots::holds_call(&db, KEY, "Lead", "acme/app", 10, now).unwrap());
+}
+
+#[test]
 fn find_session_refuses_a_name_two_workspaces_hold_unless_the_project_is_named() {
     let db = base_db();
     init_workspace(

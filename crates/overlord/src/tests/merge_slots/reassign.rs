@@ -283,3 +283,135 @@ fn a_live_train_whose_own_slot_moved_is_driven_by_the_new_session() {
     let new = s.train(Some(BOB), "end", &end);
     assert_eq!(new.code, 0, "{}{}", new.out, new.err);
 }
+
+#[test]
+fn of_several_moved_slots_the_one_on_the_train_branch_takes_the_declared_train() {
+    let s = Suite::new();
+    s.with_bob();
+    let id = s.declared_train();
+    assert_eq!(
+        s.order("fix-two", &["--branch", "feat/fix-two-docs"])
+            .slot(),
+        4
+    );
+
+    s.assign_to("fix-two", BOB);
+
+    assert_eq!(s.driver_of(id), (BOB.to_owned(), TrainState::Assembling));
+    assert_eq!(
+        (s.slot(3).session, s.slot(4).session),
+        (BOB.to_owned(), BOB.to_owned())
+    );
+    let told = s.told_to(ORCH);
+    let driving: Vec<&String> = told
+        .iter()
+        .filter(|t| t.contains(&format!("Bob now drives merge train {id} too.")))
+        .collect();
+    assert_eq!(driving.len(), 1, "{told:?}");
+    assert!(driving[0].contains("Slot #3 of `fix-two`"), "{driving:?}");
+}
+
+#[test]
+fn a_declared_train_stays_with_its_driver_when_no_moved_slot_is_on_the_train_branch() {
+    let s = Suite::new();
+    s.with_bob();
+    s.order("fix-one", &[]);
+    let carried = s.order("fix-one", &[]).slot();
+    let mine = s.order("fix-two", &[]).slot();
+    let declared = s.train(
+        Some(ANN),
+        "declare",
+        &["--repo", REPO, "--slots", &carried.to_string()],
+    );
+    assert_eq!(declared.code, 0, "{}{}", declared.out, declared.err);
+    let id = declared.json()["id"].as_i64().unwrap();
+
+    s.assign_to("fix-two", BOB);
+
+    assert_eq!(s.slot(mine).session, BOB);
+    assert_eq!(s.driver_of(id), (ANN.to_owned(), TrainState::Assembling));
+}
+
+#[test]
+fn a_declared_train_stays_with_its_driver_when_the_new_session_declares_one_on_the_base() {
+    let s = Suite::new();
+    s.with_bob();
+    let id = s.declared_train();
+    let bobs = s.order("fix-one", &[]).slot();
+    let declared = s.train(
+        Some(MAIN),
+        "declare",
+        &[
+            "--repo",
+            REPO,
+            "--driver",
+            BOB,
+            "--slots",
+            &bobs.to_string(),
+        ],
+    );
+    assert_eq!(declared.code, 0, "{}{}", declared.out, declared.err);
+    let bob_train = declared.json()["id"].as_i64().unwrap();
+
+    s.assign_to("fix-two", BOB);
+
+    assert_eq!(s.slot(3).session, BOB);
+    assert_eq!(s.driver_of(id), (ANN.to_owned(), TrainState::Assembling));
+    assert_eq!(
+        s.driver_of(bob_train),
+        (BOB.to_owned(), TrainState::Assembling)
+    );
+    let told = s.told_to(ORCH);
+    assert!(
+        !told.iter().any(|t| t.contains("now drives merge train")),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn renaming_the_main_session_to_a_driver_on_the_same_base_ends_its_old_train_and_tells_the_orchestrator()
+ {
+    let s = Suite::new();
+    let mains = s.order("fix-one", &[]).slot();
+    let anns = s.order("fix-one", &[]).slot();
+    let main_train = s.train(
+        Some(MAIN),
+        "declare",
+        &["--repo", REPO, "--slots", &mains.to_string()],
+    );
+    assert_eq!(main_train.code, 0, "{}{}", main_train.out, main_train.err);
+    let main_train = main_train.json()["id"].as_i64().unwrap();
+    let ann_train = s.train(
+        Some(ANN),
+        "declare",
+        &["--repo", REPO, "--slots", &anns.to_string()],
+    );
+    assert_eq!(ann_train.code, 0, "{}{}", ann_train.out, ann_train.err);
+    let ann_train = ann_train.json()["id"].as_i64().unwrap();
+
+    let renamed = s.run_as(Some(MAIN), &["init", "--project", KEY, "--main", ANN]);
+    assert_eq!(renamed.code, 0, "{}{}", renamed.out, renamed.err);
+
+    assert_eq!(
+        s.driver_of(main_train),
+        (MAIN.to_owned(), TrainState::Ended)
+    );
+    assert_eq!(
+        s.driver_of(ann_train),
+        (ANN.to_owned(), TrainState::Assembling)
+    );
+    assert_eq!(
+        carrying_slot(&s.db(), KEY, mains).unwrap(),
+        None,
+        "the ended train no longer carries its slot"
+    );
+    assert_eq!(s.slot(mains).state.as_str(), "ordered");
+    let told = s.told_to(ORCH);
+    assert!(
+        told.iter().any(|t| t.contains(&format!(
+            "The main session {MAIN} is now {ANN}, who already declares a merge train on {REPO} main: {MAIN}'s train \
+             {main_train} there could not follow the name, so it ended. Back in the queue on their own heads: #{mains}."
+        ))),
+        "{told:?}"
+    );
+}
