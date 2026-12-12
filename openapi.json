@@ -11246,7 +11246,7 @@
         "tags": [
           "plugins"
         ],
-        "summary": "The marketplaces omp knows, each with the plugins its catalog offers and the version installed of each, and the marketplace Settings → Plugins offers to add when omp has none from its source",
+        "summary": "The marketplaces omp knows, each with the plugins its catalog offers and the version installed of each, and the marketplace Settings → Marketplaces offers to add when omp has none from its source",
         "responses": {
           "200": {
             "description": "omp's marketplaces in its order, with their plugins",
@@ -14570,7 +14570,8 @@
         "description": "How omp has a catalog plugin installed.",
         "required": [
           "version",
-          "enabled"
+          "enabled",
+          "mcp_servers"
         ],
         "properties": {
           "version": {
@@ -14579,6 +14580,13 @@
           "enabled": {
             "type": "boolean",
             "description": "omp's flag: off, omp keeps it installed and loads none of it."
+          },
+          "mcp_servers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names of the MCP servers its `mcp.json` gives sessions, sorted: what consent names (`Components`)."
           }
         }
       },
@@ -16816,7 +16824,7 @@
               "string",
               "null"
             ],
-            "description": "The marketplace Settings → Plugins offers to add (`plugins.marketplace`); null once omp has one from that\nsource, whatever its name."
+            "description": "The marketplace Settings → Marketplaces offers to add (`plugins.marketplace`); null once omp has one from that\nsource, whatever its name."
           },
           "marketplaces": {
             "type": "array",
@@ -22593,13 +22601,14 @@
           },
           "section": {
             "type": "string",
-            "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills` and `Plugins` hold no row: the page draws the agent dir's MCP servers and skills there (`/api/mcp-servers`,\n`/api/skills`, with the logins of `/api/mcp-auth/*`), and omp's marketplaces and plugins (`/api/plugins/marketplaces`,\n`/api/plugins`). `RoleAccess` holds each profile's `sessions.mcp.*` and `sessions.skills.*` rows.",
+            "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `RoleAccess` holds each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows.",
             "enum": [
               "Models",
               "Roles",
               "MCP servers",
               "Skills",
               "Plugins",
+              "Marketplaces",
               "Role access",
               "MCP logins",
               "Schedules",
@@ -22962,13 +22971,14 @@
             "type": "array",
             "items": {
               "type": "string",
-              "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills` and `Plugins` hold no row: the page draws the agent dir's MCP servers and skills there (`/api/mcp-servers`,\n`/api/skills`, with the logins of `/api/mcp-auth/*`), and omp's marketplaces and plugins (`/api/plugins/marketplaces`,\n`/api/plugins`). `RoleAccess` holds each profile's `sessions.mcp.*` and `sessions.skills.*` rows.",
+              "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `RoleAccess` holds each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows.",
               "enum": [
                 "Models",
                 "Roles",
                 "MCP servers",
                 "Skills",
                 "Plugins",
+                "Marketplaces",
                 "Role access",
                 "MCP logins",
                 "Schedules",
@@ -23031,13 +23041,14 @@
             "type": "array",
             "items": {
               "type": "string",
-              "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills` and `Plugins` hold no row: the page draws the agent dir's MCP servers and skills there (`/api/mcp-servers`,\n`/api/skills`, with the logins of `/api/mcp-auth/*`), and omp's marketplaces and plugins (`/api/plugins/marketplaces`,\n`/api/plugins`). `RoleAccess` holds each profile's `sessions.mcp.*` and `sessions.skills.*` rows.",
+              "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `RoleAccess` holds each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows.",
               "enum": [
                 "Models",
                 "Roles",
                 "MCP servers",
                 "Skills",
                 "Plugins",
+                "Marketplaces",
                 "Role access",
                 "MCP logins",
                 "Schedules",

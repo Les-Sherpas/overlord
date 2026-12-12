@@ -55,25 +55,12 @@ describe("Settings → Plugins' marketplaces", () => {
     expect(onSection).toHaveBeenCalledWith("marketplaces");
   });
 
-  it("offers Overlord's marketplace while omp has none from its source, and adds it through omp", async () => {
-    const calls = renderPane(
-      REFERENCE_VIEW,
-      { marketplaces: [], offered: "acme/plugins" },
-      {
-        "POST /api/plugins/marketplaces": () => ({
-          kind: "marketplace_added",
-          name: "plugins",
-          source: "acme/plugins",
-        }),
-      },
-    );
-    const list = await screen.findByRole("list", { name: "Marketplaces" });
-    expect(within(list).getByText(/acme\/plugins · not added/u)).toBeTruthy();
-    await userEvent.click(within(list).getByRole("button", { name: "Add" }));
-    await waitFor(() =>
-      expect(posted(calls, "/marketplaces")?.body).toEqual({ source: "acme/plugins" }),
-    );
-    expect(await screen.findByText("Added the marketplace acme/plugins.")).toBeTruthy();
+  it("points to Marketplaces when no plugin is offered yet", async () => {
+    renderPane({ ...REFERENCE_VIEW, plugins: [] }, { marketplaces: [], offered: null });
+    expect(
+      await screen.findByText("No plugin yet: add a marketplace in Marketplaces."),
+    ).toBeTruthy();
+    expect(screen.getByText("From no marketplace")).toBeTruthy();
   });
 });
 
