@@ -372,6 +372,7 @@ mod tests {
                     status: Some(state.to_owned()),
                     home_id: None,
                     cwd: None,
+                    node: None,
                 }))
             })
         }

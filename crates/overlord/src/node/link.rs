@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use overlord_core::Clock;
+use overlord_core::{Clock, Error};
 use overlord_db::Db;
 use overlord_node_proto::enroll::{Challenge, ChallengeAnswer, ChallengeOffer};
 use overlord_node_proto::{
@@ -27,7 +27,9 @@ use overlord_node_proto::{
 };
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::oneshot;
 
+use super::placed::PlacedSessions;
 use super::wire::Wire;
 use super::{enroll, registry};
 
@@ -35,6 +37,8 @@ use super::{enroll, registry};
 pub const LOAD_STALE: Duration = Duration::from_secs(45);
 /// How long the central waits for a node's answer to its challenge.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+/// How long a call waits for the node to acknowledge the central's frame.
+pub const CALL_WITHIN: Duration = Duration::from_secs(30);
 /// How many connections may wait in the challenge at once: past it, a new one is closed before anything is read, so
 /// clients that never answer cannot pile up on the central.
 pub const HANDSHAKES_MAX: usize = 16;
@@ -109,6 +113,8 @@ struct NodeLink {
     ids: RecentIds,
     /// The `seq` of the central's last frame to this node.
     sent: u64,
+    /// The central's frames waiting for the node's `ack` or `error`, by `seq`; dropped with the connection.
+    waiting: BTreeMap<u64, (FrameId, oneshot::Sender<Result<(), ErrorBody>>)>,
 }
 
 /// A node as [`Links::live`] reports it.
@@ -129,6 +135,8 @@ pub struct Links {
     nodes: Mutex<BTreeMap<NodeId, NodeLink>>,
     clock: Arc<dyn Clock>,
     generations: Mutex<u64>,
+    /// The sessions the central placed on the nodes, as their `event` frames report them.
+    pub placed: PlacedSessions,
     /// The connections that have not answered their challenge yet.
     handshakes: Semaphore,
 }
@@ -167,6 +175,7 @@ impl Links {
             nodes: Mutex::new(BTreeMap::new()),
             clock,
             generations: Mutex::new(0),
+            placed: PlacedSessions::default(),
             handshakes: Semaphore::new(HANDSHAKES_MAX),
         })
     }
@@ -223,6 +232,55 @@ impl Links {
             .collect()
     }
 
+    /// The node named `name`, when it connected since the central started.
+    pub fn node_named(&self, name: &str) -> Option<LiveNode> {
+        self.live().into_iter().find(|node| node.name == name)
+    }
+
+    /// Send `body` to `node` and wait for the node to take it: `Ok` once it acknowledged the frame (it took it; what
+    /// running it does comes back as events), a refusal when it refused the frame (`error` naming it),
+    /// `node_unavailable` when it is not connected, drops the connection first, or does not answer within
+    /// [`CALL_WITHIN`].
+    pub async fn call(&self, node: &NodeId, body: Body) -> Result<(), Error> {
+        let t = body.frame_type().as_str();
+        let unavailable =
+            |why: &str| Error::Unavailable(format!("node_unavailable: node {}: {why}", node.0));
+        let (seq, answer) = {
+            let mut nodes = self.nodes();
+            let link = nodes
+                .get_mut(node)
+                .filter(|link| link.conn.is_some())
+                .ok_or_else(|| unavailable("not connected"))?;
+            let frame = self
+                .send_on(link, node, body)
+                .ok_or_else(|| unavailable("its connection closed"))?;
+            let (tx, rx) = oneshot::channel();
+            link.waiting.insert(frame.seq, (frame.id, tx));
+            (frame.seq, rx)
+        };
+        tokio::select! {
+            answered = answer => match answered {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(error)) => Err(Error::refused(format!(
+                    "node {} refused the {t}: {}: {}",
+                    node.0,
+                    error.code.as_str(),
+                    error.detail
+                ))),
+                Err(_) => Err(unavailable(&format!("its connection dropped before it took the {t}"))),
+            },
+            () = self.clock.sleep(CALL_WITHIN) => {
+                if let Some(link) = self.nodes().get_mut(node) {
+                    link.waiting.remove(&seq);
+                }
+                Err(unavailable(&format!(
+                    "no answer to the {t} within {} s",
+                    CALL_WITHIN.as_secs()
+                )))
+            }
+        }
+    }
+
     /// Run one node's connection `wire` to its end: the challenge, then every frame. `db` checks the node's answer.
     /// Closed at once while [`HANDSHAKES_MAX`] others wait in their challenge.
     pub async fn serve(self: &Arc<Self>, db: &Mutex<Db>, mut wire: Wire) {
@@ -261,6 +319,7 @@ impl Links {
                 tx: wire.tx.clone(),
                 generation,
             });
+            link.waiting.clear();
             // Only a `hello` goes ahead of frames still to come, and a connection's hello is its own: one an earlier
             // connection left ahead is forgotten, so a node that restarted and numbers again from the ack reuses no
             // `seq` the central would drop as taken.
@@ -283,6 +342,7 @@ impl Links {
                 .is_some_and(|c| c.generation == generation)
         {
             link.conn = None;
+            link.waiting.clear();
             tracing::info!("node {name} ({}) unlinked", node.0);
         }
     }
@@ -449,21 +509,36 @@ impl Links {
                 }
             }
             Body::Load(load) => link.load = Some((load, self.clock.now())),
-            Body::Ack(_)
-            | Body::Error(_)
-            | Body::Event(_)
-            | Body::Approval(_)
-            | Body::Artifact(_)
-            | Body::Ask(_) => {
-                if let Body::Error(error) = &frame.body {
-                    tracing::warn!(
-                        "node {}: refused the central's frame {}: {}: {}",
-                        link.name,
-                        error.of.as_ref().map_or("", |id| id.0.as_str()),
-                        error.code.as_str(),
-                        error.detail
-                    );
+            Body::Ack(AckBody { through }) => {
+                let kept = link.waiting.split_off(&through.saturating_add(1));
+                for (_, (_, answered)) in std::mem::replace(&mut link.waiting, kept) {
+                    let _ = answered.send(Ok(()));
                 }
+            }
+            Body::Error(error) => {
+                tracing::warn!(
+                    "node {}: refused the central's frame {}: {}: {}",
+                    link.name,
+                    error.of.as_ref().map_or("", |id| id.0.as_str()),
+                    error.code.as_str(),
+                    error.detail
+                );
+                let refused = link
+                    .waiting
+                    .iter()
+                    .find(|(_, (id, _))| Some(id) == error.of.as_ref())
+                    .map(|(seq, _)| *seq);
+                if let Some((_, answered)) = refused.and_then(|seq| link.waiting.remove(&seq)) {
+                    let _ = answered.send(Err(error));
+                }
+            }
+            Body::Event(event) => self.placed.event(node, &link.name, event),
+            Body::Approval(_) | Body::Artifact(_) | Body::Ask(_) => {
+                tracing::info!(
+                    "node {}: its {} frame is not one this central handles yet",
+                    link.name,
+                    frame.body.frame_type().as_str()
+                );
             }
             Body::Spawn(_)
             | Body::Send(_)
