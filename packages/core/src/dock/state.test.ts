@@ -12,10 +12,12 @@ import {
   drawnWidth,
   FILE_HISTORY_LIMIT,
   INITIAL,
+  isPromptTab,
   isScreenTab,
   isTerminalTab,
   modeOf,
   persistedOf,
+  promptSessionOf,
   restore,
   tabsOf,
   terminalIdOf,
@@ -370,6 +372,53 @@ describe("terminal tabs", () => {
       width: null,
     });
     expect(restore(old).terminals).toEqual([]);
+  });
+});
+
+describe("prompt tabs", () => {
+  const openPrompt = (session: string, mode: "column" | "sheet" = "column"): DockAction => ({
+    mode,
+    session,
+    type: "open-prompt",
+  });
+
+  it("opens one tab per session, after the terminals, shows it, and offers Full screen", () => {
+    const state = run([openPrompt("Ann"), openPrompt("Bob"), openPrompt("Ann")]);
+    expect(state.prompts).toEqual(["Ann", "Bob"]);
+    expect(state.active).toBe("prompt:Ann");
+    expect(tabsOf({ ...state, artifact: "a1" }, NONE)).toEqual([
+      "brief",
+      "prompt:Ann",
+      "prompt:Bob",
+      "artifacts",
+    ]);
+    expect(canFill("prompt:Ann", NONE)).toBe(true);
+    expect(run([openPrompt("Ann", "sheet")]).sheetOpen).toBe(true);
+  });
+
+  it("closing the shown prompt shows the Brief; closing another leaves the shown tab", () => {
+    const both = run([openPrompt("Ann"), openPrompt("Bob")]);
+    expect(dockReducer(both, { key: "prompt:Bob", type: "close-prompt" }).active).toBe("brief");
+    const other = dockReducer(both, { key: "prompt:Ann", type: "close-prompt" });
+    expect(other.active).toBe("prompt:Bob");
+    expect(other.prompts).toEqual(["Bob"]);
+  });
+
+  it("remembers its sessions across a reload, once each, and a dock stored before them has none", () => {
+    const state = run([openPrompt("Ann"), openPrompt("Bob")]);
+    const stored = JSON.parse(persistedOf(state));
+    stored.prompts = [...stored.prompts, "Ann"];
+    const back = restore(JSON.stringify(stored));
+    expect(back.prompts).toEqual(["Ann", "Bob"]);
+    expect(back.active).toBe("prompt:Bob");
+    delete stored.prompts;
+    expect(restore(JSON.stringify(stored)).prompts).toEqual([]);
+  });
+
+  it("tells a prompt tab from the others and reads its session", () => {
+    expect(isPromptTab("prompt:Ann")).toBe(true);
+    expect(isPromptTab("ticket:prompt")).toBe(false);
+    expect(promptSessionOf("prompt:Ann-2ea1")).toBe("Ann-2ea1");
   });
 });
 

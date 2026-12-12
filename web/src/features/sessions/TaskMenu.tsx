@@ -9,7 +9,7 @@ import {
 import type { Act } from "@overlord/core/panel/actions";
 import { usePanel } from "@overlord/core/panel/context";
 import { word } from "@overlord/core/vocab";
-import { EllipsisIcon, SquareTerminalIcon } from "lucide-react";
+import { EllipsisIcon, ScrollTextIcon, SquareTerminalIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -23,6 +23,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useDockOrNull } from "@/features/dock/DockProvider";
 import { useOpenTerminal } from "@/features/terminal/useOpenTerminal";
 
 /**
@@ -65,6 +66,7 @@ export function TaskMenu({
   const main = word(vocab, "main-session");
   const ticket = word(vocab, "ticket");
   const openTerminal = useOpenTerminal(project);
+  const dock = useDockOrNull();
   const confirmAside = (action: "close" | "delete" | "pause") =>
     prompt({
       act: () =>
@@ -106,6 +108,12 @@ export function TaskMenu({
           <SquareTerminalIcon aria-hidden="true" />
           Open a terminal here
         </DropdownMenuItem>
+        {session === null || dock === null ? null : (
+          <DropdownMenuItem onClick={() => dock.prompts.open(session)}>
+            <ScrollTextIcon aria-hidden="true" />
+            {session}'s system prompt
+          </DropdownMenuItem>
+        )}
         <DropdownMenuSeparator />
         {session === null ? null : (
           <>

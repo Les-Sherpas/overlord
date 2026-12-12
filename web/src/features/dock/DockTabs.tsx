@@ -1,9 +1,11 @@
 import { messageOf } from "@overlord/api/errors";
 import { useBriefAsks } from "@overlord/core/brief/useBriefPanel";
 import {
+  isPromptTab,
   isScreenTab,
   isTerminalTab,
   itemOf,
+  promptSessionOf,
   type Tab,
   terminalOf,
 } from "@overlord/core/dock/state";
@@ -14,6 +16,7 @@ import {
   ListTodoIcon,
   PanelRightCloseIcon,
   PlusIcon,
+  ScrollTextIcon,
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react";
@@ -95,6 +98,8 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
           title: "Couldn't end the terminal's shell",
         }),
       );
+    } else if (isPromptTab(tab)) {
+      dock.prompts.close(tab);
     } else if (isScreenTab(tab)) {
       dock.screens.close(tab);
     } else if (tab !== "brief") {
@@ -143,11 +148,16 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
           const current = tab === dock.active;
           const item = itemOf(dock.state, tab);
           const terminal = terminalOf(dock.state, tab);
+          const prompt = isPromptTab(tab) ? promptSessionOf(tab) : null;
           const screen = isScreenTab(tab) ? dock.registry.byKey.get(tab) : undefined;
           const status = isScreenTab(tab) ? dock.state.screenStatus[tab] : undefined;
           const ScreenIcon = screen === undefined ? null : SCREEN_ICONS[screen.icon];
           const label =
-            item?.title ?? terminal?.title ?? screen?.title ?? LABEL[tab as keyof typeof LABEL];
+            item?.title ??
+            terminal?.title ??
+            (prompt === null ? null : `Prompt · ${prompt}`) ??
+            screen?.title ??
+            LABEL[tab as keyof typeof LABEL];
           return (
             <span
               className="group/tab relative flex shrink-0 items-stretch text-muted-foreground"
@@ -189,12 +199,19 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
                 {terminal === null ? null : (
                   <SquareTerminalIcon aria-hidden="true" className="size-4 shrink-0" />
                 )}
+                {prompt === null ? null : (
+                  <ScrollTextIcon aria-hidden="true" className="size-4 shrink-0" />
+                )}
                 {item === null ? null : item.channels[0] === undefined ? (
                   <ListTodoIcon aria-hidden="true" className="size-4 shrink-0" />
                 ) : (
                   <SourceMark channel={item.channels[0]} decorative={true} />
                 )}
-                <span className={cn((item !== null || terminal !== null) && "max-w-40 truncate")}>
+                <span
+                  className={cn(
+                    (item !== null || terminal !== null || prompt !== null) && "max-w-40 truncate",
+                  )}
+                >
                   {label}
                 </span>
                 {status?.badge == null ? null : (

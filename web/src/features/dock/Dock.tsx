@@ -2,11 +2,13 @@ import { useBriefAsks } from "@overlord/core/brief/useBriefPanel";
 import {
   drawnWidth,
   type ItemTab,
+  isPromptTab,
   isScreenTab,
   isTerminalTab,
   itemOf,
   MIN_WIDTH_PX,
   PAGE_MIN_PX,
+  promptSessionOf,
   type Tab,
   terminalIdOf,
 } from "@overlord/core/dock/state";
@@ -22,6 +24,7 @@ import {
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { BriefTab } from "@/features/brief/Brief";
 import { PluginFrame } from "@/features/plugins/PluginFrame";
+import { SessionPromptTab } from "@/features/prompts/SessionPromptTab";
 import { DockSlot } from "@/features/table/panelParts";
 import { TerminalView } from "@/features/terminal/TerminalView";
 import { useDock } from "./DockProvider";
@@ -118,7 +121,14 @@ function BodyOf({ tab }: { readonly tab: Tab }) {
     case "notifications":
       return <NotificationsTab />;
     default:
-      return isTerminalTab(tab) ? <TerminalView id={terminalIdOf(tab)} /> : <ItemHost tab={tab} />;
+      if (isTerminalTab(tab)) {
+        return <TerminalView id={terminalIdOf(tab)} />;
+      }
+      return isPromptTab(tab) ? (
+        <SessionPromptTab session={promptSessionOf(tab)} />
+      ) : (
+        <ItemHost tab={tab} />
+      );
   }
 }
 

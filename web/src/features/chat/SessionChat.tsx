@@ -2,7 +2,7 @@ import type { PromptBody } from "@overlord/api/client/types.gen";
 import { ComposerContext } from "@overlord/core/chat/cite";
 import { useSessionChat } from "@overlord/core/chat/useSessionChat";
 import { word } from "@overlord/core/vocab";
-import { CircleAlertIcon, ListTreeIcon, SquareTerminalIcon } from "lucide-react";
+import { CircleAlertIcon, ListTreeIcon, ScrollTextIcon, SquareTerminalIcon } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { usePanelActions } from "@/components/panel/actions";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -140,6 +140,18 @@ export function SessionChat({
                     <SquareTerminalIcon aria-hidden="true" />
                     Terminal
                   </Button>
+                  {dock === null ? null : (
+                    <Button
+                      aria-label={`Open ${session}'s system prompt`}
+                      className="text-muted-foreground"
+                      onClick={() => dock.prompts.open(session)}
+                      size="icon-header"
+                      title="System prompt"
+                      variant="outline"
+                    >
+                      <ScrollTextIcon aria-hidden="true" />
+                    </Button>
+                  )}
                   <Toggle
                     aria-label="Details"
                     className="text-muted-foreground"
