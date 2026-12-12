@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "overlord-node/1 challenge answer",
+  "description": "The node's answer to a [`ChallengeOffer`]: who it says it is, and its signature over\n[`Challenge::signed_bytes`] for that node. The central answers with an `ack` frame naming the last frame of the\nnode it took (the node's outbox replays after it), or an `unauthenticated` `error` frame, and closes.",
+  "type": "object",
+  "properties": {
+    "v": {
+      "description": "The protocol's major: 1 in this contract.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1,
+      "maximum": 1
+    },
+    "node": {
+      "$ref": "#/$defs/NodeId"
+    },
+    "signature": {
+      "$ref": "#/$defs/Signature"
+    }
+  },
+  "required": [
+    "v",
+    "node",
+    "signature"
+  ],
+  "$defs": {
+    "NodeId": {
+      "description": "A node, as the central's registry names it (minted at enrollment).",
+      "type": "string"
+    },
+    "Signature": {
+      "description": "A node's Ed25519 signature over [`Challenge::signed_bytes`]: 64 bytes, base64url without padding.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{86}$"
+    }
+  }
+}

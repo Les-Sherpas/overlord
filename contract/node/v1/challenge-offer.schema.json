@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "overlord-node/1 challenge offer",
+  "description": "The first message of an uplink, central to node, before any frame: the challenge the node signs.",
+  "type": "object",
+  "properties": {
+    "v": {
+      "description": "The protocol's major: 1 in this contract.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1,
+      "maximum": 1
+    },
+    "challenge": {
+      "$ref": "#/$defs/Challenge"
+    }
+  },
+  "required": [
+    "v",
+    "challenge"
+  ],
+  "$defs": {
+    "Challenge": {
+      "description": "32 random bytes the central sends a node to sign, base64url without padding.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}$"
+    }
+  }
+}

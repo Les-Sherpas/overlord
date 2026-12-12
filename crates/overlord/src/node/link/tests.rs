@@ -1,0 +1,327 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+//! The central's end of an uplink, against a node the test plays (or a real [`Uplink`] over an in-process wire).
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use overlord_core::Error;
+use overlord_core::clock::FakeClock;
+use overlord_db::{Db, testdb};
+use overlord_node_proto::enroll::{ChallengeAnswer, ChallengeOffer};
+use overlord_node_proto::{
+    AckBody, Body, ErrorCode, Frame, FrameId, HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps,
+    NodeId, SendBody, SendMessage, decode,
+};
+
+use super::{LOAD_STALE, Links};
+use crate::node::enroll::{issue, redeem};
+use crate::node::identity::{NodeIdentity, generate_key, public_key};
+use crate::node::registry::revoke;
+use crate::node::uplink::{Dial, Probe, Uplink, UplinkConfig};
+use crate::node::wire::Wire;
+use crate::rpc::backend::BoxFuture;
+
+const LAPTOP: &str = "laptop-work-fpwffdbk";
+
+fn hello(majors: Vec<u32>) -> HelloBody {
+    HelloBody {
+        majors,
+        caps: NodeCaps { nodes: 1 },
+        host: HostFacts {
+            os: "macos".to_owned(),
+            arch: "aarch64".to_owned(),
+            cpus: 8,
+            memory_total_bytes: 1,
+            disk_free_bytes: 1,
+            tools: vec!["brew".to_owned()],
+        },
+    }
+}
+
+fn load() -> LoadBody {
+    LoadBody {
+        sessions: vec!["A".to_owned()],
+        load_average: 1.5,
+        memory_free_bytes: 2,
+        disk_free_bytes: 3,
+        queue_len: 0,
+    }
+}
+
+/// `LAPTOP` enrolled with a fresh key: its identity, as `node join` writes it.
+fn enrolled(db: &Db) -> NodeIdentity {
+    let code = issue(db, LAPTOP, None, 100.0).unwrap();
+    let pkcs8 = generate_key().unwrap();
+    let node = redeem(db, &code.code, &public_key(&pkcs8).unwrap(), 101.0).unwrap();
+    NodeIdentity::new("http://central.test", node, &pkcs8).unwrap()
+}
+
+struct Central {
+    links: Arc<Links>,
+    db: Arc<Mutex<Db>>,
+    clock: FakeClock,
+}
+
+fn central() -> (Central, NodeIdentity) {
+    let db = testdb();
+    let identity = enrolled(&db);
+    let clock = FakeClock::new(1_000.0);
+    let central = Central {
+        links: Links::new(Arc::new(clock.clone())),
+        db: Arc::new(Mutex::new(db)),
+        clock,
+    };
+    (central, identity)
+}
+
+impl Central {
+    /// A connection served by the central: the node's end.
+    fn connect(&self) -> Wire {
+        let (node, central) = Wire::pair();
+        let (links, db) = (Arc::clone(&self.links), Arc::clone(&self.db));
+        tokio::spawn(async move { links.serve(&db, central).await });
+        node
+    }
+}
+
+/// The node's end of a connection, played by the test.
+struct NodeEnd {
+    wire: Wire,
+    node: NodeId,
+}
+
+impl NodeEnd {
+    /// Answer the central's challenge as `identity`: the frame the central answers with.
+    async fn answer(mut wire: Wire, identity: &NodeIdentity) -> (NodeEnd, Frame) {
+        let offer: ChallengeOffer = serde_json::from_str(&wire.rx.recv().await.unwrap()).unwrap();
+        assert_eq!(offer.v, MAJOR);
+        wire.send(serde_json::to_string(&identity.answer(&offer.challenge)).unwrap());
+        let first = decode(&wire.rx.recv().await.unwrap()).unwrap();
+        let end = NodeEnd {
+            wire,
+            node: identity.node().clone(),
+        };
+        (end, first)
+    }
+
+    fn send(&self, id: &str, seq: u64, body: Body) {
+        let frame = Frame::new(FrameId(id.to_owned()), seq, self.node.clone(), body);
+        self.wire.send(serde_json::to_string(&frame).unwrap());
+    }
+
+    async fn frame(&mut self) -> Frame {
+        decode(&self.wire.rx.recv().await.expect("the central answers")).unwrap()
+    }
+
+    async fn ack(&mut self) -> u64 {
+        match self.frame().await.body {
+            Body::Ack(AckBody { through }) => through,
+            other => panic!("not an ack: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_node_that_signs_the_challenge_is_linked_and_its_hello_and_load_are_kept() {
+    let (central, identity) = central();
+    let (mut node, first) = NodeEnd::answer(central.connect(), &identity).await;
+    assert_eq!(first.body, Body::Ack(AckBody { through: 0 }));
+    assert_eq!(first.node, *identity.node());
+    node.send("n1", 1, Body::Hello(hello(vec![MAJOR])));
+    assert_eq!(node.ack().await, 1);
+    let before_load = central.links.live();
+    assert_eq!(before_load.len(), 1);
+    assert_eq!(before_load[0].name, LAPTOP);
+    assert!(!before_load[0].online, "no load yet");
+    node.send("n2", 2, Body::Load(load()));
+    assert_eq!(node.ack().await, 2);
+    let live = central.links.live();
+    assert!(live[0].online);
+    assert_eq!(live[0].hello, Some(hello(vec![MAJOR])));
+    assert_eq!(live[0].load, Some(load()));
+    assert_eq!(live[0].load_ts, Some(1_000.0));
+    // Three heartbeats missed: offline, though connected.
+    central.clock.advance(LOAD_STALE + Duration::from_secs(1));
+    assert!(!central.links.live()[0].online);
+    drop(node);
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert!(central.links.nodes()[identity.node()].conn.is_none());
+}
+
+#[tokio::test]
+async fn another_key_or_a_revoked_node_is_refused_unauthenticated() {
+    let (central, identity) = central();
+    let stranger = NodeIdentity::new(
+        "http://central.test",
+        identity.node().clone(),
+        &generate_key().unwrap(),
+    )
+    .unwrap();
+    let (mut node, first) = NodeEnd::answer(central.connect(), &stranger).await;
+    let Body::Error(error) = first.body else {
+        panic!("another key is refused: {first:?}");
+    };
+    assert_eq!(error.code, ErrorCode::Unauthenticated);
+    assert_eq!(node.wire.rx.recv().await, None, "the central closes");
+    assert_eq!(central.links.live(), Vec::new());
+
+    revoke(&central.db.lock().unwrap(), LAPTOP, 200.0).unwrap();
+    let (_, first) = NodeEnd::answer(central.connect(), &identity).await;
+    assert!(
+        matches!(&first.body, Body::Error(e) if e.code == ErrorCode::Unauthenticated),
+        "{first:?}"
+    );
+
+    let mut wire = central.connect();
+    wire.rx.recv().await.unwrap();
+    wire.send("not an answer".to_owned());
+    let first = decode(&wire.rx.recv().await.unwrap()).unwrap();
+    assert!(
+        matches!(&first.body, Body::Error(e) if e.code == ErrorCode::Malformed),
+        "{first:?}"
+    );
+    let mut wire = central.connect();
+    let offer: ChallengeOffer = serde_json::from_str(&wire.rx.recv().await.unwrap()).unwrap();
+    let mut answer: ChallengeAnswer = identity.answer(&offer.challenge);
+    answer.v = 2;
+    wire.send(serde_json::to_string(&answer).unwrap());
+    let first = decode(&wire.rx.recv().await.unwrap()).unwrap();
+    assert!(
+        matches!(&first.body, Body::Error(e) if e.code == ErrorCode::VersionUnsupported && e.majors == [MAJOR]),
+        "{first:?}"
+    );
+}
+
+#[tokio::test]
+async fn each_frame_is_taken_once_by_seq_and_an_id_taken_with_another_seq_is_a_replay() {
+    let (central, identity) = central();
+    let (mut node, _) = NodeEnd::answer(central.connect(), &identity).await;
+    node.send("n3", 3, Body::Hello(hello(vec![MAJOR])));
+    assert_eq!(node.ack().await, 0, "3 is taken, ahead of 1 and 2");
+    node.send("n1", 1, Body::Load(load()));
+    assert_eq!(node.ack().await, 1);
+    node.send("n2", 2, Body::Load(load()));
+    assert_eq!(node.ack().await, 3);
+    node.send("n2", 2, Body::Load(load()));
+    assert_eq!(node.ack().await, 3, "taken already: acknowledged again");
+    node.send("n2", 4, Body::Load(load()));
+    let refused = node.frame().await;
+    let Body::Error(error) = refused.body else {
+        panic!("an id taken with another seq is a replay: {refused:?}");
+    };
+    assert_eq!(error.code, ErrorCode::Replay);
+    assert_eq!(error.of, Some(FrameId("n2".to_owned())));
+    // A frame of another node, a frame the central never takes, and one it cannot read are refused too.
+    let mut other = Frame::new(
+        FrameId("x".to_owned()),
+        4,
+        NodeId("nd_other".to_owned()),
+        Body::Load(load()),
+    );
+    node.wire.send(serde_json::to_string(&other).unwrap());
+    assert!(
+        matches!(node.frame().await.body, Body::Error(e) if e.code == ErrorCode::Unauthenticated)
+    );
+    other.node = identity.node().clone();
+    other.body = Body::Send(SendBody {
+        session: "A".to_owned(),
+        message: SendMessage::Abort,
+    });
+    node.wire.send(serde_json::to_string(&other).unwrap());
+    assert!(matches!(node.frame().await.body, Body::Error(e) if e.code == ErrorCode::Malformed));
+    assert_eq!(node.ack().await, 4);
+    node.wire.send("{".to_owned());
+    assert!(matches!(node.frame().await.body, Body::Error(e) if e.code == ErrorCode::Malformed));
+    // A reconnect resumes from the last frame taken, and replaces the first connection.
+    let (mut again, first) = NodeEnd::answer(central.connect(), &identity).await;
+    assert_eq!(first.body, Body::Ack(AckBody { through: 4 }));
+    node.send("n5", 5, Body::Load(load()));
+    assert_eq!(
+        node.wire.rx.recv().await,
+        None,
+        "the replaced connection closes"
+    );
+    again.send("n5", 5, Body::Load(load()));
+    assert_eq!(again.ack().await, 5);
+}
+
+#[tokio::test]
+async fn a_hello_without_this_major_is_refused_and_the_connection_closed() {
+    let (central, identity) = central();
+    let (mut node, _) = NodeEnd::answer(central.connect(), &identity).await;
+    node.send("n1", 1, Body::Hello(hello(vec![MAJOR + 1])));
+    let refused = node.frame().await;
+    let Body::Error(error) = refused.body else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(error.code, ErrorCode::VersionUnsupported);
+    assert_eq!(error.majors, [MAJOR]);
+    assert_eq!(node.ack().await, 1);
+    assert_eq!(node.wire.rx.recv().await, None);
+    assert_eq!(central.links.live()[0].hello, None);
+}
+
+/// Each dial is served by the central in-process.
+#[derive(Debug)]
+struct ToCentral {
+    links: Arc<Links>,
+    db: Arc<Mutex<Db>>,
+}
+
+impl Dial for ToCentral {
+    fn dial<'a>(&'a self, _url: &'a str) -> BoxFuture<'a, Wire> {
+        let (node, central) = Wire::pair();
+        let (links, db) = (Arc::clone(&self.links), Arc::clone(&self.db));
+        tokio::spawn(async move { links.serve(&db, central).await });
+        Box::pin(async move { Ok::<_, Error>(node) })
+    }
+}
+
+#[derive(Debug)]
+struct FixedProbe;
+
+impl Probe for FixedProbe {
+    fn hello(&self) -> HelloBody {
+        hello(vec![MAJOR])
+    }
+
+    fn load(&self) -> LoadBody {
+        load()
+    }
+}
+
+#[tokio::test]
+async fn a_node_s_uplink_links_to_the_central_and_its_outbox_drains() {
+    let (central, identity) = central();
+    let node = identity.node().clone();
+    let uplink = Uplink::connect(
+        UplinkConfig::new("ws://central.test/node/v1/uplink"),
+        Arc::new(identity),
+        Arc::new(ToCentral {
+            links: Arc::clone(&central.links),
+            db: Arc::clone(&central.db),
+        }),
+        Arc::new(FixedProbe),
+        Arc::new(central.clock.clone()),
+    );
+    for _ in 0..1_000 {
+        let live = central.links.live();
+        if live.first().is_some_and(|n| n.online) && uplink.pending() == 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let live = central.links.live();
+    assert_eq!(live[0].id, node);
+    assert!(live[0].online);
+    assert_eq!(live[0].hello, Some(hello(vec![MAJOR])));
+    assert_eq!(uplink.pending(), 0, "the central acknowledged everything");
+}

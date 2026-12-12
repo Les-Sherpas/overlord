@@ -283,6 +283,32 @@ fn an_enroll_request_and_reply_round_trip_and_fit_their_schemas() {
     );
 }
 
+#[test]
+fn a_challenge_offer_and_answer_round_trip_and_fit_their_schemas() {
+    let offer = json!({ "v": 1, "challenge": "A".repeat(43) });
+    let decoded: enroll::ChallengeOffer = serde_json::from_value(offer.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), offer);
+    let schema = validator("challenge-offer.schema.json");
+    assert_eq!(errors(&schema, &offer), Vec::<String>::new());
+    assert_ne!(
+        errors(&schema, &json!({ "v": 2, "challenge": "A".repeat(43) })),
+        Vec::<String>::new()
+    );
+    let answer = json!({ "v": 1, "node": "nd_1", "signature": "A".repeat(86) });
+    let decoded: enroll::ChallengeAnswer = serde_json::from_value(answer.clone()).unwrap();
+    assert_eq!(decoded.node, NodeId("nd_1".to_owned()));
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), answer);
+    let schema = validator("challenge-answer.schema.json");
+    assert_eq!(errors(&schema, &answer), Vec::<String>::new());
+    assert_ne!(
+        errors(
+            &schema,
+            &json!({ "v": 1, "node": "nd_1", "signature": "A".repeat(85) })
+        ),
+        Vec::<String>::new()
+    );
+}
+
 /// The bytes a node signs are pinned: the node and the central must sign and verify the same ones.
 #[test]
 fn a_challenge_s_signed_bytes_name_the_protocol_the_purpose_and_the_node() {

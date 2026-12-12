@@ -222,3 +222,143 @@ fn a_name_must_be_a_host_name_and_a_mimic_instance_one_word() {
     }
     assert_eq!(list(&db).unwrap(), []);
 }
+
+mod identity {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::{Arc, Mutex};
+
+    use overlord_core::Env;
+    use overlord_core::http::HttpRoute;
+    use overlord_db::testdb;
+    use overlord_node_proto::enroll::{EnrollReply, EnrollRequest};
+
+    use super::super::enroll::{issue, redeem};
+    use super::super::identity::{NodeIdentity, generate_key, join, uplink_url};
+    use super::super::run::{identity_for, node_home};
+    use super::LAPTOP;
+
+    const CENTRAL: &str = "https://central.test";
+
+    /// The central's `/node/v1/enroll`, in process: the registry redeems the code as the route does.
+    fn central_route(env: &Env, db: &Arc<Mutex<overlord_db::Db>>) {
+        let db = Arc::clone(db);
+        env.http_routes().serve(
+            CENTRAL,
+            HttpRoute::from_fn(move |request| {
+                assert_eq!(request.uri().path(), "/node/v1/enroll");
+                let body: EnrollRequest = serde_json::from_slice(request.body()).unwrap();
+                let redeemed = redeem(&db.lock().unwrap(), &body.code, &body.public_key, 200.0);
+                let (status, body) = match redeemed {
+                    Ok(node) => (200, serde_json::to_vec(&EnrollReply { node }).unwrap()),
+                    Err(e) => (403, e.message().as_bytes().to_vec()),
+                };
+                http::Response::builder().status(status).body(body).unwrap()
+            }),
+        );
+    }
+
+    #[tokio::test]
+    async fn join_enrolls_with_a_fresh_key_and_writes_a_private_identity_the_central_verifies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node-identity.json");
+        let env = Env::for_tests().with("OVERLORD_STATE_DIR", dir.path().to_str().unwrap());
+        let db = Arc::new(Mutex::new(testdb()));
+        central_route(&env, &db);
+        let code = issue(&db.lock().unwrap(), LAPTOP, None, 100.0).unwrap();
+
+        let refused = join(&env, &path, CENTRAL, "ovl_ne_wrong")
+            .await
+            .unwrap_err();
+        assert!(
+            refused.message().contains("refused the enrollment (403)"),
+            "{}",
+            refused.message()
+        );
+        assert!(!path.exists());
+
+        let identity = join(&env, &path, &format!("{CENTRAL}/"), &code.code)
+            .await
+            .unwrap();
+        assert_eq!(identity.central(), CENTRAL);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let loaded = NodeIdentity::load(&path).unwrap();
+        assert_eq!(loaded.node(), identity.node());
+        let challenge = overlord_node_proto::enroll::Challenge("c".repeat(43));
+        let answer = loaded.answer(&challenge);
+        assert!(
+            super::super::registry::verify(
+                &db.lock().unwrap(),
+                identity.node(),
+                &challenge,
+                &answer.signature
+            )
+            .unwrap()
+        );
+        assert_eq!(identity_for(&env, CENTRAL).unwrap().node(), identity.node());
+        let elsewhere = identity_for(&env, "https://other.test").unwrap_err();
+        assert!(
+            elsewhere.message().contains("not https://other.test"),
+            "{}",
+            elsewhere.message()
+        );
+
+        let again = join(&env, &path, CENTRAL, &code.code).await.unwrap_err();
+        assert!(
+            again.message().contains("already holds"),
+            "{}",
+            again.message()
+        );
+    }
+
+    #[test]
+    fn the_uplink_url_is_the_centrals_with_a_websocket_scheme_and_a_missing_identity_names_join() {
+        assert_eq!(
+            uplink_url("https://c.ts.net/").unwrap(),
+            "wss://c.ts.net/node/v1/uplink"
+        );
+        assert_eq!(
+            uplink_url("http://127.0.0.1:7380").unwrap(),
+            "ws://127.0.0.1:7380/node/v1/uplink"
+        );
+        assert!(uplink_url("c.ts.net").is_err());
+        let identity = NodeIdentity::new(
+            "http://c:1",
+            overlord_node_proto::NodeId("nd_1".into()),
+            &generate_key().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(identity.uplink_url().unwrap(), "ws://c:1/node/v1/uplink");
+        let dir = tempfile::tempdir().unwrap();
+        let missing = NodeIdentity::load(&dir.path().join("none.json")).unwrap_err();
+        assert!(
+            missing.message().contains("overlord node join"),
+            "{}",
+            missing.message()
+        );
+        std::fs::write(dir.path().join("bad.json"), "{}").unwrap();
+        assert!(NodeIdentity::load(&dir.path().join("bad.json")).is_err());
+        assert!(
+            NodeIdentity::new(
+                "http://c",
+                overlord_node_proto::NodeId("n".into()),
+                b"not a key"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_node_s_home_is_overlord_node_home_else_under_home() {
+        let env = Env::empty().with("HOME", "/Users/ada");
+        assert_eq!(
+            node_home(&env).unwrap(),
+            std::path::Path::new("/Users/ada/.overlord/home")
+        );
+        let env = env.with("OVERLORD_NODE_HOME", "/srv/node");
+        assert_eq!(node_home(&env).unwrap(), std::path::Path::new("/srv/node"));
+        assert!(node_home(&Env::empty()).is_err());
+    }
+}
