@@ -129,8 +129,8 @@ pub fn omp_min() -> &'static str {
     crate::tool_pins::get(crate::tool_pins::Kind::Binary, "omp").map_or("0", |omp| omp.min())
 }
 
-/// The Les-Sherpas omp Settings → Plugins names when omp has no typed plugin answers: the `plugins=` of omp's row in
-/// `packaging/pins.lock`, the first release of the fork whose `omp plugin … --json` answers
+/// The Les-Sherpas omp Settings → Marketplaces and Settings → Plugins name when omp has no typed plugin answers: the
+/// `plugins=` of omp's row in `packaging/pins.lock`, the first release of the fork whose `omp plugin … --json` answers
 /// `plugin-marketplace.schema.json` v1. Shown only: what is checked is omp's answer itself.
 pub fn omp_plugins_min() -> &'static str {
     crate::tool_pins::get(crate::tool_pins::Kind::Binary, "omp")

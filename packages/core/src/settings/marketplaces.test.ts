@@ -15,9 +15,10 @@ const marketplace = (name: string, plugins: MarketplaceView["plugins"]): Marketp
 const plugin = (
   name: string,
   mcp: readonly string[] | null,
+  enabled = true,
 ): MarketplaceView["plugins"][number] => ({
   id: `${name}@toolbox`,
-  installed: mcp === null ? null : { enabled: true, mcp_servers: [...mcp], version: "1.0.0" },
+  installed: mcp === null ? null : { enabled, mcp_servers: [...mcp], version: "1.0.0" },
   name,
 });
 
@@ -47,6 +48,22 @@ describe("marketplaceProvides", () => {
   it("says none installed and leaves out skills and MCP servers it does not bring", () => {
     expect(marketplaceProvides(marketplace("m", [plugin("a", null)]), [])).toBe(
       "1 plugin, none installed",
+    );
+  });
+
+  it("says apart, as off, the MCP servers only plugins turned off bring", () => {
+    const toolbox = marketplace("toolbox", [
+      plugin("a", ["tracker"]),
+      plugin("b", ["tracker", "docs", "wiki"], false),
+    ]);
+    expect(marketplaceProvides(toolbox, [])).toBe(
+      "2 plugins, 2 installed · 1 MCP server (tracker) · 2 MCP servers off (docs, wiki)",
+    );
+  });
+
+  it("counts no MCP server as on when every plugin bringing one is turned off", () => {
+    expect(marketplaceProvides(marketplace("m", [plugin("a", ["docs"], false)]), [])).toBe(
+      "1 plugin, 1 installed · 1 MCP server off (docs)",
     );
   });
 

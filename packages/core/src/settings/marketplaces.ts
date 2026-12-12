@@ -25,13 +25,14 @@ const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one 
 
 /**
  * What marketplace `m` provides, in words: its plugins and how many omp installed, the skills omp loads from it (when
- * `skills` is read and holds one), and the MCP servers its installed plugins bring, by name.
+ * `skills` is read and holds one), and the MCP servers its installed plugins bring, by name: those of plugins turned on,
+ * then, apart and said off, those only plugins turned off bring, which no session starts.
  */
 export function marketplaceProvides(
   m: MarketplaceView,
   skills: readonly Skill[] | undefined,
 ): string {
-  const installed = m.plugins.filter((p) => p.installed !== null && p.installed !== undefined);
+  const installed = m.plugins.flatMap((p) => (p.installed ? [p.installed] : []));
   const said = [
     m.plugins.length === 0
       ? "No plugin"
@@ -41,9 +42,17 @@ export function marketplaceProvides(
   if (fromHere > 0) {
     said.push(counted(fromHere, "skill", "skills"));
   }
-  const servers = [...new Set(installed.flatMap((p) => p.installed?.mcp_servers ?? []))].sort();
-  if (servers.length > 0) {
-    said.push(`${counted(servers.length, "MCP server", "MCP servers")} (${servers.join(", ")})`);
+  const on = new Set(installed.filter((p) => p.enabled).flatMap((p) => p.mcp_servers));
+  const off = new Set(
+    installed.flatMap((p) => (p.enabled ? [] : p.mcp_servers)).filter((s) => !on.has(s)),
+  );
+  const servers = (names: ReadonlySet<string>, state: string) =>
+    `${counted(names.size, "MCP server", "MCP servers")}${state} (${[...names].sort().join(", ")})`;
+  if (on.size > 0) {
+    said.push(servers(on, ""));
+  }
+  if (off.size > 0) {
+    said.push(servers(off, " off"));
   }
   return said.join(" · ");
 }

@@ -107,8 +107,8 @@ second id.
 | Show in this workspace | Overlord | per-workspace setting `plugins.hidden` (a list of ids) |
 | Permissions | Overlord | consent and grants (section 5) |
 
-All of these are buttons on **Settings → Plugins** (section 7). Each one runs the omp command through `Exec`, so unit
-tests use a scripted `Exec`.
+Adding a source is on **Settings → Marketplaces**, the rest on **Settings → Plugins** (section 7). Each one runs the omp
+command through `Exec`, so unit tests use a scripted `Exec`.
 
 **Proposed to omp (optional, small, additive):** `omp plugin list --json` gains a `schemaVersion` field and a
 documented schema. Until then Overlord reads the current shape into `OmpPluginList { npm: Vec<OmpNpmPlugin>,
@@ -485,23 +485,24 @@ apply to plugin screens through review of first-party plugins, not enforcement.
 - The frame scrolls itself, and the host never sizes it to its content.
 - Escape and ⌥⌘B are re-dispatched by the kit, as for artifacts.
 
-## 7. Settings → Plugins
+## 7. Settings → Plugins and Settings → Marketplaces
 
-This is a new own pane in `packages/core/src/settings/sections.ts`, beside appearance and passkeys, not a `Section`
-row group. Its UI ticket starts with the critique the design rule asks for.
+Two sections of the "MCP, skills & plugins" tab, `Section::Plugins` and `Section::Marketplaces` in
+`crates/overlord/src/config/row.rs`. Neither holds a row: the page draws them from `/api/plugins` and
+`/api/plugins/marketplaces` (`web/src/features/settings/PluginsPane.tsx` and `MarketplacesPane.tsx`, their rules in
+`packages/core/src/settings/plugins.ts` and `marketplaces.ts`).
 
-- **List:** each installed plugin with its name, version, source, state (`on`, `off`, `invalid manifest`,
-  `unsupported contract`, `needs review`), screens and permission summary.
-- **Row actions:** On/Off (omp enable/disable), Show in this workspace, Review permissions, Upgrade (when
-  `omp plugin discover` shows a newer version), Remove.
-- **Add:** **Add this marketplace** for the one the host-wide setting `plugins.marketplace` names (by default
-  Les-Sherpas/overlord-plugins), **Add marketplace** (owner/repo, git URL or local path), and install by id.
-- **What omp answers:** omp 19 prints JSON for `plugin list`, `enable` and `disable` and for the `--dry-run` previews of
-  `install` and `uninstall`; `marketplace add` and the real `install`, `uninstall` and `upgrade` of a marketplace plugin
-  print words for a person whatever `--json` says. Overlord reads each typed answer into a struct that refuses any other
-  shape, takes the others by their exit code alone, and checks the change on `plugin list --json`. So until omp types
-  those commands (ticket `omp-plugin-json`), **Install** takes a `name@marketplace` id, **Upgrade** is offered on every
-  marketplace plugin, and the pane lists no marketplace and browses none.
+### Settings → Plugins
+
+- **List:** every plugin omp's marketplaces offer, then each installed plugin with an Overlord block no marketplace
+  lists (a dev folder, an npm package, or one whose marketplace omp no longer knows), filtered by words and by source.
+  Each row shows its name, version, source, state (`on`, `off`, `invalid manifest`, `unsupported contract`,
+  `needs review`), screens and permission summary.
+- **Row actions:** one On/Off switch (on installs a plugin omp lacks, `omp plugin install`, or turns on one it keeps
+  off; off is `omp plugin disable`, which keeps it installed with its consent and settings), Show here, Review
+  permissions, Upgrade (an installed plugin omp manages, but an npm package), Remove (confirmed).
+- **Marketplaces:** none listed here. Above the list, "From N marketplaces · Manage marketplaces" links to Settings →
+  Marketplaces; Settings → Skills carries the same link.
 - **Show here and the kill switch:** `plugins.hidden` (the ids hidden in a workspace) and `plugins.enabled` are workspace
   settings. A hidden plugin or an off switch removes the tabs, and a frame or a `/api/plugin/v1` call for the workspace is
   refused.
@@ -510,6 +511,27 @@ row group. Its UI ticket starts with the critique the design rule asks for.
 - **Dock order:** drag resident screens to reorder them; the order is stored per workspace.
 - **Dev folders:** the `plugins.dev_dirs` setting (section 8).
 - **Kill switch:** `plugins.enabled`.
+
+### Settings → Marketplaces
+
+- **List:** each marketplace omp knows, with what it provides: its plugins and how many are installed, the skills omp
+  loads from it (a skill whose `source` is the marketplace's name), and the MCP servers its installed plugins bring, by
+  name. Servers that only plugins turned off bring are said apart, as off: no session starts them.
+- **Row actions:** its token (which secret of Settings → Security git sends when omp clones a private marketplace;
+  `plugins/marketplace_token.rs`) and Refresh (`omp plugin marketplace update`, with that token), after which new plugins
+  and versions show on Settings → Plugins.
+- **Add:** **Add this marketplace** for the one the host-wide setting `plugins.marketplace` names (by default
+  Les-Sherpas/overlord-plugins), shown while omp has no marketplace from that source, and **Add marketplace**
+  (owner/repo, git URL or local path, with an optional token).
+
+### What omp answers
+
+omp answers the marketplace commands and the marketplace-path `install`, `uninstall` and `upgrade` in its typed
+`plugin-marketplace.schema.json` v1; an npm, git or linked plugin keeps omp's older `--json` answers, and `enable` and
+`disable` answer `{"enabled": id}` and `{"disabled": id}`. Overlord reads each into a struct that refuses any other
+shape (`plugins/manage.rs`). Before any of those commands changes omp's plugins, `omp plugin marketplace list --json`
+must answer v1: an omp without it (upstream omp, which prints words there) is refused on both pages, naming the
+Les-Sherpas omp that has it (`plugins=` of omp's row in `packaging/pins.lock`).
 
 ## 8. Versioning, compatibility, authoring
 
