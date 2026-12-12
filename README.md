@@ -137,9 +137,13 @@ locally) and `Overlord-X.Y.Z.zip` (`packaging/macos/build-app.sh`) and attaches 
 adds only the app. To re-run a failed release or add the app to an older one, Run pipeline on `main` in Woodpecker
 with the variable `TAG=vX.Y.Z` (`DRY_RUN=1` beside it builds and checks without uploading, and prints the tap's cask
 without touching the tap); a manual run without `TAG`, or on another branch, starts none of the build and publish
-workflows, so a branch's own scripts never run with the release secrets. `DRY_RUN=1` on a manual run of
-`linux-release-please` from `main` prepares the release and takes no action; a manual run on another branch does not
-start it.
+workflows. That keeps a manual run started on a feature branch from picking the release steps by accident; it does not
+keep the release secrets from someone with push access. Woodpecker reads a manual run's configuration from the
+selected branch and gives repository secrets by event and image only, so a branch whose `.woodpecker/` is edited (or a
+new workflow that reads the secrets on `manual`), and any pushed `v*.*.*` tag, still get them: push access to this
+repository is the trust boundary, which a tag ruleset or a protected-branch approval would narrow. `DRY_RUN=1` on a
+manual run of `linux-release-please` from `main` prepares the release and takes no action; a manual run on another
+branch does not start it.
 
 ### Upgrade overlord
 

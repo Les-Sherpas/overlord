@@ -4,7 +4,7 @@
 # release tag, or a manual run on main with the variable TAG=vX.Y.Z (a tag cut before packaging/linux/ existed builds
 # from its own source with this checkout's packaging; DRY_RUN=1 beside it builds and attaches nothing). A manual run
 # without TAG does not start it (`evaluate`), so a run started for another workflow mints no token here, nor does one
-# on another branch (`branch`), whose own scripts would otherwise run with the secrets.
+# on another branch (`branch`; it stops accidents, not push access: README "Cut a release").
 # Two repository secrets, events tag and manual: `gh_app_id` and `gh_app_pem` (the GitHub App les-sherpas-woodpecker-ci),
 # only in the two mint steps (AGENTS.md "CI"): a token reading this repository before the build, which runs with no token,
 # and one writing it after, for the upload, minted only when there is a deb to attach. The upload runs the copy of
