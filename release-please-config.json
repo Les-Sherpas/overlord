@@ -3,7 +3,7 @@
   "release-type": "simple",
   "include-component-in-tag": false,
   "bump-minor-pre-major": true,
-  "bootstrap-sha": "1097558d2746ea539a35d86e2b8585ca719a0628",
+  "bootstrap-sha": "caf56bd632cafcf9f80414b4f19be601a14a7dc7",
   "packages": {
     ".": {
       "package-name": "overlord",
