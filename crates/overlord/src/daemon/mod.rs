@@ -278,15 +278,15 @@ async fn listen(env: &Env) -> Result<TcpListener, Error> {
     Ok(listener)
 }
 
-/// The API overlordd serves, over its own swarm: the bearer token, the web app, the SPA. One that
-/// cannot build is the API not listening, as one that cannot bind.
-fn api_router(
+/// The API overlordd serves, over its own swarm: the bearer token, the web app, the SPA, and the nodes' routes, whose
+/// uplink registers each node into `rt.nodes`, the `Links` `rt.rpc` reaches a placed session through. One that cannot
+/// build is the API not listening, as one that cannot bind.
+pub(crate) fn api_router(
     rt: &Runtime,
     commit: Option<&str>,
     footprint_running: Option<crate::api::routes::panel::FootprintRunning>,
     lavish: Arc<crate::lavish::Lavish>,
     mcp_analytics: Option<Arc<posthog::mcp::McpAnalytics>>,
-    nodes: Arc<crate::node::link::Links>,
 ) -> Result<(axum::Router, Arc<crate::terminal::Terminals>), Error> {
     (rt.open_swarm)()
         .and_then(|swarm| {
@@ -297,7 +297,7 @@ fn api_router(
                 footprint_running,
                 lavish,
                 mcp_analytics,
-                nodes,
+                Arc::clone(&rt.nodes),
             )
         })
         .map_err(|e| {
@@ -305,6 +305,45 @@ fn api_router(
             tracing::info!("overlordd: api not listening: {why}");
             Error::internal(format!("overlordd: api not listening: {why}"))
         })
+}
+
+/// The runtime overlordd composes on: `local`, the hosting's session host, behind
+/// [`Routed`](crate::rpc::remote::Routed), which reaches a session placed on a node over that node's uplink, and the
+/// one [`Links`](crate::node::link::Links) holding the uplinks, shared by `Routed` and the API's uplink route
+/// ([`api_router`]): a node that links is the node `node list` and `node spawn` see.
+pub(crate) fn runtime(
+    env: &Env,
+    clock: &Arc<dyn Clock>,
+    open_db: &OpenDb,
+    hooks: Arc<dyn Hooks>,
+    local: Arc<dyn Backend>,
+) -> Runtime {
+    let nodes = crate::node::link::Links::new(Arc::clone(clock));
+    let rpc: Arc<dyn Backend> =
+        Arc::new(crate::rpc::remote::Routed::new(local, Arc::clone(&nodes)));
+    let open_swarm: OpenSwarm = {
+        let (open_db, env, clock, rpc, hooks) = (
+            Arc::clone(open_db),
+            env.clone(),
+            Arc::clone(clock),
+            Arc::clone(&rpc),
+            Arc::clone(&hooks),
+        );
+        Arc::new(move || {
+            let mut swarm = Swarm::of(open_db()?, &env, Arc::clone(&clock), Arc::clone(&rpc))?;
+            swarm.hooks = Arc::clone(&hooks);
+            Ok(swarm)
+        })
+    };
+    Runtime {
+        env: env.clone(),
+        clock: Arc::clone(clock),
+        rpc,
+        nodes,
+        open_db: Arc::clone(open_db),
+        open_swarm,
+        hooks,
+    }
 }
 
 /// [`job_consumers`](crate::config::daemon::job_consumers), its default when the setting cannot be read.
@@ -455,12 +494,7 @@ async fn serve(
     let hooks: Arc<dyn Hooks> = Arc::new(MemoryHooks::of(&env)?);
     let hosting = Hosting::load(HostingOptions::for_daemon(&env, open_db()?, open_db()?)?).await?;
     let ran: Result<(), Error> = async {
-        // The nodes' uplinks: a session placed on a node is reached over its own, every other locally.
-        let nodes = crate::node::link::Links::new(Arc::clone(&clock));
-        let rpc: Arc<dyn Backend> = Arc::new(crate::rpc::remote::Routed::new(
-            Arc::clone(&hosting.rpc),
-            Arc::clone(&nodes),
-        ));
+        let rt = runtime(&env, &clock, &open_db, hooks, Arc::clone(&hosting.rpc));
         // The scheduler's own handle, as TS's `start` connects one.
         let scheduler = CronScheduler::new(
             shared(open_db()?),
@@ -488,28 +522,6 @@ async fn serve(
         ));
         // The API's own connection: one that cannot open ends overlordd, as an API that cannot bind does.
         let db = open_db()?;
-        let open_swarm: OpenSwarm = {
-            let (open_db, env, clock, rpc, hooks) = (
-                Arc::clone(&open_db),
-                env.clone(),
-                Arc::clone(&clock),
-                Arc::clone(&rpc),
-                Arc::clone(&hooks),
-            );
-            Arc::new(move || {
-                let mut swarm = Swarm::of(open_db()?, &env, Arc::clone(&clock), Arc::clone(&rpc))?;
-                swarm.hooks = Arc::clone(&hooks);
-                Ok(swarm)
-            })
-        };
-        let rt = Runtime {
-            env: env.clone(),
-            clock: Arc::clone(&clock),
-            rpc,
-            open_db: Arc::clone(&open_db),
-            open_swarm,
-            hooks,
-        };
         let mut parts = compose::parts(&rt);
         // 11's `jobs` pass, from every seed the layers gave.
         parts.passes.set(
@@ -561,14 +573,12 @@ async fn serve(
         let tables = JobTables::compose(tables)?;
         let listener = listen(&env).await?;
         let lavish = Arc::new(crate::lavish::Lavish::new(&env, Arc::clone(&clock)));
-        let nodes = crate::node::link::Links::new(Arc::clone(&clock));
         let (router, terminals) = api_router(
             &rt,
             commit.as_deref(),
             parts.footprint_running.clone(),
             Arc::clone(&lavish),
             mcp_analytics,
-            nodes,
         )?;
         terminals.reap_orphans();
         let (daemon, consumers) = compose_loops(&rt, parts, tables, &scheduler)?;

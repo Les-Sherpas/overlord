@@ -78,6 +78,7 @@ mod config_settings;
 mod cron_trigger;
 mod daemon;
 mod daemon_loops;
+mod daemon_nodes;
 mod date_parse;
 mod doctor_host;
 mod fake_mimic;
