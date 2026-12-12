@@ -29,6 +29,7 @@ fn status(pid: u32, settled: bool) -> SessionStatus {
         context: None,
         compacting: false,
         composer_predictions: false,
+        failed: None,
     }
 }
 

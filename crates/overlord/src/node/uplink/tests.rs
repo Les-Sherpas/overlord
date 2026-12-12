@@ -227,6 +227,7 @@ fn event(session: &str, seq: u64) -> Body {
                 context: None,
                 compacting: false,
                 composer_predictions: false,
+                failed: None,
             },
         },
     })

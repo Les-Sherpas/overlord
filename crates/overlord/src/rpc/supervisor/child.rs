@@ -181,7 +181,8 @@ impl Supervisor {
             };
         }
         // A start's spec becomes the entry's, and the stored launch, unless a child runs (refused below): a later
-        // failure (no home, omp's setup, the spawn) keeps it, for a tick retries on it.
+        // failure (no home, omp's setup, the spawn) keeps it, for a tick retries on it. A start is someone asking for the
+        // session again: a session the restarts gave up on gets a fresh budget.
         if let Mode::Start(spec) = mode
             && let Some(entry) = state.entries.get_mut(session)
             && entry.child.is_none()
@@ -190,6 +191,8 @@ impl Supervisor {
             if let Some(label) = &spec.label {
                 entry.label.clone_from(label);
             }
+            entry.failed = None;
+            entry.attempts = 0;
             self.persist(&state);
         }
         // The home `move_session` leaves alone: a session moved into a worktree since removed starts there instead.

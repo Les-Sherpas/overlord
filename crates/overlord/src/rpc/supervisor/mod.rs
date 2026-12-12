@@ -54,6 +54,10 @@ pub const RESTART_BASE: f64 = 1.0;
 pub const RESTART_MAX: f64 = 60.0;
 /// Seconds of uptime that reset the backoff.
 pub const STABLE_SECONDS: f64 = 60.0;
+/// Fast deaths in a row (each with no `STABLE_SECONDS` of uptime since the one before) after which a session is not
+/// restarted: after delays of 1, 2, 4, 8, 16, 32 and 60 s, about two minutes. Its status says why
+/// (`SessionStatus::failed`) until a start (`session_restart`, `set-model`) clears it.
+pub const RESTART_CAP: u32 = 8;
 /// How long a child's event ring and full event stream outlive its last watcher (plan decision 1).
 pub const WATCH_LINGER: Duration = Duration::from_secs(120);
 /// The longest a quiet-point restart waits for the running tool calls to end.
@@ -200,6 +204,8 @@ struct Entry {
     stopping: bool,
     failing: Option<String>,
     attempts: u32,
+    /// Why the supervisor stopped restarting it after [`RESTART_CAP`] fast deaths; a start clears it.
+    failed: Option<String>,
     /// Epoch seconds `tick` may start it again at.
     next_start_at: f64,
     pending: HashMap<String, Reply>,
@@ -375,6 +381,7 @@ impl Supervisor {
             stopping: false,
             failing: None,
             attempts: 0,
+            failed: None,
             next_start_at: f64::INFINITY,
             pending: HashMap::new(),
             last_stderr: Arc::new(Mutex::new(VecDeque::new())),
@@ -778,6 +785,7 @@ impl Supervisor {
                 argv: entry.argv.clone(),
                 asking: !entry.forms.is_empty(),
                 cwd,
+                failed: entry.failed.clone(),
             }),
         })
     }
@@ -1584,24 +1592,37 @@ impl Supervisor {
         })
     }
 
-    /// Back off a failed child: `RESTART_BASE` doubling to `RESTART_MAX`, reset after `STABLE_SECONDS` up.
+    /// Back off a failed child: `RESTART_BASE` doubling to `RESTART_MAX`, reset after `STABLE_SECONDS` up. The
+    /// [`RESTART_CAP`]th fast failure in a row stops the restarts: the entry stays, not running, marked failed.
     fn fail(&self, entry: &mut Entry, session: &str, why: &str) {
         let now = self.0.opts.clock.now();
+        // Taken, not read: a failure with no child since (its spawn failed) must not count that uptime again.
         let stable = entry
             .ready_at
+            .take()
             .is_some_and(|ready_at| now - ready_at >= STABLE_SECONDS);
         entry.attempts = if stable {
             1
         } else {
             entry.attempts.saturating_add(1)
         };
-        let power = i32::try_from(entry.attempts.saturating_sub(1)).unwrap_or(i32::MAX);
-        let delay = RESTART_MAX.min(RESTART_BASE * 2f64.powi(power));
-        entry.next_start_at = now + delay;
         entry.settled = None;
         entry.context = None;
         entry.compacting = false;
         entry.composer_predictions = false;
+        if entry.attempts >= RESTART_CAP {
+            let failed = format!(
+                "{why}, {} times in a row within {STABLE_SECONDS} s of its start",
+                entry.attempts
+            );
+            entry.next_start_at = f64::INFINITY;
+            self.log(&format!("rpc: {session} failed: {failed}; not restarted"));
+            entry.failed = Some(failed);
+            return;
+        }
+        let power = i32::try_from(entry.attempts.saturating_sub(1)).unwrap_or(i32::MAX);
+        let delay = RESTART_MAX.min(RESTART_BASE * 2f64.powi(power));
+        entry.next_start_at = now + delay;
         self.log(&format!("rpc: {session} {why}, restarting in {delay}s"));
     }
 }

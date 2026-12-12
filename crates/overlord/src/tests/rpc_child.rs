@@ -7,7 +7,9 @@ use crate::tests::rpc_support as support;
 use std::time::Duration;
 
 use crate::rpc::agent_commands::AgentCommand;
-use crate::rpc::supervisor::{COMMAND_TIMEOUT, KILL_TIMEOUT, READY_TIMEOUT, STOP_TIMEOUT};
+use crate::rpc::supervisor::{
+    COMMAND_TIMEOUT, KILL_TIMEOUT, READY_TIMEOUT, RESTART_CAP, STOP_TIMEOUT,
+};
 use crate::rpc::{Supervisor, WatchFrame};
 use overlord_core::FakeClock;
 use overlord_node_proto::session::{ContextUsage, ImageContent, StreamingBehavior};
@@ -236,6 +238,8 @@ async fn a_child_that_exits_before_ready_fails_the_start_with_its_code_and_stder
     );
 }
 
+/// The storm this cap ends: an agent that dies at every start used to be relaunched every 60 s forever, each launch
+/// loading every MCP server and refreshing its logins.
 #[tokio::test]
 async fn a_start_with_nothing_to_restart_it_on_is_dropped_when_its_child_exits_before_ready() {
     let fake = Fake::new().with("FAKE_AGENT_EXIT_ON_START", "3");
@@ -344,7 +348,7 @@ async fn a_crash_after_a_stable_minute_restarts_at_the_base_delay_not_a_doubled_
 }
 
 #[tokio::test]
-async fn the_restart_delay_doubles_to_a_minute_and_stays_there() {
+async fn the_restart_delay_doubles_to_a_minute_then_the_next_fast_crash_stops_the_restarts() {
     let fake = Fake::new();
     let clock = clock();
     let (sup, _, mut exits) = supervisor(&fake, &clock, |_| {});
@@ -353,7 +357,7 @@ async fn the_restart_delay_doubles_to_a_minute_and_stays_there() {
         .unwrap();
     sup.start(&spec(&fake)).await.unwrap();
     let mut started = 1;
-    for delay in [1, 2, 4, 8, 16, 32, 60, 60] {
+    for delay in [1, 2, 4, 8, 16, 32, 60] {
         fake.kill(pid_of(&sup).await, Signal::KILL);
         exits.next().await;
         clock.advance(Duration::from_secs(delay).saturating_sub(ms(1)));
@@ -364,7 +368,15 @@ async fn the_restart_delay_doubles_to_a_minute_and_stays_there() {
         started += 1;
         assert_eq!(argvs(&fake).len(), started, "{delay}s: not started on time");
     }
-    sup.stop(SESSION).await.unwrap();
+    assert_eq!(u32::try_from(started).unwrap(), RESTART_CAP);
+    fake.kill(pid_of(&sup).await, Signal::KILL);
+    exits.next().await;
+    clock.advance(Duration::from_secs(3600));
+    sup.tick().await;
+    assert_eq!(argvs(&fake).len(), started);
+    let status = sup.status(SESSION).await.unwrap().status.unwrap();
+    assert!(!status.running);
+    assert!(status.failed.is_some());
 }
 
 async fn logged_extensions(fake: &Fake, last: &str) -> Logs {

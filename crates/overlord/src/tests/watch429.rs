@@ -548,58 +548,61 @@ fn catalog() -> Catalog {
     ])
 }
 
-/// The swarm a launch acts through: a spawn that records a session, a dispatch that records a ticket.
+/// The swarm a launch acts through: a dispatch check (refused with `refusal` when set), a catalog whose reads it counts,
+/// and a dispatch that spawns a session on the ticket's model and records the ticket on it.
 #[derive(Debug)]
 struct Host<'a> {
     db: &'a Mutex<Db>,
     catalog: Catalog,
+    refusal: Option<&'static str>,
+    catalog_reads: Mutex<u32>,
     spawned: Mutex<Vec<String>>,
     dispatched: Mutex<Vec<TicketDispatch>>,
 }
 
 impl WatchHost for Host<'_> {
     fn catalog(&self) -> BoxFuture<'_, Catalog> {
+        *self.catalog_reads.lock().unwrap() += 1;
         let c = self.catalog.clone();
         Box::pin(async move { Ok(c) })
     }
 
-    fn spawn<'a>(&'a self, key: &'a str, model: &'a str) -> BoxFuture<'a, String> {
+    fn check(&self, _key: &str, _d: &TicketDispatch) -> Result<(), Error> {
+        self.refusal.map_or(Ok(()), |why| Err(Error::refused(why)))
+    }
+
+    fn dispatch<'a>(&'a self, key: &'a str, d: &'a TicketDispatch) -> BoxFuture<'a, String> {
         Box::pin(async move {
-            self.spawned.lock().unwrap().push(model.to_owned());
+            self.spawned.lock().unwrap().push(d.model.clone());
+            self.dispatched.lock().unwrap().push(d.clone());
+            let db = self.db.lock().unwrap();
             add_worker(
-                &self.db.lock().unwrap(),
+                &db,
                 key,
                 NewSession {
                     name: "DebugOne",
                     pane: Some("w9:p1"),
-                    model: Some(model),
+                    model: Some(&d.model),
                     ..NewSession::default()
                 },
                 T0,
             )?;
-            Ok("DebugOne".to_owned())
-        })
-    }
-
-    fn dispatch<'a>(&'a self, key: &'a str, d: &'a TicketDispatch) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            self.dispatched.lock().unwrap().push(d.clone());
             add(
-                &self.db.lock().unwrap(),
+                &db,
                 key,
                 &NewTicket {
                     slug: &d.slug,
                     title: &d.title,
                     body: "",
-                    session: Some(&d.to),
+                    session: Some("DebugOne"),
                     repo: None,
                     worktree: None,
                     branch: None,
                     opened_by: None,
                 },
                 T0,
-            )
-            .map(|_| ())
+            )?;
+            Ok("DebugOne".to_owned())
         })
     }
 }
@@ -608,6 +611,8 @@ fn host(db: &Mutex<Db>, catalog: Catalog) -> Host<'_> {
     Host {
         db,
         catalog,
+        refusal: None,
+        catalog_reads: Mutex::new(0),
         spawned: Mutex::new(Vec::new()),
         dispatched: Mutex::new(Vec::new()),
     }
@@ -640,7 +645,7 @@ async fn launch_spawns_a_session_on_the_pinned_model_dispatches_the_ticket_and_s
     let dispatched = host.dispatched.lock().unwrap().clone();
     assert_eq!(dispatched.len(), 1);
     assert_eq!(dispatched[0].slug, slug);
-    assert_eq!(dispatched[0].to, "DebugOne");
+    assert_eq!(dispatched[0].model, MODEL);
     assert!(slug.starts_with(SLUG_PREFIX));
     assert_eq!(slug, "anthropic-429-20261125-1000-a1b2c3d4");
     let db = db.lock().unwrap();
@@ -670,7 +675,7 @@ async fn launch_spawns_a_session_for_the_ticket_even_with_an_idle_one_already_on
     let host = host(&db, catalog());
     launch_now(&db, &host).await.1.unwrap();
     assert_eq!(*host.spawned.lock().unwrap(), [MODEL]);
-    assert_eq!(host.dispatched.lock().unwrap()[0].to, "DebugOne");
+    assert_eq!(host.dispatched.lock().unwrap()[0].model, MODEL);
 }
 
 #[tokio::test]
@@ -682,6 +687,23 @@ async fn launch_refuses_before_any_spawn_when_agents_catalog_lacks_the_model() {
     let host = host(&db, only);
     let e = launch_now(&db, &host).await.1.unwrap_err();
     assert!(e.message().contains("unknown or disabled model"), "{e}");
+    assert!(host.spawned.lock().unwrap().is_empty());
+    assert!(host.dispatched.lock().unwrap().is_empty());
+    assert_eq!(pending(&db.lock().unwrap(), KEY).unwrap().len(), 1);
+}
+
+/// A refusal that holds every minute (a workspace with no repository) must cost no agent and no catalog read (an `omp
+/// models` process): the pass tries again each minute.
+#[tokio::test]
+async fn launch_refused_by_its_dispatch_spawns_no_session_and_reads_no_catalog() {
+    let db = Mutex::new(db());
+    let host = Host {
+        refusal: Some("workspace /test/watch429 names no repository"),
+        ..host(&db, catalog())
+    };
+    let e = launch_now(&db, &host).await.1.unwrap_err();
+    assert!(e.message().contains("names no repository"), "{e}");
+    assert_eq!(*host.catalog_reads.lock().unwrap(), 0);
     assert!(host.spawned.lock().unwrap().is_empty());
     assert!(host.dispatched.lock().unwrap().is_empty());
     assert_eq!(pending(&db.lock().unwrap(), KEY).unwrap().len(), 1);

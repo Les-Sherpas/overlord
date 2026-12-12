@@ -31,7 +31,7 @@ use crate::swarm::hooks::NoHooks;
 use crate::swarm::idle::{Episodes, wake_all};
 use crate::swarm::models::CatalogModels;
 use crate::swarm::pr_facts::{PR_TTL_SECONDS, PrMemory, refresh_due_prs};
-use crate::swarm::reconcile::{ReconcileOutcome, reconcile_all};
+use crate::swarm::reconcile::{ReconcileOutcome, ReconcilePass, reconcile_all};
 use crate::swarm::tickets::TicketHooks;
 use crate::swarm::waits::{Released, WAIT_TTL_SECONDS, release_all};
 use crate::vigie::config as vigie_config;
@@ -74,6 +74,7 @@ impl Host {
                 home_id: Some(name.to_owned()),
                 cwd: None,
                 node: None,
+                failed: None,
             },
         );
     }
@@ -81,6 +82,14 @@ impl Host {
     fn set_status(&self, name: &str, status: &str) {
         if let Some(p) = self.panes.lock().unwrap().get_mut(name) {
             p.status = Some(status.to_owned());
+        }
+    }
+
+    /// The session host stopped restarting `name`'s agent for `why`; `None`: it runs again.
+    fn failed(&self, name: &str, why: Option<&str>) {
+        if let Some(p) = self.panes.lock().unwrap().get_mut(name) {
+            p.session = why.is_none().then(|| PROGRAM.to_owned());
+            p.failed = why.map(str::to_owned);
         }
     }
 
@@ -516,6 +525,40 @@ async fn a_held_ticket_is_nudged_once_then_stalls_and_a_working_session_clears_i
     let out = fx.reconcile(T0 + 1400.0).await;
     assert_eq!(out.cleared, strings(&["a:stall"]));
     assert_eq!(fx.cleared_by("a", "stall"), strings(&["working"]));
+}
+
+/// A session whose agent the session host stopped restarting is told to the main session once, not every minute; a
+/// running one never; one restarted that fails anew is told again.
+#[tokio::test]
+async fn a_session_the_host_stopped_restarting_is_told_to_the_main_session_once() {
+    let fx = Fx::new();
+    fx.session("Ann");
+    fx.session("Bob");
+    let why = "exited 1, 8 times in a row within 60 s of its start";
+    fx.host.failed("Ann", Some(why));
+    let mut pass = ReconcilePass::new(fx.exec());
+    for t in [100.0, 160.0, 220.0] {
+        fx.at(T0 + t);
+        pass.run(&fx.swarm).await.unwrap();
+    }
+    let sent = fx.told.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, "Lead");
+    assert_eq!(
+        head(&sent[0]),
+        "[session-liveness] Ann's agent keeps dying at start: not restarted"
+    );
+    assert!(body(&sent[0]).contains(why), "{}", body(&sent[0]));
+    assert!(body(&sent[0]).contains("session_restart"));
+
+    fx.host.failed("Ann", None);
+    fx.at(T0 + 280.0);
+    pass.run(&fx.swarm).await.unwrap();
+    assert_eq!(fx.told.sent().len(), 1);
+    fx.host.failed("Ann", Some(why));
+    fx.at(T0 + 340.0);
+    pass.run(&fx.swarm).await.unwrap();
+    assert_eq!(fx.told.sent().len(), 2);
 }
 
 #[tokio::test]
