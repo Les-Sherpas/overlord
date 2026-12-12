@@ -12,7 +12,8 @@
 //! ```
 //!
 //! Each rule a part cites by id (``rule `gate` ``) is one its readers' stacks hold: Delivery basics is shared so the
-//! merge procedure's and the orchestrator's citations of its rules resolve, Delegate to omp so the Lead System's does.
+//! orchestrator's citation of its rules resolves, Delegate to omp so the Lead System's does; the merge procedure, which
+//! the sweeper reads without Delivery basics, describes the gate and the title instead of citing their rules.
 //!
 //! A workspace may set its own (`role_stacks`); without a row a role reads the shipped one. A session's prompt file is
 //! the fixed section, then each part of its stack rendered with the one value set (`brief::prompt_values`), one line
@@ -734,8 +735,8 @@ mod tests {
     use overlord_db::{Db, testdb};
 
     use super::{
-        Include, PartChange, ProblemKind, RenderedPart, brief_text, check_part_change, check_stack,
-        readers_of, role_stack, session_text, shipped_stack, stack_problems,
+        Include, PartChange, RenderedPart, brief_text, check_part_change, check_stack, readers_of,
+        role_stack, session_text, shipped_stack, stack_problems,
     };
     use crate::profile::Profile;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
@@ -818,31 +819,17 @@ mod tests {
     }
 
     /// A rule a shipped part cites by id is one its reader's stack reads: the shared parts carry the worker's rules the
-    /// merge procedure, the orchestrator and the Lead System cite. Left: the merge procedure's citations of Delivery
-    /// basics for the sweeper, which reads no delivery basics, and the Lead System's pointer at the worker's `ask`.
+    /// merge procedure, the orchestrator and the Lead System cite, and no part cites a rule only another role reads.
     #[test]
     fn every_shipped_stack_reads_the_rules_its_parts_cite() {
         let db = world();
         for role in Profile::ALL {
-            let dangling: Vec<String> = stack_problems(&db, KEY, role, &shipped_stack(role))
+            let problems: Vec<String> = stack_problems(&db, KEY, role, &shipped_stack(role))
                 .unwrap()
                 .into_iter()
-                .map(|p| {
-                    assert_eq!(p.kind(), ProblemKind::DanglingRef, "{role}: {}", p.detail);
-                    p.detail
-                })
+                .map(|p| p.detail)
                 .collect();
-            let expected: &[&str] = match role {
-                Profile::Lead => {
-                    &["part `lead-system` cites rule `ask`, which the lead stack does not read"]
-                }
-                Profile::Sweeper => &[
-                    "part `merge` cites rule `gate`, which the sweeper stack does not read",
-                    "part `merge` cites rule `pr-titles`, which the sweeper stack does not read",
-                ],
-                _ => &[],
-            };
-            assert_eq!(dangling, expected, "{role}");
+            assert_eq!(problems, Vec::<String>::new(), "{role}");
         }
     }
 

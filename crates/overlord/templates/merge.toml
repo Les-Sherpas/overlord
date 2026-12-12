@@ -38,21 +38,22 @@ text = '''
 id = "slot-attach"
 text = '''
 2. Attach: automatic. Open the pull request from the slot's branch (a title under `merge.conventional-owners` must be a
-   Conventional Commit header, brief rule `pr-titles`); overlord attaches it within a minute and tells you, or tells you
-   why it cannot (fix, push, it tries again). Its head is read off GitHub and its review goes to a pool {{ t_reviewer }}
-   while your gate runs (`preparing`). `merge_attach` (`slot`, `pr`) only for a pull request on another branch. After a
-   push, overlord reads the new head within a minute (`merge_update` with `head` makes it immediate); a push that only
-   rebases keeps the verdict.
+   Conventional Commit header, `<type>(<scope>): <description>`); overlord attaches it within a minute and tells you,
+   or tells you why it cannot (fix, push, it tries again). Its head is read off GitHub and its review goes to a pool
+   {{ t_reviewer }} while your gate runs (`preparing`). `merge_attach` (`slot`, `pr`) only for a pull request on another
+   branch. After a push, overlord reads the new head within a minute (`merge_update` with `head` makes it immediate); a
+   push that only rebases keeps the verdict.
 '''
 
 [[rule]]
 id = "slot-ready"
 text = '''
-3. Ready: your gate is green (brief rule `gate`), every check on the head is green (a red or running one refuses `ready`;
-   `ci_override` with a reason is the rare exception, see rule `gate`) and your push landed (`git ls-remote origin
-   refs/heads/<branch>` prints your `git rev-parse HEAD`): `merge_update` (`slot`, `ready: true`). A ready slot whose head
-   turns red goes back to `preparing` and you are told; a red head is never reviewed or called. Message nobody and end
-   your turn: the {{ t_orchestrator }} calls slots in the order that lands work fastest.
+3. Ready: your gate is green (your local checks, run through `run_process` on the head you push), every check on the head
+   is green (a red or running one refuses `ready`; `ci_override` with a reason is the rare exception, for a CI outage or
+   a check the pull request cannot affect) and your push landed (`git ls-remote origin refs/heads/<branch>` prints your
+   `git rev-parse HEAD`): `merge_update` (`slot`, `ready: true`). A ready slot whose head turns red goes back to
+   `preparing` and you are told; a red head is never reviewed or called. Message nobody and end your turn: the
+   {{ t_orchestrator }} calls slots in the order that lands work fastest.
 '''
 
 [[rule]]
