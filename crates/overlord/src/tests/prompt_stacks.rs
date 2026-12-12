@@ -486,3 +486,34 @@ fn restoring_the_revision_before_step_89_gives_its_layer_back_byte_for_byte() {
             .contains("\n1. {{ PEERS_START }}\n")
     );
 }
+
+/// A stack with a fork of the merge procedure from before step 89 holds every invariant after it: the shared parts the
+/// step adds go before the fork, which is the role's own, so its own parts stay together.
+#[test]
+fn a_forked_stack_holds_its_invariants_after_step_89() {
+    use crate::swarm::stack::{check_stack, role_stack};
+    let db = testdb();
+    init_workspace(&db, KEY, MAIN, 0.0, &WorkspaceFields::default()).unwrap();
+    db.conn()
+        .execute_batch(&format!(
+            "INSERT INTO parts (workspace, id, title, scope, role, kind, forked_from, forked_rev, created_ts)
+               VALUES ('{KEY}', 'merge-worker', 'Merge for worker', 'local', 'worker', 'ruled', 'merge', 0, 1);
+             INSERT INTO role_stacks (workspace, role, includes, base_hash, set_ts)
+               VALUES ('{KEY}', 'worker', '[{{\"part\":\"common\"}},{{\"part\":\"merge-worker\"}},{{\"part\":\"worker\"}}]', 's', 1);"
+        ))
+        .unwrap();
+    (MIGRATIONS[88])(db.conn()).unwrap();
+    let stack = role_stack(&db, KEY, Profile::Worker).unwrap();
+    assert_eq!(
+        stack.iter().map(|i| i.part.as_str()).collect::<Vec<_>>(),
+        [
+            "common",
+            "peers",
+            "delivery-basics",
+            "delegate-to-omp",
+            "merge-worker",
+            "worker"
+        ]
+    );
+    check_stack(&db, KEY, Profile::Worker, &stack).unwrap();
+}

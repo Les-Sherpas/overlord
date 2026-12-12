@@ -1429,14 +1429,14 @@ mod tests {
                 id: "after".into(),
                 title: "After".into(),
                 kind: Kind::Ruled,
-                roles: vec![(Profile::Worker, 4)],
+                roles: vec![(Profile::Worker, 7)],
             },
             &BY,
         )
         .unwrap();
         let mut stack = role_stack(&db, KEY, Profile::Worker).unwrap();
-        assert_eq!(stack[3].part, "after");
-        stack[3].disabled_rules = vec!["nope".into()];
+        assert_eq!(stack[6].part, "after");
+        stack[6].disabled_rules = vec!["nope".into()];
         save_stack(&db, KEY, Profile::Worker, Some(&stack), "test", T0).unwrap();
         let said = "rule `slot-roles` is in part `merge` and in part `worker`, both in the worker stack: a rule id \
                     names one rule of a session's prompt, so give one of them another id";

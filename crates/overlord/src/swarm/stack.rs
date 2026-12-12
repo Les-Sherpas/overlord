@@ -795,7 +795,7 @@ mod tests {
                 .unwrap()
                 .into_iter()
                 .map(|p| {
-                    assert_eq!(p.kind, ProblemKind::DanglingRef, "{role}: {}", p.detail);
+                    assert_eq!(p.kind(), ProblemKind::DanglingRef, "{role}: {}", p.detail);
                     p.detail
                 })
                 .collect();

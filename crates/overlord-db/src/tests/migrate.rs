@@ -3620,11 +3620,13 @@ fn prompt_rows(c: &Connection) -> Vec<String> {
 }
 
 /// Step 89: the rules the shared parts took out of the role parts take the workspace's edits along. A worker edit of
-/// `gate` or `delegate-to-omp` moves to its new part; a role part's `peers` row goes, and so does a line of its own
-/// text that is only the peers placeholder, while a line that merely mentions it stays; a stack the workspace set gains
-/// the new parts before the role's own, a moved rule switched off staying off on its new part. A layer or stack it does
-/// not change keeps its rows and revisions; a changed one gains one revision by `migration`, the one before it intact;
-/// a second run changes nothing.
+/// `gate` or `delegate-to-omp` moves to its new part, kept after a rule of that part, else in its shipped place; a row
+/// placed after a rule its part lost is placed after the rule before it; a role part's `peers` row goes, and so does a
+/// line of its own text that is only the peers placeholder, while a line that merely mentions it stays; a workspace part
+/// named `peers` takes a free id; a stack the workspace set gains the new parts before the role's own parts, a fork
+/// included, a moved rule switched off staying off on its new part. A layer or stack it does not change keeps its rows
+/// and revisions; a changed one gains one revision by `migration`, the one before it intact; a second run changes
+/// nothing.
 #[test]
 fn step_89_moves_the_workspaces_edits_with_the_rules_the_shared_parts_took() {
     let c = enforcing();
@@ -3633,14 +3635,19 @@ fn step_89_moves_the_workspaces_edits_with_the_rules_the_shared_parts_took() {
         "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/a', 0, 0), ('/b', 0, 0);
          INSERT INTO part_rules (workspace, part, id, origin, text, active, after, base_after, base_hash, set_ts) VALUES
            ('/a', 'worker', 'gate', 'repo', 'My gate.', 1, 'merge', 'agent-native-code', 'h-gate', 3),
-           ('/a', 'worker', 'pr-titles', 'repo', NULL, 0, NULL, 'merge', 'h-pr', 4),
+           ('/a', 'worker', 'pr-titles', 'repo', NULL, 0, 'gate', 'merge', 'h-pr', 4),
            ('/a', 'worker', 'delegate-to-omp', 'repo', 'Delegate, {{ MAIN }}.', 1, NULL, NULL, 'h-omp', 5),
            ('/a', 'worker', 'peers', 'repo', 'My peers.', 1, NULL, NULL, 'h-peers', 6),
-           ('/a', 'worker', 'zz-mine', 'workspace', 'Mine: see {{ PEERS_START }} above.', 1, NULL, NULL, NULL, 7),
+           ('/a', 'worker', 'zz-mine', 'workspace', 'Mine: see {{ PEERS_START }} above.', 1, 'gate', NULL, NULL, 7),
            ('/a', 'orchestrator', 'peers', 'repo', NULL, 0, NULL, 'workspace-dir', NULL, 8),
+           ('/a', 'orchestrator', 'plan', 'repo', NULL, 0, NULL, 'peers', NULL, 8),
+           ('/a', 'peers', 'house', 'workspace', 'House.', 1, NULL, NULL, NULL, 12),
            ('/a', 'reviewer', 'zz-only-peers', 'workspace', '1. {{ PEERS_START }}', 1, NULL, NULL, NULL, 9),
            ('/a', 'lead-system', 'quiet', 'repo', 'Quiet.', 1, NULL, NULL, 'h-quiet', 10),
            ('/b', 'worker', 'memory', 'repo', 'Recall.', 1, NULL, NULL, 'h-mem', 11);
+         INSERT INTO parts (workspace, id, title, scope, role, kind, forked_from, forked_rev, created_ts) VALUES
+           ('/a', 'merge-worker', 'Merge for worker', 'local', 'worker', 'ruled', 'merge', 0, 1),
+           ('/a', 'peers', 'Our peers', 'shared', NULL, 'ruled', NULL, NULL, 1);
          INSERT INTO part_blocks (workspace, part, block, text, base_hash, set_ts) VALUES
            ('/a', 'orchestrator', 'header', 'Mine.\n\n1. {{ PEERS_START }}\n2. Call.\n   1. {{ PEERS_START }} indented\n', NULL, 8),
            ('/a', 'orchestrator', 'footer', '', NULL, 8);
@@ -3649,13 +3656,14 @@ fn step_89_moves_the_workspaces_edits_with_the_rules_the_shared_parts_took() {
            ('/a', 'orchestrator', 1, '{\"before\":\"orchestrator\"}', 'migration', NULL, 1),
            ('/a', 'reviewer', 1, '{\"before\":\"reviewer\"}', 'user', NULL, 1),
            ('/a', 'lead-system', 1, '{\"before\":\"lead-system\"}', 'user', NULL, 1),
+           ('/a', 'peers', 1, '{\"before\":\"peers\"}', 'user', NULL, 1),
            ('/b', 'worker', 1, '{\"before\":\"b\"}', 'user', NULL, 1);
          INSERT INTO role_stacks (workspace, role, includes, base_hash, set_ts) VALUES
-           ('/a', 'worker', '[{\"part\":\"common\"},{\"part\":\"merge\"},{\"part\":\"worker\",\"disabledRules\":[\"gate\",\"peers\",\"memory\"]}]', 's', 1),
-           ('/a', 'sweeper', '[{\"part\":\"common\",\"disabledRules\":[\"voice\"]},{\"part\":\"merge\"},{\"part\":\"house\"},{\"part\":\"sweeper\"}]', 's', 1),
-           ('/a', 'documentalist', '[{\"part\":\"common\"},{\"part\":\"peers\"},{\"part\":\"documentalist\"}]', 's', 1);
+           ('/a', 'worker', '[{\"part\":\"common\"},{\"part\":\"merge-worker\"},{\"part\":\"worker\",\"disabledRules\":[\"gate\",\"peers\",\"memory\"]}]', 's', 1),
+           ('/a', 'sweeper', '[{\"part\":\"common\",\"disabledRules\":[\"voice\"]},{\"part\":\"merge\"},{\"part\":\"peers\"},{\"part\":\"sweeper\"}]', 's', 1),
+           ('/a', 'lead', '[{\"part\":\"common\"},{\"part\":\"delegate-to-omp\"},{\"part\":\"lead-system\"},{\"part\":\"lead-personality\"}]', 's', 1);
          INSERT INTO role_stack_revisions (workspace, role, rev, includes, by, ts) VALUES
-           ('/a', 'worker', 1, 'w', 'user', 1), ('/a', 'documentalist', 1, 'd', 'user', 1);",
+           ('/a', 'worker', 1, 'w', 'user', 1), ('/a', 'lead', 1, 'l', 'user', 1);",
     )
     .unwrap();
     let before = prompt_rows(&c);
@@ -3676,11 +3684,13 @@ fn step_89_moves_the_workspaces_edits_with_the_rules_the_shared_parts_took() {
                FROM part_rules WHERE workspace = '/a' ORDER BY part, id"
         ),
         [
-            "delegate-to-omp delegate-to-omp repo Delegate, {{ MAIN }}. 1 - - h-omp 5.0",
-            "delivery-basics gate repo My gate. 1 - - h-gate 3.0",
-            "delivery-basics pr-titles repo - 0 - - h-pr 4.0",
+            "delegate-to-omp delegate-to-omp repo Delegate, {{ MAIN }}. 1 - ^ h-omp 5.0",
+            "delivery-basics gate repo My gate. 1 - ^ h-gate 3.0",
+            "delivery-basics pr-titles repo - 0 gate gate h-pr 4.0",
             "lead-system quiet repo Quiet. 1 - - h-quiet 10.0",
-            "worker zz-mine workspace Mine: see {{ PEERS_START }} above. 1 - - - 7.0",
+            "orchestrator plan repo - 0 - workspace-dir - 8.0",
+            "peers-own house workspace House. 1 - - - 12.0",
+            "worker zz-mine workspace Mine: see {{ PEERS_START }} above. 1 agent-native-code - - 7.0",
         ]
     );
     assert_eq!(
@@ -3699,6 +3709,7 @@ fn step_89_moves_the_workspaces_edits_with_the_rules_the_shared_parts_took() {
             "/a delivery-basics 1:migration",
             "/a lead-system 1:user",
             "/a orchestrator 1:migration,2:migration",
+            "/a peers-own 1:user",
             "/a reviewer 1:user,2:migration",
             "/a worker 1:migration,2:migration",
             "/b worker 1:user",
@@ -3743,12 +3754,13 @@ fn step_89_moves_the_workspaces_edits_with_the_rules_the_shared_parts_took() {
             "SELECT role || ' ' || includes FROM role_stacks WHERE workspace = '/a' ORDER BY role"
         ),
         [
-            "documentalist [{\"part\":\"common\"},{\"part\":\"peers\"},{\"part\":\"documentalist\"}]",
-            "sweeper [{\"part\":\"common\",\"disabledRules\":[\"voice\"]},{\"part\":\"merge\"},{\"part\":\"house\"},\
+            "lead [{\"part\":\"common\"},{\"part\":\"delegate-to-omp\"},{\"part\":\"lead-system\"},\
+             {\"part\":\"lead-personality\"}]",
+            "sweeper [{\"part\":\"common\",\"disabledRules\":[\"voice\"]},{\"part\":\"merge\"},{\"part\":\"peers-own\"},\
              {\"part\":\"peers\"},{\"part\":\"sweeper\"}]",
-            "worker [{\"part\":\"common\"},{\"part\":\"merge\"},{\"part\":\"peers\"},\
+            "worker [{\"part\":\"common\"},{\"part\":\"peers\"},\
              {\"part\":\"delivery-basics\",\"disabledRules\":[\"gate\"]},{\"part\":\"delegate-to-omp\"},\
-             {\"part\":\"worker\",\"disabledRules\":[\"memory\"]}]",
+             {\"part\":\"merge-worker\"},{\"part\":\"worker\",\"disabledRules\":[\"memory\"]}]",
         ]
     );
     assert_eq!(
@@ -3758,9 +3770,9 @@ fn step_89_moves_the_workspaces_edits_with_the_rules_the_shared_parts_took() {
         ),
         rows(
             "SELECT role || ' ' || CASE role WHEN 'worker' THEN 2 ELSE 1 END || ' migration ' || includes FROM role_stacks
-              WHERE workspace = '/a' AND role <> 'documentalist' ORDER BY role"
+              WHERE workspace = '/a' AND role <> 'lead' ORDER BY role"
         ),
-        "a changed stack gains a revision holding it; the unchanged documentalist one keeps its own"
+        "a changed stack gains a revision holding it; the unchanged main session's one keeps its own"
     );
     assert_ne!(before, prompt_rows(&c));
     let after = prompt_rows(&c);

@@ -3634,13 +3634,30 @@ const PEERS_LEFT: [&str; 5] = [
     "sweeper",
 ];
 
-/// The worker's rules step 89 moved to a shared part, and that part.
-const MOVED_RULES: [(&str, &str); 4] = [
-    ("gate", "delivery-basics"),
-    ("pr-titles", "delivery-basics"),
-    ("speed-over-history", "delivery-basics"),
-    ("delegate-to-omp", "delegate-to-omp"),
+/// The worker's rules step 89 moved to a shared part, that part, and where the rule stands in it (`^`: first).
+const MOVED_RULES: [(&str, &str, &str); 4] = [
+    ("gate", "delivery-basics", "^"),
+    ("pr-titles", "delivery-basics", "gate"),
+    ("speed-over-history", "delivery-basics", "pr-titles"),
+    ("delegate-to-omp", "delegate-to-omp", "^"),
 ];
+
+/// A rule a role part lost in step 89 and the rule before it there: a row placed after the lost one is placed after the
+/// one before it, where it read.
+const LOST_ANCHORS: [(&str, &str, &str); 9] = [
+    ("worker", "peers", "ask"),
+    ("worker", "speed-over-history", "reply-lines"),
+    ("worker", "gate", "agent-native-code"),
+    ("worker", "pr-titles", "merge"),
+    ("worker", "delegate-to-omp", "design"),
+    ("documentalist", "peers", "truth"),
+    ("reviewer", "peers", "workspace-dir"),
+    ("orchestrator", "peers", "workspace-dir"),
+    ("sweeper", "peers", "never-ask"),
+];
+
+/// The parts step 89 ships, whose ids a workspace part may already have.
+const SHIPPED_IN_89: [&str; 3] = ["peers", "delivery-basics", "delegate-to-omp"];
 
 /// The shared parts step 89 added to each role's shipped stack, in the order it reads them, right before its own parts.
 const ADDED_PARTS: [(&str, &[&str]); 6] = [
@@ -3790,13 +3807,19 @@ fn append_part_revision(c: &Connection, workspace: &str, part: &str) -> rusqlite
 }
 
 /// Step 89, over each workspace's layers and stacks; a layer or stack it leaves as it was keeps its rows and revisions:
-/// - a role part's `peers` row goes (Peers is Overlord's part now), and a line of its own text that is only the peers
-///   placeholder ([`is_peers_line`]) goes with it, so the session does not read the peers rule twice; a rule of the
-///   workspace's own left blank goes, a repo rule left blank is switched off;
+/// - a part the workspace made under an id the binary now ships ([`SHIPPED_IN_89`]), deleted or not, takes a free id
+///   (`<id>-own`, then `-own-2`…) with its layer, revisions, forks and every stack reading it, so the shipped part
+///   shadows none of it;
+/// - a role part's `peers` row goes (Peers is Overlord's part, read by every role but the main session), and a line of
+///   its own text that is only the peers placeholder ([`is_peers_line`]) goes with it, so the session does not read the
+///   peers rule twice; a rule of the workspace's own left blank goes, a repo rule left blank is switched off;
 /// - a worker row of a rule that moved ([`MOVED_RULES`]) moves to its new part's layer as the edit of a repo rule,
-///   read in the rule's shipped place; one the new part's layer already has is dropped;
-/// - a stack the workspace set gets the parts the shipped one gained ([`ADDED_PARTS`]) right before the role's own,
-///   and a moved rule it switched off stays off on its new part; `peers` switched off anywhere is dropped.
+///   placed where the workspace placed it when that is among the new part's rules, else in its shipped place; one the
+///   new part's layer already has is dropped;
+/// - a row of a role part placed after a rule the part lost is placed after the rule before it ([`LOST_ANCHORS`]);
+/// - a stack the workspace set gets the parts the shipped one gained ([`ADDED_PARTS`]) right before the role's own
+///   parts (its shipped ones and the local ones the workspace made, forks included), and a moved rule it switched off
+///   on the worker part stays off on its new part; `peers` switched off on a role part is dropped (Peers is read).
 ///
 /// Each layer and stack it changes gets one revision by `migration`, so the one before it still holds what it was.
 fn shared_parts(c: &Connection) -> rusqlite::Result<()> {
@@ -3805,6 +3828,7 @@ fn shared_parts(c: &Connection) -> rusqlite::Result<()> {
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for ws in workspaces.iter().map(String::as_str) {
+        let renames = rename_shadowed_parts(c, ws)?;
         let mut changed: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         for part in PEERS_LEFT {
             if c.execute(
@@ -3857,33 +3881,108 @@ fn shared_parts(c: &Connection) -> rusqlite::Result<()> {
                 changed.insert(part);
             }
         }
-        for (id, to) in MOVED_RULES {
+        for (id, to, shipped_after) in MOVED_RULES {
+            let theirs: Vec<&str> = MOVED_RULES
+                .iter()
+                .filter(|(_, t, _)| *t == to)
+                .map(|(m, _, _)| *m)
+                .chain(["^"])
+                .collect();
+            let after: Option<Option<String>> = c
+                .query_row(
+                    "SELECT after FROM part_rules WHERE workspace=? AND part='worker' AND id=?",
+                    [ws, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(after) = after else {
+                continue;
+            };
+            let after = after.filter(|a| theirs.contains(&a.as_str()) && a != id);
             let moved = c.execute(
-                "UPDATE OR IGNORE part_rules SET part=?, origin='repo', after=NULL, base_after=NULL
+                "UPDATE OR IGNORE part_rules SET part=?, origin='repo', after=?, base_after=?
                   WHERE workspace=? AND part='worker' AND id=?",
-                [to, ws, id],
+                rusqlite::params![to, after, shipped_after, ws, id],
             )?;
-            let dropped = c.execute(
+            c.execute(
                 "DELETE FROM part_rules WHERE workspace=? AND part='worker' AND id=?",
                 [ws, id],
             )?;
-            if moved + dropped > 0 {
-                changed.insert("worker");
-            }
+            changed.insert("worker");
             if moved > 0 {
                 changed.insert(to);
+            }
+        }
+        for (part, lost, before) in LOST_ANCHORS {
+            for column in ["after", "base_after"] {
+                if c.execute(
+                    &format!(
+                        "UPDATE part_rules SET {column}=? WHERE workspace=? AND part=? AND {column}=?"
+                    ),
+                    [before, ws, part, lost],
+                )? > 0
+                {
+                    changed.insert(part);
+                }
             }
         }
         for part in changed {
             append_part_revision(c, ws, part)?;
         }
-        shared_parts_stacks(c, ws)?;
+        shared_parts_stacks(c, ws, &renames)?;
     }
     Ok(())
 }
 
-/// Step 89 over the stacks workspace `ws` set ([`shared_parts`]).
-fn shared_parts_stacks(c: &Connection, ws: &str) -> rusqlite::Result<()> {
+/// Give each part workspace `ws` made under an id step 89 ships a free id, everywhere the id is a key: its row, its
+/// layer, its revisions, the parts forked from it. The renames, for the stacks ([`shared_parts_stacks`]).
+fn rename_shadowed_parts(c: &Connection, ws: &str) -> rusqlite::Result<BTreeMap<String, String>> {
+    let mut renames = BTreeMap::new();
+    for old in SHIPPED_IN_89 {
+        let made: Option<String> = c
+            .query_row(
+                "SELECT id FROM parts WHERE workspace=? AND id=?",
+                [ws, old],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if made.is_none() {
+            continue;
+        }
+        let mut new = format!("{old}-own");
+        let mut n = 1;
+        while c
+            .query_row(
+                "SELECT 1 FROM parts WHERE workspace=? AND id=?",
+                [ws, new.as_str()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some()
+        {
+            n += 1;
+            new = format!("{old}-own-{n}");
+        }
+        for sql in [
+            "UPDATE parts SET id=?1 WHERE workspace=?2 AND id=?3",
+            "UPDATE parts SET forked_from=?1 WHERE workspace=?2 AND forked_from=?3",
+            "UPDATE part_rules SET part=?1 WHERE workspace=?2 AND part=?3",
+            "UPDATE part_blocks SET part=?1 WHERE workspace=?2 AND part=?3",
+            "UPDATE part_revisions SET part=?1 WHERE workspace=?2 AND part=?3",
+        ] {
+            c.execute(sql, [new.as_str(), ws, old])?;
+        }
+        renames.insert(old.to_owned(), new);
+    }
+    Ok(renames)
+}
+
+/// Step 89 over the stacks workspace `ws` set ([`shared_parts`]); `renames` are the parts it gave a free id.
+fn shared_parts_stacks(
+    c: &Connection,
+    ws: &str,
+    renames: &BTreeMap<String, String>,
+) -> rusqlite::Result<()> {
     use serde_json::{Value, json};
     let stacks: Vec<(String, String)> = c
         .prepare("SELECT role, includes FROM role_stacks WHERE workspace=? ORDER BY role")?
@@ -3897,39 +3996,51 @@ fn shared_parts_stacks(c: &Connection, ws: &str) -> rusqlite::Result<()> {
         else {
             continue;
         };
-        let own: &[&str] = if role == "lead" {
-            &["lead-system", "lead-personality"]
+        let mut own: Vec<String> = if role == "lead" {
+            vec!["lead-system".into(), "lead-personality".into()]
         } else {
-            &[role.as_str()]
+            vec![role.clone()]
         };
+        own.extend(
+            c.prepare(
+                "SELECT id FROM parts WHERE workspace=? AND scope='local' AND role=? AND deleted_ts IS NULL",
+            )?
+            .query_map([ws, role.as_str()], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?,
+        );
         let before: Vec<Value> = serde_json::from_str(&includes).map_err(step_error)?;
         let mut list = before.clone();
         let mut moved_off: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
         for inc in &mut list {
-            let part = inc
+            let Some(o) = inc.as_object_mut() else {
+                continue;
+            };
+            let part = o
                 .get("part")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            let Some(off) = inc.get_mut("disabledRules").and_then(Value::as_array_mut) else {
+            if let Some(new) = renames.get(&part) {
+                o.insert("part".into(), json!(new));
+                continue;
+            }
+            let Some(off) = o.get_mut("disabledRules").and_then(Value::as_array_mut) else {
                 continue;
             };
             off.retain(|r| {
                 let id = r.as_str().unwrap_or_default();
-                if id == "peers" && part != "peers" {
+                if id == "peers" && PEERS_LEFT.contains(&part.as_str()) {
                     return false;
                 }
-                match MOVED_RULES.iter().find(|(m, _)| *m == id) {
-                    Some((_, to)) if part == "worker" => {
+                match MOVED_RULES.iter().find(|(m, _, _)| *m == id) {
+                    Some((_, to, _)) if part == "worker" => {
                         moved_off.entry(to).or_default().push(r.clone());
                         false
                     }
                     _ => true,
                 }
             });
-            if off.is_empty()
-                && let Some(o) = inc.as_object_mut()
-            {
+            if off.is_empty() {
                 o.remove("disabledRules");
             }
         }
@@ -3940,7 +4051,7 @@ fn shared_parts_stacks(c: &Connection, ws: &str) -> rusqlite::Result<()> {
             }
             let at = list
                 .iter()
-                .position(|v| part_of(v).is_some_and(|x| own.contains(&x.as_str())))
+                .position(|v| part_of(v).is_some_and(|x| own.contains(&x)))
                 .unwrap_or(list.len());
             list.insert(at, json!({ "part": p }));
         }
