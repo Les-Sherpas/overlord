@@ -818,6 +818,13 @@ impl Pass for ReconcilePass {
     fn run<'a>(&'a mut self, s: &'a Swarm) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let out = reconcile_all(s, self.exec.as_ref()).await?;
+            for f in self
+                .told
+                .iter()
+                .filter(|f| f.main && !out.failed.contains(f))
+            {
+                crate::store::host_alerts::clear(&s.db(), &main_failed_key(&f.workspace))?;
+            }
             self.told.retain(|f| out.failed.contains(f));
             for f in out.failed {
                 if f.main {
