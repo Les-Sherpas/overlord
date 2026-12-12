@@ -819,10 +819,16 @@ pub fn registry(env: &Env) -> Result<Registry, Error> {
     registry.add_hidden(
         "daemon",
         LeafKind::Bare,
-        "run overlordd: the API and the daemon's loops",
-        Vec::new(),
+        "run overlordd: the API and the daemon's loops; with --node, a node of that central instead",
+        vec![Opt::string("node").help(
+            "run as a node of the central at this URL (the one `overlord node join` enrolled this machine with): no API, no board, an uplink to the central",
+        )],
         Handler::async_fn(|ctx: Ctx| async move {
-            crate::daemon::main(ctx.env).await.map(|()| Output::Exit(0))
+            match ctx.args.str("node").map(str::to_owned) {
+                Some(central) => crate::node::run::main(ctx.env, &central).await,
+                None => crate::daemon::main(ctx.env).await,
+            }
+            .map(|()| Output::Exit(0))
         }),
     )?;
     registry.add_hidden(

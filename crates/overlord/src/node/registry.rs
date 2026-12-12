@@ -101,6 +101,16 @@ pub fn verify(
     }))
 }
 
+/// The name of the node `node`, revoked or not; `None` for an id the registry never issued.
+pub fn node_name(db: &Db, node: &NodeId) -> Result<Option<String>, Error> {
+    Ok(db
+        .conn()
+        .query_row("SELECT name FROM nodes WHERE id=?1", [&node.0], |row| {
+            row.get(0)
+        })
+        .optional()?)
+}
+
 /// Every node, revoked ones included, oldest issue first.
 pub fn list(db: &Db) -> Result<Vec<NodeView>, Error> {
     let mut stmt = db.conn().prepare(

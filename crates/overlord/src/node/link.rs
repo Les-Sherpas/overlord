@@ -1,0 +1,495 @@
+//! The central's end of the nodes' uplinks (docs/design/distributed-overlord/README.md sections 3 and 4): [`Links`]
+//! holds each enrolled node's connection while it is up, what its last `hello` and `load` said, and where its frames
+//! stand; [`Links::serve`] runs one connection.
+//!
+//! A connection: the central offers a fresh challenge, the node answers it signed, and the registry checks the signature
+//! against the node's enrolled keys ([`registry::verify`]); a refusal is an `unauthenticated` `error` frame and the end.
+//! An accepted node gets an `ack` naming the last of its frames the central took, then its `hello`, what its outbox
+//! still held, and live frames. A second connection of the same node replaces the first.
+//!
+//! Each frame of the node's is taken once, by `seq`: the central takes the frames it has not seen, keeps the highest
+//! `seq` up to which it took every one, and acknowledges through it after each frame; a frame it took already is
+//! dropped and acknowledged again, an `id` it took with another `seq` refused with `replay`. What the central took is
+//! kept in memory: a restarted central starts from nothing and the node numbers its held frames from there.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use overlord_core::Clock;
+use overlord_db::Db;
+use overlord_node_proto::enroll::{Challenge, ChallengeAnswer, ChallengeOffer};
+use overlord_node_proto::{
+    AckBody, Body, ErrorBody, ErrorCode, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId, decode,
+};
+use tokio::sync::Semaphore;
+use tokio::sync::mpsc::UnboundedSender;
+
+use super::wire::Wire;
+use super::{enroll, registry};
+
+/// A node whose last `load` is older than this is offline: three heartbeats missed.
+pub const LOAD_STALE: Duration = Duration::from_secs(45);
+/// How long the central waits for a node's answer to its challenge.
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+/// How many connections may wait in the challenge at once: past it, a new one is closed before anything is read, so
+/// clients that never answer cannot pile up on the central.
+pub const HANDSHAKES_MAX: usize = 16;
+/// The longest challenge answer the central reads: a node id and a signature fit well within it.
+pub const ANSWER_MAX_BYTES: usize = 1024;
+/// How many frame ids of a node the central remembers, to refuse one replayed with another `seq`.
+const RECENT_IDS: usize = 4096;
+/// The largest message the central reads on an uplink: a frame carries at most one agent event, which the agent's
+/// own rpc caps at 1 MiB, with room to spare.
+pub const MESSAGE_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// Which of a node's frames the central took: every one up to `through`, and those it took past it.
+#[derive(Debug, Default)]
+struct Taken {
+    through: u64,
+    ahead: BTreeSet<u64>,
+}
+
+impl Taken {
+    /// Take `seq`: false when it was taken already.
+    fn take(&mut self, seq: u64) -> bool {
+        if seq <= self.through || !self.ahead.insert(seq) {
+            return false;
+        }
+        while self.ahead.remove(&(self.through + 1)) {
+            self.through += 1;
+        }
+        true
+    }
+}
+
+/// The ids of a node's last frames, with their `seq`.
+#[derive(Debug, Default)]
+struct RecentIds {
+    order: VecDeque<FrameId>,
+    seq_of: HashMap<FrameId, u64>,
+}
+
+impl RecentIds {
+    fn seq_of(&self, id: &FrameId) -> Option<u64> {
+        self.seq_of.get(id).copied()
+    }
+
+    fn insert(&mut self, id: FrameId, seq: u64) {
+        if self.order.len() == RECENT_IDS
+            && let Some(old) = self.order.pop_front()
+        {
+            self.seq_of.remove(&old);
+        }
+        self.seq_of.insert(id.clone(), seq);
+        self.order.push_back(id);
+    }
+}
+
+/// A node's live connection.
+#[derive(Debug)]
+struct Conn {
+    tx: UnboundedSender<String>,
+    /// Which connection of the node it is: a replaced one stops at its next message.
+    generation: u64,
+}
+
+/// One node as the central knows it.
+#[derive(Debug, Default)]
+struct NodeLink {
+    name: String,
+    conn: Option<Conn>,
+    hello: Option<HelloBody>,
+    /// Its last `load`, and when it came (epoch seconds).
+    load: Option<(LoadBody, f64)>,
+    taken: Taken,
+    ids: RecentIds,
+    /// The `seq` of the central's last frame to this node.
+    sent: u64,
+}
+
+/// A node as [`Links::live`] reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveNode {
+    pub id: NodeId,
+    pub name: String,
+    /// Connected, with a `load` within [`LOAD_STALE`].
+    pub online: bool,
+    pub hello: Option<HelloBody>,
+    pub load: Option<LoadBody>,
+    /// When its last `load` came (epoch seconds).
+    pub load_ts: Option<f64>,
+}
+
+/// The nodes' uplinks, shared by the API that accepts them and what sends them work.
+pub struct Links {
+    nodes: Mutex<BTreeMap<NodeId, NodeLink>>,
+    clock: Arc<dyn Clock>,
+    generations: Mutex<u64>,
+    /// The connections that have not answered their challenge yet.
+    handshakes: Semaphore,
+}
+
+impl fmt::Debug for Links {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Links").finish_non_exhaustive()
+    }
+}
+
+/// Why a frame is refused: an `error` frame's body.
+fn refusal(code: ErrorCode, of: Option<FrameId>, detail: impl Into<String>) -> ErrorBody {
+    ErrorBody {
+        code,
+        of,
+        majors: if code == ErrorCode::VersionUnsupported {
+            vec![MAJOR]
+        } else {
+            Vec::new()
+        },
+        detail: detail.into(),
+    }
+}
+
+/// What one message of a connected node asks of its connection.
+enum Next {
+    Go,
+    /// Close the connection.
+    Close,
+}
+
+impl Links {
+    /// No node connected yet.
+    pub fn new(clock: Arc<dyn Clock>) -> Arc<Links> {
+        Arc::new(Links {
+            nodes: Mutex::new(BTreeMap::new()),
+            clock,
+            generations: Mutex::new(0),
+            handshakes: Semaphore::new(HANDSHAKES_MAX),
+        })
+    }
+
+    fn nodes(&self) -> MutexGuard<'_, BTreeMap<NodeId, NodeLink>> {
+        self.nodes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn next_generation(&self) -> u64 {
+        let mut generation = self
+            .generations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *generation += 1;
+        *generation
+    }
+
+    fn new_frame_id(&self) -> FrameId {
+        let random: [u8; 10] = crate::digest::random_bytes(10)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .unwrap_or_default();
+        FrameId(crate::vigie::outbox::ulid(self.clock.now(), &random))
+    }
+
+    /// `body` as the central's next frame to `node`, sent on `tx`: its frame. Under the nodes' lock, so frames leave
+    /// in `seq` order.
+    fn send_on(&self, link: &mut NodeLink, node: &NodeId, body: Body) -> Option<Frame> {
+        let conn = link.conn.as_ref()?;
+        link.sent += 1;
+        let frame = Frame::new(self.new_frame_id(), link.sent, node.clone(), body);
+        let text = serde_json::to_string(&frame).ok()?;
+        conn.tx.send(text).ok()?;
+        Some(frame)
+    }
+
+    /// Every node that connected since the central started, by id.
+    pub fn live(&self) -> Vec<LiveNode> {
+        let now = self.clock.now();
+        self.nodes()
+            .iter()
+            .map(|(id, link)| {
+                let load_ts = link.load.as_ref().map(|(_, ts)| *ts);
+                LiveNode {
+                    id: id.clone(),
+                    name: link.name.clone(),
+                    online: link.conn.is_some()
+                        && load_ts.is_some_and(|ts| now - ts <= LOAD_STALE.as_secs_f64()),
+                    hello: link.hello.clone(),
+                    load: link.load.as_ref().map(|(load, _)| load.clone()),
+                    load_ts,
+                }
+            })
+            .collect()
+    }
+
+    /// Run one node's connection `wire` to its end: the challenge, then every frame. `db` checks the node's answer.
+    /// Closed at once while [`HANDSHAKES_MAX`] others wait in their challenge.
+    pub async fn serve(self: &Arc<Self>, db: &Mutex<Db>, mut wire: Wire) {
+        let Ok(handshake) = self.handshakes.try_acquire() else {
+            tracing::warn!(
+                "node uplink: {HANDSHAKES_MAX} connections wait in their challenge already: one more closed"
+            );
+            return;
+        };
+        let Ok(bytes) = crate::digest::random_bytes(32) else {
+            return;
+        };
+        let challenge = Challenge(URL_SAFE_NO_PAD.encode(bytes));
+        let offer = ChallengeOffer {
+            v: MAJOR,
+            challenge: challenge.clone(),
+        };
+        if !wire.send(serde_json::to_string(&offer).unwrap_or_default()) {
+            return;
+        }
+        let text = tokio::select! {
+            text = wire.rx.recv() => text,
+            () = self.clock.sleep(ANSWER_WITHIN) => None,
+        };
+        let Some(text) = text else { return };
+        let Some((node, name)) = self.check(db, &challenge, &text, &wire) else {
+            return;
+        };
+        drop(handshake);
+        let generation = self.next_generation();
+        {
+            let mut nodes = self.nodes();
+            let link = nodes.entry(node.clone()).or_default();
+            link.name.clone_from(&name);
+            link.conn = Some(Conn {
+                tx: wire.tx.clone(),
+                generation,
+            });
+            // Only a `hello` goes ahead of frames still to come, and a connection's hello is its own: one an earlier
+            // connection left ahead is forgotten, so a node that restarted and numbers again from the ack reuses no
+            // `seq` the central would drop as taken.
+            link.taken.ahead.clear();
+            let through = link.taken.through;
+            self.send_on(link, &node, Body::Ack(AckBody { through }));
+        }
+        tracing::info!("node {name} ({}) linked", node.0);
+        while let Some(text) = wire.rx.recv().await {
+            match self.take(&node, generation, &text) {
+                Next::Go => {}
+                Next::Close => break,
+            }
+        }
+        let mut nodes = self.nodes();
+        if let Some(link) = nodes.get_mut(&node)
+            && link
+                .conn
+                .as_ref()
+                .is_some_and(|c| c.generation == generation)
+        {
+            link.conn = None;
+            tracing::info!("node {name} ({}) unlinked", node.0);
+        }
+    }
+
+    /// The node `text` answers as, with its name, when its signature over `challenge` is one of its enrolled keys';
+    /// else the refusal sent on `wire` and `None`.
+    fn check(
+        &self,
+        db: &Mutex<Db>,
+        challenge: &Challenge,
+        text: &str,
+        wire: &Wire,
+    ) -> Option<(NodeId, String)> {
+        let refuse = |node: NodeId, error: ErrorBody| {
+            let frame = Frame::new(self.new_frame_id(), 1, node, Body::Error(error));
+            wire.send(serde_json::to_string(&frame).unwrap_or_default());
+            None
+        };
+        if text.len() > ANSWER_MAX_BYTES {
+            return refuse(
+                NodeId(String::new()),
+                refusal(
+                    ErrorCode::Malformed,
+                    None,
+                    format!(
+                        "a challenge answer of {} bytes: one is at most {ANSWER_MAX_BYTES}",
+                        text.len()
+                    ),
+                ),
+            );
+        }
+        let answer: ChallengeAnswer = match serde_json::from_str(text) {
+            Ok(answer) => answer,
+            Err(e) => {
+                return refuse(
+                    NodeId(String::new()),
+                    refusal(
+                        ErrorCode::Malformed,
+                        None,
+                        format!("not a challenge answer: {e}"),
+                    ),
+                );
+            }
+        };
+        if !enroll::is_node_id(&answer.node.0) {
+            return refuse(
+                NodeId(String::new()),
+                refusal(
+                    ErrorCode::Unauthenticated,
+                    None,
+                    "not a node id the central issues (nd_ and 32 hexadecimal digits)",
+                ),
+            );
+        }
+        if answer.v != MAJOR {
+            return refuse(
+                answer.node,
+                refusal(
+                    ErrorCode::VersionUnsupported,
+                    None,
+                    format!("major {}; the central speaks {MAJOR}", answer.v),
+                ),
+            );
+        }
+        let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = registry::verify(&db, &answer.node, challenge, &answer.signature)
+            .ok()
+            .filter(|ok| *ok)
+            .and_then(|_| registry::node_name(&db, &answer.node).ok().flatten());
+        drop(db);
+        if let Some(name) = known {
+            return Some((answer.node, name));
+        }
+        tracing::warn!(
+            "node {}: its answer to the challenge was refused",
+            answer.node.0
+        );
+        refuse(
+            answer.node,
+            refusal(
+                ErrorCode::Unauthenticated,
+                None,
+                "no key of an enrolled node signed this challenge: the node is unknown, revoked, or answered with another key",
+            ),
+        )
+    }
+
+    /// One message of `node`'s connection `generation`.
+    fn take(&self, node: &NodeId, generation: u64, text: &str) -> Next {
+        let mut nodes = self.nodes();
+        let Some(link) = nodes.get_mut(node) else {
+            return Next::Close;
+        };
+        if link
+            .conn
+            .as_ref()
+            .is_none_or(|c| c.generation != generation)
+        {
+            return Next::Close;
+        }
+        let frame = match decode(text) {
+            Ok(frame) => frame,
+            Err(refused) => {
+                self.send_on(link, node, Body::Error(refused.to_body()));
+                return Next::Go;
+            }
+        };
+        if &frame.node != node {
+            self.send_on(
+                link,
+                node,
+                Body::Error(refusal(
+                    ErrorCode::Unauthenticated,
+                    Some(frame.id),
+                    format!(
+                        "this connection is node {}'s, not {}'s",
+                        node.0, frame.node.0
+                    ),
+                )),
+            );
+            return Next::Go;
+        }
+        if link
+            .ids
+            .seq_of(&frame.id)
+            .is_some_and(|seq| seq != frame.seq)
+        {
+            self.send_on(
+                link,
+                node,
+                Body::Error(refusal(
+                    ErrorCode::Replay,
+                    Some(frame.id),
+                    format!("frame id taken already with another seq than {}", frame.seq),
+                )),
+            );
+            return Next::Go;
+        }
+        if !link.taken.take(frame.seq) {
+            let through = link.taken.through;
+            self.send_on(link, node, Body::Ack(AckBody { through }));
+            return Next::Go;
+        }
+        link.ids.insert(frame.id.clone(), frame.seq);
+        let mut next = Next::Go;
+        match frame.body {
+            Body::Hello(hello) => {
+                if hello.majors.contains(&MAJOR) {
+                    link.hello = Some(hello);
+                } else {
+                    self.send_on(
+                        link,
+                        node,
+                        Body::Error(refusal(
+                            ErrorCode::VersionUnsupported,
+                            Some(frame.id),
+                            format!(
+                                "the node speaks {:?}; the central speaks {MAJOR}",
+                                hello.majors
+                            ),
+                        )),
+                    );
+                    next = Next::Close;
+                }
+            }
+            Body::Load(load) => link.load = Some((load, self.clock.now())),
+            Body::Ack(_)
+            | Body::Error(_)
+            | Body::Event(_)
+            | Body::Approval(_)
+            | Body::Artifact(_)
+            | Body::Ask(_) => {
+                if let Body::Error(error) = &frame.body {
+                    tracing::warn!(
+                        "node {}: refused the central's frame {}: {}: {}",
+                        link.name,
+                        error.of.as_ref().map_or("", |id| id.0.as_str()),
+                        error.code.as_str(),
+                        error.detail
+                    );
+                }
+            }
+            Body::Spawn(_)
+            | Body::Send(_)
+            | Body::Stop(_)
+            | Body::Op(_)
+            | Body::Approve(_)
+            | Body::Deny(_) => {
+                let t = frame.body.frame_type().as_str();
+                self.send_on(
+                    link,
+                    node,
+                    Body::Error(refusal(
+                        ErrorCode::Malformed,
+                        Some(frame.id),
+                        format!(
+                            "the central does not take {t} frames: they go from central to node"
+                        ),
+                    )),
+                );
+            }
+        }
+        let through = link.taken.through;
+        self.send_on(link, node, Body::Ack(AckBody { through }));
+        next
+    }
+}
+
+#[cfg(test)]
+mod tests;

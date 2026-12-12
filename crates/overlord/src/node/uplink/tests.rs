@@ -1,0 +1,447 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+//! The uplink against an in-process central: the test plays the central on the far end of each [`Wire`] the uplink
+//! dials, on a fake clock.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use overlord_core::Error;
+use overlord_core::clock::FakeClock;
+use overlord_node_proto::enroll::{Challenge, ChallengeAnswer, ChallengeOffer};
+use overlord_node_proto::session::SessionStatus;
+use overlord_node_proto::{
+    AckBody, Body, ErrorCode, EventBody, Frame, FrameId, FrameType, HelloBody, HostFacts, LoadBody,
+    MAJOR, NodeCaps, NodeId, SendBody, SendMessage, SessionEvent, decode,
+};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use super::{Dial, Outbox, Probe, Uplink, UplinkConfig};
+use crate::node::identity::{NodeIdentity, generate_key, public_key};
+use crate::node::wire::Wire;
+use crate::rpc::backend::BoxFuture;
+
+const NODE: &str = "nd_laptop";
+
+/// Each dial hands the central's end of a fresh connection to the test; a dial while `refuse` holds fails.
+#[derive(Debug)]
+struct FakeDial {
+    centrals: UnboundedSender<Wire>,
+}
+
+impl Dial for FakeDial {
+    fn dial<'a>(&'a self, _url: &'a str) -> BoxFuture<'a, Wire> {
+        let (node, central) = Wire::pair();
+        let sent = self.centrals.send(central);
+        Box::pin(async move {
+            sent.map_err(|_| Error::Unavailable("the test central is gone".to_owned()))?;
+            Ok(node)
+        })
+    }
+}
+
+/// The same `hello` and `load` every time.
+#[derive(Debug)]
+struct FixedProbe;
+
+impl Probe for FixedProbe {
+    fn hello(&self) -> HelloBody {
+        HelloBody {
+            majors: vec![MAJOR],
+            caps: NodeCaps { nodes: 1 },
+            host: HostFacts {
+                os: "macos".to_owned(),
+                arch: "aarch64".to_owned(),
+                cpus: 8,
+                memory_total_bytes: 16 << 30,
+                disk_free_bytes: 100 << 30,
+                tools: vec!["brew".to_owned()],
+            },
+        }
+    }
+
+    fn load(&self) -> LoadBody {
+        LoadBody {
+            sessions: Vec::new(),
+            load_average: 0.5,
+            memory_free_bytes: 8 << 30,
+            disk_free_bytes: 100 << 30,
+            queue_len: 0,
+        }
+    }
+}
+
+struct Node {
+    uplink: Uplink,
+    centrals: UnboundedReceiver<Wire>,
+    clock: FakeClock,
+    pkcs8: Vec<u8>,
+}
+
+fn node() -> Node {
+    let clock = FakeClock::new(1_000.0);
+    let pkcs8 = generate_key().unwrap();
+    let identity =
+        NodeIdentity::new("http://central.test", NodeId(NODE.to_owned()), &pkcs8).unwrap();
+    let (tx, centrals) = unbounded_channel();
+    let uplink = Uplink::connect(
+        UplinkConfig::new("ws://central.test/node/v1/uplink"),
+        Arc::new(identity),
+        Arc::new(FakeDial { centrals: tx }),
+        Arc::new(FixedProbe),
+        Arc::new(clock.clone()),
+    );
+    Node {
+        uplink,
+        centrals,
+        clock,
+        pkcs8,
+    }
+}
+
+/// Let the uplink's tasks run until each waits, then until one of them sleeps on the clock. The test runtime has one
+/// thread: a task woken by what the test did (a dropped connection, a refusal) reaches its next sleep within a few
+/// yields, and the sleep it left behind (a handshake's, a heartbeat's) is gone by then.
+async fn until_sleeping(clock: &FakeClock) {
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..1_000 {
+        if clock.sleepers() > 0 {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the uplink never slept on the clock");
+}
+
+/// The central's end of one connection.
+struct Central {
+    wire: Wire,
+    sent: u64,
+}
+
+impl Central {
+    /// Offer a challenge; the node's answer, checked against its key.
+    async fn challenge(wire: Wire, pkcs8: &[u8]) -> (Central, ChallengeAnswer) {
+        let mut central = Central { wire, sent: 0 };
+        let challenge = Challenge(URL_SAFE_NO_PAD.encode([7_u8; 32]));
+        let offer = ChallengeOffer {
+            v: MAJOR,
+            challenge: challenge.clone(),
+        };
+        central.wire.send(serde_json::to_string(&offer).unwrap());
+        let answer: ChallengeAnswer =
+            serde_json::from_str(&central.wire.rx.recv().await.unwrap()).unwrap();
+        let key = URL_SAFE_NO_PAD
+            .decode(public_key(pkcs8).unwrap().0)
+            .unwrap();
+        let signature = URL_SAFE_NO_PAD.decode(&answer.signature.0).unwrap();
+        UnparsedPublicKey::new(&ED25519, key)
+            .verify(&challenge.signed_bytes(&answer.node), &signature)
+            .expect("the node signs the challenge with its key");
+        (central, answer)
+    }
+
+    /// Accept the node's next connection, acknowledging its frames through `through`.
+    async fn accept(node: &mut Node, through: u64) -> Central {
+        let wire = node.centrals.recv().await.unwrap();
+        let (mut central, answer) = Central::challenge(wire, &node.pkcs8).await;
+        assert_eq!(answer.node, NodeId(NODE.to_owned()));
+        central.send(Body::Ack(AckBody { through }));
+        central
+    }
+
+    fn send(&mut self, body: Body) -> u64 {
+        self.sent += 1;
+        let frame = Frame::new(
+            FrameId(format!("c{}", self.sent)),
+            self.sent,
+            NodeId(NODE.to_owned()),
+            body,
+        );
+        self.wire.send(serde_json::to_string(&frame).unwrap());
+        self.sent
+    }
+
+    async fn frame(&mut self) -> Frame {
+        decode(&self.wire.rx.recv().await.expect("the node sends a frame")).unwrap()
+    }
+
+    /// The next `n` frames: their `t` and `seq`.
+    async fn frames(&mut self, n: usize) -> Vec<(FrameType, u64)> {
+        let mut seen = Vec::new();
+        for _ in 0..n {
+            let frame = self.frame().await;
+            seen.push((frame.body.frame_type(), frame.seq));
+        }
+        seen
+    }
+}
+
+fn event(session: &str, seq: u64) -> Body {
+    Body::Event(EventBody {
+        session: session.to_owned(),
+        seq,
+        event: SessionEvent::Status {
+            status: SessionStatus {
+                running: true,
+                ready: true,
+                session: None,
+                settled: Some(true),
+                pid: Some(4242),
+                argv: Vec::new(),
+                asking: false,
+                cwd: None,
+                context: None,
+                compacting: false,
+                composer_predictions: false,
+            },
+        },
+    })
+}
+
+#[tokio::test]
+async fn the_node_answers_the_challenge_with_its_key_then_says_hello_then_load_every_15_s() {
+    let mut node = node();
+    let mut central = Central::accept(&mut node, 0).await;
+    let hello = central.frame().await;
+    assert_eq!(hello.v, MAJOR);
+    assert_eq!(hello.node, NodeId(NODE.to_owned()));
+    assert_eq!(hello.seq, 1);
+    let Body::Hello(body) = hello.body else {
+        panic!("the first frame is hello: {hello:?}");
+    };
+    assert_eq!(body, FixedProbe.hello());
+    assert_eq!(central.frames(1).await, [(FrameType::Load, 2)]);
+    until_sleeping(&node.clock).await;
+    node.clock.advance(Duration::from_secs(14));
+    tokio::task::yield_now().await;
+    assert!(central.wire.rx.try_recv().is_err(), "no load before 15 s");
+    node.clock.advance(Duration::from_secs(1));
+    assert_eq!(central.frames(1).await, [(FrameType::Load, 3)]);
+    until_sleeping(&node.clock).await;
+    node.clock.advance(Duration::from_secs(15));
+    assert_eq!(central.frames(1).await, [(FrameType::Load, 4)]);
+}
+
+#[tokio::test]
+async fn after_a_dropped_connection_the_outbox_replays_from_the_last_ack_with_no_duplicate_seq() {
+    let mut node = node();
+    let mut central = Central::accept(&mut node, 0).await;
+    assert_eq!(
+        central.frames(2).await,
+        [(FrameType::Hello, 1), (FrameType::Load, 2)]
+    );
+    assert_eq!(node.uplink.send(event("A", 1)).unwrap(), 3);
+    assert_eq!(node.uplink.send(event("A", 2)).unwrap(), 4);
+    assert_eq!(node.uplink.send(event("A", 3)).unwrap(), 5);
+    assert_eq!(
+        central.frames(3).await,
+        [
+            (FrameType::Event, 3),
+            (FrameType::Event, 4),
+            (FrameType::Event, 5)
+        ]
+    );
+    // The central took 1 to 4 and acknowledged through 3; its ack of 4 and frame 5 are lost with the connection.
+    central.send(Body::Ack(AckBody { through: 3 }));
+    drop(central);
+    until_sleeping(&node.clock).await;
+    node.clock.advance(Duration::from_secs(1));
+    let mut central = Central::accept(&mut node, 4).await;
+    // `hello` first, then what the outbox held after the central's ack, then live frames: 4 is never sent again.
+    assert_eq!(
+        central.frames(3).await,
+        [
+            (FrameType::Hello, 6),
+            (FrameType::Event, 5),
+            (FrameType::Load, 7)
+        ]
+    );
+    central.send(Body::Ack(AckBody { through: 7 }));
+    node.uplink.send(event("A", 4)).unwrap();
+    assert_eq!(central.frames(1).await, [(FrameType::Event, 8)]);
+    drop(central);
+    until_sleeping(&node.clock).await;
+    node.clock.advance(Duration::from_secs(1));
+    // The central took nothing past 7: 8 comes again with its own seq, after the hello.
+    let mut central = Central::accept(&mut node, 7).await;
+    assert_eq!(
+        central.frames(3).await,
+        [
+            (FrameType::Hello, 9),
+            (FrameType::Event, 8),
+            (FrameType::Load, 10)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_fresh_node_and_a_central_that_forgot_number_the_held_frames_after_its_ack() {
+    let mut node = node();
+    // Pushed before the first connection: numbered from the central's ack, which knows this node from an earlier run.
+    node.uplink.send(event("A", 1)).unwrap();
+    let mut central = Central::accept(&mut node, 41).await;
+    assert_eq!(
+        central.frames(3).await,
+        [
+            (FrameType::Hello, 43),
+            (FrameType::Event, 42),
+            (FrameType::Load, 44)
+        ]
+    );
+    node.uplink.send(event("A", 2)).unwrap();
+    assert_eq!(central.frames(1).await, [(FrameType::Event, 45)]);
+    central.send(Body::Ack(AckBody { through: 44 }));
+    drop(central);
+    until_sleeping(&node.clock).await;
+    node.clock.advance(Duration::from_secs(1));
+    // A restarted central knows nothing of 45 or of the ack it sent: the held frame takes the seq after its ack.
+    let mut central = Central::accept(&mut node, 0).await;
+    assert_eq!(
+        central.frames(3).await,
+        [
+            (FrameType::Hello, 2),
+            (FrameType::Event, 1),
+            (FrameType::Load, 3)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_central_s_frames_are_taken_once_acknowledged_and_handed_on() {
+    let mut node = node();
+    let mut central = Central::accept(&mut node, 0).await;
+    central.frames(2).await;
+    let send = Body::Send(SendBody {
+        session: "A".to_owned(),
+        message: SendMessage::Notice {
+            text: "hi".to_owned(),
+        },
+    });
+    let seq = central.send(send.clone());
+    let taken = node.uplink.recv().await.unwrap();
+    assert_eq!(taken.body, send);
+    let ack = central.frame().await;
+    assert_eq!(ack.body, Body::Ack(AckBody { through: seq }));
+    // The same frame again within the connection is dropped; a frame the node cannot read is refused.
+    central.wire.send(
+        serde_json::to_string(&Frame::new(
+            FrameId("c1".to_owned()),
+            seq,
+            NodeId(NODE.to_owned()),
+            send,
+        ))
+        .unwrap(),
+    );
+    central.wire.send(
+        "{\"v\":1,\"id\":\"c9\",\"seq\":9,\"node\":\"nd_laptop\",\"t\":\"teleport\",\"body\":{}}"
+            .to_owned(),
+    );
+    let refused = central.frame().await;
+    let Body::Error(error) = refused.body else {
+        panic!("an unknown t is refused: {refused:?}");
+    };
+    assert_eq!(error.code, ErrorCode::UnknownType);
+    assert_eq!(error.of, Some(FrameId("c9".to_owned())));
+    // A frame that goes from node to central is refused too, not handed on.
+    central.send(event("A", 1));
+    let refused = central.frame().await;
+    let Body::Error(error) = refused.body else {
+        panic!("an event from the central is refused: {refused:?}");
+    };
+    assert_eq!(error.code, ErrorCode::Malformed);
+    assert!(node.uplink.inbound.try_recv().is_err());
+    // An ack of the central's empties the outbox through it.
+    assert!(node.uplink.pending() > 0);
+    central.send(Body::Ack(AckBody { through: 100 }));
+    for _ in 0..100 {
+        if node.uplink.pending() == 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(node.uplink.pending(), 0);
+}
+
+#[tokio::test]
+async fn a_refused_node_backs_off_doubling_up_to_the_cap() {
+    let mut node = node();
+    let wire = node.centrals.recv().await.unwrap();
+    let (mut central, answer) = Central::challenge(wire, &node.pkcs8).await;
+    central.send(Body::Error(overlord_node_proto::ErrorBody {
+        code: ErrorCode::Unauthenticated,
+        of: None,
+        majors: Vec::new(),
+        detail: "revoked".to_owned(),
+    }));
+    assert_eq!(answer.node.0, NODE);
+    // 1 s, then 2 s, then 4 s between attempts.
+    for wait in [1, 2, 4] {
+        until_sleeping(&node.clock).await;
+        node.clock.advance(Duration::from_millis(wait * 1000 - 1));
+        tokio::task::yield_now().await;
+        assert!(
+            node.centrals.try_recv().is_err(),
+            "no attempt before {wait} s"
+        );
+        node.clock.advance(Duration::from_millis(1));
+        let wire = node.centrals.recv().await.unwrap();
+        // This central offers no challenge and closes: the attempt fails.
+        drop(wire);
+    }
+}
+
+#[test]
+fn the_outbox_refuses_past_its_cap_with_outbox_full_until_an_ack_frees_it() {
+    let node = NodeId(NODE.to_owned());
+    let size = serde_json::to_string(&Frame::new(
+        FrameId("f1".to_owned()),
+        1,
+        node.clone(),
+        event("A", 1),
+    ))
+    .unwrap()
+    .len();
+    let mut outbox = Outbox::new(node, size * 2);
+    assert_eq!(outbox.push(FrameId("f1".to_owned()), event("A", 1)), Ok(1));
+    assert_eq!(outbox.push(FrameId("f2".to_owned()), event("A", 2)), Ok(2));
+    let full = outbox
+        .push(FrameId("f3".to_owned()), event("A", 3))
+        .unwrap_err();
+    assert!(full.to_string().starts_with("outbox_full: "), "{full}");
+    assert_eq!(full.max_bytes, size * 2);
+    assert_eq!(outbox.len(), 2);
+    // The link's own frames pass the cap, so a full outbox can still say hello and drain.
+    assert_eq!(
+        outbox.push_control(FrameId("h".to_owned()), Body::Ack(AckBody { through: 0 })),
+        3
+    );
+    outbox.ack_through(1);
+    assert_eq!(outbox.acked(), 1);
+    assert_eq!(outbox.replay().count(), 2);
+    assert!(
+        outbox
+            .push(FrameId("f4".to_owned()), event("A", 3))
+            .is_err()
+    );
+    outbox.ack_through(2);
+    assert_eq!(outbox.push(FrameId("f4".to_owned()), event("A", 3)), Ok(4));
+    let seqs: Vec<u64> = outbox
+        .replay()
+        .map(|text| decode(text).unwrap().seq)
+        .collect();
+    assert_eq!(seqs, [3, 4]);
+    outbox.ack_through(10);
+    assert!(outbox.is_empty());
+    assert_eq!(outbox.bytes(), 0);
+}

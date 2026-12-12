@@ -1,0 +1,580 @@
+//! The node's uplink to its central (docs/design/distributed-overlord/README.md sections 3, 4 and 10): one outbound
+//! connection, opened by the node, kept up with a capped backoff, carrying every frame the node sends through an
+//! [`Outbox`] that survives a dropped connection.
+//!
+//! A connection: the central offers a challenge, the node answers it signed with its key ([`NodeIdentity::answer`]),
+//! the central acknowledges with an `ack` naming the last frame of the node it took. The node drops what that ack
+//! covers, then sends `hello` first, then every frame its outbox still holds, in `seq` order, then a `load` at once and
+//! every [`LOAD_EVERY`]. Each frame of the central's it takes is handed to [`Uplink::recv`] and acknowledged.
+//!
+//! `seq`: every frame the node sends takes the next one from its outbox, and a replayed frame keeps its own, so the
+//! central drops one it already took. The central acknowledges a frame whose ack was lost again when it comes back.
+//! A node process starts its outbox afresh: its first connection's ack sets where its `seq` continues, so a restarted
+//! node never reuses one the central took. The same holds when the central says it took less than it acknowledged
+//! before (it restarted and forgot): the frames still held are numbered again from its ack.
+//!
+//! The central does not replay its own frames across connections (it refuses a call while the node is away), so the
+//! node drops a duplicate of the central's frames within one connection only.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use overlord_core::{Clock, Error};
+use overlord_node_proto::enroll::ChallengeOffer;
+use overlord_node_proto::{
+    AckBody, Body, ErrorCode, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId, decode,
+};
+use tokio::sync::Notify;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::task::JoinHandle;
+
+use super::identity::NodeIdentity;
+use super::wire::Wire;
+use crate::rpc::backend::BoxFuture;
+
+/// How much the outbox holds before it refuses a frame (`nodes.outbox.max_bytes`, decision D13).
+pub const OUTBOX_MAX_BYTES: usize = 256 * 1024 * 1024;
+/// The heartbeat: a `load` this often while connected.
+pub const LOAD_EVERY: Duration = Duration::from_secs(15);
+/// The first wait before a reconnect; it doubles after each failed attempt.
+pub const BACKOFF_FIRST: Duration = Duration::from_secs(1);
+/// The longest wait between two attempts.
+pub const BACKOFF_CAP: Duration = Duration::from_secs(60);
+/// How long the node waits for the central's challenge, then its ack, before it drops the connection.
+pub const HANDSHAKE_WITHIN: Duration = Duration::from_secs(30);
+
+/// A frame refused because the outbox already holds its cap: the central has not acknowledged enough of what the
+/// node sent (it is unreachable, or slow). Nothing was queued; the caller keeps the frame or drops it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboxFull {
+    /// What the outbox holds.
+    pub bytes: usize,
+    /// The frame's own size.
+    pub frame_bytes: usize,
+    /// Its cap.
+    pub max_bytes: usize,
+}
+
+impl fmt::Display for OutboxFull {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "outbox_full: the node's outbox holds {} bytes and a frame of {} would pass its cap of {}: \
+             the central has not acknowledged what the node sent",
+            self.bytes, self.frame_bytes, self.max_bytes
+        )
+    }
+}
+
+impl std::error::Error for OutboxFull {}
+
+impl From<OutboxFull> for Error {
+    fn from(full: OutboxFull) -> Error {
+        Error::Unavailable(full.to_string())
+    }
+}
+
+/// One frame the outbox holds, with its text as sent.
+#[derive(Debug)]
+struct Kept {
+    frame: Frame,
+    text: String,
+}
+
+/// The node's frames not yet acknowledged by the central, in `seq` order.
+#[derive(Debug)]
+pub struct Outbox {
+    node: NodeId,
+    kept: VecDeque<Kept>,
+    bytes: usize,
+    max_bytes: usize,
+    /// The `seq` the next pushed frame takes.
+    next_seq: u64,
+    /// The highest `seq` the central acknowledged.
+    acked: u64,
+}
+
+impl Outbox {
+    /// An empty outbox for `node`, refusing past `max_bytes`; its first frame takes `seq` 1.
+    pub fn new(node: NodeId, max_bytes: usize) -> Outbox {
+        Outbox {
+            node,
+            kept: VecDeque::new(),
+            bytes: 0,
+            max_bytes,
+            next_seq: 1,
+            acked: 0,
+        }
+    }
+
+    fn encode(frame: &Frame) -> String {
+        serde_json::to_string(frame).unwrap_or_default()
+    }
+
+    fn keep(&mut self, id: FrameId, body: Body, capped: bool) -> Result<u64, OutboxFull> {
+        let seq = self.next_seq;
+        let frame = Frame::new(id, seq, self.node.clone(), body);
+        let text = Outbox::encode(&frame);
+        if capped && self.bytes + text.len() > self.max_bytes {
+            return Err(OutboxFull {
+                bytes: self.bytes,
+                frame_bytes: text.len(),
+                max_bytes: self.max_bytes,
+            });
+        }
+        self.bytes += text.len();
+        self.kept.push_back(Kept { frame, text });
+        self.next_seq += 1;
+        Ok(seq)
+    }
+
+    /// Queue `body` as frame `id`: its `seq`, or [`OutboxFull`] when it would pass the cap.
+    pub fn push(&mut self, id: FrameId, body: Body) -> Result<u64, OutboxFull> {
+        self.keep(id, body, true)
+    }
+
+    /// Queue a frame of the link itself (`hello`, `load`, `ack`, `error`) past the cap: the link must go on to drain a
+    /// full outbox.
+    fn push_control(&mut self, id: FrameId, body: Body) -> u64 {
+        self.keep(id, body, false).unwrap_or_default()
+    }
+
+    /// The central took every frame up to `through`: they leave the outbox.
+    pub fn ack_through(&mut self, through: u64) {
+        self.acked = self.acked.max(through);
+        while self.kept.front().is_some_and(|k| k.frame.seq <= through) {
+            if let Some(gone) = self.kept.pop_front() {
+                self.bytes -= gone.text.len();
+            }
+        }
+    }
+
+    /// Every frame held, in `seq` order, as sent.
+    pub fn replay(&self) -> impl Iterator<Item = &str> {
+        self.kept.iter().map(|k| k.text.as_str())
+    }
+
+    /// The frames held after `seq`, with their `seq`, as sent.
+    fn after(&self, seq: u64) -> Vec<(u64, String)> {
+        self.kept
+            .iter()
+            .filter(|k| k.frame.seq > seq)
+            .map(|k| (k.frame.seq, k.text.clone()))
+            .collect()
+    }
+
+    /// The central took everything up to `through` and nothing this outbox holds: every frame held is numbered again
+    /// from `through + 1`, in order, and the next takes the `seq` after them.
+    fn rebase(&mut self, through: u64) {
+        let mut seq = through;
+        self.bytes = 0;
+        for kept in &mut self.kept {
+            seq += 1;
+            kept.frame.seq = seq;
+            kept.text = Outbox::encode(&kept.frame);
+            self.bytes += kept.text.len();
+        }
+        self.next_seq = seq + 1;
+        self.acked = through;
+    }
+
+    /// The highest `seq` the central acknowledged.
+    pub fn acked(&self) -> u64 {
+        self.acked
+    }
+
+    /// The frames held.
+    pub fn len(&self) -> usize {
+        self.kept.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.kept.is_empty()
+    }
+
+    /// Bytes held.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+/// Where the uplink connects and how it paces itself.
+#[derive(Debug, Clone)]
+pub struct UplinkConfig {
+    /// The central's uplink, `ws(s)://…/node/v1/uplink`.
+    pub url: String,
+    pub load_every: Duration,
+    pub backoff_first: Duration,
+    pub backoff_cap: Duration,
+    pub outbox_max_bytes: usize,
+}
+
+impl UplinkConfig {
+    /// `url` with the design's pacing: a `load` every 15 s, reconnects from 1 s doubling to 60 s, a 256 MiB outbox.
+    pub fn new(url: impl Into<String>) -> UplinkConfig {
+        UplinkConfig {
+            url: url.into(),
+            load_every: LOAD_EVERY,
+            backoff_first: BACKOFF_FIRST,
+            backoff_cap: BACKOFF_CAP,
+            outbox_max_bytes: OUTBOX_MAX_BYTES,
+        }
+    }
+}
+
+/// How the uplink opens a connection: a WebSocket in production ([`WsDial`]), an in-process central in a test.
+pub trait Dial: Send + Sync + fmt::Debug {
+    fn dial<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Wire>;
+}
+
+/// A WebSocket to the central.
+#[derive(Debug, Default)]
+pub struct WsDial;
+
+impl Dial for WsDial {
+    fn dial<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Wire> {
+        Box::pin(super::wire::dial(url))
+    }
+}
+
+/// What the node says of itself: its `hello` and each `load`.
+pub trait Probe: Send + Sync + fmt::Debug {
+    fn hello(&self) -> HelloBody;
+    fn load(&self) -> LoadBody;
+}
+
+/// Frame ids: a ULID of the clock's time and fresh random bytes.
+fn new_frame_id(clock: &dyn Clock) -> FrameId {
+    let random: [u8; 10] = crate::digest::random_bytes(10)
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .unwrap_or_default();
+    FrameId(crate::vigie::outbox::ulid(clock.now(), &random))
+}
+
+/// What the uplink's handle and its driver share.
+#[derive(Debug)]
+struct Shared {
+    outbox: Mutex<Outbox>,
+    /// A frame was pushed: the driver sends it.
+    pushed: Notify,
+    clock: Arc<dyn Clock>,
+}
+
+impl Shared {
+    fn outbox(&self) -> MutexGuard<'_, Outbox> {
+        self.outbox.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn push(&self, body: Body) -> Result<u64, OutboxFull> {
+        let id = new_frame_id(self.clock.as_ref());
+        let seq = self.outbox().push(id, body)?;
+        self.pushed.notify_one();
+        Ok(seq)
+    }
+
+    fn push_control(&self, body: Body) -> u64 {
+        let id = new_frame_id(self.clock.as_ref());
+        let seq = self.outbox().push_control(id, body);
+        self.pushed.notify_one();
+        seq
+    }
+}
+
+/// A handle that queues frames on the uplink; clones share it.
+#[derive(Debug, Clone)]
+pub struct UplinkSender(Arc<Shared>);
+
+impl UplinkSender {
+    /// Queue `body` for the central: its `seq`, or [`OutboxFull`].
+    pub fn send(&self, body: Body) -> Result<u64, OutboxFull> {
+        self.0.push(body)
+    }
+}
+
+/// The node's uplink: its driver keeps the connection up for as long as the handle lives.
+#[derive(Debug)]
+pub struct Uplink {
+    shared: Arc<Shared>,
+    inbound: UnboundedReceiver<Frame>,
+    driver: JoinHandle<()>,
+}
+
+impl Drop for Uplink {
+    fn drop(&mut self) {
+        self.driver.abort();
+    }
+}
+
+impl Uplink {
+    /// Start the uplink of `identity` to `config.url`, dialled by `dial`; `probe` says the node's `hello` and `load`.
+    pub fn connect(
+        config: UplinkConfig,
+        identity: Arc<NodeIdentity>,
+        dial: Arc<dyn Dial>,
+        probe: Arc<dyn Probe>,
+        clock: Arc<dyn Clock>,
+    ) -> Uplink {
+        let shared = Arc::new(Shared {
+            outbox: Mutex::new(Outbox::new(
+                identity.node().clone(),
+                config.outbox_max_bytes,
+            )),
+            pushed: Notify::new(),
+            clock,
+        });
+        let (inbound_tx, inbound) = unbounded_channel();
+        let driver = tokio::spawn(drive(
+            Arc::clone(&shared),
+            config,
+            identity,
+            dial,
+            probe,
+            inbound_tx,
+        ));
+        Uplink {
+            shared,
+            inbound,
+            driver,
+        }
+    }
+
+    /// Queue `body` for the central: its `seq`, or [`OutboxFull`].
+    pub fn send(&self, body: Body) -> Result<u64, OutboxFull> {
+        self.shared.push(body)
+    }
+
+    /// A handle that queues frames too.
+    pub fn sender(&self) -> UplinkSender {
+        UplinkSender(Arc::clone(&self.shared))
+    }
+
+    /// The next frame of the central's the node took (already acknowledged); `None` once the uplink stopped.
+    pub async fn recv(&mut self) -> Option<Frame> {
+        self.inbound.recv().await
+    }
+
+    /// Frames held, not yet acknowledged.
+    pub fn pending(&self) -> usize {
+        self.shared.outbox().len()
+    }
+}
+
+/// How one connection ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Ended {
+    /// The central accepted the node, then the connection dropped.
+    Linked,
+    /// It ended before the central accepted the node: why.
+    Failed(String),
+}
+
+async fn drive(
+    shared: Arc<Shared>,
+    config: UplinkConfig,
+    identity: Arc<NodeIdentity>,
+    dial: Arc<dyn Dial>,
+    probe: Arc<dyn Probe>,
+    inbound: UnboundedSender<Frame>,
+) {
+    let mut fresh = true;
+    let mut backoff = config.backoff_first;
+    loop {
+        let ended = match dial.dial(&config.url).await {
+            Ok(wire) => {
+                connection(&shared, &config, &identity, &*probe, wire, &inbound, fresh).await
+            }
+            Err(e) => Ended::Failed(e.message().to_owned()),
+        };
+        match ended {
+            Ended::Linked => {
+                fresh = false;
+                backoff = config.backoff_first;
+                tracing::info!(
+                    "node uplink: the connection to {} dropped; reconnecting",
+                    config.url
+                );
+            }
+            Ended::Failed(why) => {
+                tracing::warn!(
+                    "node uplink: {} not linked: {why}; next attempt in {} s",
+                    config.url,
+                    backoff.as_secs()
+                );
+            }
+        }
+        shared.clock.sleep(backoff).await;
+        backoff = (backoff * 2).min(config.backoff_cap);
+    }
+}
+
+/// The next message of `wire` within [`HANDSHAKE_WITHIN`]; `None` when it closed or kept silent.
+async fn handshake_message(wire: &mut Wire, clock: &dyn Clock) -> Option<String> {
+    tokio::select! {
+        message = wire.rx.recv() => message,
+        () = clock.sleep(HANDSHAKE_WITHIN) => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn connection(
+    shared: &Shared,
+    config: &UplinkConfig,
+    identity: &NodeIdentity,
+    probe: &dyn Probe,
+    mut wire: Wire,
+    inbound: &UnboundedSender<Frame>,
+    fresh: bool,
+) -> Ended {
+    let clock = Arc::clone(&shared.clock);
+    let Some(text) = handshake_message(&mut wire, clock.as_ref()).await else {
+        return Ended::Failed("the central offered no challenge".to_owned());
+    };
+    let offer: ChallengeOffer = match serde_json::from_str(&text) {
+        Ok(offer) => offer,
+        Err(e) => {
+            return Ended::Failed(format!("the central's first message is no challenge: {e}"));
+        }
+    };
+    if offer.v != MAJOR {
+        return Ended::Failed(format!(
+            "the central speaks overlord-node/{}, this node {MAJOR}",
+            offer.v
+        ));
+    }
+    let answer = serde_json::to_string(&identity.answer(&offer.challenge)).unwrap_or_default();
+    if !wire.send(answer) {
+        return Ended::Failed("the central closed before the node answered".to_owned());
+    }
+    let Some(text) = handshake_message(&mut wire, clock.as_ref()).await else {
+        return Ended::Failed("the central did not accept the node's answer".to_owned());
+    };
+    let through = match decode(&text).map(|frame| frame.body) {
+        Ok(Body::Ack(AckBody { through })) => through,
+        Ok(Body::Error(error)) => {
+            return Ended::Failed(format!(
+                "the central refused the node: {}: {}",
+                error.code.as_str(),
+                error.detail
+            ));
+        }
+        Ok(other) => {
+            return Ended::Failed(format!(
+                "the central answered the node with {} instead of an ack",
+                other.frame_type().as_str()
+            ));
+        }
+        Err(refusal) => return Ended::Failed(format!("the central's answer: {refusal}")),
+    };
+    // The central accepted the node: from here on, a drop is a reconnect at the first backoff. Under one lock: what
+    // the outbox holds goes after the `hello`, and a frame pushed meanwhile after both.
+    let hello_body = probe.hello();
+    let (first, mut sent_through) = {
+        let mut outbox = shared.outbox();
+        if fresh || through < outbox.acked() {
+            outbox.rebase(through);
+        } else {
+            outbox.ack_through(through);
+        }
+        let held: Vec<String> = outbox.replay().map(str::to_owned).collect();
+        let hello = outbox.push_control(new_frame_id(clock.as_ref()), Body::Hello(hello_body));
+        let first: Vec<String> = outbox
+            .after(hello.saturating_sub(1))
+            .into_iter()
+            .map(|(_, text)| text)
+            .chain(held)
+            .collect();
+        (first, hello)
+    };
+    for text in first {
+        if !wire.send(text) {
+            return Ended::Linked;
+        }
+    }
+    tracing::info!(
+        "node uplink: linked to {} as {}",
+        config.url,
+        identity.node().0
+    );
+    shared.push_control(Body::Load(probe.load()));
+    let mut tick = clock.sleep(config.load_every);
+    // The central's frames this connection took: a duplicate within it is dropped.
+    let mut taken_in = 0_u64;
+    loop {
+        let unsent = shared.outbox().after(sent_through);
+        if !unsent.is_empty() {
+            for (seq, text) in unsent {
+                if !wire.send(text) {
+                    return Ended::Linked;
+                }
+                sent_through = seq;
+            }
+            continue;
+        }
+        tokio::select! {
+            () = shared.pushed.notified() => {}
+            () = &mut tick => {
+                shared.push_control(Body::Load(probe.load()));
+                tick = clock.sleep(config.load_every);
+            }
+            message = wire.rx.recv() => {
+                let Some(text) = message else { return Ended::Linked };
+                take(shared, &text, &mut taken_in, inbound);
+            }
+        }
+    }
+}
+
+/// One message of the central's: acknowledged and handed on, an ack applied, or refused with an `error` frame.
+fn take(shared: &Shared, text: &str, taken_in: &mut u64, inbound: &UnboundedSender<Frame>) {
+    let frame = match decode(text) {
+        Ok(frame) => frame,
+        Err(refusal) => {
+            shared.push_control(Body::Error(refusal.to_body()));
+            return;
+        }
+    };
+    if frame.seq <= *taken_in {
+        return;
+    }
+    *taken_in = frame.seq;
+    match frame.body {
+        Body::Ack(AckBody { through }) => shared.outbox().ack_through(through),
+        Body::Error(error) => tracing::warn!(
+            "node uplink: the central refused frame {}: {}: {}",
+            error.of.map_or_else(String::new, |id| id.0),
+            error.code.as_str(),
+            error.detail
+        ),
+        Body::Hello(_)
+        | Body::Load(_)
+        | Body::Approval(_)
+        | Body::Event(_)
+        | Body::Artifact(_)
+        | Body::Ask(_) => {
+            let t = frame.body.frame_type().as_str();
+            shared.push_control(Body::Error(overlord_node_proto::ErrorBody {
+                code: ErrorCode::Malformed,
+                of: Some(frame.id),
+                majors: Vec::new(),
+                detail: format!("a node does not take {t} frames: they go from node to central"),
+            }));
+        }
+        Body::Spawn(_)
+        | Body::Send(_)
+        | Body::Stop(_)
+        | Body::Op(_)
+        | Body::Approve(_)
+        | Body::Deny(_) => {
+            let seq = frame.seq;
+            if inbound.send(frame).is_ok() {
+                shared.push_control(Body::Ack(AckBody { through: seq }));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

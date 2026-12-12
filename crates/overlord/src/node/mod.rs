@@ -1,8 +1,22 @@
-//! Distributed Overlord's nodes, central side (docs/design/distributed-overlord): enrollment ([`enroll`]) and the
-//! registry of enrolled nodes and their keys ([`registry`]).
+//! Distributed Overlord's nodes (docs/design/distributed-overlord).
+//!
+//! Central side: enrollment ([`enroll`]), the registry of enrolled nodes and their keys ([`registry`]), the routes a
+//! node reaches ([`http`]) and the nodes' live uplinks ([`link`]).
+//!
+//! Node side (`overlord daemon --node <central-url>`, [`run`]): the node's identity and its enrollment ([`identity`],
+//! `overlord node join`), its uplink with its outbox ([`uplink`]) and what it says of its machine ([`host`]).
+//!
+//! Both: a connection's messages as a channel pair ([`wire`]).
 
 pub mod enroll;
+pub mod host;
+pub mod http;
+pub mod identity;
+pub mod link;
 pub mod registry;
+pub mod run;
+pub mod uplink;
+pub mod wire;
 
 #[cfg(test)]
 mod tests;

@@ -88,17 +88,20 @@ pub(crate) const MIMIC_KEY_FILE: &str = "mimic-key";
 pub(crate) const VIGIE_TOKEN_FILE: &str = "vigie-token";
 /// The HMAC key signing the webhooks and events between overlordd and Vigie, in the state dir, 0600.
 pub(crate) const VIGIE_WEBHOOK_KEY_FILE: &str = "vigie-webhook-key";
+/// A node's identity, its Ed25519 private key with it, in the state dir, 0600.
+pub(crate) const NODE_IDENTITY_FILE: &str = "node-identity.json";
 
 /// The state dir's secrets: what reaches overlordd or another session as someone else (the previous release's
-/// session-host socket, the API token, the enroll token, Mimic's key, Vigie's token and webhook key). The guard bars a
-/// session from them; the file API never serves them.
-pub const SECRET_FILES: [&str; 6] = [
+/// session-host socket, the API token, the enroll token, Mimic's key, Vigie's token and webhook key), or the central
+/// as this machine (a node's identity). The guard bars a session from them; the file API never serves them.
+pub const SECRET_FILES: [&str; 7] = [
     SESSION_HOST_SOCKET,
     API_TOKEN_FILE,
     WEB_ENROLL_TOKEN_FILE,
     MIMIC_KEY_FILE,
     VIGIE_TOKEN_FILE,
     VIGIE_WEBHOOK_KEY_FILE,
+    NODE_IDENTITY_FILE,
 ];
 
 /// The `state` volume (db, bind files, filled briefs and Slack pacing files).
@@ -159,6 +162,12 @@ impl StateDir {
     /// The one-time token that enrolls the first passkey, 0600; consumed by the enrollment.
     pub fn web_enroll_token_file(&self) -> PathBuf {
         self.0.join(WEB_ENROLL_TOKEN_FILE)
+    }
+
+    /// This machine's identity as a node of a central (`overlord node join`): its id and its Ed25519 private key,
+    /// 0600.
+    pub fn node_identity_file(&self) -> PathBuf {
+        self.0.join(NODE_IDENTITY_FILE)
     }
 
     /// One file per panel pane: the commit it started from, and a notice the `prefix+a` action leaves for it.
@@ -399,6 +408,7 @@ mod tests {
             dir.mimic_key_file(),
             dir.vigie_token_file(),
             dir.vigie_webhook_key_file(),
+            dir.node_identity_file(),
         ] {
             let name = path.file_name().unwrap().to_str().unwrap();
             assert!(SECRET_FILES.contains(&name), "{name}");

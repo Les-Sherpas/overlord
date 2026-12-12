@@ -61,6 +61,13 @@ fn check_mimic_instance(instance: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Whether `id` is of the form [`issue`] gives a node: `nd_` and 32 lowercase hexadecimal digits.
+pub fn is_node_id(id: &str) -> bool {
+    id.strip_prefix(NODE_ID_PREFIX).is_some_and(|hex| {
+        hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 fn code_hash(code: &str) -> String {
     sha256_hex(code.as_bytes())
 }
