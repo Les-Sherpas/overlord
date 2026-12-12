@@ -9,6 +9,8 @@ use serde::Serialize;
 
 use super::sessions::{main_session, write_main};
 use crate::hindsight::bank::bank_id;
+use crate::merge::slots::Slot;
+use crate::merge::train::Train;
 
 /// A workspace as the CLI prints it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -142,14 +144,15 @@ fn check_bank(db: &Db, key: &str) -> Result<(), Error> {
 
 /// Record a workspace and its main session `main` (idempotent). Omitted fields keep their stored value; a stopped
 /// workspace is live again. On a recorded workspace whose main session has another name, the main row is renamed in
-/// place (`store::sessions::write_main`).
+/// place (`store::sessions::write_main`). Returns the merge trains the rename ended, each with the slots it carried:
+/// the caller tells the orchestrator.
 pub fn init_workspace(
     db: &Db,
     key: &str,
     main: &str,
     now: f64,
     fields: &WorkspaceFields<'_>,
-) -> Result<(), Error> {
+) -> Result<Vec<(Train, Vec<Slot>)>, Error> {
     check_name(db, key, fields.name)?;
     check_bank(db, key)?;
     db.tx(|conn| {
@@ -161,9 +164,8 @@ pub fn init_workspace(
                updated_ts=excluded.updated_ts, stopped_ts=NULL",
             rusqlite::params![key, fields.model, fields.cwd, fields.name, now, now],
         )?;
-        write_main(conn, key, main, fields.pane, fields.home, now)
-    })?;
-    Ok(())
+        write_main(db, key, main, fields.pane, fields.home, now)
+    })
 }
 
 pub fn rename_workspace(db: &Db, key: &str, name: &str, now: f64) -> Result<Workspace, Error> {

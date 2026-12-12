@@ -4,12 +4,12 @@
 
 use super::*;
 use crate::merge::slots::{HOLDER_MOVED, count_events, holds_call};
-use crate::merge::train::{TrainState, train_of_id};
+use crate::merge::train::{TrainState, carrying_slot, train_of_id};
 
 const BOB: &str = "Bob";
 
 impl Suite {
-    /// Bob, a second worker the ticket can go to.
+    /// Bob, a second worker the ticket can go to, reachable by notice.
     fn with_bob(&self) {
         add_worker(
             &self.db(),
@@ -21,6 +21,7 @@ impl Suite {
             T0,
         )
         .unwrap();
+        self.rpc.lock().unwrap().child(BOB).pid = std::process::id();
     }
 
     /// `subject assign --slug <slug> --session <session>` as the main session.
@@ -42,12 +43,15 @@ impl Suite {
         ran
     }
 
-    /// Ann's slots #1 and #2 of `fix-one` ordered, her train slot #3 of `fix-two` ordered, and a train she declared on
-    /// the base carrying #1 and #2: its id.
+    /// Ann's slots #1 and #2 of `fix-one` ordered, her train slot #3 of `fix-two` ordered on `train/fix-two`, and a
+    /// train she declared on the base carrying #1 and #2: its id.
     fn declared_train(&self) -> i64 {
         let first = self.order("fix-one", &["--areas", "crates/a"]).slot();
         let second = self.order("fix-one", &["--areas", "crates/b"]).slot();
-        assert_eq!(self.order("fix-two", &[]).slot(), 3);
+        assert_eq!(
+            self.order("fix-two", &["--branch", "train/fix-two"]).slot(),
+            3
+        );
         let declared = self.train(
             Some(ANN),
             "declare",
@@ -113,6 +117,22 @@ fn an_assign_revokes_a_moved_call_and_the_new_session_requeues_it() {
              Its call had gone to Ann, so it was revoked: call it again once Bob marks it ready."
         )),
         "{told:?}"
+    );
+    let new = s.told(&format!("prompt {BOB} [fix-one] merge slot: #1 "));
+    assert!(
+        new.iter().any(|t| t.ends_with(
+            "Slot #1 of `fix-one` is yours now: it came from Ann with its ticket. You update, mark ready and merge it. \
+             Its call was revoked: once your gate is green on its head, `merge_update` it with `ready` to be called again."
+        )),
+        "{new:?}"
+    );
+    let old = s.told(&format!("prompt {ANN} [fix-one] merge slot: #1 "));
+    assert!(
+        old.iter().any(|t| t.ends_with(
+            "Slot #1 of `fix-one` moved to Bob with its ticket: Bob now updates, marks ready and merges it, not you. \
+             Its call was revoked: never merge it."
+        )),
+        "{old:?}"
     );
     let requeued = s.merge(Some(BOB), "update", &["--slot", "1", "--ready"]);
     assert_eq!(requeued.code, 0, "{}{}", requeued.out, requeued.err);

@@ -17,6 +17,8 @@ use crate::caller::{
     Gate, Principal, profile_in, proven_spawned, require_main, require_main_or_user,
     require_session,
 };
+use crate::merge::slots::tell_trains_ended_by_rename;
+use crate::notice::RpcNotify;
 use crate::pins::{KeepKind, PinChange, PinInput, PinView, Store, Until, parse_span, parse_until};
 use crate::profile::Profile;
 use crate::store::sessions::{
@@ -69,14 +71,22 @@ async fn init(mut ctx: Ctx) -> Result<Output, Error> {
         name: ctx.args.str("name"),
         ..WorkspaceFields::default()
     };
-    let db = k.db();
-    let was_stopped = is_stopped(&db, &k.key)?;
-    init_workspace(&db, &k.key, ctx.required("main")?, ctx.now, &fields)?;
-    if was_stopped {
-        let home = crate::vigie::config::home(&db, &ctx.env)?;
-        crate::vigie::outbox::home_paused(db.conn(), &home, &k.key, ctx.now, "stopped", false)?;
+    let main = ctx.required("main")?;
+    let ended = {
+        let db = k.db();
+        let was_stopped = is_stopped(&db, &k.key)?;
+        let ended = init_workspace(&db, &k.key, main, ctx.now, &fields)?;
+        if was_stopped {
+            let home = crate::vigie::config::home(&db, &ctx.env)?;
+            crate::vigie::outbox::home_paused(db.conn(), &home, &k.key, ctx.now, "stopped", false)?;
+        }
+        ended
+    };
+    if !ended.is_empty() {
+        let notify = RpcNotify::new(ctx.rpc()?);
+        tell_trains_ended_by_rename(&k.db, &notify, &k.key, main, &ended).await;
     }
-    json(workspace_json(&db, &k.key)?)
+    json(workspace_json(&k.db(), &k.key)?)
 }
 
 fn rename(ctx: &Ctx) -> Result<Output, Error> {

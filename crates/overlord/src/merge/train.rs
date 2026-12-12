@@ -1189,10 +1189,11 @@ pub fn attach_in(
 }
 
 /// The open trains that follow `slot` to its new session (`slot.session`) when its ticket moved from `from`: the train
-/// whose own slot it is, else the train `from` declared on its base and has not attached, when `slot` is the one slot of
-/// `from` there that can become its pull request (no train carries it, and `from` keeps no other uncarried live slot
-/// on that base). A train the new session already declares on that base stays `from`'s: one declared train per driver
-/// per base. Returns the ids moved. Runs inside the caller's transaction, after the slot's own move.
+/// whose own slot it is, else the train `from` declared on its base and has not attached, when `slot` is the one meant
+/// to become its pull request: its branch is `train/<slug>` and no train carries it. Any other slot leaves that train
+/// where it is, so which train moves never depends on the order a ticket's slots move in. A train the new session
+/// already declares on that base stays `from`'s: one declared train per driver per base. Returns the ids moved. Runs
+/// inside the caller's transaction, after the slot's own move.
 pub fn move_driver_in(
     db: &Db,
     key: &str,
@@ -1208,7 +1209,7 @@ pub fn move_driver_in(
             Some(t)
                 if t.slot_no.is_none()
                     && carrying_slot(db, key, slot.slot_no)?.is_none()
-                    && !other_train_slot(db, key, from, slot)? =>
+                    && on_train_branch(db, key, slot)? =>
             {
                 Some(t)
             }
@@ -1229,19 +1230,44 @@ pub fn move_driver_in(
     })
 }
 
-/// Whether `from` holds another live slot on `slot`'s base that no train carries: one that could be the pull request
-/// of the train `from` declared there as well as `slot`.
-fn other_train_slot(db: &Db, key: &str, from: &str, slot: &Slot) -> Result<bool, Error> {
+/// Whether `slot`'s head branch (its pending link, or its pull request's) is `train/<slug>`: the branch a driver builds
+/// its train on (brief rule `merge-train`).
+fn on_train_branch(db: &Db, key: &str, slot: &Slot) -> Result<bool, Error> {
     let n: i64 = db.conn().query_row(
-        "SELECT COUNT(*) FROM merge_slot s
-          WHERE s.workspace=?1 AND lower(s.repo)=lower(?2) AND s.base=?3 AND s.session=?4 AND s.slot_no<>?5
-            AND s.state IN ('ordered','preparing','ready','called','expired')
-            AND NOT EXISTS (SELECT 1 FROM merge_train_member m
-                             WHERE m.workspace=s.workspace AND m.slot_no=s.slot_no AND m.ended_ts IS NULL)",
-        params![key, slot.repo, slot.base, from, slot.slot_no],
+        "SELECT COUNT(*) FROM task_links WHERE workspace=?1 AND slot_no=?2 AND branch=?3",
+        params![key, slot.slot_no, format!("train/{}", slot.slug)],
         |r| r.get(0),
     )?;
     Ok(n > 0)
+}
+
+/// End the trains `from` declares (`assembling`) on a base where `to` declares one too, each with `note`: what a rename
+/// of `from` to `to` cannot hand over (one declared train per driver per base), and what would otherwise stay under a
+/// name no session holds. What they carry is ready again on its own head ([`end_train`]). Joins the caller's
+/// transaction.
+pub fn end_trains_shadowed_in(
+    db: &Db,
+    key: &str,
+    from: &str,
+    to: &str,
+    note: &str,
+    now: f64,
+) -> Result<Vec<(Train, Vec<Slot>)>, Error> {
+    let ids: Vec<i64> = db
+        .conn()
+        .prepare(
+            "SELECT o.id FROM merge_train o
+              WHERE o.workspace=?1 AND o.driver=?2 AND o.state='assembling'
+                AND EXISTS (SELECT 1 FROM merge_train n
+                             WHERE n.workspace=o.workspace AND n.repo=o.repo AND n.base=o.base AND n.driver=?3
+                               AND n.state='assembling')
+              ORDER BY o.id",
+        )?
+        .query_map(params![key, from, to], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    ids.into_iter()
+        .map(|id| end_train(db, key, id, note, now))
+        .collect()
 }
 
 /// What a declaration records: the base, the session that drives the train, the slots it carries (in the order the
@@ -1303,7 +1329,7 @@ pub fn declare_train(
 }
 
 /// End the train `id`: every slot it carries is `ready` again on its own head, and its row says `ended` with `note`.
-/// Refused for a train that already ended or merged. Returns the slots the train had.
+/// Refused for a train that already ended or merged. Returns the slots the train had. Joins the caller's transaction.
 pub fn end_train(
     db: &Db,
     key: &str,
@@ -1311,7 +1337,7 @@ pub fn end_train(
     note: &str,
     now: f64,
 ) -> Result<(Train, Vec<Slot>), Error> {
-    db.tx(|_| {
+    db.atomically(|| {
         let Some(row) = train_of_id(db, key, id)? else {
             return Err(Error::refused(format!("no merge train {id}")));
         };
