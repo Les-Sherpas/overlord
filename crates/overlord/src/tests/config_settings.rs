@@ -209,6 +209,7 @@ fn a_rows_tab_is_the_one_its_section_is_grouped_under_each_section_on_exactly_on
             Section::McpLogins,
             Section::Skills,
             Section::Plugins,
+            Section::Marketplaces,
             Section::RoleAccess
         ]
     );

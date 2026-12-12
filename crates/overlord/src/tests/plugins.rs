@@ -3961,7 +3961,7 @@ mod marketplace_token {
     }
 }
 
-// ---- Settings → Plugins' marketplaces and their plugins ----
+// ---- Settings → Marketplaces: the marketplaces and their plugins ----
 
 /// omp answering the marketplaces view: `marketplaces` (name, source) as its typed list, `catalog` as `discover`'s
 /// plugins, `installed` as `plugin list`'s marketplace entries.
@@ -4032,18 +4032,46 @@ async fn each_marketplace_lists_its_plugins_with_how_omp_installed_each_and_over
                 { "name": "agent-skills", "source": "Les-Sherpas/agent-skills", "overlord": false,
                   "takes_token": true, "token": null, "plugins": [
                     { "id": "agent-skills@agent-skills", "name": "agent-skills", "version": null,
-                      "description": "Skills", "installed": { "version": "2.0.0", "enabled": true } }
+                      "description": "Skills", "installed": { "version": "2.0.0", "enabled": true, "mcp_servers": [] } }
                 ] },
                 { "name": "overlord", "source": "https://github.com/les-sherpas/overlord-plugins.git", "overlord": true,
                   "takes_token": true, "token": null, "plugins": [
                     { "id": "journal@overlord", "name": "journal", "version": "1.0.2", "description": "The log",
-                      "installed": { "version": "1.0.1", "enabled": false } },
+                      "installed": { "version": "1.0.1", "enabled": false, "mcp_servers": [] } },
                     { "id": "decisions@overlord", "name": "decisions", "version": "1.0.0", "description": null,
                       "installed": null }
                 ] }
             ]
         }),
         "Overlord's marketplace, added from another spelling of its source, is recognised and not offered"
+    );
+}
+
+#[tokio::test]
+async fn an_installed_catalog_plugin_names_the_mcp_servers_its_mcp_json_gives_sessions() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("mcp.json"),
+        json!({ "mcpServers": {
+            "tracker": { "type": "stdio", "command": "./bin/tracker" },
+            "docs": { "type": "streamable-http", "url": "https://mcp.example/docs" },
+            "odd": { "type": "carrier-pigeon" }
+        } })
+        .to_string(),
+    )
+    .unwrap();
+    let installed = marketplace("toolbox@toolbox", &[("user", root.path(), "2.1.0")]);
+    let answer = marketplaces_answer(catalog_omp(
+        &[("toolbox", "acme-labs/toolbox")],
+        json!([{ "name": "toolbox", "marketplace": "toolbox", "version": null, "description": null }]),
+        &[installed],
+    ))
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
+    assert_eq!(
+        answer.json()["marketplaces"][0]["plugins"][0]["installed"]["mcp_servers"],
+        json!(["docs", "tracker"]),
+        "the servers omp would load, sorted; a transport omp skips is left out"
     );
 }
 

@@ -195,8 +195,13 @@ export type Part = {
 /** The sections that hold no row: the page draws the agent dir's MCP servers and skills there. */
 export const MCP_SERVERS = "MCP servers";
 export const SKILLS = "Skills";
-/** The section of omp's marketplaces and plugins, which the page draws (`/api/plugins/marketplaces`, `/api/plugins`). */
+/** The section of omp's plugins, which the page draws (`/api/plugins`). */
 export const PLUGINS = "Plugins";
+/** The section of omp's marketplaces, which the page draws (`/api/plugins/marketplaces`). */
+export const MARKETPLACES = "Marketplaces";
+
+/** The sections that hold no row: the page draws each of them itself. */
+const DRAWN_SECTIONS: ReadonlySet<string> = new Set([MCP_SERVERS, SKILLS, PLUGINS, MARKETPLACES]);
 
 /** The section of each role's MCP servers and skills: its rows are chips, and the page summarises them. */
 export const ROLE_ACCESS = "Role access";
@@ -224,7 +229,7 @@ export function tabGroups(
       (r) => r.visible && r.section === section && (!changedOnly || r.changed),
     );
     if (inGroup.length === 0) {
-      return (section === MCP_SERVERS || section === SKILLS || section === PLUGINS) && !changedOnly
+      return DRAWN_SECTIONS.has(section) && !changedOnly
         ? [{ allAsk: false, note: null, parts: [], section }]
         : [];
     }

@@ -1,4 +1,6 @@
-import type { McpServer, MimicState } from "@overlord/api/client/types.gen";
+import type { McpServer, MimicState, Settings, Skill } from "@overlord/api/client/types.gen";
+import type { MarketplacesView } from "@overlord/api/plugins/query";
+import { REFERENCE_VIEW } from "@overlord/api/testing/plugins";
 import { STORY_SETTINGS } from "@overlord/core/settings/story-fixture";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
@@ -91,6 +93,85 @@ const MIMIC_RUNNING: MimicState = {
   url: "http://localhost:8787",
 };
 
+/** The tools tab with every section the page draws itself. */
+const TOOLS_SETTINGS: Settings = {
+  ...STORY_SETTINGS,
+  tabs: STORY_SETTINGS.tabs.map((tab) =>
+    tab.id === "tools"
+      ? { ...tab, groups: ["MCP servers", "Skills", "Plugins", "Marketplaces"] }
+      : tab,
+  ),
+};
+
+/** Two invented marketplaces: Overlord's with a token, and a toolbox whose one plugin brings skills. */
+const MARKETPLACES: MarketplacesView = {
+  marketplaces: [
+    {
+      name: "overlord",
+      overlord: true,
+      plugins: [
+        {
+          description: "Shows the plugin contract at work.",
+          id: "reference@overlord",
+          installed: { enabled: true, mcp_servers: [], version: "1.0.0" },
+          name: "reference",
+          version: "1.0.0",
+        },
+        {
+          description: "The main session's activity as a live log.",
+          id: "journal@overlord",
+          installed: null,
+          name: "journal",
+          version: "1.0.2",
+        },
+      ],
+      source: "acme-labs/overlord-plugins",
+      takes_token: true,
+      token: { hint: "4f1a", name: "ACME_PLUGINS_TOKEN", scope: "perso", stored: true },
+    },
+    {
+      name: "toolbox",
+      overlord: false,
+      plugins: [
+        {
+          description: "Engineering and writing skills.",
+          id: "toolbox@toolbox",
+          installed: { enabled: true, mcp_servers: ["tracker"], version: "2.1.0" },
+          name: "toolbox",
+          version: null,
+        },
+      ],
+      source: "acme-labs/toolbox",
+      takes_token: true,
+      token: null,
+    },
+  ],
+  offered: null,
+};
+
+const SKILLS: Skill[] = [
+  {
+    description: "Writes the notes of a release.",
+    enabled: true,
+    name: "release-notes",
+    source: "toolbox",
+  },
+  { description: "Sorts new issues by urgency.", enabled: true, name: "triage", source: "toolbox" },
+  {
+    description: "Adds the unit tests a change lacks.",
+    enabled: false,
+    name: "write-tests",
+    source: "toolbox",
+  },
+  {
+    description: "Drafts a reply in the house style.",
+    enabled: true,
+    name: "reply",
+    source: "~/.agents/skills",
+  },
+  { description: "Reviews a diff.", enabled: true, name: "review", source: null },
+];
+
 const meta = {
   title: "Features/Settings/SettingsPage",
   component: SettingsPage,
@@ -121,6 +202,10 @@ const meta = {
         models: ["anthropic/claude-opus-5", "anthropic/claude-sonnet-5"],
         no_tool_choice: [],
       },
+      "GET /api/plugins": REFERENCE_VIEW,
+      "GET /api/plugins/marketplaces": MARKETPLACES,
+      "GET /api/skills": { skills: SKILLS },
+      "GET /api/skills/dropped-entries": { entries: [] },
       "GET /api/settings": STORY_SETTINGS,
     },
     docs: { story: { inline: false, height: "48rem" } },
@@ -198,3 +283,21 @@ export const Schedules: Story = { args: { section: "schedules" } };
 
 /** MCP & skills: the Overlord server in its own card, the others below with a status dot and aligned controls. */
 export const McpAndSkills: Story = { args: { section: "mcp-servers" } };
+
+/** Skills: the skills omp loads, filtered by source and words. */
+export const SkillsSection: Story = {
+  args: { section: "skills" },
+  parameters: { api: { "GET /api/settings": TOOLS_SETTINGS } },
+};
+
+/** Plugins: every plugin the marketplaces offer, each with its switch. */
+export const PluginsSection: Story = {
+  args: { section: "plugins" },
+  parameters: { api: { "GET /api/settings": TOOLS_SETTINGS } },
+};
+
+/** Marketplaces: each marketplace with what it provides, its token and its refresh, then the add form. */
+export const MarketplacesSection: Story = {
+  args: { section: "marketplaces" },
+  parameters: { api: { "GET /api/settings": TOOLS_SETTINGS } },
+};

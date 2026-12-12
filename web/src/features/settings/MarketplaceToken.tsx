@@ -1,16 +1,12 @@
 /**
- * A private marketplace's token in Settings → Plugins: which secret of Settings → Security git sends when omp clones
- * the marketplace. The value never reaches the page: the select names a secret, shown by scope, name and last 4
+ * A private marketplace's token in Settings → Marketplaces: which secret of Settings → Security git sends when omp
+ * clones the marketplace. The value never reaches the page: the select names a secret, shown by scope, name and last 4
  * characters.
  */
 
 import type { TokenSecret, TokenView } from "@overlord/api/plugins/query";
 import { settingsQuery } from "@overlord/api/settings/query";
-import {
-  tokenChoices,
-  tokenValue,
-  useMarketplaceTokens,
-} from "@overlord/core/plugins/marketplaceToken";
+import { tokenChoices, tokenValue } from "@overlord/core/plugins/marketplaceToken";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -21,9 +17,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Callout } from "./Callout";
-import { MarketplaceRow } from "./MarketplaceRow";
-import { PART_HEADING, ROW_LIST } from "./Row";
 
 /** The token select: no token, or one of the stored secrets; `current` stays listed once its secret is unset. */
 export function TokenSelect({
@@ -120,52 +113,5 @@ export function MarketplaceTokenControls({
         Refresh
       </Button>
     </div>
-  );
-}
-
-/** The marketplaces omp knows, each with its token and its refresh: Settings → Skills' part for the skills' sources. */
-export function MarketplaceTokens({ project }: { readonly project: string }) {
-  const page = useMarketplaceTokens(project);
-  if (page.readError !== null) {
-    return (
-      <Callout title="Marketplaces not read" tone="fault">
-        {page.readError}
-      </Callout>
-    );
-  }
-  if (page.marketplaces === undefined || page.marketplaces.length === 0) {
-    return null;
-  }
-  return (
-    <section aria-labelledby="skills-marketplaces" className="flex flex-col gap-2">
-      <h3 className={PART_HEADING} id="skills-marketplaces">
-        Marketplaces
-      </h3>
-      {page.failure === null ? null : (
-        <Callout title="Not done" tone="fault">
-          {page.failure}
-        </Callout>
-      )}
-      <ul aria-label="Marketplaces" className={ROW_LIST}>
-        {page.marketplaces.map((m) => (
-          <MarketplaceRow key={m.name} marketplace={m}>
-            <MarketplaceTokenControls
-              busy={page.busy}
-              name={m.name}
-              onRefresh={() => page.refresh(m.name)}
-              onToken={(token) => page.setToken(m.name, token)}
-              project={project}
-              takesToken={m.takes_token}
-              token={m.token}
-            />
-          </MarketplaceRow>
-        ))}
-      </ul>
-      {page.notice === null ? null : (
-        <p className="px-1 text-muted-foreground text-sm" role="status">
-          {page.notice}
-        </p>
-      )}
-    </section>
   );
 }

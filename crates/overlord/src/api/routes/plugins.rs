@@ -509,7 +509,7 @@ fn plugin_token(call: &Call, id: &str) -> Result<Option<Token>, ApiError> {
     }
 }
 
-/// The marketplaces omp knows, each with the plugins its catalog offers and the version installed of each, and the marketplace Settings → Plugins offers to add when omp has none from its source
+/// The marketplaces omp knows, each with the plugins its catalog offers and the version installed of each, and the marketplace Settings → Marketplaces offers to add when omp has none from its source
 #[utoipa::path(
     get,
     path = "/plugins/marketplaces",

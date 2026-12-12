@@ -10,6 +10,7 @@ import { REFERENCE_VIEW } from "@overlord/api/testing/plugins";
 import { STORY_SETTINGS } from "@overlord/core/settings/story-fixture";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fn } from "storybook/test";
 import { PluginsPane } from "./PluginsPane";
 
 const PROJECT = "/story/workspace";
@@ -49,14 +50,14 @@ const OVERLORD = {
     {
       description: "The main session's activity as a live, filterable log.",
       id: "journal@overlord",
-      installed: { enabled: true, version: "1.0.2" },
+      installed: { enabled: true, mcp_servers: [], version: "1.0.2" },
       name: "journal",
       version: "1.0.2",
     },
     {
       description: "The Lavish pages waiting on your decision, the oldest first.",
       id: "decisions@overlord",
-      installed: { enabled: false, version: "1.0.0" },
+      installed: { enabled: false, mcp_servers: [], version: "1.0.0" },
       name: "decisions",
       version: "1.0.0",
     },
@@ -80,7 +81,7 @@ const AGENT_SKILLS = {
     {
       description: "Pipelines, engineering, communication, research and toolbox skills.",
       id: "agent-skills@agent-skills",
-      installed: { enabled: true, version: "3.2.0" },
+      installed: { enabled: true, mcp_servers: [], version: "3.2.0" },
       name: "agent-skills",
       version: null,
     },
@@ -135,14 +136,14 @@ function seeded(plugins: PluginsView, marketplaces: MarketplacesView) {
 const meta = {
   title: "Settings/PluginsPane",
   component: PluginsPane,
-  args: { project: PROJECT },
+  args: { onSection: fn(), project: PROJECT },
   parameters: { layout: "fullscreen" },
 } satisfies Meta<typeof PluginsPane>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Overlord's marketplace and another one configured: both listed, Overlord's marked, nothing offered. */
+/** Plugins from two marketplaces: each with its switch, the link to the marketplaces above them. */
 export const Configured: Story = {
   decorators: [
     (Story) => (
@@ -157,7 +158,7 @@ export const Configured: Story = {
   ],
 };
 
-/** omp has no marketplace yet: Overlord's is offered in the list, and no plugin is listed. */
+/** omp has no marketplace yet: no plugin is listed, and the page points to Marketplaces. */
 export const Empty: Story = {
   decorators: [
     (Story) => (
@@ -175,10 +176,7 @@ export const Empty: Story = {
   ],
 };
 
-/**
- * `Configured` on a phone: each plugin's name and facts on a line of their own, its controls under them, the token
- * select inside its row.
- */
+/** `Configured` on a phone: each plugin's name and facts on a line of their own, its controls under them. */
 export const Phone: Story = {
   ...Configured,
   globals: { viewport: { isRotated: false, value: "mobile1" } },

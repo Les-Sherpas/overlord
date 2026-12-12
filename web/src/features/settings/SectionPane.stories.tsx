@@ -4,7 +4,7 @@ import { settingsSections } from "@overlord/core/settings/sections";
 import { STORY_SETTINGS } from "@overlord/core/settings/story-fixture";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { userEvent, within } from "storybook/test";
+import { fn, userEvent, within } from "storybook/test";
 import { SectionPane } from "./SectionPane";
 
 const PROJECT = "/story/workspace";
@@ -35,7 +35,7 @@ const ROW_STATES: Group = {
 const meta = {
   title: "Settings/SectionPane",
   component: SectionPane,
-  args: { group: group("merge"), project: PROJECT },
+  args: { group: group("merge"), onSection: fn(), project: PROJECT },
   decorators: [
     (Story) => {
       // Rows read the payload under its key (a sealed secret asks whether the key opens it); nothing is fetched.

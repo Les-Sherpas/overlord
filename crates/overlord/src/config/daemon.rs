@@ -330,7 +330,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         section: Section::Panel,
         label: "Plugin marketplace",
         note: || {
-            "For every workspace on this Mac: the omp marketplace Settings → Plugins offers to add, as owner/repo, a git URL or a local path. Overlord's own plugins are in Les-Sherpas/overlord-plugins.".to_owned()
+            "For every workspace on this Mac: the omp marketplace Settings → Marketplaces offers to add, as owner/repo, a git URL or a local path. Overlord's own plugins are in Les-Sherpas/overlord-plugins.".to_owned()
         },
         applies: Applies::Live,
         current: |env| crate::plugins::marketplace::marketplace(env),

@@ -202,7 +202,7 @@ requires one, and a prompt that names a skill says what to do without it (`a_pro
 
 Settings → Skills lists every skill omp loads (its marketplaces' plugins, `~/.agents/skills`, and its built-in skills)
 and turns each on or off through omp's `disabledExtensions` (`skill:<name>`); it adds nothing. Add a skill with
-`npx skills add` (into `~/.agents/skills`), `omp plugin marketplace add` or `omp skill install`; a new session lists it.
+`npx skills add` (into `~/.agents/skills`), a marketplace (Settings → Marketplaces) or `omp skill install`; a new session lists it.
 A marketplace's plugins are installed by omp per user (`~/.omp/plugins`), not per agent dir. A plugin's catalog `version`
 is what lets `omp plugin upgrade` see a change, so a marketplace bumps it with each change.
 

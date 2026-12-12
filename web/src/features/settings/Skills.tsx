@@ -1,10 +1,11 @@
 /**
  * Settings' skills: every skill a session loads, turned-off ones included, each with where it comes from. A switch
  * turns a skill on or off for the sessions started after it; the list filters by source and by words. Adding a skill is
- * omp's own, named under the list.
+ * omp's own, named under the list; the marketplaces skills come from are Settings → Marketplaces'.
  */
 
 import type { Skill } from "@overlord/api/client/types.gen";
+import { useSkillMarketplaceCount } from "@overlord/core/settings/marketplaces";
 import {
   ALL_SOURCES,
   BUILT_IN_SKILLS,
@@ -25,7 +26,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Callout } from "./Callout";
-import { MarketplaceTokens } from "./MarketplaceToken";
+import { ManageMarketplaces } from "./MarketplacesPane";
 import { ROW_LIST } from "./Row";
 
 /** The filter over the skills: a source, words, and the switch of every shown skill at once. */
@@ -146,9 +147,10 @@ function SkillRow({
   );
 }
 
-export function Skills({ project }: { readonly project: string }) {
+export function Skills({ onSection }: { readonly onSection: (id: string) => void }) {
   const page = useSkillsPage();
   const { busy, dropped, failure, skills } = page;
+  const fromMarketplaces = useSkillMarketplaceCount(skills);
   const [source, setSource] = useState(ALL_SOURCES);
   const [query, setQuery] = useState("");
   const shown = skills === undefined ? [] : shownSkills(skills, source, query);
@@ -165,10 +167,10 @@ export function Skills({ project }: { readonly project: string }) {
         Skills come from omp: its marketplaces, the cross-agent folder <code>~/.agents/skills</code>
         , and its built-in skills. Turn off a skill you do not want; a change reaches the sessions
         started from now on. Add a skill with <code>npx skills add</code> (into{" "}
-        <code>~/.agents/skills</code>), <code>omp plugin marketplace add</code> or{" "}
-        <code>omp skill install</code>; it appears here after the next read. Keep a skill a role
-        needs in Role access.
+        <code>~/.agents/skills</code>), a marketplace or <code>omp skill install</code>; it appears
+        here after the next read. Keep a skill a role needs in Role access.
       </p>
+      <ManageMarketplaces count={fromMarketplaces} onSection={onSection} />
       {dropped.length === 0 ? null : (
         <Callout
           onDismiss={{ dismiss: page.dismissDropped, label: "Dismiss the dropped skill entries" }}
@@ -231,7 +233,6 @@ export function Skills({ project }: { readonly project: string }) {
           )}
         </div>
       )}
-      <MarketplaceTokens project={project} />
     </div>
   );
 }
