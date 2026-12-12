@@ -2,7 +2,7 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
-## [10.8.0](https://github.com/Les-Sherpas/overlord/compare/v10.7.0...v10.8.0) (2026-12-12)
+## [10.8.0](https://github.com/Les-Sherpas/overlord/compare/caf56bd632cafcf9f80414b4f19be601a14a7dc7...v10.8.0) (2026-12-12)
 
 
 ### Features
