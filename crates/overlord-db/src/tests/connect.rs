@@ -152,19 +152,21 @@ fn fd_is_under(fd: &std::ffi::OsStr, dir: &Path) -> bool {
     std::fs::read_link(Path::new("/proc/self/fd").join(fd)).is_ok_and(|path| path.starts_with(dir))
 }
 
-/// Elsewhere an fd gives no path without `unsafe`: its file is matched by device and inode against the files `dir`
-/// holds now (a `stat`, never an open: closing a second fd on a db file would drop SQLite's POSIX locks), so an fd still
-/// open on a file deleted from `dir` goes uncounted there.
+/// Elsewhere an fd gives no path without `unsafe`: its file is matched by inode against the files `dir` holds now (a
+/// `stat`, never an open: closing a second fd on a db file would drop SQLite's POSIX locks), so an fd still open on a
+/// file deleted from `dir` goes uncounted there. The inode alone: macOS's `/dev/fd/<n>` reports the open file's inode
+/// but devfs's device, never the file's own, and `dir`'s files share one filesystem, where an inode names one file.
 #[cfg(not(target_os = "linux"))]
 fn fd_is_under(fd: &std::ffi::OsStr, dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(open) = std::fs::metadata(Path::new("/dev/fd").join(fd)) else {
         return false;
     };
-    std::fs::read_dir(dir)
-        .unwrap()
-        .filter_map(|file| file.ok()?.metadata().ok())
-        .any(|file| file.dev() == open.dev() && file.ino() == open.ino())
+    open.is_file()
+        && std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|file| file.ok()?.metadata().ok())
+            .any(|file| file.is_file() && file.ino() == open.ino())
 }
 
 #[test]

@@ -1,6 +1,7 @@
 # The Rust workspace built and tested on macOS, on each push to main: what only a Mac compiles (the overlord-app crate,
-# the cfg(target_os = "macos") code) and what the Linux gate cannot see. Never on a pull request or a tag: the Mac has
-# two VM slots, and the release build (macos-release.yaml) compiles the tagged commit on its own.
+# the cfg(target_os = "macos") code) and what the Linux gate cannot see. By hand (a manual pipeline) to prove a branch
+# on macOS before it merges. Never on a pull request or a tag: the Mac has two VM slots, and the release build
+# (macos-release.yaml) compiles the tagged commit on its own.
 # Its status is `ci/woodpecker/push/macos-rust`, read with the Linux ones by overlordd's ci_main: main's head is green
 # when every workflow on it is. Without coverage (the floors are the Linux gate's) and without lints beyond rustc's.
 #
@@ -16,6 +17,7 @@ labels:
 when:
   - event: push
     branch: main
+  - event: manual
 
 steps:
   - name: tools
@@ -44,8 +46,7 @@ steps:
     when:
       - status: [success, failure]
     environment:
-      NEXTEST_NO_FAIL_FAST: '1'
       RUSTFLAGS: -A linker_messages
     commands:
       - . .woodpecker/scripts/macos-env.sh
-      - cargo nextest run --locked --workspace
+      - cargo nextest run --locked --workspace --no-fail-fast
