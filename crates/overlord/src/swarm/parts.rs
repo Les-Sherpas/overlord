@@ -199,7 +199,8 @@ pub fn forked_from(db: &Db, key: &str, id: &str) -> Result<Option<(String, i64)>
     })
 }
 
-/// Whether `id` names a part, shipped or made by workspace `key`, deleted or not: an id a new part cannot take.
+/// Whether `id` names a part, shipped or made by workspace `key` and not deleted: an id a new part cannot take. A
+/// deleted part frees its id ([`insert_part`]).
 pub fn part_id_taken(db: &Db, key: &str, id: &str) -> Result<bool, Error> {
     if DEFS.iter().any(|d| d.id == id) {
         return Ok(true);
@@ -207,7 +208,7 @@ pub fn part_id_taken(db: &Db, key: &str, id: &str) -> Result<bool, Error> {
     Ok(db
         .conn()
         .query_row(
-            "SELECT 1 FROM parts WHERE workspace=? AND id=?",
+            "SELECT 1 FROM parts WHERE workspace=? AND id=? AND deleted_ts IS NULL",
             [key, id],
             |_| Ok(()),
         )
@@ -226,31 +227,46 @@ pub struct NewPartRow<'a> {
     pub now: f64,
 }
 
-/// Record a part of workspace `key`'s own. Unchecked: the caller refused a taken id.
+/// Record a part of workspace `key`'s own, in place of a deleted part of the same id: that part's revisions go with
+/// it, so the new part's history starts at its own first save. Unchecked: the caller refused a taken id.
 pub fn insert_part(db: &Db, key: &str, p: &NewPartRow<'_>) -> Result<(), Error> {
     let (scope, role) = match p.scope {
         Scope::Shared => ("shared", None),
         Scope::Local(role) => ("local", Some(role.name())),
     };
-    db.conn().execute(
-        "INSERT INTO parts (workspace, id, title, scope, role, kind, forked_from, forked_rev, created_ts)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        params![
-            key,
-            p.id,
-            p.title,
-            scope,
-            role,
-            p.kind.name(),
-            p.forked_from.map(|(from, _)| from),
-            p.forked_from.map(|(_, rev)| rev),
-            p.now
-        ],
-    )?;
-    Ok(())
+    db.atomically(|| -> Result<(), Error> {
+        let c = db.conn();
+        let replaced = c.execute(
+            "DELETE FROM parts WHERE workspace=? AND id=? AND deleted_ts IS NOT NULL",
+            [key, p.id],
+        )?;
+        if replaced > 0 {
+            c.execute(
+                "DELETE FROM part_revisions WHERE workspace=? AND part=?",
+                [key, p.id],
+            )?;
+        }
+        c.execute(
+            "INSERT INTO parts (workspace, id, title, scope, role, kind, forked_from, forked_rev, created_ts)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                key,
+                p.id,
+                p.title,
+                scope,
+                role,
+                p.kind.name(),
+                p.forked_from.map(|(from, _)| from),
+                p.forked_from.map(|(_, rev)| rev),
+                p.now
+            ],
+        )?;
+        Ok(())
+    })
 }
 
-/// Delete workspace `key`'s part `id`: its row marked deleted, its layer dropped, its revisions kept.
+/// Delete workspace `key`'s part `id`: its row marked deleted, its layer dropped, its revisions kept until a new part
+/// takes its id.
 pub fn delete_part(db: &Db, key: &str, id: &str, now: f64) -> Result<(), Error> {
     db.atomically(|| -> Result<(), Error> {
         let c = db.conn();

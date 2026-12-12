@@ -257,7 +257,7 @@ fn check_with(
 }
 
 /// What breaks, or may break, a role's stack.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProblemKind {
     /// A template reads a value the stack's value set does not fill.
@@ -273,18 +273,59 @@ pub enum ProblemKind {
     Template,
 }
 
-/// One problem of one role's stack, in words that name the part, the rule or the value.
+/// What a problem is about, whatever order the stack reads its parts in: two problems with the same subject in the
+/// same role are one problem, however their words differ.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ProblemSubject {
+    /// A broken shape, as worded: the checks stop at it.
+    Stack(String),
+    /// A rule id more than one part gives: every part of the stack that gives it.
+    IdCollision {
+        rule: String,
+        parts: BTreeSet<String>,
+    },
+    PlaceholderMissing {
+        part: String,
+        name: String,
+    },
+    /// A template of `part` the engine does not render, as the engine words it.
+    Template {
+        part: String,
+        error: String,
+    },
+    DanglingRef {
+        part: String,
+        rule: String,
+    },
+}
+
+/// One problem of one role's stack, in words that name the part, the rule or the value.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
-    pub kind: ProblemKind,
     pub role: Profile,
+    pub subject: ProblemSubject,
     pub detail: String,
 }
 
 impl Problem {
+    pub fn kind(&self) -> ProblemKind {
+        match self.subject {
+            ProblemSubject::Stack(_) => ProblemKind::Stack,
+            ProblemSubject::IdCollision { .. } => ProblemKind::IdCollision,
+            ProblemSubject::PlaceholderMissing { .. } => ProblemKind::PlaceholderMissing,
+            ProblemSubject::Template { .. } => ProblemKind::Template,
+            ProblemSubject::DanglingRef { .. } => ProblemKind::DanglingRef,
+        }
+    }
+
     /// Whether a write that brings it is refused: every kind but a dangling reference.
     pub fn blocks(&self) -> bool {
-        self.kind != ProblemKind::DanglingRef
+        self.kind() != ProblemKind::DanglingRef
+    }
+
+    /// The problem's identity across a write: its role and its subject, never its words.
+    pub fn identity(&self) -> (Profile, &ProblemSubject) {
+        (self.role, &self.subject)
     }
 }
 
@@ -293,8 +334,8 @@ static RULE_REF: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"rule `([a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)?)`").unwrap_or_else(|_| unreachable!())
 });
 
-/// Every problem of `stack` as `role`'s in workspace `key`, in the order the checks meet them. A broken shape stops the
-/// checks at it; the parts' problems are each listed.
+/// Every problem of `stack` as `role`'s in workspace `key`, in the order the checks meet them: the stack's own shape,
+/// then each part in stack order, its shape before its content. A broken shape stops the checks at it.
 pub fn stack_problems(
     db: &Db,
     key: &str,
@@ -311,8 +352,15 @@ fn problems_with(
     stack: &[Include],
     candidate: Option<(&str, &Read)>,
 ) -> Result<Vec<Problem>, Error> {
-    let problem = |kind: ProblemKind, detail: String| Problem { kind, role, detail };
-    let shape = |detail: String| Ok(vec![problem(ProblemKind::Stack, detail)]);
+    let problem = |subject: ProblemSubject, detail: String| Problem {
+        role,
+        subject,
+        detail,
+    };
+    let stop = |mut out: Vec<Problem>, detail: String| {
+        out.push(problem(ProblemSubject::Stack(detail.clone()), detail));
+        Ok(out)
+    };
     if stack.first().map(|i| i.part.as_str()) != Some(COMMON) {
         return shape(format!(
             "the {role} stack must open with the common prompt: it carries the session's identity"
@@ -321,11 +369,14 @@ fn problems_with(
     let mut seen = BTreeSet::new();
     for inc in stack {
         if !seen.insert(inc.part.as_str()) {
-            return shape(format!("the {role} stack reads part `{}` twice", inc.part));
+            return stop(
+                Vec::new(),
+                format!("the {role} stack reads part `{}` twice", inc.part),
+            );
         }
         if let Err(e) = part(db, key, &inc.part) {
             if e.is_refusal() {
-                return shape(e.message().to_owned());
+                return stop(Vec::new(), e.message().to_owned());
             }
             return Err(e);
         }
@@ -341,18 +392,22 @@ fn problems_with(
         .windows(2)
         .any(|w| w.first().map(|a| a + 1) != w.get(1).copied())
     {
-        return shape(format!(
-            "the {role} stack must read its own parts together: its brief is one text"
-        ));
+        return stop(
+            Vec::new(),
+            format!("the {role} stack must read its own parts together: its brief is one text"),
+        );
     }
     for ((p, _), inc) in parts.iter().zip(stack) {
         if let Scope::Local(other) = p.scope
             && other != role
         {
-            return shape(format!(
-                "part `{}` is the {other}'s own: the {role} stack cannot read it",
-                p.id
-            ));
+            return stop(
+                out,
+                format!(
+                    "part `{}` is the {other}'s own: the {role} stack cannot read it",
+                    p.id
+                ),
+            );
         }
         let part_ids: BTreeSet<String> = match p.kind {
             Kind::Ruled => effective_doc(db, key, p)?
@@ -364,36 +419,40 @@ fn problems_with(
         };
         for off in &inc.disabled_rules {
             if p.id == COMMON && off == IDENTITY_RULE {
-                return shape(format!(
-                    "rule `{IDENTITY_RULE}` of the common prompt carries the session's identity: no role switches it off"
-                ));
+                return stop(
+                    out,
+                    format!(
+                        "rule `{IDENTITY_RULE}` of the common prompt carries the session's identity: no role switches it off"
+                    ),
+                );
             }
             if !part_ids.contains(off) {
-                return shape(format!(
-                    "the {role} stack switches off `{off}`, which part `{}` does not read",
-                    p.id
-                ));
+                return stop(
+                    out,
+                    format!(
+                        "the {role} stack switches off `{off}`, which part `{}` does not read",
+                        p.id
+                    ),
+                );
             }
         }
-    }
-    let values = check_values(db, key, role)?;
-    let names: BTreeSet<String> = values.keys().cloned().collect();
-    let mut out = Vec::new();
-    let mut ids: BTreeMap<String, String> = BTreeMap::new();
-    let mut cited: BTreeSet<(String, String)> = BTreeSet::new();
-    for (p, read) in &parts {
         let texts: Vec<String> = match read {
             Read::Ruled(doc) => {
                 for r in &doc.rules {
-                    if let Some(first) = ids.insert(r.id.clone(), p.id.clone()) {
+                    if let Some(first) = ids.get(&r.id) {
                         out.push(problem(
-                            ProblemKind::IdCollision,
+                            ProblemSubject::IdCollision {
+                                rule: r.id.clone(),
+                                parts: holders.get(r.id.as_str()).cloned().unwrap_or_default(),
+                            },
                             format!(
                                 "rule `{}` is in part `{first}` and in part `{}`, both in the {role} stack: a rule id names one \
                                  rule of a session's prompt, so give one of them another id",
                                 r.id, p.id
                             ),
                         ));
+                    } else {
+                        ids.insert(r.id.clone(), p.id.clone());
                     }
                 }
                 [doc.header.clone(), doc.footer.clone()]
@@ -410,14 +469,24 @@ fn problems_with(
             let unknown = unknown_placeholders(&text, &names);
             if let Some(name) = unknown.first() {
                 out.push(problem(
-                    ProblemKind::PlaceholderMissing,
+                    ProblemSubject::PlaceholderMissing {
+                        part: p.id.clone(),
+                        name: name.clone(),
+                    },
                     format!(
                         "part `{}` reads {{{{ {name} }}}}, which the {role} stack does not fill",
                         p.id
                     ),
                 ));
             } else if let Err(e) = render(&text, &values, &format!("part `{}`", p.id)) {
-                out.push(problem(ProblemKind::Template, e.message().to_owned()));
+                let error = e.message().to_owned();
+                out.push(problem(
+                    ProblemSubject::Template {
+                        part: p.id.clone(),
+                        error: error.clone(),
+                    },
+                    error,
+                ));
             }
             for c in RULE_REF.captures_iter(&text) {
                 if let Some(id) = c.get(1) {
@@ -429,7 +498,10 @@ fn problems_with(
     for (from, id) in cited {
         if !ids.contains_key(&id) {
             out.push(problem(
-                ProblemKind::DanglingRef,
+                ProblemSubject::DanglingRef {
+                    part: from.clone(),
+                    rule: id.clone(),
+                },
                 format!("part `{from}` cites rule `{id}`, which the {role} stack does not read"),
             ));
         }

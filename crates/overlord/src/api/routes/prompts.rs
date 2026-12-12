@@ -545,7 +545,7 @@ fn blast_v1(b: BlastRadius) -> schema::BlastRadiusV1 {
             .problems
             .into_iter()
             .map(|p| schema::ProblemV1 {
-                kind: match p.kind {
+                kind: match p.kind() {
                     ProblemKind::PlaceholderMissing => schema::ProblemKindV1::PlaceholderMissing,
                     ProblemKind::IdCollision => schema::ProblemKindV1::IdCollision,
                     ProblemKind::DanglingRef => schema::ProblemKindV1::DanglingRef,
