@@ -4,9 +4,10 @@
 #
 # Triggers:
 #   tag     vX.Y.Z: publishes the release's deb.
-#   manual  Run pipeline with TAG=vX.Y.Z to publish a release that missed it. DRY_RUN=1 beside it reads the deb,
-#           builds and prints the indexes, and uploads nothing. A manual run without TAG (one started to run another
-#           workflow) does not start this one: the `evaluate` below, as in every release workflow.
+#   manual  Run pipeline on main with TAG=vX.Y.Z to publish a release that missed it. DRY_RUN=1 beside it reads the
+#           deb, builds and prints the indexes, and uploads nothing. A manual run without TAG (one started to run another
+#           workflow) does not start this one, nor does one on another branch: the `branch` and `evaluate` below, as in
+#           every release workflow. That stops accidents, not push access: see README "Cut a release".
 # Secrets, events tag and manual: `gh_app_id` and `gh_app_pem` (the GitHub App les-sherpas-woodpecker-ci), only in the
 # mint step, which writes a token reading this repository's contents for the publish step (AGENTS.md "CI"); `apt_signing_key` (the ed25519 key that signs the indexes), `apt_aws_access_key_id` and `apt_aws_secret_access_key` (an IAM user
 # limited to list, get, put and delete on the bucket and CloudFront invalidation on the apt distribution),
@@ -16,6 +17,7 @@ when:
   - event: tag
     ref: refs/tags/v*.*.*
   - event: manual
+    branch: main
     evaluate: 'TAG != ""'
 
 depends_on:
