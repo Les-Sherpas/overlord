@@ -273,4 +273,48 @@ mod tests {
             assert_eq!(joined, text, "{role}: the pieces hold the whole text");
         }
     }
+
+    /// The peers text is overlord's wherever a template places it, and only there: a mention quoted on purpose or the
+    /// bare word is not.
+    #[test]
+    fn a_template_places_the_peers_text_only_through_its_placeholder() {
+        for (template, places) in [
+            ("{{ PEERS_START }}", true),
+            ("1. {{PEERS_START}}\n2. Call slots.", true),
+            ("{% raw %}{{ PEERS_START }}{% endraw %}", false),
+            ("PEERS_START names the rule", false),
+            ("{{ MAIN }} decides.", false),
+        ] {
+            assert_eq!(places_peers(template), places, "{template}");
+        }
+    }
+
+    /// Every role but the lead reads the peers text once, in one rule; every role reads the fixed section first; no
+    /// other piece is overlord's.
+    #[test]
+    fn each_role_marks_its_fixed_section_and_its_peers_rule_generated() {
+        let db = world();
+        for role in Profile::ALL {
+            let a = assembly(&db, KEY, role).unwrap();
+            let generated: Vec<_> = a.pieces.iter().filter_map(|p| p.generated).collect();
+            let want = if role == Profile::Lead {
+                vec![Generated::Fixed]
+            } else {
+                vec![Generated::Fixed, Generated::Peers]
+            };
+            assert_eq!(generated, want, "{role}");
+            assert_eq!(a.pieces[0].generated, Some(Generated::Fixed), "{role}");
+            for p in a
+                .pieces
+                .iter()
+                .filter(|p| p.generated == Some(Generated::Peers))
+            {
+                assert!(
+                    matches!(&p.source, Source::Rule { id, .. } if id == "peers"),
+                    "{role}"
+                );
+                assert!(p.text.contains("Never take another name."), "{role}");
+            }
+        }
+    }
 }

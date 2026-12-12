@@ -492,7 +492,74 @@ fn part_v1(db: &Db, key: &str, p: &Part) -> Result<schema::PartV1, Error> {
     })
 }
 
-fn role_v1(db: &Db, key: &str, role: Profile) -> Result<schema::RoleV1, Error> {
+const fn generated_v1(g: Generated) -> schema::GeneratedV1 {
+    match g {
+        Generated::Fixed => schema::GeneratedV1::Fixed,
+        Generated::Peers => schema::GeneratedV1::Peers,
+    }
+}
+
+/// What overlord's MCP server gives `role`'s sessions: its instructions, and the tools they see (the to-do, scout and
+/// notify ones only while Vigie is on, `vigie`).
+struct ServerTexts<'a> {
+    instructions: &'static str,
+    tools: Vec<&'a Tool>,
+}
+
+impl<'a> ServerTexts<'a> {
+    fn of(catalogue: &'a [Tool], role: Profile, vigie: bool) -> ServerTexts<'a> {
+        let r = tool_role(role);
+        ServerTexts {
+            instructions: r.instructions(),
+            tools: for_role(catalogue, r, vigie).collect(),
+        }
+    }
+}
+
+/// The texts overlord writes for a role, in its reading order: the server's ahead of the prompt file, then those the
+/// prompt file's assembly marks.
+fn generated_layers(server: &ServerTexts<'_>, a: &Assembly) -> Vec<schema::GeneratedLayerV1> {
+    let mut out = vec![
+        schema::GeneratedLayerV1 {
+            what: schema::GeneratedV1::McpInstructions,
+            at: schema::GeneratedAtV1::BeforeStack,
+            size: server.instructions.lines().count(),
+        },
+        schema::GeneratedLayerV1 {
+            what: schema::GeneratedV1::Tools,
+            at: schema::GeneratedAtV1::BeforeStack,
+            size: server.tools.len(),
+        },
+    ];
+    for piece in &a.pieces {
+        let (what, at) = match (piece.generated, &piece.source) {
+            (Some(Generated::Fixed), _) => {
+                (schema::GeneratedV1::Fixed, schema::GeneratedAtV1::First)
+            }
+            (Some(Generated::Peers), Source::Rule { part, id, .. }) => (
+                schema::GeneratedV1::Peers,
+                schema::GeneratedAtV1::Rule {
+                    part: part.clone(),
+                    rule: id.clone(),
+                },
+            ),
+            _ => continue,
+        };
+        out.push(schema::GeneratedLayerV1 {
+            what,
+            at,
+            size: piece.text.lines().count(),
+        });
+    }
+    out
+}
+
+fn role_v1(
+    db: &Db,
+    key: &str,
+    role: Profile,
+    server: &ServerTexts<'_>,
+) -> Result<schema::RoleV1, Error> {
     let vocab = vocabulary(db, key)?;
     let mut stack = Vec::new();
     for (at, inc) in role_stack(db, key, role)?.into_iter().enumerate() {
@@ -695,7 +762,14 @@ async fn roles_read(
     let vigie = crate::vigie::config::enabled(&call.deps.env)?;
     let roles = Profile::ALL
         .into_iter()
-        .map(|role| role_v1(&db, &project, role))
+        .map(|role| {
+            role_v1(
+                &db,
+                &project,
+                role,
+                &ServerTexts::of(catalogue, role, vigie),
+            )
+        })
         .collect::<Result<_, _>>()?;
     ok(schema::RolesV1 { roles })
 }

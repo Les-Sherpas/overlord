@@ -654,7 +654,15 @@ async fn a_roles_assembly_is_its_prompt_file_cut_into_labelled_editable_pieces()
     let a = api();
     let lead = a.get("/roles/lead/assembly").await;
     assert_eq!(lead["exact"], json!("overlordOnly"));
-    let parts = lead["parts"].as_array().unwrap();
+    let all = lead["parts"].as_array().unwrap();
+    let parts: Vec<&Value> = all
+        .iter()
+        .skip_while(|p| p["generated"] == "mcpInstructions" || p["generated"] == "tools")
+        .collect();
+    assert!(
+        all.len() > parts.len() + 1,
+        "the server's instructions and tools come first"
+    );
     assert_eq!(parts[0]["source"], json!({ "kind": "overlordFixed" }));
     assert!(parts[0]["editable"].is_null());
     let session = parts
@@ -682,4 +690,132 @@ async fn a_roles_assembly_is_its_prompt_file_cut_into_labelled_editable_pieces()
             p["source"]
         );
     }
+}
+
+/// The texts overlord writes for a role, which no setting edits: its MCP server's instructions and tools ahead of the
+/// prompt file, the fixed section first in it, the peers rule; listed in the role's reading order, each read-only.
+#[tokio::test]
+async fn a_roles_generated_texts_are_listed_in_reading_order_and_read_only() {
+    let a = api();
+    let roles = a.get("/roles").await;
+    let role = |name: &str| {
+        roles["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["role"] == name)
+            .unwrap()
+            .clone()
+    };
+    let worker = role("worker");
+    assert_eq!(
+        ids(&worker["generated"], "what"),
+        ["mcpInstructions", "tools", "fixed", "peers"]
+    );
+    assert_eq!(worker["generated"][0]["at"], json!({ "at": "beforeStack" }));
+    assert_eq!(worker["generated"][2]["at"], json!({ "at": "first" }));
+    assert_eq!(
+        worker["generated"][3]["at"],
+        json!({ "at": "rule", "part": "worker", "rule": "peers" })
+    );
+    assert_eq!(
+        ids(&role("lead")["generated"], "what"),
+        ["mcpInstructions", "tools", "fixed"]
+    );
+
+    let assembly = a.get("/roles/worker/assembly").await;
+    let parts = assembly["parts"].as_array().unwrap();
+    let instructions = crate::cli::tools::Role::Builder.instructions();
+    assert_eq!(
+        parts[0],
+        json!({
+            "source": { "kind": "overlordMcpInstructions", "server": "overlord" },
+            "text": instructions,
+            "editable": null,
+            "generated": "mcpInstructions",
+        })
+    );
+    let tools: Vec<&str> = parts
+        .iter()
+        .filter(|p| p["generated"] == "tools")
+        .map(|p| p["source"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(json!(tools.len()), worker["generated"][1]["size"]);
+    assert!(
+        tools.contains(&"subject_note") && !tools.contains(&"merge_call"),
+        "{tools:?}"
+    );
+    assert!(!assembly["text"].as_str().unwrap().contains(instructions));
+    let fixed = &parts[1 + tools.len()];
+    assert_eq!(fixed["source"], json!({ "kind": "overlordFixed" }));
+    assert_eq!(fixed["generated"], json!("fixed"));
+    let peers = parts.iter().find(|p| p["generated"] == "peers").unwrap();
+    assert_eq!(peers["source"]["id"], json!("peers"));
+    assert!(peers["editable"].is_null());
+    assert!(
+        peers["text"]
+            .as_str()
+            .unwrap()
+            .contains("You are Session. Never take another name.")
+    );
+    assert!(
+        parts
+            .iter()
+            .filter(|p| p["generated"].is_null())
+            .all(|p| !p["editable"].is_null()),
+        "a setting's text names what edits it"
+    );
+
+    assert_eq!(a.rule("worker", "peers").await["generated"], json!("peers"));
+    assert!(a.rule("worker", "ask").await["generated"].is_null());
+    let summaries = a.get("/parts").await;
+    let counts = |id: &str| {
+        summaries["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .unwrap()["counts"]["generated"]
+            .clone()
+    };
+    assert_eq!((counts("worker"), counts("merge")), (json!(1), json!(0)));
+
+    let confirm = a
+        .confirm(
+            "worker",
+            json!({ "op": "addRule", "id": "house-style", "text": "Write short." }),
+        )
+        .await;
+    for (method, path, body, said) in [
+        (
+            Method::PUT,
+            "/parts/worker/rules/peers",
+            json!({ "active": false }),
+            "rule `peers` of part `worker` holds overlord's generated peers text",
+        ),
+        (
+            Method::PUT,
+            "/parts/worker/rules/ask",
+            json!({ "text": "Ask {{ MAIN }}. {{ PEERS_START }}" }),
+            "rule `ask` would place {{ PEERS_START }}",
+        ),
+        (
+            Method::POST,
+            "/parts/worker/rules",
+            json!({ "id": "house-style", "text": "{{ PEERS_START }}" }),
+            "rule `house-style` places {{ PEERS_START }}",
+        ),
+    ] {
+        let mut body = body;
+        body["confirm"] = confirm.clone();
+        let res = a.call(method, path, Some(body)).await;
+        assert_eq!(
+            res.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{path}: {}",
+            res.text
+        );
+        assert!(res.error().contains(said), "{said}: {}", res.error());
+    }
+    assert_eq!(a.get("/parts/worker").await["part"]["revision"], json!(0));
 }
