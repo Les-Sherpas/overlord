@@ -17,6 +17,8 @@ when:
   - event: push
     branch: main
   - event: manual
+  - event: push
+    branch: feat/db-fd-count-macos
 
 steps:
   - name: tools
