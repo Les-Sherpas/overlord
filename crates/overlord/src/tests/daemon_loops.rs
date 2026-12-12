@@ -723,6 +723,7 @@ fn runtime(world: &World, clock: &FakeClock) -> Runtime {
     let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
     Runtime {
         env: world.env.clone(),
+        nodes: crate::node::link::Links::new(Arc::clone(&clock_arc)),
         clock: clock_arc,
         rpc: rpc(),
         open_db: Arc::new(|| Ok(testdb())),

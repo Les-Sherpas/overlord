@@ -25,14 +25,17 @@ use crate::jobs::JobHandler;
 use crate::rpc::backend::Backend;
 use crate::swarm::hooks::Hooks;
 
-/// What every plug-in sees: the daemon's env and clock, the session host's verbs (`Hosting.rpc`: overlordd's own
-/// supervisor, on its runtime), a fresh db handle per call, a `Swarm` over one (its `host` on `rpc`), and the Hindsight
-/// hooks (`memory::hooks::MemoryHooks`, built by `daemon::main`).
+/// What every plug-in sees: the daemon's env and clock, the session host's verbs (`Hosting.rpc`, overlordd's own
+/// supervisor on its runtime, behind `rpc::remote::Routed`), the nodes' uplinks `rpc` reaches a placed session over, a
+/// fresh db handle per call, a `Swarm` over one (its `host` on `rpc`), and the Hindsight hooks
+/// (`memory::hooks::MemoryHooks`, built by `daemon::main`).
 #[derive(Clone)]
 pub struct Runtime {
     pub env: Env,
     pub clock: Arc<dyn Clock>,
     pub rpc: Arc<dyn Backend>,
+    /// The [`Links`](crate::node::link::Links) `rpc` routes through: the API's uplink route registers each node here.
+    pub nodes: Arc<crate::node::link::Links>,
     pub open_db: Arc<dyn Fn() -> Result<Db, Error> + Send + Sync>,
     pub open_swarm: OpenSwarm,
     pub hooks: Arc<dyn Hooks>,
