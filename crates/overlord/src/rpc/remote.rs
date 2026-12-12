@@ -1,0 +1,549 @@
+//! The session host's seam for sessions that run on a node (docs/design/distributed-overlord, plan T4).
+//! [`RemoteBackend`] is a [`Backend`] whose every call is a frame to the session's node over its uplink
+//! ([`Links::call`]): `start` a `spawn`, `prompt`, `notify`, `steer`, `abort` and `answer` a `send`, `stop` a `stop`.
+//! What it reads (`status`, `foreground`, `watch`) comes from the node's `event` frames ([`crate::node::placed`]).
+//!
+//! [`Routed`] is overlordd's session host: a session [`Backend::place`]d on a node goes to [`RemoteBackend`], every
+//! other to the local one, so a node's session is addressed by name like any other. Only `place` puts a session on a
+//! node: what a node reports never does ([`crate::node::placed`]).
+//!
+//! What `overlord-node/1` carries no frame for (switching the model, a fresh session, an agent command, a move) is
+//! refused for a node's session. A node session starts with nothing of the central's: no environment (the central's
+//! token and keys never reach a node; a node session gets its own scoped credentials in a later layer, README section
+//! 3), and no central-side file (the spec's system prompt file, config overlays and plugin dirs are paths on the
+//! central); its cwd is the node's replica.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use overlord_core::Error;
+use overlord_node_proto::session::{AskReply, ImageContent, SpawnSpec, StreamingBehavior};
+use overlord_node_proto::{Body, SendBody, SendMessage, SpawnBody, StopBody, StopMode};
+use serde_json::Value;
+
+use super::agent_commands::AgentCommand;
+use super::backend::{Backend, BoxFuture, WatchStream};
+use super::protocol::{Foreground, StatusReply};
+use super::supervisor::Quiet;
+use super::watch::WatchCursor;
+use crate::node::link::{Links, LiveNode};
+use crate::node::placed::PlacedView;
+
+/// How long a `stop` lets the node wait for the session's turn to end before it kills the child.
+pub const STOP_DEADLINE_SECS: u32 = 60;
+
+/// The sessions placed on nodes, driven over their uplinks.
+#[derive(Debug, Clone)]
+pub struct RemoteBackend {
+    links: Arc<Links>,
+}
+
+fn not_placed(session: &str) -> Error {
+    Error::refused(format!("rpc {session} is not placed on a node"))
+}
+
+fn no_frame(session: &str, what: &str) -> Error {
+    Error::refused(format!(
+        "rpc {session} runs on a node, and overlord-node/1 carries no frame to {what}"
+    ))
+}
+
+impl RemoteBackend {
+    pub fn new(links: Arc<Links>) -> RemoteBackend {
+        RemoteBackend { links }
+    }
+
+    fn placed(&self, session: &str) -> Result<PlacedView, Error> {
+        self.links
+            .placed
+            .get(session)
+            .ok_or_else(|| not_placed(session))
+    }
+
+    async fn send(&self, session: &str, message: SendMessage) -> Result<(), Error> {
+        let placed = self.placed(session)?;
+        self.links
+            .call(
+                &placed.node,
+                Body::Send(SendBody {
+                    session: session.to_owned(),
+                    message,
+                }),
+            )
+            .await
+    }
+
+    /// Place `session` on the online node named `node`, in `replica`.
+    fn place_now(&self, session: &str, node: &str, replica: &str) -> Result<(), Error> {
+        let live = self
+            .links
+            .node_named(node)
+            .filter(|n| n.online)
+            .ok_or_else(|| {
+                Error::Unavailable(format!(
+                    "node_unavailable: node {node} is not online: it never linked to this central since its start, or its last load is older than {} s",
+                    crate::node::link::LOAD_STALE.as_secs()
+                ))
+            })?;
+        check_replica(replica)?;
+        self.links
+            .placed
+            .place(session, &live.id, &live.name, replica)
+    }
+}
+
+/// A replica is a relative path inside the node's home: no `..`, not absolute, not empty.
+fn check_replica(replica: &str) -> Result<(), Error> {
+    let path = std::path::Path::new(replica);
+    let inside = !replica.is_empty()
+        && path.is_relative()
+        && path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if inside {
+        Ok(())
+    } else {
+        Err(Error::refused(format!(
+            "replica {replica:?}: a path relative to the node's home, e.g. folders/notes, with no `..`"
+        )))
+    }
+}
+
+impl RemoteBackend {
+    /// `stop` to `session`'s node, at the quiet point.
+    async fn stop_child(&self, session: &str) -> Result<(), Error> {
+        let placed = self.placed(session)?;
+        self.links
+            .call(
+                &placed.node,
+                Body::Stop(StopBody {
+                    session: session.to_owned(),
+                    mode: StopMode::Quiet,
+                    deadline_secs: STOP_DEADLINE_SECS,
+                }),
+            )
+            .await
+    }
+}
+
+impl Backend for RemoteBackend {
+    fn home<'a>(&'a self, session: &'a str, cwd: &'a str, label: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if self.links.placed.home(session, cwd, label) {
+                Ok(())
+            } else {
+                Err(not_placed(session))
+            }
+        })
+    }
+
+    fn homes(&self) -> BoxFuture<'_, BTreeMap<String, String>> {
+        Box::pin(async move {
+            Ok(self
+                .links
+                .placed
+                .all()
+                .into_iter()
+                .map(|p| (p.session, p.label))
+                .collect())
+        })
+    }
+
+    fn rename<'a>(&'a self, session: &'a str, label: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if self.links.placed.rename(session, label) {
+                Ok(())
+            } else {
+                Err(not_placed(session))
+            }
+        })
+    }
+
+    fn start<'a>(&'a self, spec: &'a SpawnSpec) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let session = &spec.session;
+            let placed = self.placed(session)?;
+            if let Some(status) = placed.status.as_ref().filter(|s| s.running) {
+                return Err(Error::refused(format!(
+                    "rpc {session} is still running on node {} (pid {})",
+                    placed.node_name,
+                    status.pid.unwrap_or_default()
+                )));
+            }
+            let spec = SpawnSpec {
+                cwd: None,
+                env: BTreeMap::new(),
+                label: spec.label.clone().or_else(|| Some(placed.label.clone())),
+                append_system_prompt: Vec::new(),
+                config: Vec::new(),
+                plugin_dirs: Vec::new(),
+                ..spec.clone()
+            };
+            self.links
+                .call(
+                    &placed.node,
+                    Body::Spawn(SpawnBody {
+                        replica: placed.replica.clone(),
+                        ticket: None,
+                        spec,
+                    }),
+                )
+                .await
+        })
+    }
+
+    fn stop<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            self.stop_child(session).await?;
+            self.links.placed.forget(session);
+            Ok(None)
+        })
+    }
+
+    /// Stop the child and keep the placement, for the next start on the same node and replica. `overlord-node/1`'s
+    /// `stop` has no relaunch mode: the node ends the child as for a stop.
+    fn stop_for_relaunch<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            self.stop_child(session).await?;
+            self.links.placed.stopped(session);
+            Ok(None)
+        })
+    }
+
+    fn status<'a>(&'a self, session: &'a str) -> BoxFuture<'a, StatusReply> {
+        Box::pin(async move {
+            Ok(match self.links.placed.get(session) {
+                Some(placed) => StatusReply {
+                    known: true,
+                    status: placed.status,
+                },
+                None => StatusReply {
+                    known: false,
+                    status: None,
+                },
+            })
+        })
+    }
+
+    fn live_agents(&self) -> BoxFuture<'_, BTreeMap<String, Option<usize>>> {
+        Box::pin(async move {
+            Ok(self
+                .links
+                .placed
+                .all()
+                .into_iter()
+                .filter(|p| p.status.as_ref().is_some_and(|s| s.running))
+                .map(|p| (p.session, None))
+                .collect())
+        })
+    }
+
+    fn prompt<'a>(
+        &'a self,
+        session: &'a str,
+        text: &'a str,
+        behavior: Option<StreamingBehavior>,
+        images: &'a [ImageContent],
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(self.send(
+            session,
+            SendMessage::Prompt {
+                text: text.to_owned(),
+                behavior,
+                images: images.to_vec(),
+            },
+        ))
+    }
+
+    fn notify<'a>(&'a self, session: &'a str, text: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(self.send(
+            session,
+            SendMessage::Notice {
+                text: text.to_owned(),
+            },
+        ))
+    }
+
+    fn foreground<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<Foreground>> {
+        Box::pin(async move {
+            Ok(self
+                .links
+                .placed
+                .get(session)
+                .and_then(|p| p.status)
+                .filter(|s| s.running)
+                .and_then(|s| s.pid.map(|pid| Foreground { pid, argv: s.argv })))
+        })
+    }
+
+    fn set_model<'a>(
+        &'a self,
+        session: &'a str,
+        _model: &'a str,
+        _thinking: Option<&'a str>,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move { Err(no_frame(session, "switch its model")) })
+    }
+
+    fn fresh_session<'a>(&'a self, session: &'a str) -> BoxFuture<'a, String> {
+        Box::pin(async move { Err(no_frame(session, "start a fresh session")) })
+    }
+
+    fn command<'a>(&'a self, session: &'a str, _command: &'a AgentCommand) -> BoxFuture<'a, Value> {
+        Box::pin(async move { Err(no_frame(session, "run an agent command")) })
+    }
+
+    fn steer<'a>(
+        &'a self,
+        session: &'a str,
+        text: &'a str,
+        images: &'a [ImageContent],
+    ) -> BoxFuture<'a, ()> {
+        self.prompt(session, text, Some(StreamingBehavior::Steer), images)
+    }
+
+    fn abort<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(self.send(session, SendMessage::Abort))
+    }
+
+    fn answer<'a>(
+        &'a self,
+        session: &'a str,
+        pid: u32,
+        request: &'a str,
+        reply: &'a AskReply,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(self.send(
+            session,
+            SendMessage::AskReply {
+                pid,
+                request: request.to_owned(),
+                reply: reply.clone(),
+            },
+        ))
+    }
+
+    fn watch<'a>(
+        &'a self,
+        session: &'a str,
+        _after: Option<WatchCursor>,
+    ) -> BoxFuture<'a, WatchStream> {
+        Box::pin(async move { self.links.placed.watch(session) })
+    }
+
+    fn node_of(&self, session: &str) -> Option<String> {
+        self.links.placed.get(session).map(|p| p.node_name)
+    }
+
+    fn nodes(&self) -> Vec<LiveNode> {
+        self.links.live()
+    }
+
+    fn place<'a>(&'a self, session: &'a str, node: &'a str, replica: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.place_now(session, node, replica) })
+    }
+}
+
+/// overlordd's session host: a session placed on a node goes to its node, every other to `local`. A session has one
+/// home, and this machine's wins: a placement naming a session the local host knows (it got a home here after it was
+/// placed) is dropped at the first call that meets it, and the call goes local.
+#[derive(Debug, Clone)]
+pub struct Routed {
+    local: Arc<dyn Backend>,
+    remote: RemoteBackend,
+}
+
+impl Routed {
+    pub fn new(local: Arc<dyn Backend>, links: Arc<Links>) -> Routed {
+        Routed {
+            local,
+            remote: RemoteBackend::new(links),
+        }
+    }
+
+    /// Where `session`'s calls go. A local host that cannot say whether it knows a placed session fails the call.
+    async fn of(&self, session: &str) -> Result<&dyn Backend, Error> {
+        let Some(placed) = self.remote.links.placed.get(session) else {
+            return Ok(self.local.as_ref());
+        };
+        if self.local.status(session).await?.known {
+            self.drop_collision(session, &placed.node_name);
+            return Ok(self.local.as_ref());
+        }
+        Ok(&self.remote)
+    }
+
+    fn drop_collision(&self, session: &str, node: &str) {
+        tracing::warn!(
+            "session {session} is placed on node {node} and runs on this machine: its placement is dropped, the session stays here"
+        );
+        self.remote.links.placed.forget(session);
+    }
+}
+
+impl Backend for Routed {
+    fn home<'a>(&'a self, session: &'a str, cwd: &'a str, label: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.of(session).await?.home(session, cwd, label).await })
+    }
+
+    /// The nodes' sessions, then this machine's over them: a name both report is this machine's.
+    fn homes(&self) -> BoxFuture<'_, BTreeMap<String, String>> {
+        Box::pin(async move {
+            let local = self.local.homes().await?;
+            let mut homes = self.remote.homes().await?;
+            for session in local.keys().filter(|s| homes.contains_key(*s)) {
+                let node = self.remote.node_of(session).unwrap_or_default();
+                self.drop_collision(session, &node);
+            }
+            homes.extend(local);
+            Ok(homes)
+        })
+    }
+
+    fn rename<'a>(&'a self, session: &'a str, label: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.of(session).await?.rename(session, label).await })
+    }
+
+    fn start<'a>(&'a self, spec: &'a SpawnSpec) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.of(&spec.session).await?.start(spec).await })
+    }
+
+    fn stop<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move { self.of(session).await?.stop(session).await })
+    }
+
+    fn stop_for_relaunch<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move { self.of(session).await?.stop_for_relaunch(session).await })
+    }
+
+    fn status<'a>(&'a self, session: &'a str) -> BoxFuture<'a, StatusReply> {
+        Box::pin(async move { self.of(session).await?.status(session).await })
+    }
+
+    fn live_agents(&self) -> BoxFuture<'_, BTreeMap<String, Option<usize>>> {
+        Box::pin(async move {
+            let mut live = self.remote.live_agents().await?;
+            live.extend(self.local.live_agents().await?);
+            Ok(live)
+        })
+    }
+
+    fn prompt<'a>(
+        &'a self,
+        session: &'a str,
+        text: &'a str,
+        behavior: Option<StreamingBehavior>,
+        images: &'a [ImageContent],
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.of(session)
+                .await?
+                .prompt(session, text, behavior, images)
+                .await
+        })
+    }
+
+    fn notify<'a>(&'a self, session: &'a str, text: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.of(session).await?.notify(session, text).await })
+    }
+
+    fn foreground<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<Foreground>> {
+        Box::pin(async move { self.of(session).await?.foreground(session).await })
+    }
+
+    fn set_model<'a>(
+        &'a self,
+        session: &'a str,
+        model: &'a str,
+        thinking: Option<&'a str>,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.of(session)
+                .await?
+                .set_model(session, model, thinking)
+                .await
+        })
+    }
+
+    fn fresh_session<'a>(&'a self, session: &'a str) -> BoxFuture<'a, String> {
+        Box::pin(async move { self.of(session).await?.fresh_session(session).await })
+    }
+
+    fn move_session<'a>(&'a self, session: &'a str, dir: &'a str) -> BoxFuture<'a, String> {
+        Box::pin(async move { self.of(session).await?.move_session(session, dir).await })
+    }
+
+    fn quiesce(&self, bound: Duration) -> BoxFuture<'_, Quiet> {
+        self.local.quiesce(bound)
+    }
+
+    fn restart(&self) -> BoxFuture<'_, ()> {
+        self.local.restart()
+    }
+
+    fn command<'a>(&'a self, session: &'a str, command: &'a AgentCommand) -> BoxFuture<'a, Value> {
+        Box::pin(async move { self.of(session).await?.command(session, command).await })
+    }
+
+    fn steer<'a>(
+        &'a self,
+        session: &'a str,
+        text: &'a str,
+        images: &'a [ImageContent],
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.of(session).await?.steer(session, text, images).await })
+    }
+
+    fn abort<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.of(session).await?.abort(session).await })
+    }
+
+    fn answer<'a>(
+        &'a self,
+        session: &'a str,
+        pid: u32,
+        request: &'a str,
+        reply: &'a AskReply,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.of(session)
+                .await?
+                .answer(session, pid, request, reply)
+                .await
+        })
+    }
+
+    fn watch<'a>(
+        &'a self,
+        session: &'a str,
+        after: Option<WatchCursor>,
+    ) -> BoxFuture<'a, WatchStream> {
+        Box::pin(async move { self.of(session).await?.watch(session, after).await })
+    }
+
+    /// The placement's node; one that collides with a local session is dropped by the next call that meets it
+    /// (`status` comes before a pane reads its badge).
+    fn node_of(&self, session: &str) -> Option<String> {
+        self.remote.node_of(session)
+    }
+
+    fn nodes(&self) -> Vec<LiveNode> {
+        self.remote.nodes()
+    }
+
+    /// Refused for a session this machine hosts already, and when the local host cannot say whether it does.
+    fn place<'a>(&'a self, session: &'a str, node: &'a str, replica: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if self.local.status(session).await?.known {
+                return Err(Error::refused(format!(
+                    "rpc {session} has a home on this machine already: it cannot be placed on node {node}"
+                )));
+            }
+            self.remote.place_now(session, node, replica)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

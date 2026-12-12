@@ -1,7 +1,8 @@
 //! Distributed Overlord's nodes (docs/design/distributed-overlord).
 //!
 //! Central side: enrollment ([`enroll`]), the registry of enrolled nodes and their keys ([`registry`]), the routes a
-//! node reaches ([`http`]) and the nodes' live uplinks ([`link`]).
+//! node reaches ([`http`]), the nodes' live uplinks ([`link`]) and the sessions placed on them ([`placed`]), which
+//! `rpc::remote` drives.
 //!
 //! Node side (`overlord daemon --node <central-url>`, [`run`]): the node's identity and its enrollment ([`identity`],
 //! `overlord node join`), its uplink with its outbox ([`uplink`]) and what it says of its machine ([`host`]).
@@ -13,6 +14,7 @@ pub mod host;
 pub mod http;
 pub mod identity;
 pub mod link;
+pub mod placed;
 pub mod registry;
 pub mod run;
 pub mod uplink;

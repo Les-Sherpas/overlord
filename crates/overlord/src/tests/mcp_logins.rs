@@ -286,6 +286,7 @@ impl Sessions {
                 status: Some(status.to_owned()),
                 home_id: Some(name.to_owned()),
                 cwd: None,
+                node: None,
             }),
         );
     }

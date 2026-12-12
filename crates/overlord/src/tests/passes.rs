@@ -73,6 +73,7 @@ impl Host {
                 status: Some("idle".to_owned()),
                 home_id: Some(name.to_owned()),
                 cwd: None,
+                node: None,
             },
         );
     }

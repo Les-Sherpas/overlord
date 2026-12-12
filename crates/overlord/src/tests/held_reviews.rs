@@ -68,6 +68,7 @@ impl Panes {
                 status: Some(status.clone()),
                 home_id: None,
                 cwd: None,
+                node: None,
             })
     }
 }

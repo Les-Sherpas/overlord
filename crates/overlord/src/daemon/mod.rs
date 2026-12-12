@@ -455,7 +455,12 @@ async fn serve(
     let hooks: Arc<dyn Hooks> = Arc::new(MemoryHooks::of(&env)?);
     let hosting = Hosting::load(HostingOptions::for_daemon(&env, open_db()?, open_db()?)?).await?;
     let ran: Result<(), Error> = async {
-        let rpc: Arc<dyn Backend> = Arc::clone(&hosting.rpc);
+        // The nodes' uplinks: a session placed on a node is reached over its own, every other locally.
+        let nodes = crate::node::link::Links::new(Arc::clone(&clock));
+        let rpc: Arc<dyn Backend> = Arc::new(crate::rpc::remote::Routed::new(
+            Arc::clone(&hosting.rpc),
+            Arc::clone(&nodes),
+        ));
         // The scheduler's own handle, as TS's `start` connects one.
         let scheduler = CronScheduler::new(
             shared(open_db()?),

@@ -76,6 +76,27 @@ pub trait Backend: Send + Sync + fmt::Debug {
             )))
         })
     }
+    /// The node `session` runs on, by name (its node badge); `None` for a session this machine runs, and from a
+    /// backend that knows no node.
+    fn node_of(&self, session: &str) -> Option<String> {
+        let _ = session;
+        None
+    }
+    /// The nodes linked to this central since it started, with their last `hello` and `load`; none from a backend
+    /// that knows no node.
+    fn nodes(&self) -> Vec<crate::node::link::LiveNode> {
+        Vec::new()
+    }
+    /// Run `session` on the node named `node` from its first start, in `replica` (a path relative to the node's
+    /// home): before its `home`. Refused for a node that is not online, and by a backend that knows no node.
+    fn place<'a>(&'a self, session: &'a str, node: &'a str, replica: &'a str) -> BoxFuture<'a, ()> {
+        let _ = (node, replica);
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "rpc {session}: this session host runs sessions on this machine only"
+            )))
+        })
+    }
     /// An upgrade's restart: wait for the quiet point (no tool call running), at most `bound`, then stop every child,
     /// keeping it for the next start; no child starts after it. Refused by a backend that hosts no child.
     fn quiesce(&self, bound: Duration) -> BoxFuture<'_, Quiet> {

@@ -37,6 +37,8 @@ pub struct SessionPane {
     pub home_id: Option<String>,
     /// Where its agent runs, as the host last recorded it (its home, or where a `move_session` took it).
     pub cwd: Option<String>,
+    /// The node it runs on, by name (its node badge: `laptop-work-fpwffdbk`); `None` on the central.
+    pub node: Option<String>,
 }
 
 /// A process a host shows in a pane's foreground.
@@ -256,6 +258,7 @@ impl SessionHost for RpcHost {
                 status: status_word(status).map(str::to_owned),
                 home_id: Some(pane.to_owned()),
                 cwd: status.and_then(|s| s.cwd.clone()),
+                node: self.backend.node_of(pane),
             }))
         })
     }
