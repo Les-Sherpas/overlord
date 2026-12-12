@@ -147,7 +147,8 @@ async fn post_raw(api: &Router, path: &str, body: &str) -> api_support::Answer {
 fn deps_on(f: &Fixture, clock: &FakeClock) -> ApiDeps {
     let mut swarm = f.swarm(T0);
     swarm.clock = Arc::new(clock.clone());
-    ApiDeps::new(swarm, Arc::new(f.rpc.clone()), TOKEN)
+    let nodes = crate::node::link::Links::new(Arc::clone(&swarm.clock));
+    ApiDeps::new(swarm, Arc::new(f.rpc.clone()), TOKEN, nodes)
 }
 
 // ---- reads ----
@@ -1626,7 +1627,9 @@ fn hooked_app(f: &Fixture, hook: AnswerHook) -> Router {
         inner: f.rpc.clone(),
         hook,
     });
-    app(ApiDeps::new(f.swarm(T0), rpc, TOKEN))
+    let swarm = f.swarm(T0);
+    let nodes = crate::node::link::Links::new(Arc::clone(&swarm.clock));
+    app(ApiDeps::new(swarm, rpc, TOKEN, nodes))
 }
 
 #[tokio::test]
