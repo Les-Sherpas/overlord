@@ -2,6 +2,7 @@ import type { PromptBlock } from "@overlord/api/client/types.gen";
 import { describe, expect, it } from "vitest";
 import {
   blockPieces,
+  GENERATED,
   groupsOf,
   problemText,
   promptRoleOf,
@@ -134,37 +135,64 @@ describe("a problem", () => {
 });
 
 describe("a role's preview", () => {
-  it("labels each piece by its part, block or rule, and a workspace rule as yours", () => {
+  it("labels each piece by its part, block or rule, a workspace rule as yours and Overlord's own as generated", () => {
     const view = rolePromptView({
       exact: "overlordOnly",
       parts: [
-        { editable: null, source: { kind: "overlordFixed" }, text: "Read." },
         {
           editable: null,
+          generated: "mcpInstructions",
+          source: { kind: "overlordMcpInstructions", server: "overlord" },
+          text: "Your verbs.",
+        },
+        {
+          editable: null,
+          generated: "tools",
+          source: { kind: "overlordTool", name: "subject_note", server: "overlord" },
+          text: "Add a note.",
+        },
+        { editable: null, generated: "fixed", source: { kind: "overlordFixed" }, text: "Read." },
+        {
+          editable: { block: "body", part: "lead-personality", rule: null },
+          generated: null,
           source: { block: "body", kind: "overlordBlock", part: "lead-personality" },
           text: "Calm.",
         },
         {
-          editable: null,
+          editable: { block: null, part: "worker", rule: "style" },
+          generated: null,
           source: { id: "style", kind: "overlordRule", origin: "workspace", part: "worker" },
           text: "Short.",
         },
         {
-          editable: null,
+          editable: { block: null, part: "worker", rule: "ask" },
+          generated: null,
           source: { id: "ask", kind: "overlordRule", origin: "repo", part: "worker" },
           text: "Never ask.",
         },
+        {
+          editable: null,
+          generated: "peers",
+          source: { id: "peers", kind: "overlordRule", origin: "repo", part: "worker" },
+          text: "You are Session.",
+        },
       ],
       role: "worker",
-      text: "Read.\n\nCalm.\n\nShort.\n\nNever ask.",
+      text: "Read.\n\nCalm.\n\nShort.\n\nNever ask.\n\nYou are Session.",
     });
     expect(view.pieces.map((p) => [p.label, p.detail])).toEqual([
-      ["overlord · fixed", null],
+      ["overlord · MCP instructions", GENERATED],
+      ["overlord · fixed", GENERATED],
       ["overlord · lead-personality · text", null],
       ["overlord · worker · style", "yours"],
       ["overlord · worker · ask", null],
+      ["overlord · worker · peers", GENERATED],
     ]);
-    expect(view.text).toBe("Read.\n\nCalm.\n\nShort.\n\nNever ask.");
+    expect(view.tools.map((p) => [p.label, p.detail, p.text])).toEqual([
+      ["tool · MCP · overlord", null, "subject_note: Add a note."],
+    ]);
+    expect(new Set([...view.pieces, ...view.tools].map((p) => p.key)).size).toBe(7);
+    expect(view.text).toBe("Read.\n\nCalm.\n\nShort.\n\nNever ask.\n\nYou are Session.");
   });
 
   it("is a worker's for a session with no profile", () => {

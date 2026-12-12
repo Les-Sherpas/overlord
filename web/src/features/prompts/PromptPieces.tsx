@@ -74,6 +74,30 @@ export function PromptPieceList({ pieces }: { readonly pieces: readonly PromptPi
   );
 }
 
+/** Tools folded under one line: there are dozens, and each is one piece. `title` names them, `note` adds a fact. */
+export function ToolsLayer({
+  tools,
+  title,
+  note,
+}: {
+  readonly tools: readonly PromptPiece[];
+  readonly title: string;
+  readonly note?: string;
+}) {
+  if (tools.length === 0) {
+    return null;
+  }
+  return (
+    <details className="border-t border-border">
+      <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground">
+        {title} · <span className="tabular-nums">{tools.length}</span>
+        {note === undefined ? null : <span className="font-normal"> · {note}</span>}
+      </summary>
+      <PromptPieceList pieces={tools} />
+    </details>
+  );
+}
+
 const GROUP_WORDS: Record<SourceGroup, string> = {
   mcp: "MCP",
   omp: "omp",
