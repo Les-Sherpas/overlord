@@ -715,7 +715,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
             ])),
             ("sessions", db_verb("List the sessions placed on nodes: [{session, node, running, status (working, idle, blocked), pid, file, cwd}], as their nodes report them. Main session only.", vec![])),
             ("join", bare_verb("On the machine that becomes a node: enroll it with a central, from the one-time code `node enroll` printed there. Generates the node's Ed25519 key pair, redeems the code with its public key at <central>/node/v1/enroll, and writes the node's identity (its id, the central, the key) to the state dir, 0600; the private key never leaves it. Then `overlord daemon --node <central>` runs the node. Prints {node, central, identity, run}.", vec![
-                Opt::positional("central").help("the central's URL, as this machine reaches it: https://… on the tailnet, http://… on a trusted network"),
+                Opt::positional("central").help("the central's URL, as this machine reaches it: https://… (http://… only for a central on this machine's loopback)"),
                 Opt::positional("code").help("the one-time code `overlord node enroll <name>` printed on the central (15 minutes, single use)"),
             ])),
         ])),

@@ -115,12 +115,20 @@ impl NodeIdentity {
     }
 }
 
-/// `central`'s uplink URL: its `http(s)` scheme turned into `ws(s)`, then `/node/v1/uplink`.
+/// `central`'s uplink URL: its `http(s)` scheme turned into `ws(s)`, then `/node/v1/uplink`. A plain `http://` central
+/// is refused unless it is on this machine's loopback: the uplink carries prompts, events and the node's answers, so
+/// it is `wss://` on any network.
 pub fn uplink_url(central: &str) -> Result<String, Error> {
     let base = central.trim_end_matches('/');
     let ws = if let Some(rest) = base.strip_prefix("https://") {
         format!("wss://{rest}")
     } else if let Some(rest) = base.strip_prefix("http://") {
+        if !is_loopback(base) {
+            return Err(Error::refused(format!(
+                "central URL {central:?}: plain http:// only reaches a central on this machine's loopback \
+                 (localhost, 127.0.0.1, [::1]); give its https:// URL, e.g. https://overlord.example.ts.net"
+            )));
+        }
         format!("ws://{rest}")
     } else {
         return Err(Error::refused(format!(
@@ -128,6 +136,19 @@ pub fn uplink_url(central: &str) -> Result<String, Error> {
         )));
     };
     Ok(format!("{ws}/node/v1/uplink"))
+}
+
+/// Whether `url`'s host is `localhost` or a loopback address.
+fn is_loopback(url: &str) -> bool {
+    match url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host().map(|h| h.to_owned()))
+    {
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
 }
 
 /// A fresh Ed25519 key pair, PKCS#8 v2.

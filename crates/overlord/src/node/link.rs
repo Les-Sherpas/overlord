@@ -52,6 +52,10 @@ const RECENT_IDS: usize = 4096;
 /// The largest message the central reads on an uplink: a frame carries at most one agent event, which the agent's
 /// own rpc caps at 1 MiB, with room to spare.
 pub const MESSAGE_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// How many of a node's frames the central holds taken past the first one missing. A node sends in `seq` order, but
+/// for its `hello` first on each connection: one held is the norm, and a node past this is closed, its connection's
+/// held seqs forgotten, so it replays in order from the central's ack.
+pub const TAKEN_AHEAD_MAX: usize = 64;
 
 /// Which of a node's frames the central took: every one up to `through`, and those it took past it.
 #[derive(Debug, Default)]
@@ -60,16 +64,29 @@ struct Taken {
     ahead: BTreeSet<u64>,
 }
 
+/// What [`Taken::take`] did with one `seq`.
+#[derive(Debug, PartialEq, Eq)]
+enum Took {
+    New,
+    /// Taken already.
+    Again,
+    /// Past `through + 1` while [`TAKEN_AHEAD_MAX`] are held past it already: not taken.
+    TooFarAhead,
+}
+
 impl Taken {
-    /// Take `seq`: false when it was taken already.
-    fn take(&mut self, seq: u64) -> bool {
-        if seq <= self.through || !self.ahead.insert(seq) {
-            return false;
+    fn take(&mut self, seq: u64) -> Took {
+        if seq <= self.through || self.ahead.contains(&seq) {
+            return Took::Again;
         }
+        if seq > self.through.saturating_add(1) && self.ahead.len() >= TAKEN_AHEAD_MAX {
+            return Took::TooFarAhead;
+        }
+        self.ahead.insert(seq);
         while self.ahead.remove(&(self.through + 1)) {
             self.through += 1;
         }
-        true
+        Took::New
     }
 }
 
@@ -533,10 +550,30 @@ impl Links {
             );
             return Next::Go;
         }
-        if !link.taken.take(frame.seq) {
-            let through = link.taken.through;
-            self.send_on(link, node, Body::Ack(AckBody { through }));
-            return Next::Go;
+        match link.taken.take(frame.seq) {
+            Took::New => {}
+            Took::Again => {
+                let through = link.taken.through;
+                self.send_on(link, node, Body::Ack(AckBody { through }));
+                return Next::Go;
+            }
+            Took::TooFarAhead => {
+                let through = link.taken.through;
+                self.send_on(
+                    link,
+                    node,
+                    Body::Error(refusal(
+                        ErrorCode::Malformed,
+                        Some(frame.id),
+                        format!(
+                            "seq {}: {TAKEN_AHEAD_MAX} frames are held past {} already, which never came; send in seq order",
+                            frame.seq,
+                            through + 1
+                        ),
+                    )),
+                );
+                return Next::Close;
+            }
         }
         link.ids.insert(frame.id.clone(), frame.seq);
         let mut next = Next::Go;

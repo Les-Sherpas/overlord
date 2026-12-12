@@ -19,7 +19,7 @@ use overlord_node_proto::{
     NodeId, SendBody, SendMessage, decode,
 };
 
-use super::{ANSWER_MAX_BYTES, HANDSHAKES_MAX, LIVE_CHECK, LOAD_STALE, Links};
+use super::{ANSWER_MAX_BYTES, HANDSHAKES_MAX, LIVE_CHECK, LOAD_STALE, Links, TAKEN_AHEAD_MAX};
 use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
 use crate::node::registry::revoke;
@@ -355,6 +355,59 @@ async fn a_hello_left_ahead_by_a_dropped_connection_never_swallows_a_restarted_n
         assert_eq!(node.ack().await, seq);
     }
     assert_eq!(central.links.live()[0].load.as_ref().unwrap().queue_len, 21);
+}
+
+/// A node that skips a `seq` and keeps sending past it fills at most [`TAKEN_AHEAD_MAX`]: the next is refused, the
+/// connection closed, and the node's next connection resumes from what the central took in order.
+#[tokio::test]
+async fn frames_held_past_a_missing_seq_are_capped_and_the_node_closed_past_the_cap() {
+    let (central, identity) = central();
+    let (mut node, _) = NodeEnd::answer(central.connect(), &identity).await;
+    node.send("n1", 1, Body::Load(load()));
+    assert_eq!(node.ack().await, 1);
+    let cap = u64::try_from(TAKEN_AHEAD_MAX).unwrap();
+    for seq in 3..3 + cap {
+        node.send(&format!("n{seq}"), seq, Body::Load(load()));
+        assert_eq!(node.ack().await, 1, "{seq} is held past the missing 2");
+    }
+    let past = 3 + cap;
+    node.send(&format!("n{past}"), past, Body::Load(load()));
+    let refused = node.frame().await;
+    let Body::Error(error) = refused.body else {
+        panic!("past the cap: {refused:?}");
+    };
+    assert_eq!(error.code, ErrorCode::Malformed);
+    assert_eq!(error.of, Some(FrameId(format!("n{past}"))));
+    assert!(error.detail.contains("send in seq order"), "{error:?}");
+    assert_eq!(node.wire.rx.recv().await, None, "the connection is closed");
+
+    let (mut again, first) = NodeEnd::answer(central.connect(), &identity).await;
+    assert_eq!(first.body, Body::Ack(AckBody { through: 1 }));
+    again.send("m2", 2, Body::Load(load()));
+    assert_eq!(
+        again.ack().await,
+        2,
+        "the held frames were forgotten with the connection"
+    );
+}
+
+#[test]
+fn taking_a_seq_is_once_and_the_frames_held_ahead_never_pass_the_cap() {
+    let mut taken = super::Taken::default();
+    assert_eq!(taken.take(1), super::Took::New);
+    assert_eq!(taken.take(1), super::Took::Again);
+    for seq in 0..u64::try_from(TAKEN_AHEAD_MAX).unwrap() {
+        assert_eq!(taken.take(u64::MAX - seq), super::Took::New);
+    }
+    assert_eq!(taken.take(1_000), super::Took::TooFarAhead);
+    assert_eq!(taken.ahead.len(), TAKEN_AHEAD_MAX);
+    assert_eq!(taken.take(u64::MAX), super::Took::Again);
+    assert_eq!(
+        taken.take(2),
+        super::Took::New,
+        "the next in order is always taken"
+    );
+    assert_eq!(taken.through, 2);
 }
 
 #[tokio::test]

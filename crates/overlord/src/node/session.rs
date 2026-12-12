@@ -52,6 +52,10 @@ struct State {
     watching: BTreeSet<String>,
     /// The sessions a stop of the central's is under way for.
     stopping: BTreeSet<String>,
+    /// The sessions a spawn of the central's is under way for: a poll leaves them to it.
+    spawning: BTreeSet<String>,
+    /// How many spawns of each session began.
+    spawns_begun: BTreeMap<String, u64>,
 }
 
 /// The node's sessions, run on `backend`, reported on the uplink.
@@ -190,7 +194,12 @@ impl NodeSessions {
         };
         let cwd = cwd.to_string_lossy().into_owned();
         let label = spawn.spec.label.clone().unwrap_or_else(|| session.clone());
-        self.state().reported.insert(session.clone(), None);
+        {
+            let mut state = self.state();
+            state.reported.insert(session.clone(), None);
+            state.spawning.insert(session.clone());
+            *state.spawns_begun.entry(session.clone()).or_default() += 1;
+        }
         let started = match self.backend.home(&session, &cwd, &label).await {
             Ok(()) => {
                 let spec = SpawnSpec {
@@ -201,7 +210,8 @@ impl NodeSessions {
             }
             Err(e) => Err(e),
         };
-        self.report(&session).await;
+        self.state().spawning.remove(&session);
+        self.report(&session, None).await;
         started
     }
 
@@ -278,7 +288,9 @@ impl NodeSessions {
 
     /// Report `session`'s status when it changed, and forward its agent's events while its child runs. A session
     /// the node reported and its host no longer knows (its spawn failed, it went) is reported not running, once.
-    async fn report(self: &Arc<Self>, session: &str) {
+    /// `polled`: how many spawns of `session` had begun when a poll read it; the read is dropped when a spawn of it
+    /// began since or runs, as it may say not running of a child a spawn is starting. `None`: a spawn's own report.
+    async fn report(self: &Arc<Self>, session: &str, polled: Option<u64>) {
         let reply = match self.backend.status(session).await {
             Ok(reply) => reply,
             Err(e) => {
@@ -286,9 +298,18 @@ impl NodeSessions {
                 return;
             }
         };
+        let outdated = |state: &State| {
+            polled.is_some_and(|begun| {
+                state.spawning.contains(session)
+                    || state.spawns_begun.get(session).copied().unwrap_or(0) != begun
+            })
+        };
         if !reply.known {
             let gone = {
                 let mut state = self.state();
+                if outdated(&state) {
+                    return;
+                }
                 state.watching.remove(session);
                 state.reported.remove(session)
             };
@@ -305,6 +326,9 @@ impl NodeSessions {
         let status = reply.status;
         let changed = {
             let mut state = self.state();
+            if outdated(&state) {
+                return;
+            }
             let before = state.reported.get(session).cloned().flatten();
             let changed = before != status || !state.seqs.contains_key(session);
             state.reported.insert(session.to_owned(), status.clone());
@@ -358,7 +382,14 @@ impl NodeSessions {
             Err(e) => tracing::warn!("node: homes: {}", e.message()),
         }
         for session in sessions {
-            self.report(&session).await;
+            let begun = {
+                let state = self.state();
+                if state.spawning.contains(&session) {
+                    continue;
+                }
+                state.spawns_begun.get(&session).copied().unwrap_or(0)
+            };
+            self.report(&session, Some(begun)).await;
         }
     }
 }

@@ -24,9 +24,9 @@ use overlord_node_proto::{
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use super::{Dial, Outbox, Probe, Uplink, UplinkConfig};
+use super::{BACKOFF_FIRST, Dial, Outbox, Probe, Uplink, UplinkConfig};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
-use crate::node::wire::Wire;
+use crate::node::wire::{PING_EVERY, SILENT_WITHIN, Wire, fake_node_socket};
 use crate::rpc::backend::BoxFuture;
 
 const NODE: &str = "nd_laptop";
@@ -87,6 +87,11 @@ struct Node {
 }
 
 fn node() -> Node {
+    node_dialled(|centrals, _| Arc::new(FakeDial { centrals }))
+}
+
+/// A node whose dials `dial` makes from where they hand the central's end and the node's clock.
+fn node_dialled(dial: impl FnOnce(UnboundedSender<Wire>, &FakeClock) -> Arc<dyn Dial>) -> Node {
     let clock = FakeClock::new(1_000.0);
     let pkcs8 = generate_key().unwrap();
     let identity =
@@ -95,7 +100,7 @@ fn node() -> Node {
     let uplink = Uplink::connect(
         UplinkConfig::new("ws://central.test/node/v1/uplink"),
         Arc::new(identity),
-        Arc::new(FakeDial { centrals: tx }),
+        dial(tx, &clock),
         Arc::new(FixedProbe),
         Arc::new(clock.clone()),
     );
@@ -104,6 +109,24 @@ fn node() -> Node {
         centrals,
         clock,
         pkcs8,
+    }
+}
+
+/// Each dial is a WebSocket in memory ([`fake_node_socket`]) to a central whose server never answers a ping.
+#[derive(Debug)]
+struct NoPongDial {
+    centrals: UnboundedSender<Wire>,
+    clock: FakeClock,
+}
+
+impl Dial for NoPongDial {
+    fn dial<'a>(&'a self, _url: &'a str) -> BoxFuture<'a, Wire> {
+        let (node, central, _pings) = fake_node_socket(Arc::new(self.clock.clone()), false);
+        let sent = self.centrals.send(central);
+        Box::pin(async move {
+            sent.map_err(|_| Error::Unavailable("the test central is gone".to_owned()))?;
+            Ok(node)
+        })
     }
 }
 
@@ -399,6 +422,58 @@ async fn a_refused_node_backs_off_doubling_up_to_the_cap() {
         // This central offers no challenge and closes: the attempt fails.
         drop(wire);
     }
+}
+
+/// The central's end goes silent without a close (no pong, no frame): 30 s after its last word the node drops the
+/// connection and dials again, its frames still held for the next one.
+#[tokio::test]
+async fn a_central_that_misses_its_pongs_is_dropped_and_dialled_again() {
+    let mut node = node_dialled(|centrals, clock| {
+        Arc::new(NoPongDial {
+            centrals,
+            clock: clock.clone(),
+        })
+    });
+    let mut central = Central::accept(&mut node, 0).await;
+    assert_eq!(
+        central.frames(2).await,
+        [(FrameType::Hello, 1), (FrameType::Load, 2)]
+    );
+    until_sleeping(&node.clock).await;
+    node.clock.advance(PING_EVERY);
+    assert_eq!(central.frames(1).await, [(FrameType::Load, 3)]);
+    until_sleeping(&node.clock).await;
+    node.clock.advance(
+        SILENT_WITHIN
+            .saturating_sub(PING_EVERY)
+            .saturating_sub(Duration::from_secs(1)),
+    );
+    until_sleeping(&node.clock).await;
+    assert!(
+        node.centrals.try_recv().is_err(),
+        "still linked 1 s before the deadline"
+    );
+    node.clock.advance(Duration::from_secs(1));
+    let mut again = None;
+    for _ in 0..100 {
+        until_sleeping(&node.clock).await;
+        if let Ok(wire) = node.centrals.try_recv() {
+            again = Some(wire);
+            break;
+        }
+        node.clock.advance(BACKOFF_FIRST);
+    }
+    let wire = again.expect("the node dials again once the central is silent past the deadline");
+    let (mut central, answer) = Central::challenge(wire, &node.pkcs8).await;
+    assert_eq!(answer.node.0, NODE);
+    central.send(Body::Ack(AckBody { through: 2 }));
+    let seen = central.frames(2).await;
+    assert_eq!(seen[0].0, FrameType::Hello);
+    assert_eq!(
+        seen[1],
+        (FrameType::Load, 3),
+        "after the hello, the load the silent central never acknowledged"
+    );
 }
 
 #[test]

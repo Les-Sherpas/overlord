@@ -59,6 +59,10 @@ fn not_running(session: &str) -> Error {
 }
 
 /// What the fake holds.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each switch scripts one independent behaviour of the host"
+)]
 #[derive(Debug)]
 pub struct FakeRpc {
     pub sessions: BTreeMap<String, FakeChild>,
@@ -77,6 +81,8 @@ pub struct FakeRpc {
     pub lose_move: bool,
     /// Every `start` is refused, as a supervisor whose child exits at once.
     pub refuse_start: bool,
+    /// Every `start` is recorded and never answers, as a session host stuck launching a child.
+    pub hang_start: bool,
     /// Every `prompt` errs with this text, as an agent that took none (a turn began, or no answer came).
     pub prompt_error: Option<String>,
     /// Each watch of a session's child, by session: what a test sends on one, the watch yields.
@@ -102,6 +108,7 @@ impl FakeRpc {
             refuse_move: false,
             lose_move: false,
             refuse_start: false,
+            hang_start: false,
             prompt_error: None,
             watchers: BTreeMap::new(),
             pids: 500,
@@ -400,6 +407,13 @@ impl Backend for FakeHost {
         self.reply("rename", |r| r.rename(session, label))
     }
     fn start<'a>(&'a self, spec: &'a SpawnSpec) -> BoxFuture<'a, ()> {
+        {
+            let mut rpc = self.rpc();
+            if rpc.hang_start && !self.down {
+                rpc.calls.push(format!("start {}", spec.session));
+                return Box::pin(std::future::pending());
+            }
+        }
         self.reply("start", |r| r.start(spec))
     }
     fn stop<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
