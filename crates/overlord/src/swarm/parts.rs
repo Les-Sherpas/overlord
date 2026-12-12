@@ -11,7 +11,7 @@
 
 use overlord_core::Error;
 use overlord_core::json::js_trim;
-use overlord_core::prompt_doc::{Example, PromptDoc};
+use overlord_core::prompt_doc::{Example, PromptDoc, Rule};
 use overlord_core::prompt_layer::{
     BlockLayer, Layer, Origin, Place, RuleLayer, RuleWhen, apply, apply_prose, delta, delta_prose,
 };
@@ -168,6 +168,105 @@ pub fn part(db: &Db, key: &str, id: &str) -> Result<Part, Error> {
         kind,
         scope,
         shipped: None,
+    })
+}
+
+/// Every part workspace `key` made and has not deleted, oldest first.
+pub fn workspace_parts(db: &Db, key: &str) -> Result<Vec<Part>, Error> {
+    let ids: Vec<String> = db
+        .conn()
+        .prepare(
+            "SELECT id FROM parts WHERE workspace=? AND deleted_ts IS NULL ORDER BY created_ts, id",
+        )?
+        .query_map([key], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    ids.iter().map(|id| part(db, key, id)).collect()
+}
+
+/// The part a workspace part was forked from, and that part's revision then; none for any other part.
+pub fn forked_from(db: &Db, key: &str, id: &str) -> Result<Option<(String, i64)>, Error> {
+    let row: Option<(Option<String>, Option<i64>)> = db
+        .conn()
+        .query_row(
+            "SELECT forked_from, forked_rev FROM parts WHERE workspace=? AND id=?",
+            [key, id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        Some((Some(from), rev)) => Some((from, rev.unwrap_or(0))),
+        _ => None,
+    })
+}
+
+/// Whether `id` names a part, shipped or made by workspace `key`, deleted or not: an id a new part cannot take.
+pub fn part_id_taken(db: &Db, key: &str, id: &str) -> Result<bool, Error> {
+    if DEFS.iter().any(|d| d.id == id) {
+        return Ok(true);
+    }
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT 1 FROM parts WHERE workspace=? AND id=?",
+            [key, id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// A part workspace `key` makes: its row, with no layer yet.
+#[derive(Debug)]
+pub struct NewPartRow<'a> {
+    pub id: &'a str,
+    pub title: &'a str,
+    pub kind: Kind,
+    pub scope: Scope,
+    pub forked_from: Option<(&'a str, i64)>,
+    pub now: f64,
+}
+
+/// Record a part of workspace `key`'s own. Unchecked: the caller refused a taken id.
+pub fn insert_part(db: &Db, key: &str, p: &NewPartRow<'_>) -> Result<(), Error> {
+    let (scope, role) = match p.scope {
+        Scope::Shared => ("shared", None),
+        Scope::Local(role) => ("local", Some(role.name())),
+    };
+    db.conn().execute(
+        "INSERT INTO parts (workspace, id, title, scope, role, kind, forked_from, forked_rev, created_ts)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![
+            key,
+            p.id,
+            p.title,
+            scope,
+            role,
+            p.kind.name(),
+            p.forked_from.map(|(from, _)| from),
+            p.forked_from.map(|(_, rev)| rev),
+            p.now
+        ],
+    )?;
+    Ok(())
+}
+
+/// Delete workspace `key`'s part `id`: its row marked deleted, its layer dropped, its revisions kept.
+pub fn delete_part(db: &Db, key: &str, id: &str, now: f64) -> Result<(), Error> {
+    db.atomically(|| -> Result<(), Error> {
+        let c = db.conn();
+        c.execute(
+            "UPDATE parts SET deleted_ts=? WHERE workspace=? AND id=?",
+            params![now, key, id],
+        )?;
+        c.execute(
+            "DELETE FROM part_blocks WHERE workspace=? AND part=?",
+            [key, id],
+        )?;
+        c.execute(
+            "DELETE FROM part_rules WHERE workspace=? AND part=?",
+            [key, id],
+        )?;
+        Ok(())
     })
 }
 
@@ -385,6 +484,58 @@ pub fn effective_prose(db: &Db, key: &str, part: &Part) -> Result<String, Error>
     ))
 }
 
+/// Workspace `key`'s revision of part `id`: its newest save, 0 before any.
+pub fn part_revision(db: &Db, key: &str, id: &str) -> Result<i64, Error> {
+    Ok(db.conn().query_row(
+        "SELECT coalesce(max(rev), 0) FROM part_revisions WHERE workspace=? AND part=?",
+        [key, id],
+        |r| r.get(0),
+    )?)
+}
+
+/// One rule of a ruled part as its editor lists it: a switched-off one too, where a session would read it if it were
+/// on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuleView {
+    /// The rule as the workspace has it: its text, examples and flag.
+    pub rule: Rule,
+    /// A rule of the shipped part, else one of the workspace's own (a stranded repo row's text included).
+    pub origin: Origin,
+    pub active: bool,
+    /// The shipped rule; none for one of the workspace's own.
+    pub shipped: Option<Rule>,
+    /// The workspace's row over it; none for a repo rule as shipped.
+    pub row: Option<RuleLayer>,
+}
+
+/// Every rule of ruled `part` under `layer`, in the order a session would read them were each on.
+pub fn rule_views(part: &Part, layer: &Layer) -> Result<Vec<RuleView>, Error> {
+    let shipped = part.shipped_doc()?;
+    let mut all_on = layer.clone();
+    for r in &mut all_on.rules {
+        r.active = true;
+    }
+    Ok(apply(&shipped, &all_on)
+        .rules
+        .into_iter()
+        .map(|rule| {
+            let shipped_rule = shipped.rules.iter().find(|s| s.id == rule.id).cloned();
+            let row = layer.rule(&rule.id).cloned();
+            RuleView {
+                origin: if shipped_rule.is_some() {
+                    Origin::Repo
+                } else {
+                    Origin::Workspace
+                },
+                active: row.as_ref().is_none_or(|r| r.active),
+                shipped: shipped_rule,
+                row,
+                rule,
+            }
+        })
+        .collect())
+}
+
 /// The hash a block's row remembers: sha256 of the shipped block's trimmed text.
 pub fn block_hash(text: &str) -> String {
     digest(js_trim(text))
@@ -393,17 +544,18 @@ pub fn block_hash(text: &str) -> String {
 /// Whether the shipped part moved under `layer`: a block or a rule's text the workspace wrote against another text
 /// than this release ships.
 pub fn base_moved(part: &Part, layer: &Layer) -> Result<bool, Error> {
-    let shipped = part.shipped_doc()?;
     let block_moved = |block: &Option<BlockLayer>, now: &str| {
         block
             .as_ref()
             .and_then(|b| b.base_hash.as_ref())
             .is_some_and(|h| *h != block_hash(now))
     };
-    let body = part.shipped.unwrap_or_default();
+    if part.kind == Kind::Prose {
+        return Ok(block_moved(&layer.body, part.shipped.unwrap_or_default()));
+    }
+    let shipped = part.shipped_doc()?;
     Ok(block_moved(&layer.header, &shipped.header)
         || block_moved(&layer.footer, &shipped.footer)
-        || (part.kind == Kind::Prose && block_moved(&layer.body, body))
         || layer.rules.iter().any(|r| {
             let Some(base) = &r.base_hash else {
                 return false;
@@ -502,8 +654,8 @@ mod tests {
     use overlord_db::{Db, testdb};
 
     use super::{
-        Kind, Scope, base_moved, effective_doc, layer_for, load_layer, part, repo_part, repo_parts,
-        revisions, save_layer,
+        Kind, Scope, base_moved, effective_doc, layer_for, load_layer, part, prose_layer_for,
+        repo_part, repo_parts, revisions, save_layer,
     };
     use crate::profile::Profile;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
@@ -636,6 +788,19 @@ mod tests {
         let mut stale = second;
         stale.rules[0].base_hash = Some("an older text".into());
         assert!(base_moved(&worker, &stale).unwrap());
+    }
+
+    /// A prose part's text is no ruled doc: whether its shipped text moved under the workspace's reads its body alone.
+    #[test]
+    fn a_prose_parts_base_moved_reads_its_body_alone() {
+        let personality = repo_part("lead-personality").unwrap();
+        let mine = prose_layer_for(&personality, &Layer::default(), "Calm.", T0);
+        assert!(!base_moved(&personality, &mine).unwrap());
+        let mut stale = mine;
+        if let Some(b) = stale.body.as_mut() {
+            b.base_hash = Some("an older text".into());
+        }
+        assert!(base_moved(&personality, &stale).unwrap());
     }
 
     #[test]

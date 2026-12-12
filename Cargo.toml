@@ -59,6 +59,8 @@ tokio-util = { version = "0.7.20", default-features = false, features = ["codec"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
 url = "2"
 regex = "1"
+# A line diff of a role's prompt before and after an edit (the Prompts API's preview, `swarm::part_edit`).
+similar = { version = "2", default-features = false, features = ["text"] }
 # `titleKey`: NFKD of a todo title before its marks are dropped (todo/dedupe.rs).
 unicode-normalization = "0.1"
 # The guard's code rules need lookaround (`overlord_core::guard::rules::code`).

@@ -12,7 +12,7 @@ use overlord_db::Db;
 use super::Swarm;
 use super::brief::{FixedSection, PromptFields, fixed_section, session_prompt_path, write_atomic};
 use super::panes::{brief_dir, kebab};
-use super::stack::{brief_text, render_stack, role_of, session_text};
+use super::stack::{RenderedPart, brief_text, render_stack, role_of, session_text};
 use crate::bind::session_env;
 use crate::profile::Profile;
 use crate::session_access::{access_profile, overlay_for};
@@ -100,8 +100,22 @@ pub fn render_session_prompt(
         &session_fields(key, name, &main, &label, &vocab, role),
         false,
     )?;
+    let fixed = fixed_for(db, key, main_session, &parts)?;
+    Ok(session_text(&fixed, &parts, brief_text))
+}
+
+/// The fixed section of a prompt file reading `parts`: a main session's real conflicts go to the user, any other's to
+/// the main session.
+pub fn fixed_for(
+    db: &Db,
+    key: &str,
+    main_session: bool,
+    parts: &[RenderedPart],
+) -> Result<String, Error> {
+    let main = main_name(db, key)?;
+    let vocab = vocabulary(db, key)?;
     let layers: Vec<&str> = parts.iter().map(|p| p.title.as_str()).collect();
-    let fixed = fixed_section(&FixedSection {
+    Ok(fixed_section(&FixedSection {
         layers: &layers,
         conflict_to: if main_session {
             vocab.user().unwrap_or(USER_UNNAMED)
@@ -109,8 +123,7 @@ pub fn render_session_prompt(
             &main
         },
         version: brief_version(db, key)?,
-    });
-    Ok(session_text(&fixed, &parts, brief_text))
+    }))
 }
 
 /// [`session_prompt`] for a session whose row may not carry its brief yet: `brief_path` is the brief file just written

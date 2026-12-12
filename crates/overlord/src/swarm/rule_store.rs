@@ -1,4 +1,4 @@
-//! The session rules a workspace writes over the worker's part (`overlord rule set`, `/api/rules`): its own text over
+//! The session rules a workspace writes over the worker's part (`overlord rule set`): its own text over
 //! one rule of the repo's template, or a rule the template lacks. Each is a row of the workspace's layer over the
 //! worker part (`swarm::parts`): the binary's template stays the source, and a row is a named delta `overlord rule list`
 //! shows until a pull request folds it into the template and clears it.

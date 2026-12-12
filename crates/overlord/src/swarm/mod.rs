@@ -6,6 +6,7 @@
 
 pub mod alerts;
 pub mod aside;
+pub mod assembly;
 pub mod brief;
 pub mod brief_notice;
 pub mod checkout_guard;
@@ -23,6 +24,7 @@ pub mod models;
 pub mod names;
 pub mod panel_read;
 pub mod panes;
+pub mod part_edit;
 pub mod parts;
 pub mod peers;
 pub mod placement;

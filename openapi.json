@@ -13417,18 +13417,18 @@
         ]
       }
     },
-    "/api/rules": {
+    "/api/roles": {
       "get": {
         "tags": [
           "settings"
         ],
         "responses": {
           "200": {
-            "description": "Every session rule of the brief in the order a session reads them (an added rule after the repo's, before the footer): the repo's, this workspace's amendments over them and the rules it added, each rendered as a session reads it",
+            "description": "Every role, its stack of parts in reading order, and its sessions",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Rules"
+                  "$ref": "#/components/schemas/RolesV1"
                 }
               }
             }
@@ -13454,7 +13454,7 @@
             }
           },
           "409": {
-            "description": "No such workspace, or a rule does not render",
+            "description": "No such workspace",
             "content": {
               "application/json": {
                 "schema": {
@@ -13477,18 +13477,18 @@
         ]
       }
     },
-    "/api/rules/{id}": {
+    "/api/roles/{role}/assembly": {
       "get": {
         "tags": [
           "settings"
         ],
         "responses": {
           "200": {
-            "description": "The rule, rendered as a session reads it",
+            "description": "What a session of the role reads of overlord's prompt, rendered for a stand-in session: the whole prompt file and its pieces in order, each with where it comes from and what a write edits to change it",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Rule"
+                  "$ref": "#/components/schemas/AssemblyV1"
                 }
               }
             }
@@ -13513,18 +13513,8 @@
               }
             }
           },
-          "404": {
-            "description": "The workspace has no rule of this id",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "409": {
-            "description": "No such workspace, or the rule does not render",
+            "description": "No such workspace, or the role's prompt does not render",
             "content": {
               "application/json": {
                 "schema": {
@@ -13536,12 +13526,11 @@
         },
         "parameters": [
           {
-            "name": "id",
+            "name": "role",
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string",
-              "minLength": 1
+              "$ref": "#/components/schemas/Profile"
             }
           },
           {
@@ -13554,18 +13543,20 @@
             }
           }
         ]
-      },
-      "put": {
+      }
+    },
+    "/api/roles/{role}/stack/preview": {
+      "post": {
         "tags": [
           "settings"
         ],
         "responses": {
           "200": {
-            "description": "The rule as this workspace now has it; every brief is rewritten and re-sent to the sessions holding a ticket",
+            "description": "What setting the role's stack would do, nothing saved: the confirm its write restates, the role's prompt before and after, its sessions, the problems it brings",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RuleWritten"
+                  "$ref": "#/components/schemas/BlastRadiusV1"
                 }
               }
             }
@@ -13601,7 +13592,7 @@
             }
           },
           "409": {
-            "description": "Refused: no such workspace, an id that is no rule (unless `new`), `new` on an id the repo has, a bad id, empty text, text carrying `<rule>` tags, a template naming a placeholder the brief does not fill, or an id another part of a stack reading the worker's already gives a rule",
+            "description": "No such workspace",
             "content": {
               "application/json": {
                 "schema": {
@@ -13612,6 +13603,623 @@
           },
           "413": {
             "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Profile"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StackPreviewBodyV1"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/roles/{role}/stack": {
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The role's stack is saved, a new revision; every brief is rewritten and re-sent to the sessions holding a ticket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StackWrittenV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or the stack's revision moved since the preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused: the stack breaks an invariant (Common first, a part twice, another role's part, the role's own parts apart, an identity rule switched off) or brings a problem to a part it reads",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Profile"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StackBodyV1"
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "delete": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The role reads the shipped stack again, a new revision; every brief is rewritten and re-sent to the sessions holding a ticket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StackWrittenV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or the stack's revision moved since the preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused: the shipped stack brings a problem to a part the workspace changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Profile"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmBodyV1"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/parts": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "Every part, the shipped ones in Settings' order then the workspace's own, each with who reads it, its rule counts and revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartsV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The new shared part, included by the roles named; promoted rules or block moved into it from `from`, a repo rule switched off there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartWrittenV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`from` names a part or rule the workspace does not have",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or `from`'s part moved since the preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused: a bad or taken id, no title, a position outside a stack, `from` without `confirm`, or a problem it brings to a role's stack",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewPartBodyV1"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/parts/{id}": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The part with its text: a ruled part's header, rules (switched-off ones included) and footer, a prose part's body; each as a template and rendered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The workspace has no part of this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The workspace's part is deleted: every stack reading it no longer does; its history is kept",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartWrittenV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The workspace has no part of this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or the part moved since the preview (its revision, or the roles reading it)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused: a shipped part is never deleted",
             "content": {
               "application/json": {
                 "schema": {
@@ -13655,30 +14263,32 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RuleBody"
+                "$ref": "#/components/schemas/ConfirmBodyV1"
               }
             }
           },
           "required": true
         }
-      },
-      "delete": {
+      }
+    },
+    "/api/parts/{id}/preview": {
+      "post": {
         "tags": [
           "settings"
         ],
         "responses": {
           "200": {
-            "description": "The amendment is dropped: a repo rule reads the repo's text again, an added rule is gone; every brief is rewritten and re-sent to the sessions holding a ticket",
+            "description": "What the change would do, nothing saved: the confirm its write restates, each role whose prompt changes (its rule ids and a unified diff), its sessions as of now, and the problems it brings",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RuleCleared"
+                  "$ref": "#/components/schemas/BlastRadiusV1"
                 }
               }
             }
           },
           "400": {
-            "description": "The path or the query does not fit",
+            "description": "The body, the path or the query does not fit",
             "content": {
               "application/json": {
                 "schema": {
@@ -13707,8 +14317,38 @@
               }
             }
           },
+          "404": {
+            "description": "The workspace has no part, rule or revision the change names",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "409": {
             "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The change itself is refused as stated (a bad id, a tagged text, an op the part's kind lacks)",
             "content": {
               "application/json": {
                 "schema": {
@@ -13747,7 +14387,1321 @@
               "minLength": 1
             }
           }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewBodyV1"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/parts/{id}/blocks/{block}": {
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The block is the workspace's text, a new revision; every brief is rewritten and re-sent to the sessions holding a ticket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartWrittenV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The workspace has no part of this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or the part moved since the preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused: a header or footer of a prose part, a body of a ruled one, tag lines in the text, or a problem it brings to a role's stack",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "block",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/BlockNameV1"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlockBodyV1"
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "delete": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The block reads the shipped text again (empty for a part the workspace made), a new revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartWrittenV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The workspace has no part of this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or the part moved since the preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused: a block the part's kind lacks, or a problem it brings to a role's stack",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "block",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/BlockNameV1"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmBodyV1"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/parts/{id}/rules": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The part's rules in the order a session reads them, switched-off ones in their place, each as a template and rendered; none for a prose part",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RulesV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The workspace has no part of this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         ]
+      },
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The rule is the workspace's own, a new revision; every brief is rewritten and re-sent to the sessions holding a ticket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartWrittenV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The workspace has no part of this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or the part moved since the preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused: a bad id, one the part has, empty or tagged text, a place after no rule of the part, a prose part, or a problem it brings to a role's stack (an id another part of the stack gives a rule, a value the stack does not fill)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewRuleBodyV1"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/parts/{id}/rules/{rule}": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The rule, as a template and rendered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The workspace has no part of this id, or the part no rule of this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The rule as patched, a new revision (a repo rule patched back to what ships drops the workspace's row); every brief is rewritten and re-sent to the sessions holding a ticket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartWrittenV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The workspace has no part of this id, or the part no rule of this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or the part moved since the preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused: empty or tagged text, the common prompt's identity rule switched off, a place after no rule of the part, or a problem it brings to a role's stack",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RulePatchBodyV1"
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "delete": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "A rule of the workspace's own is deleted; a repo rule's edit is dropped, its shipped text read again; a new revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartWrittenV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The workspace has no part of this id, or the part no rule of this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or the part moved since the preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused: a problem it brings to a role's stack",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmBodyV1"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/parts/{id}/fork": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "A copy of the shared part as the role reads it (`<id>-<role>`), the role's own, read in the part's place; the answer names the copy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartWrittenV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The workspace has no part of this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or the part moved since the preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused: the common prompt, a part already a role's own, a role that does not read it, a copy's id already taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForkBodyV1"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/parts/{id}/revisions": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "Every save of the part, oldest first, each as it reads over today's shipped text",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionsV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The workspace has no part of this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/parts/{id}/restore": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The part reads as revision `rev` did, saved as a new revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartWrittenV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The workspace has no part of this id, or the part no such revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or the part moved since the preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused: a problem it brings to a role's stack",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreBodyV1"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/parts/{id}/reset": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The shipped part reads as shipped, the workspace's layer emptied, saved as a new revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartWrittenV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The workspace has no part of this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or the part moved since the preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused: a part the workspace made has nothing shipped to reset to, or a problem it brings to a role's stack",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmBodyV1"
+              }
+            }
+          },
+          "required": true
+        }
       }
     },
     "/api/vigie/events": {
@@ -14300,6 +16254,40 @@
           }
         }
       },
+      "AssemblyExactV1": {
+        "type": "string",
+        "description": "How much of a session's system prompt an assembly is: overlord's part alone (omp's blocks come first)",
+        "enum": [
+          "overlordOnly"
+        ]
+      },
+      "AssemblyV1": {
+        "type": "object",
+        "description": "What a session of a role reads of overlord's prompt, rendered for a stand-in session named `Session` (the main\nsession as itself): the whole prompt file, and its pieces in order",
+        "required": [
+          "exact",
+          "role",
+          "text",
+          "parts"
+        ],
+        "properties": {
+          "exact": {
+            "$ref": "#/components/schemas/AssemblyExactV1"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Profile"
+          },
+          "text": {
+            "type": "string"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PartTextV1"
+            }
+          }
+        }
+      },
       "AuthenticationResponse": {
         "type": "object",
         "description": "`AuthenticationResponseJSON`, as far as the server reads it; `clientExtensionResults` may be missing, as in\n[`RegistrationResponse`].",
@@ -14415,6 +16403,105 @@
         "type": "string",
         "format": "binary",
         "description": "A file's bytes, typed by its media type."
+      },
+      "BlastRadiusV1": {
+        "type": "object",
+        "description": "What a write would do, nothing saved",
+        "required": [
+          "confirm",
+          "roles",
+          "sessions",
+          "problems"
+        ],
+        "properties": {
+          "confirm": {
+            "$ref": "#/components/schemas/ConfirmV1",
+            "description": "What the write restates"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoleReachV1"
+            },
+            "description": "The roles whose prompt changes"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/SessionsReachV1"
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProblemV1"
+            },
+            "description": "The problems the change brings"
+          }
+        }
+      },
+      "BlockBodyV1": {
+        "type": "object",
+        "description": "A block's new text",
+        "required": [
+          "text",
+          "confirm"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "confirm": {
+            "$ref": "#/components/schemas/ConfirmV1"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "BlockNameV1": {
+        "type": "string",
+        "description": "A block of a part a write names",
+        "enum": [
+          "header",
+          "footer",
+          "body"
+        ]
+      },
+      "BlockV1": {
+        "type": "object",
+        "description": "A part's header, footer or prose text",
+        "required": [
+          "template",
+          "text",
+          "repoTemplate",
+          "edited",
+          "baseMoved"
+        ],
+        "properties": {
+          "template": {
+            "type": "string",
+            "description": "The template a session reads, placeholders kept: what a write takes"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Rendered as a session of the first role reading the part reads it; null when it does not render"
+          },
+          "repoTemplate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The shipped template; null for a part the workspace made"
+          },
+          "edited": {
+            "type": "boolean"
+          },
+          "baseMoved": {
+            "type": "boolean"
+          }
+        }
       },
       "BulkBody": {
         "type": "object",
@@ -14824,6 +16911,44 @@
         },
         "additionalProperties": false
       },
+      "ConfirmBodyV1": {
+        "type": "object",
+        "description": "The confirm of a write that takes nothing else, and its note for History",
+        "required": [
+          "confirm"
+        ],
+        "properties": {
+          "confirm": {
+            "$ref": "#/components/schemas/ConfirmV1"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ConfirmV1": {
+        "type": "object",
+        "description": "What a write restates of its preview (`BlastRadiusV1.confirm`): the revision it edits over and the roles its change\nreaches. The write is refused 409 when either moved since",
+        "required": [
+          "revision",
+          "roles"
+        ],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "description": "The part's revision (its newest save, 0 before any), or the role stack's"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Profile"
+            },
+            "description": "The roles reading the part, or the one role whose stack it is"
+          }
+        },
+        "additionalProperties": false
+      },
       "Context": {
         "type": "object",
         "description": "How much of the model's context window a session fills, as its host reports it.",
@@ -15140,6 +17265,36 @@
           }
         }
       },
+      "EditRefV1": {
+        "type": "object",
+        "description": "What a write edits to change a piece",
+        "required": [
+          "part",
+          "block",
+          "rule"
+        ],
+        "properties": {
+          "part": {
+            "type": "string"
+          },
+          "block": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BlockNameV1"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rule": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "EndedPin": {
         "allOf": [
           {
@@ -15256,6 +17411,30 @@
         "enum": [
           "any"
         ]
+      },
+      "ExampleKindV1": {
+        "type": "string",
+        "enum": [
+          "pass",
+          "fail"
+        ]
+      },
+      "ExampleV1": {
+        "type": "object",
+        "description": "An example of a rule: the rule followed (`pass`) or broken (`fail`), as a template",
+        "required": [
+          "kind",
+          "text"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ExampleKindV1"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "FailedCheck": {
         "type": "object",
@@ -15805,6 +17984,48 @@
           }
         }
       },
+      "ForkBodyV1": {
+        "type": "object",
+        "description": "The role a shared part is forked for: it reads the copy, its own, in the part's place",
+        "required": [
+          "role",
+          "confirm"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Profile"
+          },
+          "confirm": {
+            "$ref": "#/components/schemas/ConfirmV1"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ForkedFromV1": {
+        "type": "object",
+        "description": "The shared part a role's own part was forked from",
+        "required": [
+          "part",
+          "revision",
+          "sourceMoved"
+        ],
+        "properties": {
+          "part": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "description": "The source's revision when it was forked"
+          },
+          "sourceMoved": {
+            "type": "boolean",
+            "description": "The source was saved since"
+          }
+        }
+      },
       "FrameBody": {
         "type": "object",
         "required": [
@@ -16217,6 +18438,50 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "IncludeV1": {
+        "type": "object",
+        "description": "One part of a role's stack, in reading order",
+        "required": [
+          "part",
+          "title",
+          "position",
+          "scope",
+          "kind",
+          "disabledRules",
+          "usedBy"
+        ],
+        "properties": {
+          "part": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "position": {
+            "type": "integer",
+            "description": "1 for the common prompt, which every stack reads first",
+            "minimum": 0
+          },
+          "scope": {
+            "$ref": "#/components/schemas/PartScopeV1"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PartKindV1"
+          },
+          "disabledRules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The part's rules this role does not read"
+          },
+          "usedBy": {
+            "type": "integer",
+            "description": "How many roles read the part",
+            "minimum": 0
           }
         }
       },
@@ -17820,6 +20085,81 @@
           }
         }
       },
+      "NewPartBodyV1": {
+        "type": "object",
+        "description": "A new shared part: empty, or promoted from another part's rules or block (`from`, which takes `confirm`: the\nsource part's)",
+        "required": [
+          "id",
+          "title",
+          "roles"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PartKindV1",
+            "description": "An empty part's kind; a promoted part is ruled"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PositionV1"
+            }
+          },
+          "from": {
+            "$ref": "#/components/schemas/PromoteFromV1"
+          },
+          "confirm": {
+            "$ref": "#/components/schemas/ConfirmV1"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewRuleBodyV1": {
+        "type": "object",
+        "description": "A rule the workspace adds to a ruled part",
+        "required": [
+          "id",
+          "text",
+          "confirm"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "description": "The body as a template, with no `<rule>` or `<example>` tag lines"
+          },
+          "examples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExampleV1"
+            }
+          },
+          "when": {
+            "$ref": "#/components/schemas/WhenV1"
+          },
+          "place": {
+            "$ref": "#/components/schemas/RulePlaceV1",
+            "description": "Absent: last, before the footer"
+          },
+          "confirm": {
+            "$ref": "#/components/schemas/ConfirmV1"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "NotJoined": {
         "type": "object",
         "description": "A session that has not joined, with the pane the db records.",
@@ -18019,6 +20359,462 @@
             "type": "object",
             "additionalProperties": {
               "$ref": "#/components/schemas/Term"
+            }
+          }
+        }
+      },
+      "PartChangeV1": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "block",
+              "text",
+              "op"
+            ],
+            "properties": {
+              "block": {
+                "$ref": "#/components/schemas/BlockNameV1"
+              },
+              "text": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "setBlock"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "block",
+              "op"
+            ],
+            "properties": {
+              "block": {
+                "$ref": "#/components/schemas/BlockNameV1"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "resetBlock"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "text",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "examples": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ExampleV1"
+                }
+              },
+              "when": {
+                "$ref": "#/components/schemas/WhenV1"
+              },
+              "place": {
+                "$ref": "#/components/schemas/RulePlaceV1"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "addRule"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "rule",
+              "op"
+            ],
+            "properties": {
+              "rule": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "examples": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ExampleV1"
+                }
+              },
+              "active": {
+                "type": "boolean"
+              },
+              "when": {
+                "$ref": "#/components/schemas/WhenV1"
+              },
+              "place": {
+                "$ref": "#/components/schemas/RulePlaceV1"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "editRule"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "rule",
+              "op"
+            ],
+            "properties": {
+              "rule": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "deleteRule"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "rev",
+              "op"
+            ],
+            "properties": {
+              "rev": {
+                "type": "integer"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "restore"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "type": "string",
+                "enum": [
+                  "reset"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "role",
+              "op"
+            ],
+            "properties": {
+              "role": {
+                "$ref": "#/components/schemas/Profile"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "fork"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "title",
+              "roles",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "rules": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "block": {
+                "$ref": "#/components/schemas/RuledBlockV1"
+              },
+              "roles": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PositionV1"
+                }
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "promote"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "type": "string",
+                "enum": [
+                  "delete"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One change of a part, unsaved, to preview: what each write route takes, but its confirm and note"
+      },
+      "PartKindV1": {
+        "type": "string",
+        "description": "A part's text: a header, rules and a footer; or one prose text",
+        "enum": [
+          "ruled",
+          "prose"
+        ]
+      },
+      "PartOwnerV1": {
+        "type": "string",
+        "description": "Who wrote a part: the binary ships it, or this workspace made it",
+        "enum": [
+          "repo",
+          "workspace"
+        ]
+      },
+      "PartScopeV1": {
+        "type": "string",
+        "description": "Who reads a part: every role that includes it, or one role alone",
+        "enum": [
+          "shared",
+          "local"
+        ]
+      },
+      "PartSummaryV1": {
+        "type": "object",
+        "description": "One part, without its text",
+        "required": [
+          "id",
+          "title",
+          "owner",
+          "scope",
+          "role",
+          "kind",
+          "usedBy",
+          "counts",
+          "lines",
+          "revision",
+          "edited",
+          "baseMoved",
+          "forkedFrom"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/PartOwnerV1"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/PartScopeV1"
+          },
+          "role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Profile",
+                "description": "The role a local part belongs to; null for a shared one"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PartKindV1"
+          },
+          "usedBy": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsedByV1"
+            }
+          },
+          "counts": {
+            "$ref": "#/components/schemas/RuleCountsV1"
+          },
+          "lines": {
+            "type": "integer",
+            "description": "Lines of its text: a prose part's, or a ruled part's header, rule bodies and footer",
+            "minimum": 0
+          },
+          "revision": {
+            "type": "integer",
+            "description": "Its newest save, 0 before any: what a write to it restates"
+          },
+          "edited": {
+            "type": "boolean",
+            "description": "The workspace changed it from what ships"
+          },
+          "baseMoved": {
+            "type": "boolean",
+            "description": "The shipped text changed under an edit of the workspace's"
+          },
+          "forkedFrom": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ForkedFromV1"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "PartTextV1": {
+        "type": "object",
+        "description": "One piece of a role's prompt, filled",
+        "required": [
+          "source",
+          "text",
+          "editable"
+        ],
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/SourceV1"
+          },
+          "text": {
+            "type": "string"
+          },
+          "editable": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EditRefV1",
+                "description": "Null for the fixed section"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "PartV1": {
+        "type": "object",
+        "description": "One part with its text: a ruled part's header, rules and footer, or a prose part's body",
+        "required": [
+          "part",
+          "header",
+          "footer",
+          "body",
+          "rules"
+        ],
+        "properties": {
+          "part": {
+            "$ref": "#/components/schemas/PartSummaryV1"
+          },
+          "header": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BlockV1"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "footer": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BlockV1"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "body": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BlockV1"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RuleV1"
+            }
+          }
+        }
+      },
+      "PartWrittenV1": {
+        "type": "object",
+        "description": "A part saved (a fork's or a promotion's new part, the part itself otherwise), and the briefs rewritten after it",
+        "required": [
+          "part",
+          "revision",
+          "briefs"
+        ],
+        "properties": {
+          "part": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "briefs": {
+            "$ref": "#/components/schemas/Rebriefed"
+          }
+        }
+      },
+      "PartsV1": {
+        "type": "object",
+        "required": [
+          "parts"
+        ],
+        "properties": {
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PartSummaryV1"
             }
           }
         }
@@ -19960,6 +22756,24 @@
           }
         }
       },
+      "PositionV1": {
+        "type": "object",
+        "description": "A role reading a new part, at its 1-based place in the role's stack (2 or more: the common prompt is first)",
+        "required": [
+          "role",
+          "position"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Profile"
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "PostponeBody": {
         "type": "object",
         "required": [
@@ -20091,6 +22905,49 @@
           "contact": {
             "type": "string",
             "description": "`OVERLORD_ADMIN_CONTACT`: a link to whoever hands out a Mimic address and key, when one is set."
+          }
+        }
+      },
+      "PreviewBodyV1": {
+        "type": "object",
+        "required": [
+          "change"
+        ],
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/PartChangeV1"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProblemKindV1": {
+        "type": "string",
+        "description": "What a problem breaks: a value the stack does not fill, a rule id given twice, a rule cited that the stack does not\nread (a warning), the stack's own shape, a template that does not render",
+        "enum": [
+          "placeholderMissing",
+          "idCollision",
+          "danglingRef",
+          "stack",
+          "template"
+        ]
+      },
+      "ProblemV1": {
+        "type": "object",
+        "description": "A problem a change brings to a role's stack: every kind but `danglingRef` refuses the write",
+        "required": [
+          "kind",
+          "role",
+          "detail"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ProblemKindV1"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Profile"
+          },
+          "detail": {
+            "type": "string"
           }
         }
       },
@@ -20303,6 +23160,28 @@
           "collecting",
           "no-reset"
         ]
+      },
+      "PromoteFromV1": {
+        "type": "object",
+        "description": "What a new shared part takes from a ruled part: rules, its header or its footer. A repo rule is copied and switched\noff in its part; a rule of the workspace's own moves",
+        "required": [
+          "part"
+        ],
+        "properties": {
+          "part": {
+            "type": "string"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "block": {
+            "$ref": "#/components/schemas/RuledBlockV1"
+          }
+        },
+        "additionalProperties": false
       },
       "PromptBlock": {
         "type": "object",
@@ -20631,13 +23510,14 @@
       },
       "Rebriefed": {
         "type": "object",
-        "description": "What rewriting every brief after a rule change did",
+        "description": "What rewriting every brief after a prompt change did. The change is saved either way: `error` names a rewrite that\nfailed, every session then owing the change (`pending`)",
         "required": [
           "changed",
           "rebriefed",
           "pending",
           "pane_gone",
-          "version"
+          "version",
+          "error"
         ],
         "properties": {
           "changed": {
@@ -20649,7 +23529,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Sessions holding a ticket, told now to re-read their brief"
+            "description": "Sessions told now to re-read their prompt: a session holding a ticket, a standing session, the main session"
           },
           "pending": {
             "type": "array",
@@ -20668,6 +23548,13 @@
           "version": {
             "type": "integer",
             "description": "The workspace's brief version after the rewrite"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the rewrite failed; null when it ran"
           }
         }
       },
@@ -21020,6 +23907,26 @@
           }
         }
       },
+      "RestoreBodyV1": {
+        "type": "object",
+        "description": "A revision to restore, as a new revision",
+        "required": [
+          "rev",
+          "confirm"
+        ],
+        "properties": {
+          "rev": {
+            "type": "integer"
+          },
+          "confirm": {
+            "$ref": "#/components/schemas/ConfirmV1"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "ReviewerSession": {
         "allOf": [
           {
@@ -21108,6 +24015,59 @@
         ],
         "description": "One reviewer of the pool."
       },
+      "RevisionV1": {
+        "type": "object",
+        "description": "One save of a part",
+        "required": [
+          "rev",
+          "by",
+          "note",
+          "ts",
+          "source"
+        ],
+        "properties": {
+          "rev": {
+            "type": "integer"
+          },
+          "by": {
+            "type": "string",
+            "description": "Who saved it: `user`, `migration`"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ts": {
+            "type": "number",
+            "description": "Epoch seconds"
+          },
+          "source": {
+            "type": "string",
+            "description": "The part as that revision reads over today's shipped text: a ruled part's TOML, a prose part's text"
+          }
+        }
+      },
+      "RevisionsV1": {
+        "type": "object",
+        "description": "Every save of a part, oldest first",
+        "required": [
+          "part",
+          "revisions"
+        ],
+        "properties": {
+          "part": {
+            "type": "string"
+          },
+          "revisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RevisionV1"
+            }
+          }
+        }
+      },
       "RevokeBody": {
         "type": "object",
         "required": [
@@ -21189,126 +24149,351 @@
           }
         }
       },
-      "Rule": {
+      "RoleReachV1": {
         "type": "object",
-        "description": "One session rule of the brief: the repo's, amended or added by this workspace",
+        "description": "How a role's prompt changes",
+        "required": [
+          "role",
+          "ruleDiff",
+          "textDiff"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Profile"
+          },
+          "ruleDiff": {
+            "$ref": "#/components/schemas/RuleDiffV1"
+          },
+          "textDiff": {
+            "type": "string",
+            "description": "A unified diff of the role's prompt, before then after"
+          }
+        }
+      },
+      "RoleV1": {
+        "type": "object",
+        "description": "A role, and the stack of parts its sessions read",
+        "required": [
+          "role",
+          "word",
+          "icon",
+          "stack",
+          "stackEdited",
+          "shippedStackMoved",
+          "revision",
+          "liveSessions"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Profile"
+          },
+          "word": {
+            "type": "string",
+            "description": "The workspace's word for a session of the role"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "stack": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IncludeV1"
+            }
+          },
+          "stackEdited": {
+            "type": "boolean",
+            "description": "The workspace set the stack; false: the shipped one"
+          },
+          "shippedStackMoved": {
+            "type": "boolean",
+            "description": "The shipped stack changed since the workspace set its own"
+          },
+          "revision": {
+            "type": "integer",
+            "description": "The stack's revision: what a write to it restates"
+          },
+          "liveSessions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The sessions of the role, retired ones left out"
+          }
+        }
+      },
+      "RolesV1": {
+        "type": "object",
+        "required": [
+          "roles"
+        ],
+        "properties": {
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoleV1"
+            }
+          }
+        }
+      },
+      "RuleCountsV1": {
+        "type": "object",
+        "description": "How many rules a ruled part has; zeros for a prose part",
+        "required": [
+          "total",
+          "active",
+          "workspace",
+          "off",
+          "withExamplePair",
+          "generated"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "active": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "workspace": {
+            "type": "integer",
+            "description": "The workspace's own rules",
+            "minimum": 0
+          },
+          "off": {
+            "type": "integer",
+            "description": "Switched off in the part",
+            "minimum": 0
+          },
+          "withExamplePair": {
+            "type": "integer",
+            "description": "With at least one pass and one fail example",
+            "minimum": 0
+          },
+          "generated": {
+            "type": "integer",
+            "description": "Written by overlord, not editable",
+            "minimum": 0
+          }
+        }
+      },
+      "RuleDiffV1": {
+        "type": "object",
+        "description": "The rule ids that differ, each list sorted",
+        "required": [
+          "added",
+          "changed",
+          "removed"
+        ],
+        "properties": {
+          "added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "changed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "RuleOriginV1": {
+        "type": "string",
+        "description": "Who wrote a rule",
+        "enum": [
+          "repo",
+          "workspace"
+        ]
+      },
+      "RulePatchBodyV1": {
+        "type": "object",
+        "description": "What an edit of one rule changes; an absent field keeps it",
+        "required": [
+          "confirm"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "examples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExampleV1"
+            }
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "when": {
+            "$ref": "#/components/schemas/WhenV1"
+          },
+          "place": {
+            "$ref": "#/components/schemas/RulePlaceV1"
+          },
+          "confirm": {
+            "$ref": "#/components/schemas/ConfirmV1"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RulePlaceV1": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "at"
+            ],
+            "properties": {
+              "at": {
+                "type": "string",
+                "enum": [
+                  "shipped"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "at"
+            ],
+            "properties": {
+              "at": {
+                "type": "string",
+                "enum": [
+                  "first"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "rule",
+              "at"
+            ],
+            "properties": {
+              "rule": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string",
+                "enum": [
+                  "after"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Where a rule is read among its part's rules: a repo rule's shipped place (a workspace rule's: last, before the\nfooter), first, or right after another rule"
+      },
+      "RuleV1": {
+        "type": "object",
+        "description": "One rule of a ruled part, a switched-off one included",
         "required": [
           "id",
-          "prompt",
-          "file",
-          "added",
-          "amended",
-          "base_moved",
-          "text",
+          "part",
+          "origin",
           "template",
-          "repo"
+          "text",
+          "repoTemplate",
+          "edited",
+          "baseMoved",
+          "active",
+          "when",
+          "examples",
+          "place"
         ],
         "properties": {
           "id": {
             "type": "string",
             "description": "The rule's id, as `<rule id=\"…\">` writes it"
           },
-          "prompt": {
-            "type": "string",
-            "description": "The prompt whose rule it is, as Settings → Prompts names it"
+          "part": {
+            "type": "string"
           },
-          "file": {
-            "type": "string",
-            "description": "The template file the rule lives in"
-          },
-          "added": {
-            "type": "boolean",
-            "description": "This workspace added the rule: the repo has none of this id"
-          },
-          "amended": {
-            "type": "boolean",
-            "description": "This workspace's text replaces the repo's"
-          },
-          "base_moved": {
-            "type": "boolean",
-            "description": "The repo's text changed since the amendment was set over it"
-          },
-          "text": {
-            "type": "string",
-            "description": "The text a session reads, rendered with this workspace's values (the session a stand-in named `Agent`)"
+          "origin": {
+            "$ref": "#/components/schemas/RuleOriginV1"
           },
           "template": {
             "type": "string",
-            "description": "The template a session reads, placeholders and `{% if %}` tags kept: the text a write takes"
+            "description": "The rule's body as a template, placeholders kept: what a write takes"
           },
-          "repo": {
+          "text": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The repo's template of the rule; null for a rule this workspace added"
-          }
-        }
-      },
-      "RuleBody": {
-        "type": "object",
-        "description": "A rule's new text for this workspace",
-        "required": [
-          "text"
-        ],
-        "properties": {
-          "text": {
-            "type": "string",
-            "description": "The rule's body as a template, with no `<rule>` tags",
-            "minLength": 1
+            "description": "The body rendered as a session of the first role reading the part reads it; null when it does not render"
           },
-          "new": {
+          "repoTemplate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The shipped body; null for a rule of the workspace's own"
+          },
+          "edited": {
             "type": "boolean",
-            "description": "Add a rule the repo lacks, before the brief's last rule; false amends a repo rule"
-          }
-        },
-        "additionalProperties": false
-      },
-      "RuleCleared": {
-        "type": "object",
-        "description": "A rule's amendment dropped, and the briefs rewritten after it",
-        "required": [
-          "cleared",
-          "briefs"
-        ],
-        "properties": {
-          "cleared": {
+            "description": "The workspace changed the rule (text, examples, flag, place, switch) or wrote it"
+          },
+          "baseMoved": {
             "type": "boolean",
-            "description": "There was an amendment to drop"
+            "description": "The shipped body changed since the workspace's text was set over it"
           },
-          "briefs": {
-            "$ref": "#/components/schemas/Rebriefed"
+          "active": {
+            "type": "boolean"
+          },
+          "when": {
+            "$ref": "#/components/schemas/WhenV1"
+          },
+          "examples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExampleV1"
+            }
+          },
+          "place": {
+            "$ref": "#/components/schemas/RulePlaceV1"
           }
         }
       },
-      "RuleWritten": {
-        "type": "object",
-        "description": "A rule set for this workspace, and the briefs rewritten after it",
-        "required": [
-          "rule",
-          "briefs"
-        ],
-        "properties": {
-          "rule": {
-            "$ref": "#/components/schemas/Rule"
-          },
-          "briefs": {
-            "$ref": "#/components/schemas/Rebriefed"
-          }
-        }
+      "RuledBlockV1": {
+        "type": "string",
+        "description": "A ruled part's block",
+        "enum": [
+          "header",
+          "footer"
+        ]
       },
-      "Rules": {
+      "RulesV1": {
         "type": "object",
-        "description": "Every session rule of the brief, in the order a session reads them",
+        "description": "The rules of a part, in reading order",
         "required": [
+          "part",
           "rules",
           "version"
         ],
         "properties": {
+          "part": {
+            "type": "string"
+          },
           "rules": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Rule"
+              "$ref": "#/components/schemas/RuleV1"
             }
           },
           "version": {
@@ -22086,6 +25271,46 @@
               "null"
             ],
             "description": "The slug of its first open ticket."
+          }
+        }
+      },
+      "SessionsReachV1": {
+        "type": "object",
+        "description": "Who a change reaches, as of now (from the database, no pane asked)",
+        "required": [
+          "toldNow",
+          "nextDispatch",
+          "nextStart",
+          "paneGone"
+        ],
+        "properties": {
+          "toldNow": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Told to re-read at once: a session holding a ticket, a standing session, the main session"
+          },
+          "nextDispatch": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Owed a re-read their next dispatch or nudge carries"
+          },
+          "nextStart": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every session of a reached role: its system prompt takes the change at its next start"
+          },
+          "paneGone": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Sessions with no pane recorded"
           }
         }
       },
@@ -23438,6 +26663,74 @@
         },
         "additionalProperties": false
       },
+      "SourceV1": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The fixed section: overlord's own text, never edited",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "overlordFixed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "part",
+              "block",
+              "kind"
+            ],
+            "properties": {
+              "part": {
+                "type": "string"
+              },
+              "block": {
+                "$ref": "#/components/schemas/BlockNameV1"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "overlordBlock"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "part",
+              "id",
+              "origin",
+              "kind"
+            ],
+            "properties": {
+              "part": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "origin": {
+                "$ref": "#/components/schemas/RuleOriginV1"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "overlordRule"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Where a piece of a prompt comes from"
+      },
       "SpanKind": {
         "type": "string",
         "description": "Where a span's text comes from: omp's `SystemPromptSourceKind` (schema 1), then Overlord's own.",
@@ -23488,6 +26781,86 @@
           },
           "home": {
             "type": "string"
+          }
+        }
+      },
+      "StackBodyV1": {
+        "type": "object",
+        "description": "A role's new stack, in reading order, the common prompt first",
+        "required": [
+          "includes",
+          "confirm"
+        ],
+        "properties": {
+          "includes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StackIncludeBodyV1"
+            }
+          },
+          "confirm": {
+            "$ref": "#/components/schemas/ConfirmV1"
+          }
+        },
+        "additionalProperties": false
+      },
+      "StackIncludeBodyV1": {
+        "type": "object",
+        "description": "One part of a stack as a write sets it",
+        "required": [
+          "part"
+        ],
+        "properties": {
+          "part": {
+            "type": "string",
+            "minLength": 1
+          },
+          "disabledRules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The part's rules this role does not read"
+          }
+        },
+        "additionalProperties": false
+      },
+      "StackPreviewBodyV1": {
+        "type": "object",
+        "description": "A stack to preview; null: back to the shipped one",
+        "required": [
+          "includes"
+        ],
+        "properties": {
+          "includes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/StackIncludeBodyV1"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "StackWrittenV1": {
+        "type": "object",
+        "description": "A role's stack saved, and the briefs rewritten after it",
+        "required": [
+          "role",
+          "revision",
+          "briefs"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Profile"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "briefs": {
+            "$ref": "#/components/schemas/Rebriefed"
           }
         }
       },
@@ -26134,6 +29507,31 @@
           }
         }
       },
+      "UsedByV1": {
+        "type": "object",
+        "description": "A role reading a part",
+        "required": [
+          "role",
+          "position",
+          "disabledRules"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Profile"
+          },
+          "position": {
+            "type": "integer",
+            "description": "Its place in the role's stack, 1 for the first",
+            "minimum": 0
+          },
+          "disabledRules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "ValueBody": {
         "type": "object",
         "required": [
@@ -26474,6 +29872,14 @@
           }
         ],
         "description": "Shown only while row `id`'s value is `is`, or is not `isNot`."
+      },
+      "WhenV1": {
+        "type": "string",
+        "description": "Read always, or only while the user has not given their name",
+        "enum": [
+          "always",
+          "userUnnamed"
+        ]
       },
       "Window": {
         "type": "object",
