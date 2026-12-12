@@ -541,6 +541,9 @@ mod tests {
         let rules = repo_rules().unwrap();
         assert_eq!(rules["merge"].file, "worker.toml");
         assert_eq!(rules["memory"].file, "worker.toml");
-        assert!(rules.len() > 12);
+        assert!(
+            !rules.contains_key("gate"),
+            "a rule of a shared part (Delivery basics) is not the worker's to amend"
+        );
     }
 }

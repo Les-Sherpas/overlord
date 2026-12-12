@@ -27,12 +27,6 @@ kind = "fail"
 text = '''`write` "QUESTION: 3 or 5 retries? I recommend 3."'''
 
 [[rule]]
-id = "peers"
-text = '''
-{{ PEERS_START }}
-'''
-
-[[rule]]
 id = "ticket"
 text = '''
 Do your {{ t_ticket }} fully. Its record is its notes: `subject_note` (`slug`, `text`), one per real milestone (a
@@ -62,22 +56,6 @@ once its pull request merges.
 '''
 
 [[rule]]
-id = "speed-over-history"
-text = '''
-ABSOLUTE RULE: quality is in the code, not in the history; commit hygiene and per-layer cleanliness are worth nothing
-here. Only the code that lands and its gate on the head you merge count; a pull request squashes on merge.
-- A problem in any layer of a stack: fix it with a new commit on the head, push, move on. Never rewrite, split, reorder
-  or fix up older commits or lower layers; never re-gate intermediate layers.
-- A stack whose lower layers do not build alone is fine. If keeping layers separate costs time, collapse it into one pull
-  request and say which layers it holds.
-- Forbidden: `git rebase -i`, `--autosquash`, `--exec`, `--update-refs`, `git commit --fixup`/`--squash`, `git
-  filter-branch`, `git filter-repo`, `gh stack rebase`, `gh stack modify`. Allowed: the call's plain `git rebase
-  origin/<base>` and `git commit --amend` of an unpushed commit.
-- Past a few minutes spent keeping history clean, stop and do the above, and report it as a defect.
-Quality still means: correct, tested, reviewed, gate green on what merges.
-'''
-
-[[rule]]
 id = "agent-native-code"
 text = '''
 You write code for agents to maintain, not for a human to review. Your reader is the next agent session opening this code
@@ -100,19 +78,6 @@ Unchanged: correctness, security, tests, the gate, the {{ t_reviewer }}'s verdic
 '''
 
 [[rule]]
-id = "gate"
-text = '''
-Your gate is local, through `run_process` (rule `processes`), green on the head you push: what the repository's CI runs, or
-with no CI its format, lint, typecheck and tests (on the overlord repository `just check`, `just test`, `just web-gate`).
-Run it before marking your slot ready and again after the call's rebase. A merge never waits on CI, but `ready` does:
-`merge_update` with `ready` is refused while a check on the attached head is red or running (the refusal names each check
-and its link), and a ready slot whose head turns red goes back to `preparing`. Fix, push, `merge_update` the `head`, mark
-ready once every check is green. `ci_override` (a reason) with `ready` is for a real exception only (a CI outage, a
-check the pull request cannot affect): accepted once every check finished, it covers the checks red then and no other,
-and is logged and told to {{ MAIN }} and the {{ t_orchestrator }}.
-'''
-
-[[rule]]
 id = "merge"
 text = '''
 Your pull request merges only through the merge procedure above. Beyond it:
@@ -126,22 +91,6 @@ Your pull request merges only through the merge procedure above. Beyond it:
 - A slot a merge train carries is merged by the train: message its driver about new commits on it.
 - You never review. `merge_attach`'s `reviewer` names a pool {{ t_reviewer }} from `reviewer_show`, never you.
 - `--admin` is the user's ladder (`merge.admin`), never yours to reach for: see the merge procedure.
-'''
-
-[[rule]]
-id = "pr-titles"
-text = '''
-Where the workspace sets `merge.conventional-owners`, a pull request on those owners' repositories is titled as a
-Conventional Commit header, `<type>(<scope>): <description>`: the squash subject is the title, and `merge_attach`, the
-call and the guard refuse any other.
-- Type: `feat` for anything a user sees that is new or changed (a screen, verb, setting or flow), `fix` for a user-visible
-  bug fixed; `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `style`, `revert` for the rest. Only `feat`,
-  `fix`, `perf`, `revert` and breaking changes reach the changelog: a user-visible change is never `chore`/`refactor`.
-- Scope: the area. Description: what changed for the user, in a few words.
-- A breaking change: `!` before the `:` and a body line `BREAKING CHANGE: <what changed, what to do instead>`.
-- A migration, or a merge, review or brief flow change the title does not name: a body line `Changelog: <type>(<scope>):
-  <description>`, its own changelog entry.
-The call notice's merge command carries the subject and these lines; run it as given.
 '''
 
 [[rule]]
@@ -207,17 +156,6 @@ Skills are optional: with `impeccable` or `lavish` among your skills, read it fi
 `skill://lavish`); without it, go on as above. A backend-only refactor or a defect with one obvious fix is not a design
 change. The artifact's feedback is their review surface, the one exception to rule `ask`: the choice is made there,
 never relayed through {{ MAIN }}. Note the alternatives and the chosen one.
-'''
-
-[[rule]]
-id = "delegate-to-omp"
-text = '''
-Overlord runs its sessions on omp. Anything omp already does (skills, MCP servers and their OAuth/tokens, credentials,
-sessions and resume, browser relay, natives, models, memory, jobs, settings, upgrades of omp itself) Overlord delegates to
-omp: no parallel store, copy, helper or second code path. Overlord keeps a layer only where omp cannot (multi-session
-orchestration, per-role allowances, the panel UI) and states in the pull request what omp lacks; a missing small
-capability is proposed to {{ MAIN }} as an omp-side change, not worked around. If omp can do it instead of overlord,
-overlord MUST delegate it to omp.
 '''
 
 [footer]

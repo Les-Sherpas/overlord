@@ -113,10 +113,9 @@ fn a_template_override_must_keep_its_required_placeholders_and_read_only_known_o
     )
     .unwrap_err();
     assert!(e.message().contains("{{ KEY }}"), "{}", e.message());
-    assert!(e.message().contains("{{ PEERS_START }}"), "{}", e.message());
     assert!(e.message().contains("{{ MAIN }}"), "{}", e.message());
 
-    let unknown = header("{{ KEY }} {{ MAIN }} {{ PEERS_START }} {{ nope }}");
+    let unknown = header("{{ KEY }} {{ MAIN }} {{ nope }}");
     let e = prompts::set(&db, KEY, "reviewer", &unknown, T0).unwrap_err();
     assert!(e.message().contains("nope"), "{}", e.message());
 
@@ -405,7 +404,7 @@ fn the_verbs_show_the_override_over_the_default_and_only_the_user_writes() {
         .iter()
         .find(|p| p["id"] == "worker")
         .unwrap();
-    assert_eq!(worker["rules"]["total"], 15);
+    assert_eq!(worker["rules"]["total"], 10);
     assert_eq!(worker["rules"]["withExamplePair"], 1);
 
     let (code, out, err) = cli.run(

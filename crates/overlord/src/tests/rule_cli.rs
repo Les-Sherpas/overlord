@@ -696,15 +696,16 @@ fn list_and_show_read_the_briefs_rules() {
         merge,
         json!({ "added": false, "amended": false, "base_moved": false, "file": "worker.toml", "id": "merge" })
     );
-    let raw = c.run(MAIN, "show", &["--id", "peers", "--raw"]).json();
+    let raw = c.run(MAIN, "show", &["--id", "ask", "--raw"]).json();
     assert!(
-        raw["text"].as_str().unwrap().contains("{{ PEERS_START }}"),
+        raw["text"].as_str().unwrap().contains("{{ t_ticket }}"),
         "{raw}"
     );
     assert_eq!(raw["raw"], json!(true));
-    let shown = c.run(MAIN, "show", &["--id", "peers"]).json();
+    let shown = c.run(MAIN, "show", &["--id", "ask"]).json();
+    let shown = shown["text"].as_str().unwrap();
     assert!(
-        shown["text"].as_str().unwrap().contains("You are Agent"),
+        shown.contains("ABSOLUTE RULE") && !shown.contains("{{"),
         "{shown}"
     );
     let missing = c.run(MAIN, "show", &["--id", "nope"]);

@@ -1296,7 +1296,7 @@ async fn rule_delete(
     params(("id" = String, Path, min_length = 1), Project),
     request_body(content = schema::ForkBodyV1),
     responses(
-        (status = 200, description = "A copy of the shared part as the role reads it (`<id>-<role>`), the role's own, read in the part's place; the answer names the copy", body = schema::PartWrittenV1),
+        (status = 200, description = "A copy of the shared part as the role reads it (`<id>-<role>`), the role's own, read right before its own parts (in the part's place when the part was read there); the answer names the copy", body = schema::PartWrittenV1),
         (status = 400, description = "The body, the path or the query does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),

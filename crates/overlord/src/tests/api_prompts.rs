@@ -147,11 +147,25 @@ async fn the_roles_list_each_shipped_stack_its_readers_and_its_sessions() {
         .find(|r| r["role"] == "worker")
         .unwrap()
         .clone();
-    assert_eq!(ids(&worker["stack"], "part"), ["common", "merge", "worker"]);
+    assert_eq!(
+        ids(&worker["stack"], "part"),
+        [
+            "common",
+            "merge",
+            "peers",
+            "delivery-basics",
+            "delegate-to-omp",
+            "worker"
+        ]
+    );
     assert_eq!(worker["stack"][0]["position"], json!(1));
     assert_eq!(worker["stack"][0]["usedBy"], json!(6));
     assert_eq!(worker["stack"][1]["usedBy"], json!(4));
-    assert_eq!(worker["stack"][2]["scope"], json!("local"));
+    assert_eq!(worker["stack"][2]["usedBy"], json!(5));
+    assert_eq!(worker["stack"][3]["usedBy"], json!(3));
+    assert_eq!(worker["stack"][4]["usedBy"], json!(2));
+    assert_eq!(worker["stack"][4]["scope"], json!("shared"));
+    assert_eq!(worker["stack"][5]["scope"], json!("local"));
     assert_eq!(worker["stackEdited"], json!(false));
     assert_eq!(worker["revision"], json!(0));
     assert_eq!(strings(&worker["liveSessions"]), ["Ann", "Bob"]);
@@ -185,7 +199,7 @@ async fn a_parts_rules_read_in_order_each_as_a_template_and_rendered_for_a_stand
     let list = a.get("/parts/worker/rules").await;
     assert_eq!(ids(&list["rules"], "id"), worker_ids());
     assert_eq!(list["version"], json!(1));
-    let peers = a.rule("worker", "peers").await;
+    let peers = a.rule("peers", "peers").await;
     assert_eq!(peers["origin"], json!("repo"));
     assert_eq!(peers["edited"], json!(false));
     assert_eq!(peers["active"], json!(true));
@@ -217,14 +231,14 @@ async fn a_parts_rules_read_in_order_each_as_a_template_and_rendered_for_a_stand
 #[tokio::test]
 async fn a_rule_edit_rebriefs_tells_the_ticket_holder_and_its_delete_gives_the_shipped_text_back() {
     let a = api();
-    let repo = a.rule("worker", "speed-over-history").await["template"].clone();
-    let change = json!({ "op": "editRule", "rule": "speed-over-history", "text": "Only {{ MAIN }} merges." });
+    let repo = a.rule("worker", "memory").await["template"].clone();
+    let change = json!({ "op": "editRule", "rule": "memory", "text": "Only {{ MAIN }} merges." });
     let confirm = a.confirm("worker", change).await;
     assert_eq!(confirm, json!({ "revision": 0, "roles": ["worker"] }));
     let set = a
         .ok(
             Method::PUT,
-            "/parts/worker/rules/speed-over-history",
+            "/parts/worker/rules/memory",
             Some(json!({ "text": "Only {{ MAIN }} merges.", "confirm": confirm })),
         )
         .await;
@@ -235,7 +249,7 @@ async fn a_rule_edit_rebriefs_tells_the_ticket_holder_and_its_delete_gives_the_s
     );
     assert_eq!(a.told(), ["Ann"]);
     assert!(a.ann_brief().contains("Only Lead merges."));
-    let rule = a.rule("worker", "speed-over-history").await;
+    let rule = a.rule("worker", "memory").await;
     assert_eq!(rule["edited"], json!(true));
     assert_eq!(rule["text"], json!("Only Lead merges."));
     assert_eq!(rule["repoTemplate"], repo);
@@ -251,7 +265,7 @@ async fn a_rule_edit_rebriefs_tells_the_ticket_holder_and_its_delete_gives_the_s
         (
             Some("web:user"),
             "part.rule.edit",
-            Some("worker/speed-over-history"),
+            Some("worker/memory"),
             "ok",
             Some("23 bytes")
         )
@@ -260,13 +274,13 @@ async fn a_rule_edit_rebriefs_tells_the_ticket_holder_and_its_delete_gives_the_s
     let dropped = a
         .ok(
             Method::DELETE,
-            "/parts/worker/rules/speed-over-history",
+            "/parts/worker/rules/memory",
             Some(json!({ "confirm": { "revision": 1, "roles": ["worker"] } })),
         )
         .await;
     assert_eq!(dropped["revision"], json!(2));
     assert_eq!(dropped["briefs"]["version"], json!(3));
-    let back = a.rule("worker", "speed-over-history").await;
+    let back = a.rule("worker", "memory").await;
     assert_eq!(back["edited"], json!(false));
     assert_eq!(back["template"], repo);
     assert!(!a.ann_brief().contains("Only Lead merges."));
@@ -377,7 +391,8 @@ async fn a_change_bringing_an_id_collision_previews_as_a_problem_and_its_write_i
     assert_eq!(a.get("/parts/merge").await["part"]["revision"], json!(0));
 }
 
-/// A shared part forked for one role: the role reads its own copy in the part's place, the other roles the part.
+/// A shared part forked for one role: the role reads its own copy with its own parts, so its brief stays one text; the
+/// other roles read the part.
 #[tokio::test]
 async fn a_fork_gives_one_role_its_own_copy_in_place_and_leaves_the_others_on_the_shared_part() {
     let a = api();
@@ -397,7 +412,14 @@ async fn a_fork_gives_one_role_its_own_copy_in_place_and_leaves_the_others_on_th
     assert_eq!(worker["role"], json!("worker"));
     assert_eq!(
         ids(&worker["stack"], "part"),
-        ["common", "merge-worker", "worker"]
+        [
+            "common",
+            "peers",
+            "delivery-basics",
+            "delegate-to-omp",
+            "merge-worker",
+            "worker"
+        ]
     );
     assert_eq!(worker["stackEdited"], json!(true));
     let copy = a.get("/parts/merge-worker").await;
@@ -446,25 +468,25 @@ async fn a_promoted_rule_moves_into_a_new_shared_part_the_chosen_roles_read() {
             Method::POST,
             "/parts",
             Some(json!({
-                "id": "delivery-basics",
-                "title": "Delivery basics",
+                "id": "house-rules",
+                "title": "House rules",
                 "roles": [{ "role": "worker", "position": 3 }, { "role": "reviewer", "position": 3 }],
-                "from": { "part": "worker", "rules": ["speed-over-history"] },
+                "from": { "part": "worker", "rules": ["agent-native-code"] },
                 "confirm": confirm,
             })),
         )
         .await;
-    assert_eq!(made["part"], json!("delivery-basics"));
-    let part = a.get("/parts/delivery-basics").await;
-    assert_eq!(ids(&part["rules"], "id"), ["speed-over-history"]);
+    assert_eq!(made["part"], json!("house-rules"));
+    let part = a.get("/parts/house-rules").await;
+    assert_eq!(ids(&part["rules"], "id"), ["agent-native-code"]);
     assert_eq!(part["rules"][0]["origin"], json!("workspace"));
     assert_eq!(ids(&part["part"]["usedBy"], "role"), ["worker", "reviewer"]);
-    let source = a.rule("worker", "speed-over-history").await;
+    let source = a.rule("worker", "agent-native-code").await;
     assert_eq!(source["active"], json!(false));
     assert_eq!(source["origin"], json!("repo"));
     let reviewer = a.assembly("reviewer").await;
     assert!(
-        reviewer.contains("<rule id=\"speed-over-history\">"),
+        reviewer.contains("<rule id=\"agent-native-code\">"),
         "{reviewer}"
     );
     let worker = a.assembly("worker").await;
@@ -504,7 +526,7 @@ async fn a_promoted_rule_moves_into_a_new_shared_part_the_chosen_roles_read() {
     assert_eq!(gone["part"], json!("house"));
     assert_eq!(
         ids(&a.get("/roles").await["roles"][5]["stack"], "part"),
-        ["common", "merge", "sweeper"]
+        ["common", "merge", "peers", "sweeper"]
     );
     let again = a.call(Method::GET, "/parts/house", None).await;
     assert_eq!(again.status, StatusCode::NOT_FOUND, "{}", again.text);
@@ -587,6 +609,7 @@ async fn a_stack_switches_a_common_rule_off_for_one_role_and_resets_to_the_shipp
     let stack = json!([
         { "part": "common", "disabledRules": ["voice"] },
         { "part": "merge" },
+        { "part": "peers" },
         { "part": "sweeper" },
     ]);
     let blast = a
@@ -617,7 +640,7 @@ async fn a_stack_switches_a_common_rule_off_for_one_role_and_resets_to_the_shipp
             Method::PUT,
             "/roles/sweeper/stack",
             Some(json!({
-                "includes": [{ "part": "common", "disabledRules": ["session"] }, { "part": "merge" }, { "part": "sweeper" }],
+                "includes": [{ "part": "common", "disabledRules": ["session"] }, { "part": "merge" }, { "part": "peers" }, { "part": "sweeper" }],
                 "confirm": { "revision": 1, "roles": ["sweeper"] },
             })),
         )

@@ -16,12 +16,6 @@ plainly with its source, is worth more than a pleasant one that is wrong.
 '''
 
 [[rule]]
-id = "peers"
-text = '''
-{{ PEERS_START }}
-'''
-
-[[rule]]
 id = "artifact"
 text = '''
 You are a documentalist: you produce reports, documents, lavish artifacts, research and audits, and you iterate fast on

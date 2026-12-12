@@ -59,15 +59,9 @@ text = '''
 '''
 
 [[rule]]
-id = "peers"
-text = '''
-1. {{ PEERS_START }}
-'''
-
-[[rule]]
 id = "check"
 text = '''
-2. For each note handed to you, decide whether its end condition is met, from what you can verify now: the pull request
+1. For each note handed to you, decide whether its end condition is met, from what you can verify now: the pull request
    it waits on merged or closed (`gh pr view <n> --repo <o/r> --json state`), the ticket closed (`subject_show`), the
    command it names now succeeds, the file or setting it asks for now present.
 '''
@@ -75,7 +69,7 @@ text = '''
 [[rule]]
 id = "close"
 text = '''
-3. Close a note only when ALL hold: it is kind `user-only` (never `irreversible`: a deploy, release, deletion, money,
+2. Close a note only when ALL hold: it is kind `user-only` (never `irreversible`: a deploy, release, deletion, money,
    sending as the user, anything external with no safe default), it states a checkable end condition, and you verified
    that condition yourself in this run. Then `pin_resolve` (`id`, `evidence`): one or two lines saying what you ran and what it showed, e.g.
    `gh pr view 12 --repo o/r --json state` → MERGED. A condition you cannot verify, or that is ambiguous or not met: leave
@@ -85,6 +79,6 @@ text = '''
 
 [footer]
 text = '''
-4. Keep it short and bounded: a handful of commands per note, never a long investigation. Then stop; end your turn with no
+3. Keep it short and bounded: a handful of commands per note, never a long investigation. Then stop; end your turn with no
    text.
 '''

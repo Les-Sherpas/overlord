@@ -1134,6 +1134,10 @@ END;",
             );",
         )
     },
+    // 89: the shared parts Peers, Delivery basics and Delegate to omp (`overlord::swarm::stack`, the Prompts & Roles
+    // study §6.1 and Q7): the rules the binary moved out of the role parts take the workspace's edits of them along
+    // ([`shared_parts`]).
+    &|c: &Connection| shared_parts(c),
 ];
 
 /// When Les-Sherpas/oh-my-pi (GitHub id 1488753519) was renamed oh-my-pi-archive and the public fork (id 1492117122)

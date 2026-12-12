@@ -1,8 +1,9 @@
-//! Every role's prompt as the stack renderer builds it reads byte for byte what it read before parts: the fixed section,
-//! the common prompt, the merge procedure but for the main session and a documentalist, then the role's brief. The
-//! reference is the assembly the renderer replaced, kept here as the specification: each prompt the override's text or
-//! the shipped one, the worker's amendments applied over it, rendered and joined as before. It runs on a fresh
-//! workspace and on one migrated (step 87) from overrides and amendments of every kind the old tables could hold.
+//! Every role's prompt as the stack renderer builds it reads byte for byte the plain assembly of its shipped stack: the
+//! fixed section, each shared part of the stack, then the role's brief. The reference is that assembly written out
+//! here as the specification: each prompt the override's text or the shipped one, the worker's amendments applied over
+//! it, rendered and joined one line apart. It runs on a fresh workspace and on one migrated (steps 87 and 89) from
+//! overrides and amendments of every kind the old tables could hold; step 89 took the peers line out of an override's
+//! text, since the shared part Peers places it.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -22,7 +23,7 @@ use crate::store::workspaces::{WorkspaceFields, init_workspace, workspace_label}
 use crate::swarm::brief::{FixedSection, PromptFields, fixed_section, prompt_values};
 use crate::swarm::brief_notice::brief_version;
 use crate::swarm::launch::{render_brief, render_session_prompt};
-use crate::swarm::parts::revisions;
+use crate::swarm::parts::{load_layer, revisions, save_layer};
 use crate::vocab::{USER_UNNAMED, vocabulary};
 
 const KEY: &str = "/test/stacks";
@@ -57,7 +58,7 @@ impl Before {
     }
 }
 
-/// A workspace whose db holds `before` in the tables step 87 reads, then runs step 87 on it.
+/// A workspace whose db holds `before` in the tables step 87 reads, then runs step 87 and step 89 on it.
 fn migrated(before: &Before) -> Db {
     let db = testdb();
     init_workspace(&db, KEY, MAIN, 0.0, &WorkspaceFields::default()).unwrap();
@@ -86,16 +87,63 @@ fn migrated(before: &Before) -> Db {
         .unwrap();
     }
     (MIGRATIONS[86])(c).unwrap();
+    (MIGRATIONS[88])(c).unwrap();
     db
 }
 
-/// The prompt ids the old assembly read for a session, in order.
+/// The prompt ids a session's prompt reads, in order: the shared ones, then its role's own.
 fn old_parts(role: Profile) -> Vec<&'static str> {
     match role {
-        Profile::Lead => vec!["common", "lead-system", LEAD_PERSONALITY_PROMPT_ID],
-        Profile::Documentalist => vec!["common", "documentalist"],
-        _ => vec!["common", "merge", role.prompt_id()],
+        Profile::Lead => vec![
+            "common",
+            "delegate-to-omp",
+            "lead-system",
+            LEAD_PERSONALITY_PROMPT_ID,
+        ],
+        Profile::Worker => vec![
+            "common",
+            "merge",
+            "peers",
+            "delivery-basics",
+            "delegate-to-omp",
+            "worker",
+        ],
+        Profile::Documentalist => vec!["common", "peers", "documentalist"],
+        Profile::Reviewer | Profile::Orchestrator => vec![
+            "common",
+            "merge",
+            "peers",
+            "delivery-basics",
+            role.prompt_id(),
+        ],
+        Profile::Sweeper => vec!["common", "merge", "peers", "sweeper"],
     }
+}
+
+/// Whether part `id` is `role`'s own: its brief holds it.
+fn own_of(role: Profile, id: &str) -> bool {
+    match role {
+        Profile::Lead => id == "lead-system" || id == LEAD_PERSONALITY_PROMPT_ID,
+        _ => id == role.prompt_id(),
+    }
+}
+
+/// A role prompt's override as step 89 left it: a line that is only the peers placeholder taken out.
+fn without_peers_line(text: &str) -> String {
+    text.split('\n')
+        .filter(|l| {
+            let l = l.trim_end();
+            let rest = l.split_once(". ").map_or(l, |(n, rest)| {
+                if n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty() {
+                    rest
+                } else {
+                    l
+                }
+            });
+            rest != "{{ PEERS_START }}"
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// A ruled prompt rendered as before: its doc's template filled.
@@ -156,7 +204,7 @@ fn old_prompt(
         }
         Profile::Worker => old_ruled(&old_worker_doc(before), &own),
         _ => old_ruled(
-            &PromptDoc::parse(&before.text(role.prompt_id())).unwrap(),
+            &PromptDoc::parse(&without_peers_line(&before.text(role.prompt_id()))).unwrap(),
             &own,
         ),
     };
@@ -171,11 +219,8 @@ fn old_prompt(
         },
         version: brief_version(db, KEY).unwrap(),
     });
-    let mut text = format!(
-        "{fixed}\n{}",
-        old_ruled(&PromptDoc::parse(&before.text("common")).unwrap(), &head)
-    );
-    if parts.contains(&"merge") {
+    let mut text = fixed;
+    for id in parts.iter().filter(|id| !own_of(role, id)) {
         text.push('\n');
         text.push_str(&old_ruled(
             &PromptDoc::parse(&before.text("merge")).unwrap(),
@@ -331,7 +376,6 @@ fn every_role_reads_what_it_read_before_parts_after_its_overrides_and_amendments
     let db = migrated(&before);
     assert_same_for_every_role(&db, &before);
     for part in [
-        "orchestrator",
         "merge",
         "lead-system",
         "reviewer",

@@ -3260,7 +3260,7 @@ pub struct RestoreBodyV1 {
     pub note: Option<String>,
 }
 
-/// The role a shared part is forked for: it reads the copy, its own, in the part's place
+/// The role a shared part is forked for: it reads the copy, its own, right before its own parts
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ForkBodyV1 {
