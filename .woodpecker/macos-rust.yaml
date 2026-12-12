@@ -16,6 +16,7 @@ labels:
 when:
   - event: push
     branch: main
+  - event: manual
 
 steps:
   - name: tools
@@ -37,7 +38,7 @@ steps:
       RUSTFLAGS: -A linker_messages
     commands:
       - . .woodpecker/scripts/macos-env.sh
-      - cargo build --locked --workspace --all-targets
+      - cargo build --locked -p overlord-db --all-targets
 
   - name: cargo nextest
     image: bash
@@ -48,4 +49,4 @@ steps:
       RUSTFLAGS: -A linker_messages
     commands:
       - . .woodpecker/scripts/macos-env.sh
-      - cargo nextest run --locked --workspace
+      - cargo nextest run --locked -p overlord-db --no-capture -E 'test(three_files) | test(zz_diag)'

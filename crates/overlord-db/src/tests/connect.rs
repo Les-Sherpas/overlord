@@ -195,6 +195,42 @@ fn a_db_handle_holds_at_most_three_files_and_gives_them_all_back() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn zz_diag_fd_stat_on_macos() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+    let w = world();
+    eprintln!("dir {:?} canonical {:?}", w.dir.path(), w.dir.path().canonicalize());
+    let db = Db::open(&w.path, &w.env).unwrap();
+    let plain = File::open(&w.path).unwrap();
+    let fstat = plain.metadata().unwrap();
+    eprintln!("plain fd {} fstat dev {} ino {}", plain.as_raw_fd(), fstat.dev(), fstat.ino());
+    eprintln!(
+        "plain via /dev/fd: {:?}",
+        std::fs::metadata(format!("/dev/fd/{}", plain.as_raw_fd())).map(|m| (m.dev(), m.ino(), m.file_type()))
+    );
+    for entry in std::fs::read_dir(w.dir.path()).unwrap() {
+        let entry = entry.unwrap();
+        let m = entry.metadata().unwrap();
+        let s = std::fs::metadata(entry.path()).map(|m| (m.dev(), m.ino()));
+        eprintln!("dir entry {:?} lstat dev {} ino {} stat {:?}", entry.file_name(), m.dev(), m.ino(), s);
+    }
+    for entry in std::fs::read_dir("/dev/fd").unwrap() {
+        let entry = entry.unwrap();
+        let p = Path::new("/dev/fd").join(entry.file_name());
+        eprintln!(
+            "fd {:?}: stat {:?} lstat {:?} readlink {:?}",
+            entry.file_name(),
+            std::fs::metadata(&p).map(|m| (m.dev(), m.ino(), m.file_type())),
+            std::fs::symlink_metadata(&p).map(|m| (m.dev(), m.ino(), m.file_type())),
+            std::fs::read_link(&p)
+        );
+    }
+    drop(db);
+    panic!("diagnostic output above");
+}
+
 // ── only the installed overlord migrates the live db ─────────────────────────────────────────────────────────────
 
 const CHECKOUT_CODE: &str = "/Users/dev/code/perso/realm/src/core/db.ts";
