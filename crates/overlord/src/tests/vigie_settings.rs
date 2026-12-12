@@ -291,7 +291,8 @@ async fn a_vigie_row_in_a_section_overlord_does_not_know_is_still_refused() {
     assert!(
         misfit.text.contains(
             "Vigie answered what does not fit: unknown variant `Radar`, expected one of `Models`, `Roles`, \
-             `MCP servers`, `Skills`, `Plugins`, `Role access`, `MCP logins`, `Schedules`, `Capacity`, `Merge`, `Backup`, \
+             `MCP servers`, `Skills`, `Plugins`, `Marketplaces`, `Role access`, `MCP logins`, `Schedules`, `Capacity`, \
+             `Merge`, `Backup`, \
              `Secrets`, `Telemetry`, `Vocabulary`, `Upgrade`, `Janitor`, `Panel`, `Prompts`, `Vigie`, `Scouts`, \
              `Experimental`"
         ),
