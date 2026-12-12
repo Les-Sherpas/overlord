@@ -1072,8 +1072,8 @@ mod tests {
     use overlord_db::{Db, testdb};
 
     use super::{
-        By, Confirm, EditError, NewRule, PartOp, RulePatch, RuledBlock, part_confirm,
-        preview_part_op, preview_stack, run_part_op, run_stack_op, stack_confirm,
+        By, Confirm, Done, EditError, NewPart, NewRule, PartOp, RulePatch, RuledBlock, create_part,
+        part_confirm, preview_part_op, preview_stack, run_part_op, run_stack_op, stack_confirm,
     };
     use crate::profile::Profile;
     use crate::store::sessions::{NewSession, add_session};

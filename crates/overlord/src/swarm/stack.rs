@@ -362,9 +362,12 @@ fn problems_with(
         Ok(out)
     };
     if stack.first().map(|i| i.part.as_str()) != Some(COMMON) {
-        return shape(format!(
-            "the {role} stack must open with the common prompt: it carries the session's identity"
-        ));
+        return stop(
+            Vec::new(),
+            format!(
+                "the {role} stack must open with the common prompt: it carries the session's identity"
+            ),
+        );
     }
     let mut seen = BTreeSet::new();
     for inc in stack {
@@ -397,7 +400,23 @@ fn problems_with(
             format!("the {role} stack must read its own parts together: its brief is one text"),
         );
     }
-    for ((p, _), inc) in parts.iter().zip(stack) {
+    let mut holders: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for (p, read) in &parts {
+        if let Read::Ruled(doc) = read {
+            for r in &doc.rules {
+                holders
+                    .entry(r.id.as_str())
+                    .or_default()
+                    .insert(p.id.clone());
+            }
+        }
+    }
+    let values = check_values(db, key, role)?;
+    let names: BTreeSet<String> = values.keys().cloned().collect();
+    let mut out = Vec::new();
+    let mut ids: BTreeMap<String, String> = BTreeMap::new();
+    let mut cited: BTreeSet<(String, String)> = BTreeSet::new();
+    for ((p, read), inc) in parts.iter().zip(stack) {
         if let Scope::Local(other) = p.scope
             && other != role
         {
