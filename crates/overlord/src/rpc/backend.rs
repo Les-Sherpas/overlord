@@ -32,8 +32,12 @@ pub trait Backend: Send + Sync + fmt::Debug {
     fn rename<'a>(&'a self, session: &'a str, label: &'a str) -> BoxFuture<'a, ()>;
     /// Run the session's child as `spec` says.
     fn start<'a>(&'a self, spec: &'a SpawnSpec) -> BoxFuture<'a, ()>;
-    /// Stop the session's child and drop its home: `None` once it exited, else why it did not (SIGKILL refused too).
+    /// Stop the session's child and drop its home and its temp directory, as the session ends: `None` once it exited,
+    /// else why it did not (SIGKILL refused too).
     fn stop<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>>;
+    /// [`Backend::stop`] before a start on the same session file: the session's temp directory stays for the
+    /// conversation that resumes.
+    fn stop_for_relaunch<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>>;
     fn status<'a>(&'a self, session: &'a str) -> BoxFuture<'a, StatusReply>;
     /// Each session whose child runs, with how many subagents (`task` children) its agent runs now as omp's agent mesh
     /// says; `None` when the host has no mesh or the mesh cannot be reached.

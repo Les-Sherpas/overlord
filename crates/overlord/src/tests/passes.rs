@@ -111,6 +111,9 @@ impl SessionHost for Host {
     fn stop<'a>(&'a self, _pane: &'a str) -> BoxFuture<'a, Option<String>> {
         unused()
     }
+    fn stop_for_relaunch<'a>(&'a self, _pane: &'a str) -> BoxFuture<'a, Option<String>> {
+        unused()
+    }
     fn prompt<'a>(&'a self, _pane: &'a str, _text: &'a str) -> BoxFuture<'a, ()> {
         unused()
     }

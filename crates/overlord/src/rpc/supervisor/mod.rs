@@ -590,8 +590,9 @@ impl Supervisor {
     }
 
     /// SIGTERM the child and wait for its exit (SIGKILL after [`STOP_TIMEOUT`]); the entry is gone once this returns
-    /// `None`, and so is its temp directory (but on overlordd's own stop, whose sessions resume). `Some` names a child
-    /// that outlived both.
+    /// `None`, and so is its temp directory (but on overlordd's own stop, whose sessions resume): the session ends.
+    /// `Some` names a child that outlived both. A stop followed by a start on the same session file is
+    /// [`Supervisor::stop_for_relaunch`].
     pub async fn stop(&self, session: &str) -> Result<Option<String>, Error> {
         let outlived = self.stop_child(session).await?;
         if outlived.is_none()
@@ -607,6 +608,12 @@ impl Supervisor {
             }
         }
         Ok(outlived)
+    }
+
+    /// [`Supervisor::stop`] for a relaunch on the same session file: the temp directory stays, so the conversation that
+    /// resumes still finds the files it wrote there (the next start finds the directory again by its session's name).
+    pub async fn stop_for_relaunch(&self, session: &str) -> Result<Option<String>, Error> {
+        self.stop_child(session).await
     }
 
     async fn stop_child(&self, session: &str) -> Result<Option<String>, Error> {
@@ -1634,6 +1641,10 @@ impl Backend for Supervisor {
 
     fn stop<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
         Box::pin(Supervisor::stop(self, session))
+    }
+
+    fn stop_for_relaunch<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(Supervisor::stop_for_relaunch(self, session))
     }
 
     fn status<'a>(&'a self, session: &'a str) -> BoxFuture<'a, StatusReply> {

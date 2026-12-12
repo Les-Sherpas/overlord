@@ -146,6 +146,13 @@ impl SessionHost for Sessions {
         }
     }
 
+    fn stop_for_relaunch<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>> {
+        match self.refuse_stop.lock().unwrap().clone() {
+            Some(why) => Box::pin(async move { Ok(Some(why)) }),
+            None => self.inner.stop_for_relaunch(pane),
+        }
+    }
+
     fn prompt<'a>(&'a self, pane: &'a str, text: &'a str) -> BoxFuture<'a, ()> {
         self.inner.prompt(pane, text)
     }

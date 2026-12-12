@@ -190,6 +190,10 @@ impl SessionHost for Deaf {
         self.inner.stop(pane)
     }
 
+    fn stop_for_relaunch<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>> {
+        self.inner.stop_for_relaunch(pane)
+    }
+
     fn prompt<'a>(&'a self, pane: &'a str, text: &'a str) -> BoxFuture<'a, ()> {
         self.inner.prompt(pane, text)
     }

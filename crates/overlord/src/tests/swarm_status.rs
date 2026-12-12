@@ -19,6 +19,7 @@ use crate::swarm::models::CatalogModels;
 use crate::swarm::panes::{
     brief_dir, closable_home, close_home, kebab, session_dir, workspace_dir,
 };
+use crate::swarm::restart::{Resume, resume_main};
 use crate::swarm::status::{JobView, ReviewerPool, Sections, StatusSections};
 use crate::swarm::tickets::TicketHooks;
 use crate::tests::verb_support;
@@ -608,6 +609,24 @@ async fn close_home_never_closes_the_mains_and_says_what_happened() {
         "ok"
     );
     assert_eq!(f.rpc.lock().unwrap().calls, ["stop Ann"]);
+}
+
+/// The main session's restart on its own conversation stops its child for a relaunch, which keeps its temp directory
+/// (never the stop of a close), and starts it again on the same session file.
+#[tokio::test]
+async fn a_main_restart_on_its_conversation_stops_for_a_relaunch_never_for_good() {
+    let f = Fixture::new(|_| {});
+    let file = f.world.root().join("lead-session.jsonl");
+    std::fs::write(&file, "{}\n").unwrap();
+    let file = file.to_string_lossy().into_owned();
+    f.rpc.lock().unwrap().child("Lead").session = Some(file.clone());
+    let out = resume_main(&f.swarm, KEY, Resume::Restart).await.unwrap();
+    assert_eq!(out["session"], file);
+    let rpc = f.rpc.lock().unwrap();
+    let stops: Vec<&String> = rpc.calls.iter().filter(|c| c.starts_with("stop")).collect();
+    assert_eq!(stops, ["stopForRelaunch Lead"]);
+    assert_eq!(rpc.calls.last().map(String::as_str), Some("start Lead"));
+    assert_eq!(rpc.specs.last().unwrap()["restore"], file);
 }
 
 /// The `jobs` section: a `supervisor-pass` row prints `{cron, last_end, run}` (with `incidents`, since the supervisor

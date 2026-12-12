@@ -69,6 +69,10 @@ impl Backend for OnRuntime {
         let (inner, session) = (self.inner(), session.to_owned());
         self.on(async move { inner.stop(&session).await })
     }
+    fn stop_for_relaunch<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
+        let (inner, session) = (self.inner(), session.to_owned());
+        self.on(async move { inner.stop_for_relaunch(&session).await })
+    }
     fn status<'a>(&'a self, session: &'a str) -> BoxFuture<'a, StatusReply> {
         let (inner, session) = (self.inner(), session.to_owned());
         self.on(async move { inner.status(&session).await })

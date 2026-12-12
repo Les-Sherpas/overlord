@@ -1541,6 +1541,9 @@ impl Backend for Hooked {
     fn stop<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
         self.inner.stop(session)
     }
+    fn stop_for_relaunch<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
+        self.inner.stop_for_relaunch(session)
+    }
     fn status<'a>(&'a self, session: &'a str) -> BoxFuture<'a, StatusReply> {
         self.inner.status(session)
     }

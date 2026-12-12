@@ -305,6 +305,9 @@ impl SessionHost for Sessions {
     fn stop<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<String>> {
         unused()
     }
+    fn stop_for_relaunch<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<String>> {
+        unused()
+    }
     fn prompt<'a>(&'a self, pane: &'a str, text: &'a str) -> BoxFuture<'a, ()> {
         self.prompts
             .lock()

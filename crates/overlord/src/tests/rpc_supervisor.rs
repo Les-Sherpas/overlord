@@ -542,6 +542,32 @@ async fn each_session_runs_on_a_private_tmpdir_kept_across_a_crash_and_removed_a
 }
 
 #[tokio::test]
+async fn a_relaunch_on_the_same_session_keeps_its_tmpdir_and_its_files_and_forget_removes_it() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let mine = tmpdir_of(&fake, 0);
+    std::fs::write(mine.join("pr-body.md"), "mine").unwrap();
+
+    assert_eq!(sup.stop_for_relaunch(SESSION).await.unwrap(), None);
+    assert!(!sup.status(SESSION).await.unwrap().known);
+    assert_eq!(
+        std::fs::read_to_string(mine.join("pr-body.md")).unwrap(),
+        "mine"
+    );
+    sup.start(&spec(&fake)).await.unwrap();
+    assert_eq!(tmpdir_of(&fake, 1), mine);
+    assert_eq!(
+        std::fs::read_to_string(mine.join("pr-body.md")).unwrap(),
+        "mine"
+    );
+
+    assert!(sup.forget(SESSION));
+    assert!(!mine.exists());
+    assert_eq!(std::fs::read_dir(tmp_root(&fake)).unwrap().count(), 0);
+}
+
+#[tokio::test]
 async fn overlordd_stopping_keeps_its_sessions_tmpdirs_and_its_next_start_reaps_only_old_orphans() {
     let fake = Fake::new();
     let store = fake.root().join("state/session-host.json");

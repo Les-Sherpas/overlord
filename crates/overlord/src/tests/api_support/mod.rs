@@ -154,6 +154,12 @@ impl Backend for FakeBackend {
     fn stop<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
         ready(self.record(json!(["stop", session])).map(|()| None))
     }
+    fn stop_for_relaunch<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
+        ready(
+            self.record(json!(["stop_for_relaunch", session]))
+                .map(|()| None),
+        )
+    }
     fn status<'a>(&'a self, session: &'a str) -> BoxFuture<'a, StatusReply> {
         let mut s = self.0.lock().unwrap();
         let reply = match s.children.get(session) {
