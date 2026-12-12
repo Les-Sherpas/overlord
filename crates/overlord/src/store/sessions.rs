@@ -554,8 +554,9 @@ pub fn write_main(
         )
         .optional()?;
     // Tickets follow the name, not the row: those of the old main session, and of a worker giving the name up, become
-    // the main row's, with their live merge slots. Their constraint settles once that row is renamed or inserted, so it
-    // waits for the commit.
+    // the main row's, with their live merge slots and the open trains it drives. The same agent goes on under the new
+    // name, so a call it was given stands. Their constraint settles once that row is renamed or inserted, so it waits
+    // for the commit.
     conn.pragma_update(None, "defer_foreign_keys", true)?;
     if let Some(old) = had.as_deref()
         && old != main
@@ -567,6 +568,13 @@ pub fn write_main(
         conn.execute(
             "UPDATE merge_slot SET session=?1, updated_ts=?4 WHERE workspace=?2 AND session=?3
                AND state IN ('ordered','preparing','ready','called','expired')",
+            rusqlite::params![main, key, old, now],
+        )?;
+        // OR IGNORE: where the new name already declares a train on the same base, the old name's stays its own (one
+        // declared train per driver per base).
+        conn.execute(
+            "UPDATE OR IGNORE merge_train SET driver=?1, updated_ts=?4 WHERE workspace=?2 AND driver=?3
+               AND state IN ('assembling','live')",
             rusqlite::params![main, key, old, now],
         )?;
     }

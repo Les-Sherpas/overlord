@@ -375,16 +375,21 @@ pub fn slots_of_slug(db: &Db, key: &str, slug: &str) -> Result<Vec<Slot>, Error>
 /// The event a live slot logs when its work ticket goes to another session; its detail is `from <old> to <new>`.
 pub const HOLDER_MOVED: &str = "holder-moved";
 
-/// A live slot that followed its work ticket to another session ([`move_live_slots`]), and who held it before.
+/// A live slot that followed its work ticket to another session ([`move_live_slots`]): who held it before, whether its
+/// call was taken back, and the merge trains whose driver it took along.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MovedSlot {
     pub from: String,
     pub slot: Slot,
+    pub revoked: bool,
+    pub trains: Vec<i64>,
 }
 
 /// Give `slug`'s live slots (ordered … expired) to `session`, the ticket's new holder, each logging [`HOLDER_MOVED`]: a
-/// slot's session is who updates, marks ready and merges it, and whom its notices reach. Merged and cancelled slots keep
-/// the session that held them. Joins the caller's transaction.
+/// slot's session is who updates, marks ready and merges it, and whom its notices reach. A called slot's call is
+/// revoked (its notice went to the old session): the new one marks it ready again to be called. The trains the old
+/// session drove for a moved slot follow it ([`super::train::move_driver_in`]). Merged and cancelled slots keep the
+/// session that held them. Joins the caller's transaction.
 pub fn move_live_slots(
     db: &Db,
     key: &str,
@@ -417,13 +422,23 @@ pub fn move_live_slots(
                 HOLDER_MOVED,
                 &format!("from {from} to {session}"),
             )?;
+            let revoked = s.state == SlotState::Called;
+            if revoked {
+                revoke_in(
+                    db,
+                    key,
+                    s.slot_no,
+                    &format!("its ticket moved from {from} to {session}, who marks it ready again"),
+                    now,
+                )?;
+            }
+            let slot = live_or_refused(db, key, s.slot_no)?;
+            let trains = super::train::move_driver_in(db, key, &s.session, &slot, now)?;
             moved.push(MovedSlot {
-                from: s.session.clone(),
-                slot: Slot {
-                    session: session.to_owned(),
-                    updated_ts: now,
-                    ..s
-                },
+                from: s.session,
+                slot,
+                revoked,
+                trains,
             });
         }
         Ok(moved)
@@ -2458,25 +2473,37 @@ pub async fn tell_orchestrator_on(
 }
 
 /// Tell the orchestrator, from `sender`, each slot that followed its ticket to a new session ([`move_live_slots`]): a
-/// called one's call notice went to the old session, so it is revoked and called again for the new one.
+/// called one's call was revoked, so it calls it again once the new session marks it ready.
 pub async fn tell_slots_moved(
     db: &std::sync::Mutex<Db>,
     notify: &dyn Notify,
     moved: &[MovedSlot],
     sender: Option<&str>,
 ) {
-    for MovedSlot { from, slot } in moved {
+    for MovedSlot {
+        from,
+        slot,
+        revoked,
+        trains,
+    } in moved
+    {
         let to = &slot.session;
         let from = if from.is_empty() { "nobody" } else { from };
-        let recall = if slot.state == SlotState::Called {
+        let recall = if *revoked {
             format!(
-                " Its call notice went to {from}: `merge revoke` it; once {to} marks it ready again, call it again."
+                " Its call had gone to {from}, so it was revoked: call it again once {to} marks it ready."
             )
         } else {
             String::new()
         };
+        let driven = if trains.is_empty() {
+            String::new()
+        } else {
+            let ids: Vec<String> = trains.iter().map(i64::to_string).collect();
+            format!(" {to} now drives merge train {} too.", ids.join(", "))
+        };
         let body = format!(
-            "Slot {} of `{}` moved from {from} to {to} with its ticket: {to} now updates, marks ready and merges it.{recall}",
+            "Slot {} of `{}` moved from {from} to {to} with its ticket: {to} now updates, marks ready and merges it.{recall}{driven}",
             slot.label(),
             slot.slug,
         );

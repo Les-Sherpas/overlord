@@ -174,14 +174,15 @@ pub async fn reassign_subject(
     // it where it is until the start prompt is stored.
     mark_starting(&s.db(), key, to.session, slug, s.now())?;
     let assigned = tickets::assign(&s.db(), key, slug, to.session, s.now());
-    let stored = assigned.and_then(|a| {
-        store_start(s, key, &found, to, &a.moved_slots)?;
-        Ok(a.moved_slots)
-    });
+    let moved = assigned
+        .as_ref()
+        .map_or_else(|_| Vec::new(), |a| a.moved_slots.clone());
+    let stored = assigned.and_then(|a| store_start(s, key, &found, to, &a.moved_slots));
     let cleared = clear_starting(&s.db(), key, to.session, slug);
-    let moved = stored?;
-    cleared?;
+    // The slots moved once the assign committed: the orchestrator hears of it whatever the start prompt's fate.
     tell_slots_moved(&s.db, s.notify.as_ref(), &moved, None).await;
+    stored?;
+    cleared?;
     let slots: Vec<i64> = moved.iter().map(|m| m.slot.slot_no).collect();
     Ok(json!({
         "slug": slug,

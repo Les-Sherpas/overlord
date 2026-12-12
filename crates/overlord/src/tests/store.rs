@@ -122,6 +122,13 @@ fn renaming_the_main_session_moves_tickets_and_live_slots_and_frees_a_worker_hol
             )
             .unwrap();
     }
+    db.conn()
+        .execute(
+            "INSERT INTO merge_train (workspace, repo, base, driver, state, created_ts, updated_ts)
+             VALUES (?1, 'acme/app', 'main', 'Lead', 'assembling', ?2, ?2)",
+            rusqlite::params![KEY, T0],
+        )
+        .unwrap();
     init_workspace(&db, KEY, "Bob", T0 + 10.0, &WorkspaceFields::default()).unwrap();
     let held: Vec<(String, Option<String>)> = db
         .conn()
@@ -153,6 +160,11 @@ fn renaming_the_main_session_moves_tickets_and_live_slots_and_frees_a_worker_hol
         [(1, "Bob".to_owned()), (2, "Lead".to_owned())],
         "a live slot follows the name; a merged one keeps who merged it"
     );
+    let driver: String = db
+        .conn()
+        .query_row("SELECT driver FROM merge_train", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(driver, "Bob", "a train it declared follows the name");
 }
 
 #[test]

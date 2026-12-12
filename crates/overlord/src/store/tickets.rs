@@ -374,7 +374,8 @@ pub struct Assigned {
 }
 
 /// Give an open ticket to a live session; a head it leaves or becomes starts at `now`. Its live merge slots move with
-/// it in the same transaction ([`crate::merge::slots::move_live_slots`]); nothing is sent.
+/// it in the same transaction ([`crate::merge::slots::move_live_slots`]), also when it already is that session's (a slot
+/// left on another session is put back); nothing is sent.
 pub fn assign(db: &Db, key: &str, slug: &str, session: &str, now: f64) -> Result<Assigned, Error> {
     // Checked in the transaction that writes: a session retired meanwhile is seen, or waits for the assignment.
     let moved_slots = db.atomically(|| -> Result<_, Error> {
@@ -382,7 +383,7 @@ pub fn assign(db: &Db, key: &str, slug: &str, session: &str, now: f64) -> Result
         require_live(db, key, session)?;
         let r = open_record(db, key, slug)?;
         if r.session.as_deref() == Some(session) {
-            return Ok(Vec::new());
+            return crate::merge::slots::move_live_slots(db, key, slug, session, now);
         }
         leave_session(db, key, &r, now)?;
         db.conn().execute(
