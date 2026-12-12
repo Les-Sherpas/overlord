@@ -2,7 +2,6 @@
 //! served by `axum::serve` over in-memory streams (no socket), and a real node [`Uplink`] that dials the router's
 //! `/node/v1/uplink`. The node that links through the API is the node the session host lists and spawns on.
 
-use std::future::IntoFuture as _;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
@@ -125,7 +124,11 @@ async fn a_node_linked_through_the_apis_uplink_route_is_online_in_the_session_ho
     let lavish = Arc::new(crate::lavish::Lavish::new(&fixture.env, Arc::clone(&clock)));
     let (router, _terminals) = daemon::api_router(&rt, None, None, lavish, None).unwrap();
     let (streams, accepted) = unbounded_channel();
-    let server = tokio::spawn(axum::serve(Streams(accepted), router).into_future());
+    // Dropped on any exit, a failed assertion included: aborts the router and the node with it.
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(async move {
+        let _ = axum::serve(Streams(accepted), router).await;
+    });
 
     let db = fixture.open_db();
     let code = issue(&db, LAPTOP, None, T0).unwrap();
@@ -142,7 +145,7 @@ async fn a_node_linked_through_the_apis_uplink_route_is_online_in_the_session_ho
         Arc::clone(&clock),
     );
     let (took, mut spawns) = unbounded_channel();
-    let node_task = tokio::spawn(async move {
+    tasks.spawn(async move {
         while let Some(frame) = uplink.recv().await {
             if let Body::Spawn(spawn) = frame.body {
                 let _ = took.send((spawn.spec.session, spawn.replica));
@@ -159,12 +162,11 @@ async fn a_node_linked_through_the_apis_uplink_route_is_online_in_the_session_ho
     rt.rpc.place("A", LAPTOP, "folders/a").await.unwrap();
     rt.rpc.start(&SpawnSpec::blank("A")).await.unwrap();
     assert_eq!(
-        spawns.recv().await,
+        tokio::time::timeout(std::time::Duration::from_secs(5), spawns.recv())
+            .await
+            .expect("the node never received the spawn within 5 s"),
         Some(("A".to_owned(), "folders/a".to_owned())),
         "the spawn reached the node the API linked"
     );
     assert_eq!(rt.rpc.node_of("A").as_deref(), Some(LAPTOP));
-
-    node_task.abort();
-    server.abort();
 }

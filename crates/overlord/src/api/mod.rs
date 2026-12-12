@@ -160,9 +160,15 @@ impl std::fmt::Debug for ApiDeps {
 }
 
 impl ApiDeps {
-    /// The API over `swarm` (its db, env and clock), `rpc` and the bearer `token`: no web app, no SPA,
-    /// child verbs against the swarm's state dir, every seam at its production default.
-    pub fn new(swarm: Swarm, rpc: Arc<dyn Backend>, token: impl Into<String>) -> ApiDeps {
+    /// The API over `swarm` (its db, env and clock), `rpc`, the bearer `token` and the node `nodes` the uplink route
+    /// links into (the very `Links` the backend reads): no web app, no SPA, child verbs against the swarm's state dir,
+    /// every seam at its production default.
+    pub fn new(
+        swarm: Swarm,
+        rpc: Arc<dyn Backend>,
+        token: impl Into<String>,
+        nodes: Arc<crate::node::link::Links>,
+    ) -> ApiDeps {
         let verbs: Arc<dyn Verbs> = Arc::new(ChildVerbs::of(&swarm.env, Arc::clone(&rpc)));
         let lavish = Arc::new(Lavish::new(&swarm.env, Arc::clone(&swarm.clock)));
         let started_ts = swarm.clock.now();
@@ -185,7 +191,6 @@ impl ApiDeps {
                 ))),
             ),
         ));
-        let nodes = crate::node::link::Links::new(Arc::clone(&swarm.clock));
         ApiDeps {
             terminals,
             started_ts,
@@ -346,12 +351,11 @@ pub fn daemon_app(
     crate::cli::enroll::enroll_host(&swarm.db(), &swarm.env, swarm.clock.now())?;
     let web = web::web_deps(&swarm.db(), &swarm.env)?;
     let web_dist = static_files::web_dist(&swarm.env);
-    let mut deps = ApiDeps::new(swarm, rpc, api_token);
+    let mut deps = ApiDeps::new(swarm, rpc, api_token, nodes);
     deps.web = Some(web);
     deps.web_dist = web_dist;
     deps.lavish = lavish;
     deps.mcp_analytics = mcp_analytics;
-    deps.nodes = nodes;
     deps.seams.panel.footprint_running = footprint_running;
     deps.seams.health = HealthCheck(Arc::new(crate::omp::ready));
     let terminals = Arc::clone(&deps.terminals);
