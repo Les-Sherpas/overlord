@@ -47,8 +47,8 @@ steps:
     when:
       - status: [success, failure]
     environment:
-      NEXTEST_NO_FAIL_FAST: '1'
       RUSTFLAGS: -A linker_messages
     commands:
       - . .woodpecker/scripts/macos-env.sh
-      - cargo nextest run --locked -p overlord-db --no-capture --no-fail-fast -E 'test(zz_diag) | test(three_files)'
+      - cargo nextest run --locked -p overlord-db --no-fail-fast
+      - for i in 1 2 3 4 5; do cargo test --locked -p overlord-db --lib || exit 1; done

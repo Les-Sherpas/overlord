@@ -152,19 +152,21 @@ fn fd_is_under(fd: &std::ffi::OsStr, dir: &Path) -> bool {
     std::fs::read_link(Path::new("/proc/self/fd").join(fd)).is_ok_and(|path| path.starts_with(dir))
 }
 
-/// Elsewhere an fd gives no path without `unsafe`: its file is matched by device and inode against the files `dir`
-/// holds now (a `stat`, never an open: closing a second fd on a db file would drop SQLite's POSIX locks), so an fd still
-/// open on a file deleted from `dir` goes uncounted there.
+/// Elsewhere an fd gives no path without `unsafe`: its file is matched by inode against the files `dir` holds now (a
+/// `stat`, never an open: closing a second fd on a db file would drop SQLite's POSIX locks), so an fd still open on a
+/// file deleted from `dir` goes uncounted there. The inode alone: macOS's `/dev/fd/<n>` reports the open file's inode
+/// but devfs's device, never the file's own, and `dir`'s files share one filesystem, where an inode names one file.
 #[cfg(not(target_os = "linux"))]
 fn fd_is_under(fd: &std::ffi::OsStr, dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(open) = std::fs::metadata(Path::new("/dev/fd").join(fd)) else {
         return false;
     };
-    std::fs::read_dir(dir)
-        .unwrap()
-        .filter_map(|file| file.ok()?.metadata().ok())
-        .any(|file| file.dev() == open.dev() && file.ino() == open.ino())
+    open.is_file()
+        && std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|file| file.ok()?.metadata().ok())
+            .any(|file| file.is_file() && file.ino() == open.ino())
 }
 
 #[test]
@@ -193,42 +195,6 @@ fn a_db_handle_holds_at_most_three_files_and_gives_them_all_back() {
         before,
         "files left open once every handle closed"
     );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn zz_diag_fd_stat_on_macos() {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::MetadataExt;
-    let w = world();
-    eprintln!("dir {:?} canonical {:?}", w.dir.path(), w.dir.path().canonicalize());
-    let db = Db::open(&w.path, &w.env).unwrap();
-    let plain = File::open(&w.path).unwrap();
-    let fstat = plain.metadata().unwrap();
-    eprintln!("plain fd {} fstat dev {} ino {}", plain.as_raw_fd(), fstat.dev(), fstat.ino());
-    eprintln!(
-        "plain via /dev/fd: {:?}",
-        std::fs::metadata(format!("/dev/fd/{}", plain.as_raw_fd())).map(|m| (m.dev(), m.ino(), m.file_type()))
-    );
-    for entry in std::fs::read_dir(w.dir.path()).unwrap() {
-        let entry = entry.unwrap();
-        let m = entry.metadata().unwrap();
-        let s = std::fs::metadata(entry.path()).map(|m| (m.dev(), m.ino()));
-        eprintln!("dir entry {:?} lstat dev {} ino {} stat {:?}", entry.file_name(), m.dev(), m.ino(), s);
-    }
-    for entry in std::fs::read_dir("/dev/fd").unwrap() {
-        let entry = entry.unwrap();
-        let p = Path::new("/dev/fd").join(entry.file_name());
-        eprintln!(
-            "fd {:?}: stat {:?} lstat {:?} readlink {:?}",
-            entry.file_name(),
-            std::fs::metadata(&p).map(|m| (m.dev(), m.ino(), m.file_type())),
-            std::fs::symlink_metadata(&p).map(|m| (m.dev(), m.ino(), m.file_type())),
-            std::fs::read_link(&p)
-        );
-    }
-    drop(db);
-    panic!("diagnostic output above");
 }
 
 // ── only the installed overlord migrates the live db ─────────────────────────────────────────────────────────────
