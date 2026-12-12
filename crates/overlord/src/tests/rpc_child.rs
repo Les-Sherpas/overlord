@@ -241,6 +241,59 @@ async fn a_child_that_exits_before_ready_fails_the_start_with_its_code_and_stder
 /// The storm this cap ends: an agent that dies at every start used to be relaunched every 60 s forever, each launch
 /// loading every MCP server and refreshing its logins.
 #[tokio::test]
+async fn a_child_that_keeps_exiting_at_start_is_restarted_with_growing_delays_then_marked_failed_until_a_start()
+ {
+    let fake = Fake::new().with("FAKE_AGENT_EXIT_ON_START", "3");
+    let clock = clock();
+    let (sup, logs, mut exits) = supervisor(&fake, &clock, |_| {});
+    let mut s = spec(&fake);
+    s.restore = Some(fake.session_text());
+    sup.start(&s).await.unwrap_err();
+    exits.next().await;
+    for (n, delay) in [1_u64, 2, 4, 8, 16, 32, 60].into_iter().enumerate() {
+        assert!(
+            logs.has(&format!("rpc: ProbeAgent exited 3, restarting in {delay}s")),
+            "{:?}",
+            logs.lines()
+        );
+        clock.advance(ms(delay * 1000 - 1));
+        sup.tick().await;
+        assert_eq!(argvs(&fake).len(), n + 1, "restarted before {delay}s");
+        clock.advance(ms(1));
+        sup.tick().await;
+        exits.next().await;
+        assert_eq!(argvs(&fake).len(), n + 2);
+    }
+    let why = format!("exited 3, {RESTART_CAP} times in a row within 60 s of its start");
+    assert!(
+        logs.has(&format!("rpc: ProbeAgent failed: {why}; not restarted")),
+        "{:?}",
+        logs.lines()
+    );
+    let status = sup.status(SESSION).await.unwrap().status.unwrap();
+    assert!(!status.running);
+    assert_eq!(status.failed.as_deref(), Some(why.as_str()));
+    clock.advance(Duration::from_secs(3600));
+    sup.tick().await;
+    assert_eq!(argvs(&fake).len(), 8);
+    // A start (`session_restart`) is someone asking for it again: a fresh budget, the mark gone.
+    sup.start(&s).await.unwrap_err();
+    exits.next().await;
+    assert_eq!(argvs(&fake).len(), 9);
+    assert_eq!(
+        sup.status(SESSION).await.unwrap().status.unwrap().failed,
+        None
+    );
+    assert_eq!(
+        logs.lines()
+            .iter()
+            .filter(|l| *l == "rpc: ProbeAgent exited 3, restarting in 1s")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
 async fn a_start_with_nothing_to_restart_it_on_is_dropped_when_its_child_exits_before_ready() {
     let fake = Fake::new().with("FAKE_AGENT_EXIT_ON_START", "3");
     let (sup, logs, mut exits) = supervisor(&fake, &clock(), |_| {});

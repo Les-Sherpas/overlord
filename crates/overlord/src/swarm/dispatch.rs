@@ -67,9 +67,15 @@ fn gh_line(s: &Swarm, exec: &dyn Exec, key: &str, clone: &str) -> Result<String,
     ))
 }
 
-/// Every refusal a dispatch can meet before anything is sent: its slug and its clone once checked. The todo ids are
-/// Vigie's: [`resolved_todos`] checks them.
-fn validate(s: &Swarm, exec: &dyn Exec, key: &str, d: &Dispatch<'_>) -> Result<String, Error> {
+/// Every refusal a dispatch can meet before anything is sent, spawned or created: its slug and its clone once checked;
+/// returns the clone. A caller that pays for something before its dispatch (a catalog read) checks here first. The
+/// todo ids are Vigie's: [`resolved_todos`] checks them.
+pub fn validate_dispatch(
+    s: &Swarm,
+    exec: &dyn Exec,
+    key: &str,
+    d: &Dispatch<'_>,
+) -> Result<String, Error> {
     let cwd = {
         let db = s.db();
         let exists: Option<i64> = db
