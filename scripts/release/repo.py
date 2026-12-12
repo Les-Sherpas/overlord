@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REPO = "Les-Sherpas/overlord"
 TAP = "Les-Sherpas/homebrew-tap"
 MANIFEST = ROOT / ".release-please-manifest.json"
+CONFIG = ROOT / "release-please-config.json"
 CARGO_TOML = ROOT / "Cargo.toml"
 CARGO_LOCK = ROOT / "Cargo.lock"
 CHANGELOG = ROOT / "CHANGELOG.md"
@@ -125,12 +126,21 @@ def version_key(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
 
 
-def latest_tag() -> str:
-    """The newest vX.Y.Z tag the checkout knows, in version order."""
-    tags = [tag for tag in git("tag", "--list", "v*").splitlines() if TAG.match(tag)]
-    if not tags:
-        die("the checkout has no vX.Y.Z tag")
-    return max(tags, key=lambda tag: version_key(TAG.match(tag).group(1)))
+def latest_tag() -> str | None:
+    """The newest vX.Y.Z tag on origin/main's history, in version order; None before this history's first release.
+    Clones made before the repository was recreated still hold the archived history's tags: those are not on it."""
+    tags = [tag for tag in git("tag", "--list", "v*", "--merged", "origin/main").splitlines() if TAG.match(tag)]
+    return max(tags, key=lambda tag: version_key(TAG.match(tag).group(1))) if tags else None
+
+
+def bootstrap_sha() -> str:
+    """Where the first release of this history reads its commits from: release-please-config.json's `bootstrap-sha`,
+    the root commit the repository was recreated from. The manifest's version then is the one that history inherited,
+    released elsewhere, never tagged here."""
+    sha = json.loads(CONFIG.read_text()).get("bootstrap-sha")
+    if not sha:
+        die("the checkout has no vX.Y.Z tag and release-please-config.json has no bootstrap-sha to read commits from")
+    return sha
 
 
 def previous_version() -> str:
@@ -140,7 +150,10 @@ def previous_version() -> str:
 def resolve_version(want: str | None) -> str:
     """X.Y.Z from an explicit version, `vX.Y.Z`, or `auto` for the newest tag."""
     if want in (None, "", "auto"):
-        return TAG.match(latest_tag()).group(1)
+        latest = latest_tag()
+        if latest is None:
+            die("the checkout has no vX.Y.Z tag: name the version to cut")
+        return TAG.match(latest).group(1)
     version = want.removeprefix("v")
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         die(f"{want} is not X.Y.Z")
@@ -163,9 +176,9 @@ def release_commit(version: str) -> str | None:
     return None
 
 
-def commits_since(tag: str) -> list[dict[str, str]]:
-    """Every commit after tag, newest first: sha, subject and body."""
-    out = git("log", f"{tag}..HEAD", "--format=%H%x1f%s%x1f%b%x1e")
+def commits_since(ref: str) -> list[dict[str, str]]:
+    """Every commit after ref (a tag, or the bootstrap sha), newest first: sha, subject and body."""
+    out = git("log", f"{ref}..HEAD", "--format=%H%x1f%s%x1f%b%x1e")
     commits = []
     for chunk in out.split("\x1e"):
         if not chunk.strip():

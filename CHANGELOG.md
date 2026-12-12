@@ -1,137 +1,137 @@
 # Changelog
 
-Entries up to 10.6.0 link to commits and pull requests in the private archive of this repository; those links do not open publicly.
+Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
-## [10.7.0](https://github.com/Les-Sherpas/overlord/compare/v10.6.0...v10.7.0) (2026-12-12)
-
-
-### Features
-
-* **ci:** leak gate: gitleaks and a synthetic marker on every image and fixture ([#1295](https://github.com/Les-Sherpas/overlord/issues/1295)) ([d20d2b4](https://github.com/Les-Sherpas/overlord/commit/d20d2b4bd6f4950a547604f0ebc33300bd30b58e))
-
-
-### Bug Fixes
-
-* **ci:** linux-apt prunes old debs again, aws s3 rm takes no --no-progress ([#1292](https://github.com/Les-Sherpas/overlord/issues/1292)) ([c647c48](https://github.com/Les-Sherpas/overlord/commit/c647c48608cf720e2bada8b4156c86c72f16de58))
-* **docker:** the compose stack's TS_TAILNET default is example.ts.net; a host that relied on the old default sets TS_TAILNET ([#1298](https://github.com/Les-Sherpas/overlord/issues/1298)) ([16b511f](https://github.com/Les-Sherpas/overlord/commit/16b511f38b862bd71b5b93a4a14256bc3370491d))
-* **merge:** a reused repository name no longer credits or refuses its new pull requests ([#1293](https://github.com/Les-Sherpas/overlord/issues/1293)) ([31c5c97](https://github.com/Les-Sherpas/overlord/commit/31c5c97d54740d6609e169acf82c04a7b195f436))
-* **merge:** stranded slots of a reused repository name leave its tickets' sets ([#1301](https://github.com/Les-Sherpas/overlord/issues/1301)) ([3773d66](https://github.com/Les-Sherpas/overlord/commit/3773d66d5b673020eff59a886e03a1a864f51263))
-* **plugins:** a workspace where Chantiers ran keeps its board once the plugin stops defaulting to one ([#1299](https://github.com/Les-Sherpas/overlord/issues/1299)) ([7f0895a](https://github.com/Les-Sherpas/overlord/commit/7f0895a543e693d4b6a127991ca71e202b88d345))
-* **secrets:** no built-in backup recipient, tailnet or plugin board ([#1299](https://github.com/Les-Sherpas/overlord/issues/1299)) ([7f0895a](https://github.com/Les-Sherpas/overlord/commit/7f0895a543e693d4b6a127991ca71e202b88d345))
-* **tasks:** post-merge watch checks the base, one links read per workspace ([#1297](https://github.com/Les-Sherpas/overlord/issues/1297)) ([6c0e226](https://github.com/Les-Sherpas/overlord/commit/6c0e226e8ad8d9634dac289757f8e6321fe99572))
-
-## [10.6.0](https://github.com/Les-Sherpas/overlord/compare/v10.5.0...v10.6.0) (2026-12-12)
+## [10.7.0](https://github.com/Les-Sherpas/overlord-archive/compare/v10.6.0...v10.7.0) (2026-12-12)
 
 
 ### Features
 
-* **api:** a live session's exact system prompt, every part labelled ([#1278](https://github.com/Les-Sherpas/overlord/issues/1278)) ([9c96970](https://github.com/Les-Sherpas/overlord/commit/9c96970cb50b0e348ba24bb7f8e86c6d98d91267))
-* **brief:** a merged, closed or red pull request is told to its session as a typed task-link notice ([#1284](https://github.com/Les-Sherpas/overlord/issues/1284)) ([d5e6db9](https://github.com/Les-Sherpas/overlord/commit/d5e6db98cf345433f31421f965ba070b5ffc46a7))
-* **db:** `marketplace_tokens` names the secret each plugin marketplace takes its git token from (migration 82) ([#1270](https://github.com/Les-Sherpas/overlord/issues/1270)) ([c84555f](https://github.com/Les-Sherpas/overlord/commit/c84555fa408ac135c6504be86f7ffd184662834a))
-* **merge:** a push or release pipeline red after a merge is told to the task's holder ([#1289](https://github.com/Les-Sherpas/overlord/issues/1289)) ([5b36e87](https://github.com/Les-Sherpas/overlord/commit/5b36e87ccffb22316fa4fffeda079fe5e2fadbc9))
-* **merge:** a slot's pull request attaches itself once it opens on the slot's branch ([#1279](https://github.com/Les-Sherpas/overlord/issues/1279)) ([47c48dc](https://github.com/Les-Sherpas/overlord/commit/47c48dca32be83c7a4266e542e91e124e1ce5691))
-* **merge:** migration 79 links every live merge slot to its task ([#1279](https://github.com/Les-Sherpas/overlord/issues/1279)) ([47c48dc](https://github.com/Les-Sherpas/overlord/commit/47c48dca32be83c7a4266e542e91e124e1ce5691))
-* **merge:** the holder hears its task's pull requests: red check, merged, closed, all merged ([#1284](https://github.com/Les-Sherpas/overlord/issues/1284)) ([d5e6db9](https://github.com/Les-Sherpas/overlord/commit/d5e6db98cf345433f31421f965ba070b5ffc46a7))
-* **plugins:** a private marketplace takes its git token from an Overlord secret ([#1270](https://github.com/Les-Sherpas/overlord/issues/1270)) ([c84555f](https://github.com/Les-Sherpas/overlord/commit/c84555fa408ac135c6504be86f7ffd184662834a))
-* **plugins:** read omp's typed plugin JSON v1 for install, remove, upgrade and marketplace add ([#1268](https://github.com/Les-Sherpas/overlord/issues/1268)) ([11a1802](https://github.com/Les-Sherpas/overlord/commit/11a180287ee44fc6df06fd17c6fe2c62f375348b))
-* **plugins:** Settings → Plugins lists omp's marketplaces and every plugin they offer ([#1269](https://github.com/Les-Sherpas/overlord/issues/1269)) ([bfacaee](https://github.com/Les-Sherpas/overlord/commit/bfacaeea1295e3a2a2b547aca640d95fa58c3807))
-* **prompts:** ruled prompts are TOML documents with rules, examples and a fixed how-to-read section every session reads first ([#1280](https://github.com/Les-Sherpas/overlord/issues/1280)) ([bbe23b4](https://github.com/Les-Sherpas/overlord/commit/bbe23b4324ec7cfe5f6e60472cb4b219c4b72178))
-* **prompts:** ruled prompts as typed TOML, one value set, a fixed how-to-read section ([#1280](https://github.com/Les-Sherpas/overlord/issues/1280)) ([bbe23b4](https://github.com/Les-Sherpas/overlord/commit/bbe23b4324ec7cfe5f6e60472cb4b219c4b72178))
-* **settings:** the plugins' screen switch moves to Settings → Panel as "Show plugin tabs in the dock" ([#1269](https://github.com/Les-Sherpas/overlord/issues/1269)) ([bfacaee](https://github.com/Les-Sherpas/overlord/commit/bfacaeea1295e3a2a2b547aca640d95fa58c3807))
-* **tasks:** a link's checks, stored per check; settled notices retried and told to carried slots ([#1287](https://github.com/Les-Sherpas/overlord/issues/1287)) ([1e57487](https://github.com/Les-Sherpas/overlord/commit/1e57487d8bf80f179df95aae877259dff9c3d964))
-* **tasks:** a pull request's checks are kept per check on its task link; a merged or closed pull request's notice is retried until its session hears it ([#1287](https://github.com/Les-Sherpas/overlord/issues/1287)) ([1e57487](https://github.com/Les-Sherpas/overlord/commit/1e57487d8bf80f179df95aae877259dff9c3d964))
-* **tasks:** adapt the Tasks page to a phone ([#1283](https://github.com/Les-Sherpas/overlord/issues/1283)) ([669433c](https://github.com/Les-Sherpas/overlord/commit/669433c958c02885aa52874956e2117640ea097a))
-* **tasks:** the Tasks page shows every pull request of a task with its CI ([#1288](https://github.com/Les-Sherpas/overlord/issues/1288)) ([7e55996](https://github.com/Les-Sherpas/overlord/commit/7e55996acd48ffa06055f5888f00060f44ac0a57))
+* **ci:** leak gate: gitleaks and a synthetic marker on every image and fixture ([#1295](https://github.com/Les-Sherpas/overlord-archive/issues/1295)) ([d20d2b4](https://github.com/Les-Sherpas/overlord-archive/commit/d20d2b4bd6f4950a547604f0ebc33300bd30b58e))
 
 
 ### Bug Fixes
 
-* **ci:** a CI-red notice shows where the failed step failed, not the end of its log ([#1282](https://github.com/Les-Sherpas/overlord/issues/1282)) ([fd0b08b](https://github.com/Les-Sherpas/overlord/commit/fd0b08bca7ee8526fc88095f5090d22a33347362))
-* **plugins:** a marketplace token goes only to github.com, never a dotless host ([#1290](https://github.com/Les-Sherpas/overlord/issues/1290)) ([1efb914](https://github.com/Les-Sherpas/overlord/commit/1efb914ff9a0a1367b6b0fef69a8be1514d10bff))
-* **prompts:** an unreadable prompt override runs the shipped default and raises a note ([#1285](https://github.com/Les-Sherpas/overlord/issues/1285)) ([c4603f8](https://github.com/Les-Sherpas/overlord/commit/c4603f864e378e344e379b582b24aa5115ae0364))
-* **prompts:** Common and Merge edits reach running sessions ([#1274](https://github.com/Les-Sherpas/overlord/issues/1274)) ([7db4a0c](https://github.com/Les-Sherpas/overlord/commit/7db4a0c2bd3845eb9c9033d710057d63f8a29974))
+* **ci:** linux-apt prunes old debs again, aws s3 rm takes no --no-progress ([#1292](https://github.com/Les-Sherpas/overlord-archive/issues/1292)) ([c647c48](https://github.com/Les-Sherpas/overlord-archive/commit/c647c48608cf720e2bada8b4156c86c72f16de58))
+* **docker:** the compose stack's TS_TAILNET default is example.ts.net; a host that relied on the old default sets TS_TAILNET ([#1298](https://github.com/Les-Sherpas/overlord-archive/issues/1298)) ([16b511f](https://github.com/Les-Sherpas/overlord-archive/commit/16b511f38b862bd71b5b93a4a14256bc3370491d))
+* **merge:** a reused repository name no longer credits or refuses its new pull requests ([#1293](https://github.com/Les-Sherpas/overlord-archive/issues/1293)) ([31c5c97](https://github.com/Les-Sherpas/overlord-archive/commit/31c5c97d54740d6609e169acf82c04a7b195f436))
+* **merge:** stranded slots of a reused repository name leave its tickets' sets ([#1301](https://github.com/Les-Sherpas/overlord-archive/issues/1301)) ([3773d66](https://github.com/Les-Sherpas/overlord-archive/commit/3773d66d5b673020eff59a886e03a1a864f51263))
+* **plugins:** a workspace where Chantiers ran keeps its board once the plugin stops defaulting to one ([#1299](https://github.com/Les-Sherpas/overlord-archive/issues/1299)) ([7f0895a](https://github.com/Les-Sherpas/overlord-archive/commit/7f0895a543e693d4b6a127991ca71e202b88d345))
+* **secrets:** no built-in backup recipient, tailnet or plugin board ([#1299](https://github.com/Les-Sherpas/overlord-archive/issues/1299)) ([7f0895a](https://github.com/Les-Sherpas/overlord-archive/commit/7f0895a543e693d4b6a127991ca71e202b88d345))
+* **tasks:** post-merge watch checks the base, one links read per workspace ([#1297](https://github.com/Les-Sherpas/overlord-archive/issues/1297)) ([6c0e226](https://github.com/Les-Sherpas/overlord-archive/commit/6c0e226e8ad8d9634dac289757f8e6321fe99572))
+
+## [10.6.0](https://github.com/Les-Sherpas/overlord-archive/compare/v10.5.0...v10.6.0) (2026-12-12)
+
+
+### Features
+
+* **api:** a live session's exact system prompt, every part labelled ([#1278](https://github.com/Les-Sherpas/overlord-archive/issues/1278)) ([9c96970](https://github.com/Les-Sherpas/overlord-archive/commit/9c96970cb50b0e348ba24bb7f8e86c6d98d91267))
+* **brief:** a merged, closed or red pull request is told to its session as a typed task-link notice ([#1284](https://github.com/Les-Sherpas/overlord-archive/issues/1284)) ([d5e6db9](https://github.com/Les-Sherpas/overlord-archive/commit/d5e6db98cf345433f31421f965ba070b5ffc46a7))
+* **db:** `marketplace_tokens` names the secret each plugin marketplace takes its git token from (migration 82) ([#1270](https://github.com/Les-Sherpas/overlord-archive/issues/1270)) ([c84555f](https://github.com/Les-Sherpas/overlord-archive/commit/c84555fa408ac135c6504be86f7ffd184662834a))
+* **merge:** a push or release pipeline red after a merge is told to the task's holder ([#1289](https://github.com/Les-Sherpas/overlord-archive/issues/1289)) ([5b36e87](https://github.com/Les-Sherpas/overlord-archive/commit/5b36e87ccffb22316fa4fffeda079fe5e2fadbc9))
+* **merge:** a slot's pull request attaches itself once it opens on the slot's branch ([#1279](https://github.com/Les-Sherpas/overlord-archive/issues/1279)) ([47c48dc](https://github.com/Les-Sherpas/overlord-archive/commit/47c48dca32be83c7a4266e542e91e124e1ce5691))
+* **merge:** migration 79 links every live merge slot to its task ([#1279](https://github.com/Les-Sherpas/overlord-archive/issues/1279)) ([47c48dc](https://github.com/Les-Sherpas/overlord-archive/commit/47c48dca32be83c7a4266e542e91e124e1ce5691))
+* **merge:** the holder hears its task's pull requests: red check, merged, closed, all merged ([#1284](https://github.com/Les-Sherpas/overlord-archive/issues/1284)) ([d5e6db9](https://github.com/Les-Sherpas/overlord-archive/commit/d5e6db98cf345433f31421f965ba070b5ffc46a7))
+* **plugins:** a private marketplace takes its git token from an Overlord secret ([#1270](https://github.com/Les-Sherpas/overlord-archive/issues/1270)) ([c84555f](https://github.com/Les-Sherpas/overlord-archive/commit/c84555fa408ac135c6504be86f7ffd184662834a))
+* **plugins:** read omp's typed plugin JSON v1 for install, remove, upgrade and marketplace add ([#1268](https://github.com/Les-Sherpas/overlord-archive/issues/1268)) ([11a1802](https://github.com/Les-Sherpas/overlord-archive/commit/11a180287ee44fc6df06fd17c6fe2c62f375348b))
+* **plugins:** Settings → Plugins lists omp's marketplaces and every plugin they offer ([#1269](https://github.com/Les-Sherpas/overlord-archive/issues/1269)) ([bfacaee](https://github.com/Les-Sherpas/overlord-archive/commit/bfacaeea1295e3a2a2b547aca640d95fa58c3807))
+* **prompts:** ruled prompts are TOML documents with rules, examples and a fixed how-to-read section every session reads first ([#1280](https://github.com/Les-Sherpas/overlord-archive/issues/1280)) ([bbe23b4](https://github.com/Les-Sherpas/overlord-archive/commit/bbe23b4324ec7cfe5f6e60472cb4b219c4b72178))
+* **prompts:** ruled prompts as typed TOML, one value set, a fixed how-to-read section ([#1280](https://github.com/Les-Sherpas/overlord-archive/issues/1280)) ([bbe23b4](https://github.com/Les-Sherpas/overlord-archive/commit/bbe23b4324ec7cfe5f6e60472cb4b219c4b72178))
+* **settings:** the plugins' screen switch moves to Settings → Panel as "Show plugin tabs in the dock" ([#1269](https://github.com/Les-Sherpas/overlord-archive/issues/1269)) ([bfacaee](https://github.com/Les-Sherpas/overlord-archive/commit/bfacaeea1295e3a2a2b547aca640d95fa58c3807))
+* **tasks:** a link's checks, stored per check; settled notices retried and told to carried slots ([#1287](https://github.com/Les-Sherpas/overlord-archive/issues/1287)) ([1e57487](https://github.com/Les-Sherpas/overlord-archive/commit/1e57487d8bf80f179df95aae877259dff9c3d964))
+* **tasks:** a pull request's checks are kept per check on its task link; a merged or closed pull request's notice is retried until its session hears it ([#1287](https://github.com/Les-Sherpas/overlord-archive/issues/1287)) ([1e57487](https://github.com/Les-Sherpas/overlord-archive/commit/1e57487d8bf80f179df95aae877259dff9c3d964))
+* **tasks:** adapt the Tasks page to a phone ([#1283](https://github.com/Les-Sherpas/overlord-archive/issues/1283)) ([669433c](https://github.com/Les-Sherpas/overlord-archive/commit/669433c958c02885aa52874956e2117640ea097a))
+* **tasks:** the Tasks page shows every pull request of a task with its CI ([#1288](https://github.com/Les-Sherpas/overlord-archive/issues/1288)) ([7e55996](https://github.com/Les-Sherpas/overlord-archive/commit/7e55996acd48ffa06055f5888f00060f44ac0a57))
+
+
+### Bug Fixes
+
+* **ci:** a CI-red notice shows where the failed step failed, not the end of its log ([#1282](https://github.com/Les-Sherpas/overlord-archive/issues/1282)) ([fd0b08b](https://github.com/Les-Sherpas/overlord-archive/commit/fd0b08bca7ee8526fc88095f5090d22a33347362))
+* **plugins:** a marketplace token goes only to github.com, never a dotless host ([#1290](https://github.com/Les-Sherpas/overlord-archive/issues/1290)) ([1efb914](https://github.com/Les-Sherpas/overlord-archive/commit/1efb914ff9a0a1367b6b0fef69a8be1514d10bff))
+* **prompts:** an unreadable prompt override runs the shipped default and raises a note ([#1285](https://github.com/Les-Sherpas/overlord-archive/issues/1285)) ([c4603f8](https://github.com/Les-Sherpas/overlord-archive/commit/c4603f864e378e344e379b582b24aa5115ae0364))
+* **prompts:** Common and Merge edits reach running sessions ([#1274](https://github.com/Les-Sherpas/overlord-archive/issues/1274)) ([7db4a0c](https://github.com/Les-Sherpas/overlord-archive/commit/7db4a0c2bd3845eb9c9033d710057d63f8a29974))
 
 
 ### Performance Improvements
 
-* **merge:** one GitHub read per repository per round for the merge slots ([#1281](https://github.com/Les-Sherpas/overlord/issues/1281)) ([041e5ee](https://github.com/Les-Sherpas/overlord/commit/041e5ee36818b9e9fd81ce876d7d1bd914f5fe2e))
-* **tasks:** the prs pass reads each repository once per round ([#1286](https://github.com/Les-Sherpas/overlord/issues/1286)) ([84ae20c](https://github.com/Les-Sherpas/overlord/commit/84ae20c2c9e98f3d3e9c6794cfe264fb898881e5))
+* **merge:** one GitHub read per repository per round for the merge slots ([#1281](https://github.com/Les-Sherpas/overlord-archive/issues/1281)) ([041e5ee](https://github.com/Les-Sherpas/overlord-archive/commit/041e5ee36818b9e9fd81ce876d7d1bd914f5fe2e))
+* **tasks:** the prs pass reads each repository once per round ([#1286](https://github.com/Les-Sherpas/overlord-archive/issues/1286)) ([84ae20c](https://github.com/Les-Sherpas/overlord-archive/commit/84ae20c2c9e98f3d3e9c6794cfe264fb898881e5))
 
-## [10.5.0](https://github.com/Les-Sherpas/overlord/compare/v10.4.0...v10.5.0) (2026-12-12)
+## [10.5.0](https://github.com/Les-Sherpas/overlord-archive/compare/v10.4.0...v10.5.0) (2026-12-12)
 
 
 ### Features
 
-* **api:** the brief's session rules as typed routes (/api/rules) ([#1273](https://github.com/Les-Sherpas/overlord/issues/1273)) ([822c15c](https://github.com/Les-Sherpas/overlord/commit/822c15c5066a0b6bf2e52f6526616502e612efa2))
-* **merge:** wake the orchestrator when a slot's CI turns red ([#1271](https://github.com/Les-Sherpas/overlord/issues/1271)) ([fef7b67](https://github.com/Les-Sherpas/overlord/commit/fef7b671de5ab870ed04cb91c36233f68d04489a))
+* **api:** the brief's session rules as typed routes (/api/rules) ([#1273](https://github.com/Les-Sherpas/overlord-archive/issues/1273)) ([822c15c](https://github.com/Les-Sherpas/overlord-archive/commit/822c15c5066a0b6bf2e52f6526616502e612efa2))
+* **merge:** wake the orchestrator when a slot's CI turns red ([#1271](https://github.com/Les-Sherpas/overlord-archive/issues/1271)) ([fef7b67](https://github.com/Les-Sherpas/overlord-archive/commit/fef7b671de5ab870ed04cb91c36233f68d04489a))
 
 
 ### Bug Fixes
 
-* **tickets:** a merged pull request never closes its ticket ([#1275](https://github.com/Les-Sherpas/overlord/issues/1275)) ([790d792](https://github.com/Les-Sherpas/overlord/commit/790d792eeaeedc33c5c89bcf70bafcc5fabe41b1))
+* **tickets:** a merged pull request never closes its ticket ([#1275](https://github.com/Les-Sherpas/overlord-archive/issues/1275)) ([790d792](https://github.com/Les-Sherpas/overlord-archive/commit/790d792eeaeedc33c5c89bcf70bafcc5fabe41b1))
 
-## [10.4.0](https://github.com/Les-Sherpas/overlord/compare/v10.3.0...v10.4.0) (2026-12-12)
+## [10.4.0](https://github.com/Les-Sherpas/overlord-archive/compare/v10.3.0...v10.4.0) (2026-12-12)
 
 
 ### Features
 
-* **node:** node registry and enrollment on the central ([#1263](https://github.com/Les-Sherpas/overlord/issues/1263)) ([e58272d](https://github.com/Les-Sherpas/overlord/commit/e58272d720bf4db97c1c2c27508df95dc0992326))
-* **node:** overlord-node/1 protocol contract ([#1260](https://github.com/Les-Sherpas/overlord/issues/1260)) ([22db78b](https://github.com/Les-Sherpas/overlord/commit/22db78b8cefec6a89ff51f32093b2568465fb889))
-* **nodes:** place a ticket session on the central or a node ([#1262](https://github.com/Les-Sherpas/overlord/issues/1262)) ([f9997a8](https://github.com/Les-Sherpas/overlord/commit/f9997a894b34eeb1f977516273265d1351e263fd))
-* **plugin-sdk:** the SDK describes and fakes the whole kit of contract 1.4 ([#1266](https://github.com/Les-Sherpas/overlord/issues/1266)) ([735679c](https://github.com/Les-Sherpas/overlord/commit/735679ccf3e097c8ba7201cc0992eb4ad112dbe4))
-* **plugins:** files.read and artifacts waiting on you, for the Decisions plugin ([#1258](https://github.com/Les-Sherpas/overlord/issues/1258)) ([47f80f8](https://github.com/Les-Sherpas/overlord/commit/47f80f8a094295ad496fbad4a57cdf7b43ee3c9d))
-* **plugins:** plugins move to their own repository, offered by plugins.marketplace ([#1261](https://github.com/Les-Sherpas/overlord/issues/1261)) ([2640cd2](https://github.com/Les-Sherpas/overlord/commit/2640cd2841f3022e219c2c233dab9d19c19be761))
-* **plugins:** plugins read GitHub through a read-only github.graphql operation ([#1259](https://github.com/Les-Sherpas/overlord/issues/1259)) ([a7b1fe6](https://github.com/Les-Sherpas/overlord/commit/a7b1fe61186544c3d49de6c618063737d86e9ceb))
-* **settings:** MCP server rows with a status dot, tools count and aligned controls ([#1255](https://github.com/Les-Sherpas/overlord/issues/1255)) ([c402a70](https://github.com/Les-Sherpas/overlord/commit/c402a70563f7d2ca8b8c8c9a2a1230a2fb51cc89))
-* **upgrade:** Upgrade now installs the release on an apt server ([#1256](https://github.com/Les-Sherpas/overlord/issues/1256)) ([7022453](https://github.com/Les-Sherpas/overlord/commit/7022453eef0a882d2559cac89b06bf1d4c47ec22))
+* **node:** node registry and enrollment on the central ([#1263](https://github.com/Les-Sherpas/overlord-archive/issues/1263)) ([e58272d](https://github.com/Les-Sherpas/overlord-archive/commit/e58272d720bf4db97c1c2c27508df95dc0992326))
+* **node:** overlord-node/1 protocol contract ([#1260](https://github.com/Les-Sherpas/overlord-archive/issues/1260)) ([22db78b](https://github.com/Les-Sherpas/overlord-archive/commit/22db78b8cefec6a89ff51f32093b2568465fb889))
+* **nodes:** place a ticket session on the central or a node ([#1262](https://github.com/Les-Sherpas/overlord-archive/issues/1262)) ([f9997a8](https://github.com/Les-Sherpas/overlord-archive/commit/f9997a894b34eeb1f977516273265d1351e263fd))
+* **plugin-sdk:** the SDK describes and fakes the whole kit of contract 1.4 ([#1266](https://github.com/Les-Sherpas/overlord-archive/issues/1266)) ([735679c](https://github.com/Les-Sherpas/overlord-archive/commit/735679ccf3e097c8ba7201cc0992eb4ad112dbe4))
+* **plugins:** files.read and artifacts waiting on you, for the Decisions plugin ([#1258](https://github.com/Les-Sherpas/overlord-archive/issues/1258)) ([47f80f8](https://github.com/Les-Sherpas/overlord-archive/commit/47f80f8a094295ad496fbad4a57cdf7b43ee3c9d))
+* **plugins:** plugins move to their own repository, offered by plugins.marketplace ([#1261](https://github.com/Les-Sherpas/overlord-archive/issues/1261)) ([2640cd2](https://github.com/Les-Sherpas/overlord-archive/commit/2640cd2841f3022e219c2c233dab9d19c19be761))
+* **plugins:** plugins read GitHub through a read-only github.graphql operation ([#1259](https://github.com/Les-Sherpas/overlord-archive/issues/1259)) ([a7b1fe6](https://github.com/Les-Sherpas/overlord-archive/commit/a7b1fe61186544c3d49de6c618063737d86e9ceb))
+* **settings:** MCP server rows with a status dot, tools count and aligned controls ([#1255](https://github.com/Les-Sherpas/overlord-archive/issues/1255)) ([c402a70](https://github.com/Les-Sherpas/overlord-archive/commit/c402a70563f7d2ca8b8c8c9a2a1230a2fb51cc89))
+* **upgrade:** Upgrade now installs the release on an apt server ([#1256](https://github.com/Les-Sherpas/overlord-archive/issues/1256)) ([7022453](https://github.com/Les-Sherpas/overlord-archive/commit/7022453eef0a882d2559cac89b06bf1d4c47ec22))
 
 
 ### Bug Fixes
 
-* **release:** bump every workspace crate in Cargo.lock ([#1267](https://github.com/Les-Sherpas/overlord/issues/1267)) ([df0181d](https://github.com/Les-Sherpas/overlord/commit/df0181d0c21221eab3fbf502fb92d3347d557737))
+* **release:** bump every workspace crate in Cargo.lock ([#1267](https://github.com/Les-Sherpas/overlord-archive/issues/1267)) ([df0181d](https://github.com/Les-Sherpas/overlord-archive/commit/df0181d0c21221eab3fbf502fb92d3347d557737))
 
-## [10.3.0](https://github.com/Les-Sherpas/overlord/compare/v10.2.0...v10.3.0) (2026-12-11)
+## [10.3.0](https://github.com/Les-Sherpas/overlord-archive/compare/v10.2.0...v10.3.0) (2026-12-11)
 
 
 ### Features
 
-* **settings:** MCP login works with overlordd on a server, through omp ([#1251](https://github.com/Les-Sherpas/overlord/issues/1251)) ([7e6b0c7](https://github.com/Les-Sherpas/overlord/commit/7e6b0c7a77f64dbcaa192e80de261adcaa5a04ed))
+* **settings:** MCP login works with overlordd on a server, through omp ([#1251](https://github.com/Les-Sherpas/overlord-archive/issues/1251)) ([7e6b0c7](https://github.com/Les-Sherpas/overlord-archive/commit/7e6b0c7a77f64dbcaa192e80de261adcaa5a04ed))
 
 
 ### Bug Fixes
 
-* **doctor:** leave macOS's own tools out of the host check off macOS ([#1252](https://github.com/Les-Sherpas/overlord/issues/1252)) ([6ef39a6](https://github.com/Les-Sherpas/overlord/commit/6ef39a63c34cddec75232b8ee4ba0990aec51ce7))
+* **doctor:** leave macOS's own tools out of the host check off macOS ([#1252](https://github.com/Les-Sherpas/overlord-archive/issues/1252)) ([6ef39a6](https://github.com/Les-Sherpas/overlord-archive/commit/6ef39a63c34cddec75232b8ee4ba0990aec51ce7))
 
-## [10.2.0](https://github.com/Les-Sherpas/overlord/compare/v10.1.0...v10.2.0) (2026-12-11)
+## [10.2.0](https://github.com/Les-Sherpas/overlord-archive/compare/v10.1.0...v10.2.0) (2026-12-11)
 
 
 ### Features
 
-* **roles:** show the ticket watchers in Roles & jobs ([#1250](https://github.com/Les-Sherpas/overlord/issues/1250)) ([5d218dd](https://github.com/Les-Sherpas/overlord/commit/5d218dd6c5700650f03b5f0278b390da1cd72cf6))
-* **tasks:** say a watcher is failing, with its last error, on its task row ([#1249](https://github.com/Les-Sherpas/overlord/issues/1249)) ([5af578a](https://github.com/Les-Sherpas/overlord/commit/5af578a44dc68a9a64fafbe3f4fea04b0dc5e486))
+* **roles:** show the ticket watchers in Roles & jobs ([#1250](https://github.com/Les-Sherpas/overlord-archive/issues/1250)) ([5d218dd](https://github.com/Les-Sherpas/overlord-archive/commit/5d218dd6c5700650f03b5f0278b390da1cd72cf6))
+* **tasks:** say a watcher is failing, with its last error, on its task row ([#1249](https://github.com/Les-Sherpas/overlord-archive/issues/1249)) ([5af578a](https://github.com/Les-Sherpas/overlord-archive/commit/5af578a44dc68a9a64fafbe3f4fea04b0dc5e486))
 
 
 ### Bug Fixes
 
-* **tasks:** a task row's click opens its details after a cold load ([#1248](https://github.com/Les-Sherpas/overlord/issues/1248)) ([a2d1644](https://github.com/Les-Sherpas/overlord/commit/a2d16440626f83fd6806434f4454e3a3013c347e))
-* **terminal:** keep the shell's last row above the status bar ([#1245](https://github.com/Les-Sherpas/overlord/issues/1245)) ([d0c6b32](https://github.com/Les-Sherpas/overlord/commit/d0c6b3281a2b76646fecf6eb03b5a051c63a11a8))
+* **tasks:** a task row's click opens its details after a cold load ([#1248](https://github.com/Les-Sherpas/overlord-archive/issues/1248)) ([a2d1644](https://github.com/Les-Sherpas/overlord-archive/commit/a2d16440626f83fd6806434f4454e3a3013c347e))
+* **terminal:** keep the shell's last row above the status bar ([#1245](https://github.com/Les-Sherpas/overlord-archive/issues/1245)) ([d0c6b32](https://github.com/Les-Sherpas/overlord-archive/commit/d0c6b3281a2b76646fecf6eb03b5a051c63a11a8))
 
-## [10.1.0](https://github.com/Les-Sherpas/overlord/compare/v10.0.0...v10.1.0) (2026-12-11)
+## [10.1.0](https://github.com/Les-Sherpas/overlord-archive/compare/v10.0.0...v10.1.0) (2026-12-11)
 
 
 ### Features
 
-* **guard:** ask the user's ladder before a push to a protected branch ([#1238](https://github.com/Les-Sherpas/overlord/issues/1238)) ([3c47430](https://github.com/Les-Sherpas/overlord/commit/3c474301877401d16320c813ad18819198c255e5))
-* **plugins:** dock screens from omp plugins in sandboxed frames ([#1237](https://github.com/Les-Sherpas/overlord/issues/1237)) ([31696c0](https://github.com/Les-Sherpas/overlord/commit/31696c02fa9f5556d9c9ca99b2b6ef9f273539dd))
-* **plugins:** Journal dock tab as a plugin ([#1243](https://github.com/Les-Sherpas/overlord/issues/1243)) ([ef53b8b](https://github.com/Les-Sherpas/overlord/commit/ef53b8b05d7cc396b21fe5ad76371dc92c4f0a0d))
-* **plugins:** live topics, storage and settings for plugins ([#1242](https://github.com/Les-Sherpas/overlord/issues/1242)) ([1df4aa2](https://github.com/Les-Sherpas/overlord/commit/1df4aa2a34419635c92f94c03acacb3c7c29f2c5))
-* **plugins:** permissions, consent and the versioned plugin API v1 ([#1240](https://github.com/Les-Sherpas/overlord/issues/1240)) ([68a19d3](https://github.com/Les-Sherpas/overlord/commit/68a19d34a334a94932cc5f1b7acc79e85c2e39a5))
-* **plugins:** plugin SDK, template, dev folders and plugin check ([#1241](https://github.com/Les-Sherpas/overlord/issues/1241)) ([67baec9](https://github.com/Les-Sherpas/overlord/commit/67baec94dad7f3a4c46ef6dd0c3036a55d2106e9))
-* **plugins:** Settings → Plugins: add, install, on/off, show here, upgrade, remove ([#1244](https://github.com/Les-Sherpas/overlord/issues/1244)) ([64251cd](https://github.com/Les-Sherpas/overlord/commit/64251cdae1eae3bc7b29a7b479093b705949f075))
-* **profiles:** documentalist session profile for reports, documents and artifacts ([#1236](https://github.com/Les-Sherpas/overlord/issues/1236)) ([ce219f1](https://github.com/Les-Sherpas/overlord/commit/ce219f181444c1c0d2afd549f9c1c0c0fc9d1351))
-* **web:** reload the app onto a new build after an upgrade ([#1231](https://github.com/Les-Sherpas/overlord/issues/1231)) ([244c296](https://github.com/Les-Sherpas/overlord/commit/244c29659bfa8dc5e60db04039642258810c6a2f))
+* **guard:** ask the user's ladder before a push to a protected branch ([#1238](https://github.com/Les-Sherpas/overlord-archive/issues/1238)) ([3c47430](https://github.com/Les-Sherpas/overlord-archive/commit/3c474301877401d16320c813ad18819198c255e5))
+* **plugins:** dock screens from omp plugins in sandboxed frames ([#1237](https://github.com/Les-Sherpas/overlord-archive/issues/1237)) ([31696c0](https://github.com/Les-Sherpas/overlord-archive/commit/31696c02fa9f5556d9c9ca99b2b6ef9f273539dd))
+* **plugins:** Journal dock tab as a plugin ([#1243](https://github.com/Les-Sherpas/overlord-archive/issues/1243)) ([ef53b8b](https://github.com/Les-Sherpas/overlord-archive/commit/ef53b8b05d7cc396b21fe5ad76371dc92c4f0a0d))
+* **plugins:** live topics, storage and settings for plugins ([#1242](https://github.com/Les-Sherpas/overlord-archive/issues/1242)) ([1df4aa2](https://github.com/Les-Sherpas/overlord-archive/commit/1df4aa2a34419635c92f94c03acacb3c7c29f2c5))
+* **plugins:** permissions, consent and the versioned plugin API v1 ([#1240](https://github.com/Les-Sherpas/overlord-archive/issues/1240)) ([68a19d3](https://github.com/Les-Sherpas/overlord-archive/commit/68a19d34a334a94932cc5f1b7acc79e85c2e39a5))
+* **plugins:** plugin SDK, template, dev folders and plugin check ([#1241](https://github.com/Les-Sherpas/overlord-archive/issues/1241)) ([67baec9](https://github.com/Les-Sherpas/overlord-archive/commit/67baec94dad7f3a4c46ef6dd0c3036a55d2106e9))
+* **plugins:** Settings → Plugins: add, install, on/off, show here, upgrade, remove ([#1244](https://github.com/Les-Sherpas/overlord-archive/issues/1244)) ([64251cd](https://github.com/Les-Sherpas/overlord-archive/commit/64251cdae1eae3bc7b29a7b479093b705949f075))
+* **profiles:** documentalist session profile for reports, documents and artifacts ([#1236](https://github.com/Les-Sherpas/overlord-archive/issues/1236)) ([ce219f1](https://github.com/Les-Sherpas/overlord-archive/commit/ce219f181444c1c0d2afd549f9c1c0c0fc9d1351))
+* **web:** reload the app onto a new build after an upgrade ([#1231](https://github.com/Les-Sherpas/overlord-archive/issues/1231)) ([244c296](https://github.com/Les-Sherpas/overlord-archive/commit/244c29659bfa8dc5e60db04039642258810c6a2f))
 
-## [10.0.0](https://github.com/Les-Sherpas/overlord/compare/v9.8.1...v10.0.0) (2026-12-11)
+## [10.0.0](https://github.com/Les-Sherpas/overlord-archive/compare/v9.8.1...v10.0.0) (2026-12-11)
 
 
 ### ⚠ BREAKING CHANGES
@@ -140,174 +140,174 @@ Entries up to 10.6.0 link to commits and pull requests in the private archive of
 
 ### Features
 
-* **merge:** replace merge lanes with one auto-merge option ([#1229](https://github.com/Les-Sherpas/overlord/issues/1229)) ([7c5f3e1](https://github.com/Les-Sherpas/overlord/commit/7c5f3e10a5ff8475d54383adace7cb5706ecadb1))
-* **skills:** omp loads the skills; Overlord keeps only the on/off switch ([#1224](https://github.com/Les-Sherpas/overlord/issues/1224)) ([6a0197f](https://github.com/Les-Sherpas/overlord/commit/6a0197fb9ca176f4c296c53c36dc48e731b5e056))
-* **voice:** remove push-to-talk voice input ([88610b9](https://github.com/Les-Sherpas/overlord/commit/88610b92ab27a66d527b0de1a6d378a891f32650))
+* **merge:** replace merge lanes with one auto-merge option ([#1229](https://github.com/Les-Sherpas/overlord-archive/issues/1229)) ([7c5f3e1](https://github.com/Les-Sherpas/overlord-archive/commit/7c5f3e10a5ff8475d54383adace7cb5706ecadb1))
+* **skills:** omp loads the skills; Overlord keeps only the on/off switch ([#1224](https://github.com/Les-Sherpas/overlord-archive/issues/1224)) ([6a0197f](https://github.com/Les-Sherpas/overlord-archive/commit/6a0197fb9ca176f4c296c53c36dc48e731b5e056))
+* **voice:** remove push-to-talk voice input ([88610b9](https://github.com/Les-Sherpas/overlord-archive/commit/88610b92ab27a66d527b0de1a6d378a891f32650))
 
 
 ### Bug Fixes
 
-* **omp:** encrypt MCP logins under one key file every Overlord omp reads ([#1223](https://github.com/Les-Sherpas/overlord/issues/1223)) ([bf189a2](https://github.com/Les-Sherpas/overlord/commit/bf189a2fc47056dbcb8cbcc8987d02ad57305336))
-* **skills:** migrate stored [@source](https://github.com/source) role skill entries ([#1227](https://github.com/Les-Sherpas/overlord/issues/1227)) ([7c19b87](https://github.com/Les-Sherpas/overlord/commit/7c19b87f36efdb1a999ea417e05320846ef0a5ea))
+* **omp:** encrypt MCP logins under one key file every Overlord omp reads ([#1223](https://github.com/Les-Sherpas/overlord-archive/issues/1223)) ([bf189a2](https://github.com/Les-Sherpas/overlord-archive/commit/bf189a2fc47056dbcb8cbcc8987d02ad57305336))
+* **skills:** migrate stored [@source](https://github.com/source) role skill entries ([#1227](https://github.com/Les-Sherpas/overlord-archive/issues/1227)) ([7c19b87](https://github.com/Les-Sherpas/overlord-archive/commit/7c19b87f36efdb1a999ea417e05320846ef0a5ea))
 
-## [9.8.1](https://github.com/Les-Sherpas/overlord/compare/v9.8.0...v9.8.1) (2026-12-11)
+## [9.8.1](https://github.com/Les-Sherpas/overlord-archive/compare/v9.8.0...v9.8.1) (2026-12-11)
 
 
 ### Bug Fixes
 
-* **merge:** oh-my-pi lane follows the move to Les-Sherpas ([#1222](https://github.com/Les-Sherpas/overlord/issues/1222)) ([616f170](https://github.com/Les-Sherpas/overlord/commit/616f1700d7078de2a4a09ab3a4de80fc07302f34))
-* **settings:** read Vigie 0.2.1's Scout section as Scouts ([#1221](https://github.com/Les-Sherpas/overlord/issues/1221)) ([a68640d](https://github.com/Les-Sherpas/overlord/commit/a68640d07cc7ed48dc5dd9a8fee07a8e336411f7))
-* **upgrade:** apply a core-template change by reloading the core job; dialogs never overflow ([#1219](https://github.com/Les-Sherpas/overlord/issues/1219)) ([95b50de](https://github.com/Les-Sherpas/overlord/commit/95b50de3804d0108c7c45aea514684951c63b8b9))
+* **merge:** oh-my-pi lane follows the move to Les-Sherpas ([#1222](https://github.com/Les-Sherpas/overlord-archive/issues/1222)) ([616f170](https://github.com/Les-Sherpas/overlord-archive/commit/616f1700d7078de2a4a09ab3a4de80fc07302f34))
+* **settings:** read Vigie 0.2.1's Scout section as Scouts ([#1221](https://github.com/Les-Sherpas/overlord-archive/issues/1221)) ([a68640d](https://github.com/Les-Sherpas/overlord-archive/commit/a68640d07cc7ed48dc5dd9a8fee07a8e336411f7))
+* **upgrade:** apply a core-template change by reloading the core job; dialogs never overflow ([#1219](https://github.com/Les-Sherpas/overlord-archive/issues/1219)) ([95b50de](https://github.com/Les-Sherpas/overlord-archive/commit/95b50de3804d0108c7c45aea514684951c63b8b9))
 
-## [9.8.0](https://github.com/Les-Sherpas/overlord/compare/v9.7.0...v9.8.0) (2026-12-11)
+## [9.8.0](https://github.com/Les-Sherpas/overlord-archive/compare/v9.7.0...v9.8.0) (2026-12-11)
 
 
 ### Features
 
-* **panel:** Keep in mind shows only what is left to do ([#1208](https://github.com/Les-Sherpas/overlord/issues/1208)) ([4603bf2](https://github.com/Les-Sherpas/overlord/commit/4603bf268dd278641c40e41db20cd975f548c1f8))
-* **panel:** open a terminal in a dock tab, in the task's worktree ([#1200](https://github.com/Les-Sherpas/overlord/issues/1200)) ([451ffa6](https://github.com/Les-Sherpas/overlord/commit/451ffa649febda11a8de31e6c2e8e7391a051e70))
+* **panel:** Keep in mind shows only what is left to do ([#1208](https://github.com/Les-Sherpas/overlord-archive/issues/1208)) ([4603bf2](https://github.com/Les-Sherpas/overlord-archive/commit/4603bf268dd278641c40e41db20cd975f548c1f8))
+* **panel:** open a terminal in a dock tab, in the task's worktree ([#1200](https://github.com/Les-Sherpas/overlord-archive/issues/1200)) ([451ffa6](https://github.com/Les-Sherpas/overlord-archive/commit/451ffa649febda11a8de31e6c2e8e7391a051e70))
 
 
 ### Bug Fixes
 
-* **ci:** keep panic unwinding on macOS, allow only the eh_frame linker message ([#1213](https://github.com/Les-Sherpas/overlord/issues/1213)) ([196fa4c](https://github.com/Les-Sherpas/overlord/commit/196fa4c9321ba78bc182349ceb591ac51e9bfe76))
-* **daemon:** raise overlordd's open-files limit and alert before it runs out ([#1207](https://github.com/Les-Sherpas/overlord/issues/1207)) ([4215ecb](https://github.com/Les-Sherpas/overlord/commit/4215ecb103550def5a4e31f0a8f7246759931778))
-* **terminal:** end shells a killed overlordd left, bound resize ([#1215](https://github.com/Les-Sherpas/overlord/issues/1215)) ([3c628d1](https://github.com/Les-Sherpas/overlord/commit/3c628d10a3e0aed726ac17e04f5df70bfa45259d))
-* **test:** give each Vigie call its own environment's routes ([#1218](https://github.com/Les-Sherpas/overlord/issues/1218)) ([729fbe2](https://github.com/Les-Sherpas/overlord/commit/729fbe242d47a77823a3212dbaa533cc58df7593))
+* **ci:** keep panic unwinding on macOS, allow only the eh_frame linker message ([#1213](https://github.com/Les-Sherpas/overlord-archive/issues/1213)) ([196fa4c](https://github.com/Les-Sherpas/overlord-archive/commit/196fa4c9321ba78bc182349ceb591ac51e9bfe76))
+* **daemon:** raise overlordd's open-files limit and alert before it runs out ([#1207](https://github.com/Les-Sherpas/overlord-archive/issues/1207)) ([4215ecb](https://github.com/Les-Sherpas/overlord-archive/commit/4215ecb103550def5a4e31f0a8f7246759931778))
+* **terminal:** end shells a killed overlordd left, bound resize ([#1215](https://github.com/Les-Sherpas/overlord-archive/issues/1215)) ([3c628d1](https://github.com/Les-Sherpas/overlord-archive/commit/3c628d10a3e0aed726ac17e04f5df70bfa45259d))
+* **test:** give each Vigie call its own environment's routes ([#1218](https://github.com/Les-Sherpas/overlord-archive/issues/1218)) ([729fbe2](https://github.com/Les-Sherpas/overlord-archive/commit/729fbe242d47a77823a3212dbaa533cc58df7593))
 
-## [9.7.0](https://github.com/Les-Sherpas/overlord/compare/v9.6.0...v9.7.0) (2026-12-10)
+## [9.7.0](https://github.com/Les-Sherpas/overlord-archive/compare/v9.6.0...v9.7.0) (2026-12-10)
 
 
 ### Features
 
-* **board-sync:** keep GitHub project [#4](https://github.com/Les-Sherpas/overlord/issues/4) in step with issue and pull request lifecycles ([#1199](https://github.com/Les-Sherpas/overlord/issues/1199)) ([58556c9](https://github.com/Les-Sherpas/overlord/commit/58556c902c622f73b9a3a1dc27cd36d801cbc405))
-* **chat:** the thread follows its end and fills the width by default ([#1201](https://github.com/Les-Sherpas/overlord/issues/1201)) ([dd0bf4d](https://github.com/Les-Sherpas/overlord/commit/dd0bf4de30b9b818284c285ab51cc5b11489d686))
+* **board-sync:** keep GitHub project [#4](https://github.com/Les-Sherpas/overlord-archive/issues/4) in step with issue and pull request lifecycles ([#1199](https://github.com/Les-Sherpas/overlord-archive/issues/1199)) ([58556c9](https://github.com/Les-Sherpas/overlord-archive/commit/58556c902c622f73b9a3a1dc27cd36d801cbc405))
+* **chat:** the thread follows its end and fills the width by default ([#1201](https://github.com/Les-Sherpas/overlord-archive/issues/1201)) ([dd0bf4d](https://github.com/Les-Sherpas/overlord-archive/commit/dd0bf4de30b9b818284c285ab51cc5b11489d686))
 
 
 ### Bug Fixes
 
-* **api:** add the sweeper to the Profile enum so sessions with that profile load ([#1205](https://github.com/Les-Sherpas/overlord/issues/1205)) ([d7e7a17](https://github.com/Les-Sherpas/overlord/commit/d7e7a177898702b33018459f018a29f5fcbbc27f))
-* **build:** stop the macOS linker's __eh_frame warning failing the build ([#1203](https://github.com/Les-Sherpas/overlord/issues/1203)) ([970febd](https://github.com/Les-Sherpas/overlord/commit/970febd2cee8734b02fe6c04ac6030736357ee8a))
+* **api:** add the sweeper to the Profile enum so sessions with that profile load ([#1205](https://github.com/Les-Sherpas/overlord-archive/issues/1205)) ([d7e7a17](https://github.com/Les-Sherpas/overlord-archive/commit/d7e7a177898702b33018459f018a29f5fcbbc27f))
+* **build:** stop the macOS linker's __eh_frame warning failing the build ([#1203](https://github.com/Les-Sherpas/overlord-archive/issues/1203)) ([970febd](https://github.com/Les-Sherpas/overlord-archive/commit/970febd2cee8734b02fe6c04ac6030736357ee8a))
 
-## [9.6.0](https://github.com/Les-Sherpas/overlord/compare/v9.5.0...v9.6.0) (2026-12-10)
+## [9.6.0](https://github.com/Les-Sherpas/overlord-archive/compare/v9.5.0...v9.6.0) (2026-12-10)
 
 
 ### Features
 
-* **brief:** show the notes the sweeper closed, with their evidence and an Undo ([#1198](https://github.com/Les-Sherpas/overlord/issues/1198)) ([f7212d2](https://github.com/Les-Sherpas/overlord/commit/f7212d2bf1c3c4ba16b6c048c277adbff7bb6ca8))
-* **chat:** composer ghost Use button reachable by screen readers on touch ([#1196](https://github.com/Les-Sherpas/overlord/issues/1196)) ([601df07](https://github.com/Les-Sherpas/overlord/commit/601df0786700be5437ff8b07c9868b9e62dce8a5))
-* **chat:** show omp's proposed next message in the composer ([#1189](https://github.com/Les-Sherpas/overlord/issues/1189)) ([08b2462](https://github.com/Les-Sherpas/overlord/commit/08b246204981675e1e87cd644c09f7fa8aef418a))
-* **db:** migration 66 — `sessions.profile` and `job_state.job` admit `sweeper`; `pins.keep_kind`, `resolved_by`, `evidence`, `told_ts`; tables `sweeper_checks`, `sweeper_runs`. ([#1192](https://github.com/Les-Sherpas/overlord/issues/1192)) ([6e7a055](https://github.com/Les-Sherpas/overlord/commit/6e7a0558bcc51ae32a2538434102d9c343d703c9))
-* **main-session:** concise chat replies, checked by an eval ([#1191](https://github.com/Les-Sherpas/overlord/issues/1191)) ([cc2c5ff](https://github.com/Les-Sherpas/overlord/commit/cc2c5ff8c379bcaa5caa5de7379cd6b604d19a21))
-* **memory:** Memory page with search, source filter and delete ([#1190](https://github.com/Les-Sherpas/overlord/issues/1190)) ([d3f270f](https://github.com/Les-Sherpas/overlord/commit/d3f270fe60657d49581162ff8bba8484b733b5ad))
-* **reading:** Fluid width, XS text size, the prompt follows the text size ([#1194](https://github.com/Les-Sherpas/overlord/issues/1194)) ([734fab6](https://github.com/Les-Sherpas/overlord/commit/734fab6a0d46120e8cdd9c98c996f56aab2a2344))
-* **sweeper:** a sweeper role resolves Keep in mind notes on verified evidence ([#1192](https://github.com/Les-Sherpas/overlord/issues/1192)) ([6e7a055](https://github.com/Les-Sherpas/overlord/commit/6e7a0558bcc51ae32a2538434102d9c343d703c9))
-* **tasks:** short ticket titles, capped at 60 and checked by an eval ([#1182](https://github.com/Les-Sherpas/overlord/issues/1182)) ([861f8ee](https://github.com/Les-Sherpas/overlord/commit/861f8eeb5cd6daec93b6969b9390fccc26a58e0c))
-* **theme:** Colors and Warm built-in colour themes ([#1183](https://github.com/Les-Sherpas/overlord/issues/1183)) ([77b0f23](https://github.com/Les-Sherpas/overlord/commit/77b0f23fa985f381036ff18baa8bde2262d2ca58))
+* **brief:** show the notes the sweeper closed, with their evidence and an Undo ([#1198](https://github.com/Les-Sherpas/overlord-archive/issues/1198)) ([f7212d2](https://github.com/Les-Sherpas/overlord-archive/commit/f7212d2bf1c3c4ba16b6c048c277adbff7bb6ca8))
+* **chat:** composer ghost Use button reachable by screen readers on touch ([#1196](https://github.com/Les-Sherpas/overlord-archive/issues/1196)) ([601df07](https://github.com/Les-Sherpas/overlord-archive/commit/601df0786700be5437ff8b07c9868b9e62dce8a5))
+* **chat:** show omp's proposed next message in the composer ([#1189](https://github.com/Les-Sherpas/overlord-archive/issues/1189)) ([08b2462](https://github.com/Les-Sherpas/overlord-archive/commit/08b246204981675e1e87cd644c09f7fa8aef418a))
+* **db:** migration 66 — `sessions.profile` and `job_state.job` admit `sweeper`; `pins.keep_kind`, `resolved_by`, `evidence`, `told_ts`; tables `sweeper_checks`, `sweeper_runs`. ([#1192](https://github.com/Les-Sherpas/overlord-archive/issues/1192)) ([6e7a055](https://github.com/Les-Sherpas/overlord-archive/commit/6e7a0558bcc51ae32a2538434102d9c343d703c9))
+* **main-session:** concise chat replies, checked by an eval ([#1191](https://github.com/Les-Sherpas/overlord-archive/issues/1191)) ([cc2c5ff](https://github.com/Les-Sherpas/overlord-archive/commit/cc2c5ff8c379bcaa5caa5de7379cd6b604d19a21))
+* **memory:** Memory page with search, source filter and delete ([#1190](https://github.com/Les-Sherpas/overlord-archive/issues/1190)) ([d3f270f](https://github.com/Les-Sherpas/overlord-archive/commit/d3f270fe60657d49581162ff8bba8484b733b5ad))
+* **reading:** Fluid width, XS text size, the prompt follows the text size ([#1194](https://github.com/Les-Sherpas/overlord-archive/issues/1194)) ([734fab6](https://github.com/Les-Sherpas/overlord-archive/commit/734fab6a0d46120e8cdd9c98c996f56aab2a2344))
+* **sweeper:** a sweeper role resolves Keep in mind notes on verified evidence ([#1192](https://github.com/Les-Sherpas/overlord-archive/issues/1192)) ([6e7a055](https://github.com/Les-Sherpas/overlord-archive/commit/6e7a0558bcc51ae32a2538434102d9c343d703c9))
+* **tasks:** short ticket titles, capped at 60 and checked by an eval ([#1182](https://github.com/Les-Sherpas/overlord-archive/issues/1182)) ([861f8ee](https://github.com/Les-Sherpas/overlord-archive/commit/861f8eeb5cd6daec93b6969b9390fccc26a58e0c))
+* **theme:** Colors and Warm built-in colour themes ([#1183](https://github.com/Les-Sherpas/overlord-archive/issues/1183)) ([77b0f23](https://github.com/Les-Sherpas/overlord-archive/commit/77b0f23fa985f381036ff18baa8bde2262d2ca58))
 
 
 ### Bug Fixes
 
-* **chat:** a tap on the composer focuses it; a Use button takes the proposal on touch ([#1193](https://github.com/Les-Sherpas/overlord/issues/1193)) ([9848227](https://github.com/Les-Sherpas/overlord/commit/98482277563371fcd99e5d27221b4ecc93a6f32e))
-* **secrets:** prune the secret tool audit by window and row cap ([#1185](https://github.com/Les-Sherpas/overlord/issues/1185)) ([32ad135](https://github.com/Les-Sherpas/overlord/commit/32ad135ab49c26d54915ca3b48bf697f3431c2d3))
-* **sweeper:** refuse notes it cannot classify ([#1197](https://github.com/Les-Sherpas/overlord/issues/1197)) ([feb4d8e](https://github.com/Les-Sherpas/overlord/commit/feb4d8ee1fb9e947643105e537d1d866f7fe76ba))
+* **chat:** a tap on the composer focuses it; a Use button takes the proposal on touch ([#1193](https://github.com/Les-Sherpas/overlord-archive/issues/1193)) ([9848227](https://github.com/Les-Sherpas/overlord-archive/commit/98482277563371fcd99e5d27221b4ecc93a6f32e))
+* **secrets:** prune the secret tool audit by window and row cap ([#1185](https://github.com/Les-Sherpas/overlord-archive/issues/1185)) ([32ad135](https://github.com/Les-Sherpas/overlord-archive/commit/32ad135ab49c26d54915ca3b48bf697f3431c2d3))
+* **sweeper:** refuse notes it cannot classify ([#1197](https://github.com/Les-Sherpas/overlord-archive/issues/1197)) ([feb4d8e](https://github.com/Les-Sherpas/overlord-archive/commit/feb4d8ee1fb9e947643105e537d1d866f7fe76ba))
 
 
 ### Performance Improvements
 
-* **chat:** audit only an accepted composer prediction ([#1195](https://github.com/Les-Sherpas/overlord/issues/1195)) ([a8afa7e](https://github.com/Les-Sherpas/overlord/commit/a8afa7ee0a972df8a63f511919c5d2d1cb1aa22e))
+* **chat:** audit only an accepted composer prediction ([#1195](https://github.com/Les-Sherpas/overlord-archive/issues/1195)) ([a8afa7e](https://github.com/Les-Sherpas/overlord-archive/commit/a8afa7ee0a972df8a63f511919c5d2d1cb1aa22e))
 
-## [9.5.0](https://github.com/Les-Sherpas/overlord/compare/v9.4.0...v9.5.0) (2026-12-10)
-
-
-### Features
-
-* **chat:** Prompt size setting for a smaller message box ([#1170](https://github.com/Les-Sherpas/overlord/issues/1170)) ([61fd0e0](https://github.com/Les-Sherpas/overlord/commit/61fd0e046dbdb3974fcf461f0ce2bdf6324b7de7))
-* **chat:** the prompt box spans the page to the right pane ([#1172](https://github.com/Les-Sherpas/overlord/issues/1172)) ([43b30ab](https://github.com/Les-Sherpas/overlord/commit/43b30ab74b1fd4e9c688f9a12a07d068eb61c6fe))
-* **config:** main session sets its own secrets, authorized per change ([#1181](https://github.com/Les-Sherpas/overlord/issues/1181)) ([b3ad94d](https://github.com/Les-Sherpas/overlord/commit/b3ad94db4fe30c8060ac4fc30edf6d3a2303c913))
-* **macos:** Overlord.app has the green telescope icon ([#1176](https://github.com/Les-Sherpas/overlord/issues/1176)) ([6034268](https://github.com/Les-Sherpas/overlord/commit/60342688889030e4bfc4ebc664068ebf3a6caeb7))
-* **mcp:** report /api/mcp tool calls to PostHog MCP Analytics ([#1177](https://github.com/Les-Sherpas/overlord/issues/1177)) ([c8b869e](https://github.com/Les-Sherpas/overlord/commit/c8b869e455d6f9e672d4ad051a38b774e99991b2))
-* **reading:** draw every Text size step at 1/1.2 of its size ([#1169](https://github.com/Les-Sherpas/overlord/issues/1169)) ([5c4c40e](https://github.com/Les-Sherpas/overlord/commit/5c4c40e5a1f631bf7b33d41c829cd6fce9f1dbb1))
-* **reading:** Tight spacing in Settings › Reading ([#1179](https://github.com/Les-Sherpas/overlord/issues/1179)) ([bb8fe0f](https://github.com/Les-Sherpas/overlord/commit/bb8fe0f06f04db3e17aebe874bd620e54377f1fa))
-* **shell:** resize the left pane by dragging its edge ([#1173](https://github.com/Les-Sherpas/overlord/issues/1173)) ([6be9880](https://github.com/Les-Sherpas/overlord/commit/6be9880d0833b76ca77da25780ded6c3c2c29794))
-* **shell:** session, agent and subagent counts in the status strip ([#1178](https://github.com/Les-Sherpas/overlord/issues/1178)) ([25c8ea9](https://github.com/Les-Sherpas/overlord/commit/25c8ea915c45793186d9dfb40144ff1093aca685))
-* **web:** cats walk the whole width of the window ([#1171](https://github.com/Les-Sherpas/overlord/issues/1171)) ([e59c1f7](https://github.com/Les-Sherpas/overlord/commit/e59c1f739a063d06c10d0030df532f2521ad0f99))
-
-
-### Bug Fixes
-
-* **skills:** add a source over the marketplace its old name left behind ([#1175](https://github.com/Les-Sherpas/overlord/issues/1175)) ([021d7c0](https://github.com/Les-Sherpas/overlord/commit/021d7c0c599f5adbdb9bff1323af8c911854d24d))
-* **todos:** pager sits flush with the window's bottom strip ([#1180](https://github.com/Les-Sherpas/overlord/issues/1180)) ([cae077d](https://github.com/Les-Sherpas/overlord/commit/cae077d12b38498aed629c7dbfcca124a3d8e8db))
-
-## [9.4.0](https://github.com/Les-Sherpas/overlord/compare/v9.3.0...v9.4.0) (2026-12-10)
+## [9.5.0](https://github.com/Les-Sherpas/overlord-archive/compare/v9.4.0...v9.5.0) (2026-12-10)
 
 
 ### Features
 
-* **settings:** colour themes imported and exported as YAML ([#1162](https://github.com/Les-Sherpas/overlord/issues/1162)) ([1eac06c](https://github.com/Les-Sherpas/overlord/commit/1eac06c2c42c73452a25e3b515562cdd56259e5c))
-* **settings:** default every role to every MCP server and skill ([#1160](https://github.com/Les-Sherpas/overlord/issues/1160)) ([738b2dc](https://github.com/Les-Sherpas/overlord/commit/738b2dccafefa61fda2f713c343ad18addcf47a6))
-* **settings:** passkeys under Security, Secrets & backup split into Security and Data ([#1161](https://github.com/Les-Sherpas/overlord/issues/1161)) ([08a1c0d](https://github.com/Les-Sherpas/overlord/commit/08a1c0db11d8d31be6bf6ed5624e08e5d6678d2e))
-* **usage:** scrub the week forecast, link accounts to refills ([#1167](https://github.com/Les-Sherpas/overlord/issues/1167)) ([183ebe6](https://github.com/Les-Sherpas/overlord/commit/183ebe6d0abb632db2e4c2da971e7cfef2856245))
+* **chat:** Prompt size setting for a smaller message box ([#1170](https://github.com/Les-Sherpas/overlord-archive/issues/1170)) ([61fd0e0](https://github.com/Les-Sherpas/overlord-archive/commit/61fd0e046dbdb3974fcf461f0ce2bdf6324b7de7))
+* **chat:** the prompt box spans the page to the right pane ([#1172](https://github.com/Les-Sherpas/overlord-archive/issues/1172)) ([43b30ab](https://github.com/Les-Sherpas/overlord-archive/commit/43b30ab74b1fd4e9c688f9a12a07d068eb61c6fe))
+* **config:** main session sets its own secrets, authorized per change ([#1181](https://github.com/Les-Sherpas/overlord-archive/issues/1181)) ([b3ad94d](https://github.com/Les-Sherpas/overlord-archive/commit/b3ad94db4fe30c8060ac4fc30edf6d3a2303c913))
+* **macos:** Overlord.app has the green telescope icon ([#1176](https://github.com/Les-Sherpas/overlord-archive/issues/1176)) ([6034268](https://github.com/Les-Sherpas/overlord-archive/commit/60342688889030e4bfc4ebc664068ebf3a6caeb7))
+* **mcp:** report /api/mcp tool calls to PostHog MCP Analytics ([#1177](https://github.com/Les-Sherpas/overlord-archive/issues/1177)) ([c8b869e](https://github.com/Les-Sherpas/overlord-archive/commit/c8b869e455d6f9e672d4ad051a38b774e99991b2))
+* **reading:** draw every Text size step at 1/1.2 of its size ([#1169](https://github.com/Les-Sherpas/overlord-archive/issues/1169)) ([5c4c40e](https://github.com/Les-Sherpas/overlord-archive/commit/5c4c40e5a1f631bf7b33d41c829cd6fce9f1dbb1))
+* **reading:** Tight spacing in Settings › Reading ([#1179](https://github.com/Les-Sherpas/overlord-archive/issues/1179)) ([bb8fe0f](https://github.com/Les-Sherpas/overlord-archive/commit/bb8fe0f06f04db3e17aebe874bd620e54377f1fa))
+* **shell:** resize the left pane by dragging its edge ([#1173](https://github.com/Les-Sherpas/overlord-archive/issues/1173)) ([6be9880](https://github.com/Les-Sherpas/overlord-archive/commit/6be9880d0833b76ca77da25780ded6c3c2c29794))
+* **shell:** session, agent and subagent counts in the status strip ([#1178](https://github.com/Les-Sherpas/overlord-archive/issues/1178)) ([25c8ea9](https://github.com/Les-Sherpas/overlord-archive/commit/25c8ea915c45793186d9dfb40144ff1093aca685))
+* **web:** cats walk the whole width of the window ([#1171](https://github.com/Les-Sherpas/overlord-archive/issues/1171)) ([e59c1f7](https://github.com/Les-Sherpas/overlord-archive/commit/e59c1f739a063d06c10d0030df532f2521ad0f99))
 
-## [9.3.0](https://github.com/Les-Sherpas/overlord/compare/v9.2.0...v9.3.0) (2026-12-10)
+
+### Bug Fixes
+
+* **skills:** add a source over the marketplace its old name left behind ([#1175](https://github.com/Les-Sherpas/overlord-archive/issues/1175)) ([021d7c0](https://github.com/Les-Sherpas/overlord-archive/commit/021d7c0c599f5adbdb9bff1323af8c911854d24d))
+* **todos:** pager sits flush with the window's bottom strip ([#1180](https://github.com/Les-Sherpas/overlord-archive/issues/1180)) ([cae077d](https://github.com/Les-Sherpas/overlord-archive/commit/cae077d12b38498aed629c7dbfcca124a3d8e8db))
+
+## [9.4.0](https://github.com/Les-Sherpas/overlord-archive/compare/v9.3.0...v9.4.0) (2026-12-10)
 
 
 ### Features
 
-* **reading:** JetBrains Mono with ligatures and Nerd Font glyphs as the default reading face ([#1153](https://github.com/Les-Sherpas/overlord/issues/1153)) ([70dc9c5](https://github.com/Les-Sherpas/overlord/commit/70dc9c5849c4db00d4fc58b6074b72c35895fe80))
-* **tasks:** never truncate a task's title; its age leads the summary line ([#1154](https://github.com/Les-Sherpas/overlord/issues/1154)) ([7f52e92](https://github.com/Les-Sherpas/overlord/commit/7f52e92eafaf85880faf744121d48d5e41017328))
+* **settings:** colour themes imported and exported as YAML ([#1162](https://github.com/Les-Sherpas/overlord-archive/issues/1162)) ([1eac06c](https://github.com/Les-Sherpas/overlord-archive/commit/1eac06c2c42c73452a25e3b515562cdd56259e5c))
+* **settings:** default every role to every MCP server and skill ([#1160](https://github.com/Les-Sherpas/overlord-archive/issues/1160)) ([738b2dc](https://github.com/Les-Sherpas/overlord-archive/commit/738b2dccafefa61fda2f713c343ad18addcf47a6))
+* **settings:** passkeys under Security, Secrets & backup split into Security and Data ([#1161](https://github.com/Les-Sherpas/overlord-archive/issues/1161)) ([08a1c0d](https://github.com/Les-Sherpas/overlord-archive/commit/08a1c0db11d8d31be6bf6ed5624e08e5d6678d2e))
+* **usage:** scrub the week forecast, link accounts to refills ([#1167](https://github.com/Les-Sherpas/overlord-archive/issues/1167)) ([183ebe6](https://github.com/Les-Sherpas/overlord-archive/commit/183ebe6d0abb632db2e4c2da971e7cfef2856245))
 
-
-### Bug Fixes
-
-* **macos:** harden OverlordCore signing key handling and uninstall ([#1157](https://github.com/Les-Sherpas/overlord/issues/1157)) ([5f396d7](https://github.com/Les-Sherpas/overlord/commit/5f396d7fa7c38b0008e37bc89897c51afcac0b8f))
-* **macos:** keep privacy grants across upgrades with a stable signed OverlordCore.app ([#1152](https://github.com/Les-Sherpas/overlord/issues/1152)) ([b49be5f](https://github.com/Les-Sherpas/overlord/commit/b49be5f553ef957c0a80353148ce2d34046e1d3c))
-* **skills:** keep both of two concurrent skill toggles ([#1158](https://github.com/Les-Sherpas/overlord/issues/1158)) ([3de774d](https://github.com/Les-Sherpas/overlord/commit/3de774d3a3437ff27dd5f29eb9af88e4845c82c4))
-* **web:** square the active nav item's left border ([#1159](https://github.com/Les-Sherpas/overlord/issues/1159)) ([cc1391b](https://github.com/Les-Sherpas/overlord/commit/cc1391bce1beb6cd97f8ba82be214373fe1eaece))
-
-## [9.2.0](https://github.com/Les-Sherpas/overlord/compare/v9.1.0...v9.2.0) (2026-12-09)
+## [9.3.0](https://github.com/Les-Sherpas/overlord-archive/compare/v9.2.0...v9.3.0) (2026-12-10)
 
 
 ### Features
 
-* **settings:** turn the skills of a source on or off ([#1147](https://github.com/Les-Sherpas/overlord/issues/1147)) ([43bfe5d](https://github.com/Les-Sherpas/overlord/commit/43bfe5d65693e13feed950420356082b202af977))
-* **upgrade:** follow the move of overlord and mimic to Les-Sherpas ([#1151](https://github.com/Les-Sherpas/overlord/issues/1151)) ([273411a](https://github.com/Les-Sherpas/overlord/commit/273411a1edeb68284eddea646ee702cb4b28bc32))
+* **reading:** JetBrains Mono with ligatures and Nerd Font glyphs as the default reading face ([#1153](https://github.com/Les-Sherpas/overlord-archive/issues/1153)) ([70dc9c5](https://github.com/Les-Sherpas/overlord-archive/commit/70dc9c5849c4db00d4fc58b6074b72c35895fe80))
+* **tasks:** never truncate a task's title; its age leads the summary line ([#1154](https://github.com/Les-Sherpas/overlord-archive/issues/1154)) ([7f52e92](https://github.com/Les-Sherpas/overlord-archive/commit/7f52e92eafaf85880faf744121d48d5e41017328))
 
 
 ### Bug Fixes
 
-* **release:** the tap takes the runtime tarball and SHA256SUMS ([#1137](https://github.com/Les-Sherpas/overlord/issues/1137)) ([1875867](https://github.com/Les-Sherpas/overlord/commit/18758673e616af2b4a482f65b998a4fa0d6d54b5))
+* **macos:** harden OverlordCore signing key handling and uninstall ([#1157](https://github.com/Les-Sherpas/overlord-archive/issues/1157)) ([5f396d7](https://github.com/Les-Sherpas/overlord-archive/commit/5f396d7fa7c38b0008e37bc89897c51afcac0b8f))
+* **macos:** keep privacy grants across upgrades with a stable signed OverlordCore.app ([#1152](https://github.com/Les-Sherpas/overlord-archive/issues/1152)) ([b49be5f](https://github.com/Les-Sherpas/overlord-archive/commit/b49be5f553ef957c0a80353148ce2d34046e1d3c))
+* **skills:** keep both of two concurrent skill toggles ([#1158](https://github.com/Les-Sherpas/overlord-archive/issues/1158)) ([3de774d](https://github.com/Les-Sherpas/overlord-archive/commit/3de774d3a3437ff27dd5f29eb9af88e4845c82c4))
+* **web:** square the active nav item's left border ([#1159](https://github.com/Les-Sherpas/overlord-archive/issues/1159)) ([cc1391b](https://github.com/Les-Sherpas/overlord-archive/commit/cc1391bce1beb6cd97f8ba82be214373fe1eaece))
 
-## [9.1.0](https://github.com/spare-cycles/overlord/compare/v9.0.1...v9.1.0) (2026-12-09)
+## [9.2.0](https://github.com/Les-Sherpas/overlord-archive/compare/v9.1.0...v9.2.0) (2026-12-09)
 
 
 ### Features
 
-* **brief:** Keep in mind as a stack of notes ([#1140](https://github.com/spare-cycles/overlord/issues/1140)) ([8650493](https://github.com/spare-cycles/overlord/commit/865049330488c32c4e866a3bca8a62eed4dfe1e8))
-* **notify:** the inbox replaces toasts ([#1143](https://github.com/spare-cycles/overlord/issues/1143)) ([23cf25f](https://github.com/spare-cycles/overlord/commit/23cf25fcba055192a191e082ea81b2745b437f9c))
+* **settings:** turn the skills of a source on or off ([#1147](https://github.com/Les-Sherpas/overlord-archive/issues/1147)) ([43bfe5d](https://github.com/Les-Sherpas/overlord-archive/commit/43bfe5d65693e13feed950420356082b202af977))
+* **upgrade:** follow the move of overlord and mimic to Les-Sherpas ([#1151](https://github.com/Les-Sherpas/overlord-archive/issues/1151)) ([273411a](https://github.com/Les-Sherpas/overlord-archive/commit/273411a1edeb68284eddea646ee702cb4b28bc32))
 
 
 ### Bug Fixes
 
-* **brief,voice-input:** Cite explains a missing main session; one source for the omp version ([#1141](https://github.com/spare-cycles/overlord/issues/1141)) ([203d29e](https://github.com/spare-cycles/overlord/commit/203d29ef407fc582a5e451341ace3382a1923d37))
-* **ci-main:** the fix ticket knows its repo, and an already-cut release is not a red main ([#1133](https://github.com/spare-cycles/overlord/issues/1133)) ([470794b](https://github.com/spare-cycles/overlord/commit/470794bd72b933eea43b4872e4d63b64b4478003))
-* **composer:** one model and thinking chip, its popover anchored, contained and dismissable ([#1135](https://github.com/spare-cycles/overlord/issues/1135)) ([71c454a](https://github.com/spare-cycles/overlord/commit/71c454a455b1d9e903e1638192c58953deb588f7))
-* **db:** two first opens of a fresh database never see 'database is locked' ([#1145](https://github.com/spare-cycles/overlord/issues/1145)) ([b954003](https://github.com/spare-cycles/overlord/commit/b954003060784e015d98fe1dd907919a84616a09))
-* **inbox:** Keep in mind notes stay in the Brief ([#1142](https://github.com/spare-cycles/overlord/issues/1142)) ([57c4910](https://github.com/spare-cycles/overlord/commit/57c49106fa5d166004462768ccc9ca998cb8ba53))
-* **upgrade:** Vigie restarts and is verified after an upgrade ([#1144](https://github.com/spare-cycles/overlord/issues/1144)) ([b120d1f](https://github.com/spare-cycles/overlord/commit/b120d1f4d62403e31f3c99af091b217b3c1b411b))
-* **voice-input:** plain wording for the speech model and omp requirement ([#1136](https://github.com/spare-cycles/overlord/issues/1136)) ([4957806](https://github.com/spare-cycles/overlord/commit/49578067cca2a0b5f96d81af3363d6ade8152646))
-* **voice-input:** the microphone worklet is a same-origin asset, allowed by the app's CSP ([#1138](https://github.com/spare-cycles/overlord/issues/1138)) ([9d14abc](https://github.com/spare-cycles/overlord/commit/9d14abcc914333b38ddd0194acd4706812a91af2))
+* **release:** the tap takes the runtime tarball and SHA256SUMS ([#1137](https://github.com/Les-Sherpas/overlord-archive/issues/1137)) ([1875867](https://github.com/Les-Sherpas/overlord-archive/commit/18758673e616af2b4a482f65b998a4fa0d6d54b5))
 
-## [9.0.1](https://github.com/spare-cycles/overlord/compare/v9.0.0...v9.0.1) (2026-12-09)
+## [9.1.0](https://github.com/Les-Sherpas/overlord-archive/compare/v9.0.1...v9.1.0) (2026-12-09)
+
+
+### Features
+
+* **brief:** Keep in mind as a stack of notes ([#1140](https://github.com/Les-Sherpas/overlord-archive/issues/1140)) ([8650493](https://github.com/Les-Sherpas/overlord-archive/commit/865049330488c32c4e866a3bca8a62eed4dfe1e8))
+* **notify:** the inbox replaces toasts ([#1143](https://github.com/Les-Sherpas/overlord-archive/issues/1143)) ([23cf25f](https://github.com/Les-Sherpas/overlord-archive/commit/23cf25fcba055192a191e082ea81b2745b437f9c))
 
 
 ### Bug Fixes
 
-* **release:** cut resumes after the release PR merged, never self-admin-merges ([#1126](https://github.com/spare-cycles/overlord/issues/1126)) ([7e0e09a](https://github.com/spare-cycles/overlord/commit/7e0e09a044f1fcb08c3e322e3b9d3d10b50fa102))
-* **vigie:** client contract follows the pinned Vigie, checked in CI ([#1131](https://github.com/spare-cycles/overlord/issues/1131)) ([bae8e63](https://github.com/spare-cycles/overlord/commit/bae8e63a788fa5e3caea85657792adf2cd2a9693))
-* **voice:** the Voice carry logs why it settled ([#1127](https://github.com/spare-cycles/overlord/issues/1127)) ([03dc96b](https://github.com/spare-cycles/overlord/commit/03dc96b5b89c553f69e2488f717b799f786a8c76))
+* **brief,voice-input:** Cite explains a missing main session; one source for the omp version ([#1141](https://github.com/Les-Sherpas/overlord-archive/issues/1141)) ([203d29e](https://github.com/Les-Sherpas/overlord-archive/commit/203d29ef407fc582a5e451341ace3382a1923d37))
+* **ci-main:** the fix ticket knows its repo, and an already-cut release is not a red main ([#1133](https://github.com/Les-Sherpas/overlord-archive/issues/1133)) ([470794b](https://github.com/Les-Sherpas/overlord-archive/commit/470794bd72b933eea43b4872e4d63b64b4478003))
+* **composer:** one model and thinking chip, its popover anchored, contained and dismissable ([#1135](https://github.com/Les-Sherpas/overlord-archive/issues/1135)) ([71c454a](https://github.com/Les-Sherpas/overlord-archive/commit/71c454a455b1d9e903e1638192c58953deb588f7))
+* **db:** two first opens of a fresh database never see 'database is locked' ([#1145](https://github.com/Les-Sherpas/overlord-archive/issues/1145)) ([b954003](https://github.com/Les-Sherpas/overlord-archive/commit/b954003060784e015d98fe1dd907919a84616a09))
+* **inbox:** Keep in mind notes stay in the Brief ([#1142](https://github.com/Les-Sherpas/overlord-archive/issues/1142)) ([57c4910](https://github.com/Les-Sherpas/overlord-archive/commit/57c49106fa5d166004462768ccc9ca998cb8ba53))
+* **upgrade:** Vigie restarts and is verified after an upgrade ([#1144](https://github.com/Les-Sherpas/overlord-archive/issues/1144)) ([b120d1f](https://github.com/Les-Sherpas/overlord-archive/commit/b120d1f4d62403e31f3c99af091b217b3c1b411b))
+* **voice-input:** plain wording for the speech model and omp requirement ([#1136](https://github.com/Les-Sherpas/overlord-archive/issues/1136)) ([4957806](https://github.com/Les-Sherpas/overlord-archive/commit/49578067cca2a0b5f96d81af3363d6ade8152646))
+* **voice-input:** the microphone worklet is a same-origin asset, allowed by the app's CSP ([#1138](https://github.com/Les-Sherpas/overlord-archive/issues/1138)) ([9d14abc](https://github.com/Les-Sherpas/overlord-archive/commit/9d14abcc914333b38ddd0194acd4706812a91af2))
 
-## [9.0.0](https://github.com/spare-cycles/overlord/compare/v8.6.0...v9.0.0) (2026-12-09)
+## [9.0.1](https://github.com/Les-Sherpas/overlord-archive/compare/v9.0.0...v9.0.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **release:** cut resumes after the release PR merged, never self-admin-merges ([#1126](https://github.com/Les-Sherpas/overlord-archive/issues/1126)) ([7e0e09a](https://github.com/Les-Sherpas/overlord-archive/commit/7e0e09a044f1fcb08c3e322e3b9d3d10b50fa102))
+* **vigie:** client contract follows the pinned Vigie, checked in CI ([#1131](https://github.com/Les-Sherpas/overlord-archive/issues/1131)) ([bae8e63](https://github.com/Les-Sherpas/overlord-archive/commit/bae8e63a788fa5e3caea85657792adf2cd2a9693))
+* **voice:** the Voice carry logs why it settled ([#1127](https://github.com/Les-Sherpas/overlord-archive/issues/1127)) ([03dc96b](https://github.com/Les-Sherpas/overlord-archive/commit/03dc96b5b89c553f69e2488f717b799f786a8c76))
+
+## [9.0.0](https://github.com/Les-Sherpas/overlord-archive/compare/v8.6.0...v9.0.0) (2026-12-09)
 
 ### ⚠ BREAKING CHANGES
 
@@ -315,468 +315,468 @@ Entries up to 10.6.0 link to commits and pull requests in the private archive of
 
 ### Features
 
-* **voice-input:** push to talk with a local Parakeet model ([#1124](https://github.com/spare-cycles/overlord/issues/1124)) ([01b984f](https://github.com/spare-cycles/overlord/commit/01b984f94ec472be1f251d742743de7494b699f6))
-* **voice:** one source of truth, read with overlord voice ([#1122](https://github.com/spare-cycles/overlord/issues/1122)) ([bb42efd](https://github.com/spare-cycles/overlord/commit/bb42efd169af359d5b2c141d19b280e8abf5cb37))
-* **skills:** skills come from optional sources, the default is spare-cycles/overlord-skills ([#1121](https://github.com/spare-cycles/overlord/issues/1121)) ([d9286ed](https://github.com/spare-cycles/overlord/commit/d9286ed7048406990041c534cca5896860b6e005))
-* **prompts:** the user's name is a setting, nothing personal is hard-coded, prompts compressed ([#1123](https://github.com/spare-cycles/overlord/issues/1123)) ([f5bc0de](https://github.com/spare-cycles/overlord/commit/f5bc0def26726cd2f5dd419102be40422b5edc6b))
-* **web:** composer grows to 5 lines and keeps each chat's draft ([#1119](https://github.com/spare-cycles/overlord/issues/1119)) ([8b6831e](https://github.com/spare-cycles/overlord/commit/8b6831e4f819ed816d3db618c2a010c241e27812))
-* **settings:** shorten every setting description to two or three sentences ([#1120](https://github.com/spare-cycles/overlord/issues/1120)) ([7f012a9](https://github.com/spare-cycles/overlord/commit/7f012a9332a3a3dffed9040499ab6f73600bc1fb))
-* **settings:** MCP panel puts Overlord on top, splits row actions, no side scroll ([#1118](https://github.com/spare-cycles/overlord/issues/1118)) ([4a92e39](https://github.com/spare-cycles/overlord/commit/4a92e39184b4c92979f25e896380184a987766dc))
-* **guard:** admin-merge refusal becomes the user's ladder, on by default ([#1092](https://github.com/spare-cycles/overlord/issues/1092)) ([69af2ee](https://github.com/spare-cycles/overlord/commit/69af2ee24441f3455c361871ab2d04e51885e8f8))
-* **merge:** a red head is never ready, reviewed or left waiting ([#1108](https://github.com/spare-cycles/overlord/issues/1108)) ([90a9034](https://github.com/spare-cycles/overlord/commit/90a903403473eb74fbc991ce50ab7d81a4cca6b7))
+* **voice-input:** push to talk with a local Parakeet model ([#1124](https://github.com/Les-Sherpas/overlord-archive/issues/1124)) ([01b984f](https://github.com/Les-Sherpas/overlord-archive/commit/01b984f94ec472be1f251d742743de7494b699f6))
+* **voice:** one source of truth, read with overlord voice ([#1122](https://github.com/Les-Sherpas/overlord-archive/issues/1122)) ([bb42efd](https://github.com/Les-Sherpas/overlord-archive/commit/bb42efd169af359d5b2c141d19b280e8abf5cb37))
+* **skills:** skills come from optional sources, the default is spare-cycles/overlord-skills ([#1121](https://github.com/Les-Sherpas/overlord-archive/issues/1121)) ([d9286ed](https://github.com/Les-Sherpas/overlord-archive/commit/d9286ed7048406990041c534cca5896860b6e005))
+* **prompts:** the user's name is a setting, nothing personal is hard-coded, prompts compressed ([#1123](https://github.com/Les-Sherpas/overlord-archive/issues/1123)) ([f5bc0de](https://github.com/Les-Sherpas/overlord-archive/commit/f5bc0def26726cd2f5dd419102be40422b5edc6b))
+* **web:** composer grows to 5 lines and keeps each chat's draft ([#1119](https://github.com/Les-Sherpas/overlord-archive/issues/1119)) ([8b6831e](https://github.com/Les-Sherpas/overlord-archive/commit/8b6831e4f819ed816d3db618c2a010c241e27812))
+* **settings:** shorten every setting description to two or three sentences ([#1120](https://github.com/Les-Sherpas/overlord-archive/issues/1120)) ([7f012a9](https://github.com/Les-Sherpas/overlord-archive/commit/7f012a9332a3a3dffed9040499ab6f73600bc1fb))
+* **settings:** MCP panel puts Overlord on top, splits row actions, no side scroll ([#1118](https://github.com/Les-Sherpas/overlord-archive/issues/1118)) ([4a92e39](https://github.com/Les-Sherpas/overlord-archive/commit/4a92e39184b4c92979f25e896380184a987766dc))
+* **guard:** admin-merge refusal becomes the user's ladder, on by default ([#1092](https://github.com/Les-Sherpas/overlord-archive/issues/1092)) ([69af2ee](https://github.com/Les-Sherpas/overlord-archive/commit/69af2ee24441f3455c361871ab2d04e51885e8f8))
+* **merge:** a red head is never ready, reviewed or left waiting ([#1108](https://github.com/Les-Sherpas/overlord-archive/issues/1108)) ([90a9034](https://github.com/Les-Sherpas/overlord-archive/commit/90a903403473eb74fbc991ce50ab7d81a4cca6b7))
 
 ### Bug Fixes
 
-* **db:** two writers on one database never see 'database is locked' ([#1116](https://github.com/spare-cycles/overlord/issues/1116)) ([4b45828](https://github.com/spare-cycles/overlord/commit/4b45828091f09173f760c2dd7228a86efdda3e42))
-* **merge:** a slot whose migration steps collide with main is not callable ([#1117](https://github.com/spare-cycles/overlord/issues/1117)) ([f8dbceb](https://github.com/spare-cycles/overlord/commit/f8dbceb5e07c9f743fb596e2118b49d624c92289))
-* **reviewer:** an idle reviewer holding a review is nudged, then replaced ([#1096](https://github.com/spare-cycles/overlord/issues/1096)) ([bfaba81](https://github.com/spare-cycles/overlord/commit/bfaba817afe04b6e20b2c8617a03a1e76166e7c7))
+* **db:** two writers on one database never see 'database is locked' ([#1116](https://github.com/Les-Sherpas/overlord-archive/issues/1116)) ([4b45828](https://github.com/Les-Sherpas/overlord-archive/commit/4b45828091f09173f760c2dd7228a86efdda3e42))
+* **merge:** a slot whose migration steps collide with main is not callable ([#1117](https://github.com/Les-Sherpas/overlord-archive/issues/1117)) ([f8dbceb](https://github.com/Les-Sherpas/overlord-archive/commit/f8dbceb5e07c9f743fb596e2118b49d624c92289))
+* **reviewer:** an idle reviewer holding a review is nudged, then replaced ([#1096](https://github.com/Les-Sherpas/overlord-archive/issues/1096)) ([bfaba81](https://github.com/Les-Sherpas/overlord-archive/commit/bfaba817afe04b6e20b2c8617a03a1e76166e7c7))
 
-## [8.6.0](https://github.com/spare-cycles/overlord/compare/v8.5.0...v8.6.0) (2026-12-09)
+## [8.6.0](https://github.com/Les-Sherpas/overlord-archive/compare/v8.5.0...v8.6.0) (2026-12-09)
 
 ### Features
 
-* **prompts:** split the Lead's SOUL into Lead System and Lead Personality ([#1088](https://github.com/spare-cycles/overlord/issues/1088)) ([f7a0ef6](https://github.com/spare-cycles/overlord/commit/f7a0ef6559feb8eb5e326463e8bf7ce5c705070a))
-* **mcp:** tool descriptions come from verb help, in tool terms, linted ([#1086](https://github.com/spare-cycles/overlord/issues/1086)) ([e2b4c5d](https://github.com/spare-cycles/overlord/commit/e2b4c5d3019dd786c1823a811457d0d7d6ffc0aa))
-* **web:** the composer, command-bar design ([#1097](https://github.com/spare-cycles/overlord/issues/1097)) ([581b664](https://github.com/spare-cycles/overlord/commit/581b664f256580a8e4fbca2917f914ae542c27af))
+* **prompts:** split the Lead's SOUL into Lead System and Lead Personality ([#1088](https://github.com/Les-Sherpas/overlord-archive/issues/1088)) ([f7a0ef6](https://github.com/Les-Sherpas/overlord-archive/commit/f7a0ef6559feb8eb5e326463e8bf7ce5c705070a))
+* **mcp:** tool descriptions come from verb help, in tool terms, linted ([#1086](https://github.com/Les-Sherpas/overlord-archive/issues/1086)) ([e2b4c5d](https://github.com/Les-Sherpas/overlord-archive/commit/e2b4c5d3019dd786c1823a811457d0d7d6ffc0aa))
+* **web:** the composer, command-bar design ([#1097](https://github.com/Les-Sherpas/overlord-archive/issues/1097)) ([581b664](https://github.com/Les-Sherpas/overlord-archive/commit/581b664f256580a8e4fbca2917f914ae542c27af))
 
 ### Bug Fixes
 
-* **web:** the task table's PR column reads closed, expired and same-numbered PRs right ([#1101](https://github.com/spare-cycles/overlord/issues/1101)) ([f95aed9](https://github.com/spare-cycles/overlord/commit/f95aed966ba85c887c4f3ff5947ce0cef6108f19))
-* **reviewer:** a pinned review is dispatched, queued and escalated, never parked ([#1102](https://github.com/spare-cycles/overlord/issues/1102)) ([67a0e08](https://github.com/spare-cycles/overlord/commit/67a0e0801bb52b0059081cbbc255c349a0670d64))
-* **merge:** ignored checks are a setting, and a callable notice is recorded once sent ([#1111](https://github.com/spare-cycles/overlord/issues/1111)) ([d6fce1d](https://github.com/spare-cycles/overlord/commit/d6fce1daf062093983b22d9cdfae46d2d454b966))
-* **merge:** a slot that becomes callable tells the orchestrator ([#1110](https://github.com/spare-cycles/overlord/issues/1110)) ([b68cdd1](https://github.com/spare-cycles/overlord/commit/b68cdd17596349b59307aff3fd64870f8e24120b))
-* **merge:** a slot's head is a full sha, and the same commit never re-asks a review ([#1109](https://github.com/spare-cycles/overlord/issues/1109)) ([40b5f83](https://github.com/spare-cycles/overlord/commit/40b5f8309aea4cb94d286c68080ca4503679d3d3))
-* **brief:** a note reads once, toggles on its chevron, and stays still ([#1106](https://github.com/spare-cycles/overlord/issues/1106)) ([d794c24](https://github.com/spare-cycles/overlord/commit/d794c24344b5b805bb2ea5bedf5173ba2034c8df))
-* **progress:** calibrated progress from milestones, with an eval ([#1099](https://github.com/spare-cycles/overlord/issues/1099)) ([28b44de](https://github.com/spare-cycles/overlord/commit/28b44decbd82512d8476fd58e544bf9b80428f6d))
-* **web:** the composer is one row, as designed ([#1104](https://github.com/spare-cycles/overlord/issues/1104)) ([7848d2b](https://github.com/spare-cycles/overlord/commit/7848d2b422743585403ee6bb0625dde32d9c4423))
-* **web:** the icon rail has no counts and one gap from the top ([#1105](https://github.com/spare-cycles/overlord/issues/1105)) ([303dd8b](https://github.com/spare-cycles/overlord/commit/303dd8ba048e2bc59f5303e63bfff24f9132a0b3))
-* **prompts:** name tool arguments in snake_case ([#1103](https://github.com/spare-cycles/overlord/issues/1103)) ([6d0078f](https://github.com/spare-cycles/overlord/commit/6d0078f2fba7a6c0975556e7486444aba2e0d20d))
-* **notices:** name the tool, not a shell verb ([#1100](https://github.com/spare-cycles/overlord/issues/1100)) ([fb077f4](https://github.com/spare-cycles/overlord/commit/fb077f46c4c49ca9732b7e1534a4729f0d6de568))
-* **merge:** unattached slots no longer block ready ones ([#1082](https://github.com/spare-cycles/overlord/issues/1082)) ([cfbcb04](https://github.com/spare-cycles/overlord/commit/cfbcb0495935ef38387505ab2105f8b64049f8d0))
-* **pins:** a one-sentence note's body stays empty; the MCP login pin keeps its names whole ([#1089](https://github.com/spare-cycles/overlord/issues/1089)) ([89078e3](https://github.com/spare-cycles/overlord/commit/89078e3d3204240c0ce5d21006e507b24393c27d))
-* **web:** a pin wait names the note's title and draws its Markdown body apart ([#1098](https://github.com/spare-cycles/overlord/issues/1098)) ([9393c38](https://github.com/spare-cycles/overlord/commit/9393c3806ccea9eecc468d17bc416c1c90bd4210))
-* **release:** the release commit lands, syncs past its squash merge, and tags even when main moved ([b8c365c](https://github.com/spare-cycles/overlord/commit/b8c365cfa7a8f339c9190892dec0c5e759060274))
+* **web:** the task table's PR column reads closed, expired and same-numbered PRs right ([#1101](https://github.com/Les-Sherpas/overlord-archive/issues/1101)) ([f95aed9](https://github.com/Les-Sherpas/overlord-archive/commit/f95aed966ba85c887c4f3ff5947ce0cef6108f19))
+* **reviewer:** a pinned review is dispatched, queued and escalated, never parked ([#1102](https://github.com/Les-Sherpas/overlord-archive/issues/1102)) ([67a0e08](https://github.com/Les-Sherpas/overlord-archive/commit/67a0e0801bb52b0059081cbbc255c349a0670d64))
+* **merge:** ignored checks are a setting, and a callable notice is recorded once sent ([#1111](https://github.com/Les-Sherpas/overlord-archive/issues/1111)) ([d6fce1d](https://github.com/Les-Sherpas/overlord-archive/commit/d6fce1daf062093983b22d9cdfae46d2d454b966))
+* **merge:** a slot that becomes callable tells the orchestrator ([#1110](https://github.com/Les-Sherpas/overlord-archive/issues/1110)) ([b68cdd1](https://github.com/Les-Sherpas/overlord-archive/commit/b68cdd17596349b59307aff3fd64870f8e24120b))
+* **merge:** a slot's head is a full sha, and the same commit never re-asks a review ([#1109](https://github.com/Les-Sherpas/overlord-archive/issues/1109)) ([40b5f83](https://github.com/Les-Sherpas/overlord-archive/commit/40b5f8309aea4cb94d286c68080ca4503679d3d3))
+* **brief:** a note reads once, toggles on its chevron, and stays still ([#1106](https://github.com/Les-Sherpas/overlord-archive/issues/1106)) ([d794c24](https://github.com/Les-Sherpas/overlord-archive/commit/d794c24344b5b805bb2ea5bedf5173ba2034c8df))
+* **progress:** calibrated progress from milestones, with an eval ([#1099](https://github.com/Les-Sherpas/overlord-archive/issues/1099)) ([28b44de](https://github.com/Les-Sherpas/overlord-archive/commit/28b44decbd82512d8476fd58e544bf9b80428f6d))
+* **web:** the composer is one row, as designed ([#1104](https://github.com/Les-Sherpas/overlord-archive/issues/1104)) ([7848d2b](https://github.com/Les-Sherpas/overlord-archive/commit/7848d2b422743585403ee6bb0625dde32d9c4423))
+* **web:** the icon rail has no counts and one gap from the top ([#1105](https://github.com/Les-Sherpas/overlord-archive/issues/1105)) ([303dd8b](https://github.com/Les-Sherpas/overlord-archive/commit/303dd8ba048e2bc59f5303e63bfff24f9132a0b3))
+* **prompts:** name tool arguments in snake_case ([#1103](https://github.com/Les-Sherpas/overlord-archive/issues/1103)) ([6d0078f](https://github.com/Les-Sherpas/overlord-archive/commit/6d0078f2fba7a6c0975556e7486444aba2e0d20d))
+* **notices:** name the tool, not a shell verb ([#1100](https://github.com/Les-Sherpas/overlord-archive/issues/1100)) ([fb077f4](https://github.com/Les-Sherpas/overlord-archive/commit/fb077f46c4c49ca9732b7e1534a4729f0d6de568))
+* **merge:** unattached slots no longer block ready ones ([#1082](https://github.com/Les-Sherpas/overlord-archive/issues/1082)) ([cfbcb04](https://github.com/Les-Sherpas/overlord-archive/commit/cfbcb0495935ef38387505ab2105f8b64049f8d0))
+* **pins:** a one-sentence note's body stays empty; the MCP login pin keeps its names whole ([#1089](https://github.com/Les-Sherpas/overlord-archive/issues/1089)) ([89078e3](https://github.com/Les-Sherpas/overlord-archive/commit/89078e3d3204240c0ce5d21006e507b24393c27d))
+* **web:** a pin wait names the note's title and draws its Markdown body apart ([#1098](https://github.com/Les-Sherpas/overlord-archive/issues/1098)) ([9393c38](https://github.com/Les-Sherpas/overlord-archive/commit/9393c3806ccea9eecc468d17bc416c1c90bd4210))
+* **release:** the release commit lands, syncs past its squash merge, and tags even when main moved ([b8c365c](https://github.com/Les-Sherpas/overlord-archive/commit/b8c365cfa7a8f339c9190892dec0c5e759060274))
 
 ### Code Refactoring
 
-* **release:** release recipes run through one Python CLI with a Rich progress bar and an --agent report ([#1113](https://github.com/spare-cycles/overlord/issues/1113)) ([e274694](https://github.com/spare-cycles/overlord/commit/e27469404867377b36bafbf45ec8b52acae45fe8))
+* **release:** release recipes run through one Python CLI with a Rich progress bar and an --agent report ([#1113](https://github.com/Les-Sherpas/overlord-archive/issues/1113)) ([e274694](https://github.com/Les-Sherpas/overlord-archive/commit/e27469404867377b36bafbf45ec8b52acae45fe8))
 
-## [8.5.0](https://github.com/spare-cycles/overlord/compare/v8.4.0...v8.5.0) (2026-12-09)
-
-### Features
-
-* **release:** prompts consistency, usage forecast, note titles and pins polish ([71a48d7](https://github.com/spare-cycles/overlord/commit/71a48d701796bb6eb3a308d4e5d8896b2570c759))
-* **web:** merge state in the task table's PR column ([#1087](https://github.com/spare-cycles/overlord/issues/1087)) ([3be9925](https://github.com/spare-cycles/overlord/commit/3be992528abe139a839b3345b021b7c90d14a9cf))
-
-### Bug Fixes
-
-* **web:** one spacing rhythm for the left rail ([#1090](https://github.com/spare-cycles/overlord/issues/1090)) ([e981342](https://github.com/spare-cycles/overlord/commit/e9813420c83f96b34eee2d69700fd892049ecde1))
-
-## [8.4.0](https://github.com/spare-cycles/overlord/compare/v8.3.0...v8.4.0) (2026-12-09)
+## [8.5.0](https://github.com/Les-Sherpas/overlord-archive/compare/v8.4.0...v8.5.0) (2026-12-09)
 
 ### Features
 
-* **merge:** squash merges land Conventional Commit subjects for release-please ([#1075](https://github.com/spare-cycles/overlord/issues/1075)) ([85c77ec](https://github.com/spare-cycles/overlord/commit/85c77ecd9452fb480cd44ba77365911d015a89d8))
+* **release:** prompts consistency, usage forecast, note titles and pins polish ([71a48d7](https://github.com/Les-Sherpas/overlord-archive/commit/71a48d701796bb6eb3a308d4e5d8896b2570c759))
+* **web:** merge state in the task table's PR column ([#1087](https://github.com/Les-Sherpas/overlord-archive/issues/1087)) ([3be9925](https://github.com/Les-Sherpas/overlord-archive/commit/3be992528abe139a839b3345b021b7c90d14a9cf))
 
 ### Bug Fixes
 
-* **prompts:** ship the /voice skill; every prompt template's placeholders pinned by tests ([#1078](https://github.com/spare-cycles/overlord/issues/1078)) ([1d9bc58](https://github.com/spare-cycles/overlord/commit/1d9bc585e1ea40ce28adca490d40c81768a43ef5))
+* **web:** one spacing rhythm for the left rail ([#1090](https://github.com/Les-Sherpas/overlord-archive/issues/1090)) ([e981342](https://github.com/Les-Sherpas/overlord-archive/commit/e9813420c83f96b34eee2d69700fd892049ecde1))
 
-## [8.3.0](https://github.com/spare-cycles/overlord/compare/v8.2.0...v8.3.0) (2026-12-08)
+## [8.4.0](https://github.com/Les-Sherpas/overlord-archive/compare/v8.3.0...v8.4.0) (2026-12-09)
+
+### Features
+
+* **merge:** squash merges land Conventional Commit subjects for release-please ([#1075](https://github.com/Les-Sherpas/overlord-archive/issues/1075)) ([85c77ec](https://github.com/Les-Sherpas/overlord-archive/commit/85c77ecd9452fb480cd44ba77365911d015a89d8))
+
+### Bug Fixes
+
+* **prompts:** ship the /voice skill; every prompt template's placeholders pinned by tests ([#1078](https://github.com/Les-Sherpas/overlord-archive/issues/1078)) ([1d9bc58](https://github.com/Les-Sherpas/overlord-archive/commit/1d9bc585e1ea40ce28adca490d40c81768a43ef5))
+
+## [8.3.0](https://github.com/Les-Sherpas/overlord-archive/compare/v8.2.0...v8.3.0) (2026-12-08)
 
 
 ### Features
 
-* **tasks:** the task detail shows the ticket's history as a newest-first timeline (migration 54) ([#1068](https://github.com/spare-cycles/overlord/issues/1068))
-* **tasks:** task notes render as Markdown in the detail pane, one plain line in rows ([#1061](https://github.com/spare-cycles/overlord/issues/1061))
-* **brief:** Keep in mind notes are Markdown, multi-line, up to 1200 characters ([#1063](https://github.com/spare-cycles/overlord/issues/1063))
-* **merge:** merge slots replace merge tickets: a session orders a slot early, gets its number, and is called by the orchestrator (migration 55); sessions re-read their briefs after the upgrade ([#1069](https://github.com/spare-cycles/overlord/issues/1069))
-* **guard:** the strike system is removed, guard refusals stay (migration 53) ([#1065](https://github.com/spare-cycles/overlord/issues/1065))
-* **release:** releases are built on Woodpecker: macOS on the Mac agent, release-please and the Homebrew tap on Linux ([#1067](https://github.com/spare-cycles/overlord/issues/1067))
-* **ci:** macOS workflows hold no host state and pass no token on git's command line ([#1071](https://github.com/spare-cycles/overlord/issues/1071))
-* **mcp:** one quiet Medium Keep in mind pin lists expired MCP logins, only for servers a role uses ([#1060](https://github.com/spare-cycles/overlord/issues/1060))
-* **ci-main:** follow main's CI on Woodpecker; delete main.yml ([#1062](https://github.com/spare-cycles/overlord/issues/1062)) ([78de04b](https://github.com/spare-cycles/overlord/commit/78de04b35fa90b8928afd38a4ffdeea60d4e4655))
-* **ci-main:** tell main's session when a push never got a Woodpecker status ([#1064](https://github.com/spare-cycles/overlord/issues/1064)) ([f3ca99a](https://github.com/spare-cycles/overlord/commit/f3ca99a3d8d25a0064ba5ac1cdb2f0c1a20a91bd))
+* **tasks:** the task detail shows the ticket's history as a newest-first timeline (migration 54) ([#1068](https://github.com/Les-Sherpas/overlord-archive/issues/1068))
+* **tasks:** task notes render as Markdown in the detail pane, one plain line in rows ([#1061](https://github.com/Les-Sherpas/overlord-archive/issues/1061))
+* **brief:** Keep in mind notes are Markdown, multi-line, up to 1200 characters ([#1063](https://github.com/Les-Sherpas/overlord-archive/issues/1063))
+* **merge:** merge slots replace merge tickets: a session orders a slot early, gets its number, and is called by the orchestrator (migration 55); sessions re-read their briefs after the upgrade ([#1069](https://github.com/Les-Sherpas/overlord-archive/issues/1069))
+* **guard:** the strike system is removed, guard refusals stay (migration 53) ([#1065](https://github.com/Les-Sherpas/overlord-archive/issues/1065))
+* **release:** releases are built on Woodpecker: macOS on the Mac agent, release-please and the Homebrew tap on Linux ([#1067](https://github.com/Les-Sherpas/overlord-archive/issues/1067))
+* **ci:** macOS workflows hold no host state and pass no token on git's command line ([#1071](https://github.com/Les-Sherpas/overlord-archive/issues/1071))
+* **mcp:** one quiet Medium Keep in mind pin lists expired MCP logins, only for servers a role uses ([#1060](https://github.com/Les-Sherpas/overlord-archive/issues/1060))
+* **ci-main:** follow main's CI on Woodpecker; delete main.yml ([#1062](https://github.com/Les-Sherpas/overlord-archive/issues/1062)) ([78de04b](https://github.com/Les-Sherpas/overlord-archive/commit/78de04b35fa90b8928afd38a4ffdeea60d4e4655))
+* **ci-main:** tell main's session when a push never got a Woodpecker status ([#1064](https://github.com/Les-Sherpas/overlord-archive/issues/1064)) ([f3ca99a](https://github.com/Les-Sherpas/overlord-archive/commit/f3ca99a3d8d25a0064ba5ac1cdb2f0c1a20a91bd))
 
 ### Bug Fixes
 
-* **files:** the viewer no longer crops content in Full screen; wide tables and code reflow ([#1066](https://github.com/spare-cycles/overlord/issues/1066))
+* **files:** the viewer no longer crops content in Full screen; wide tables and code reflow ([#1066](https://github.com/Les-Sherpas/overlord-archive/issues/1066))
 
 ### Upgrade notes
 
 * Three database migrations (53-55) run on the first start of 8.3.0: strikes dropped, task history added, merge tickets converted to merge slots.
 * The merge flow changes: `merge_request` and `merge_withdraw` are gone; sessions use `merge_order`, `merge_attach`, `merge_update`, `merge_cancel`. Sessions briefed before the upgrade still name `merge_request` until re-briefed.
 
-## [8.2.0](https://github.com/spare-cycles/overlord/compare/v8.1.0...v8.2.0) (2026-12-08)
+## [8.2.0](https://github.com/Les-Sherpas/overlord-archive/compare/v8.1.0...v8.2.0) (2026-12-08)
 
 
 ### Features
 
-* **upgrade:** choose the update channel like Mimic: spare-cycles releases or the Les-Sherpas Homebrew tap ([#1050](https://github.com/spare-cycles/overlord/issues/1050)) ([7fa9c51](https://github.com/spare-cycles/overlord/commit/7fa9c51136cf4765996528bfce5e1b022893532e))
-* **brief:** Cite button on Keep in mind notes ([#1051](https://github.com/spare-cycles/overlord/issues/1051)) ([f994845](https://github.com/spare-cycles/overlord/commit/f994845731628c98d9de70c768ae0b4e499723f8))
-* **panel:** Restart overlord below Sign out, with a confirmation modal ([#1052](https://github.com/spare-cycles/overlord/issues/1052)) ([21d4880](https://github.com/spare-cycles/overlord/commit/21d4880e31ea026a2d53d286b09138b8483a2b36))
-* **web:** Tasks ID column first, ticket id copies on click ([#1053](https://github.com/spare-cycles/overlord/issues/1053)) ([459aea3](https://github.com/spare-cycles/overlord/commit/459aea3bd8cd783517bcd72a8e07cd00593ea456))
-* **panel:** every right-side panel opens as a tab of the right dock ([#1055](https://github.com/spare-cycles/overlord/issues/1055)) ([6015aad](https://github.com/spare-cycles/overlord/commit/6015aadaf6c1d0e19b47870a741a023446b88d1d))
-* **omp:** sessions run the user's omp and share its per-user root (browser relay, natives) ([#1058](https://github.com/spare-cycles/overlord/issues/1058)) ([a55d60c](https://github.com/spare-cycles/overlord/commit/a55d60c556a51e8c3bd8b558069fb915c99c7b85))
+* **upgrade:** choose the update channel like Mimic: spare-cycles releases or the Les-Sherpas Homebrew tap ([#1050](https://github.com/Les-Sherpas/overlord-archive/issues/1050)) ([7fa9c51](https://github.com/Les-Sherpas/overlord-archive/commit/7fa9c51136cf4765996528bfce5e1b022893532e))
+* **brief:** Cite button on Keep in mind notes ([#1051](https://github.com/Les-Sherpas/overlord-archive/issues/1051)) ([f994845](https://github.com/Les-Sherpas/overlord-archive/commit/f994845731628c98d9de70c768ae0b4e499723f8))
+* **panel:** Restart overlord below Sign out, with a confirmation modal ([#1052](https://github.com/Les-Sherpas/overlord-archive/issues/1052)) ([21d4880](https://github.com/Les-Sherpas/overlord-archive/commit/21d4880e31ea026a2d53d286b09138b8483a2b36))
+* **web:** Tasks ID column first, ticket id copies on click ([#1053](https://github.com/Les-Sherpas/overlord-archive/issues/1053)) ([459aea3](https://github.com/Les-Sherpas/overlord-archive/commit/459aea3bd8cd783517bcd72a8e07cd00593ea456))
+* **panel:** every right-side panel opens as a tab of the right dock ([#1055](https://github.com/Les-Sherpas/overlord-archive/issues/1055)) ([6015aad](https://github.com/Les-Sherpas/overlord-archive/commit/6015aadaf6c1d0e19b47870a741a023446b88d1d))
+* **omp:** sessions run the user's omp and share its per-user root (browser relay, natives) ([#1058](https://github.com/Les-Sherpas/overlord-archive/issues/1058)) ([a55d60c](https://github.com/Les-Sherpas/overlord-archive/commit/a55d60c556a51e8c3bd8b558069fb915c99c7b85))
 
 
 ### Bug Fixes
 
-* **composer:** show a pasted image at once, hold Send while it is prepared, drop a repeated paste ([#1054](https://github.com/spare-cycles/overlord/issues/1054)) ([d091914](https://github.com/spare-cycles/overlord/commit/d09191492f549a7cab78ed0dc8211a50324847f8))
-* **mcp:** MCP logins are omp's: the page says what omp says, a dead login is a note, a login reloads the sessions ([#1057](https://github.com/spare-cycles/overlord/issues/1057)) ([bc0ebc8](https://github.com/spare-cycles/overlord/commit/bc0ebc8de42da6572386ddcabc5ff97812e66c49))
+* **composer:** show a pasted image at once, hold Send while it is prepared, drop a repeated paste ([#1054](https://github.com/Les-Sherpas/overlord-archive/issues/1054)) ([d091914](https://github.com/Les-Sherpas/overlord-archive/commit/d09191492f549a7cab78ed0dc8211a50324847f8))
+* **mcp:** MCP logins are omp's: the page says what omp says, a dead login is a note, a login reloads the sessions ([#1057](https://github.com/Les-Sherpas/overlord-archive/issues/1057)) ([bc0ebc8](https://github.com/Les-Sherpas/overlord-archive/commit/bc0ebc8de42da6572386ddcabc5ff97812e66c49))
 
 
-## [8.1.0](https://github.com/spare-cycles/overlord/compare/v8.0.0...v8.1.0) (2026-12-08)
+## [8.1.0](https://github.com/Les-Sherpas/overlord-archive/compare/v8.0.0...v8.1.0) (2026-12-08)
 
 
 ### Features
 
-* **supervisor:** a session can wait on the main session's answer without idle nudges ([#1049](https://github.com/spare-cycles/overlord/issues/1049)) ([6532a06](https://github.com/spare-cycles/overlord/commit/6532a06416be2dae536e72893eecd21c9519100c))
+* **supervisor:** a session can wait on the main session's answer without idle nudges ([#1049](https://github.com/Les-Sherpas/overlord-archive/issues/1049)) ([6532a06](https://github.com/Les-Sherpas/overlord-archive/commit/6532a06416be2dae536e72893eecd21c9519100c))
 
 
 ### Bug Fixes
 
-* **inbox:** a delegating todo no longer blanks the Inbox ([#1046](https://github.com/spare-cycles/overlord/issues/1046)) ([eccd2af](https://github.com/spare-cycles/overlord/commit/eccd2af306f2cb900d56e53f21534ee0f5ea37d0))
-* **settings:** role access is stored, reaches resumed sessions, and the page says which session awaits a restart ([#1048](https://github.com/spare-cycles/overlord/issues/1048)) ([1d6a28b](https://github.com/spare-cycles/overlord/commit/1d6a28b9207a11b6b22ca4931ea8ee1d448d545f))
+* **inbox:** a delegating todo no longer blanks the Inbox ([#1046](https://github.com/Les-Sherpas/overlord-archive/issues/1046)) ([eccd2af](https://github.com/Les-Sherpas/overlord-archive/commit/eccd2af306f2cb900d56e53f21534ee0f5ea37d0))
+* **settings:** role access is stored, reaches resumed sessions, and the page says which session awaits a restart ([#1048](https://github.com/Les-Sherpas/overlord-archive/issues/1048)) ([1d6a28b](https://github.com/Les-Sherpas/overlord-archive/commit/1d6a28b9207a11b6b22ca4931ea8ee1d448d545f))
 
-## [8.0.0](https://github.com/spare-cycles/overlord/compare/v7.4.0...v8.0.0) (2026-12-08)
+## [8.0.0](https://github.com/Les-Sherpas/overlord-archive/compare/v7.4.0...v8.0.0) (2026-12-08)
 
 
 ### ⚠ BREAKING CHANGES
 
-* **inbox:** no To check list, no todo review: scout findings are todos at once ([#1041](https://github.com/spare-cycles/overlord/issues/1041))
+* **inbox:** no To check list, no todo review: scout findings are todos at once ([#1041](https://github.com/Les-Sherpas/overlord-archive/issues/1041))
 
 ### Features
 
-* **inbox:** no To check list, no todo review: scout findings are todos at once ([#1041](https://github.com/spare-cycles/overlord/issues/1041)) ([ba27f49](https://github.com/spare-cycles/overlord/commit/ba27f49973b8bea01867e7df2070eb6f98c350ad))
-* **settings:** friendly cron editor and readable Schedules screen ([#1044](https://github.com/spare-cycles/overlord/issues/1044)) ([e1e57da](https://github.com/spare-cycles/overlord/commit/e1e57da5ef22cb2b96a59a170a3ded07b63e473a))
-* **settings:** MCP servers, skills and per-role access page ([#1045](https://github.com/spare-cycles/overlord/issues/1045)) ([647872e](https://github.com/spare-cycles/overlord/commit/647872e04310420bea7a84d0457afd82f7417f14))
+* **inbox:** no To check list, no todo review: scout findings are todos at once ([#1041](https://github.com/Les-Sherpas/overlord-archive/issues/1041)) ([ba27f49](https://github.com/Les-Sherpas/overlord-archive/commit/ba27f49973b8bea01867e7df2070eb6f98c350ad))
+* **settings:** friendly cron editor and readable Schedules screen ([#1044](https://github.com/Les-Sherpas/overlord-archive/issues/1044)) ([e1e57da](https://github.com/Les-Sherpas/overlord-archive/commit/e1e57da5ef22cb2b96a59a170a3ded07b63e473a))
+* **settings:** MCP servers, skills and per-role access page ([#1045](https://github.com/Les-Sherpas/overlord-archive/issues/1045)) ([647872e](https://github.com/Les-Sherpas/overlord-archive/commit/647872e04310420bea7a84d0457afd82f7417f14))
 
 
 ### Bug Fixes
 
-* **chat:** no ghost copy of a message naming a skill mid-sentence ([#1043](https://github.com/spare-cycles/overlord/issues/1043)) ([b6d8644](https://github.com/spare-cycles/overlord/commit/b6d8644b3cb98653a4fc779e1e53c0569baa057b))
+* **chat:** no ghost copy of a message naming a skill mid-sentence ([#1043](https://github.com/Les-Sherpas/overlord-archive/issues/1043)) ([b6d8644](https://github.com/Les-Sherpas/overlord-archive/commit/b6d8644b3cb98653a4fc779e1e53c0569baa057b))
 
-## [7.4.0](https://github.com/spare-cycles/overlord/compare/v7.3.0...v7.4.0) (2026-12-07)
-
-
-### Features
-
-* **chat:** /new starts a fresh conversation ([#1039](https://github.com/spare-cycles/overlord/issues/1039)) ([6095ab1](https://github.com/spare-cycles/overlord/commit/6095ab17fe1535ccd52c78fbfd693ea6483a0060))
-* **chat:** attach any file to a prompt, a large video included, or say why not ([#1040](https://github.com/spare-cycles/overlord/issues/1040)) ([7bcc1ef](https://github.com/spare-cycles/overlord/commit/7bcc1ef00809b2f871305a7b77af992d953ab48b))
-
-
-### Bug Fixes
-
-* **chat:** @ mentions list folders, filter by path, and say when nothing matches ([#1038](https://github.com/spare-cycles/overlord/issues/1038)) ([4cb7a26](https://github.com/spare-cycles/overlord/commit/4cb7a262b39a203f46689ab11a4e48c3734c921c))
-* **chat:** /tree rewinds the conversation view, not only the agent's leaf ([#1036](https://github.com/spare-cycles/overlord/issues/1036)) ([acfd900](https://github.com/spare-cycles/overlord/commit/acfd9004811529d23ca3cb958b674d9490b8aa34))
-
-## [7.3.0](https://github.com/spare-cycles/overlord/compare/v7.2.0...v7.3.0) (2026-12-07)
+## [7.4.0](https://github.com/Les-Sherpas/overlord-archive/compare/v7.3.0...v7.4.0) (2026-12-07)
 
 
 ### Features
 
-* **web:** settings never paint text yellow or red; callouts only when it matters ([#1032](https://github.com/spare-cycles/overlord/issues/1032)) ([7a5ac8e](https://github.com/spare-cycles/overlord/commit/7a5ac8ee8e58b27536e85261faa837161e714f2a))
+* **chat:** /new starts a fresh conversation ([#1039](https://github.com/Les-Sherpas/overlord-archive/issues/1039)) ([6095ab1](https://github.com/Les-Sherpas/overlord-archive/commit/6095ab17fe1535ccd52c78fbfd693ea6483a0060))
+* **chat:** attach any file to a prompt, a large video included, or say why not ([#1040](https://github.com/Les-Sherpas/overlord-archive/issues/1040)) ([7bcc1ef](https://github.com/Les-Sherpas/overlord-archive/commit/7bcc1ef00809b2f871305a7b77af992d953ab48b))
 
 
 ### Bug Fixes
 
-* **web:** drop the main session's row from the Brief tab ([#1033](https://github.com/spare-cycles/overlord/issues/1033)) ([2118822](https://github.com/spare-cycles/overlord/commit/21188227f6fb30cdc91fddad9f904d83e38181a4))
+* **chat:** @ mentions list folders, filter by path, and say when nothing matches ([#1038](https://github.com/Les-Sherpas/overlord-archive/issues/1038)) ([4cb7a26](https://github.com/Les-Sherpas/overlord-archive/commit/4cb7a262b39a203f46689ab11a4e48c3734c921c))
+* **chat:** /tree rewinds the conversation view, not only the agent's leaf ([#1036](https://github.com/Les-Sherpas/overlord-archive/issues/1036)) ([acfd900](https://github.com/Les-Sherpas/overlord-archive/commit/acfd9004811529d23ca3cb958b674d9490b8aa34))
 
-## [7.2.0](https://github.com/spare-cycles/overlord/compare/v7.1.1...v7.2.0) (2026-12-07)
+## [7.3.0](https://github.com/Les-Sherpas/overlord-archive/compare/v7.2.0...v7.3.0) (2026-12-07)
 
 
 ### Features
 
-* a Merge train column in the Tasks table, from a train id on the table row ([#1016](https://github.com/spare-cycles/overlord/issues/1016)) ([e87230a](https://github.com/spare-cycles/overlord/commit/e87230ae1a3717095b16bf4a6112d554ab383a7e))
-* **docker:** bring Vigie into the compose, behind a profile ([#1024](https://github.com/spare-cycles/overlord/issues/1024)) ([6b0a3e8](https://github.com/spare-cycles/overlord/commit/6b0a3e895d7ebe2e0838104cf641b83361c59e45))
-* **memory:** local hybrid memory (BM25 + vectors, RRF, rerank) as the default backend ([#1030](https://github.com/spare-cycles/overlord/issues/1030)) ([84f7faf](https://github.com/spare-cycles/overlord/commit/84f7faf6d9392e5c2f86a5f7cf7971cb85f560f8))
-* **panel:** progress behind an Experimental flag (off), and an Experimental settings section ([#1026](https://github.com/spare-cycles/overlord/issues/1026)) ([fea5b34](https://github.com/spare-cycles/overlord/commit/fea5b34b147ae5cc86ebb595e79e7a897b58abb8))
-* **web:** ticket panel drops its label column, values take the full width ([#1029](https://github.com/spare-cycles/overlord/issues/1029)) ([5e0e680](https://github.com/spare-cycles/overlord/commit/5e0e68062df9f7d4567ce1f592eb04f3980731ed))
+* **web:** settings never paint text yellow or red; callouts only when it matters ([#1032](https://github.com/Les-Sherpas/overlord-archive/issues/1032)) ([7a5ac8e](https://github.com/Les-Sherpas/overlord-archive/commit/7a5ac8ee8e58b27536e85261faa837161e714f2a))
 
 
 ### Bug Fixes
 
-* **docker:** install rsync and the other runtime programs the image lacked; doctor and boot check them ([#1027](https://github.com/spare-cycles/overlord/issues/1027)) ([dfa9e25](https://github.com/spare-cycles/overlord/commit/dfa9e258fec960fca0ef71f8c111cb39aa154f8e))
+* **web:** drop the main session's row from the Brief tab ([#1033](https://github.com/Les-Sherpas/overlord-archive/issues/1033)) ([2118822](https://github.com/Les-Sherpas/overlord-archive/commit/21188227f6fb30cdc91fddad9f904d83e38181a4))
 
-## [7.1.1](https://github.com/spare-cycles/overlord/compare/v7.1.0...v7.1.1) (2026-12-07)
-
-
-### Bug Fixes
-
-* **docker:** tailscale follows overlord restarts; document the deploy command ([#1022](https://github.com/spare-cycles/overlord/issues/1022)) ([61da488](https://github.com/spare-cycles/overlord/commit/61da488823fa37b4eb0320f18de4d0c48ef79a04))
-* **sessions:** record a spawned session's row before its child starts, so its MCP discovery finds its tools ([#1023](https://github.com/spare-cycles/overlord/issues/1023)) ([c191598](https://github.com/spare-cycles/overlord/commit/c19159840e006ec066eb5a4462ce7ddb2922bc9d))
-* **web:** unit tests time out at 20 s, not vitest's 5 s, so CI's slow coverage run stops flaking the inbox selection test ([#1020](https://github.com/spare-cycles/overlord/issues/1020)) ([72484d5](https://github.com/spare-cycles/overlord/commit/72484d52e20003f0e1237ca116ca61214e57c1b6))
-
-## [7.1.0](https://github.com/spare-cycles/overlord/compare/v7.0.0...v7.1.0) (2026-12-07)
+## [7.2.0](https://github.com/Les-Sherpas/overlord-archive/compare/v7.1.1...v7.2.0) (2026-12-07)
 
 
 ### Features
 
-* **alerts:** host alerts over the API, drawn in the Alerts band ([#1018](https://github.com/spare-cycles/overlord/issues/1018)) ([26e6895](https://github.com/spare-cycles/overlord/commit/26e6895dcc400a78496e09cb23cabee5b07375e3))
-* **web:** chat minimap a third as wide, markers on the right ([#1012](https://github.com/spare-cycles/overlord/issues/1012)) ([0466c46](https://github.com/spare-cycles/overlord/commit/0466c46897d3f8996c72e97f5f0104783a74c3da))
+* a Merge train column in the Tasks table, from a train id on the table row ([#1016](https://github.com/Les-Sherpas/overlord-archive/issues/1016)) ([e87230a](https://github.com/Les-Sherpas/overlord-archive/commit/e87230ae1a3717095b16bf4a6112d554ab383a7e))
+* **docker:** bring Vigie into the compose, behind a profile ([#1024](https://github.com/Les-Sherpas/overlord-archive/issues/1024)) ([6b0a3e8](https://github.com/Les-Sherpas/overlord-archive/commit/6b0a3e895d7ebe2e0838104cf641b83361c59e45))
+* **memory:** local hybrid memory (BM25 + vectors, RRF, rerank) as the default backend ([#1030](https://github.com/Les-Sherpas/overlord-archive/issues/1030)) ([84f7faf](https://github.com/Les-Sherpas/overlord-archive/commit/84f7faf6d9392e5c2f86a5f7cf7971cb85f560f8))
+* **panel:** progress behind an Experimental flag (off), and an Experimental settings section ([#1026](https://github.com/Les-Sherpas/overlord-archive/issues/1026)) ([fea5b34](https://github.com/Les-Sherpas/overlord-archive/commit/fea5b34b147ae5cc86ebb595e79e7a897b58abb8))
+* **web:** ticket panel drops its label column, values take the full width ([#1029](https://github.com/Les-Sherpas/overlord-archive/issues/1029)) ([5e0e680](https://github.com/Les-Sherpas/overlord-archive/commit/5e0e68062df9f7d4567ce1f592eb04f3980731ed))
 
 
 ### Bug Fixes
 
-* **web:** navigate without waiting on page reads, and show a wait while a chat loads ([#1015](https://github.com/spare-cycles/overlord/issues/1015)) ([5ca2f84](https://github.com/spare-cycles/overlord/commit/5ca2f8471e05dee0c7deb48a302ce11d5419f16c))
+* **docker:** install rsync and the other runtime programs the image lacked; doctor and boot check them ([#1027](https://github.com/Les-Sherpas/overlord-archive/issues/1027)) ([dfa9e25](https://github.com/Les-Sherpas/overlord-archive/commit/dfa9e258fec960fca0ef71f8c111cb39aa154f8e))
 
-## [7.0.0](https://github.com/spare-cycles/overlord/compare/v6.6.0...v7.0.0) (2026-12-07)
+## [7.1.1](https://github.com/Les-Sherpas/overlord-archive/compare/v7.1.0...v7.1.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **docker:** tailscale follows overlord restarts; document the deploy command ([#1022](https://github.com/Les-Sherpas/overlord-archive/issues/1022)) ([61da488](https://github.com/Les-Sherpas/overlord-archive/commit/61da488823fa37b4eb0320f18de4d0c48ef79a04))
+* **sessions:** record a spawned session's row before its child starts, so its MCP discovery finds its tools ([#1023](https://github.com/Les-Sherpas/overlord-archive/issues/1023)) ([c191598](https://github.com/Les-Sherpas/overlord-archive/commit/c19159840e006ec066eb5a4462ce7ddb2922bc9d))
+* **web:** unit tests time out at 20 s, not vitest's 5 s, so CI's slow coverage run stops flaking the inbox selection test ([#1020](https://github.com/Les-Sherpas/overlord-archive/issues/1020)) ([72484d5](https://github.com/Les-Sherpas/overlord-archive/commit/72484d52e20003f0e1237ca116ca61214e57c1b6))
+
+## [7.1.0](https://github.com/Les-Sherpas/overlord-archive/compare/v7.0.0...v7.1.0) (2026-12-07)
+
+
+### Features
+
+* **alerts:** host alerts over the API, drawn in the Alerts band ([#1018](https://github.com/Les-Sherpas/overlord-archive/issues/1018)) ([26e6895](https://github.com/Les-Sherpas/overlord-archive/commit/26e6895dcc400a78496e09cb23cabee5b07375e3))
+* **web:** chat minimap a third as wide, markers on the right ([#1012](https://github.com/Les-Sherpas/overlord-archive/issues/1012)) ([0466c46](https://github.com/Les-Sherpas/overlord-archive/commit/0466c46897d3f8996c72e97f5f0104783a74c3da))
+
+
+### Bug Fixes
+
+* **web:** navigate without waiting on page reads, and show a wait while a chat loads ([#1015](https://github.com/Les-Sherpas/overlord-archive/issues/1015)) ([5ca2f84](https://github.com/Les-Sherpas/overlord-archive/commit/5ca2f8471e05dee0c7deb48a302ce11d5419f16c))
+
+## [7.0.0](https://github.com/Les-Sherpas/overlord-archive/compare/v6.6.0...v7.0.0) (2026-12-07)
 
 
 ### ⚠ BREAKING CHANGES
 
-* **vigie:** Integrations settings tab; to-dos only through Vigie, native to-do store removed ([#1011](https://github.com/spare-cycles/overlord/issues/1011))
+* **vigie:** Integrations settings tab; to-dos only through Vigie, native to-do store removed ([#1011](https://github.com/Les-Sherpas/overlord-archive/issues/1011))
 
 ### Features
 
-* **docker:** run Overlord in Docker over Tailscale; drop Raven leftovers ([#1007](https://github.com/spare-cycles/overlord/issues/1007)) ([7dee0d3](https://github.com/spare-cycles/overlord/commit/7dee0d39df077067630f07b6d92ced651012a8bd))
-* **doctor:** install Vigie from its private release (pin vigie 0.1.0) ([#1002](https://github.com/spare-cycles/overlord/issues/1002)) ([9aa8c48](https://github.com/spare-cycles/overlord/commit/9aa8c489abaf53c6396e0568dee8c6d8cb235eda))
-* **mimic:** read /status and /requests from the gateway when Mimic is on another host ([#1010](https://github.com/spare-cycles/overlord/issues/1010)) ([2cde807](https://github.com/spare-cycles/overlord/commit/2cde807a84645d7f0ac027cfc70d8ecdf0331c25))
-* **sessions:** one skill source, lean MCP set per profile, scout failures told once per episode ([#997](https://github.com/spare-cycles/overlord/issues/997)) ([6588d0e](https://github.com/spare-cycles/overlord/commit/6588d0e838938c6716dde3e9985e45968f3d3132))
-* **vigie:** Integrations settings tab; to-dos only through Vigie, native to-do store removed ([#1011](https://github.com/spare-cycles/overlord/issues/1011)) ([3a36660](https://github.com/spare-cycles/overlord/commit/3a36660a3eb83c54eea123d78ea2880a59340d49))
+* **docker:** run Overlord in Docker over Tailscale; drop Raven leftovers ([#1007](https://github.com/Les-Sherpas/overlord-archive/issues/1007)) ([7dee0d3](https://github.com/Les-Sherpas/overlord-archive/commit/7dee0d39df077067630f07b6d92ced651012a8bd))
+* **doctor:** install Vigie from its private release (pin vigie 0.1.0) ([#1002](https://github.com/Les-Sherpas/overlord-archive/issues/1002)) ([9aa8c48](https://github.com/Les-Sherpas/overlord-archive/commit/9aa8c489abaf53c6396e0568dee8c6d8cb235eda))
+* **mimic:** read /status and /requests from the gateway when Mimic is on another host ([#1010](https://github.com/Les-Sherpas/overlord-archive/issues/1010)) ([2cde807](https://github.com/Les-Sherpas/overlord-archive/commit/2cde807a84645d7f0ac027cfc70d8ecdf0331c25))
+* **sessions:** one skill source, lean MCP set per profile, scout failures told once per episode ([#997](https://github.com/Les-Sherpas/overlord-archive/issues/997)) ([6588d0e](https://github.com/Les-Sherpas/overlord-archive/commit/6588d0e838938c6716dde3e9985e45968f3d3132))
+* **vigie:** Integrations settings tab; to-dos only through Vigie, native to-do store removed ([#1011](https://github.com/Les-Sherpas/overlord-archive/issues/1011)) ([3a36660](https://github.com/Les-Sherpas/overlord-archive/commit/3a36660a3eb83c54eea123d78ea2880a59340d49))
 
 
 ### Bug Fixes
 
-* **ci:** web-e2e on main: Vigie read secret, no-Vigie mode, settings spec under the dock ([#999](https://github.com/spare-cycles/overlord/issues/999)) ([83bb45c](https://github.com/spare-cycles/overlord/commit/83bb45cd3f1fc75f3100d44d0fa6138ab0d80a39))
-* **cli:** --repo owner/name resolves for a client that sent no working directory ([#1008](https://github.com/spare-cycles/overlord/issues/1008)) ([d118177](https://github.com/spare-cycles/overlord/commit/d11817731465b458fbf60cbadc92663b2f4b080a))
-* **mcp-auth:** ask omp whether an MCP server needs a login ([#1009](https://github.com/spare-cycles/overlord/issues/1009)) ([f8841d1](https://github.com/spare-cycles/overlord/commit/f8841d1a4216219360c40a084f97e61cecce4214))
-* **sessions:** per-workspace MCP overlay files, deleted when the setting is emptied ([#998](https://github.com/spare-cycles/overlord/issues/998)) ([4c74c03](https://github.com/spare-cycles/overlord/commit/4c74c033e122e25f661cd574d5eaecc987464a35))
-* **test:** main's rust job: mesh hang-up test is Linux-safe, nextest runs every test ([#1005](https://github.com/spare-cycles/overlord/issues/1005)) ([38326f0](https://github.com/spare-cycles/overlord/commit/38326f062f58e59d02d6c604986dde092a9e3c12))
-* **test:** the apply-defaults test tolerates a build dir outside the checkout (CI) ([#1006](https://github.com/spare-cycles/overlord/issues/1006)) ([403e243](https://github.com/spare-cycles/overlord/commit/403e2437a048b2a7f993ce66d824408a7b9c85a3))
-* **web:** a leaving list row closes its gap with its fade ([#995](https://github.com/spare-cycles/overlord/issues/995)) ([4e1bb73](https://github.com/spare-cycles/overlord/commit/4e1bb73029a8dd724f06b0c086f4454d6766f406))
-* **web:** main's e2e: ask card's shortcut contrast, Big latency spec waits for the joined stream ([#1003](https://github.com/spare-cycles/overlord/issues/1003)) ([bae00d3](https://github.com/spare-cycles/overlord/commit/bae00d3c1e4697739220f6ae1ded345af523ee36))
-* **web:** the folded rail's home takes its clicks ([#1000](https://github.com/spare-cycles/overlord/issues/1000)) ([346a5e7](https://github.com/spare-cycles/overlord/commit/346a5e717d75befb37ad4ea006efbf87e1519bbb))
+* **ci:** web-e2e on main: Vigie read secret, no-Vigie mode, settings spec under the dock ([#999](https://github.com/Les-Sherpas/overlord-archive/issues/999)) ([83bb45c](https://github.com/Les-Sherpas/overlord-archive/commit/83bb45cd3f1fc75f3100d44d0fa6138ab0d80a39))
+* **cli:** --repo owner/name resolves for a client that sent no working directory ([#1008](https://github.com/Les-Sherpas/overlord-archive/issues/1008)) ([d118177](https://github.com/Les-Sherpas/overlord-archive/commit/d11817731465b458fbf60cbadc92663b2f4b080a))
+* **mcp-auth:** ask omp whether an MCP server needs a login ([#1009](https://github.com/Les-Sherpas/overlord-archive/issues/1009)) ([f8841d1](https://github.com/Les-Sherpas/overlord-archive/commit/f8841d1a4216219360c40a084f97e61cecce4214))
+* **sessions:** per-workspace MCP overlay files, deleted when the setting is emptied ([#998](https://github.com/Les-Sherpas/overlord-archive/issues/998)) ([4c74c03](https://github.com/Les-Sherpas/overlord-archive/commit/4c74c033e122e25f661cd574d5eaecc987464a35))
+* **test:** main's rust job: mesh hang-up test is Linux-safe, nextest runs every test ([#1005](https://github.com/Les-Sherpas/overlord-archive/issues/1005)) ([38326f0](https://github.com/Les-Sherpas/overlord-archive/commit/38326f062f58e59d02d6c604986dde092a9e3c12))
+* **test:** the apply-defaults test tolerates a build dir outside the checkout (CI) ([#1006](https://github.com/Les-Sherpas/overlord-archive/issues/1006)) ([403e243](https://github.com/Les-Sherpas/overlord-archive/commit/403e2437a048b2a7f993ce66d824408a7b9c85a3))
+* **web:** a leaving list row closes its gap with its fade ([#995](https://github.com/Les-Sherpas/overlord-archive/issues/995)) ([4e1bb73](https://github.com/Les-Sherpas/overlord-archive/commit/4e1bb73029a8dd724f06b0c086f4454d6766f406))
+* **web:** main's e2e: ask card's shortcut contrast, Big latency spec waits for the joined stream ([#1003](https://github.com/Les-Sherpas/overlord-archive/issues/1003)) ([bae00d3](https://github.com/Les-Sherpas/overlord-archive/commit/bae00d3c1e4697739220f6ae1ded345af523ee36))
+* **web:** the folded rail's home takes its clicks ([#1000](https://github.com/Les-Sherpas/overlord-archive/issues/1000)) ([346a5e7](https://github.com/Les-Sherpas/overlord-archive/commit/346a5e717d75befb37ad4ea006efbf87e1519bbb))
 
-## [6.6.0](https://github.com/spare-cycles/overlord/compare/v6.5.0...v6.6.0) (2026-12-06)
-
-
-### Features
-
-* **brief:** speed-over-history, agent-native-code, decide-yourself ask; cut the worker brief ([#973](https://github.com/spare-cycles/overlord/issues/973)) ([0b98d64](https://github.com/spare-cycles/overlord/commit/0b98d64631c359253b831c635135980c004ce5fa))
-* **guard:** judge the git target, not the command text; add history-rewrite candidates ([#975](https://github.com/spare-cycles/overlord/issues/975)) ([23d5e90](https://github.com/spare-cycles/overlord/commit/23d5e90d0ff0b6b0fb6b96d6c1c5500c603d9eee))
-* **lavish:** artifacts in the right dock, cited into the author's chat ([#992](https://github.com/spare-cycles/overlord/issues/992)) ([df7b9b9](https://github.com/spare-cycles/overlord/commit/df7b9b9d87f30b3bf24c5c6a716fdde158089c32))
-* **lavish:** overlord lavish design/playbook with Overlord's design block; design rule publishes to Overlord ([#974](https://github.com/spare-cycles/overlord/issues/974)) ([d6c082e](https://github.com/spare-cycles/overlord/commit/d6c082ead8a60aac9b087a4660ab98ee2d633902))
-* **merge:** merge trains: one PR carries several, one review and one grant merge them all ([#989](https://github.com/spare-cycles/overlord/issues/989)) ([b9dcbfb](https://github.com/spare-cycles/overlord/commit/b9dcbfb28b8c60e0084eeb46561a5fc6f3ebc672))
-* **scout:** scans message the main session only for decisions; unclear goes to the Inbox's To check list ([#977](https://github.com/spare-cycles/overlord/issues/977)) ([f635189](https://github.com/spare-cycles/overlord/commit/f635189ab1d738b4c111e4298ccd3c1141cdac7c))
-* **vigie:** the Overlord side of Vigie: client, forwarding, events, e2e, cutover/rollback/bundle ([#991](https://github.com/spare-cycles/overlord/issues/991)) ([cf573ad](https://github.com/spare-cycles/overlord/commit/cf573adc03b15eae281c11b7a6278d9f991f94fa))
-* **web:** one right dock: Brief, Files, Ticket and Artifacts as tabs ([#970](https://github.com/spare-cycles/overlord/issues/970)) ([648c00e](https://github.com/spare-cycles/overlord/commit/648c00e697e4b238e3730d89a41a5d5d72fae03a))
-
-
-### Bug Fixes
-
-* **tickets:** a ticket's open pull requests hold it open, and each can have its merge ticket ([#994](https://github.com/spare-cycles/overlord/issues/994)) ([624b118](https://github.com/spare-cycles/overlord/commit/624b118ad80ace17edd0f667a07fb302e1c4779c))
-
-## [6.5.0](https://github.com/spare-cycles/overlord/compare/v6.4.0...v6.5.0) (2026-12-06)
+## [6.6.0](https://github.com/Les-Sherpas/overlord-archive/compare/v6.5.0...v6.6.0) (2026-12-06)
 
 
 ### Features
 
-* **chat:** the floating buttons fade and scale in and out (motion M8) ([#956](https://github.com/spare-cycles/overlord/issues/956)) ([cfd0a55](https://github.com/spare-cycles/overlord/commit/cfd0a55dc8bcf58832cd8d52bbf9d9a6122bfa7f))
-* **web:** live state changes cross-fade the chip and tint the row; counts roll (motion M4, M9) ([#957](https://github.com/spare-cycles/overlord/issues/957)) ([8f9d5a7](https://github.com/spare-cycles/overlord/commit/8f9d5a7fe1d46fa3a5d1d359a45b3380b197efea))
-* **web:** Motion installed, one reduced-motion source, one animated fold ([#948](https://github.com/spare-cycles/overlord/issues/948)) ([1c31031](https://github.com/spare-cycles/overlord/commit/1c310317f673ee43d0058e4e7252d8f093ab2d35))
-* **web:** one animated-list primitive: rows leave, siblings close up, Undo reopens the gap (motion M1, M3, M11) ([#960](https://github.com/spare-cycles/overlord/issues/960)) ([0ee25a8](https://github.com/spare-cycles/overlord/commit/0ee25a8284b240db2cd4fd91ae5fe81f547032dd))
-* **web:** panels move on one clock (motion M5, M7, M10, M12) ([#958](https://github.com/spare-cycles/overlord/issues/958)) ([64dbf13](https://github.com/spare-cycles/overlord/commit/64dbf13de50d21706a3ecf505ee4b0d069de1409))
-* **web:** the ask dialog stays and steps through the asks (motion M2) ([#962](https://github.com/spare-cycles/overlord/issues/962)) ([8abf4ad](https://github.com/spare-cycles/overlord/commit/8abf4ad03aad932ac160346f8c8a49a47aaefb5c))
-* **web:** the rail folds on the shared motion tokens (motion M6) ([#954](https://github.com/spare-cycles/overlord/issues/954)) ([18d2664](https://github.com/spare-cycles/overlord/commit/18d26645177bc4c5cbad54aff2e5f04fb6d578b2))
-* **web:** the ticket panel's state line, progress with its confidence, tidier facts ([#964](https://github.com/spare-cycles/overlord/issues/964)) ([6fc5218](https://github.com/spare-cycles/overlord/commit/6fc521832685fd5fcd63e98c905626f19a766979))
+* **brief:** speed-over-history, agent-native-code, decide-yourself ask; cut the worker brief ([#973](https://github.com/Les-Sherpas/overlord-archive/issues/973)) ([0b98d64](https://github.com/Les-Sherpas/overlord-archive/commit/0b98d64631c359253b831c635135980c004ce5fa))
+* **guard:** judge the git target, not the command text; add history-rewrite candidates ([#975](https://github.com/Les-Sherpas/overlord-archive/issues/975)) ([23d5e90](https://github.com/Les-Sherpas/overlord-archive/commit/23d5e90d0ff0b6b0fb6b96d6c1c5500c603d9eee))
+* **lavish:** artifacts in the right dock, cited into the author's chat ([#992](https://github.com/Les-Sherpas/overlord-archive/issues/992)) ([df7b9b9](https://github.com/Les-Sherpas/overlord-archive/commit/df7b9b9d87f30b3bf24c5c6a716fdde158089c32))
+* **lavish:** overlord lavish design/playbook with Overlord's design block; design rule publishes to Overlord ([#974](https://github.com/Les-Sherpas/overlord-archive/issues/974)) ([d6c082e](https://github.com/Les-Sherpas/overlord-archive/commit/d6c082ead8a60aac9b087a4660ab98ee2d633902))
+* **merge:** merge trains: one PR carries several, one review and one grant merge them all ([#989](https://github.com/Les-Sherpas/overlord-archive/issues/989)) ([b9dcbfb](https://github.com/Les-Sherpas/overlord-archive/commit/b9dcbfb28b8c60e0084eeb46561a5fc6f3ebc672))
+* **scout:** scans message the main session only for decisions; unclear goes to the Inbox's To check list ([#977](https://github.com/Les-Sherpas/overlord-archive/issues/977)) ([f635189](https://github.com/Les-Sherpas/overlord-archive/commit/f635189ab1d738b4c111e4298ccd3c1141cdac7c))
+* **vigie:** the Overlord side of Vigie: client, forwarding, events, e2e, cutover/rollback/bundle ([#991](https://github.com/Les-Sherpas/overlord-archive/issues/991)) ([cf573ad](https://github.com/Les-Sherpas/overlord-archive/commit/cf573adc03b15eae281c11b7a6278d9f991f94fa))
+* **web:** one right dock: Brief, Files, Ticket and Artifacts as tabs ([#970](https://github.com/Les-Sherpas/overlord-archive/issues/970)) ([648c00e](https://github.com/Les-Sherpas/overlord-archive/commit/648c00e697e4b238e3730d89a41a5d5d72fae03a))
 
 
 ### Bug Fixes
 
-* **chat:** a scroll up from the end stays where the user left it ([#950](https://github.com/spare-cycles/overlord/issues/950)) ([38ba6c2](https://github.com/spare-cycles/overlord/commit/38ba6c2f6bccc141eb88622efe793729ae24825f))
-* **chat:** a sent message shows the moment the user sends it ([#952](https://github.com/spare-cycles/overlord/issues/952)) ([9b31bf8](https://github.com/spare-cycles/overlord/commit/9b31bf89055acde55bcb100f9990e4947c402e1a))
-* **chat:** minimap a page margin from the panel's edge, wider in a wide gutter ([#943](https://github.com/spare-cycles/overlord/issues/943)) ([e527144](https://github.com/spare-cycles/overlord/commit/e527144166ed184e95a640d4df4cbc7da58d36ee))
-* **scout:** Slack judge knows the user's groups, names and bots; findings name messages by key ([#947](https://github.com/spare-cycles/overlord/issues/947)) ([5224a21](https://github.com/spare-cycles/overlord/commit/5224a212c2d4fb4e477115ced85bac6fe2bf7f93))
-* **scout:** transcribe WhatsApp voice notes before judging them ([#965](https://github.com/spare-cycles/overlord/issues/965)) ([8ce71ff](https://github.com/spare-cycles/overlord/commit/8ce71ffeeb49588981f2d1c491fb5d71839f2b1c))
-* **watcher:** cut leaked tool-call markup from a ticket state's free text ([#971](https://github.com/spare-cycles/overlord/issues/971)) ([d9f9fec](https://github.com/spare-cycles/overlord/commit/d9f9fec8fd1c79d5b82075363ba16540eaa65ac7))
-* **web:** a pinned document's relative pictures and links resolve against the file ([#969](https://github.com/spare-cycles/overlord/issues/969)) ([7cf67cf](https://github.com/spare-cycles/overlord/commit/7cf67cf05b22b11450ea0161ad95d11b0d37b8e2))
-* **web:** the e2e failures and flakes left on main ([#966](https://github.com/spare-cycles/overlord/issues/966)) ([5059b81](https://github.com/spare-cycles/overlord/commit/5059b816b9e9031a216e240e7c4fd9dbfcaf9a8d))
-* **web:** the latency e2e probes read only their own run, so --repeat-each holds ([#968](https://github.com/spare-cycles/overlord/issues/968)) ([df0e9fe](https://github.com/spare-cycles/overlord/commit/df0e9fe9ff4b85b21f5ebc9d1f14b840771910ff))
+* **tickets:** a ticket's open pull requests hold it open, and each can have its merge ticket ([#994](https://github.com/Les-Sherpas/overlord-archive/issues/994)) ([624b118](https://github.com/Les-Sherpas/overlord-archive/commit/624b118ad80ace17edd0f667a07fb302e1c4779c))
 
-## [6.4.0](https://github.com/spare-cycles/overlord/compare/v6.3.0...v6.4.0) (2026-12-06)
+## [6.5.0](https://github.com/Les-Sherpas/overlord-archive/compare/v6.4.0...v6.5.0) (2026-12-06)
 
 
 ### Features
 
-* **asks:** read an ask by the tool-call id its [ask &lt;id&gt;] names (ask show, ask list) ([#927](https://github.com/spare-cycles/overlord/issues/927)) ([993741e](https://github.com/spare-cycles/overlord/commit/993741e4526f83a8c0b959f9cf91cb65ab7e9320))
-* **brief:** title row first, questions band below it; drop the chat header's asks link ([#925](https://github.com/spare-cycles/overlord/issues/925)) ([f82a584](https://github.com/spare-cycles/overlord/commit/f82a584eab46e37d07a1c9bc69bcaff68729f6dc))
-* **chat:** minimap wider, 12 px from the text, no legend button ([#932](https://github.com/spare-cycles/overlord/issues/932)) ([8edb192](https://github.com/spare-cycles/overlord/commit/8edb19218d9a704288a56f971be0b9ecdf0cc012))
-* **chat:** one EventLine for the transcript's action and event lines ([#939](https://github.com/spare-cycles/overlord/issues/939)) ([2a25c13](https://github.com/spare-cycles/overlord/commit/2a25c13a77dc54f8fb54bb67f7e1aa18d0cb636b))
-* **watchers:** a waiting state with what it waits on; blocked reserved and never bare ([#934](https://github.com/spare-cycles/overlord/issues/934)) ([91d6ffa](https://github.com/spare-cycles/overlord/commit/91d6ffa78bc774df673200cc02e0e09fb2976d1c))
-* **web:** one footer strip across the window (global layout, PR 3) ([#937](https://github.com/spare-cycles/overlord/issues/937)) ([67c79a0](https://github.com/spare-cycles/overlord/commit/67c79a053b1323c18d544010465a81110f984470))
-* **web:** one header line and a named layer scale (global layout, PR 1) ([#933](https://github.com/spare-cycles/overlord/issues/933)) ([1fd4191](https://github.com/spare-cycles/overlord/commit/1fd4191d4327b31eac04e7269b8052d55cee201e))
-* **web:** settings as a page, the dialog removed (global layout, PR 5) ([#940](https://github.com/spare-cycles/overlord/issues/940)) ([7939dbb](https://github.com/spare-cycles/overlord/commit/7939dbbe0f9a47719937f86bcd2128bad7d7544b))
-* **web:** the Brief on the ruler (global layout, PR 4) ([#938](https://github.com/spare-cycles/overlord/issues/938)) ([dc1ccc0](https://github.com/spare-cycles/overlord/commit/dc1ccc0a4cbf943afd9aa917573a3f3735475713))
-* **web:** the rail's head on the header line, home as its first item (global layout, PR 2) ([#935](https://github.com/spare-cycles/overlord/issues/935)) ([d1288e4](https://github.com/spare-cycles/overlord/commit/d1288e4c1df9ef7d8f78715c05546c417596edd8))
+* **chat:** the floating buttons fade and scale in and out (motion M8) ([#956](https://github.com/Les-Sherpas/overlord-archive/issues/956)) ([cfd0a55](https://github.com/Les-Sherpas/overlord-archive/commit/cfd0a55dc8bcf58832cd8d52bbf9d9a6122bfa7f))
+* **web:** live state changes cross-fade the chip and tint the row; counts roll (motion M4, M9) ([#957](https://github.com/Les-Sherpas/overlord-archive/issues/957)) ([8f9d5a7](https://github.com/Les-Sherpas/overlord-archive/commit/8f9d5a7fe1d46fa3a5d1d359a45b3380b197efea))
+* **web:** Motion installed, one reduced-motion source, one animated fold ([#948](https://github.com/Les-Sherpas/overlord-archive/issues/948)) ([1c31031](https://github.com/Les-Sherpas/overlord-archive/commit/1c310317f673ee43d0058e4e7252d8f093ab2d35))
+* **web:** one animated-list primitive: rows leave, siblings close up, Undo reopens the gap (motion M1, M3, M11) ([#960](https://github.com/Les-Sherpas/overlord-archive/issues/960)) ([0ee25a8](https://github.com/Les-Sherpas/overlord-archive/commit/0ee25a8284b240db2cd4fd91ae5fe81f547032dd))
+* **web:** panels move on one clock (motion M5, M7, M10, M12) ([#958](https://github.com/Les-Sherpas/overlord-archive/issues/958)) ([64dbf13](https://github.com/Les-Sherpas/overlord-archive/commit/64dbf13de50d21706a3ecf505ee4b0d069de1409))
+* **web:** the ask dialog stays and steps through the asks (motion M2) ([#962](https://github.com/Les-Sherpas/overlord-archive/issues/962)) ([8abf4ad](https://github.com/Les-Sherpas/overlord-archive/commit/8abf4ad03aad932ac160346f8c8a49a47aaefb5c))
+* **web:** the rail folds on the shared motion tokens (motion M6) ([#954](https://github.com/Les-Sherpas/overlord-archive/issues/954)) ([18d2664](https://github.com/Les-Sherpas/overlord-archive/commit/18d26645177bc4c5cbad54aff2e5f04fb6d578b2))
+* **web:** the ticket panel's state line, progress with its confidence, tidier facts ([#964](https://github.com/Les-Sherpas/overlord-archive/issues/964)) ([6fc5218](https://github.com/Les-Sherpas/overlord-archive/commit/6fc521832685fd5fcd63e98c905626f19a766979))
 
 
 ### Bug Fixes
 
-* **chat:** excerpt comment field stays inside the transcript and hides with its text ([#931](https://github.com/spare-cycles/overlord/issues/931)) ([8fe2371](https://github.com/spare-cycles/overlord/commit/8fe237112ea147f18fbbc71a26cf7dec55be4412))
-* **scout:** Slack judge knows the user's id, reads empty-text alerts, and a busy day costs 26 calls instead of 146 ([#930](https://github.com/spare-cycles/overlord/issues/930)) ([eb82422](https://github.com/spare-cycles/overlord/commit/eb824223bb02ff4ea2a241651df1525cc47f7d30))
-* **tokens:** a refused start no longer revokes the session's working token ([#924](https://github.com/spare-cycles/overlord/issues/924)) ([4b60ec5](https://github.com/spare-cycles/overlord/commit/4b60ec5925d37b67d2022fb9f22b4c66f38ad923))
+* **chat:** a scroll up from the end stays where the user left it ([#950](https://github.com/Les-Sherpas/overlord-archive/issues/950)) ([38ba6c2](https://github.com/Les-Sherpas/overlord-archive/commit/38ba6c2f6bccc141eb88622efe793729ae24825f))
+* **chat:** a sent message shows the moment the user sends it ([#952](https://github.com/Les-Sherpas/overlord-archive/issues/952)) ([9b31bf8](https://github.com/Les-Sherpas/overlord-archive/commit/9b31bf89055acde55bcb100f9990e4947c402e1a))
+* **chat:** minimap a page margin from the panel's edge, wider in a wide gutter ([#943](https://github.com/Les-Sherpas/overlord-archive/issues/943)) ([e527144](https://github.com/Les-Sherpas/overlord-archive/commit/e527144166ed184e95a640d4df4cbc7da58d36ee))
+* **scout:** Slack judge knows the user's groups, names and bots; findings name messages by key ([#947](https://github.com/Les-Sherpas/overlord-archive/issues/947)) ([5224a21](https://github.com/Les-Sherpas/overlord-archive/commit/5224a212c2d4fb4e477115ced85bac6fe2bf7f93))
+* **scout:** transcribe WhatsApp voice notes before judging them ([#965](https://github.com/Les-Sherpas/overlord-archive/issues/965)) ([8ce71ff](https://github.com/Les-Sherpas/overlord-archive/commit/8ce71ffeeb49588981f2d1c491fb5d71839f2b1c))
+* **watcher:** cut leaked tool-call markup from a ticket state's free text ([#971](https://github.com/Les-Sherpas/overlord-archive/issues/971)) ([d9f9fec](https://github.com/Les-Sherpas/overlord-archive/commit/d9f9fec8fd1c79d5b82075363ba16540eaa65ac7))
+* **web:** a pinned document's relative pictures and links resolve against the file ([#969](https://github.com/Les-Sherpas/overlord-archive/issues/969)) ([7cf67cf](https://github.com/Les-Sherpas/overlord-archive/commit/7cf67cf05b22b11450ea0161ad95d11b0d37b8e2))
+* **web:** the e2e failures and flakes left on main ([#966](https://github.com/Les-Sherpas/overlord-archive/issues/966)) ([5059b81](https://github.com/Les-Sherpas/overlord-archive/commit/5059b816b9e9031a216e240e7c4fd9dbfcaf9a8d))
+* **web:** the latency e2e probes read only their own run, so --repeat-each holds ([#968](https://github.com/Les-Sherpas/overlord-archive/issues/968)) ([df0e9fe](https://github.com/Les-Sherpas/overlord-archive/commit/df0e9fe9ff4b85b21f5ebc9d1f14b840771910ff))
 
-## [6.3.0](https://github.com/spare-cycles/overlord/compare/v6.2.2...v6.3.0) (2026-12-06)
+## [6.4.0](https://github.com/Les-Sherpas/overlord-archive/compare/v6.3.0...v6.4.0) (2026-12-06)
 
 
 ### Features
 
-* **brief:** question band as rows, with dismiss and Dismiss all ([#921](https://github.com/spare-cycles/overlord/issues/921)) ([b179ef6](https://github.com/spare-cycles/overlord/commit/b179ef6748cd5419576ab60668a961dbdc6e2d71))
-* **lead:** an answer that ends on a decision acts or asks yes/no, never offers (+ ask-not-offer evals) ([#915](https://github.com/spare-cycles/overlord/issues/915)) ([85d12cd](https://github.com/spare-cycles/overlord/commit/85d12cd1349ed1d8ba0196a9511b0c918158aaa4))
-* **pins:** undo a pin's Mark done (pin undone, POST /pins/{id}/undone, Brief toast Undo) ([#923](https://github.com/spare-cycles/overlord/issues/923)) ([a5352dd](https://github.com/spare-cycles/overlord/commit/a5352dd666ec786be311b8ce591520903b7d018f))
-* **skills:** ship impeccable and lavish, pin every shipped skill and the tools they run ([#919](https://github.com/spare-cycles/overlord/issues/919)) ([a8048aa](https://github.com/spare-cycles/overlord/commit/a8048aaeb50d261b430a5f0d85acb5bd1bf9ddc9))
-* **web:** Brief keeps notes and documents in one list, drops the Todos tab ([#918](https://github.com/spare-cycles/overlord/issues/918)) ([ece679c](https://github.com/spare-cycles/overlord/commit/ece679c4957977297840b8692490abd4c40d7168))
-* **worker:** brief rule design (impeccable critique, then lavish alternatives) ([#917](https://github.com/spare-cycles/overlord/issues/917)) ([1b20a3c](https://github.com/spare-cycles/overlord/commit/1b20a3c100471a528012ef9751ff102a55da64f5))
+* **asks:** read an ask by the tool-call id its [ask &lt;id&gt;] names (ask show, ask list) ([#927](https://github.com/Les-Sherpas/overlord-archive/issues/927)) ([993741e](https://github.com/Les-Sherpas/overlord-archive/commit/993741e4526f83a8c0b959f9cf91cb65ab7e9320))
+* **brief:** title row first, questions band below it; drop the chat header's asks link ([#925](https://github.com/Les-Sherpas/overlord-archive/issues/925)) ([f82a584](https://github.com/Les-Sherpas/overlord-archive/commit/f82a584eab46e37d07a1c9bc69bcaff68729f6dc))
+* **chat:** minimap wider, 12 px from the text, no legend button ([#932](https://github.com/Les-Sherpas/overlord-archive/issues/932)) ([8edb192](https://github.com/Les-Sherpas/overlord-archive/commit/8edb19218d9a704288a56f971be0b9ecdf0cc012))
+* **chat:** one EventLine for the transcript's action and event lines ([#939](https://github.com/Les-Sherpas/overlord-archive/issues/939)) ([2a25c13](https://github.com/Les-Sherpas/overlord-archive/commit/2a25c13a77dc54f8fb54bb67f7e1aa18d0cb636b))
+* **watchers:** a waiting state with what it waits on; blocked reserved and never bare ([#934](https://github.com/Les-Sherpas/overlord-archive/issues/934)) ([91d6ffa](https://github.com/Les-Sherpas/overlord-archive/commit/91d6ffa78bc774df673200cc02e0e09fb2976d1c))
+* **web:** one footer strip across the window (global layout, PR 3) ([#937](https://github.com/Les-Sherpas/overlord-archive/issues/937)) ([67c79a0](https://github.com/Les-Sherpas/overlord-archive/commit/67c79a053b1323c18d544010465a81110f984470))
+* **web:** one header line and a named layer scale (global layout, PR 1) ([#933](https://github.com/Les-Sherpas/overlord-archive/issues/933)) ([1fd4191](https://github.com/Les-Sherpas/overlord-archive/commit/1fd4191d4327b31eac04e7269b8052d55cee201e))
+* **web:** settings as a page, the dialog removed (global layout, PR 5) ([#940](https://github.com/Les-Sherpas/overlord-archive/issues/940)) ([7939dbb](https://github.com/Les-Sherpas/overlord-archive/commit/7939dbbe0f9a47719937f86bcd2128bad7d7544b))
+* **web:** the Brief on the ruler (global layout, PR 4) ([#938](https://github.com/Les-Sherpas/overlord-archive/issues/938)) ([dc1ccc0](https://github.com/Les-Sherpas/overlord-archive/commit/dc1ccc0a4cbf943afd9aa917573a3f3735475713))
+* **web:** the rail's head on the header line, home as its first item (global layout, PR 2) ([#935](https://github.com/Les-Sherpas/overlord-archive/issues/935)) ([d1288e4](https://github.com/Les-Sherpas/overlord-archive/commit/d1288e4c1df9ef7d8f78715c05546c417596edd8))
 
 
 ### Bug Fixes
 
-* **scout:** Slack probe stalls on a busy day, chat findings refused as duplicates, NONE findings become todos ([#914](https://github.com/spare-cycles/overlord/issues/914)) ([b5f535e](https://github.com/spare-cycles/overlord/commit/b5f535e2f1c2098991c888a3f4cd81d4a8e77017))
-* **web:** the chat ToC's icon column is a spine, its titles back when the gutter fits them ([#920](https://github.com/spare-cycles/overlord/issues/920)) ([a13249f](https://github.com/spare-cycles/overlord/commit/a13249f75fa08b6e230782e422bf6b6b9f4c55cc))
+* **chat:** excerpt comment field stays inside the transcript and hides with its text ([#931](https://github.com/Les-Sherpas/overlord-archive/issues/931)) ([8fe2371](https://github.com/Les-Sherpas/overlord-archive/commit/8fe237112ea147f18fbbc71a26cf7dec55be4412))
+* **scout:** Slack judge knows the user's id, reads empty-text alerts, and a busy day costs 26 calls instead of 146 ([#930](https://github.com/Les-Sherpas/overlord-archive/issues/930)) ([eb82422](https://github.com/Les-Sherpas/overlord-archive/commit/eb824223bb02ff4ea2a241651df1525cc47f7d30))
+* **tokens:** a refused start no longer revokes the session's working token ([#924](https://github.com/Les-Sherpas/overlord-archive/issues/924)) ([4b60ec5](https://github.com/Les-Sherpas/overlord-archive/commit/4b60ec5925d37b67d2022fb9f22b4c66f38ad923))
 
-## [6.2.2](https://github.com/spare-cycles/overlord/compare/v6.2.1...v6.2.2) (2026-12-05)
-
-
-### Bug Fixes
-
-* **inbox:** the pager stays at the bottom of the panel when the list is short ([#912](https://github.com/spare-cycles/overlord/issues/912)) ([ef061bf](https://github.com/spare-cycles/overlord/commit/ef061bfc5ca769d892a08e53db3d061d8bc98097))
-
-## [6.2.1](https://github.com/spare-cycles/overlord/compare/v6.2.0...v6.2.1) (2026-12-05)
-
-
-### Bug Fixes
-
-* **scout:** MCP header commands see OVERLORD_EXE; iMessage reads every chat when none listed ([#910](https://github.com/spare-cycles/overlord/issues/910)) ([776d857](https://github.com/spare-cycles/overlord/commit/776d857db88f077e650e8ef038b36acae988eab6))
-
-## [6.2.0](https://github.com/spare-cycles/overlord/compare/v6.1.1...v6.2.0) (2026-12-05)
+## [6.3.0](https://github.com/Les-Sherpas/overlord-archive/compare/v6.2.2...v6.3.0) (2026-12-06)
 
 
 ### Features
 
-* **web:** IRC messages as collapsed one-liners in the chat ([#907](https://github.com/spare-cycles/overlord/issues/907)) ([d700e29](https://github.com/spare-cycles/overlord/commit/d700e2969f8d89c81bf4cc09133f01323ae72c8e))
-* **web:** rail shows running task and job counts ([#909](https://github.com/spare-cycles/overlord/issues/909)) ([624fbe4](https://github.com/spare-cycles/overlord/commit/624fbe4afc8fe0adedae50d238beaf3cc69034af))
+* **brief:** question band as rows, with dismiss and Dismiss all ([#921](https://github.com/Les-Sherpas/overlord-archive/issues/921)) ([b179ef6](https://github.com/Les-Sherpas/overlord-archive/commit/b179ef6748cd5419576ab60668a961dbdc6e2d71))
+* **lead:** an answer that ends on a decision acts or asks yes/no, never offers (+ ask-not-offer evals) ([#915](https://github.com/Les-Sherpas/overlord-archive/issues/915)) ([85d12cd](https://github.com/Les-Sherpas/overlord-archive/commit/85d12cd1349ed1d8ba0196a9511b0c918158aaa4))
+* **pins:** undo a pin's Mark done (pin undone, POST /pins/{id}/undone, Brief toast Undo) ([#923](https://github.com/Les-Sherpas/overlord-archive/issues/923)) ([a5352dd](https://github.com/Les-Sherpas/overlord-archive/commit/a5352dd666ec786be311b8ce591520903b7d018f))
+* **skills:** ship impeccable and lavish, pin every shipped skill and the tools they run ([#919](https://github.com/Les-Sherpas/overlord-archive/issues/919)) ([a8048aa](https://github.com/Les-Sherpas/overlord-archive/commit/a8048aaeb50d261b430a5f0d85acb5bd1bf9ddc9))
+* **web:** Brief keeps notes and documents in one list, drops the Todos tab ([#918](https://github.com/Les-Sherpas/overlord-archive/issues/918)) ([ece679c](https://github.com/Les-Sherpas/overlord-archive/commit/ece679c4957977297840b8692490abd4c40d7168))
+* **worker:** brief rule design (impeccable critique, then lavish alternatives) ([#917](https://github.com/Les-Sherpas/overlord-archive/issues/917)) ([1b20a3c](https://github.com/Les-Sherpas/overlord-archive/commit/1b20a3c100471a528012ef9751ff102a55da64f5))
 
-## [6.1.1](https://github.com/spare-cycles/overlord/compare/v6.1.0...v6.1.1) (2026-12-05)
+
+### Bug Fixes
+
+* **scout:** Slack probe stalls on a busy day, chat findings refused as duplicates, NONE findings become todos ([#914](https://github.com/Les-Sherpas/overlord-archive/issues/914)) ([b5f535e](https://github.com/Les-Sherpas/overlord-archive/commit/b5f535e2f1c2098991c888a3f4cd81d4a8e77017))
+* **web:** the chat ToC's icon column is a spine, its titles back when the gutter fits them ([#920](https://github.com/Les-Sherpas/overlord-archive/issues/920)) ([a13249f](https://github.com/Les-Sherpas/overlord-archive/commit/a13249f75fa08b6e230782e422bf6b6b9f4c55cc))
+
+## [6.2.2](https://github.com/Les-Sherpas/overlord-archive/compare/v6.2.1...v6.2.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **inbox:** the pager stays at the bottom of the panel when the list is short ([#912](https://github.com/Les-Sherpas/overlord-archive/issues/912)) ([ef061bf](https://github.com/Les-Sherpas/overlord-archive/commit/ef061bfc5ca769d892a08e53db3d061d8bc98097))
+
+## [6.2.1](https://github.com/Les-Sherpas/overlord-archive/compare/v6.2.0...v6.2.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **scout:** MCP header commands see OVERLORD_EXE; iMessage reads every chat when none listed ([#910](https://github.com/Les-Sherpas/overlord-archive/issues/910)) ([776d857](https://github.com/Les-Sherpas/overlord-archive/commit/776d857db88f077e650e8ef038b36acae988eab6))
+
+## [6.2.0](https://github.com/Les-Sherpas/overlord-archive/compare/v6.1.1...v6.2.0) (2026-12-05)
+
+
+### Features
+
+* **web:** IRC messages as collapsed one-liners in the chat ([#907](https://github.com/Les-Sherpas/overlord-archive/issues/907)) ([d700e29](https://github.com/Les-Sherpas/overlord-archive/commit/d700e2969f8d89c81bf4cc09133f01323ae72c8e))
+* **web:** rail shows running task and job counts ([#909](https://github.com/Les-Sherpas/overlord-archive/issues/909)) ([624fbe4](https://github.com/Les-Sherpas/overlord-archive/commit/624fbe4afc8fe0adedae50d238beaf3cc69034af))
+
+## [6.1.1](https://github.com/Les-Sherpas/overlord-archive/compare/v6.1.0...v6.1.1) (2026-12-05)
 
 
 ### Miscellaneous Chores
 
-* release 6.1.1 ([32cdd31](https://github.com/spare-cycles/overlord/commit/32cdd31238d90a602a550f8beea6ec56bc771660))
+* release 6.1.1 ([32cdd31](https://github.com/Les-Sherpas/overlord-archive/commit/32cdd31238d90a602a550f8beea6ec56bc771660))
 
-## [6.1.0](https://github.com/spare-cycles/overlord/compare/v6.0.0...v6.1.0) (2026-12-05)
+## [6.1.0](https://github.com/Les-Sherpas/overlord-archive/compare/v6.0.0...v6.1.0) (2026-12-05)
 
 
 ### Features
 
-* overlordd's notices reach sessions over omp's IRC, never as the user's prompt ([#897](https://github.com/spare-cycles/overlord/issues/897)) ([b03e86d](https://github.com/spare-cycles/overlord/commit/b03e86d1b28c981748bfa0ca3d42f692205f3927))
-* **swarm:** one session per ticket ([#903](https://github.com/spare-cycles/overlord/issues/903)) ([2ff2365](https://github.com/spare-cycles/overlord/commit/2ff23654c1d3a31431e2d3f27bbcf3991d73aee5))
-* the Gmail scout and Gmail todo replies go through the Google MCP servers ([#890](https://github.com/spare-cycles/overlord/issues/890)) ([511e18a](https://github.com/spare-cycles/overlord/commit/511e18a1de95f737f2d52236cda2a32e3bc065c8))
-* the Tasks page says what every open task waits on ([#895](https://github.com/spare-cycles/overlord/issues/895)) ([ff7bbe0](https://github.com/spare-cycles/overlord/commit/ff7bbe0bcc52705bc3e30091187e3aa254b05111))
-* **web:** a task's watcher summary wraps to two lines in the Tasks table ([#898](https://github.com/spare-cycles/overlord/issues/898)) ([ccbede4](https://github.com/spare-cycles/overlord/commit/ccbede48a2cc4e36300a6ad8e774b4da1dfe1ba2))
-* **web:** the main-session chat moves into the rail's head as "Chat" ([#888](https://github.com/spare-cycles/overlord/issues/888)) ([fab88df](https://github.com/spare-cycles/overlord/commit/fab88df34002973fc556f1f45cef9fbd94f0a8d0))
-* **web:** the orchestrator and the review pool on Roles & jobs ([#896](https://github.com/spare-cycles/overlord/issues/896)) ([d4d7bd0](https://github.com/spare-cycles/overlord/commit/d4d7bd0bc0b27853f86d34872e1c9a5aca44e2e6))
-* **web:** the Tasks table's State column draws each state tag as a chip ([#891](https://github.com/spare-cycles/overlord/issues/891)) ([9591167](https://github.com/spare-cycles/overlord/commit/9591167b98e9d2d9adfcde866f2fea717b321935))
+* overlordd's notices reach sessions over omp's IRC, never as the user's prompt ([#897](https://github.com/Les-Sherpas/overlord-archive/issues/897)) ([b03e86d](https://github.com/Les-Sherpas/overlord-archive/commit/b03e86d1b28c981748bfa0ca3d42f692205f3927))
+* **swarm:** one session per ticket ([#903](https://github.com/Les-Sherpas/overlord-archive/issues/903)) ([2ff2365](https://github.com/Les-Sherpas/overlord-archive/commit/2ff23654c1d3a31431e2d3f27bbcf3991d73aee5))
+* the Gmail scout and Gmail todo replies go through the Google MCP servers ([#890](https://github.com/Les-Sherpas/overlord-archive/issues/890)) ([511e18a](https://github.com/Les-Sherpas/overlord-archive/commit/511e18a1de95f737f2d52236cda2a32e3bc065c8))
+* the Tasks page says what every open task waits on ([#895](https://github.com/Les-Sherpas/overlord-archive/issues/895)) ([ff7bbe0](https://github.com/Les-Sherpas/overlord-archive/commit/ff7bbe0bcc52705bc3e30091187e3aa254b05111))
+* **web:** a task's watcher summary wraps to two lines in the Tasks table ([#898](https://github.com/Les-Sherpas/overlord-archive/issues/898)) ([ccbede4](https://github.com/Les-Sherpas/overlord-archive/commit/ccbede48a2cc4e36300a6ad8e774b4da1dfe1ba2))
+* **web:** the main-session chat moves into the rail's head as "Chat" ([#888](https://github.com/Les-Sherpas/overlord-archive/issues/888)) ([fab88df](https://github.com/Les-Sherpas/overlord-archive/commit/fab88df34002973fc556f1f45cef9fbd94f0a8d0))
+* **web:** the orchestrator and the review pool on Roles & jobs ([#896](https://github.com/Les-Sherpas/overlord-archive/issues/896)) ([d4d7bd0](https://github.com/Les-Sherpas/overlord-archive/commit/d4d7bd0bc0b27853f86d34872e1c9a5aca44e2e6))
+* **web:** the Tasks table's State column draws each state tag as a chip ([#891](https://github.com/Les-Sherpas/overlord-archive/issues/891)) ([9591167](https://github.com/Les-Sherpas/overlord-archive/commit/9591167b98e9d2d9adfcde866f2fea717b321935))
 
 
 ### Bug Fixes
 
-* a parked or queued task keeps showing its last state, marked as held ([#904](https://github.com/spare-cycles/overlord/issues/904)) ([94ba75a](https://github.com/spare-cycles/overlord/commit/94ba75a899155e1f5cf491510b2305e32f1d0176))
-* **brief:** collapsed right rail's top lines up with the page header ([#899](https://github.com/spare-cycles/overlord/issues/899)) ([f7d5a01](https://github.com/spare-cycles/overlord/commit/f7d5a010a672186af9fb1f1c129d988ccb05d357))
-* **chat:** a steered ask answer draws where it landed; a backgrounded call stops reading running ([#894](https://github.com/spare-cycles/overlord/issues/894)) ([bbe9ed0](https://github.com/spare-cycles/overlord/commit/bbe9ed082c900cbcd2e0a7d9ce77ab941f4c3fc2))
-* **reconcile:** record the orchestrator's and reviewers' activity like workers' ([#893](https://github.com/spare-cycles/overlord/issues/893)) ([33fb3a6](https://github.com/spare-cycles/overlord/commit/33fb3a69d967b673ce2398c748458685ebe9a0e5))
-* **todo:** a delegated Gmail send reads the servers' prose answer ([#900](https://github.com/spare-cycles/overlord/issues/900)) ([f86be50](https://github.com/spare-cycles/overlord/commit/f86be50afb1304a18656f5f13130bb6b4692a578))
-* **usage:** read Mimic's /status and /requests on its control API, not at mimic.url ([#889](https://github.com/spare-cycles/overlord/issues/889)) ([6cc8659](https://github.com/spare-cycles/overlord/commit/6cc86595321cd50b3e6adf597354dfc8b6ced742))
-* **watcher,reconcile:** a closed ticket shows its final state; a merged ticket awaiting close is not nudged ([#901](https://github.com/spare-cycles/overlord/issues/901)) ([2e1635c](https://github.com/spare-cycles/overlord/commit/2e1635c80e3e2fa24a98629e0da9b4a863791e34))
-* **watcher:** a reused session's new ticket no longer gets its first state from the previous ticket ([#887](https://github.com/spare-cycles/overlord/issues/887)) ([6cae87a](https://github.com/spare-cycles/overlord/commit/6cae87a6664b7ebbdf54e86be2cdb4d08c474e6f))
+* a parked or queued task keeps showing its last state, marked as held ([#904](https://github.com/Les-Sherpas/overlord-archive/issues/904)) ([94ba75a](https://github.com/Les-Sherpas/overlord-archive/commit/94ba75a899155e1f5cf491510b2305e32f1d0176))
+* **brief:** collapsed right rail's top lines up with the page header ([#899](https://github.com/Les-Sherpas/overlord-archive/issues/899)) ([f7d5a01](https://github.com/Les-Sherpas/overlord-archive/commit/f7d5a010a672186af9fb1f1c129d988ccb05d357))
+* **chat:** a steered ask answer draws where it landed; a backgrounded call stops reading running ([#894](https://github.com/Les-Sherpas/overlord-archive/issues/894)) ([bbe9ed0](https://github.com/Les-Sherpas/overlord-archive/commit/bbe9ed082c900cbcd2e0a7d9ce77ab941f4c3fc2))
+* **reconcile:** record the orchestrator's and reviewers' activity like workers' ([#893](https://github.com/Les-Sherpas/overlord-archive/issues/893)) ([33fb3a6](https://github.com/Les-Sherpas/overlord-archive/commit/33fb3a69d967b673ce2398c748458685ebe9a0e5))
+* **todo:** a delegated Gmail send reads the servers' prose answer ([#900](https://github.com/Les-Sherpas/overlord-archive/issues/900)) ([f86be50](https://github.com/Les-Sherpas/overlord-archive/commit/f86be50afb1304a18656f5f13130bb6b4692a578))
+* **usage:** read Mimic's /status and /requests on its control API, not at mimic.url ([#889](https://github.com/Les-Sherpas/overlord-archive/issues/889)) ([6cc8659](https://github.com/Les-Sherpas/overlord-archive/commit/6cc86595321cd50b3e6adf597354dfc8b6ced742))
+* **watcher,reconcile:** a closed ticket shows its final state; a merged ticket awaiting close is not nudged ([#901](https://github.com/Les-Sherpas/overlord-archive/issues/901)) ([2e1635c](https://github.com/Les-Sherpas/overlord-archive/commit/2e1635c80e3e2fa24a98629e0da9b4a863791e34))
+* **watcher:** a reused session's new ticket no longer gets its first state from the previous ticket ([#887](https://github.com/Les-Sherpas/overlord-archive/issues/887)) ([6cae87a](https://github.com/Les-Sherpas/overlord-archive/commit/6cae87a6664b7ebbdf54e86be2cdb4d08c474e6f))
 
-## [6.0.0](https://github.com/spare-cycles/overlord/compare/v5.3.0...v6.0.0) (2026-12-05)
+## [6.0.0](https://github.com/Les-Sherpas/overlord-archive/compare/v5.3.0...v6.0.0) (2026-12-05)
 
 
 ### ⚠ BREAKING CHANGES
 
 * Upgrading needs `packaging/macos/install --latest`: the raven LaunchAgent is removed, so the LaunchAgents change and auto-upgrade stops with exit 3; the installer unloads raven. Rolling back across migration 33 means restoring the pre-upgrade backup. `overlord msg`, `signal-main`, `wake`, `sync`, `raven-mcp`, `messaging.backend`, `POST /api/messages`, `Snapshot.signals` and the ticket reply fields are gone.
-* Mimic is the only model gateway (one URL, one key; generated models.yml) ([#884](https://github.com/spare-cycles/overlord/issues/884))
+* Mimic is the only model gateway (one URL, one key; generated models.yml) ([#884](https://github.com/Les-Sherpas/overlord-archive/issues/884))
 * scouts and the triager no longer run as sessions. Profile::Scout/Triager and their per-role settings are removed, as are the verbs scout spawn|retire, triager spawn|show, todo propose and todo followup-result. Legacy scout and triager sessions are retired at boot.
-* omp reaches Overlord's tools over MCP HTTP; the overlord mcp bridge is gone ([#879](https://github.com/spare-cycles/overlord/issues/879))
-* overlordd hosts every session's omp; the session host is gone ([#878](https://github.com/spare-cycles/overlord/issues/878))
+* omp reaches Overlord's tools over MCP HTTP; the overlord mcp bridge is gone ([#879](https://github.com/Les-Sherpas/overlord-archive/issues/879))
+* overlordd hosts every session's omp; the session host is gone ([#878](https://github.com/Les-Sherpas/overlord-archive/issues/878))
 * runtime.* rows are gone; a session whose omp is missing fails to start; install omp >= 19.4.0 (brew install can1357/tap/omp).
 
 ### Features
 
-* merge tickets granted by an orchestrator agent replace the merge queue ([#876](https://github.com/spare-cycles/overlord/issues/876)) ([d031fde](https://github.com/spare-cycles/overlord/commit/d031fde71f6c8959ed261414bf1db237f80fb247))
-* Mimic is the only model gateway (one URL, one key; generated models.yml) ([#884](https://github.com/spare-cycles/overlord/issues/884)) ([f2554ce](https://github.com/spare-cycles/overlord/commit/f2554cef78527871144f33d10d97cd8f8e924e00))
-* omp is Overlord's only runtime; remove the native agent and dead code ([#877](https://github.com/spare-cycles/overlord/issues/877)) ([594a23e](https://github.com/spare-cycles/overlord/commit/594a23ed7121069b7aced7dcd6066307774224b5))
-* omp reaches Overlord's tools over MCP HTTP; the overlord mcp bridge is gone ([#879](https://github.com/spare-cycles/overlord/issues/879)) ([d85f079](https://github.com/spare-cycles/overlord/commit/d85f0792d0c593c6824ddc517091eda341d2228a))
-* omp reaches overlordd's MCP logins through overlord mcp-auth token ([#882](https://github.com/spare-cycles/overlord/issues/882)) ([9d13a61](https://github.com/spare-cycles/overlord/commit/9d13a610e35b18e2ecfc67a8528e4b7876855131))
-* one change stream per front replaces the web app's polls; Overlord.app opens the client file's overlordd ([#886](https://github.com/spare-cycles/overlord/issues/886)) ([963317d](https://github.com/spare-cycles/overlord/commit/963317d7752c08903b1cd0763136701c8937b8ff))
-* overlordd hosts every session's omp; the session host is gone ([#878](https://github.com/spare-cycles/overlord/issues/878)) ([a513c3e](https://github.com/spare-cycles/overlord/commit/a513c3e0c18ce821a565b5356b2a7bde27163643))
-* scouts and triage without sessions; sessions delegate to omp sub-agents ([#883](https://github.com/spare-cycles/overlord/issues/883)) ([bc0a3f7](https://github.com/spare-cycles/overlord/commit/bc0a3f706554a3c6546a611d4dcc67e5dcb53b0e))
-* sessions run on a contained omp by default, native agent per role ([#874](https://github.com/spare-cycles/overlord/issues/874)) ([f15b806](https://github.com/spare-cycles/overlord/commit/f15b8060def1ff88b0c390152a26ab8ef2df623a))
-* sessions talk over omp's IRC; the mailbox, raven and the doorbell are gone ([#885](https://github.com/spare-cycles/overlord/issues/885)) ([8833e06](https://github.com/spare-cycles/overlord/commit/8833e06e47a0bee3e42bf89a5d85fb6210914480))
+* merge tickets granted by an orchestrator agent replace the merge queue ([#876](https://github.com/Les-Sherpas/overlord-archive/issues/876)) ([d031fde](https://github.com/Les-Sherpas/overlord-archive/commit/d031fde71f6c8959ed261414bf1db237f80fb247))
+* Mimic is the only model gateway (one URL, one key; generated models.yml) ([#884](https://github.com/Les-Sherpas/overlord-archive/issues/884)) ([f2554ce](https://github.com/Les-Sherpas/overlord-archive/commit/f2554cef78527871144f33d10d97cd8f8e924e00))
+* omp is Overlord's only runtime; remove the native agent and dead code ([#877](https://github.com/Les-Sherpas/overlord-archive/issues/877)) ([594a23e](https://github.com/Les-Sherpas/overlord-archive/commit/594a23ed7121069b7aced7dcd6066307774224b5))
+* omp reaches Overlord's tools over MCP HTTP; the overlord mcp bridge is gone ([#879](https://github.com/Les-Sherpas/overlord-archive/issues/879)) ([d85f079](https://github.com/Les-Sherpas/overlord-archive/commit/d85f0792d0c593c6824ddc517091eda341d2228a))
+* omp reaches overlordd's MCP logins through overlord mcp-auth token ([#882](https://github.com/Les-Sherpas/overlord-archive/issues/882)) ([9d13a61](https://github.com/Les-Sherpas/overlord-archive/commit/9d13a610e35b18e2ecfc67a8528e4b7876855131))
+* one change stream per front replaces the web app's polls; Overlord.app opens the client file's overlordd ([#886](https://github.com/Les-Sherpas/overlord-archive/issues/886)) ([963317d](https://github.com/Les-Sherpas/overlord-archive/commit/963317d7752c08903b1cd0763136701c8937b8ff))
+* overlordd hosts every session's omp; the session host is gone ([#878](https://github.com/Les-Sherpas/overlord-archive/issues/878)) ([a513c3e](https://github.com/Les-Sherpas/overlord-archive/commit/a513c3e0c18ce821a565b5356b2a7bde27163643))
+* scouts and triage without sessions; sessions delegate to omp sub-agents ([#883](https://github.com/Les-Sherpas/overlord-archive/issues/883)) ([bc0a3f7](https://github.com/Les-Sherpas/overlord-archive/commit/bc0a3f706554a3c6546a611d4dcc67e5dcb53b0e))
+* sessions run on a contained omp by default, native agent per role ([#874](https://github.com/Les-Sherpas/overlord-archive/issues/874)) ([f15b806](https://github.com/Les-Sherpas/overlord-archive/commit/f15b8060def1ff88b0c390152a26ab8ef2df623a))
+* sessions talk over omp's IRC; the mailbox, raven and the doorbell are gone ([#885](https://github.com/Les-Sherpas/overlord-archive/issues/885)) ([8833e06](https://github.com/Les-Sherpas/overlord-archive/commit/8833e06e47a0bee3e42bf89a5d85fb6210914480))
 
 
 ### Bug Fixes
 
-* **agent:** start a server again when its handshake gets a JSON-RPC error ([#870](https://github.com/spare-cycles/overlord/issues/870)) ([d549eb2](https://github.com/spare-cycles/overlord/commit/d549eb29dabf710ae07731b2ddbe6429a4e33377))
-* **setup:** write each provider's model list, so omp can resolve its models ([#875](https://github.com/spare-cycles/overlord/issues/875)) ([57f3963](https://github.com/spare-cycles/overlord/commit/57f39633233712ac5348f056525ccf9dbcb6e9ad))
-* **web:** minimap spans the whole chat panel, legend button top-left ([#873](https://github.com/spare-cycles/overlord/issues/873)) ([e91b2d2](https://github.com/spare-cycles/overlord/commit/e91b2d2fc52c06e42504af48d486ff854c1a0dc5))
+* **agent:** start a server again when its handshake gets a JSON-RPC error ([#870](https://github.com/Les-Sherpas/overlord-archive/issues/870)) ([d549eb2](https://github.com/Les-Sherpas/overlord-archive/commit/d549eb29dabf710ae07731b2ddbe6429a4e33377))
+* **setup:** write each provider's model list, so omp can resolve its models ([#875](https://github.com/Les-Sherpas/overlord-archive/issues/875)) ([57f3963](https://github.com/Les-Sherpas/overlord-archive/commit/57f39633233712ac5348f056525ccf9dbcb6e9ad))
+* **web:** minimap spans the whole chat panel, legend button top-left ([#873](https://github.com/Les-Sherpas/overlord-archive/issues/873)) ([e91b2d2](https://github.com/Les-Sherpas/overlord-archive/commit/e91b2d2fc52c06e42504af48d486ff854c1a0dc5))
 
-## [5.3.0](https://github.com/spare-cycles/overlord/compare/v5.2.0...v5.3.0) (2026-12-04)
+## [5.3.0](https://github.com/Les-Sherpas/overlord-archive/compare/v5.2.0...v5.3.0) (2026-12-04)
 
 
 ### Features
 
-* **chat:** keep code blocks inside the reading column, with a wrap setting ([#865](https://github.com/spare-cycles/overlord/issues/865)) ([f05dfda](https://github.com/spare-cycles/overlord/commit/f05dfdafc5f0b19da27e49bdd3ce34fb9229e577))
-* **processes:** processing queue off by default ([#869](https://github.com/spare-cycles/overlord/issues/869)) ([e3d17e9](https://github.com/spare-cycles/overlord/commit/e3d17e946791e7ce099251b460c2ef2b0f2b45b0))
+* **chat:** keep code blocks inside the reading column, with a wrap setting ([#865](https://github.com/Les-Sherpas/overlord-archive/issues/865)) ([f05dfda](https://github.com/Les-Sherpas/overlord-archive/commit/f05dfdafc5f0b19da27e49bdd3ce34fb9229e577))
+* **processes:** processing queue off by default ([#869](https://github.com/Les-Sherpas/overlord-archive/issues/869)) ([e3d17e9](https://github.com/Les-Sherpas/overlord-archive/commit/e3d17e946791e7ce099251b460c2ef2b0f2b45b0))
 
 
 ### Bug Fixes
 
-* **catalog:** take each model's window and output limit from /v1/models ([#866](https://github.com/spare-cycles/overlord/issues/866)) ([2a04ad8](https://github.com/spare-cycles/overlord/commit/2a04ad83c237a67dac357aa5d3c8c73582046327))
+* **catalog:** take each model's window and output limit from /v1/models ([#866](https://github.com/Les-Sherpas/overlord-archive/issues/866)) ([2a04ad8](https://github.com/Les-Sherpas/overlord-archive/commit/2a04ad83c237a67dac357aa5d3c8c73582046327))
 
-## [5.2.0](https://github.com/spare-cycles/overlord/compare/v5.1.0...v5.2.0) (2026-12-04)
+## [5.2.0](https://github.com/Les-Sherpas/overlord-archive/compare/v5.1.0...v5.2.0) (2026-12-04)
 
 
 ### Features
 
-* **setup:** one-form setup that connects a model and opens the main session ([#861](https://github.com/spare-cycles/overlord/issues/861)) ([171fb56](https://github.com/spare-cycles/overlord/commit/171fb568acf75310826f89b3c5c11ed5ca5735fc))
+* **setup:** one-form setup that connects a model and opens the main session ([#861](https://github.com/Les-Sherpas/overlord-archive/issues/861)) ([171fb56](https://github.com/Les-Sherpas/overlord-archive/commit/171fb568acf75310826f89b3c5c11ed5ca5735fc))
 
 
 ### Bug Fixes
 
-* **macos:** Overlord.app launches on macOS 26, its executable a Mach-O ([#860](https://github.com/spare-cycles/overlord/issues/860)) ([054d6b4](https://github.com/spare-cycles/overlord/commit/054d6b48fa86af84968b0705f5a90186ac10d79e))
+* **macos:** Overlord.app launches on macOS 26, its executable a Mach-O ([#860](https://github.com/Les-Sherpas/overlord-archive/issues/860)) ([054d6b4](https://github.com/Les-Sherpas/overlord-archive/commit/054d6b48fa86af84968b0705f5a90186ac10d79e))
 
-## [5.1.0](https://github.com/spare-cycles/overlord/compare/v5.0.2...v5.1.0) (2026-12-04)
+## [5.1.0](https://github.com/Les-Sherpas/overlord-archive/compare/v5.0.2...v5.1.0) (2026-12-04)
 
 
 ### Features
 
-* **macos:** Overlord.app has the ring icon ([#857](https://github.com/spare-cycles/overlord/issues/857)) ([4481702](https://github.com/spare-cycles/overlord/commit/4481702be7d231175a7d23a3d6468161b705da41))
+* **macos:** Overlord.app has the ring icon ([#857](https://github.com/Les-Sherpas/overlord-archive/issues/857)) ([4481702](https://github.com/Les-Sherpas/overlord-archive/commit/4481702be7d231175a7d23a3d6468161b705da41))
 
 
 ### Bug Fixes
 
-* **packaging:** brew upgrade moves the runtime, not only Overlord.app ([#859](https://github.com/spare-cycles/overlord/issues/859)) ([f0157e0](https://github.com/spare-cycles/overlord/commit/f0157e02e84c0e13b612a97794582b4f9223daf4))
+* **packaging:** brew upgrade moves the runtime, not only Overlord.app ([#859](https://github.com/Les-Sherpas/overlord-archive/issues/859)) ([f0157e0](https://github.com/Les-Sherpas/overlord-archive/commit/f0157e02e84c0e13b612a97794582b4f9223daf4))
 
-## [5.0.2](https://github.com/spare-cycles/overlord/compare/v5.0.1...v5.0.2) (2026-12-04)
-
-
-### Bug Fixes
-
-* **web:** a passkey with no clientExtensionResults signs in, and an unsent request no longer reads as an outage ([#855](https://github.com/spare-cycles/overlord/issues/855)) ([93346b5](https://github.com/spare-cycles/overlord/commit/93346b593b7dfe2b70a642ec6a303184a17266d1))
-
-## [5.0.1](https://github.com/spare-cycles/overlord/compare/v5.0.0...v5.0.1) (2026-12-04)
+## [5.0.2](https://github.com/Les-Sherpas/overlord-archive/compare/v5.0.1...v5.0.2) (2026-12-04)
 
 
 ### Bug Fixes
 
-* **agent:** a turn says it settled only once the agent is idle ([#851](https://github.com/spare-cycles/overlord/issues/851)) ([54a91a2](https://github.com/spare-cycles/overlord/commit/54a91a2956a1ceb01cc56c210479e59c2f9271b8))
-* **install:** a fresh install no longer stops on a missing model provider; doctor --host drops raven ([#853](https://github.com/spare-cycles/overlord/issues/853)) ([1ac3cdb](https://github.com/spare-cycles/overlord/commit/1ac3cdb47165b13e2bcc216002f0fdbe8f24e69b))
-* **web:** /tasks is a flat list of tasks; no session row, no session name ([#843](https://github.com/spare-cycles/overlord/issues/843)) ([b69ced5](https://github.com/spare-cycles/overlord/commit/b69ced5078bd5d9d69d734bd5e57001e77e68128))
+* **web:** a passkey with no clientExtensionResults signs in, and an unsent request no longer reads as an outage ([#855](https://github.com/Les-Sherpas/overlord-archive/issues/855)) ([93346b5](https://github.com/Les-Sherpas/overlord-archive/commit/93346b593b7dfe2b70a642ec6a303184a17266d1))
 
-## [5.0.0](https://github.com/spare-cycles/overlord/compare/v4.1.0...v5.0.0) (2026-12-04)
+## [5.0.1](https://github.com/Les-Sherpas/overlord-archive/compare/v5.0.0...v5.0.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **agent:** a turn says it settled only once the agent is idle ([#851](https://github.com/Les-Sherpas/overlord-archive/issues/851)) ([54a91a2](https://github.com/Les-Sherpas/overlord-archive/commit/54a91a2956a1ceb01cc56c210479e59c2f9271b8))
+* **install:** a fresh install no longer stops on a missing model provider; doctor --host drops raven ([#853](https://github.com/Les-Sherpas/overlord-archive/issues/853)) ([1ac3cdb](https://github.com/Les-Sherpas/overlord-archive/commit/1ac3cdb47165b13e2bcc216002f0fdbe8f24e69b))
+* **web:** /tasks is a flat list of tasks; no session row, no session name ([#843](https://github.com/Les-Sherpas/overlord-archive/issues/843)) ([b69ced5](https://github.com/Les-Sherpas/overlord-archive/commit/b69ced5078bd5d9d69d734bd5e57001e77e68128))
+
+## [5.0.0](https://github.com/Les-Sherpas/overlord-archive/compare/v4.1.0...v5.0.0) (2026-12-04)
 
 
 ### ⚠ BREAKING CHANGES
@@ -785,353 +785,353 @@ Entries up to 10.6.0 link to commits and pull requests in the private archive of
 
 ### Features
 
-* **release:** ship Overlord.app as a release zip and a Homebrew cask ([#840](https://github.com/spare-cycles/overlord/issues/840)) ([ff83bae](https://github.com/spare-cycles/overlord/commit/ff83bae5205e4ff82fbaeb60d0970fedce0c453a))
-* run Overlord with no omp: drop the importer, mount overlord's MCP tools built in ([#845](https://github.com/spare-cycles/overlord/issues/845)) ([b54eee0](https://github.com/spare-cycles/overlord/commit/b54eee0959c6602dd039d45d7ac159b010f03776))
+* **release:** ship Overlord.app as a release zip and a Homebrew cask ([#840](https://github.com/Les-Sherpas/overlord-archive/issues/840)) ([ff83bae](https://github.com/Les-Sherpas/overlord-archive/commit/ff83bae5205e4ff82fbaeb60d0970fedce0c453a))
+* run Overlord with no omp: drop the importer, mount overlord's MCP tools built in ([#845](https://github.com/Les-Sherpas/overlord-archive/issues/845)) ([b54eee0](https://github.com/Les-Sherpas/overlord-archive/commit/b54eee0959c6602dd039d45d7ac159b010f03776))
 
 
 ### Bug Fixes
 
-* **upgrade:** compare LaunchAgent templates as launchd loads them ([#841](https://github.com/spare-cycles/overlord/issues/841)) ([c613484](https://github.com/spare-cycles/overlord/commit/c6134841d24debbd14f4bd23375c9904c796868c))
+* **upgrade:** compare LaunchAgent templates as launchd loads them ([#841](https://github.com/Les-Sherpas/overlord-archive/issues/841)) ([c613484](https://github.com/Les-Sherpas/overlord-archive/commit/c6134841d24debbd14f4bd23375c9904c796868c))
 
-## [4.1.0](https://github.com/spare-cycles/overlord/compare/v4.0.0...v4.1.0) (2026-12-03)
+## [4.1.0](https://github.com/Les-Sherpas/overlord-archive/compare/v4.0.0...v4.1.0) (2026-12-03)
 
 
 ### Features
 
-* **merge:** a ready row merges within one tick — 1 s fingerprint poll, 2.5 s live period, idle stays idle ([#826](https://github.com/spare-cycles/overlord/issues/826)) ([b5e0bd5](https://github.com/spare-cycles/overlord/commit/b5e0bd5164fd9ecebe499f1a7ee39eba90a2f478))
-* **merge:** test once on the landed tree; push CI skips a proven tree ([#835](https://github.com/spare-cycles/overlord/issues/835)) ([6219623](https://github.com/spare-cycles/overlord/commit/621962309db7ebcc288a448bae7bba8c03af35bc))
-* **watcher:** a ticket's state is a tag of at most two words, with its own Tasks column ([#829](https://github.com/spare-cycles/overlord/issues/829)) ([b548d69](https://github.com/spare-cycles/overlord/commit/b548d69dd5528452d1e26c53d81b2b8761f3d43c))
+* **merge:** a ready row merges within one tick — 1 s fingerprint poll, 2.5 s live period, idle stays idle ([#826](https://github.com/Les-Sherpas/overlord-archive/issues/826)) ([b5e0bd5](https://github.com/Les-Sherpas/overlord-archive/commit/b5e0bd5164fd9ecebe499f1a7ee39eba90a2f478))
+* **merge:** test once on the landed tree; push CI skips a proven tree ([#835](https://github.com/Les-Sherpas/overlord-archive/issues/835)) ([6219623](https://github.com/Les-Sherpas/overlord-archive/commit/621962309db7ebcc288a448bae7bba8c03af35bc))
+* **watcher:** a ticket's state is a tag of at most two words, with its own Tasks column ([#829](https://github.com/Les-Sherpas/overlord-archive/issues/829)) ([b548d69](https://github.com/Les-Sherpas/overlord-archive/commit/b548d69dd5528452d1e26c53d81b2b8761f3d43c))
 
 
 ### Bug Fixes
 
-* **merge:** read a process's group from /proc on Linux, as getpgid asserts on group 0 ([#827](https://github.com/spare-cycles/overlord/issues/827)) ([0b56531](https://github.com/spare-cycles/overlord/commit/0b565314f14bd60ca18bb3c45cee0069e4ab44b0))
-* **watcher:** only the ticket its session is on is watched and shows a progress ([#831](https://github.com/spare-cycles/overlord/issues/831)) ([d7ac80c](https://github.com/spare-cycles/overlord/commit/d7ac80c2e2509114cf0571cd8fffb12205a81571))
-* **web:** /tree lists newest first and rewinds in one click ([#828](https://github.com/spare-cycles/overlord/issues/828)) ([3cad83f](https://github.com/spare-cycles/overlord/commit/3cad83ffc9219d6ce4a44dcd43f3b9be25834808))
+* **merge:** read a process's group from /proc on Linux, as getpgid asserts on group 0 ([#827](https://github.com/Les-Sherpas/overlord-archive/issues/827)) ([0b56531](https://github.com/Les-Sherpas/overlord-archive/commit/0b565314f14bd60ca18bb3c45cee0069e4ab44b0))
+* **watcher:** only the ticket its session is on is watched and shows a progress ([#831](https://github.com/Les-Sherpas/overlord-archive/issues/831)) ([d7ac80c](https://github.com/Les-Sherpas/overlord-archive/commit/d7ac80c2e2509114cf0571cd8fffb12205a81571))
+* **web:** /tree lists newest first and rewinds in one click ([#828](https://github.com/Les-Sherpas/overlord-archive/issues/828)) ([3cad83f](https://github.com/Les-Sherpas/overlord-archive/commit/3cad83ffc9219d6ce4a44dcd43f3b9be25834808))
 
-## [4.0.0](https://github.com/spare-cycles/overlord/compare/v3.1.1...v4.0.0) (2026-12-03)
+## [4.0.0](https://github.com/Les-Sherpas/overlord-archive/compare/v3.1.1...v4.0.0) (2026-12-03)
 
 
 ### ⚠ BREAKING CHANGES
 
 * **auth:** passkeys must be enrolled again after upgrading: the upgrade clears the passkeys made before and their sessions; the sign-in page then offers the first passkey, made with the token in $OVERLORD_STATE_DIR/web-enroll-token, as on a fresh install.
-* Overlord leaves omp: one runtime, no omp anywhere ([#807](https://github.com/spare-cycles/overlord/issues/807))
+* Overlord leaves omp: one runtime, no omp anywhere ([#807](https://github.com/Les-Sherpas/overlord-archive/issues/807))
 
 ### Features
 
-* **auth:** passkeys verified by webauthn-rs; old passkeys cleared, enrol once ([#813](https://github.com/spare-cycles/overlord/issues/813)) ([a9c2890](https://github.com/spare-cycles/overlord/commit/a9c289039ef9d0ac464bd96535f60246a019651c))
-* **merge:** sticky reviewer, 5-min reviewer nudge, review asked at enqueue ([#825](https://github.com/spare-cycles/overlord/issues/825)) ([07c9724](https://github.com/spare-cycles/overlord/commit/07c9724c0b671405128c031bc8231f424749534e))
-* **web:** each ask in the Asks section reads as its own row ([#817](https://github.com/spare-cycles/overlord/issues/817)) ([b669f84](https://github.com/spare-cycles/overlord/commit/b669f844a1dcdff180e5d1cd3e37029b9309aded))
-* **web:** streamed replies, transcript scrolling, search ranking and shortcuts on libraries ([#814](https://github.com/spare-cycles/overlord/issues/814)) ([b87e348](https://github.com/spare-cycles/overlord/commit/b87e3481d9bb02fc943f8a9fab3e4741d8b9ae24))
+* **auth:** passkeys verified by webauthn-rs; old passkeys cleared, enrol once ([#813](https://github.com/Les-Sherpas/overlord-archive/issues/813)) ([a9c2890](https://github.com/Les-Sherpas/overlord-archive/commit/a9c289039ef9d0ac464bd96535f60246a019651c))
+* **merge:** sticky reviewer, 5-min reviewer nudge, review asked at enqueue ([#825](https://github.com/Les-Sherpas/overlord-archive/issues/825)) ([07c9724](https://github.com/Les-Sherpas/overlord-archive/commit/07c9724c0b671405128c031bc8231f424749534e))
+* **web:** each ask in the Asks section reads as its own row ([#817](https://github.com/Les-Sherpas/overlord-archive/issues/817)) ([b669f84](https://github.com/Les-Sherpas/overlord-archive/commit/b669f844a1dcdff180e5d1cd3e37029b9309aded))
+* **web:** streamed replies, transcript scrolling, search ranking and shortcuts on libraries ([#814](https://github.com/Les-Sherpas/overlord-archive/issues/814)) ([b87e348](https://github.com/Les-Sherpas/overlord-archive/commit/b87e3481d9bb02fc943f8a9fab3e4741d8b9ae24))
 
 
 ### Bug Fixes
 
-* **web:** Tasks panel — label the main session, name + doing per row, drop idle/standing/reuse noise ([#818](https://github.com/spare-cycles/overlord/issues/818)) ([8ab0cb9](https://github.com/spare-cycles/overlord/commit/8ab0cb93e7c895128e66cd46f2c701e8f4847693))
-* **web:** the chat navigator spans the panel down to the composer ([#820](https://github.com/spare-cycles/overlord/issues/820)) ([94dd61d](https://github.com/spare-cycles/overlord/commit/94dd61d20831b3dd116914cb7bcc21ad4e19735d))
+* **web:** Tasks panel — label the main session, name + doing per row, drop idle/standing/reuse noise ([#818](https://github.com/Les-Sherpas/overlord-archive/issues/818)) ([8ab0cb9](https://github.com/Les-Sherpas/overlord-archive/commit/8ab0cb93e7c895128e66cd46f2c701e8f4847693))
+* **web:** the chat navigator spans the panel down to the composer ([#820](https://github.com/Les-Sherpas/overlord-archive/issues/820)) ([94dd61d](https://github.com/Les-Sherpas/overlord-archive/commit/94dd61d20831b3dd116914cb7bcc21ad4e19735d))
 
 
 ### Code Refactoring
 
-* Overlord leaves omp: one runtime, no omp anywhere ([#807](https://github.com/spare-cycles/overlord/issues/807)) ([9c5b6fc](https://github.com/spare-cycles/overlord/commit/9c5b6fc5c6b83e5ddb7280b3c1914648247d3f40))
+* Overlord leaves omp: one runtime, no omp anywhere ([#807](https://github.com/Les-Sherpas/overlord-archive/issues/807)) ([9c5b6fc](https://github.com/Les-Sherpas/overlord-archive/commit/9c5b6fc5c6b83e5ddb7280b3c1914648247d3f40))
 
-## [3.1.1](https://github.com/spare-cycles/overlord/compare/v3.1.0...v3.1.1) (2026-12-03)
+## [3.1.1](https://github.com/Les-Sherpas/overlord-archive/compare/v3.1.0...v3.1.1) (2026-12-03)
 
 
 ### Bug Fixes
 
-* **release:** release-please bumps overlord-agent and overlord-session in Cargo.lock, so the release builds with --locked ([#815](https://github.com/spare-cycles/overlord/issues/815)) ([751ca56](https://github.com/spare-cycles/overlord/commit/751ca5629d8099f616f8eb5fbb736be7235d7a31))
+* **release:** release-please bumps overlord-agent and overlord-session in Cargo.lock, so the release builds with --locked ([#815](https://github.com/Les-Sherpas/overlord-archive/issues/815)) ([751ca56](https://github.com/Les-Sherpas/overlord-archive/commit/751ca5629d8099f616f8eb5fbb736be7235d7a31))
 
-## [3.1.0](https://github.com/spare-cycles/overlord/compare/v3.0.0...v3.1.0) (2026-12-03)
+## [3.1.0](https://github.com/Les-Sherpas/overlord-archive/compare/v3.0.0...v3.1.0) (2026-12-03)
 
 
 ### Features
 
-* **agent:** browser tool driving Chrome over CDP (chromiumoxide) ([#802](https://github.com/spare-cycles/overlord/issues/802)) ([3b933b1](https://github.com/spare-cycles/overlord/commit/3b933b1a88b4d07b567f44593fbd8a2d38e79130))
-* **agent:** computer use toolset on macOS behind computerUse; the one documented unsafe call ([#803](https://github.com/spare-cycles/overlord/issues/803)) ([ec290fd](https://github.com/spare-cycles/overlord/commit/ec290fd629d7fbfa1cbeb933b30d8785436be619))
-* **agent:** context compaction and session tree in the native agent ([#795](https://github.com/spare-cycles/overlord/issues/795)) ([09501b0](https://github.com/spare-cycles/overlord/commit/09501b0699641c5506d010c1da70ce247b85e5c5))
-* **agent:** native agent loop and the RPC server the supervisor drives ([#790](https://github.com/spare-cycles/overlord/issues/790)) ([1d07293](https://github.com/spare-cycles/overlord/commit/1d07293b369d5f4eb08a873b5a89895d81bd2251))
-* **agent:** native Anthropic provider and one-shot model calls ([#784](https://github.com/spare-cycles/overlord/issues/784)) ([a9c2d3d](https://github.com/spare-cycles/overlord/commit/a9c2d3d1c19bbc3f70607a65bf9314b460747a09))
-* **agent:** native core tools (bash, async jobs, read, write, edit, grep, glob) ([#793](https://github.com/spare-cycles/overlord/issues/793)) ([6484295](https://github.com/spare-cycles/overlord/commit/6484295fac86f2c6c41bc0f0c3e065659d3577a5))
-* **agent:** native lead tools (ask, ticket_card) and wake ([#800](https://github.com/spare-cycles/overlord/issues/800)) ([f1d2f70](https://github.com/spare-cycles/overlord/commit/f1d2f708eb06c76629529f1c4f1a8aae1c46089f))
-* **agent:** native MCP client over the agent dir's mcp.json ([#792](https://github.com/spare-cycles/overlord/issues/792)) ([a9c3a00](https://github.com/spare-cycles/overlord/commit/a9c3a00ad0f2abbd4393b374fa260eedaf03338e))
-* **agent:** native merge guard, processing queue and run_process ([#798](https://github.com/spare-cycles/overlord/issues/798)) ([9c9bcd5](https://github.com/spare-cycles/overlord/commit/9c9bcd5ee19130a94bc04c8077f869970358e333))
-* **agent:** native model catalog and selector resolution ([#786](https://github.com/spare-cycles/overlord/issues/786)) ([7387fa0](https://github.com/spare-cycles/overlord/commit/7387fa06e61de2a64fb423ee5b5c3e913f833909))
-* **agent:** slash commands, skill prompts, [@path](https://github.com/path) mentions and the bash RPC in the native agent ([#799](https://github.com/spare-cycles/overlord/issues/799)) ([d593965](https://github.com/spare-cycles/overlord/commit/d593965a2242e076f55fead720edbd73a54ab9ff))
-* **agent:** todo, task and wait tools with shipped subagent definitions ([#796](https://github.com/spare-cycles/overlord/issues/796)) ([9083ca4](https://github.com/spare-cycles/overlord/commit/9083ca4df44362042bed914ee1d29282e17ff565))
-* **agent:** web search through Anthropic's server tool, pause_turn continuation, transcript drawing ([#801](https://github.com/spare-cycles/overlord/issues/801)) ([ad7d421](https://github.com/spare-cycles/overlord/commit/ad7d42106b0a062cbd620874789d29d58ef4a862))
-* **evals:** the lead evals mine Overlord's session files and stub the native lead's tools ([#804](https://github.com/spare-cycles/overlord/issues/804)) ([782af8e](https://github.com/spare-cycles/overlord/commit/782af8e3d135d7e012f0e350b46603057b254464))
-* **import:** one-time read-only import out of omp into Overlord's agent dir ([#788](https://github.com/spare-cycles/overlord/issues/788)) ([7c73ea4](https://github.com/spare-cycles/overlord/commit/7c73ea495588eb6abcecbf1208685bf6099f32c9))
-* **mcp:** native MCP OAuth on rmcp, MCP logins in settings, and the import of omp's MCP tokens ([#797](https://github.com/spare-cycles/overlord/issues/797)) ([6ab2395](https://github.com/spare-cycles/overlord/commit/6ab239583aef0b754dcac9d6a008ab6397fd78c1))
-* **overlord:** every agent role runs on the native agent by default ([#806](https://github.com/spare-cycles/overlord/issues/806)) ([7d2459b](https://github.com/spare-cycles/overlord/commit/7d2459bb0f87a496d6748a852c67edfc596b199d))
-* **rpc:** per-role runtime rows; sessions run natively or on omp, resuming omp sessions from a copy ([#794](https://github.com/spare-cycles/overlord/issues/794)) ([0681f22](https://github.com/spare-cycles/overlord/commit/0681f2233bbf6239763235cb19053b243e0da434))
-* **session:** overlord-session reads and writes omp-format session files ([#783](https://github.com/spare-cycles/overlord/issues/783)) ([b8f81fd](https://github.com/spare-cycles/overlord/commit/b8f81fdbc36853e8b70a0142139c4b4d39c080d2))
-* **usage:** Mimic's status is the only usage source; omp's agent.db and logs are no longer read ([#789](https://github.com/spare-cycles/overlord/issues/789)) ([35cf2fe](https://github.com/spare-cycles/overlord/commit/35cf2fe51ce4b3179754965bab02f33debe1dc7e))
+* **agent:** browser tool driving Chrome over CDP (chromiumoxide) ([#802](https://github.com/Les-Sherpas/overlord-archive/issues/802)) ([3b933b1](https://github.com/Les-Sherpas/overlord-archive/commit/3b933b1a88b4d07b567f44593fbd8a2d38e79130))
+* **agent:** computer use toolset on macOS behind computerUse; the one documented unsafe call ([#803](https://github.com/Les-Sherpas/overlord-archive/issues/803)) ([ec290fd](https://github.com/Les-Sherpas/overlord-archive/commit/ec290fd629d7fbfa1cbeb933b30d8785436be619))
+* **agent:** context compaction and session tree in the native agent ([#795](https://github.com/Les-Sherpas/overlord-archive/issues/795)) ([09501b0](https://github.com/Les-Sherpas/overlord-archive/commit/09501b0699641c5506d010c1da70ce247b85e5c5))
+* **agent:** native agent loop and the RPC server the supervisor drives ([#790](https://github.com/Les-Sherpas/overlord-archive/issues/790)) ([1d07293](https://github.com/Les-Sherpas/overlord-archive/commit/1d07293b369d5f4eb08a873b5a89895d81bd2251))
+* **agent:** native Anthropic provider and one-shot model calls ([#784](https://github.com/Les-Sherpas/overlord-archive/issues/784)) ([a9c2d3d](https://github.com/Les-Sherpas/overlord-archive/commit/a9c2d3d1c19bbc3f70607a65bf9314b460747a09))
+* **agent:** native core tools (bash, async jobs, read, write, edit, grep, glob) ([#793](https://github.com/Les-Sherpas/overlord-archive/issues/793)) ([6484295](https://github.com/Les-Sherpas/overlord-archive/commit/6484295fac86f2c6c41bc0f0c3e065659d3577a5))
+* **agent:** native lead tools (ask, ticket_card) and wake ([#800](https://github.com/Les-Sherpas/overlord-archive/issues/800)) ([f1d2f70](https://github.com/Les-Sherpas/overlord-archive/commit/f1d2f708eb06c76629529f1c4f1a8aae1c46089f))
+* **agent:** native MCP client over the agent dir's mcp.json ([#792](https://github.com/Les-Sherpas/overlord-archive/issues/792)) ([a9c3a00](https://github.com/Les-Sherpas/overlord-archive/commit/a9c3a00ad0f2abbd4393b374fa260eedaf03338e))
+* **agent:** native merge guard, processing queue and run_process ([#798](https://github.com/Les-Sherpas/overlord-archive/issues/798)) ([9c9bcd5](https://github.com/Les-Sherpas/overlord-archive/commit/9c9bcd5ee19130a94bc04c8077f869970358e333))
+* **agent:** native model catalog and selector resolution ([#786](https://github.com/Les-Sherpas/overlord-archive/issues/786)) ([7387fa0](https://github.com/Les-Sherpas/overlord-archive/commit/7387fa06e61de2a64fb423ee5b5c3e913f833909))
+* **agent:** slash commands, skill prompts, [@path](https://github.com/path) mentions and the bash RPC in the native agent ([#799](https://github.com/Les-Sherpas/overlord-archive/issues/799)) ([d593965](https://github.com/Les-Sherpas/overlord-archive/commit/d593965a2242e076f55fead720edbd73a54ab9ff))
+* **agent:** todo, task and wait tools with shipped subagent definitions ([#796](https://github.com/Les-Sherpas/overlord-archive/issues/796)) ([9083ca4](https://github.com/Les-Sherpas/overlord-archive/commit/9083ca4df44362042bed914ee1d29282e17ff565))
+* **agent:** web search through Anthropic's server tool, pause_turn continuation, transcript drawing ([#801](https://github.com/Les-Sherpas/overlord-archive/issues/801)) ([ad7d421](https://github.com/Les-Sherpas/overlord-archive/commit/ad7d42106b0a062cbd620874789d29d58ef4a862))
+* **evals:** the lead evals mine Overlord's session files and stub the native lead's tools ([#804](https://github.com/Les-Sherpas/overlord-archive/issues/804)) ([782af8e](https://github.com/Les-Sherpas/overlord-archive/commit/782af8e3d135d7e012f0e350b46603057b254464))
+* **import:** one-time read-only import out of omp into Overlord's agent dir ([#788](https://github.com/Les-Sherpas/overlord-archive/issues/788)) ([7c73ea4](https://github.com/Les-Sherpas/overlord-archive/commit/7c73ea495588eb6abcecbf1208685bf6099f32c9))
+* **mcp:** native MCP OAuth on rmcp, MCP logins in settings, and the import of omp's MCP tokens ([#797](https://github.com/Les-Sherpas/overlord-archive/issues/797)) ([6ab2395](https://github.com/Les-Sherpas/overlord-archive/commit/6ab239583aef0b754dcac9d6a008ab6397fd78c1))
+* **overlord:** every agent role runs on the native agent by default ([#806](https://github.com/Les-Sherpas/overlord-archive/issues/806)) ([7d2459b](https://github.com/Les-Sherpas/overlord-archive/commit/7d2459bb0f87a496d6748a852c67edfc596b199d))
+* **rpc:** per-role runtime rows; sessions run natively or on omp, resuming omp sessions from a copy ([#794](https://github.com/Les-Sherpas/overlord-archive/issues/794)) ([0681f22](https://github.com/Les-Sherpas/overlord-archive/commit/0681f2233bbf6239763235cb19053b243e0da434))
+* **session:** overlord-session reads and writes omp-format session files ([#783](https://github.com/Les-Sherpas/overlord-archive/issues/783)) ([b8f81fd](https://github.com/Les-Sherpas/overlord-archive/commit/b8f81fdbc36853e8b70a0142139c4b4d39c080d2))
+* **usage:** Mimic's status is the only usage source; omp's agent.db and logs are no longer read ([#789](https://github.com/Les-Sherpas/overlord-archive/issues/789)) ([35cf2fe](https://github.com/Les-Sherpas/overlord-archive/commit/35cf2fe51ce4b3179754965bab02f33debe1dc7e))
 
 
 ### Bug Fixes
 
-* overlord's repository is spare-cycles/overlord again ([#782](https://github.com/spare-cycles/overlord/issues/782)) ([903f8a8](https://github.com/spare-cycles/overlord/commit/903f8a83123c3f29bd2469c4583f6ba0117945c8))
-* **web:** /tasks is the sessions' table again; the strip and the lanes board go ([#780](https://github.com/spare-cycles/overlord/issues/780)) ([c08599c](https://github.com/spare-cycles/overlord/commit/c08599cafaca5fe5e352b0bd9d5a8affab63593d))
+* overlord's repository is spare-cycles/overlord again ([#782](https://github.com/Les-Sherpas/overlord-archive/issues/782)) ([903f8a8](https://github.com/Les-Sherpas/overlord-archive/commit/903f8a83123c3f29bd2469c4583f6ba0117945c8))
+* **web:** /tasks is the sessions' table again; the strip and the lanes board go ([#780](https://github.com/Les-Sherpas/overlord-archive/issues/780)) ([c08599c](https://github.com/Les-Sherpas/overlord-archive/commit/c08599cafaca5fe5e352b0bd9d5a8affab63593d))
 
-## [3.0.0](https://github.com/Les-Sherpas/overlord/compare/v2.0.0...v3.0.0) (2026-12-02)
+## [3.0.0](https://github.com/Les-Sherpas/overlord-archive/compare/v2.0.0...v3.0.0) (2026-12-02)
 
 
 ### ⚠ BREAKING CHANGES
 
-* **web:** a Tasks board leads, sessions become a strip; ticket's default word is task ([#778](https://github.com/Les-Sherpas/overlord/issues/778))
+* **web:** a Tasks board leads, sessions become a strip; ticket's default word is task ([#778](https://github.com/Les-Sherpas/overlord-archive/issues/778))
 
 ### Features
 
-* **web:** a Tasks board leads, sessions become a strip; ticket's default word is task ([#778](https://github.com/Les-Sherpas/overlord/issues/778)) ([a64baf3](https://github.com/Les-Sherpas/overlord/commit/a64baf3b616abbe863b24ba2433eac0bd05263df))
+* **web:** a Tasks board leads, sessions become a strip; ticket's default word is task ([#778](https://github.com/Les-Sherpas/overlord-archive/issues/778)) ([a64baf3](https://github.com/Les-Sherpas/overlord-archive/commit/a64baf3b616abbe863b24ba2433eac0bd05263df))
 
-## [2.0.0](https://github.com/Les-Sherpas/overlord/compare/v1.13.0...v2.0.0) (2026-12-02)
+## [2.0.0](https://github.com/Les-Sherpas/overlord-archive/compare/v1.13.0...v2.0.0) (2026-12-02)
 
 
 ### ⚠ BREAKING CHANGES
 
-* sessions replace agents; the lead becomes the main session ([#773](https://github.com/Les-Sherpas/overlord/issues/773))
+* sessions replace agents; the lead becomes the main session ([#773](https://github.com/Les-Sherpas/overlord-archive/issues/773))
 
 ### Features
 
-* **merge:** pass every 15 s while a row waits on GitHub ([#775](https://github.com/Les-Sherpas/overlord/issues/775)) ([e49ac0c](https://github.com/Les-Sherpas/overlord/commit/e49ac0c46f4de811b9c686e096d43f5914ddb32d))
-* sessions replace agents; the lead becomes the main session ([#773](https://github.com/Les-Sherpas/overlord/issues/773)) ([44ee182](https://github.com/Les-Sherpas/overlord/commit/44ee182649500611ab0a1052649dcdddd835ac2b))
+* **merge:** pass every 15 s while a row waits on GitHub ([#775](https://github.com/Les-Sherpas/overlord-archive/issues/775)) ([e49ac0c](https://github.com/Les-Sherpas/overlord-archive/commit/e49ac0c46f4de811b9c686e096d43f5914ddb32d))
+* sessions replace agents; the lead becomes the main session ([#773](https://github.com/Les-Sherpas/overlord-archive/issues/773)) ([44ee182](https://github.com/Les-Sherpas/overlord-archive/commit/44ee182649500611ab0a1052649dcdddd835ac2b))
 
 
 ### Bug Fixes
 
-* **client:** a state dir of its own never falls back to the live overlordd ([#776](https://github.com/Les-Sherpas/overlord/issues/776)) ([505f17d](https://github.com/Les-Sherpas/overlord/commit/505f17dbd16d85519330bd4168e60af201f2660e))
-* **restore:** a running agent keeps its token: restore mints one only for an omp it starts ([#770](https://github.com/Les-Sherpas/overlord/issues/770)) ([beb7e17](https://github.com/Les-Sherpas/overlord/commit/beb7e176d964ab41977e160a6bab2fb38ac1b359))
+* **client:** a state dir of its own never falls back to the live overlordd ([#776](https://github.com/Les-Sherpas/overlord-archive/issues/776)) ([505f17d](https://github.com/Les-Sherpas/overlord-archive/commit/505f17dbd16d85519330bd4168e60af201f2660e))
+* **restore:** a running agent keeps its token: restore mints one only for an omp it starts ([#770](https://github.com/Les-Sherpas/overlord-archive/issues/770)) ([beb7e17](https://github.com/Les-Sherpas/overlord-archive/commit/beb7e176d964ab41977e160a6bab2fb38ac1b359))
 
-## [1.13.0](https://github.com/Les-Sherpas/overlord/compare/v1.12.1...v1.13.0) (2026-12-01)
+## [1.13.0](https://github.com/Les-Sherpas/overlord-archive/compare/v1.12.1...v1.13.0) (2026-12-01)
 
 
 ### Features
 
-* **chat:** minimap drawn like VS Code's, Code or Blocks style, full height ([#771](https://github.com/Les-Sherpas/overlord/issues/771)) ([0198c8b](https://github.com/Les-Sherpas/overlord/commit/0198c8b2f70ff6d64b393d392dd67f4fb57b71d8))
+* **chat:** minimap drawn like VS Code's, Code or Blocks style, full height ([#771](https://github.com/Les-Sherpas/overlord-archive/issues/771)) ([0198c8b](https://github.com/Les-Sherpas/overlord-archive/commit/0198c8b2f70ff6d64b393d392dd67f4fb57b71d8))
 
-## [1.12.1](https://github.com/Les-Sherpas/overlord/compare/v1.12.0...v1.12.1) (2026-12-01)
+## [1.12.1](https://github.com/Les-Sherpas/overlord-archive/compare/v1.12.0...v1.12.1) (2026-12-01)
 
 
 ### Bug Fixes
 
-* **mcp:** `overlord mcp` serves empty when omp leaves `${OVERLORD_TOKEN}` unresolved, so agent-skills' entry works in any session ([#767](https://github.com/Les-Sherpas/overlord/issues/767)) ([a757df8](https://github.com/Les-Sherpas/overlord/commit/a757df892606a31e9940cad432abaa953bae54c2))
-* **merge:** base CI reads the base's commit statuses beside its check runs ([#768](https://github.com/Les-Sherpas/overlord/issues/768)) ([cbd0a72](https://github.com/Les-Sherpas/overlord/commit/cbd0a720f670b2ea444e86dc6c2a4c8adab73b2a))
+* **mcp:** `overlord mcp` serves empty when omp leaves `${OVERLORD_TOKEN}` unresolved, so agent-skills' entry works in any session ([#767](https://github.com/Les-Sherpas/overlord-archive/issues/767)) ([a757df8](https://github.com/Les-Sherpas/overlord-archive/commit/a757df892606a31e9940cad432abaa953bae54c2))
+* **merge:** base CI reads the base's commit statuses beside its check runs ([#768](https://github.com/Les-Sherpas/overlord-archive/issues/768)) ([cbd0a72](https://github.com/Les-Sherpas/overlord-archive/commit/cbd0a720f670b2ea444e86dc6c2a4c8adab73b2a))
 
-## [1.12.0](https://github.com/Les-Sherpas/overlord/compare/v1.11.0...v1.12.0) (2026-12-01)
+## [1.12.0](https://github.com/Les-Sherpas/overlord-archive/compare/v1.11.0...v1.12.0) (2026-12-01)
 
 
 ### Features
 
-* **chat:** a navigator beside the conversation, contents or minimap, coloured by kind (off by default) ([#757](https://github.com/Les-Sherpas/overlord/issues/757)) ([0c2295e](https://github.com/Les-Sherpas/overlord/commit/0c2295ea46eaa701047902cd1fb9c722918d48d3))
-* **chat:** drop the per-turn avatar, name and time header and its indent ([#750](https://github.com/Les-Sherpas/overlord/issues/750)) ([90138f6](https://github.com/Les-Sherpas/overlord/commit/90138f631c2129a9b980da78c797ba88d16aea09))
-* **extensions:** wake and ask reach overlordd over its API; a wake names the inbox tool when the session has it ([#762](https://github.com/Les-Sherpas/overlord/issues/762)) ([2de696c](https://github.com/Les-Sherpas/overlord/commit/2de696c03bbb67d47478ffc8086a9ab302e1149e))
-* **guard:** once a session has its overlord tools, its role's verbs are refused in the shell, naming the tool ([#763](https://github.com/Les-Sherpas/overlord/issues/763)) ([a03f00d](https://github.com/Les-Sherpas/overlord/commit/a03f00d2902c56190e2b120812b72b2d05a9bd54))
-* **lead:** Keep in mind, not chat or ask; evals for the lead's recent behaviour ([#756](https://github.com/Les-Sherpas/overlord/issues/756)) ([39a4891](https://github.com/Les-Sherpas/overlord/commit/39a4891e5ae8b6c879799f026a88e7a10f15ffaa))
-* **mcp:** /api/mcp serves each agent its role's overlord verbs as tools ([#758](https://github.com/Les-Sherpas/overlord/issues/758)) ([837f22e](https://github.com/Les-Sherpas/overlord/commit/837f22eeb72eea8639baa247e22b8e6dcddc030c))
-* **mcp:** `overlord mcp` relays an agent's omp to /api/mcp; doctor checks its entry ([#759](https://github.com/Les-Sherpas/overlord/issues/759)) ([8e28ec1](https://github.com/Les-Sherpas/overlord/commit/8e28ec1a9f98332d878c71cd160a187624071e18))
-* **prompts:** every brief and the lead skill name the overlord verbs as the role's MCP tools ([#764](https://github.com/Les-Sherpas/overlord/issues/764)) ([b1d0e9f](https://github.com/Les-Sherpas/overlord/commit/b1d0e9ff88e691b1c4bddcee975c4c13c0622626))
-* **watchers:** call the model directly, never through omp ([#754](https://github.com/Les-Sherpas/overlord/issues/754)) ([a34d5ce](https://github.com/Les-Sherpas/overlord/commit/a34d5ce0de579533dd421db1410e5caec8dc48a6))
-* **web:** resizable, remembered table columns; Tasks summary under the title ([#749](https://github.com/Les-Sherpas/overlord/issues/749)) ([191b27b](https://github.com/Les-Sherpas/overlord/commit/191b27b0494d3c50c6a8336b5a2b3a68fe18feea))
-* **web:** the lead's asks live only in the Brief; collapsed, the Brief is a rail with counts ([#748](https://github.com/Les-Sherpas/overlord/issues/748)) ([00738b5](https://github.com/Les-Sherpas/overlord/commit/00738b546a943e4f09e519f2cd1dfacbfb52dc90))
+* **chat:** a navigator beside the conversation, contents or minimap, coloured by kind (off by default) ([#757](https://github.com/Les-Sherpas/overlord-archive/issues/757)) ([0c2295e](https://github.com/Les-Sherpas/overlord-archive/commit/0c2295ea46eaa701047902cd1fb9c722918d48d3))
+* **chat:** drop the per-turn avatar, name and time header and its indent ([#750](https://github.com/Les-Sherpas/overlord-archive/issues/750)) ([90138f6](https://github.com/Les-Sherpas/overlord-archive/commit/90138f631c2129a9b980da78c797ba88d16aea09))
+* **extensions:** wake and ask reach overlordd over its API; a wake names the inbox tool when the session has it ([#762](https://github.com/Les-Sherpas/overlord-archive/issues/762)) ([2de696c](https://github.com/Les-Sherpas/overlord-archive/commit/2de696c03bbb67d47478ffc8086a9ab302e1149e))
+* **guard:** once a session has its overlord tools, its role's verbs are refused in the shell, naming the tool ([#763](https://github.com/Les-Sherpas/overlord-archive/issues/763)) ([a03f00d](https://github.com/Les-Sherpas/overlord-archive/commit/a03f00d2902c56190e2b120812b72b2d05a9bd54))
+* **lead:** Keep in mind, not chat or ask; evals for the lead's recent behaviour ([#756](https://github.com/Les-Sherpas/overlord-archive/issues/756)) ([39a4891](https://github.com/Les-Sherpas/overlord-archive/commit/39a4891e5ae8b6c879799f026a88e7a10f15ffaa))
+* **mcp:** /api/mcp serves each agent its role's overlord verbs as tools ([#758](https://github.com/Les-Sherpas/overlord-archive/issues/758)) ([837f22e](https://github.com/Les-Sherpas/overlord-archive/commit/837f22eeb72eea8639baa247e22b8e6dcddc030c))
+* **mcp:** `overlord mcp` relays an agent's omp to /api/mcp; doctor checks its entry ([#759](https://github.com/Les-Sherpas/overlord-archive/issues/759)) ([8e28ec1](https://github.com/Les-Sherpas/overlord-archive/commit/8e28ec1a9f98332d878c71cd160a187624071e18))
+* **prompts:** every brief and the lead skill name the overlord verbs as the role's MCP tools ([#764](https://github.com/Les-Sherpas/overlord-archive/issues/764)) ([b1d0e9f](https://github.com/Les-Sherpas/overlord-archive/commit/b1d0e9ff88e691b1c4bddcee975c4c13c0622626))
+* **watchers:** call the model directly, never through omp ([#754](https://github.com/Les-Sherpas/overlord-archive/issues/754)) ([a34d5ce](https://github.com/Les-Sherpas/overlord-archive/commit/a34d5ce0de579533dd421db1410e5caec8dc48a6))
+* **web:** resizable, remembered table columns; Tasks summary under the title ([#749](https://github.com/Les-Sherpas/overlord-archive/issues/749)) ([191b27b](https://github.com/Les-Sherpas/overlord-archive/commit/191b27b0494d3c50c6a8336b5a2b3a68fe18feea))
+* **web:** the lead's asks live only in the Brief; collapsed, the Brief is a rail with counts ([#748](https://github.com/Les-Sherpas/overlord-archive/issues/748)) ([00738b5](https://github.com/Les-Sherpas/overlord-archive/commit/00738b546a943e4f09e519f2cd1dfacbfb52dc90))
 
 
 ### Bug Fixes
 
-* **chat:** navigator titles request capped under the server's 4000 refs; [#757](https://github.com/Les-Sherpas/overlord/issues/757) review leftovers ([#766](https://github.com/Les-Sherpas/overlord/issues/766)) ([14f607b](https://github.com/Les-Sherpas/overlord/commit/14f607bbade5032184503273688e38cbbc7d3703))
-* **chat:** queue a follow-up on omp's keys and tell it from a steer at a glance ([#747](https://github.com/Les-Sherpas/overlord/issues/747)) ([27c3b83](https://github.com/Les-Sherpas/overlord/commit/27c3b83e86f187e0cbb6d712baf35cf5b2c7579c))
-* **chat:** the Start of reply pill no longer covers the conversation's last lines ([#751](https://github.com/Les-Sherpas/overlord/issues/751)) ([78c16e2](https://github.com/Les-Sherpas/overlord/commit/78c16e2ba5bc99104f942d822d0b22c6543adcac))
-* **merge:** overlord's lane waits on GitHub CI instead of re-running its checks locally ([#761](https://github.com/Les-Sherpas/overlord/issues/761)) ([291f96c](https://github.com/Les-Sherpas/overlord/commit/291f96c60e19a02e0db44c632af1cf4f8231d11a))
-* **merge:** read a commit status (StatusContext) as a check, never a nameless pending one ([#765](https://github.com/Les-Sherpas/overlord/issues/765)) ([4553474](https://github.com/Les-Sherpas/overlord/commit/455347445d3016bc535d2965b2b0cc807cdd4e76))
-* **tasks:** dock a ticket's panel beside the table, not under the list ([#752](https://github.com/Les-Sherpas/overlord/issues/752)) ([8428d8d](https://github.com/Les-Sherpas/overlord/commit/8428d8d11ea887c6fbb0436bd6d1e91eebbc79f1))
-* **web-fake:** boot the fake stack's init against its own overlordd, never the live one ([#755](https://github.com/Les-Sherpas/overlord/issues/755)) ([f5f4ec4](https://github.com/Les-Sherpas/overlord/commit/f5f4ec4ec0ede07b2125336c84000afc5cf33b80))
+* **chat:** navigator titles request capped under the server's 4000 refs; [#757](https://github.com/Les-Sherpas/overlord-archive/issues/757) review leftovers ([#766](https://github.com/Les-Sherpas/overlord-archive/issues/766)) ([14f607b](https://github.com/Les-Sherpas/overlord-archive/commit/14f607bbade5032184503273688e38cbbc7d3703))
+* **chat:** queue a follow-up on omp's keys and tell it from a steer at a glance ([#747](https://github.com/Les-Sherpas/overlord-archive/issues/747)) ([27c3b83](https://github.com/Les-Sherpas/overlord-archive/commit/27c3b83e86f187e0cbb6d712baf35cf5b2c7579c))
+* **chat:** the Start of reply pill no longer covers the conversation's last lines ([#751](https://github.com/Les-Sherpas/overlord-archive/issues/751)) ([78c16e2](https://github.com/Les-Sherpas/overlord-archive/commit/78c16e2ba5bc99104f942d822d0b22c6543adcac))
+* **merge:** overlord's lane waits on GitHub CI instead of re-running its checks locally ([#761](https://github.com/Les-Sherpas/overlord-archive/issues/761)) ([291f96c](https://github.com/Les-Sherpas/overlord-archive/commit/291f96c60e19a02e0db44c632af1cf4f8231d11a))
+* **merge:** read a commit status (StatusContext) as a check, never a nameless pending one ([#765](https://github.com/Les-Sherpas/overlord-archive/issues/765)) ([4553474](https://github.com/Les-Sherpas/overlord-archive/commit/455347445d3016bc535d2965b2b0cc807cdd4e76))
+* **tasks:** dock a ticket's panel beside the table, not under the list ([#752](https://github.com/Les-Sherpas/overlord-archive/issues/752)) ([8428d8d](https://github.com/Les-Sherpas/overlord-archive/commit/8428d8d11ea887c6fbb0436bd6d1e91eebbc79f1))
+* **web-fake:** boot the fake stack's init against its own overlordd, never the live one ([#755](https://github.com/Les-Sherpas/overlord-archive/issues/755)) ([f5f4ec4](https://github.com/Les-Sherpas/overlord-archive/commit/f5f4ec4ec0ede07b2125336c84000afc5cf33b80))
 
-## [1.11.0](https://github.com/Les-Sherpas/overlord/compare/v1.10.0...v1.11.0) (2026-12-01)
+## [1.11.0](https://github.com/Les-Sherpas/overlord-archive/compare/v1.10.0...v1.11.0) (2026-12-01)
 
 
 ### Features
 
-* **agent-side:** wake, guard facts, process queue and brief over overlordd's API ([#742](https://github.com/Les-Sherpas/overlord/issues/742)) ([72cef9d](https://github.com/Les-Sherpas/overlord/commit/72cef9d0f5ad967eaa0b374d20304c76ea4e7668))
-* **api:** client tokens: an agent's minted at each spawn, the user's per client, proven over the API ([#726](https://github.com/Les-Sherpas/overlord/issues/726)) ([3756cef](https://github.com/Les-Sherpas/overlord/commit/3756cef528a7db27dd9afcafec2834e510cca2bc))
-* **api:** POST /api/verb: overlordd runs a verb for its client, as the principal its token proved ([#729](https://github.com/Les-Sherpas/overlord/issues/729)) ([31c2ea6](https://github.com/Les-Sherpas/overlord/commit/31c2ea662a9fa99c8fcc387fe406ba4b7a1e4402))
-* **ask:** the lead's async ask: one form card in the chat and the Brief ([#738](https://github.com/Les-Sherpas/overlord/issues/738)) ([3eb94d4](https://github.com/Les-Sherpas/overlord/commit/3eb94d459e056d00746b0ca45e810e514e6d78d2))
-* **chat:** apply the readability report: reading column, type, rhythm, contrast, Reading setting ([#739](https://github.com/Les-Sherpas/overlord/issues/739)) ([d7ab5e7](https://github.com/Les-Sherpas/overlord/commit/d7ab5e73a0d1f3ca8bb0024ae89265d19dd66158))
-* **cli:** overlord is overlordd's client: every agent verb runs through POST /api/verb ([#733](https://github.com/Les-Sherpas/overlord/issues/733)) ([681545b](https://github.com/Les-Sherpas/overlord/commit/681545b57b81a86decf0d6ebb80fb466e058bb34))
-* **guard:** remove the lead guard ([#741](https://github.com/Les-Sherpas/overlord/issues/741)) ([ce67b2d](https://github.com/Les-Sherpas/overlord/commit/ce67b2d4abd513b4d0367114ef3e818c0721f7a4))
-* **inbox:** change a todo's priority and state inline with a dropdown ([#730](https://github.com/Les-Sherpas/overlord/issues/730)) ([2339140](https://github.com/Les-Sherpas/overlord/commit/2339140785c27ba009a356a4e0eb786dd79070ba))
-* **merge:** a merged report pins itself under Documents ([#734](https://github.com/Les-Sherpas/overlord/issues/734)) ([a6350cb](https://github.com/Les-Sherpas/overlord/commit/a6350cb5c541392e1f7673c61d549049b514bc2b))
-* **pins:** one pin per document; the lead hears of each automatic pin ([#746](https://github.com/Les-Sherpas/overlord/issues/746)) ([5da33ba](https://github.com/Les-Sherpas/overlord/commit/5da33ba59c38b4f3c0a9a690d2fdba72927e9ed7))
-* **processes:** exempt declared services from the queue, add untrack ([#731](https://github.com/Les-Sherpas/overlord/issues/731)) ([8aedbe7](https://github.com/Les-Sherpas/overlord/commit/8aedbe7a4db8242b64bd832d299a716be47dc3d5))
-* **settings:** Delegate everything to Mimic ([#743](https://github.com/Les-Sherpas/overlord/issues/743)) ([2e03ff2](https://github.com/Les-Sherpas/overlord/commit/2e03ff21f1dbe9753f23978a47dcc2fcd77e1664))
-* **settings:** merge lanes in two lists, tagged only where they differ ([#736](https://github.com/Les-Sherpas/overlord/issues/736)) ([4e95687](https://github.com/Les-Sherpas/overlord/commit/4e95687d7528d8024c02cc82c97393f16abff56a))
-* **settings:** split Roles & models into Models and Roles ([#732](https://github.com/Les-Sherpas/overlord/issues/732)) ([565788b](https://github.com/Les-Sherpas/overlord/commit/565788b86e5a871deecb4cc56ebf34b5683f2e6c))
-* **watchers:** Overlords: a per-ticket watcher every ~30 s, its state in the panel ([#745](https://github.com/Les-Sherpas/overlord/issues/745)) ([d5d8dab](https://github.com/Les-Sherpas/overlord/commit/d5d8dabc853231120d1b7adf61d02891149c7111))
-* **web:** every header control one outer height ([#723](https://github.com/Les-Sherpas/overlord/issues/723)) ([296f5e8](https://github.com/Les-Sherpas/overlord/commit/296f5e84af431111b0ca069da4bef71e5faba4e4))
-* **web:** Inbox rows on two lines, the excerpt under the title; tables keep their rounded corners ([#725](https://github.com/Les-Sherpas/overlord/issues/725)) ([804628e](https://github.com/Les-Sherpas/overlord/commit/804628efdf66d5b05a9bcfd4d0313fa070e30b68))
+* **agent-side:** wake, guard facts, process queue and brief over overlordd's API ([#742](https://github.com/Les-Sherpas/overlord-archive/issues/742)) ([72cef9d](https://github.com/Les-Sherpas/overlord-archive/commit/72cef9d0f5ad967eaa0b374d20304c76ea4e7668))
+* **api:** client tokens: an agent's minted at each spawn, the user's per client, proven over the API ([#726](https://github.com/Les-Sherpas/overlord-archive/issues/726)) ([3756cef](https://github.com/Les-Sherpas/overlord-archive/commit/3756cef528a7db27dd9afcafec2834e510cca2bc))
+* **api:** POST /api/verb: overlordd runs a verb for its client, as the principal its token proved ([#729](https://github.com/Les-Sherpas/overlord-archive/issues/729)) ([31c2ea6](https://github.com/Les-Sherpas/overlord-archive/commit/31c2ea662a9fa99c8fcc387fe406ba4b7a1e4402))
+* **ask:** the lead's async ask: one form card in the chat and the Brief ([#738](https://github.com/Les-Sherpas/overlord-archive/issues/738)) ([3eb94d4](https://github.com/Les-Sherpas/overlord-archive/commit/3eb94d459e056d00746b0ca45e810e514e6d78d2))
+* **chat:** apply the readability report: reading column, type, rhythm, contrast, Reading setting ([#739](https://github.com/Les-Sherpas/overlord-archive/issues/739)) ([d7ab5e7](https://github.com/Les-Sherpas/overlord-archive/commit/d7ab5e73a0d1f3ca8bb0024ae89265d19dd66158))
+* **cli:** overlord is overlordd's client: every agent verb runs through POST /api/verb ([#733](https://github.com/Les-Sherpas/overlord-archive/issues/733)) ([681545b](https://github.com/Les-Sherpas/overlord-archive/commit/681545b57b81a86decf0d6ebb80fb466e058bb34))
+* **guard:** remove the lead guard ([#741](https://github.com/Les-Sherpas/overlord-archive/issues/741)) ([ce67b2d](https://github.com/Les-Sherpas/overlord-archive/commit/ce67b2d4abd513b4d0367114ef3e818c0721f7a4))
+* **inbox:** change a todo's priority and state inline with a dropdown ([#730](https://github.com/Les-Sherpas/overlord-archive/issues/730)) ([2339140](https://github.com/Les-Sherpas/overlord-archive/commit/2339140785c27ba009a356a4e0eb786dd79070ba))
+* **merge:** a merged report pins itself under Documents ([#734](https://github.com/Les-Sherpas/overlord-archive/issues/734)) ([a6350cb](https://github.com/Les-Sherpas/overlord-archive/commit/a6350cb5c541392e1f7673c61d549049b514bc2b))
+* **pins:** one pin per document; the lead hears of each automatic pin ([#746](https://github.com/Les-Sherpas/overlord-archive/issues/746)) ([5da33ba](https://github.com/Les-Sherpas/overlord-archive/commit/5da33ba59c38b4f3c0a9a690d2fdba72927e9ed7))
+* **processes:** exempt declared services from the queue, add untrack ([#731](https://github.com/Les-Sherpas/overlord-archive/issues/731)) ([8aedbe7](https://github.com/Les-Sherpas/overlord-archive/commit/8aedbe7a4db8242b64bd832d299a716be47dc3d5))
+* **settings:** Delegate everything to Mimic ([#743](https://github.com/Les-Sherpas/overlord-archive/issues/743)) ([2e03ff2](https://github.com/Les-Sherpas/overlord-archive/commit/2e03ff21f1dbe9753f23978a47dcc2fcd77e1664))
+* **settings:** merge lanes in two lists, tagged only where they differ ([#736](https://github.com/Les-Sherpas/overlord-archive/issues/736)) ([4e95687](https://github.com/Les-Sherpas/overlord-archive/commit/4e95687d7528d8024c02cc82c97393f16abff56a))
+* **settings:** split Roles & models into Models and Roles ([#732](https://github.com/Les-Sherpas/overlord-archive/issues/732)) ([565788b](https://github.com/Les-Sherpas/overlord-archive/commit/565788b86e5a871deecb4cc56ebf34b5683f2e6c))
+* **watchers:** Overlords: a per-ticket watcher every ~30 s, its state in the panel ([#745](https://github.com/Les-Sherpas/overlord-archive/issues/745)) ([d5d8dab](https://github.com/Les-Sherpas/overlord-archive/commit/d5d8dabc853231120d1b7adf61d02891149c7111))
+* **web:** every header control one outer height ([#723](https://github.com/Les-Sherpas/overlord-archive/issues/723)) ([296f5e8](https://github.com/Les-Sherpas/overlord-archive/commit/296f5e84af431111b0ca069da4bef71e5faba4e4))
+* **web:** Inbox rows on two lines, the excerpt under the title; tables keep their rounded corners ([#725](https://github.com/Les-Sherpas/overlord-archive/issues/725)) ([804628e](https://github.com/Les-Sherpas/overlord-archive/commit/804628efdf66d5b05a9bcfd4d0313fa070e30b68))
 
 
 ### Bug Fixes
 
-* **fallback:** a provider fallback is a temporary per-ticket override ([#735](https://github.com/Les-Sherpas/overlord/issues/735)) ([4cb323a](https://github.com/Les-Sherpas/overlord/commit/4cb323a0a8b4857e8028fac3e7c83444ec072e81))
-* **panel:** Delete on a held ticket takes it off its agent first, then deletes ([#721](https://github.com/Les-Sherpas/overlord/issues/721)) ([1a3d81f](https://github.com/Les-Sherpas/overlord/commit/1a3d81f2451b56ad6d0f9e1788ccd30a7d0d4a90))
-* **todo:** a todo shows when it was requested, not when it was recorded ([#727](https://github.com/Les-Sherpas/overlord/issues/727)) ([eb3b3c4](https://github.com/Les-Sherpas/overlord/commit/eb3b3c4403b7d9e3f9d70980d3bc3cedeb873c7a))
-* **web:** make every notification dismissible ([#728](https://github.com/Les-Sherpas/overlord/issues/728)) ([6a9b4e1](https://github.com/Les-Sherpas/overlord/commit/6a9b4e1fd94ab26b09b8134662ce03fe93afb573))
+* **fallback:** a provider fallback is a temporary per-ticket override ([#735](https://github.com/Les-Sherpas/overlord-archive/issues/735)) ([4cb323a](https://github.com/Les-Sherpas/overlord-archive/commit/4cb323a0a8b4857e8028fac3e7c83444ec072e81))
+* **panel:** Delete on a held ticket takes it off its agent first, then deletes ([#721](https://github.com/Les-Sherpas/overlord-archive/issues/721)) ([1a3d81f](https://github.com/Les-Sherpas/overlord-archive/commit/1a3d81f2451b56ad6d0f9e1788ccd30a7d0d4a90))
+* **todo:** a todo shows when it was requested, not when it was recorded ([#727](https://github.com/Les-Sherpas/overlord-archive/issues/727)) ([eb3b3c4](https://github.com/Les-Sherpas/overlord-archive/commit/eb3b3c4403b7d9e3f9d70980d3bc3cedeb873c7a))
+* **web:** make every notification dismissible ([#728](https://github.com/Les-Sherpas/overlord-archive/issues/728)) ([6a9b4e1](https://github.com/Les-Sherpas/overlord-archive/commit/6a9b4e1fd94ab26b09b8134662ce03fe93afb573))
 
-## [1.10.0](https://github.com/Les-Sherpas/overlord/compare/v1.9.0...v1.10.0) (2026-12-01)
+## [1.10.0](https://github.com/Les-Sherpas/overlord-archive/compare/v1.9.0...v1.10.0) (2026-12-01)
 
 
 ### Features
 
-* **todo:** commitments the user makes themselves: flagged, in progress, deadline, done reply ([#720](https://github.com/Les-Sherpas/overlord/issues/720)) ([ac34caa](https://github.com/Les-Sherpas/overlord/commit/ac34caafc506dd6cc6c08a34fd487a4ec9d9d66f))
+* **todo:** commitments the user makes themselves: flagged, in progress, deadline, done reply ([#720](https://github.com/Les-Sherpas/overlord-archive/issues/720)) ([ac34caa](https://github.com/Les-Sherpas/overlord-archive/commit/ac34caafc506dd6cc6c08a34fd487a4ec9d9d66f))
 
 
 ### Bug Fixes
 
-* **web:** usage Details accounts show what's left, like the status line ([#718](https://github.com/Les-Sherpas/overlord/issues/718)) ([8a1f5da](https://github.com/Les-Sherpas/overlord/commit/8a1f5da8dae891d0cacfd99e7f00f6b550e50321))
+* **web:** usage Details accounts show what's left, like the status line ([#718](https://github.com/Les-Sherpas/overlord-archive/issues/718)) ([8a1f5da](https://github.com/Les-Sherpas/overlord-archive/commit/8a1f5da8dae891d0cacfd99e7f00f6b550e50321))
 
-## [1.9.0](https://github.com/Les-Sherpas/overlord/compare/v1.8.0...v1.9.0) (2026-12-01)
-
-
-### Features
-
-* **chat:** inline chips for skills, commands, tickets and files in the composer and the transcript ([#715](https://github.com/Les-Sherpas/overlord/issues/715)) ([e97d91b](https://github.com/Les-Sherpas/overlord/commit/e97d91b7b5b25c2e25cd50eff2187833fad887dd))
-* **inbox:** one set of todo actions, as a ⋯ menu on rows and as groups in the panel and selection bar ([#713](https://github.com/Les-Sherpas/overlord/issues/713)) ([3a376cc](https://github.com/Les-Sherpas/overlord/commit/3a376ccb397fcfa9df36334bf1dbf85882b9b19c))
-* **todo:** follow-ups: Yes/No answers, commitments and calendar changes from a todo ([#717](https://github.com/Les-Sherpas/overlord/issues/717)) ([b371af7](https://github.com/Les-Sherpas/overlord/commit/b371af7b3dfd93a936dabc0d90aae65be3dcbbf3))
-* **todo:** the todo state `investigating` is `in_progress` ("In progress") ([#716](https://github.com/Les-Sherpas/overlord/issues/716)) ([3863c87](https://github.com/Les-Sherpas/overlord/commit/3863c873f6525747dc6fec40e7edfa1b088445e5))
-
-## [1.8.0](https://github.com/Les-Sherpas/overlord/compare/v1.7.0...v1.8.0) (2026-11-30)
+## [1.9.0](https://github.com/Les-Sherpas/overlord-archive/compare/v1.8.0...v1.9.0) (2026-12-01)
 
 
 ### Features
 
-* **dispatch:** dispatch.do-skill replaces lead.do-skill ([#711](https://github.com/Les-Sherpas/overlord/issues/711)) ([e12cc39](https://github.com/Les-Sherpas/overlord/commit/e12cc39aace20259edd6f72481f36afca951598f))
-* **inbox:** row actions (Send, Postpone; Mark as Stale/Noise/Done/Cancelled) and a Noise state ([#712](https://github.com/Les-Sherpas/overlord/issues/712)) ([f35a703](https://github.com/Les-Sherpas/overlord/commit/f35a7038f795de20bfe18b033e70e49607668bc4))
+* **chat:** inline chips for skills, commands, tickets and files in the composer and the transcript ([#715](https://github.com/Les-Sherpas/overlord-archive/issues/715)) ([e97d91b](https://github.com/Les-Sherpas/overlord-archive/commit/e97d91b7b5b25c2e25cd50eff2187833fad887dd))
+* **inbox:** one set of todo actions, as a ⋯ menu on rows and as groups in the panel and selection bar ([#713](https://github.com/Les-Sherpas/overlord-archive/issues/713)) ([3a376cc](https://github.com/Les-Sherpas/overlord-archive/commit/3a376ccb397fcfa9df36334bf1dbf85882b9b19c))
+* **todo:** follow-ups: Yes/No answers, commitments and calendar changes from a todo ([#717](https://github.com/Les-Sherpas/overlord-archive/issues/717)) ([b371af7](https://github.com/Les-Sherpas/overlord-archive/commit/b371af7b3dfd93a936dabc0d90aae65be3dcbbf3))
+* **todo:** the todo state `investigating` is `in_progress` ("In progress") ([#716](https://github.com/Les-Sherpas/overlord-archive/issues/716)) ([3863c87](https://github.com/Les-Sherpas/overlord-archive/commit/3863c873f6525747dc6fec40e7edfa1b088445e5))
+
+## [1.8.0](https://github.com/Les-Sherpas/overlord-archive/compare/v1.7.0...v1.8.0) (2026-11-30)
+
+
+### Features
+
+* **dispatch:** dispatch.do-skill replaces lead.do-skill ([#711](https://github.com/Les-Sherpas/overlord-archive/issues/711)) ([e12cc39](https://github.com/Les-Sherpas/overlord-archive/commit/e12cc39aace20259edd6f72481f36afca951598f))
+* **inbox:** row actions (Send, Postpone; Mark as Stale/Noise/Done/Cancelled) and a Noise state ([#712](https://github.com/Les-Sherpas/overlord-archive/issues/712)) ([f35a703](https://github.com/Les-Sherpas/overlord-archive/commit/f35a7038f795de20bfe18b033e70e49607668bc4))
 
 
 ### Bug Fixes
 
-* **chat:** slash completion mid-sentence (inline omp skills) ([#710](https://github.com/Les-Sherpas/overlord/issues/710)) ([bd57c05](https://github.com/Les-Sherpas/overlord/commit/bd57c0505ccea05d70ac5e445ecbec79f2c191ef))
-* **inbox:** no empty band under the pager at the end of the list ([#707](https://github.com/Les-Sherpas/overlord/issues/707)) ([3e70aad](https://github.com/Les-Sherpas/overlord/commit/3e70aad1eae4dea6fbb0a2668822538a7c2126c0))
-* **web:** table pages keep their header, column header and group row in view while scrolled ([#709](https://github.com/Les-Sherpas/overlord/issues/709)) ([01c9aee](https://github.com/Les-Sherpas/overlord/commit/01c9aee73e1a5e615a33adf6dfd8bf3ae2479686))
+* **chat:** slash completion mid-sentence (inline omp skills) ([#710](https://github.com/Les-Sherpas/overlord-archive/issues/710)) ([bd57c05](https://github.com/Les-Sherpas/overlord-archive/commit/bd57c0505ccea05d70ac5e445ecbec79f2c191ef))
+* **inbox:** no empty band under the pager at the end of the list ([#707](https://github.com/Les-Sherpas/overlord-archive/issues/707)) ([3e70aad](https://github.com/Les-Sherpas/overlord-archive/commit/3e70aad1eae4dea6fbb0a2668822538a7c2126c0))
+* **web:** table pages keep their header, column header and group row in view while scrolled ([#709](https://github.com/Les-Sherpas/overlord-archive/issues/709)) ([01c9aee](https://github.com/Les-Sherpas/overlord-archive/commit/01c9aee73e1a5e615a33adf6dfd8bf3ae2479686))
 
-## [1.7.0](https://github.com/Les-Sherpas/overlord/compare/v1.6.0...v1.7.0) (2026-11-30)
+## [1.7.0](https://github.com/Les-Sherpas/overlord-archive/compare/v1.6.0...v1.7.0) (2026-11-30)
 
 
 ### Features
 
-* **brief:** Send, Stale, Done and Cancelled on each Todos-tab row, with undo; age from the message ([#702](https://github.com/Les-Sherpas/overlord/issues/702)) ([3d351c0](https://github.com/Les-Sherpas/overlord/commit/3d351c08013ab5ec2410547b5e36ed1246287ea5))
-* **chat:** stop the turn and send a queued message ([#705](https://github.com/Les-Sherpas/overlord/issues/705)) ([5da1973](https://github.com/Les-Sherpas/overlord/commit/5da1973701f387c276c4badad9f7ad7c9c4fe08b))
-* **inbox:** Attention, Priority, State, Age and Source filters; default hides closed ([#703](https://github.com/Les-Sherpas/overlord/issues/703)) ([a358ed7](https://github.com/Les-Sherpas/overlord/commit/a358ed7693b6f32f2dae5cddf0c8c844bac4da11))
-* **inbox:** numbered pages, bands as tabs, real source marks, cited age ([#697](https://github.com/Les-Sherpas/overlord/issues/697)) ([6a9044f](https://github.com/Les-Sherpas/overlord/commit/6a9044fdc22f22dcd1929fffe15e9ba11b5decd0))
-* **lead:** the quiet lead ([#698](https://github.com/Les-Sherpas/overlord/issues/698)) ([588a44d](https://github.com/Les-Sherpas/overlord/commit/588a44d9c0d5c8168d6a2069b2b912cb25719f08))
-* scout source icons: official logo by default, custom upload, one mark everywhere ([#699](https://github.com/Les-Sherpas/overlord/issues/699)) ([7ff4fe5](https://github.com/Les-Sherpas/overlord/commit/7ff4fe54e8aaea78e27107bb487fc8447da6bf9e))
-* **web:** drop the new-todos row from the Needs you strip ([#695](https://github.com/Les-Sherpas/overlord/issues/695)) ([6fd1b7e](https://github.com/Les-Sherpas/overlord/commit/6fd1b7e5739527e70faea71d8cba65044546864c))
-* **web:** hide the Brief column from its own button ([#692](https://github.com/Les-Sherpas/overlord/issues/692)) ([f641b7c](https://github.com/Les-Sherpas/overlord/commit/f641b7c9734d9d06d67f8bbd0737b1e8b22c4e2b))
-* **web:** Overlord as an installable PWA ([#704](https://github.com/Les-Sherpas/overlord/issues/704)) ([7001d05](https://github.com/Les-Sherpas/overlord/commit/7001d056fc8b5aaf86177416cd16fb79b4d0fb45))
-* **web:** rule the status bar's zones apart ([#696](https://github.com/Les-Sherpas/overlord/issues/696)) ([d27ff87](https://github.com/Les-Sherpas/overlord/commit/d27ff87c1bba5455f085dd9f43f8e3e4016e849e))
+* **brief:** Send, Stale, Done and Cancelled on each Todos-tab row, with undo; age from the message ([#702](https://github.com/Les-Sherpas/overlord-archive/issues/702)) ([3d351c0](https://github.com/Les-Sherpas/overlord-archive/commit/3d351c08013ab5ec2410547b5e36ed1246287ea5))
+* **chat:** stop the turn and send a queued message ([#705](https://github.com/Les-Sherpas/overlord-archive/issues/705)) ([5da1973](https://github.com/Les-Sherpas/overlord-archive/commit/5da1973701f387c276c4badad9f7ad7c9c4fe08b))
+* **inbox:** Attention, Priority, State, Age and Source filters; default hides closed ([#703](https://github.com/Les-Sherpas/overlord-archive/issues/703)) ([a358ed7](https://github.com/Les-Sherpas/overlord-archive/commit/a358ed7693b6f32f2dae5cddf0c8c844bac4da11))
+* **inbox:** numbered pages, bands as tabs, real source marks, cited age ([#697](https://github.com/Les-Sherpas/overlord-archive/issues/697)) ([6a9044f](https://github.com/Les-Sherpas/overlord-archive/commit/6a9044fdc22f22dcd1929fffe15e9ba11b5decd0))
+* **lead:** the quiet lead ([#698](https://github.com/Les-Sherpas/overlord-archive/issues/698)) ([588a44d](https://github.com/Les-Sherpas/overlord-archive/commit/588a44d9c0d5c8168d6a2069b2b912cb25719f08))
+* scout source icons: official logo by default, custom upload, one mark everywhere ([#699](https://github.com/Les-Sherpas/overlord-archive/issues/699)) ([7ff4fe5](https://github.com/Les-Sherpas/overlord-archive/commit/7ff4fe54e8aaea78e27107bb487fc8447da6bf9e))
+* **web:** drop the new-todos row from the Needs you strip ([#695](https://github.com/Les-Sherpas/overlord-archive/issues/695)) ([6fd1b7e](https://github.com/Les-Sherpas/overlord-archive/commit/6fd1b7e5739527e70faea71d8cba65044546864c))
+* **web:** hide the Brief column from its own button ([#692](https://github.com/Les-Sherpas/overlord-archive/issues/692)) ([f641b7c](https://github.com/Les-Sherpas/overlord-archive/commit/f641b7c9734d9d06d67f8bbd0737b1e8b22c4e2b))
+* **web:** Overlord as an installable PWA ([#704](https://github.com/Les-Sherpas/overlord-archive/issues/704)) ([7001d05](https://github.com/Les-Sherpas/overlord-archive/commit/7001d056fc8b5aaf86177416cd16fb79b4d0fb45))
+* **web:** rule the status bar's zones apart ([#696](https://github.com/Les-Sherpas/overlord-archive/issues/696)) ([d27ff87](https://github.com/Les-Sherpas/overlord-archive/commit/d27ff87c1bba5455f085dd9f43f8e3e4016e849e))
 
 
 ### Bug Fixes
 
-* **chat:** show a skill invocation as the user's typed words, live and after a reload ([#706](https://github.com/Les-Sherpas/overlord/issues/706)) ([e299f57](https://github.com/Les-Sherpas/overlord/commit/e299f57aa72f20bcf914e3100ceeaf25d721d181))
-* **lead:** a todo the user hands off from the panel wakes the lead ([#700](https://github.com/Les-Sherpas/overlord/issues/700)) ([a05f6d4](https://github.com/Les-Sherpas/overlord/commit/a05f6d46a43a77a6cbe8b383944d2e05f78f73ef))
-* **web:** the wheel outside the transcript no longer scrolls the chat page away ([#694](https://github.com/Les-Sherpas/overlord/issues/694)) ([d73a923](https://github.com/Les-Sherpas/overlord/commit/d73a9232fd47698cf7e89ba0354a689a9d134cba))
+* **chat:** show a skill invocation as the user's typed words, live and after a reload ([#706](https://github.com/Les-Sherpas/overlord-archive/issues/706)) ([e299f57](https://github.com/Les-Sherpas/overlord-archive/commit/e299f57aa72f20bcf914e3100ceeaf25d721d181))
+* **lead:** a todo the user hands off from the panel wakes the lead ([#700](https://github.com/Les-Sherpas/overlord-archive/issues/700)) ([a05f6d4](https://github.com/Les-Sherpas/overlord-archive/commit/a05f6d46a43a77a6cbe8b383944d2e05f78f73ef))
+* **web:** the wheel outside the transcript no longer scrolls the chat page away ([#694](https://github.com/Les-Sherpas/overlord-archive/issues/694)) ([d73a923](https://github.com/Les-Sherpas/overlord-archive/commit/d73a9232fd47698cf7e89ba0354a689a9d134cba))
 
-## [1.6.0](https://github.com/Les-Sherpas/overlord/compare/v1.5.0...v1.6.0) (2026-11-30)
+## [1.6.0](https://github.com/Les-Sherpas/overlord-archive/compare/v1.5.0...v1.6.0) (2026-11-30)
 
 
 ### Features
 
-* **dispatch:** dispatch makes the ticket's worktree, moves the agent into it and prompts /skill:do ([#677](https://github.com/Les-Sherpas/overlord/issues/677)) ([564da3a](https://github.com/Les-Sherpas/overlord/commit/564da3a7fc1dabbba263ecbccd8ea2907d6fbdec))
-* **merge:** the row panel lists what blocks a waiting PR, each blocker linked ([#684](https://github.com/Les-Sherpas/overlord/issues/684)) ([414a825](https://github.com/Les-Sherpas/overlord/commit/414a825cb962c7efac83b7465ae35c884279fbda))
-* overlord's repository is Les-Sherpas/overlord ([#678](https://github.com/Les-Sherpas/overlord/issues/678)) ([efa1f51](https://github.com/Les-Sherpas/overlord/commit/efa1f510d5a5a31989d36c2609bc3bca071c04b3))
-* **processes:** the pool's budget and admission count the Mac's measured CPU and memory ([#682](https://github.com/Les-Sherpas/overlord/issues/682)) ([c7f1c5c](https://github.com/Les-Sherpas/overlord/commit/c7f1c5cb9aca4f761d952e13144dc12e6d3e6ccd))
-* **prompts:** Settings → Prompts overrides the shipped system prompts; Voice prompt and /voice skill ([#676](https://github.com/Les-Sherpas/overlord/issues/676)) ([8fe7e1b](https://github.com/Les-Sherpas/overlord/commit/8fe7e1bfd2cedde22b24002d01793827aa61df57))
-* the lead's Brief beside the chat; lead pins end on their own ([#691](https://github.com/Les-Sherpas/overlord/issues/691)) ([90eb511](https://github.com/Les-Sherpas/overlord/commit/90eb5113b3e9cf9002ee26e2209977157a50411e))
-* **todos:** the todo gate is opt-in (todos.triage, off by default) ([#688](https://github.com/Les-Sherpas/overlord/issues/688)) ([11fb9cf](https://github.com/Les-Sherpas/overlord/commit/11fb9cfa965980421a12cb811a674f39f7080f36))
-* **todo:** the Inbox pages, filters and searches on the server ([#690](https://github.com/Les-Sherpas/overlord/issues/690)) ([37299f1](https://github.com/Les-Sherpas/overlord/commit/37299f1e40d8f4abd44b5addeb8884aaa07e2630))
-* **web:** context meter and Summarise button in the status bar ([#680](https://github.com/Les-Sherpas/overlord/issues/680)) ([4206f74](https://github.com/Les-Sherpas/overlord/commit/4206f74d162f7f7a336d37915f14179dd4523702))
-* **web:** Inbox todo details in a docked side panel, on a shared side-panel shell with the merge row panel ([#685](https://github.com/Les-Sherpas/overlord/issues/685)) ([c66e1f8](https://github.com/Les-Sherpas/overlord/commit/c66e1f891a8c59b306f8a6a436b2fd3a6278256d))
+* **dispatch:** dispatch makes the ticket's worktree, moves the agent into it and prompts /skill:do ([#677](https://github.com/Les-Sherpas/overlord-archive/issues/677)) ([564da3a](https://github.com/Les-Sherpas/overlord-archive/commit/564da3a7fc1dabbba263ecbccd8ea2907d6fbdec))
+* **merge:** the row panel lists what blocks a waiting PR, each blocker linked ([#684](https://github.com/Les-Sherpas/overlord-archive/issues/684)) ([414a825](https://github.com/Les-Sherpas/overlord-archive/commit/414a825cb962c7efac83b7465ae35c884279fbda))
+* overlord's repository is Les-Sherpas/overlord ([#678](https://github.com/Les-Sherpas/overlord-archive/issues/678)) ([efa1f51](https://github.com/Les-Sherpas/overlord-archive/commit/efa1f510d5a5a31989d36c2609bc3bca071c04b3))
+* **processes:** the pool's budget and admission count the Mac's measured CPU and memory ([#682](https://github.com/Les-Sherpas/overlord-archive/issues/682)) ([c7f1c5c](https://github.com/Les-Sherpas/overlord-archive/commit/c7f1c5cb9aca4f761d952e13144dc12e6d3e6ccd))
+* **prompts:** Settings → Prompts overrides the shipped system prompts; Voice prompt and /voice skill ([#676](https://github.com/Les-Sherpas/overlord-archive/issues/676)) ([8fe7e1b](https://github.com/Les-Sherpas/overlord-archive/commit/8fe7e1bfd2cedde22b24002d01793827aa61df57))
+* the lead's Brief beside the chat; lead pins end on their own ([#691](https://github.com/Les-Sherpas/overlord-archive/issues/691)) ([90eb511](https://github.com/Les-Sherpas/overlord-archive/commit/90eb5113b3e9cf9002ee26e2209977157a50411e))
+* **todos:** the todo gate is opt-in (todos.triage, off by default) ([#688](https://github.com/Les-Sherpas/overlord-archive/issues/688)) ([11fb9cf](https://github.com/Les-Sherpas/overlord-archive/commit/11fb9cfa965980421a12cb811a674f39f7080f36))
+* **todo:** the Inbox pages, filters and searches on the server ([#690](https://github.com/Les-Sherpas/overlord-archive/issues/690)) ([37299f1](https://github.com/Les-Sherpas/overlord-archive/commit/37299f1e40d8f4abd44b5addeb8884aaa07e2630))
+* **web:** context meter and Summarise button in the status bar ([#680](https://github.com/Les-Sherpas/overlord-archive/issues/680)) ([4206f74](https://github.com/Les-Sherpas/overlord-archive/commit/4206f74d162f7f7a336d37915f14179dd4523702))
+* **web:** Inbox todo details in a docked side panel, on a shared side-panel shell with the merge row panel ([#685](https://github.com/Les-Sherpas/overlord-archive/issues/685)) ([c66e1f8](https://github.com/Les-Sherpas/overlord-archive/commit/c66e1f891a8c59b306f8a6a436b2fd3a6278256d))
 
 
 ### Bug Fixes
 
-* **merge:** a row held by a dependency reads 'review: not asked yet' ([#683](https://github.com/Les-Sherpas/overlord/issues/683)) ([d29f307](https://github.com/Les-Sherpas/overlord/commit/d29f3075186a343baff6eae2de850900ac0adfb6))
-* **scout:** the first scan reads scout.backfill-days, and a spent Slack budget no longer stalls the backfill ([#687](https://github.com/Les-Sherpas/overlord/issues/687)) ([be949ac](https://github.com/Les-Sherpas/overlord/commit/be949ac06e610e87b73eb038c58560667e4fa7cd))
-* **watch:** bound the agent host's replay so a busy agent's chat stops flickering ([#686](https://github.com/Les-Sherpas/overlord/issues/686)) ([9a3850f](https://github.com/Les-Sherpas/overlord/commit/9a3850fc81f91e17746f13f8b4219fc70aa1c1cf))
-* **web:** the merge row panel's Close sits at the header's right ([#681](https://github.com/Les-Sherpas/overlord/issues/681)) ([b61b65e](https://github.com/Les-Sherpas/overlord/commit/b61b65e105c3d3f9bcb3a205ec92af994c782e34))
+* **merge:** a row held by a dependency reads 'review: not asked yet' ([#683](https://github.com/Les-Sherpas/overlord-archive/issues/683)) ([d29f307](https://github.com/Les-Sherpas/overlord-archive/commit/d29f3075186a343baff6eae2de850900ac0adfb6))
+* **scout:** the first scan reads scout.backfill-days, and a spent Slack budget no longer stalls the backfill ([#687](https://github.com/Les-Sherpas/overlord-archive/issues/687)) ([be949ac](https://github.com/Les-Sherpas/overlord-archive/commit/be949ac06e610e87b73eb038c58560667e4fa7cd))
+* **watch:** bound the agent host's replay so a busy agent's chat stops flickering ([#686](https://github.com/Les-Sherpas/overlord-archive/issues/686)) ([9a3850f](https://github.com/Les-Sherpas/overlord-archive/commit/9a3850fc81f91e17746f13f8b4219fc70aa1c1cf))
+* **web:** the merge row panel's Close sits at the header's right ([#681](https://github.com/Les-Sherpas/overlord-archive/issues/681)) ([b61b65e](https://github.com/Les-Sherpas/overlord-archive/commit/b61b65e105c3d3f9bcb3a205ec92af994c782e34))
 
-## [1.5.0](https://github.com/spare-cycles/overlord/compare/v1.4.0...v1.5.0) (2026-11-29)
+## [1.5.0](https://github.com/Les-Sherpas/overlord-archive/compare/v1.4.0...v1.5.0) (2026-11-29)
 
 
 ### Features
 
-* lead.do-skill starts each Lead brief with /skill:do ([#673](https://github.com/spare-cycles/overlord/issues/673)) ([ca274bf](https://github.com/spare-cycles/overlord/commit/ca274bf43bc856e1848f368e37296768298279ff))
+* lead.do-skill starts each Lead brief with /skill:do ([#673](https://github.com/Les-Sherpas/overlord-archive/issues/673)) ([ca274bf](https://github.com/Les-Sherpas/overlord-archive/commit/ca274bf43bc856e1848f368e37296768298279ff))
 
 
 ### Bug Fixes
 
-* **settings:** lead.do-skill's note no longer asks for the lead guard off ([#675](https://github.com/spare-cycles/overlord/issues/675)) ([05b5559](https://github.com/spare-cycles/overlord/commit/05b55592afd4472389f7d5250f238861c4cdd351))
+* **settings:** lead.do-skill's note no longer asks for the lead guard off ([#675](https://github.com/Les-Sherpas/overlord-archive/issues/675)) ([05b5559](https://github.com/Les-Sherpas/overlord-archive/commit/05b55592afd4472389f7d5250f238861c4cdd351))
 
-## [1.4.0](https://github.com/spare-cycles/overlord/compare/v1.3.0...v1.4.0) (2026-11-29)
-
-
-### Features
-
-* **web:** merge queue as a table with a docked row panel; phone sheets for every menu and select ([#671](https://github.com/spare-cycles/overlord/issues/671)) ([a6da5b1](https://github.com/spare-cycles/overlord/commit/a6da5b14560309fc42216c0a06c5c51c3a309132))
-
-## [1.3.0](https://github.com/spare-cycles/overlord/compare/v1.2.0...v1.3.0) (2026-11-29)
+## [1.4.0](https://github.com/Les-Sherpas/overlord-archive/compare/v1.3.0...v1.4.0) (2026-11-29)
 
 
 ### Features
 
-* remove the AWS and GCP features ([#666](https://github.com/spare-cycles/overlord/issues/666)) ([d55fd87](https://github.com/spare-cycles/overlord/commit/d55fd87853621b0cba7253407f8cb851971fd848))
-* **web:** a real empty state for list pages, with Clear filters when a view hides every row ([#665](https://github.com/spare-cycles/overlord/issues/665)) ([923b679](https://github.com/spare-cycles/overlord/commit/923b679e5c3665165465537437ac64432c849b8e))
-* **web:** the lead's status is a dot on the chat button's icon, not a line under it ([#669](https://github.com/spare-cycles/overlord/issues/669)) ([c3fbe1a](https://github.com/spare-cycles/overlord/commit/c3fbe1a9dc030d4334d5fdf334a3d721c5b4b132))
+* **web:** merge queue as a table with a docked row panel; phone sheets for every menu and select ([#671](https://github.com/Les-Sherpas/overlord-archive/issues/671)) ([a6da5b1](https://github.com/Les-Sherpas/overlord-archive/commit/a6da5b14560309fc42216c0a06c5c51c3a309132))
+
+## [1.3.0](https://github.com/Les-Sherpas/overlord-archive/compare/v1.2.0...v1.3.0) (2026-11-29)
+
+
+### Features
+
+* remove the AWS and GCP features ([#666](https://github.com/Les-Sherpas/overlord-archive/issues/666)) ([d55fd87](https://github.com/Les-Sherpas/overlord-archive/commit/d55fd87853621b0cba7253407f8cb851971fd848))
+* **web:** a real empty state for list pages, with Clear filters when a view hides every row ([#665](https://github.com/Les-Sherpas/overlord-archive/issues/665)) ([923b679](https://github.com/Les-Sherpas/overlord-archive/commit/923b679e5c3665165465537437ac64432c849b8e))
+* **web:** the lead's status is a dot on the chat button's icon, not a line under it ([#669](https://github.com/Les-Sherpas/overlord-archive/issues/669)) ([c3fbe1a](https://github.com/Les-Sherpas/overlord-archive/commit/c3fbe1a9dc030d4334d5fdf334a3d721c5b4b132))
 
 
 ### Bug Fixes
 
-* **daemon:** a restart releases its dead run's job claims at once ([#668](https://github.com/spare-cycles/overlord/issues/668)) ([30b1b3a](https://github.com/spare-cycles/overlord/commit/30b1b3ac19d50a564502b7e3a1a63196ffb77cd8))
-* **web:** the list pages' empty state fills the area, centred, with no dashed card ([#670](https://github.com/spare-cycles/overlord/issues/670)) ([f864187](https://github.com/spare-cycles/overlord/commit/f864187e18226fe7fd2e09ce7e7cd9c944a2efe1))
+* **daemon:** a restart releases its dead run's job claims at once ([#668](https://github.com/Les-Sherpas/overlord-archive/issues/668)) ([30b1b3a](https://github.com/Les-Sherpas/overlord-archive/commit/30b1b3ac19d50a564502b7e3a1a63196ffb77cd8))
+* **web:** the list pages' empty state fills the area, centred, with no dashed card ([#670](https://github.com/Les-Sherpas/overlord-archive/issues/670)) ([f864187](https://github.com/Les-Sherpas/overlord-archive/commit/f864187e18226fe7fd2e09ce7e7cd9c944a2efe1))
 
-## [1.2.0](https://github.com/spare-cycles/overlord/compare/v1.1.0...v1.2.0) (2026-11-29)
-
-
-### Features
-
-* **web:** the rail's logo zone is back above the chat with the lead ([#662](https://github.com/spare-cycles/overlord/issues/662)) ([da14069](https://github.com/spare-cycles/overlord/commit/da140691aa40fb3909ecde746053f6bf5e3c7a7b))
-
-## [1.1.0](https://github.com/spare-cycles/overlord/compare/v1.0.1...v1.1.0) (2026-11-29)
+## [1.2.0](https://github.com/Les-Sherpas/overlord-archive/compare/v1.1.0...v1.2.0) (2026-11-29)
 
 
 ### Features
 
-* **upgrade:** Check now in the upgrade dialog; the dialog closes once an upgrade starts ([#659](https://github.com/spare-cycles/overlord/issues/659)) ([9d1579c](https://github.com/spare-cycles/overlord/commit/9d1579c1fb21f55b83b0332945914a743516cda9))
+* **web:** the rail's logo zone is back above the chat with the lead ([#662](https://github.com/Les-Sherpas/overlord-archive/issues/662)) ([da14069](https://github.com/Les-Sherpas/overlord-archive/commit/da140691aa40fb3909ecde746053f6bf5e3c7a7b))
 
-## [1.0.1](https://github.com/spare-cycles/overlord/compare/v1.0.0...v1.0.1) (2026-11-29)
+## [1.1.0](https://github.com/Les-Sherpas/overlord-archive/compare/v1.0.1...v1.1.0) (2026-11-29)
+
+
+### Features
+
+* **upgrade:** Check now in the upgrade dialog; the dialog closes once an upgrade starts ([#659](https://github.com/Les-Sherpas/overlord-archive/issues/659)) ([9d1579c](https://github.com/Les-Sherpas/overlord-archive/commit/9d1579c1fb21f55b83b0332945914a743516cda9))
+
+## [1.0.1](https://github.com/Les-Sherpas/overlord-archive/compare/v1.0.0...v1.0.1) (2026-11-29)
 
 
 ### Bug Fixes
 
-* **release:** build the runtime on macos-15, macos-14 is retired ([#654](https://github.com/spare-cycles/overlord/issues/654)) ([a40e306](https://github.com/spare-cycles/overlord/commit/a40e3060a248bd3f507ac8257abec8d2d481ba93))
-* sanitize the whole repository (262 defects fixed on proof) ([#658](https://github.com/spare-cycles/overlord/issues/658)) ([86c46c4](https://github.com/spare-cycles/overlord/commit/86c46c420a655f7021dec71e767d9fce49836484))
-* **scout:** read a self-corrected answer, run a batch again when its answer is not a verdict ([#657](https://github.com/spare-cycles/overlord/issues/657)) ([11ca236](https://github.com/spare-cycles/overlord/commit/11ca23686736816de910befc03f111d89d9b9d23))
-* **settings:** resetting an agent's model gives it the workspace's again ([#656](https://github.com/spare-cycles/overlord/issues/656)) ([1fc8b3a](https://github.com/spare-cycles/overlord/commit/1fc8b3a7f424b049e1a7a93f8836389190f019ef))
+* **release:** build the runtime on macos-15, macos-14 is retired ([#654](https://github.com/Les-Sherpas/overlord-archive/issues/654)) ([a40e306](https://github.com/Les-Sherpas/overlord-archive/commit/a40e3060a248bd3f507ac8257abec8d2d481ba93))
+* sanitize the whole repository (262 defects fixed on proof) ([#658](https://github.com/Les-Sherpas/overlord-archive/issues/658)) ([86c46c4](https://github.com/Les-Sherpas/overlord-archive/commit/86c46c420a655f7021dec71e767d9fce49836484))
+* **scout:** read a self-corrected answer, run a batch again when its answer is not a verdict ([#657](https://github.com/Les-Sherpas/overlord-archive/issues/657)) ([11ca236](https://github.com/Les-Sherpas/overlord-archive/commit/11ca23686736816de910befc03f111d89d9b9d23))
+* **settings:** resetting an agent's model gives it the workspace's again ([#656](https://github.com/Les-Sherpas/overlord-archive/issues/656)) ([1fc8b3a](https://github.com/Les-Sherpas/overlord-archive/commit/1fc8b3a7f424b049e1a7a93f8836389190f019ef))
 
-## [1.0.0](https://github.com/spare-cycles/overlord/compare/v0.3.0...v1.0.0) (2026-11-29)
+## [1.0.0](https://github.com/Les-Sherpas/overlord-archive/compare/v0.3.0...v1.0.0) (2026-11-29)
 
 
 ### Features
 
-* **release:** release-please and a macOS arm64 runtime build attached to each GitHub Release ([#645](https://github.com/spare-cycles/overlord/issues/645)) ([f1e8cb5](https://github.com/spare-cycles/overlord/commit/f1e8cb5d896239c6c0ad4fd852a5d4c49345bdfd))
-* **upgrade:** install and upgrade only from GitHub Releases, no checkout ([#650](https://github.com/spare-cycles/overlord/issues/650)) ([72217c1](https://github.com/spare-cycles/overlord/commit/72217c1d39a2cfa76d38b53e3d272c8511831550))
-* **web:** OVERLORD_WEB_RP_ID is an overlordd.json setting ([#644](https://github.com/spare-cycles/overlord/issues/644)) ([b504aff](https://github.com/spare-cycles/overlord/commit/b504affb81291545e5a144bcf215a4ab4cf420be))
+* **release:** release-please and a macOS arm64 runtime build attached to each GitHub Release ([#645](https://github.com/Les-Sherpas/overlord-archive/issues/645)) ([f1e8cb5](https://github.com/Les-Sherpas/overlord-archive/commit/f1e8cb5d896239c6c0ad4fd852a5d4c49345bdfd))
+* **upgrade:** install and upgrade only from GitHub Releases, no checkout ([#650](https://github.com/Les-Sherpas/overlord-archive/issues/650)) ([72217c1](https://github.com/Les-Sherpas/overlord-archive/commit/72217c1d39a2cfa76d38b53e3d272c8511831550))
+* **web:** OVERLORD_WEB_RP_ID is an overlordd.json setting ([#644](https://github.com/Les-Sherpas/overlord-archive/issues/644)) ([b504aff](https://github.com/Les-Sherpas/overlord-archive/commit/b504affb81291545e5a144bcf215a4ab4cf420be))
 
 
 ### Bug Fixes
 
-* **model:** one-shot runs take any provider omp can run ([#647](https://github.com/spare-cycles/overlord/issues/647)) ([840954a](https://github.com/spare-cycles/overlord/commit/840954aff6d3bc3b25658b4b90b611c90e1ae793))
-* **release:** release-please bumps the workspace crates in Cargo.lock ([#652](https://github.com/spare-cycles/overlord/issues/652)) ([1c0b442](https://github.com/spare-cycles/overlord/commit/1c0b442c3485fdb0f0844313d82fb82da63e61a4))
-* **web:** settings rows share one fixed control column; the pane never scrolls sideways ([#648](https://github.com/spare-cycles/overlord/issues/648)) ([c7a88cd](https://github.com/spare-cycles/overlord/commit/c7a88cd50dc7931fbbf0d880f503b4aa8339b1a2))
-* **web:** the merge chain's row keeps its width as its gate ends ([#649](https://github.com/spare-cycles/overlord/issues/649)) ([2fe695b](https://github.com/spare-cycles/overlord/commit/2fe695b191b993cd35fbbf335062ac6ee3893c6f))
+* **model:** one-shot runs take any provider omp can run ([#647](https://github.com/Les-Sherpas/overlord-archive/issues/647)) ([840954a](https://github.com/Les-Sherpas/overlord-archive/commit/840954aff6d3bc3b25658b4b90b611c90e1ae793))
+* **release:** release-please bumps the workspace crates in Cargo.lock ([#652](https://github.com/Les-Sherpas/overlord-archive/issues/652)) ([1c0b442](https://github.com/Les-Sherpas/overlord-archive/commit/1c0b442c3485fdb0f0844313d82fb82da63e61a4))
+* **web:** settings rows share one fixed control column; the pane never scrolls sideways ([#648](https://github.com/Les-Sherpas/overlord-archive/issues/648)) ([c7a88cd](https://github.com/Les-Sherpas/overlord-archive/commit/c7a88cd50dc7931fbbf0d880f503b4aa8339b1a2))
+* **web:** the merge chain's row keeps its width as its gate ends ([#649](https://github.com/Les-Sherpas/overlord-archive/issues/649)) ([2fe695b](https://github.com/Les-Sherpas/overlord-archive/commit/2fe695b191b993cd35fbbf335062ac6ee3893c6f))
