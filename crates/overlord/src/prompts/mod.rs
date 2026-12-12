@@ -635,6 +635,20 @@ mod tests {
     }
 
     #[test]
+    fn no_shipped_template_sends_scratch_files_to_a_fixed_tmp_path() {
+        let scratch_rule_warning = "never a fixed `/tmp/...` path";
+        for def in templates() {
+            assert!(
+                !def.default
+                    .replace(scratch_rule_warning, "")
+                    .contains("/tmp"),
+                "the {} default names a fixed /tmp path; scratch files go under `$TMPDIR` (common rule `scratch`)",
+                def.id
+            );
+        }
+    }
+
+    #[test]
     fn a_value_that_looks_like_a_placeholder_is_written_as_it_is_never_expanded() {
         let tricky = "{{ NOW }} {% if PREVIOUS %}x{% endif %} {# c #} ${HOME}";
         for def in templates().filter(|d| !d.words) {
