@@ -42,9 +42,14 @@ export function marketplaceProvides(
   if (fromHere > 0) {
     said.push(counted(fromHere, "skill", "skills"));
   }
-  const servers = [...new Set(installed.flatMap((p) => p.installed?.mcp_servers ?? []))].sort();
-  if (servers.length > 0) {
-    said.push(`${counted(servers.length, "MCP server", "MCP servers")} (${servers.join(", ")})`);
+  const on = new Set(installed.filter((p) => p.enabled).flatMap((p) => p.mcp_servers));
+  const off = new Set(
+    installed.flatMap((p) => (p.enabled ? [] : p.mcp_servers)).filter((s) => !on.has(s)),
+  );
+  const servers = (names: ReadonlySet<string>, state: string) =>
+    `${counted(names.size, "MCP server", "MCP servers")}${state} (${[...names].sort().join(", ")})`;
+  if (on.size > 0) {
+    said.push(servers(on, ""));
   }
   if (off.size > 0) {
     said.push(servers(off, " off"));
