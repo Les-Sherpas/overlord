@@ -832,23 +832,82 @@ async fn a_roles_generated_texts_are_listed_in_reading_order_and_read_only() {
     assert_eq!(a.get("/parts/worker").await["part"]["revision"], json!(0));
 
     let off = a
+        .call(
+            Method::PUT,
+            "/roles/worker/stack",
+            Some(json!({
+                "includes": [
+                    { "part": "common" },
+                    { "part": "merge" },
+                    { "part": "worker", "disabledRules": ["peers"] },
+                ],
+                "confirm": { "revision": 0, "roles": ["worker"] },
+            })),
+        )
+        .await;
+    assert_eq!(off.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", off.text);
+    assert!(
+        off.error().contains(
+            "rule `peers` of part `worker` holds overlord's generated peers text: the worker stack cannot switch it off"
+        ),
+        "{}",
+        off.error()
+    );
+}
+
+/// A worker stack that switched the peers rule off before it became read-only stays as it is: the worker's other rules
+/// and its stack are still edited, and only a new switch-off is refused.
+#[tokio::test]
+async fn a_stack_saved_with_peers_off_keeps_working_and_only_a_new_switch_off_is_refused() {
+    let a = api();
+    let saved = json!([
+        { "part": "common", "disabledRules": [] },
+        { "part": "merge", "disabledRules": [] },
+        { "part": "worker", "disabledRules": ["peers"] },
+    ]);
+    a.f.open_db()
+        .conn()
+        .execute(
+            "INSERT INTO role_stacks (workspace, role, includes, set_ts) VALUES (?, 'worker', ?, ?)",
+            rusqlite::params![KEY, saved.to_string(), T0],
+        )
+        .unwrap();
+    assert!(!a.assembly("worker").await.contains("<rule id=\"peers\">"));
+    let rule = a
+        .ok(
+            Method::PUT,
+            "/parts/worker/rules/speed-over-history",
+            Some(json!({ "text": "Only {{ MAIN }} merges.", "confirm": { "revision": 0, "roles": ["worker"] } })),
+        )
+        .await;
+    assert_eq!(rule["revision"], json!(1));
+    let mut kept = saved.clone();
+    kept[1]["disabledRules"] = json!(["slot-roles"]);
+    let confirm = a
         .ok(
             Method::POST,
             "/roles/worker/stack/preview",
-            Some(json!({ "includes": [
-                { "part": "common" },
-                { "part": "merge" },
-                { "part": "worker", "disabledRules": ["peers"] },
-            ] })),
+            Some(json!({ "includes": kept })),
+        )
+        .await["confirm"]
+        .clone();
+    a.ok(
+        Method::PUT,
+        "/roles/worker/stack",
+        Some(json!({ "includes": kept, "confirm": confirm })),
+    )
+    .await;
+    let shipped = json!([{ "part": "common" }, { "part": "merge" }, { "part": "worker" }]);
+    let reset = a
+        .ok(
+            Method::POST,
+            "/roles/worker/stack/preview",
+            Some(json!({ "includes": shipped })),
         )
         .await;
-    assert!(
-        off["problems"].as_array().unwrap().iter().any(|p| p["detail"]
-            .as_str()
-            .unwrap()
-            .contains("rule `peers` of part `worker` holds overlord's generated peers text: no role switches it off")),
-        "{}",
-        off["problems"]
+    assert_eq!(
+        reset["roles"][0]["ruleDiff"]["added"],
+        json!(["peers", "slot-roles"])
     );
 }
 

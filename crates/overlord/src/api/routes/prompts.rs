@@ -578,7 +578,12 @@ fn role_v1(
         });
     }
     let (stack_edited, shipped_stack_moved) = stack_state(db, key, role)?;
-    let a = assembly(db, key, role);
+    // A prompt that does not render (a refusal) is the role's to say; any other failure is the request's.
+    let (a, prompt_error) = match assembly(db, key, role) {
+        Ok(a) => (Some(a), None),
+        Err(e @ Error::Refused { .. }) => (None, Some(e.message().to_owned())),
+        Err(e) => return Err(e),
+    };
     Ok(schema::RoleV1 {
         role,
         word: word(&vocab, role.term(), Say::ONE),
@@ -592,8 +597,8 @@ fn role_v1(
             .filter(|s| role_of(s.main, s.profile) == role)
             .map(|s| s.name)
             .collect(),
-        generated: generated_layers(server, a.as_ref().ok()),
-        prompt_error: a.err().map(|e| e.message().to_owned()),
+        generated: generated_layers(server, a.as_ref()),
+        prompt_error,
     })
 }
 
@@ -623,7 +628,7 @@ fn blast_v1(b: BlastRadius) -> schema::BlastRadiusV1 {
             .problems
             .into_iter()
             .map(|p| schema::ProblemV1 {
-                kind: match p.kind {
+                kind: match p.kind() {
                     ProblemKind::PlaceholderMissing => schema::ProblemKindV1::PlaceholderMissing,
                     ProblemKind::IdCollision => schema::ProblemKindV1::IdCollision,
                     ProblemKind::DanglingRef => schema::ProblemKindV1::DanglingRef,

@@ -47,8 +47,9 @@ pub fn rule_places_peers(rule: &Rule) -> bool {
 /// one), and the refusal naming it.
 pub type PeersTouch = (String, String);
 
-/// What `layer`, the workspace's over `part`, does to overlord's peers text: a row over the shipped rule placing it
-/// (any edit of it, switching it off included), and a workspace text placing it (a rule's text or example, a block).
+/// What `layer`, the workspace's over `part`, does to overlord's peers text: a row editing the shipped rule placing it
+/// (its text, examples, flag, or switching it off; moving it is no touch), and a workspace text placing it (a rule's
+/// text or example, a block).
 pub fn peers_touches(part: &str, layer: &Layer) -> Result<BTreeSet<PeersTouch>, Error> {
     let shipped = match repo_part(part) {
         Some(p) if p.kind == Kind::Ruled => p.shipped_doc()?.rules,
@@ -56,11 +57,10 @@ pub fn peers_touches(part: &str, layer: &Layer) -> Result<BTreeSet<PeersTouch>, 
     };
     let mut out = BTreeSet::new();
     for r in &layer.rules {
-        let held = format!(
-            "rule {:?}",
-            (&r.id, &r.text, &r.examples, r.active, r.when, &r.place)
-        );
-        if shipped.iter().any(|s| s.id == r.id && rule_places_peers(s)) {
+        // A rule's place is not its text: a row that only moves the peers rule changes nothing it says.
+        let held = format!("rule {:?}", (&r.id, &r.text, &r.examples, r.active, r.when));
+        let edits_text = r.text.is_some() || r.examples.is_some() || !r.active || r.when.is_some();
+        if edits_text && shipped.iter().any(|s| s.id == r.id && rule_places_peers(s)) {
             out.insert((
                 held.clone(),
                 format!(
@@ -278,7 +278,8 @@ pub fn forked_from(db: &Db, key: &str, id: &str) -> Result<Option<(String, i64)>
     })
 }
 
-/// Whether `id` names a part, shipped or made by workspace `key`, deleted or not: an id a new part cannot take.
+/// Whether `id` names a part, shipped or made by workspace `key` and not deleted: an id a new part cannot take. A
+/// deleted part frees its id ([`insert_part`]).
 pub fn part_id_taken(db: &Db, key: &str, id: &str) -> Result<bool, Error> {
     if DEFS.iter().any(|d| d.id == id) {
         return Ok(true);
@@ -286,7 +287,7 @@ pub fn part_id_taken(db: &Db, key: &str, id: &str) -> Result<bool, Error> {
     Ok(db
         .conn()
         .query_row(
-            "SELECT 1 FROM parts WHERE workspace=? AND id=?",
+            "SELECT 1 FROM parts WHERE workspace=? AND id=? AND deleted_ts IS NULL",
             [key, id],
             |_| Ok(()),
         )
@@ -305,31 +306,50 @@ pub struct NewPartRow<'a> {
     pub now: f64,
 }
 
-/// Record a part of workspace `key`'s own. Unchecked: the caller refused a taken id.
+/// Record a part of workspace `key`'s own, in place of a deleted part of the same id: that part's revisions go with
+/// it, so the new part's history starts at its own first save. Unchecked: the caller refused a taken id.
 pub fn insert_part(db: &Db, key: &str, p: &NewPartRow<'_>) -> Result<(), Error> {
     let (scope, role) = match p.scope {
         Scope::Shared => ("shared", None),
         Scope::Local(role) => ("local", Some(role.name())),
     };
-    db.conn().execute(
-        "INSERT INTO parts (workspace, id, title, scope, role, kind, forked_from, forked_rev, created_ts)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        params![
-            key,
-            p.id,
-            p.title,
-            scope,
-            role,
-            p.kind.name(),
-            p.forked_from.map(|(from, _)| from),
-            p.forked_from.map(|(_, rev)| rev),
-            p.now
-        ],
-    )?;
-    Ok(())
+    db.atomically(|| -> Result<(), Error> {
+        let c = db.conn();
+        let replaced = c.execute(
+            "DELETE FROM parts WHERE workspace=? AND id=? AND deleted_ts IS NOT NULL",
+            [key, p.id],
+        )?;
+        if replaced > 0 {
+            c.execute(
+                "DELETE FROM part_revisions WHERE workspace=? AND part=?",
+                [key, p.id],
+            )?;
+            c.execute(
+                "UPDATE parts SET forked_from=NULL, forked_rev=NULL WHERE workspace=? AND forked_from=?",
+                [key, p.id],
+            )?;
+        }
+        c.execute(
+            "INSERT INTO parts (workspace, id, title, scope, role, kind, forked_from, forked_rev, created_ts)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                key,
+                p.id,
+                p.title,
+                scope,
+                role,
+                p.kind.name(),
+                p.forked_from.map(|(from, _)| from),
+                p.forked_from.map(|(_, rev)| rev),
+                p.now
+            ],
+        )?;
+        Ok(())
+    })
 }
 
-/// Delete workspace `key`'s part `id`: its row marked deleted, its layer dropped, its revisions kept.
+/// Delete workspace `key`'s part `id`: its row marked deleted, its layer dropped, its revisions kept until a new part
+/// takes its id.
 pub fn delete_part(db: &Db, key: &str, id: &str, now: f64) -> Result<(), Error> {
     db.atomically(|| -> Result<(), Error> {
         let c = db.conn();
@@ -738,8 +758,8 @@ mod tests {
     use overlord_db::{Db, testdb};
 
     use super::{
-        Kind, Scope, base_moved, effective_doc, layer_for, load_layer, part, places_peers,
-        prose_layer_for, repo_part, repo_parts, revisions, save_layer,
+        Kind, Scope, base_moved, effective_doc, layer_for, load_layer, part, peers_touches,
+        places_peers, prose_layer_for, repo_part, repo_parts, revisions, save_layer,
     };
     use crate::profile::Profile;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
@@ -752,6 +772,39 @@ mod tests {
         init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
         init_workspace(&db, "/other", "Other", T0, &WorkspaceFields::default()).unwrap();
         db
+    }
+
+    /// A row over the shipped peers rule touches its text only when it edits it: moving it is no touch, switching it
+    /// off or rewording it is.
+    #[test]
+    fn moving_the_peers_rule_does_not_touch_its_text() {
+        let row = |active: bool, text: Option<&str>| overlord_core::prompt_layer::RuleLayer {
+            id: "peers".to_owned(),
+            origin: Origin::Repo,
+            text: text.map(str::to_owned),
+            active,
+            examples: None,
+            when: None,
+            place: Place::After("ticket".to_owned()),
+            base_after: None,
+            base_hash: None,
+            told_hash: None,
+            set_ts: T0,
+        };
+        let touches = |r| {
+            peers_touches(
+                "worker",
+                &Layer {
+                    rules: vec![r],
+                    ..Layer::default()
+                },
+            )
+            .unwrap()
+            .len()
+        };
+        assert_eq!(touches(row(true, None)), 0);
+        assert_eq!(touches(row(false, None)), 1);
+        assert_eq!(touches(row(true, Some("{{ PEERS_START }} Edited."))), 2);
     }
 
     /// The peers text is overlord's wherever a template places it, and only there: a mention quoted on purpose or the

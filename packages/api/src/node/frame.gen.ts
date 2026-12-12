@@ -484,8 +484,8 @@ export interface SessionStatus {
    */
   composer_predictions?: boolean;
   /**
-   * Why the session host stopped restarting its agent: it died at start too many times in a row. `None` while it
-   * runs or may still restart, and from a session host older than the field. A start clears it.
+   * Why the session host stopped restarting its agent: it died too many times in a row, never ready for a minute.
+   * `None` while it runs or may still restart, and from a session host older than the field. A start clears it.
    */
   failed?: string | null;
 }

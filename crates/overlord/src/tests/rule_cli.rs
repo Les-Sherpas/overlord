@@ -783,6 +783,31 @@ fn set_refuses_the_peers_rule_and_a_new_rule_placing_its_text() {
     assert_eq!(row["amended"], json!(false));
 }
 
+/// A worker stack that switched the peers rule off before it became read-only does not stop `rule set` on the worker's
+/// other rules.
+#[test]
+fn set_still_amends_a_rule_of_a_stack_saved_with_peers_off() {
+    let c = Cli::new();
+    let saved = json!([
+        { "part": "common", "disabledRules": [] },
+        { "part": "merge", "disabledRules": [] },
+        { "part": "worker", "disabledRules": ["peers"] },
+    ]);
+    open_db(&c.world)
+        .conn()
+        .execute(
+            "INSERT INTO role_stacks (workspace, role, includes, set_ts) VALUES (?, 'worker', ?, 0)",
+            rusqlite::params![KEY, saved.to_string()],
+        )
+        .unwrap();
+    let set = c.run(
+        MAIN,
+        "set",
+        &["--id", "merge", "--text", "Only the lead merges."],
+    );
+    assert_eq!(set.code, 0, "{} {}", set.out, set.err);
+}
+
 /// An edit of the brief prompt reaches every session's brief at the next rebrief, with the rules' notice; a revert gives
 /// the shipped rules back. The shipped template itself is never touched.
 #[tokio::test]
