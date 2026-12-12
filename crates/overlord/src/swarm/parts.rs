@@ -245,6 +245,10 @@ pub fn insert_part(db: &Db, key: &str, p: &NewPartRow<'_>) -> Result<(), Error> 
                 "DELETE FROM part_revisions WHERE workspace=? AND part=?",
                 [key, p.id],
             )?;
+            c.execute(
+                "UPDATE parts SET forked_from=NULL, forked_rev=NULL WHERE workspace=? AND forked_from=?",
+                [key, p.id],
+            )?;
         }
         c.execute(
             "INSERT INTO parts (workspace, id, title, scope, role, kind, forked_from, forked_rev, created_ts)

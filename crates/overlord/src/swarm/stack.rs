@@ -327,6 +327,24 @@ impl Problem {
     pub fn identity(&self) -> (Profile, &ProblemSubject) {
         (self.role, &self.subject)
     }
+
+    /// Whether this problem is no more than `before` was: the same one, or a collision of the same rule in the same
+    /// role among fewer of the parts that held it.
+    pub fn within(&self, before: &Problem) -> bool {
+        if self.role != before.role {
+            return false;
+        }
+        match (&self.subject, &before.subject) {
+            (
+                ProblemSubject::IdCollision { rule, parts },
+                ProblemSubject::IdCollision {
+                    rule: was_rule,
+                    parts: was_parts,
+                },
+            ) => rule == was_rule && parts.is_subset(was_parts),
+            (now, was) => now == was,
+        }
+    }
 }
 
 /// A rule cited by id in a prompt's text: ``rule `gate` ``.

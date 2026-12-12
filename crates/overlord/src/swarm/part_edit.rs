@@ -774,13 +774,13 @@ fn all_problems(db: &Db, key: &str) -> Result<Vec<Problem>, Error> {
     Ok(out)
 }
 
-/// The problems of `after` whose identity none of `before` has, once each, in `after`'s order: what a write brought,
-/// however it moved the problems the stacks already had.
+/// The problems of `after` that none of `before` covers ([`Problem::within`]), once each, in `after`'s order: what a
+/// write brought, however it moved or shrank the problems the stacks already had.
 fn brought(before: &[Problem], after: Vec<Problem>) -> Vec<Problem> {
-    let had: BTreeSet<_> = before.iter().map(Problem::identity).collect();
     let mut out: Vec<Problem> = Vec::new();
     for p in after {
-        if !had.contains(&p.identity()) && !out.iter().any(|o| o.identity() == p.identity()) {
+        if !before.iter().any(|b| p.within(b)) && !out.iter().any(|o| o.identity() == p.identity())
+        {
             out.push(p);
         }
     }
@@ -1078,7 +1078,7 @@ mod tests {
     use crate::profile::Profile;
     use crate::store::sessions::{NewSession, add_session};
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
-    use crate::swarm::parts::{Kind, load_layer, repo_part, revisions, rule_views};
+    use crate::swarm::parts::{Kind, forked_from, load_layer, repo_part, revisions, rule_views};
     use crate::swarm::rule_store::{SetRule, set_rule};
     use crate::swarm::stack::{Include, ProblemKind, role_stack, save_stack};
 
@@ -1454,11 +1454,11 @@ mod tests {
     }
 
     /// Parts whose rules already collide may swap places: the collision is the same problem in other words. A third
-    /// part giving the id is a new one.
+    /// part giving the id is a new one; one of three holders giving the id up is not.
     #[test]
-    fn parts_that_already_collide_reorder_but_a_third_holder_is_refused() {
+    fn parts_that_already_collide_reorder_and_shrink_but_a_new_holder_is_refused() {
         let db = world();
-        for id in ["alpha", "beta"] {
+        for id in ["alpha", "beta", "gamma"] {
             let new = NewPart {
                 id: id.into(),
                 title: id.into(),
@@ -1469,13 +1469,13 @@ mod tests {
             run(&db, id, &house_rule()).unwrap();
         }
         let shipped = role_stack(&db, KEY, Profile::Worker).unwrap();
-        let with = |order: [&str; 2]| {
+        let with = |order: &[&str]| {
             let mut s = shipped.clone();
-            for (i, id) in order.into_iter().enumerate() {
+            for (i, id) in order.iter().enumerate() {
                 s.insert(
                     2 + i,
                     Include {
-                        part: id.into(),
+                        part: (*id).into(),
                         disabled_rules: Vec::new(),
                     },
                 );
@@ -1486,7 +1486,7 @@ mod tests {
             &db,
             KEY,
             Profile::Worker,
-            Some(&with(["alpha", "beta"])),
+            Some(&with(&["alpha", "beta"])),
             "test",
             T0,
         )
@@ -1496,7 +1496,7 @@ mod tests {
             &db,
             KEY,
             Profile::Worker,
-            Some(&with(["beta", "alpha"])),
+            Some(&with(&["beta", "alpha"])),
             &confirm,
             &BY,
         )
@@ -1506,5 +1506,67 @@ mod tests {
             third.starts_with("rule `house` is in part `merge` and in part `beta`"),
             "{third}"
         );
+        save_stack(
+            &db,
+            KEY,
+            Profile::Worker,
+            Some(&with(&["alpha", "beta", "gamma"])),
+            "test",
+            T0,
+        )
+        .unwrap();
+        run(
+            &db,
+            "gamma",
+            &PartOp::DeleteRule {
+                rule: "house".into(),
+            },
+        )
+        .unwrap();
+        let confirm = stack_confirm(&db, KEY, Profile::Worker).unwrap();
+        run_stack_op(
+            &db,
+            KEY,
+            Profile::Worker,
+            Some(&with(&["alpha", "gamma"])),
+            &confirm,
+            &BY,
+        )
+        .unwrap();
+    }
+
+    /// A part made with a deleted part's id is a new part: the forks of the deleted one are forks of nothing.
+    #[test]
+    fn a_part_made_with_a_deleted_parts_id_is_no_source_of_its_forks() {
+        let db = world();
+        let new = NewPart {
+            id: "house".into(),
+            title: "House".into(),
+            kind: Kind::Ruled,
+            roles: vec![(Profile::Worker, 3)],
+        };
+        create_part(&db, KEY, &new, &BY).unwrap();
+        run(&db, "house", &house_rule()).unwrap();
+        let fork = PartOp::Fork {
+            role: Profile::Worker,
+        };
+        let confirm = part_confirm(&db, KEY, "house").unwrap();
+        run_part_op(&db, KEY, "house", &fork, &confirm, &BY).unwrap();
+        assert_eq!(
+            forked_from(&db, KEY, "house-worker").unwrap(),
+            Some(("house".to_owned(), 1))
+        );
+        run(&db, "house", &PartOp::Delete).unwrap();
+        create_part(
+            &db,
+            KEY,
+            &NewPart {
+                roles: Vec::new(),
+                ..new
+            },
+            &BY,
+        )
+        .unwrap();
+        assert_eq!(forked_from(&db, KEY, "house-worker").unwrap(), None);
     }
 }
