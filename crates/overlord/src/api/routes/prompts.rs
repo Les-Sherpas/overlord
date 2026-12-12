@@ -578,10 +578,11 @@ fn role_v1(
         });
     }
     let (stack_edited, shipped_stack_moved) = stack_state(db, key, role)?;
-    // A prompt that does not render (a refusal) is the role's to say; any other failure is the request's.
+    // A prompt that does not render (any refusal: a template, a part gone) is the role's to say; an internal failure is
+    // the request's.
     let (a, prompt_error) = match assembly(db, key, role) {
         Ok(a) => (Some(a), None),
-        Err(e @ Error::Refused { .. }) => (None, Some(e.message().to_owned())),
+        Err(e) if e.is_refusal() => (None, Some(e.message().to_owned())),
         Err(e) => return Err(e),
     };
     Ok(schema::RoleV1 {

@@ -853,6 +853,29 @@ async fn a_roles_generated_texts_are_listed_in_reading_order_and_read_only() {
         "{}",
         off.error()
     );
+    let dropped = a
+        .call(
+            Method::PUT,
+            "/roles/worker/stack",
+            Some(json!({
+                "includes": [{ "part": "common" }, { "part": "merge" }],
+                "confirm": { "revision": 0, "roles": ["worker"] },
+            })),
+        )
+        .await;
+    assert_eq!(
+        dropped.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        dropped.text
+    );
+    assert!(
+        dropped
+            .error()
+            .contains("rule `peers` of part `worker` holds overlord's generated peers text"),
+        "{}",
+        dropped.error()
+    );
 }
 
 /// A worker stack that switched the peers rule off before it became read-only stays as it is: the worker's other rules

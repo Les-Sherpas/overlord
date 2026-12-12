@@ -47,9 +47,10 @@ pub fn rule_places_peers(rule: &Rule) -> bool {
 /// one), and the refusal naming it.
 pub type PeersTouch = (String, String);
 
-/// What `layer`, the workspace's over `part`, does to overlord's peers text: a row editing the shipped rule placing it
-/// (its text, examples, flag, or switching it off; moving it is no touch), and a workspace text placing it (a rule's
-/// text or example, a block).
+/// What `layer`, the workspace's over `part`, does to overlord's peers text, one touch per field: each edit a row
+/// makes to the shipped rule placing it (its text, its examples, its flag, switching it off; moving it is none), and
+/// each workspace text placing it (a rule's text or examples, a block). Per field, so an edit put back (a `rule clear`
+/// dropping the text of an edit that also set examples) only removes a touch.
 pub fn peers_touches(part: &str, layer: &Layer) -> Result<BTreeSet<PeersTouch>, Error> {
     let shipped = match repo_part(part) {
         Some(p) if p.kind == Kind::Ruled => p.shipped_doc()?.rules,
@@ -57,30 +58,36 @@ pub fn peers_touches(part: &str, layer: &Layer) -> Result<BTreeSet<PeersTouch>, 
     };
     let mut out = BTreeSet::new();
     for r in &layer.rules {
-        // A rule's place is not its text: a row that only moves the peers rule changes nothing it says.
-        let held = format!("rule {:?}", (&r.id, &r.text, &r.examples, r.active, r.when));
-        let edits_text = r.text.is_some() || r.examples.is_some() || !r.active || r.when.is_some();
-        if edits_text && shipped.iter().any(|s| s.id == r.id && rule_places_peers(s)) {
-            out.insert((
-                held.clone(),
-                format!(
-                    "rule `{}` of part `{part}` holds overlord's generated peers text: it is read-only (delete drops \
-                     a workspace edit of it)",
-                    r.id
-                ),
-            ));
+        let id = &r.id;
+        if shipped.iter().any(|s| s.id == *id && rule_places_peers(s)) {
+            let held = format!(
+                "rule `{id}` of part `{part}` holds overlord's generated peers text: it is read-only (delete drops a \
+                 workspace edit of it)"
+            );
+            let edits = [
+                r.text.as_ref().map(|t| format!("rule {id} text {t:?}")),
+                r.examples
+                    .as_ref()
+                    .map(|e| format!("rule {id} examples {e:?}")),
+                (!r.active).then(|| format!("rule {id} off")),
+                r.when.map(|w| format!("rule {id} when {w:?}")),
+            ];
+            out.extend(edits.into_iter().flatten().map(|k| (k, held.clone())));
+            continue;
         }
-        if r.text.as_deref().is_some_and(places_peers)
-            || r.examples.iter().flatten().any(|e| places_peers(&e.text))
+        let placed = format!(
+            "rule `{id}` of part `{part}` would place {{{{ PEERS_START }}}}, overlord's generated peers text: only its \
+             shipped rule carries it"
+        );
+        if let Some(t) = r.text.as_ref().filter(|t| places_peers(t)) {
+            out.insert((format!("rule {id} text {t:?}"), placed.clone()));
+        }
+        if let Some(e) = r
+            .examples
+            .as_ref()
+            .filter(|e| e.iter().any(|e| places_peers(&e.text)))
         {
-            out.insert((
-                held,
-                format!(
-                    "rule `{}` of part `{part}` would place {{{{ PEERS_START }}}}, overlord's generated peers text: \
-                     only its shipped rule carries it",
-                    r.id
-                ),
-            ));
+            out.insert((format!("rule {id} examples {e:?}"), placed));
         }
     }
     for (name, block) in [
@@ -774,22 +781,24 @@ mod tests {
         db
     }
 
-    /// A row over the shipped peers rule touches its text only when it edits it: moving it is no touch, switching it
-    /// off or rewording it is.
+    /// A row over the shipped peers rule touches its text once per field it edits: moving it is no touch, and putting
+    /// one field back (`rule clear` dropping the text of an edit that also set examples) only removes a touch.
     #[test]
-    fn moving_the_peers_rule_does_not_touch_its_text() {
-        let row = |active: bool, text: Option<&str>| overlord_core::prompt_layer::RuleLayer {
-            id: "peers".to_owned(),
-            origin: Origin::Repo,
-            text: text.map(str::to_owned),
-            active,
-            examples: None,
-            when: None,
-            place: Place::After("ticket".to_owned()),
-            base_after: None,
-            base_hash: None,
-            told_hash: None,
-            set_ts: T0,
+    fn moving_the_peers_rule_does_not_touch_its_text_and_putting_a_field_back_removes_a_touch() {
+        let row = |active: bool, text: Option<&str>, examples: bool| {
+            overlord_core::prompt_layer::RuleLayer {
+                id: "peers".to_owned(),
+                origin: Origin::Repo,
+                text: text.map(str::to_owned),
+                active,
+                examples: examples.then(Vec::new),
+                when: None,
+                place: Place::After("ticket".to_owned()),
+                base_after: None,
+                base_hash: None,
+                told_hash: None,
+                set_ts: T0,
+            }
         };
         let touches = |r| {
             peers_touches(
@@ -800,11 +809,12 @@ mod tests {
                 },
             )
             .unwrap()
-            .len()
         };
-        assert_eq!(touches(row(true, None)), 0);
-        assert_eq!(touches(row(false, None)), 1);
-        assert_eq!(touches(row(true, Some("{{ PEERS_START }} Edited."))), 2);
+        assert!(touches(row(true, None, false)).is_empty());
+        assert_eq!(touches(row(false, None, false)).len(), 1);
+        let edited = touches(row(true, Some("{{ PEERS_START }} Edited."), true));
+        assert_eq!(edited.len(), 2);
+        assert!(touches(row(true, None, true)).is_subset(&edited));
     }
 
     /// The peers text is overlord's wherever a template places it, and only there: a mention quoted on purpose or the
