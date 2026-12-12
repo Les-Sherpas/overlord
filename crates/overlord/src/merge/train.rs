@@ -1188,6 +1188,62 @@ pub fn attach_in(
     Ok(false)
 }
 
+/// The open trains that follow `slot` to its new session (`slot.session`) when its ticket moved from `from`: the train
+/// whose own slot it is, else the train `from` declared on its base and has not attached, when `slot` is the one slot of
+/// `from` there that can become its pull request (no train carries it, and `from` keeps no other uncarried live slot
+/// on that base). A train the new session already declares on that base stays `from`'s: one declared train per driver
+/// per base. Returns the ids moved. Runs inside the caller's transaction, after the slot's own move.
+pub fn move_driver_in(
+    db: &Db,
+    key: &str,
+    from: &str,
+    slot: &Slot,
+    now: f64,
+) -> Result<Vec<i64>, Error> {
+    let to = slot.session.as_str();
+    let own = train_of_slot_no(db, key, slot.slot_no)?.filter(|t| t.state.is_open());
+    let train = match own {
+        Some(t) => Some(t),
+        None => match assembling_of(db, key, &slot.repo, &slot.base, from)? {
+            Some(t)
+                if t.slot_no.is_none()
+                    && carrying_slot(db, key, slot.slot_no)?.is_none()
+                    && !other_train_slot(db, key, from, slot)? =>
+            {
+                Some(t)
+            }
+            _ => None,
+        },
+    };
+    let Some(train) = train.filter(|t| t.driver != to) else {
+        return Ok(Vec::new());
+    };
+    let changed = db.conn().execute(
+        "UPDATE OR IGNORE merge_train SET driver=?1, updated_ts=?2 WHERE id=?3",
+        params![to, now, train.id],
+    )?;
+    Ok(if changed > 0 {
+        vec![train.id]
+    } else {
+        Vec::new()
+    })
+}
+
+/// Whether `from` holds another live slot on `slot`'s base that no train carries: one that could be the pull request
+/// of the train `from` declared there as well as `slot`.
+fn other_train_slot(db: &Db, key: &str, from: &str, slot: &Slot) -> Result<bool, Error> {
+    let n: i64 = db.conn().query_row(
+        "SELECT COUNT(*) FROM merge_slot s
+          WHERE s.workspace=?1 AND lower(s.repo)=lower(?2) AND s.base=?3 AND s.session=?4 AND s.slot_no<>?5
+            AND s.state IN ('ordered','preparing','ready','called','expired')
+            AND NOT EXISTS (SELECT 1 FROM merge_train_member m
+                             WHERE m.workspace=s.workspace AND m.slot_no=s.slot_no AND m.ended_ts IS NULL)",
+        params![key, slot.repo, slot.base, from, slot.slot_no],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
 /// What a declaration records: the base, the session that drives the train, the slots it carries (in the order the
 /// train merges them on), and an optional line on why. A slot may be only ordered: the train takes it before its pull
 /// request exists.

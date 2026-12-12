@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use super::{Ctx, Handler, Output, Registry, json};
 use crate::caller::{Caller, Gate, proven_spawned, require_main, require_main_or_user, sender_of};
+use crate::merge::slots::tell_slots_moved;
 use crate::rpc::supervisor::STOP_TIMEOUT;
 use crate::store::notes::{add_note, notes_of};
 use crate::store::sessions::main_name;
@@ -264,8 +265,15 @@ async fn assign(mut ctx: Ctx) -> Result<Output, Error> {
             &ctx.caller(),
         )?;
     }
-    let db = swarm.db();
-    json(tickets::assign(&db, &key, &slug, &session, ctx.now)?)
+    let assigned = tickets::assign(&swarm.db(), &key, &slug, &session, ctx.now)?;
+    tell_slots_moved(
+        &swarm.db,
+        swarm.notify.as_ref(),
+        &assigned.moved_slots,
+        None,
+    )
+    .await;
+    json(assigned.ticket)
 }
 
 /// The manual replace of a stalled session: the holder's agent stopped, the ticket and its worktree given to `--to`, whose start prompt names it.
