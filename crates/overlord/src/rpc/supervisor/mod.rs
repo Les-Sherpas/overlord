@@ -54,9 +54,9 @@ pub const RESTART_BASE: f64 = 1.0;
 pub const RESTART_MAX: f64 = 60.0;
 /// Seconds of uptime that reset the backoff.
 pub const STABLE_SECONDS: f64 = 60.0;
-/// Fast deaths in a row (each with no `STABLE_SECONDS` of uptime since the one before) after which a session is not
-/// restarted: after delays of 1, 2, 4, 8, 16, 32 and 60 s, about two minutes. Its status says why
-/// (`SessionStatus::failed`) until a start (`session_restart`, `set-model`) clears it.
+/// Fast deaths in a row (each with no `STABLE_SECONDS` ready since the one before; a launch that never got ready is
+/// one) after which a session is not restarted: after delays of 1, 2, 4, 8, 16, 32 and 60 s, about two minutes. Its
+/// status says why (`SessionStatus::failed`) until a start (`session_restart`, `set-model`) clears it.
 pub const RESTART_CAP: u32 = 8;
 /// How long a child's event ring and full event stream outlive its last watcher (plan decision 1).
 pub const WATCH_LINGER: Duration = Duration::from_secs(120);
@@ -1612,7 +1612,7 @@ impl Supervisor {
         entry.composer_predictions = false;
         if entry.attempts >= RESTART_CAP {
             let failed = format!(
-                "{why}, {} times in a row within {STABLE_SECONDS} s of its start",
+                "{why}, {} times in a row, never ready for {STABLE_SECONDS} s",
                 entry.attempts
             );
             entry.next_start_at = f64::INFINITY;

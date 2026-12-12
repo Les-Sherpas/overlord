@@ -16,7 +16,8 @@ use overlord_node_proto::session::{ContextUsage, ImageContent, StreamingBehavior
 use rustix::process::Signal;
 use serde_json::{Value, json};
 use support::{
-    AskAnswer, Asks, Fake, Logs, SESSION, T0, argvs, recorded, sleepers_above, spec, supervisor,
+    AskAnswer, Asks, FAKE_OMP, Fake, Logs, SESSION, T0, argvs, recorded, sleepers_above, spec,
+    supervisor,
 };
 
 fn clock() -> FakeClock {
@@ -264,7 +265,7 @@ async fn a_child_that_keeps_exiting_at_start_is_restarted_with_growing_delays_th
         exits.next().await;
         assert_eq!(argvs(&fake).len(), n + 2);
     }
-    let why = format!("exited 3, {RESTART_CAP} times in a row within 60 s of its start");
+    let why = format!("exited 3, {RESTART_CAP} times in a row, never ready for 60 s");
     assert!(
         logs.has(&format!("rpc: ProbeAgent failed: {why}; not restarted")),
         "{:?}",
@@ -293,6 +294,8 @@ async fn a_child_that_keeps_exiting_at_start_is_restarted_with_growing_delays_th
     );
 }
 
+/// A launch that fails has no uptime of its own: a session that ran a stable minute, then cannot even spawn, must not
+/// read that minute again on every failed spawn and be restarted every second forever.
 #[tokio::test]
 async fn a_start_with_nothing_to_restart_it_on_is_dropped_when_its_child_exits_before_ready() {
     let fake = Fake::new().with("FAKE_AGENT_EXIT_ON_START", "3");

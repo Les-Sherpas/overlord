@@ -534,7 +534,7 @@ async fn a_session_the_host_stopped_restarting_is_told_to_the_main_session_once(
     let fx = Fx::new();
     fx.session("Ann");
     fx.session("Bob");
-    let why = "exited 1, 8 times in a row within 60 s of its start";
+    let why = "exited 1, 8 times in a row, never ready for 60 s";
     fx.host.failed("Ann", Some(why));
     let mut pass = ReconcilePass::new(fx.exec());
     for t in [100.0, 160.0, 220.0] {
@@ -546,7 +546,7 @@ async fn a_session_the_host_stopped_restarting_is_told_to_the_main_session_once(
     assert_eq!(sent[0].0, "Lead");
     assert_eq!(
         head(&sent[0]),
-        "[session-liveness] Ann's agent keeps dying at start: not restarted"
+        "[session-liveness] Ann's agent keeps dying: not restarted"
     );
     assert!(body(&sent[0]).contains(why), "{}", body(&sent[0]));
     assert!(body(&sent[0]).contains("session_restart"));
@@ -561,6 +561,8 @@ async fn a_session_the_host_stopped_restarting_is_told_to_the_main_session_once(
     assert_eq!(fx.told.sent().len(), 2);
 }
 
+/// The main session cannot read its own failure: it is tried once, never retried nor logged every minute, and the
+/// panel's banner says it while it lasts, gone once the session runs again.
 #[tokio::test]
 async fn a_working_session_is_never_nudged_nor_stalled() {
     let fx = Fx::new();

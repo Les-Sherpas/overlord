@@ -156,11 +156,12 @@ async fn session_views(s: &Swarm, key: &str, now: f64) -> Result<SessionReads, E
         Option<String>,
         Option<f64>,
         bool,
+        bool,
     );
     let rows: Vec<SessionRow> = {
         let db = s.db();
         let mut stmt = db.conn().prepare(
-            "SELECT name, pane, session_file, home, last_activity_ts, profile IS 'worker' FROM sessions
+            "SELECT name, pane, session_file, home, last_activity_ts, profile IS 'worker', main IS 1 FROM sessions
               WHERE workspace=? AND retired_ts IS NULL",
         )?;
         stmt.query_map([key], |r| {
@@ -171,12 +172,13 @@ async fn session_views(s: &Swarm, key: &str, now: f64) -> Result<SessionReads, E
                 r.get(3)?,
                 r.get(4)?,
                 r.get(5)?,
+                r.get(6)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?
     };
     let mut reads = SessionReads::default();
-    for (name, pane_id, session, home, last_activity, worker) in rows {
+    for (name, pane_id, session, home, last_activity, worker, main) in rows {
         let pane = match pane_id.as_deref().filter(|p| !p.is_empty()) {
             Some(pane) => s.host.status(pane).await.ok().flatten(),
             None => None,
@@ -185,6 +187,7 @@ async fn session_views(s: &Swarm, key: &str, now: f64) -> Result<SessionReads, E
             reads.failed.push(FailedSession {
                 workspace: key.to_owned(),
                 session: name.clone(),
+                main,
                 why,
             });
         }
@@ -570,6 +573,8 @@ fn no_turn(s: &Row, view: Option<&SessionView>, now: f64) -> NoTurn {
 pub struct FailedSession {
     pub workspace: String,
     pub session: String,
+    /// It is its workspace's main session, which cannot take a notice of its own failure.
+    pub main: bool,
     /// The session host's reason (`SessionStatus::failed`).
     pub why: String,
 }
@@ -729,7 +734,7 @@ pub async fn reconcile_all(s: &Swarm, exec: &dyn Exec) -> Result<ReconcileOutcom
 
 /// Tell `f`'s main session its agent is not restarted any more; whether it was told.
 async fn tell_failed(s: &Swarm, f: &FailedSession) -> bool {
-    let subject = format!("{}'s agent keeps dying at start: not restarted", f.session);
+    let subject = format!("{}'s agent keeps dying: not restarted", f.session);
     let body = format!(
         "The session host stopped restarting **{}**: {}.\n\noverlordd's log holds its last stderr lines (`rpc: {} stderr:`). Fix the cause, then restart it with your tool `session_restart`.",
         f.session, f.why, f.session
@@ -754,9 +759,46 @@ async fn tell_failed(s: &Swarm, f: &FailedSession) -> bool {
     }
 }
 
+/// Seconds a failed main session's panel alert outlives the last pass that renewed it: three rounds, so an overlordd
+/// that stopped (and the session host's in-memory failed mark with it) does not leave it up.
+const MAIN_FAILED_TTL_SECONDS: u32 = 180;
+
+/// The host alert key of `workspace`'s failed main session: one per workspace, in the characters a key allows
+/// (`host_alerts::valid_key`) whatever the workspace's path.
+fn main_failed_key(workspace: &str) -> String {
+    let digest = crate::digest::sha256_hex(workspace.as_bytes());
+    format!("main-session-failed.{}", &digest[..16])
+}
+
+/// Raise or renew the panel's alert for `f`, a failed main session: the banner every panel draws says it, since the
+/// main session cannot read its own notice.
+fn show_main_failed(s: &Swarm, f: &FailedSession) -> Result<(), Error> {
+    let what = format!(
+        "{}, the main session of {}, is not restarted",
+        f.session, f.workspace
+    );
+    let why = format!(
+        "The session host stopped restarting it: {}. It takes no work and answers no messages. From the Terminal, \
+         overlord restart --model <model> starts it on a fresh session; overlordd's log holds its last stderr lines \
+         (rpc: {} stderr:).",
+        f.why, f.session
+    );
+    crate::store::host_alerts::put(
+        &s.db(),
+        &main_failed_key(&f.workspace),
+        &what,
+        &why,
+        Some(MAIN_FAILED_TTL_SECONDS),
+        s.now(),
+    )?;
+    Ok(())
+}
+
 /// The boot loop's `reconcile` pass: `git log` through `exec`. It tells the main session of each failed session once:
-/// `told` holds the ones told and still failed, so a session restarted and failed again is told again. It lives as long
-/// as overlordd, as the session host's failed mark does.
+/// `told` holds the ones told and still failed, so a session restarted and failed again is told again. A failed main
+/// session is tried once and counted told whatever the outcome, its failure on the panel's banner (a host alert renewed
+/// each pass, cleared once it runs again) rather than retried and logged every pass. `told` lives as long as overlordd,
+/// as the session host's failed mark does.
 #[derive(Debug, Clone)]
 pub struct ReconcilePass {
     exec: Arc<dyn Exec>,
@@ -778,7 +820,10 @@ impl Pass for ReconcilePass {
             let out = reconcile_all(s, self.exec.as_ref()).await?;
             self.told.retain(|f| out.failed.contains(f));
             for f in out.failed {
-                if !self.told.contains(&f) && tell_failed(s, &f).await {
+                if f.main {
+                    show_main_failed(s, &f)?;
+                }
+                if !self.told.contains(&f) && (tell_failed(s, &f).await || f.main) {
                     self.told.insert(f);
                 }
             }
