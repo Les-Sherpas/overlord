@@ -1,8 +1,9 @@
 /**
- * Settings → Plugins: omp's marketplaces, then every plugin they offer and every other plugin omp installed that
- * carries an Overlord block, each with one switch. On installs a plugin omp lacks (`omp plugin install`) or turns on one
- * it keeps off; off turns it off (`omp plugin disable`), which keeps it installed with its consent and settings: removing
- * it is its own action, confirmed. A dev folder is Overlord's reading of a folder: always on, nothing to install.
+ * Settings → Plugins: every plugin omp's marketplaces offer and every other plugin omp installed that carries an
+ * Overlord block, each with one switch. On installs a plugin omp lacks (`omp plugin install`) or turns on one it keeps
+ * off; off turns it off (`omp plugin disable`), which keeps it installed with its consent and settings: removing it is
+ * its own action, confirmed. A dev folder is Overlord's reading of a folder: always on, nothing to install. The
+ * marketplaces themselves are Settings → Marketplaces' (`./marketplaces`).
  */
 import { messageOf } from "@overlord/api/errors";
 import {
@@ -11,7 +12,6 @@ import {
   type PluginActionOutcome,
   type PluginView,
   pluginsQuery,
-  type TokenSecret,
   usePluginActions,
 } from "@overlord/api/plugins/query";
 import { useQuery } from "@tanstack/react-query";
@@ -182,9 +182,8 @@ export function outcomeText(outcome: PluginActionOutcome): string {
 }
 
 /**
- * The plugins page's state for `project`: the marketplaces and plugins as one list, the actions, and the failure or the
- * add's answer of the last one. `onInstalled` hears each install, for the view to open the consent of a plugin that
- * carries an Overlord block.
+ * The plugins page's state for `project`: the marketplaces' plugins as one list, the actions, and the failure of the last
+ * one. `onInstalled` hears each install, for the view to open the consent of a plugin that carries an Overlord block.
  */
 export function usePluginsPage(project: string, onInstalled: (id: string) => void) {
   const announce = useContext(Announce);
@@ -192,17 +191,12 @@ export function usePluginsPage(project: string, onInstalled: (id: string) => voi
   const marketplaces = useQuery(marketplacesQuery());
   const actions = usePluginActions(project);
   const [failure, setFailure] = useState<string | null>(null);
-  const [added, setAdded] = useState<string | null>(null);
   const run = async (action: () => Promise<PluginActionOutcome | undefined>): Promise<boolean> => {
     setFailure(null);
-    setAdded(null);
     try {
       const outcome = await action();
       if (outcome !== undefined) {
         announce(outcomeText(outcome));
-        if (outcome.kind === "marketplace_added" || outcome.kind === "marketplace_known") {
-          setAdded(outcomeText(outcome));
-        }
         if (outcome.kind === "installed" && outcome.overlord) {
           onInstalled(outcome.id);
         }
@@ -215,29 +209,12 @@ export function usePluginsPage(project: string, onInstalled: (id: string) => voi
   };
   const installed = plugins.data?.plugins ?? [];
   return {
-    /** The add's answer: the marketplace added, or the one omp already had. */
-    added,
-    /** Adds `source`, git given `token`'s value for a private repository; the marketplace keeps that token. */
-    addMarketplace: (source: string, token: TokenSecret | null) =>
-      run(() => actions.addMarketplace.mutateAsync({ source, token })),
     busy:
-      actions.addMarketplace.isPending ||
-      actions.setMarketplaceToken.isPending ||
-      actions.refreshMarketplace.isPending ||
       actions.install.isPending ||
       actions.setEnabled.isPending ||
       actions.upgrade.isPending ||
       actions.remove.isPending ||
       actions.setShown.isPending,
-    /** Clones marketplace `name` again, with its token: new plugins and versions then show. */
-    refreshMarketplace: (name: string) =>
-      void run(() => actions.refreshMarketplace.mutateAsync(name)),
-    /** Marketplace `name` takes its token from `token` from now on; null: none. */
-    setMarketplaceToken: (name: string, token: TokenSecret | null) =>
-      void run(async () => {
-        await actions.setMarketplaceToken.mutateAsync({ name, token });
-        return undefined;
-      }),
     entries:
       plugins.isPending || marketplaces.isPending
         ? undefined

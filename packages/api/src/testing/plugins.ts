@@ -44,7 +44,7 @@ export const MARKETPLACES_VIEW: MarketplacesView = {
         {
           description: "Shows the plugin contract at work.",
           id: "reference@overlord",
-          installed: { enabled: true, version: "1.0.0" },
+          installed: { enabled: true, mcp_servers: [], version: "1.0.0" },
           name: "reference",
           version: "1.0.0",
         },

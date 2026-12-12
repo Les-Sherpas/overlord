@@ -2,7 +2,6 @@ import type { Skill } from "@overlord/api/client/types.gen";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
 import { MARKETPLACES_VIEW } from "@overlord/api/testing/plugins";
 import { Announce } from "@overlord/core/settings/announce";
-import { STORY_SETTINGS } from "@overlord/core/settings/story-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -14,15 +13,17 @@ let readFails = false;
 let dropped: { workspace: string; setting: string; entry: string }[] = [];
 let calls: Call[] = [];
 let announced: Mock<(text: string) => void>;
+let onSection: Mock<(id: string) => void>;
 
 function mount() {
   announced = vi.fn();
+  onSection = vi.fn();
   render(
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
       <Announce.Provider value={announced}>
-        <Skills project="/test/workspace" />
+        <Skills onSection={onSection} />
       </Announce.Provider>
     </QueryClientProvider>,
   );
@@ -146,36 +147,29 @@ describe("the Skills section", () => {
 });
 
 describe("Settings → Skills' marketplaces", () => {
-  it("lists the skills' marketplaces with their token, cleared through overlordd", async () => {
+  it("lists no marketplace, and links to Marketplaces with how many the skills come from", async () => {
     calls = serve({
       "GET /api/skills": () => ({ skills }),
       "GET /api/skills/dropped-entries": () => ({ entries: [] }),
       "GET /api/plugins/marketplaces": () => ({
         ...MARKETPLACES_VIEW,
-        marketplaces: MARKETPLACES_VIEW.marketplaces.map((m) => ({
-          ...m,
-          token: {
-            hint: "1234",
-            name: "GH_MARKETPLACE_TOKEN",
-            scope: "perso" as const,
-            stored: true,
+        marketplaces: [
+          ...MARKETPLACES_VIEW.marketplaces,
+          {
+            name: "agent-skills",
+            overlord: false,
+            plugins: [],
+            source: "acme-labs/agent-skills",
+            takes_token: true,
+            token: null,
           },
-        })),
-      }),
-      "GET /api/settings": () => ({ ...STORY_SETTINGS, rows: [] }),
-      "PUT /api/plugins/marketplaces/overlord/token": () => ({
-        marketplace: "overlord",
-        token: null,
+        ],
       }),
     });
     mount();
-    const list = await screen.findByRole("list", { name: "Marketplaces" });
-    const select = within(list).getByRole("combobox", { name: "Token of overlord" });
-    expect(within(select).getByText("Personal · GH_MARKETPLACE_TOKEN · …1234")).toBeTruthy();
-    await userEvent.click(select);
-    await userEvent.click(await screen.findByRole("option", { name: "No token" }));
-    await waitFor(() =>
-      expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ token: null }),
-    );
+    expect(await screen.findByText("From 1 marketplace")).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Marketplaces" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Manage marketplaces" }));
+    expect(onSection).toHaveBeenCalledWith("marketplaces");
   });
 });

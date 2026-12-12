@@ -576,7 +576,7 @@ row group. Its UI ticket starts with the critique the design rule asks for.
   for `overlord plugin check`, so the SDK stays next to the contract it is generated from, versioned with Overlord's
   releases, and nothing is published. Woodpecker gives its token-minting key to no pull request: a pull request runs
   the tests, the catalog and the version bump; the typecheck and `overlord plugin check` run on its main.
-- Settings → Plugins offers **Add this marketplace** for `plugins.marketplace` (`overlordd.json`, else
+- Settings → Marketplaces offers **Add this marketplace** for `plugins.marketplace` (`overlordd.json`, else
   `$OVERLORD_PLUGIN_MARKETPLACE`; by default `Les-Sherpas/overlord-plugins`). An omp that added the marketplace from
   this repository, where it first lived, is moved at overlordd's start: `omp plugin marketplace list --json` names it,
   `marketplace remove` drops it (installed plugins stay) and `marketplace add` adds the setting's source, from which they

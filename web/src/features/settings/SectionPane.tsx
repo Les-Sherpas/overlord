@@ -6,6 +6,7 @@
 
 import {
   type Group,
+  MARKETPLACES,
   MCP_SERVERS,
   MIMIC_URL,
   type Part,
@@ -18,6 +19,7 @@ import { isScheduleRow, isScheduleSwitch, scheduleIdOf } from "@overlord/core/se
 import { ChevronRightIcon } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { MarketplacesPane } from "./MarketplacesPane";
 import { McpServers } from "./McpServers";
 import { MimicCard } from "./MimicCard";
 import { PluginsPane } from "./PluginsPane";
@@ -145,9 +147,12 @@ function holdsMimic(part: Part): boolean {
 export function SectionPane({
   group,
   project,
+  onSection,
 }: {
   readonly group: Group;
   readonly project: string;
+  /** Opens another section of the page, by id: a pane's link to the section that manages what it lists. */
+  readonly onSection: (id: string) => void;
 }) {
   return (
     <div className="flex flex-col gap-4">
@@ -157,8 +162,9 @@ export function SectionPane({
         </p>
       )}
       {group.section === MCP_SERVERS ? <McpServers /> : null}
-      {group.section === SKILLS ? <Skills project={project} /> : null}
-      {group.section === PLUGINS ? <PluginsPane project={project} /> : null}
+      {group.section === SKILLS ? <Skills onSection={onSection} /> : null}
+      {group.section === PLUGINS ? <PluginsPane onSection={onSection} project={project} /> : null}
+      {group.section === MARKETPLACES ? <MarketplacesPane project={project} /> : null}
       {group.section === ROLE_ACCESS ? (
         <RoleAccessSummary
           project={project}

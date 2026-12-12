@@ -1,4 +1,4 @@
-//! Overlord's plugin marketplace: the omp marketplace Settings → Plugins offers to add, the host-wide setting
+//! Overlord's plugin marketplace: the omp marketplace Settings → Marketplaces offers to add, the host-wide setting
 //! `plugins.marketplace` (`overlordd.json`, else `$OVERLORD_PLUGIN_MARKETPLACE`; by default
 //! [`DEFAULT_MARKETPLACE`]), the marketplaces omp knows with their plugins ([`marketplaces_view`]), and
 //! [`migrate_legacy`], which moves an install that added the marketplace from its first home, the Overlord repository,
@@ -17,6 +17,7 @@ use overlord_core::{Env, Error};
 use serde::Serialize;
 use utoipa::ToSchema;
 
+use super::grants::Components;
 use super::loader::{Loader, PluginSource};
 use super::manage::{self, ManageError, OmpMarketplace};
 use super::marketplace_token::{self, Token, TokenView};
@@ -31,7 +32,7 @@ pub const DEFAULT_MARKETPLACE: &str = "Les-Sherpas/overlord-plugins";
 /// The name both catalogs carry: the marketplace part of `<name>@overlord`.
 pub const MARKETPLACE_NAME: &str = "overlord";
 
-/// The marketplace Settings → Plugins offers to add.
+/// The marketplace Settings → Marketplaces offers to add.
 pub fn marketplace(env: &Env) -> Result<String, Error> {
     Ok(daemon_setting(env, MARKETPLACE_ENV)?
         .map(|v| v.trim().to_owned())
@@ -61,6 +62,8 @@ pub struct CatalogInstallView {
     pub version: String,
     /// omp's flag: off, omp keeps it installed and loads none of it.
     pub enabled: bool,
+    /// The names of the MCP servers its `mcp.json` gives sessions, sorted: what consent names (`Components`).
+    pub mcp_servers: Vec<String>,
 }
 
 /// One plugin a marketplace offers, and whether omp has it installed.
@@ -96,7 +99,7 @@ pub struct MarketplaceView {
 /// The marketplaces omp knows, in omp's order, and Overlord's own when omp has none from its source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct MarketplacesView {
-    /// The marketplace Settings → Plugins offers to add (`plugins.marketplace`); null once omp has one from that
+    /// The marketplace Settings → Marketplaces offers to add (`plugins.marketplace`); null once omp has one from that
     /// source, whatever its name.
     pub offered: Option<String>,
     pub marketplaces: Vec<MarketplaceView>,
@@ -129,6 +132,11 @@ pub fn marketplaces_view(env: &Env, exec: &dyn Exec) -> Result<MarketplacesView,
                             .map(|i| CatalogInstallView {
                                 version: i.version.clone(),
                                 enabled: i.enabled,
+                                mcp_servers: Components::read(&i.root)
+                                    .mcp_servers
+                                    .into_iter()
+                                    .map(|s| s.name)
+                                    .collect(),
                             });
                     CatalogPluginView {
                         id,

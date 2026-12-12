@@ -1,4 +1,6 @@
-import type { McpServer, MimicState } from "@overlord/api/client/types.gen";
+import type { McpServer, MimicState, Settings, Skill } from "@overlord/api/client/types.gen";
+import type { MarketplacesView } from "@overlord/api/plugins/query";
+import { REFERENCE_VIEW } from "@overlord/api/testing/plugins";
 import { STORY_SETTINGS } from "@overlord/core/settings/story-fixture";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
@@ -121,6 +123,10 @@ const meta = {
         models: ["anthropic/claude-opus-5", "anthropic/claude-sonnet-5"],
         no_tool_choice: [],
       },
+      "GET /api/plugins": REFERENCE_VIEW,
+      "GET /api/plugins/marketplaces": MARKETPLACES,
+      "GET /api/skills": { skills: SKILLS },
+      "GET /api/skills/dropped-entries": { entries: [] },
       "GET /api/settings": STORY_SETTINGS,
     },
     docs: { story: { inline: false, height: "48rem" } },
@@ -198,3 +204,21 @@ export const Schedules: Story = { args: { section: "schedules" } };
 
 /** MCP & skills: the Overlord server in its own card, the others below with a status dot and aligned controls. */
 export const McpAndSkills: Story = { args: { section: "mcp-servers" } };
+
+/** Skills: the skills omp loads, filtered by source and words. */
+export const SkillsSection: Story = {
+  args: { section: "skills" },
+  parameters: { api: { "GET /api/settings": TOOLS_SETTINGS } },
+};
+
+/** Plugins: every plugin the marketplaces offer, each with its switch. */
+export const PluginsSection: Story = {
+  args: { section: "plugins" },
+  parameters: { api: { "GET /api/settings": TOOLS_SETTINGS } },
+};
+
+/** Marketplaces: each marketplace with what it provides, its token and its refresh, then the add form. */
+export const MarketplacesSection: Story = {
+  args: { section: "marketplaces" },
+  parameters: { api: { "GET /api/settings": TOOLS_SETTINGS } },
+};

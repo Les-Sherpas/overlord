@@ -15,9 +15,10 @@ use crate::secrets::inventory::KeyStanding;
 
 /// The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and
 /// the stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,
-/// `Skills` and `Plugins` hold no row: the page draws the agent dir's MCP servers and skills there (`/api/mcp-servers`,
-/// `/api/skills`, with the logins of `/api/mcp-auth/*`), and omp's marketplaces and plugins (`/api/plugins/marketplaces`,
-/// `/api/plugins`). `RoleAccess` holds each profile's `sessions.mcp.*` and `sessions.skills.*` rows.
+/// `Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there
+/// (`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's
+/// marketplaces (`/api/plugins/marketplaces`). `RoleAccess` holds each profile's `sessions.mcp.*` and
+/// `sessions.skills.*` rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, ToSchema)]
 pub enum Section {
     Models,
@@ -26,6 +27,7 @@ pub enum Section {
     McpServers,
     Skills,
     Plugins,
+    Marketplaces,
     #[serde(rename = "Role access")]
     RoleAccess,
     /// Vigie can send this section's rows; overlordd never does (the MCP logins are omp's).
@@ -51,12 +53,13 @@ pub enum Section {
 
 impl Section {
     /// `SECTIONS`, in order.
-    pub const ALL: [Section; 21] = [
+    pub const ALL: [Section; 22] = [
         Section::Models,
         Section::Roles,
         Section::McpServers,
         Section::Skills,
         Section::Plugins,
+        Section::Marketplaces,
         Section::RoleAccess,
         Section::McpLogins,
         Section::Schedules,
@@ -82,6 +85,7 @@ impl Section {
             Section::McpServers => "MCP servers",
             Section::Skills => "Skills",
             Section::Plugins => "Plugins",
+            Section::Marketplaces => "Marketplaces",
             Section::RoleAccess => "Role access",
             Section::McpLogins => "MCP logins",
             Section::Schedules => "Schedules",
@@ -782,12 +786,13 @@ pub const TAB_META: [TabMeta; 10] = [
     TabMeta {
         tab: Tab::Tools,
         label: "MCP, skills & plugins",
-        lead: "The MCP servers, skills and plugins installed for the workspace's sessions and panel, and which of them each role starts with.",
+        lead: "The MCP servers, skills and plugins installed for the workspace's sessions and panel, the marketplaces they come from, and which of them each role starts with.",
         groups: &[
             Section::McpServers,
             Section::McpLogins,
             Section::Skills,
             Section::Plugins,
+            Section::Marketplaces,
             Section::RoleAccess,
         ],
     },

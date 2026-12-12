@@ -239,6 +239,7 @@ function Body({
                     error={page.error}
                     found={found}
                     onOpenAt={page.openAt}
+                    onSection={page.pick}
                     project={project}
                     retry={page.retry}
                     searching={searching}
@@ -278,6 +279,7 @@ function Panes({
   typed,
   project,
   onOpenAt,
+  onSection,
   clearQuery,
 }: {
   readonly data: Settings | undefined;
@@ -291,6 +293,7 @@ function Panes({
   readonly typed: string;
   readonly project: string;
   readonly onOpenAt: (section: string, row: string) => void;
+  readonly onSection: (id: string) => void;
   readonly clearQuery: () => void;
 }) {
   // A failed re-read keeps the last settings read: the panes stay mounted under the error, half-typed fields and all.
@@ -328,7 +331,7 @@ function Panes({
       ) : null}
       {sections.map((s) => (
         <section aria-label={s.title} hidden={!shown(s.id)} id={`settings-pane-${s.id}`} key={s.id}>
-          <SectionPane group={s.group} project={project} />
+          <SectionPane group={s.group} onSection={onSection} project={project} />
         </section>
       ))}
       <section aria-label="Passkeys" hidden={!shown("passkeys")}>

@@ -42,6 +42,7 @@ import {
   ServerIcon,
   SparklesIcon,
   SquarePenIcon,
+  StoreIcon,
   UsersRoundIcon,
 } from "lucide-react";
 import type { KeyboardEvent, Ref } from "react";
@@ -57,6 +58,7 @@ const ICONS: Readonly<Record<string, LucideIcon>> = {
   "MCP servers": ServerIcon,
   "Role access": UsersRoundIcon,
   Plugins: PlugIcon,
+  Marketplaces: StoreIcon,
   Skills: PuzzleIcon,
   Panel: LayoutDashboardIcon,
   Prompts: MessageSquareTextIcon,

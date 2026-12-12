@@ -1,12 +1,12 @@
 /**
- * Settings → Plugins: omp's marketplaces (Overlord's own offered while omp has none from its source), then every plugin
- * they offer with one switch each, filtered by words and source, and the settings plugins declare. The switch, Remove
- * and Upgrade are omp's and reach every omp the user runs; Show here and Review are Overlord's. The rules are
+ * Settings → Plugins: every plugin omp's marketplaces offer with one switch each, filtered by words and source, and
+ * the settings plugins declare. The switch, Remove and Upgrade are omp's and reach every omp the user runs; Show here
+ * and Review are Overlord's. The marketplaces themselves are Settings → Marketplaces'. The rules are
  * `@overlord/core/settings/plugins`'.
  */
 
 import { messageOf } from "@overlord/api/errors";
-import type { PluginView, TokenSecret } from "@overlord/api/plugins/query";
+import type { PluginView } from "@overlord/api/plugins/query";
 import {
   pluginSettingsQuery,
   pluginsQuery,
@@ -54,93 +54,8 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { ConsentDialog } from "@/features/plugins/ConsentDialog";
 import { Callout } from "./Callout";
-import { MarketplaceRow } from "./MarketplaceRow";
-import { MarketplaceTokenControls, TokenSelect } from "./MarketplaceToken";
+import { ManageMarketplaces } from "./MarketplacesPane";
 import { PART_HEADING, ROW_LIST } from "./Row";
-
-/** Overlord's marketplace while omp has none from its source: a row of the marketplaces with its token and its Add. */
-function OfferedRow({
-  project,
-  source,
-  busy,
-  onAdd,
-}: {
-  readonly project: string;
-  readonly source: string;
-  readonly busy: boolean;
-  readonly onAdd: (token: TokenSecret | null) => void;
-}) {
-  const [token, setToken] = useState<TokenSecret | null>(null);
-  return (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3.5 text-sm">
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5 max-md:basis-full">
-        <span className="font-medium">Overlord's plugins</span>
-        <span className="text-muted-foreground text-xs wrap-anywhere">{source} · not added</span>
-      </div>
-      <TokenSelect
-        current={null}
-        disabled={busy}
-        id="plugin-offered-token"
-        label={`Token for ${source}`}
-        onChange={setToken}
-        project={project}
-        value={token}
-      />
-      <Button disabled={busy} onClick={() => onAdd(token)} size="sm">
-        Add
-      </Button>
-    </li>
-  );
-}
-
-/** The add form: a source, and the token git sends to it when the repository is private. */
-function AddMarketplace({
-  project,
-  busy,
-  onAdd,
-}: {
-  readonly project: string;
-  readonly busy: boolean;
-  readonly onAdd: (source: string, token: TokenSecret | null) => Promise<boolean>;
-}) {
-  const [source, setSource] = useState("");
-  const [token, setToken] = useState<TokenSecret | null>(null);
-  return (
-    <form
-      className="flex flex-wrap items-center gap-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void onAdd(source.trim(), token).then((done) => {
-          if (done) {
-            setSource("");
-            setToken(null);
-          }
-        });
-      }}
-    >
-      {/* On a phone the source takes its line; the token and Add share the next. */}
-      <Input
-        aria-label="Marketplace to add"
-        className="min-w-40 flex-1 max-md:basis-full"
-        onChange={(e) => setSource(e.target.value)}
-        placeholder="owner/repo, a git URL or a local path"
-        value={source}
-      />
-      <TokenSelect
-        current={null}
-        disabled={busy}
-        id="plugin-add-token"
-        label="Token for the marketplace to add"
-        onChange={setToken}
-        project={project}
-        value={token}
-      />
-      <Button disabled={busy || source.trim() === ""} size="sm" type="submit" variant="outline">
-        Add marketplace
-      </Button>
-    </form>
-  );
-}
 
 function PluginsFilter({
   sources,
@@ -332,14 +247,19 @@ function PluginRow({
 /** The plugin whose consent is open: asked from its row, or after its install, when it still needs one. */
 type Review = { readonly id: string; readonly afterInstall: boolean };
 
-export function PluginsPane({ project }: { readonly project: string }) {
+export function PluginsPane({
+  project,
+  onSection,
+}: {
+  readonly project: string;
+  readonly onSection: (id: string) => void;
+}) {
   const [review, setReview] = useState<Review | null>(null);
   const page = usePluginsPage(project, (id) => setReview({ afterInstall: true, id }));
   const [source, setSource] = useState(ALL_PLUGIN_SOURCES);
   const [query, setQuery] = useState("");
   const [removing, setRemoving] = useState<PluginEntry | null>(null);
   const { busy, entries, marketplaces } = page;
-  const offered = marketplaces?.offered ?? null;
   const shown = entries === undefined ? [] : shownPlugins(entries, source, query);
   const reviewed: PluginView | undefined = page.installed.find(
     (plugin) =>
@@ -347,56 +267,22 @@ export function PluginsPane({ project }: { readonly project: string }) {
   );
   return (
     <div className="flex flex-col gap-4">
-      <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
-        Plugins come from omp's marketplaces and are shared with every omp you run.
-      </p>
+      <div className="flex flex-col gap-1">
+        <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
+          Plugins are shared with every omp you run.
+        </p>
+        <ManageMarketplaces count={marketplaces?.marketplaces.length} onSection={onSection} />
+      </div>
       {page.failure === null ? null : (
         <Callout title="Not done" tone="fault">
           {page.failure}
         </Callout>
       )}
-      <section aria-labelledby="plugins-marketplaces" className="flex flex-col gap-2">
-        <h3 className={PART_HEADING} id="plugins-marketplaces">
-          Marketplaces
-        </h3>
-        {page.marketplacesError !== null ? (
-          <Callout title="Marketplaces not read" tone="fault">
-            {page.marketplacesError}
-          </Callout>
-        ) : marketplaces === undefined ? (
-          <p className="px-1 text-muted-foreground text-sm">Reading omp's marketplaces…</p>
-        ) : marketplaces.marketplaces.length === 0 && offered === null ? null : (
-          <ul aria-label="Marketplaces" className={ROW_LIST}>
-            {marketplaces.marketplaces.map((m) => (
-              <MarketplaceRow key={m.name} marketplace={m}>
-                <MarketplaceTokenControls
-                  busy={busy}
-                  name={m.name}
-                  onRefresh={() => page.refreshMarketplace(m.name)}
-                  onToken={(token) => page.setMarketplaceToken(m.name, token)}
-                  project={project}
-                  takesToken={m.takes_token}
-                  token={m.token}
-                />
-              </MarketplaceRow>
-            ))}
-            {offered === null ? null : (
-              <OfferedRow
-                busy={busy}
-                onAdd={(token) => void page.addMarketplace(offered, token)}
-                project={project}
-                source={offered}
-              />
-            )}
-          </ul>
-        )}
-        <AddMarketplace busy={busy} onAdd={page.addMarketplace} project={project} />
-        {page.added === null ? null : (
-          <p className="px-1 text-muted-foreground text-sm" role="status">
-            {page.added}
-          </p>
-        )}
-      </section>
+      {page.marketplacesError === null ? null : (
+        <Callout title="Marketplaces not read" tone="fault">
+          {page.marketplacesError}
+        </Callout>
+      )}
       <section aria-labelledby="plugins-list" className="flex flex-col gap-2">
         <h3 className={PART_HEADING} id="plugins-list">
           Plugins
@@ -410,7 +296,7 @@ export function PluginsPane({ project }: { readonly project: string }) {
           <p className="px-1 text-muted-foreground text-sm">Reading the plugins…</p>
         ) : entries.length === 0 ? (
           <p className="px-1 text-muted-foreground text-sm">
-            No plugin yet: add a marketplace above.
+            No plugin yet: add a marketplace in Marketplaces.
           </p>
         ) : (
           <>

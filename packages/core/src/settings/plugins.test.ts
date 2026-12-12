@@ -51,7 +51,7 @@ describe("the plugins list", () => {
             {
               description: null,
               id: "a@acme",
-              installed: { enabled: false, version: "0.9.0" },
+              installed: { enabled: false, mcp_servers: [], version: "0.9.0" },
               name: "a",
               version: "1.0.0",
             },
