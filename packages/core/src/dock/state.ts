@@ -49,6 +49,24 @@ export function terminalIdOf(tab: TerminalTab): string {
   return tab.slice(TERMINAL_PREFIX.length);
 }
 
+/** A live session's system prompt tab, keyed `prompt:<session>`, owned by no page. */
+export type PromptTab = `prompt:${string}`;
+
+const PROMPT_PREFIX = "prompt:";
+
+export function promptTabOf(session: string): PromptTab {
+  return `${PROMPT_PREFIX}${session}`;
+}
+
+export function isPromptTab(tab: Tab): tab is PromptTab {
+  return tab.startsWith(PROMPT_PREFIX);
+}
+
+/** The session a prompt tab shows. */
+export function promptSessionOf(tab: PromptTab): string {
+  return tab.slice(PROMPT_PREFIX.length);
+}
+
 /** A plugin screen's tab, keyed `screen:<plugin id>/<screen id>` (`ScreenRegistry`). */
 export type ScreenTab = `screen:${string}`;
 
@@ -59,6 +77,7 @@ export type Tab =
   | "notifications"
   | ItemTab
   | TerminalTab
+  | PromptTab
   | ScreenTab;
 
 export function isScreenTab(tab: string): tab is ScreenTab {
@@ -103,7 +122,9 @@ export type DockState = {
   readonly items: readonly DockItem[];
   /** The terminals opened, oldest first; persisted, so a reload attaches to their shells again. */
   readonly terminals: readonly DockTerminal[];
-  /** The dock covers the page column (Files and Artifacts only). Not persisted. */
+  /** The sessions whose system prompt has a tab, oldest first; persisted, a reload reads each again. */
+  readonly prompts: readonly string[];
+  /** The dock covers the page column (Files, Artifacts, a prompt and a screen that asks for it only). Not persisted. */
   readonly full: boolean;
   /** The sheet is open. Starts closed, never persisted, never opened by a resize. */
   readonly sheetOpen: boolean;
@@ -140,6 +161,9 @@ export type DockAction =
   /** Opens a terminal's tab and shows it. */
   | { readonly type: "open-terminal"; readonly terminal: DockTerminal; readonly mode: DockMode }
   | { readonly type: "close-terminal"; readonly key: TerminalTab }
+  /** Opens `session`'s system prompt tab, or shows it when open. */
+  | { readonly type: "open-prompt"; readonly session: string; readonly mode: DockMode }
+  | { readonly type: "close-prompt"; readonly key: PromptTab }
   | { readonly type: "set-folded"; readonly folded: boolean }
   | { readonly type: "set-sheet"; readonly open: boolean }
   | { readonly type: "set-width"; readonly width: number }
@@ -178,6 +202,7 @@ export const INITIAL: DockState = {
   full: false,
   items: [],
   notifications: false,
+  prompts: [],
   screens: { open: [], order: [] },
   screenStatus: {},
   sheetOpen: false,
@@ -192,9 +217,9 @@ export function canFill(tab: Tab, registry: ScreenRegistry): boolean {
   return isScreenTab(tab) ? (registry.byKey.get(tab)?.fill ?? false) : fillsCore(tab);
 }
 
-/** The core tabs whose body wants the whole page: Files and Artifacts. */
+/** The core tabs whose body wants the whole page: Files, Artifacts and a session's prompt. */
 function fillsCore(tab: Tab): boolean {
-  return tab === "files" || tab === "artifacts";
+  return tab === "files" || tab === "artifacts" || isPromptTab(tab);
 }
 
 /** The strip's tabs: Brief, Files, the resident plugin screens, the launcher screens opened, the items, the terminals, Artifacts, Notifications. */
@@ -206,6 +231,7 @@ export function tabsOf(state: DockState, registry: ScreenRegistry): readonly Tab
     ...state.screens.open.filter((key) => registry.byKey.get(key)?.placement === "launcher"),
     ...state.items.map((item) => item.key),
     ...state.terminals.map((terminal) => terminal.key),
+    ...state.prompts.map(promptTabOf),
     ...(state.artifact === null ? [] : (["artifacts"] as const)),
     ...(state.notifications ? (["notifications"] as const) : []),
   ];
@@ -345,6 +371,18 @@ export function dockReducer(state: DockState, action: DockAction): DockState {
         active: state.active === action.key ? "brief" : state.active,
         terminals: state.terminals.filter((t) => t.key !== action.key),
       };
+    case "open-prompt": {
+      const prompts = state.prompts.includes(action.session)
+        ? state.prompts
+        : [...state.prompts, action.session];
+      return reveal({ ...state, prompts }, promptTabOf(action.session), action.mode);
+    }
+    case "close-prompt":
+      return {
+        ...state,
+        active: state.active === action.key ? "brief" : state.active,
+        prompts: state.prompts.filter((session) => promptTabOf(session) !== action.key),
+      };
     case "open-screen": {
       const open = state.screens.open.includes(action.key)
         ? state.screens.open
@@ -451,6 +489,7 @@ const stored = z.object({
     })
     .optional()
     .default({ open: [], order: [] }),
+  prompts: z.array(z.string().min(1)).optional().default([]),
   terminals: z
     .array(z.object({ id: z.string().min(1), title: z.string() }))
     .optional()
@@ -471,6 +510,7 @@ export function persistedOf(state: DockState): string {
     artifact: state.artifact,
     files: state.files,
     folded: state.folded,
+    prompts: state.prompts,
     screens: state.screens,
     terminals: state.terminals.map(({ id, title }) => ({ id, title })),
     v: 2,
@@ -488,12 +528,13 @@ export function restore(raw: string | null): DockState {
     if (!read.success) {
       return INITIAL;
     }
-    const { active, artifact, files, folded, screens, terminals, width } = read.data;
+    const { active, artifact, files, folded, prompts, screens, terminals, width } = read.data;
     const restored = {
       ...INITIAL,
       artifact,
       files,
       folded,
+      prompts: [...new Set(prompts)],
       screens,
       // Once per id, as `open-terminal` keeps them: storage another writer touched may repeat one.
       terminals: [...new Map(terminals.map((t) => [t.id, t])).values()].map(({ id, title }) => ({

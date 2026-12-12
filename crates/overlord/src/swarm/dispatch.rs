@@ -47,6 +47,8 @@ pub struct Dispatch<'a> {
     /// The profile of the session that works it: the worker (the default) delivers through a pull request; the
     /// documentalist produces an artifact and has no worktree, branch or pull request.
     pub profile: Profile,
+    /// The model the session this dispatch spawns runs on (no `to`); none, the workspace's.
+    pub model: Option<&'a str>,
 }
 
 /// The dispatch line naming the `gh` account that sees the ticket's repository; empty when no account is known.
@@ -65,9 +67,15 @@ fn gh_line(s: &Swarm, exec: &dyn Exec, key: &str, clone: &str) -> Result<String,
     ))
 }
 
-/// Every refusal a dispatch can meet before anything is sent: its slug and its clone once checked. The todo ids are
-/// Vigie's: [`resolved_todos`] checks them.
-fn validate(s: &Swarm, exec: &dyn Exec, key: &str, d: &Dispatch<'_>) -> Result<String, Error> {
+/// Every refusal a dispatch can meet before anything is sent, spawned or created: its slug and its clone once checked;
+/// returns the clone. A caller that pays for something before its dispatch (a catalog read) checks here first. The
+/// todo ids are Vigie's: [`resolved_todos`] checks them.
+pub fn validate_dispatch(
+    s: &Swarm,
+    exec: &dyn Exec,
+    key: &str,
+    d: &Dispatch<'_>,
+) -> Result<String, Error> {
     let cwd = {
         let db = s.db();
         let exists: Option<i64> = db
@@ -237,7 +245,7 @@ pub async fn dispatch(
     key: &str,
     d: &Dispatch<'_>,
 ) -> Result<Value, Error> {
-    let repo = validate(s, exec, key, d)?;
+    let repo = validate_dispatch(s, exec, key, d)?;
     let todos = if d.todos.is_empty() {
         Vec::new()
     } else {
@@ -296,7 +304,7 @@ async fn dispatch_assigned(
     };
     let (to, spawned) = match d.to {
         Some(to) => (to.to_owned(), false),
-        None => match spawn_ticket_session(s, key, None, d.profile).await {
+        None => match spawn_ticket_session(s, key, d.model, d.profile).await {
             Ok(spawned) => (spawned.name, true),
             Err(e) => {
                 if let Some(worktree) = &worktree {

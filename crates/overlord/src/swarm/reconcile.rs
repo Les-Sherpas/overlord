@@ -5,7 +5,8 @@
 //! A row opens when its fact holds and the same pass clears it, naming why, once the fact is gone; the alert pass
 //! (`swarm::alerts`) tells the main session. An idle session holding a ticket it never started is the idle nudge's
 //! business (`swarm::idle`), not this pass's. A ticket whose pull requests all merged is still its session's to close:
-//! idle on it, its session is nudged and stalls as on any other.
+//! idle on it, its session is nudged and stalls as on any other. A session whose agent the session host stopped
+//! restarting (it died at start too often in a row) is told to the main session once, from the same pane reads.
 //!
 //! Light model mapping (no state, claim, `live` column, PR state or coordinator):
 //! - TS's claim is [`STARTED_SQL`]: the ticket has a fact of its session's work (a pull request, a wait, a
@@ -16,7 +17,7 @@
 //! - Dropped with the state machine: `setLive`, `claimByTurn`, the contradictions (`blocked-active`, `done-open-pr`,
 //!   `ask-unanswered`, `queued-ready`) and their PR re-read, and `pruneQueue` (no queue table).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -31,7 +32,7 @@ use super::Swarm;
 use super::alerts::{Fact, SubjectAlertKind, open_alert_sql, record_alert};
 use super::snapshot::pane_own;
 use crate::daemon::boot::Pass;
-use crate::notice::{Notice, OVERLORD, tell};
+use crate::notice::{Notice, OVERLORD, tell, tell_main};
 use crate::rpc::backend::BoxFuture;
 use crate::session_files::entry::{newest_turn, newest_worktree};
 use crate::session_host::{PROGRAM, SessionPane};
@@ -136,13 +137,18 @@ fn mtime_of(path: &str) -> Option<f64> {
     Some(since.as_secs_f64())
 }
 
+/// What one pass reads of the workspace's sessions: each live worker's view, and each session the session host
+/// stopped restarting.
+#[derive(Debug, Default)]
+struct SessionReads {
+    views: HashMap<String, SessionView>,
+    failed: Vec<FailedSession>,
+}
+
 /// Each live worker of the workspace, its pane read once. Every live session's activity, standing roles' and the main
-/// session's too, is recorded on its row; only workers hold tickets, so only they get a view and the pane-gone debounce.
-async fn session_views(
-    s: &Swarm,
-    key: &str,
-    now: f64,
-) -> Result<HashMap<String, SessionView>, Error> {
+/// session's too, is recorded on its row, and every one the session host stopped restarting is listed; only workers
+/// hold tickets, so only they get a view and the pane-gone debounce.
+async fn session_views(s: &Swarm, key: &str, now: f64) -> Result<SessionReads, Error> {
     type SessionRow = (
         String,
         Option<String>,
@@ -169,12 +175,19 @@ async fn session_views(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let mut views = HashMap::new();
+    let mut reads = SessionReads::default();
     for (name, pane_id, session, home, last_activity, worker) in rows {
         let pane = match pane_id.as_deref().filter(|p| !p.is_empty()) {
             Some(pane) => s.host.status(pane).await.ok().flatten(),
             None => None,
         };
+        if let Some(why) = pane.as_ref().and_then(|p| p.failed.clone()) {
+            reads.failed.push(FailedSession {
+                workspace: key.to_owned(),
+                session: name.clone(),
+                why,
+            });
+        }
         let live = live_of(pane.as_ref(), home.as_deref());
         let turn = session.as_deref().and_then(|file| {
             newest(&[
@@ -197,7 +210,7 @@ async fn session_views(
         }
         // Only a pane the session host does not answer for at all is debounced: that is what its restart looks like.
         let gone = record_pane_read(&db, key, &name, pane.is_none(), now)?;
-        views.insert(
+        reads.views.insert(
             name,
             SessionView {
                 pane_id,
@@ -208,7 +221,7 @@ async fn session_views(
             },
         );
     }
-    Ok(views)
+    Ok(reads)
 }
 
 /// One ticket as the pass weighs it.
@@ -552,6 +565,15 @@ fn no_turn(s: &Row, view: Option<&SessionView>, now: f64) -> NoTurn {
     }
 }
 
+/// A session whose agent the session host stopped restarting, as one pass read it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FailedSession {
+    pub workspace: String,
+    pub session: String,
+    /// The session host's reason (`SessionStatus::failed`).
+    pub why: String,
+}
+
 /// What a pass did, as `slug` or `slug:kind` lists.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReconcileOutcome {
@@ -563,6 +585,8 @@ pub struct ReconcileOutcome {
     pub opened: Vec<String>,
     /// `slug:kind` of each alert cleared this pass.
     pub cleared: Vec<String>,
+    /// Every session the session host stopped restarting, read this pass.
+    pub failed: Vec<FailedSession>,
 }
 
 /// One ticket's pass: its claim when held, then each alert kind opened or cleared on this pass's facts. A ticket
@@ -662,7 +686,8 @@ async fn reconcile_ticket(
 /// One workspace's pass: every live session's view, then every weighed ticket; one ticket's failure is a log line.
 pub async fn reconcile(s: &Swarm, key: &str, exec: &dyn Exec) -> Result<ReconcileOutcome, Error> {
     let now = s.now();
-    let views = session_views(s, key, now).await?;
+    let reads = session_views(s, key, now).await?;
+    let views = reads.views;
     let (rows, v) = {
         let db = s.db();
         (tickets_of(&db, key)?, vocabulary(&db, key)?)
@@ -675,7 +700,10 @@ pub async fn reconcile(s: &Swarm, key: &str, exec: &dyn Exec) -> Result<Reconcil
         exec,
         v,
     };
-    let mut out = ReconcileOutcome::default();
+    let mut out = ReconcileOutcome {
+        failed: reads.failed,
+        ..ReconcileOutcome::default()
+    };
     for row in &rows {
         if let Err(e) = reconcile_ticket(&c, row, &views, &turns, &mut out).await {
             tracing::info!("reconcile: {key} {}: {}", row.slug, e.message());
@@ -694,26 +722,66 @@ pub async fn reconcile_all(s: &Swarm, exec: &dyn Exec) -> Result<ReconcileOutcom
         all.nudged.extend(out.nudged);
         all.opened.extend(out.opened);
         all.cleared.extend(out.cleared);
+        all.failed.extend(out.failed);
     }
     Ok(all)
 }
 
-/// The boot loop's `reconcile` pass: `git log` through `exec`.
+/// Tell `f`'s main session its agent is not restarted any more; whether it was told.
+async fn tell_failed(s: &Swarm, f: &FailedSession) -> bool {
+    let subject = format!("{}'s agent keeps dying at start: not restarted", f.session);
+    let body = format!(
+        "The session host stopped restarting **{}**: {}.\n\noverlordd's log holds its last stderr lines (`rpc: {} stderr:`). Fix the cause, then restart it with your tool `session_restart`.",
+        f.session, f.why, f.session
+    );
+    let notice = Notice {
+        tag: "session-liveness",
+        subject: &subject,
+        from: OVERLORD,
+        body: &body,
+    };
+    match tell_main(s.notify.as_ref(), &s.db, &f.workspace, &notice).await {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::info!(
+                "reconcile: {} {}: failed session not told: {}",
+                f.workspace,
+                f.session,
+                e.message()
+            );
+            false
+        }
+    }
+}
+
+/// The boot loop's `reconcile` pass: `git log` through `exec`. It tells the main session of each failed session once:
+/// `told` holds the ones told and still failed, so a session restarted and failed again is told again. It lives as long
+/// as overlordd, as the session host's failed mark does.
 #[derive(Debug, Clone)]
 pub struct ReconcilePass {
     exec: Arc<dyn Exec>,
+    told: BTreeSet<FailedSession>,
 }
 
 impl ReconcilePass {
     pub fn new(exec: Arc<dyn Exec>) -> ReconcilePass {
-        ReconcilePass { exec }
+        ReconcilePass {
+            exec,
+            told: BTreeSet::new(),
+        }
     }
 }
 
 impl Pass for ReconcilePass {
     fn run<'a>(&'a mut self, s: &'a Swarm) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            reconcile_all(s, self.exec.as_ref()).await?;
+            let out = reconcile_all(s, self.exec.as_ref()).await?;
+            self.told.retain(|f| out.failed.contains(f));
+            for f in out.failed {
+                if !self.told.contains(&f) && tell_failed(s, &f).await {
+                    self.told.insert(f);
+                }
+            }
             Ok(())
         })
     }

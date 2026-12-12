@@ -96,6 +96,7 @@ pub fn running(session: &str) -> SessionStatus {
         context: None,
         compacting: false,
         composer_predictions: false,
+        failed: None,
     }
 }
 

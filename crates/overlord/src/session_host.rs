@@ -39,6 +39,8 @@ pub struct SessionPane {
     pub cwd: Option<String>,
     /// The node it runs on, by name (its node badge: `laptop-work-fpwffdbk`); `None` on the central.
     pub node: Option<String>,
+    /// Why the session host stopped restarting its agent (`SessionStatus::failed`); `None` otherwise.
+    pub failed: Option<String>,
 }
 
 /// A process a host shows in a pane's foreground.
@@ -259,6 +261,7 @@ impl SessionHost for RpcHost {
                 home_id: Some(pane.to_owned()),
                 cwd: status.and_then(|s| s.cwd.clone()),
                 node: self.backend.node_of(pane),
+                failed: status.and_then(|s| s.failed.clone()),
             }))
         })
     }
@@ -395,6 +398,7 @@ mod tests {
             context: None,
             compacting: false,
             composer_predictions: false,
+            failed: None,
         }
     }
 

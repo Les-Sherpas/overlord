@@ -1,5 +1,5 @@
-//! overlordd's 429 watch, one pass at a time, on a fake swarm (a spawn that records an
-//! session, a dispatch that records a ticket), a scripted Mimic read, session files and a recorded notify. The light
+//! overlordd's 429 watch, one pass at a time, on a fake swarm (a dispatch that spawns its session and records a
+//! ticket), a scripted Mimic read, session files and a recorded notify. The light
 //! ticket model has no session roles: TS's debugger is a session on the pinned model, and TS's `setState(done)` is a
 //! ticket close.
 #![allow(clippy::assert_is_empty)]
@@ -29,9 +29,9 @@ use crate::watch429::pass::{
 };
 use crate::watch429::settings::MAC_SETTING;
 use crate::watch429::ticket::{TicketDispatch, WatchHost};
-use overlord_core::FakeClock;
 use overlord_core::exec::FakeExec;
 use overlord_core::state::iso_millis;
+use overlord_core::{Error, FakeClock};
 use overlord_db::{Db, testdb};
 use serde_json::{Value, json};
 
@@ -39,7 +39,7 @@ const KEY: &str = "/test/watch429";
 /// `2026-11-25T10:00:00Z`.
 const T0: f64 = 1_795_600_800.0;
 
-/// The swarm a pass acts through: the agent's catalog, a spawn naming its sessions `Debug<n>`, a dispatch recording a ticket.
+/// The swarm a pass acts through: the agent's catalog, a dispatch that spawns its session `Debug<n>` and records a ticket.
 #[derive(Debug)]
 struct Host<'a> {
     db: &'a Mutex<Db>,
@@ -58,7 +58,11 @@ impl WatchHost for Host<'_> {
         })
     }
 
-    fn spawn<'a>(&'a self, key: &'a str, model: &'a str) -> BoxFuture<'a, String> {
+    fn check(&self, _key: &str, _d: &TicketDispatch) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn dispatch<'a>(&'a self, key: &'a str, d: &'a TicketDispatch) -> BoxFuture<'a, String> {
         Box::pin(async move {
             let n = {
                 let mut spawned = self.spawned.lock().unwrap();
@@ -67,40 +71,36 @@ impl WatchHost for Host<'_> {
             };
             let name = format!("Debug{n}");
             let pane = format!("w{n}:p1");
+            let now = *self.now.lock().unwrap();
+            self.dispatched.lock().unwrap().push(d.clone());
+            let db = self.db.lock().unwrap();
             add_worker(
-                &self.db.lock().unwrap(),
+                &db,
                 key,
                 NewSession {
                     name: &name,
                     pane: Some(&pane),
-                    model: Some(model),
+                    model: Some(&d.model),
                     ..NewSession::default()
                 },
-                *self.now.lock().unwrap(),
+                now,
             )?;
-            Ok(name)
-        })
-    }
-
-    fn dispatch<'a>(&'a self, key: &'a str, d: &'a TicketDispatch) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            self.dispatched.lock().unwrap().push(d.clone());
             add(
-                &self.db.lock().unwrap(),
+                &db,
                 key,
                 &NewTicket {
                     slug: &d.slug,
                     title: &d.title,
                     body: "",
-                    session: Some(&d.to),
+                    session: Some(&name),
                     repo: None,
                     worktree: None,
                     branch: None,
                     opened_by: None,
                 },
-                *self.now.lock().unwrap(),
-            )
-            .map(|_| ())
+                now,
+            )?;
+            Ok(name)
         })
     }
 }
@@ -249,7 +249,7 @@ async fn turns_a_mimic_status_429_into_one_debugger_ticket() {
     assert_eq!(w.episode_keys(), ["usage|mimic:k1"]);
     let dispatched = host.dispatched.lock().unwrap().clone();
     assert_eq!(dispatched.len(), 1);
-    assert_eq!(dispatched[0].to, "Debug1");
+    assert_eq!(*host.spawned.lock().unwrap(), 1);
     let body = &dispatched[0].body;
     assert!(body.contains("- Account: Work (mimic:k1)"), "{body}");
     assert!(
@@ -608,8 +608,8 @@ async fn the_daemons_pass_watches_the_rounds_workspace_and_keeps_an_episode_whos
         )
         .unwrap();
     assert_eq!(episodes, 1);
-    // The launch failed (no model catalog): the episode waits for the next try, and the main session's notice of it is
-    // a quiet kind.
+    // The launch was refused (the workspace names no repository): the episode waits for the next try, and the main
+    // session's notice of it is a quiet kind.
     assert_eq!(pending(&swarm.db.lock().unwrap(), KEY).unwrap().len(), 1);
     assert!(told.sent().is_empty());
 }

@@ -32,9 +32,8 @@ use crate::rpc::backend::BoxFuture;
 use crate::store::stored::{stored_choice, stored_int};
 use crate::supervisor::pass::sessions_of;
 use crate::swarm::Swarm;
-use crate::swarm::dispatch::{Dispatch, dispatch};
+use crate::swarm::dispatch::{Dispatch, dispatch, validate_dispatch};
 use crate::swarm::models::Catalog;
-use crate::swarm::sessions_life::{retire, spawn_session};
 use crate::swarm::set_model::{CatalogSource, LiveCatalog};
 
 /// How often mimic is read.
@@ -435,7 +434,7 @@ async fn launch_ticket(
     }
 }
 
-/// The real [`WatchHost`]: the agent's live catalog, `spawn_session` on the model, `dispatch` of the ticket.
+/// The real [`WatchHost`]: the agent's live catalog, `validate_dispatch`, and `dispatch` to a session it spawns.
 #[derive(Debug)]
 pub struct SwarmHost<'a> {
     pub swarm: &'a Swarm,
@@ -443,42 +442,38 @@ pub struct SwarmHost<'a> {
     pub catalog: LiveCatalog,
 }
 
+/// The worker dispatch of a 429 ticket: no `to`, so the dispatch spawns its session on the ticket's model.
+fn worker_dispatch(d: &TicketDispatch) -> Dispatch<'_> {
+    Dispatch {
+        to: None,
+        slug: &d.slug,
+        title: &d.title,
+        body: &d.body,
+        repo: None,
+        todos: &[],
+        opened_by: None,
+        follows: None,
+        profile: crate::profile::Profile::Worker,
+        model: Some(&d.model),
+    }
+}
+
 impl WatchHost for SwarmHost<'_> {
     fn catalog(&self) -> BoxFuture<'_, Catalog> {
         self.catalog.catalog()
     }
 
-    fn spawn<'a>(&'a self, key: &'a str, model: &'a str) -> BoxFuture<'a, String> {
-        Box::pin(async move { Ok(spawn_session(self.swarm, key, Some(model)).await?.name) })
+    fn check(&self, key: &str, d: &TicketDispatch) -> Result<(), Error> {
+        validate_dispatch(self.swarm, self.exec.as_ref(), key, &worker_dispatch(d)).map(|_| ())
     }
 
-    fn dispatch<'a>(&'a self, key: &'a str, d: &'a TicketDispatch) -> BoxFuture<'a, ()> {
+    fn dispatch<'a>(&'a self, key: &'a str, d: &'a TicketDispatch) -> BoxFuture<'a, String> {
         Box::pin(async move {
-            let sent = dispatch(
-                self.swarm,
-                self.exec.as_ref(),
-                key,
-                &Dispatch {
-                    to: Some(&d.to),
-                    slug: &d.slug,
-                    title: &d.title,
-                    body: &d.body,
-                    repo: None,
-                    todos: &[],
-                    opened_by: None,
-                    follows: None,
-                    profile: crate::profile::Profile::Worker,
-                },
-            )
-            .await;
-            if let Err(e) = sent {
-                // The session was spawned for this ticket alone: nothing was sent to it, so it ends here.
-                if let Err(r) = retire(self.swarm, key, &d.to).await {
-                    tracing::info!("anthropic429 {key}: {} stays: {}", d.to, r.message());
-                }
-                return Err(e);
-            }
-            Ok(())
+            let sent = dispatch(self.swarm, self.exec.as_ref(), key, &worker_dispatch(d)).await?;
+            sent.get("session")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| Error::internal("a dispatch answered with no session"))
         })
     }
 }

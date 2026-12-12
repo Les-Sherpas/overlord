@@ -15,6 +15,7 @@ import {
   type ItemKind,
   type ItemTab,
   itemOf,
+  type PromptTab,
   type ScreenBadge,
   type ScreenTab,
   type Tab,
@@ -120,6 +121,11 @@ export type DockApi = {
   readonly terminals: {
     readonly open: (id: string, title: string) => void;
     readonly close: (key: TerminalTab) => Promise<void>;
+  };
+  /** The live sessions' system prompts, one tab each, owned by no page. */
+  readonly prompts: {
+    readonly open: (session: string) => void;
+    readonly close: (key: PromptTab) => void;
   };
   /** A mounted chat's cite function and unsent citations by session, registered by `SessionChat`. */
   readonly citeChannels: ReadonlyMap<string, CiteChannel>;

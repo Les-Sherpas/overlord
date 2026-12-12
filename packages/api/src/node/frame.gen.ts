@@ -483,6 +483,11 @@ export interface SessionStatus {
    * omp does not, and a session host older than the field never says it.
    */
   composer_predictions?: boolean;
+  /**
+   * Why the session host stopped restarting its agent: it died at start too many times in a row. `None` while it
+   * runs or may still restart, and from a session host older than the field. A start clears it.
+   */
+  failed?: string | null;
 }
 /**
  * `get_state`'s `contextUsage`: what the session holds against the model's window.

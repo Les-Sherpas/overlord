@@ -190,7 +190,8 @@ pub enum PartOp {
         role: Profile,
     },
     Promote(Promote),
-    /// A part the workspace made, deleted: every stack reading it no longer does; its history is kept.
+    /// A part the workspace made, deleted: every stack reading it no longer does; its history is kept until a new part
+    /// takes its id.
     Delete,
 }
 
@@ -249,7 +250,7 @@ fn check_part_id(db: &Db, key: &str, id: &str) -> Result<(), EditError> {
     }
     if part_id_taken(db, key, id)? {
         return Err(refused(format!(
-            "`{id}` is taken: a shipped prompt's id, or a part this workspace made (deleted ones keep theirs)"
+            "`{id}` is taken: a shipped prompt's id, or a part this workspace made and has not deleted"
         )));
     }
     Ok(())
@@ -774,16 +775,31 @@ fn promote_rules(
     })
 }
 
-/// Every problem of every role's stack in workspace `key`.
-fn all_problems(db: &Db, key: &str) -> Result<BTreeSet<Problem>, Error> {
-    let mut out = BTreeSet::new();
+/// Every problem of every role's stack in workspace `key`, role by role, each stack's in the order its checks meet them.
+fn all_problems(db: &Db, key: &str) -> Result<Vec<Problem>, Error> {
+    let mut out = Vec::new();
     for role in Profile::ALL {
         out.extend(stack_problems(db, key, role, &role_stack(db, key, role)?)?);
     }
     Ok(out)
 }
 
-/// `write` in one transaction, refused (and rolled back) when it brings a refusing problem to a role's stack.
+/// The problems of `after` that none of `before` covers ([`Problem::within`]), once each, in `after`'s order: what a
+/// write brought, however it moved or shrank the problems the stacks already had.
+fn brought(before: &[Problem], after: Vec<Problem>) -> Vec<Problem> {
+    let mut out: Vec<Problem> = Vec::new();
+    for p in after {
+        if !before.iter().any(|b| p.within(b)) && !out.iter().any(|o| o.identity() == p.identity())
+        {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// `write` in one transaction, refused (and rolled back) when it brings a refusing problem to a role's stack. The
+/// refusal names the problems brought in the order the checks meet them, as [`crate::swarm::stack::check_part_change`]
+/// would name the first.
 fn guarded<T>(
     db: &Db,
     key: &str,
@@ -792,13 +808,13 @@ fn guarded<T>(
     db.tx(|_| {
         let before = all_problems(db, key)?;
         let out = write()?;
-        let brought: Vec<String> = all_problems(db, key)?
-            .difference(&before)
-            .filter(|p| p.blocks())
-            .map(|p| p.detail.clone())
+        let refusing: Vec<String> = brought(&before, all_problems(db, key)?)
+            .into_iter()
+            .filter(Problem::blocks)
+            .map(|p| p.detail)
             .collect();
-        if !brought.is_empty() {
-            return Err(refused(brought.join("; ")));
+        if !refusing.is_empty() {
+            return Err(refused(refusing.join("; ")));
         }
         Ok(out)
     })
@@ -999,10 +1015,7 @@ fn previewed(
         let problems_before = all_problems(db, key)?;
         write()?;
         let after = texts(db, key);
-        let problems: Vec<Problem> = all_problems(db, key)?
-            .difference(&problems_before)
-            .cloned()
-            .collect();
+        let problems = brought(&problems_before, all_problems(db, key)?);
         let roles: Vec<RoleReach> = Profile::ALL
             .into_iter()
             .filter_map(|role| {
@@ -1069,14 +1082,15 @@ mod tests {
     use overlord_db::{Db, testdb};
 
     use super::{
-        By, Confirm, EditError, NewRule, PartOp, RulePatch, RuledBlock, part_confirm,
-        preview_part_op, preview_stack, run_part_op, run_stack_op, stack_confirm,
+        By, Confirm, Done, EditError, NewPart, NewRule, PartOp, RulePatch, RuledBlock, create_part,
+        part_confirm, preview_part_op, preview_stack, run_part_op, run_stack_op, stack_confirm,
     };
     use crate::profile::Profile;
     use crate::store::sessions::{NewSession, add_session};
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
-    use crate::swarm::parts::{load_layer, repo_part, rule_views};
-    use crate::swarm::stack::{ProblemKind, role_stack};
+    use crate::swarm::parts::{Kind, forked_from, load_layer, repo_part, revisions, rule_views};
+    use crate::swarm::rule_store::{SetRule, set_rule};
+    use crate::swarm::stack::{Include, ProblemKind, role_stack, save_stack};
 
     const KEY: &str = "/w";
     const T0: f64 = 1_800_000_000.0;
@@ -1284,7 +1298,7 @@ mod tests {
         let dangling: Vec<_> = blast
             .problems
             .iter()
-            .filter(|p| p.kind == ProblemKind::DanglingRef)
+            .filter(|p| p.kind() == ProblemKind::DanglingRef)
             .collect();
         assert!(
             dangling.iter().any(|p| p.detail
@@ -1359,5 +1373,214 @@ mod tests {
                 .iter()
                 .any(|v| v.rule.id == "house")
         );
+    }
+
+    fn house_rule() -> PartOp {
+        PartOp::AddRule(NewRule {
+            id: "house".into(),
+            text: "Write short.".into(),
+            examples: Vec::new(),
+            when: RuleWhen::Always,
+            place: Place::First,
+        })
+    }
+
+    /// A deleted fork frees its id: the part forks again for the role, with a history of its own.
+    #[test]
+    fn a_part_forks_again_for_a_role_once_its_fork_is_deleted() {
+        let db = world();
+        let fork = PartOp::Fork {
+            role: Profile::Worker,
+        };
+        let confirm = part_confirm(&db, KEY, "merge").unwrap();
+        let first = run_part_op(&db, KEY, "merge", &fork, &confirm, &BY).unwrap();
+        assert_eq!(first.part, "merge-worker");
+        run(&db, "merge-worker", &house_rule()).unwrap();
+        run(&db, "merge-worker", &PartOp::Delete).unwrap();
+        let confirm = stack_confirm(&db, KEY, Profile::Worker).unwrap();
+        run_stack_op(&db, KEY, Profile::Worker, None, &confirm, &BY).unwrap();
+        let confirm = part_confirm(&db, KEY, "merge").unwrap();
+        let again = run_part_op(&db, KEY, "merge", &fork, &confirm, &BY).unwrap();
+        assert_eq!(
+            again,
+            Done {
+                part: "merge-worker".into(),
+                revision: 1
+            }
+        );
+        assert_eq!(revisions(&db, KEY, "merge-worker").unwrap().len(), 1);
+        assert!(
+            role_stack(&db, KEY, Profile::Worker)
+                .unwrap()
+                .iter()
+                .any(|i| i.part == "merge-worker")
+        );
+    }
+
+    /// `overlord rule set` and Settings name the same first problem: each part's problems in stack order, so a rule
+    /// that collides in the worker's part is named before a part after it that was already broken.
+    #[test]
+    fn rule_set_and_settings_name_the_same_first_problem() {
+        let db = world();
+        create_part(
+            &db,
+            KEY,
+            &NewPart {
+                id: "after".into(),
+                title: "After".into(),
+                kind: Kind::Ruled,
+                roles: vec![(Profile::Worker, 4)],
+            },
+            &BY,
+        )
+        .unwrap();
+        let mut stack = role_stack(&db, KEY, Profile::Worker).unwrap();
+        assert_eq!(stack[3].part, "after");
+        stack[3].disabled_rules = vec!["nope".into()];
+        save_stack(&db, KEY, Profile::Worker, Some(&stack), "test", T0).unwrap();
+        let said = "rule `slot-roles` is in part `merge` and in part `worker`, both in the worker stack: a rule id \
+                    names one rule of a session's prompt, so give one of them another id";
+        let by_cli = set_rule(
+            &db,
+            KEY,
+            &SetRule {
+                id: "slot-roles",
+                text: "Mine.",
+                added: true,
+                now: T0,
+                by: "test",
+            },
+        )
+        .unwrap_err();
+        assert_eq!(by_cli.message(), said);
+        let by_settings = refusal(run(
+            &db,
+            "worker",
+            &PartOp::AddRule(NewRule {
+                id: "slot-roles".into(),
+                text: "Mine.".into(),
+                examples: Vec::new(),
+                when: RuleWhen::Always,
+                place: Place::Shipped,
+            }),
+        ));
+        assert_eq!(by_settings, said);
+    }
+
+    /// Parts whose rules already collide may swap places: the collision is the same problem in other words. A third
+    /// part giving the id is a new one; one of three holders giving the id up is not.
+    #[test]
+    fn parts_that_already_collide_reorder_and_shrink_but_a_new_holder_is_refused() {
+        let db = world();
+        for id in ["alpha", "beta", "gamma"] {
+            let new = NewPart {
+                id: id.into(),
+                title: id.into(),
+                kind: Kind::Ruled,
+                roles: Vec::new(),
+            };
+            create_part(&db, KEY, &new, &BY).unwrap();
+            run(&db, id, &house_rule()).unwrap();
+        }
+        let shipped = role_stack(&db, KEY, Profile::Worker).unwrap();
+        let with = |order: &[&str]| {
+            let mut s = shipped.clone();
+            for (i, id) in order.iter().enumerate() {
+                s.insert(
+                    2 + i,
+                    Include {
+                        part: (*id).into(),
+                        disabled_rules: Vec::new(),
+                    },
+                );
+            }
+            s
+        };
+        save_stack(
+            &db,
+            KEY,
+            Profile::Worker,
+            Some(&with(&["alpha", "beta"])),
+            "test",
+            T0,
+        )
+        .unwrap();
+        let confirm = stack_confirm(&db, KEY, Profile::Worker).unwrap();
+        run_stack_op(
+            &db,
+            KEY,
+            Profile::Worker,
+            Some(&with(&["beta", "alpha"])),
+            &confirm,
+            &BY,
+        )
+        .unwrap();
+        let third = refusal(run(&db, "merge", &house_rule()));
+        assert!(
+            third.starts_with("rule `house` is in part `merge` and in part `beta`"),
+            "{third}"
+        );
+        save_stack(
+            &db,
+            KEY,
+            Profile::Worker,
+            Some(&with(&["alpha", "beta", "gamma"])),
+            "test",
+            T0,
+        )
+        .unwrap();
+        run(
+            &db,
+            "gamma",
+            &PartOp::DeleteRule {
+                rule: "house".into(),
+            },
+        )
+        .unwrap();
+        let confirm = stack_confirm(&db, KEY, Profile::Worker).unwrap();
+        run_stack_op(
+            &db,
+            KEY,
+            Profile::Worker,
+            Some(&with(&["alpha", "gamma"])),
+            &confirm,
+            &BY,
+        )
+        .unwrap();
+    }
+
+    /// A part made with a deleted part's id is a new part: the forks of the deleted one are forks of nothing.
+    #[test]
+    fn a_part_made_with_a_deleted_parts_id_is_no_source_of_its_forks() {
+        let db = world();
+        let new = NewPart {
+            id: "house".into(),
+            title: "House".into(),
+            kind: Kind::Ruled,
+            roles: vec![(Profile::Worker, 3)],
+        };
+        create_part(&db, KEY, &new, &BY).unwrap();
+        run(&db, "house", &house_rule()).unwrap();
+        let fork = PartOp::Fork {
+            role: Profile::Worker,
+        };
+        let confirm = part_confirm(&db, KEY, "house").unwrap();
+        run_part_op(&db, KEY, "house", &fork, &confirm, &BY).unwrap();
+        assert_eq!(
+            forked_from(&db, KEY, "house-worker").unwrap(),
+            Some(("house".to_owned(), 1))
+        );
+        run(&db, "house", &PartOp::Delete).unwrap();
+        create_part(
+            &db,
+            KEY,
+            &NewPart {
+                roles: Vec::new(),
+                ..new
+            },
+            &BY,
+        )
+        .unwrap();
+        assert_eq!(forked_from(&db, KEY, "house-worker").unwrap(), None);
     }
 }
