@@ -853,7 +853,7 @@ async fn one_workspaces_pass_never_drops_another_workspaces_clocks() {
     // KEY's own window still fires: the clock it started reaches the nudge.
     assert_eq!(
         fx.tick(T0 + WORK + 1.0, &mut memory).await,
-        [format!("Sam: nudged for {REPO}#1 h1")]
+        [format!("Sam: nudged for {STORED}#1 h1")]
     );
 }
 
