@@ -2,6 +2,27 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.12.0](https://github.com/Les-Sherpas/overlord/compare/v10.11.0...v10.12.0) (2026-12-13)
+
+
+### Features
+
+* **db:** migration 91 rebuilds `waits` so `kind` admits `node`; every row is kept ([#42](https://github.com/Les-Sherpas/overlord/issues/42)) ([bea0668](https://github.com/Les-Sherpas/overlord/commit/bea0668752f3cb77a6023ec87ce1360a62cf037b))
+* **db:** migration 92 adds `subjects.placement`, what a ticket asked of placement at its dispatch ([#43](https://github.com/Les-Sherpas/overlord/issues/43)) ([f72b573](https://github.com/Les-Sherpas/overlord/commit/f72b5736332682de800314ca5fa0e47c37ba9ad8))
+* **db:** sessions record the node they run on (migration 90, `sessions.node`) ([#41](https://github.com/Les-Sherpas/overlord/issues/41)) ([92c8717](https://github.com/Les-Sherpas/overlord/commit/92c8717368b4656efabfb98c584ecccd86836bc3))
+* **node:** each node gets its own Mimic hub key, removed when it is revoked ([#45](https://github.com/Les-Sherpas/overlord/issues/45)) ([3b32398](https://github.com/Les-Sherpas/overlord/commit/3b323980aba2a7ccaef70d073216e46607350e01))
+* **nodes:** a node session wears its node's badge on its task row and chat; its panel says node asleep and its last load ([#51](https://github.com/Les-Sherpas/overlord/issues/51)) ([3f94b51](https://github.com/Les-Sherpas/overlord/commit/3f94b514eb622c474954c01e0e8d4a5cfe5f1424))
+* **nodes:** a silent node parks its sessions until the user chooses wait or fail; a revoked node stops ([#42](https://github.com/Les-Sherpas/overlord/issues/42)) ([bea0668](https://github.com/Les-Sherpas/overlord/commit/bea0668752f3cb77a6023ec87ce1360a62cf037b))
+* **nodes:** an approved command's sudo asks for the password in the node's own dialog ([#53](https://github.com/Les-Sherpas/overlord/issues/53)) ([8bdf5b3](https://github.com/Les-Sherpas/overlord/commit/8bdf5b3580913e4b4003803a69f92bd31197bce9))
+* **nodes:** approvals for machine changes on a node, bound to the command's SHA-256 ([#47](https://github.com/Les-Sherpas/overlord/issues/47)) ([235ccf3](https://github.com/Les-Sherpas/overlord/commit/235ccf378e85ae18ebd5af18661d146ea27c1f86))
+* **nodes:** node sessions run with the merge guard and the overlord MCP ([#41](https://github.com/Les-Sherpas/overlord/issues/41)) ([92c8717](https://github.com/Les-Sherpas/overlord/commit/92c8717368b4656efabfb98c584ecccd86836bc3))
+* **nodes:** place ticket sessions on enrolled nodes ([#43](https://github.com/Les-Sherpas/overlord/issues/43)) ([f72b573](https://github.com/Les-Sherpas/overlord/commit/f72b5736332682de800314ca5fa0e47c37ba9ad8))
+* **nodes:** replica manifests, generated-content list and epoch leases ([#44](https://github.com/Les-Sherpas/overlord/issues/44)) ([4c1a029](https://github.com/Les-Sherpas/overlord/commit/4c1a029a363970815462bbbbe8883117d83bfd18))
+* **nodes:** sessions placed on nodes survive a central restart ([#52](https://github.com/Les-Sherpas/overlord/issues/52)) ([e8f105d](https://github.com/Les-Sherpas/overlord/commit/e8f105d016e6d2a36852c8536dd94d9d3d1fbd81))
+* **settings:** a model and an effort per role, not per session ([#49](https://github.com/Les-Sherpas/overlord/issues/49)) ([85b66ad](https://github.com/Les-Sherpas/overlord/commit/85b66ad8cb169d65ff06c971b44c592289ec0dab))
+* **tickets:** free a closed ticket's build caches ([#46](https://github.com/Les-Sherpas/overlord/issues/46)) ([fa1895f](https://github.com/Les-Sherpas/overlord/commit/fa1895f18a02113fca4f898536a69635e0b347b9))
+* **web:** adapt a session's page to a phone ([#50](https://github.com/Les-Sherpas/overlord/issues/50)) ([c3b5076](https://github.com/Les-Sherpas/overlord/commit/c3b5076b0bbbdbb897408b20cdc833fe69f29a82))
+
 ## [10.11.0](https://github.com/Les-Sherpas/overlord/compare/v10.10.0...v10.11.0) (2026-12-13)
 
 
