@@ -96,7 +96,9 @@ function paint(scene: Scene, kind: NavKind, alpha: number) {
   scene.g.globalAlpha = alpha;
 }
 
-const PITCH = 2;
+/** A line every three pixels, two of ink and one of gap: a one-pixel line blurs to grey at 1x. */
+const PITCH = 3;
+const LINE = 2;
 /** The widest and narrowest a word is drawn, in pixels, and the gap between two. */
 const WORD = [3, 9] as const;
 const GAP = 2;
@@ -115,7 +117,7 @@ function text(
   let at = x;
   for (let w = 0; at < end; w++) {
     const width = Math.min(end - at, WORD[0] + (WORD[1] - WORD[0]) * noise(key, i * 31 + w));
-    rect(scene, { h: 1, w: width, x: at, y });
+    rect(scene, { h: LINE, w: width, x: at, y });
     at += width + GAP;
   }
 }
