@@ -24,7 +24,7 @@ use crate::cron::row::format_row;
 use crate::cron::run::{RunPhase, job_run};
 use crate::cron::scheduler::{
     CHANGES_POLL_SECONDS, CronScheduler, FireDeps, MISFIRE_GRACE, RECONCILE_SECONDS, apply_changes,
-    fire, job_id, reconcile,
+    fire, reconcile,
 };
 use crate::cron::seed::{CronSeed, ensure_cron_rows, ensure_host_cron, ensure_live_cron};
 use crate::cron::settings::cron_rows;
@@ -101,14 +101,14 @@ impl Fx {
         self.sched.job_ids()
     }
 
-    /// The stored fire times of a job: none with no row, `[None]` for a schedule that names no fire.
-    fn stored(&self, id: &str) -> Vec<Option<f64>> {
+    /// The stored fire times of a cron: none with no row, `[None]` for a schedule that names no fire.
+    fn stored(&self, name: &str) -> Vec<Option<f64>> {
         let db = self.db();
         let mut stmt = db
             .conn()
-            .prepare("SELECT next_run FROM cron_schedule WHERE job_id=?")
+            .prepare("SELECT next_run FROM cron_schedule WHERE workspace=? AND name=?")
             .unwrap();
-        stmt.query_map([id], |r| r.get::<_, Option<f64>>(0))
+        stmt.query_map([KEY, name], |r| r.get::<_, Option<f64>>(0))
             .unwrap()
             .map(Result::unwrap)
             .collect()
@@ -136,13 +136,13 @@ impl Fx {
         self.queued().into_iter().map(|(_, t, _)| t).collect()
     }
 
-    /// What the previous overlordd left: `id`'s fire time at `at`, as its scheduler stored it.
-    fn leave(&self, id: &str, schedule: &str, at: f64) {
+    /// What the previous overlordd left: `name`'s fire time at `at`, as its scheduler stored it.
+    fn leave(&self, name: &str, schedule: &str, at: f64) {
         self.db()
             .conn()
             .execute(
-                "INSERT OR REPLACE INTO cron_schedule (job_id, schedule, next_run) VALUES (?, ?, ?)",
-                rusqlite::params![id, schedule, at],
+                "INSERT OR REPLACE INTO cron_schedule (workspace, name, schedule, next_run) VALUES (?, ?, ?, ?)",
+                rusqlite::params![KEY, name, schedule, at],
             )
             .unwrap();
     }
@@ -192,7 +192,7 @@ async fn add_disable_enable_rm_keep_the_store_in_step_once_their_changes_are_app
     set_enabled(&fx.db(), KEY, "scan", false, T0).unwrap();
     fx.apply();
     none(&fx.ids());
-    assert_eq!(fx.stored(&format!("{KEY}#scan")), []);
+    assert_eq!(fx.stored("scan"), []);
     set_enabled(&fx.db(), KEY, "scan", true, T0).unwrap();
     fx.apply();
     assert_eq!(fx.ids(), [format!("{KEY}#scan")]);
@@ -202,20 +202,62 @@ async fn add_disable_enable_rm_keep_the_store_in_step_once_their_changes_are_app
     none(&listing(&fx.db(), KEY).unwrap());
 }
 
+/// A fire time and a change name their cron by its own `(workspace, name)`, never by the `format!("{key}#{name}")`
+/// the in-memory job id concatenates: the columns are keyed by the cron, so a renamed one cannot leave its fire time
+/// behind, and the row a change names is the row a lookup finds.
+#[tokio::test]
+async fn a_fire_time_and_a_change_name_their_cron_by_its_own_workspace_and_name() {
+    let fx = Fx::new();
+    fx.add("scan", "0 * * * *", "backup.run", &json!({}));
+    // The change a verb published, before the scheduler applied it.
+    let published: Vec<(String, String)> = fx
+        .db()
+        .conn()
+        .prepare("SELECT workspace, name FROM cron_changes")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(published, [(KEY.to_owned(), "scan".to_owned())]);
+    fx.apply();
+    let stored: Vec<(String, String)> = fx
+        .db()
+        .conn()
+        .prepare("SELECT workspace, name FROM cron_schedule")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(stored, [(KEY.to_owned(), "scan".to_owned())]);
+    // The cron a fire time names is the one in `crons`: the reference holds.
+    assert_eq!(
+        fx.db()
+            .conn()
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+        0
+    );
+}
+
 #[tokio::test]
 async fn a_schedule_with_no_fire_time_is_never_faked_an_hour_out() {
     // 31 February never happens: nothing may fire, and no fire time is stored.
     let fx = Fx::new();
-    let id = format!("{KEY}#leap");
+    let name = "leap";
     assert!(
         trigger("0 0 31 2 *")
             .unwrap()
             .next_epoch(T0, None)
             .is_none()
     );
-    fx.add("leap", "0 0 31 2 *", "backup.run", &json!({}));
+    fx.add(name, "0 0 31 2 *", "backup.run", &json!({}));
     fx.apply();
-    assert_eq!(fx.stored(&id), [None]);
+    assert_eq!(fx.stored(name), [None]);
     fx.sched.tick(T0 + 3600.0).await;
     fx.sched.tick(T0 + 2.0 * 86_400.0).await;
     none(&fx.queued());
@@ -307,7 +349,8 @@ async fn reconcile_rebuilds_a_wiped_store_and_drops_orphan_entries() {
         .conn()
         .execute("DELETE FROM cron_schedule", [])
         .unwrap();
-    fx.leave(&format!("{KEY}#stale"), "0 * * * *", T0);
+    // A fire time of a cron that is not enabled: `reconcile` drops it rather than keeping the job alive.
+    fx.leave("b", "0 * * * *", T0);
     assert_eq!(
         reconcile(&fx.db(), &fx.sched, T0).unwrap(),
         [format!("{KEY}#a")]
@@ -315,14 +358,14 @@ async fn reconcile_rebuilds_a_wiped_store_and_drops_orphan_entries() {
     let db = fx.db();
     let mut stmt = db
         .conn()
-        .prepare("SELECT job_id FROM cron_schedule")
+        .prepare("SELECT workspace, name FROM cron_schedule")
         .unwrap();
-    let stored: Vec<String> = stmt
-        .query_map([], |r| r.get(0))
+    let stored: Vec<(String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
         .unwrap()
         .map(Result::unwrap)
         .collect();
-    assert_eq!(stored, [format!("{KEY}#a")]);
+    assert_eq!(stored, [(KEY.to_owned(), "a".to_owned())]);
 }
 
 #[tokio::test]
@@ -360,12 +403,11 @@ async fn a_fire_missed_during_downtime_runs_once_within_the_grace_and_is_skipped
     let fx = Fx::new();
     let schedule = "*/5 * * * *";
     let name = "scan";
-    let id = job_id(KEY, name);
     fx.add(name, schedule, "backup.run", &json!({ "to": ["S"] }));
     fx.apply();
     let fire_at = trigger(schedule).unwrap().next_epoch(T0, None).unwrap();
     // What the previous overlordd left in the store, then a restart 30 s after the fire.
-    fx.leave(&id, schedule, fire_at);
+    fx.leave(name, schedule, fire_at);
     let restarted = fx.scheduler();
     reconcile(&fx.db(), &restarted, fire_at + 30.0).unwrap();
     restarted.tick(fire_at + 30.0).await;
@@ -374,12 +416,12 @@ async fn a_fire_missed_during_downtime_runs_once_within_the_grace_and_is_skipped
     assert_eq!(fx.queued().len(), 1);
 
     // 13 h late: past MISFIRE_GRACE, so no run for the missed fire; the next occurrence is stored.
-    fx.leave(&id, schedule, fire_at);
+    fx.leave(name, schedule, fire_at);
     let later = fx.scheduler();
     reconcile(&fx.db(), &later, fire_at + 13.0 * 3600.0).unwrap();
     later.tick(fire_at + 13.0 * 3600.0).await;
     assert_eq!(fx.queued().len(), 1);
-    let next = fx.stored(&id)[0].unwrap();
+    let next = fx.stored(name)[0].unwrap();
     // The stale fire is gone; the store now holds the next occurrence at or after the restart, not before it.
     assert!(next >= fire_at + 13.0 * 3600.0);
     const { assert!(13.0 * 3600.0 > MISFIRE_GRACE) };
@@ -392,10 +434,9 @@ async fn reconcile_leaves_an_imminent_fire_on_a_row_whose_schedule_is_unchanged(
     fx.add("scan", schedule, "backup.run", &json!({}));
     fx.apply();
     let fire_at = trigger(schedule).unwrap().next_epoch(T0, None).unwrap();
-    let id = format!("{KEY}#scan");
-    fx.leave(&id, schedule, fire_at);
+    fx.leave("scan", schedule, fire_at);
     reconcile(&fx.db(), &fx.sched, T0).unwrap();
-    assert_eq!(fx.stored(&id), [Some(fire_at)]);
+    assert_eq!(fx.stored("scan"), [Some(fire_at)]);
     let fresh = fx.scheduler();
     reconcile(&fx.db(), &fresh, T0).unwrap();
     fresh.tick(fire_at).await;

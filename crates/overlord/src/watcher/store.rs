@@ -40,7 +40,8 @@ pub struct WatcherRow {
     pub slug: String,
     /// The last validated `TicketState` JSON; None until the first successful run.
     pub state: Option<String>,
-    pub session: Option<String>,
+    /// The session **file** the last run read, not a session's name (F13).
+    pub session_file: Option<String>,
     /// The agent cursor, as JSON (`session_files::cursor::Cursor`).
     pub cursor: Option<String>,
     pub model: Option<String>,
@@ -74,7 +75,7 @@ impl WatcherRow {
         Ok(WatcherRow {
             slug: r.get(0)?,
             state: r.get(1)?,
-            session: r.get(2)?,
+            session_file: r.get(2)?,
             cursor: r.get(3)?,
             model: r.get(4)?,
             error: r.get(5)?,
@@ -87,10 +88,10 @@ impl WatcherRow {
     }
 }
 
-const COLUMNS: &str = "slug, state, session, cursor, model, error, failures, last_run_ts, last_ok_ts, next_run_ts, \
-     updated_ts";
+const COLUMNS: &str = "slug, state, session_file, cursor, model, error, failures, last_run_ts, last_ok_ts, \
+     next_run_ts, updated_ts";
 /// [`COLUMNS`] qualified for the reads joined with `subjects` (both have a `slug`).
-const COLUMNS_W: &str = "w.slug, w.state, w.session, w.cursor, w.model, w.error, w.failures, w.last_run_ts, \
+const COLUMNS_W: &str = "w.slug, w.state, w.session_file, w.cursor, w.model, w.error, w.failures, w.last_run_ts, \
      w.last_ok_ts, w.next_run_ts, w.updated_ts";
 
 /// Whether a session is on the ticket `s` (a `subjects` row under that alias), as 0 or 1: open, held, started (no
@@ -277,7 +278,7 @@ pub fn record_success(
             .optional()?
             .flatten();
         let updated = db.conn().execute(
-            "UPDATE watchers SET state=?1, session=?2, cursor=?3, model=?4, error=NULL, failures=0,
+            "UPDATE watchers SET state=?1, session_file=?2, cursor=?3, model=?4, error=NULL, failures=0,
                     last_run_ts=?5, last_ok_ts=?5, next_run_ts=?6, updated_ts=?5
               WHERE workspace=?7 AND slug=?8
                 AND EXISTS (SELECT 1 FROM subjects s WHERE s.workspace=watchers.workspace AND s.slug=watchers.slug
@@ -353,7 +354,7 @@ pub fn record_skip(
     now: f64,
 ) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE watchers SET session=?1, cursor=?2, last_run_ts=?3, next_run_ts=?4, last_ok_ts=?3
+        "UPDATE watchers SET session_file=?1, cursor=?2, last_run_ts=?3, next_run_ts=?4, last_ok_ts=?3
           WHERE workspace=?5 AND slug=?6",
         rusqlite::params![session, cursor, now, next, key, slug],
     )?;
@@ -1127,6 +1128,35 @@ mod tests {
             !view(&db, KEY, "behind", T0).unwrap().unwrap().held,
             "a closed ticket reads its final state, held by nobody"
         );
+    }
+
+    /// `watchers.session_file` holds the session **file** the last run read, not the session's name: a watcher
+    /// resumes from a file, and a name would silently never match one (`run::tick`'s `resumed`).
+    #[test]
+    fn the_row_carries_the_session_file_the_last_run_read_not_a_name() {
+        let db = workspace();
+        ticket(&db, "t", Some("Agent A"));
+        ensure_open(&db, T0).unwrap();
+        record_success(
+            &db,
+            KEY,
+            "t",
+            &state("implementing", 0.5),
+            Some("/state/agents/agent-a.jsonl"),
+            None,
+            "m",
+            T0 + 30.0,
+            T0,
+        )
+        .unwrap();
+        let read = row(&db, KEY, "t").unwrap().unwrap();
+        assert_eq!(
+            read.session_file.as_deref(),
+            Some("/state/agents/agent-a.jsonl"),
+            "the row holds the file path the run read"
+        );
+        // The name a session carries is not what the column holds: it is a path, and nothing matches a bare name.
+        assert_ne!(read.session_file.as_deref(), Some("Agent A"));
     }
 
     #[test]

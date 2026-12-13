@@ -275,6 +275,56 @@ fn a_slug_deleted_and_reused_starts_its_history_afresh_on_either_delete() {
     assert_eq!(entries("reused"), vec![("created".to_owned(), T0 + 5000.0)]);
 }
 
+/// A deleted ticket takes every row that names its slug with it, so a slug made again starts empty: a note, a wait, a
+/// slot or a link of the deleted ticket would otherwise read as the new one's.
+#[test]
+fn a_deleted_ticket_takes_the_rows_that_name_its_slug_with_it() {
+    let db = base_db();
+    add(&db, "reused", Some("Ann"), T0);
+    close(&db, KEY, "reused", "Lead", "x", T0 + 1.0).unwrap();
+    db.conn()
+        .execute_batch(
+            "INSERT INTO subject_notes (workspace, slug, session, text, ts) VALUES ('/test/workspace', 'reused', 'Ann', 'old note', 1);
+             INSERT INTO subject_alerts (workspace, slug, kind, since_ts, detail, opened_ts) VALUES ('/test/workspace', 'reused', 'stall', 1, '', 1);
+             INSERT INTO idle_watches (workspace, session, slug) VALUES ('/test/workspace', 'Ann', 'reused');
+             INSERT INTO waits (workspace, slug, session, kind, declared_ts) VALUES ('/test/workspace', 'reused', 'Ann', 'main', 1);
+             INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts) VALUES ('/test/workspace', 'reused', 'o/r', 1, 'open', 'branch', 1);
+             INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, state, ordered_ts, updated_ts)
+               VALUES ('/test/workspace', 1, 'o/r', 'main', 'reused', 'Ann', 'ordered', 1, 1);",
+        )
+        .unwrap();
+    let rows = |table: &str| -> i64 {
+        db.conn()
+            .query_row(
+                &format!("SELECT count(*) FROM {table} WHERE slug='reused'"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    for table in [
+        "subject_notes",
+        "subject_alerts",
+        "idle_watches",
+        "waits",
+        "task_links",
+        "merge_slot",
+    ] {
+        assert_eq!(rows(table), 1, "{table} before the delete");
+    }
+    tickets::remove(&db, KEY, "reused").unwrap();
+    for table in [
+        "subject_notes",
+        "subject_alerts",
+        "idle_watches",
+        "waits",
+        "task_links",
+        "merge_slot",
+    ] {
+        assert_eq!(rows(table), 0, "{table} after the delete");
+    }
+}
+
 #[test]
 fn list_is_open_oldest_first_then_closed_by_close() {
     let db = base_db();

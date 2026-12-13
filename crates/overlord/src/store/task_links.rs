@@ -905,6 +905,7 @@ mod tests {
             .execute_batch(
                 "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('w', 0, 0);
                  INSERT INTO sessions (profile, workspace, name, main, created_ts) VALUES ('lead', 'w', 'Lead', 1, 0);
+                 INSERT INTO subjects (workspace, slug, title, created_ts) VALUES ('w', 't', '', 0);
                  INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts,
                                          updated_ts)
                    VALUES ('w', 1, 'o/r', 'main', 2, 't', 'Ann', 'h', 'merged', 0, 0),

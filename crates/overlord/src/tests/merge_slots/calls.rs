@@ -272,6 +272,23 @@ fn slot_numbers_are_per_workspace_monotonic_and_never_reused() {
         &WorkspaceFields::default(),
     )
     .unwrap();
+    // A slot is a ticket's work: `Suite::new` holds `KEY`'s `fix-one`, and the other workspace needs its own.
+    add(
+        &db,
+        "/test/elsewhere",
+        &NewTicket {
+            slug: "fix-one",
+            title: "Fix one",
+            body: "",
+            session: None,
+            repo: None,
+            worktree: None,
+            branch: None,
+            opened_by: None,
+        },
+        T0,
+    )
+    .unwrap();
     let new = |key: &str| {
         crate::merge::slots::order(
             &db,

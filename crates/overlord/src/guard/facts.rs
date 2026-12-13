@@ -307,6 +307,14 @@ mod tests {
         state: &str,
         expires: Option<f64>,
     ) {
+        // A slot is its ticket's work (`merge_slot` names it): the ticket exists, unassigned (the slot's own session
+        // column is what these tests are about).
+        db.conn()
+            .execute(
+                "INSERT OR IGNORE INTO subjects (workspace, slug, created_ts) VALUES (?1, 's', ?2)",
+                params![KEY, T0],
+            )
+            .unwrap();
         db.conn()
             .execute(
                 "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha, state, called_ts,

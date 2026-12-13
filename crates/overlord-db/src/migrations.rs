@@ -1244,6 +1244,15 @@ END;",
     // windows are ranges), and `memory_docs` by `(workspace, source, ts)`, which serves both the per-workspace session
     // cap's `ORDER BY ts DESC` walk and the sync's prefix lookups.
     &|c: &Connection| c.execute_batch(RETENTION_INDEXES),
+    // 102: the constraints the code relies on and the schema did not state (`overlord-db-deep-review`): a main
+    // session's profile is a CHECK a NULL cannot pass (`sessions`); a ticket's slug cannot outlive its ticket (six
+    // FKs into `subjects`); a dead letter names its job by the integer id it had (`jobs_dead.job_id`); a reserved
+    // session name is stored as it is written (`session_names`); a cron's stored fire time is its workspace and its
+    // name, not `format!("{key}#{name}")` (`cron_schedule`, `cron_changes`); a fact's body is JSON (`facts`); and a
+    // watcher's `session` holds a session file path, so it is `session_file`. Rows that violate a new constraint are
+    // repaired by the step: a dangling child of a deleted ticket, a dead letter naming no job, a fact body that is
+    // not JSON, a stored fire time for a cron that is gone.
+    &|c: &Connection| constraint_gaps_step(c),
 ];
 
 /// Step 96's index: a session's tokens by the workspace and the name it was minted under.
@@ -1397,6 +1406,353 @@ const NODE_PLACEMENTS: &str = "
         node TEXT NOT NULL PRIMARY KEY,
         taken_through INTEGER NOT NULL CHECK (taken_through >= 0)
     ) WITHOUT ROWID;";
+
+/// Step 102's `sessions`: `CHECK (main = 0 OR profile = 'lead')` cannot refuse `main = 1, profile IS NULL`, since a
+/// CHECK that evaluates to NULL passes; `IS` is null-safe, so a main session with no profile is refused.
+const SESSIONS_NULL_SAFE_MAIN: &str = "(
+    workspace TEXT NOT NULL REFERENCES \"workspaces\"(key),
+    name TEXT NOT NULL,
+    profile TEXT CHECK (profile IS NULL OR profile IN ('lead','worker','scout','triager','reviewer','orchestrator','sweeper','documentalist')),
+    main INTEGER NOT NULL DEFAULT 0 CHECK (main IN (0,1)),
+    instance TEXT,            -- the scout's source, the reviewer's slot; NULL otherwise
+    pane TEXT,                -- the home (the session host's label/home id)
+    home TEXT,                -- the directory it runs in
+    brief TEXT,               -- the filled profile prompt file
+    model TEXT,
+    session_file TEXT,         -- the session file
+    created_ts REAL NOT NULL,
+    joined_ts REAL,
+    last_activity_ts REAL,
+    retired_ts REAL,
+    gone_ts REAL,
+    idle_ts REAL NOT NULL DEFAULT 0,   -- reviewers' last idle
+    scan_start_ts REAL,                -- scouts
+    scan_end_ts REAL,                  -- scouts
+    node TEXT,
+    PRIMARY KEY (workspace, name),
+    CHECK (main = 0 OR profile IS 'lead')
+)";
+
+/// Step 102's `subject_notes` and `subject_alerts`: `(workspace, slug)` is a ticket's, so a note or an alert cannot
+/// outlive the ticket it is on.
+const SUBJECT_NOTES_SUBJECT: &str = "(
+        id INTEGER PRIMARY KEY,
+        workspace TEXT NOT NULL REFERENCES workspaces(key),
+        slug TEXT NOT NULL,
+        session TEXT NOT NULL,
+        text TEXT NOT NULL,
+        ts REAL NOT NULL,
+        FOREIGN KEY (workspace, slug) REFERENCES subjects(workspace, slug) ON DELETE CASCADE
+    )";
+
+const SUBJECT_ALERTS_SUBJECT: &str = "(
+        id INTEGER PRIMARY KEY,
+        workspace TEXT NOT NULL REFERENCES \"workspaces\"(key),
+        slug TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        since_ts REAL NOT NULL,
+        detail TEXT NOT NULL,
+        opened_ts REAL NOT NULL,
+        cleared_ts REAL,
+        cleared_by TEXT,
+        FOREIGN KEY (workspace, slug) REFERENCES subjects(workspace, slug) ON DELETE CASCADE
+    )";
+
+/// Step 102's `idle_watches` and `waits`: the ticket a nudge or a wait names, and the row it belongs to.
+const IDLE_WATCHES_SUBJECT: &str = "(
+        workspace TEXT NOT NULL REFERENCES \"workspaces\"(key),
+        session TEXT NOT NULL,
+        slug TEXT NOT NULL,
+        nudged_ts REAL,
+        PRIMARY KEY (workspace, session, slug),
+        FOREIGN KEY (workspace, slug) REFERENCES subjects(workspace, slug) ON DELETE CASCADE
+    )";
+
+const WAITS_SUBJECT: &str = "(
+        workspace TEXT NOT NULL REFERENCES \"workspaces\"(key),
+        slug TEXT NOT NULL,
+        session TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('merged','live','main','node')),
+        target TEXT NOT NULL DEFAULT '',
+        declared_ts REAL NOT NULL,
+        checked_ts REAL,
+        held_ts REAL,
+        evidence TEXT,
+        released_ts REAL,
+        woken_ts REAL,
+        PRIMARY KEY (workspace, slug, kind, target),
+        FOREIGN KEY (workspace, slug) REFERENCES subjects(workspace, slug) ON DELETE CASCADE
+    )";
+
+/// Step 102's `task_links` and `merge_slot`: a pull request, a slot, is a ticket's work, so neither outlives it.
+const TASK_LINKS_SUBJECT: &str = "(
+                link_id INTEGER PRIMARY KEY,
+                workspace TEXT NOT NULL,
+                slug TEXT NOT NULL,
+                repo TEXT NOT NULL,
+                base TEXT NOT NULL DEFAULT '',
+                branch TEXT NOT NULL DEFAULT '',
+                pr INTEGER,
+                state TEXT NOT NULL CHECK (state IN ('pending','open','merged','closed','refused')),
+                head TEXT NOT NULL DEFAULT '',
+                how TEXT NOT NULL,
+                slot_no INTEGER,
+                seen_ts REAL NOT NULL, merge_sha TEXT, repo_id INTEGER,
+                CHECK ((pr IS NULL) = (state = 'pending')),
+                FOREIGN KEY (workspace, slug) REFERENCES subjects(workspace, slug) ON DELETE CASCADE
+            )";
+
+const MERGE_SLOT_SUBJECT: &str = "(
+        workspace TEXT NOT NULL REFERENCES \"workspaces\"(key),
+        slot_no INTEGER NOT NULL,
+        repo TEXT NOT NULL,
+        base TEXT NOT NULL,
+        slug TEXT NOT NULL,
+        session TEXT NOT NULL,
+        pr INTEGER,
+        head_sha TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL CHECK (state IN
+            ('ordered','preparing','ready','called','merged','expired','cancelled')),
+        areas TEXT NOT NULL DEFAULT '[]',
+        size TEXT NOT NULL DEFAULT 'medium' CHECK (size IN ('small','medium','large')),
+        eta_minutes INTEGER,
+        depends TEXT NOT NULL DEFAULT '[]',
+        note TEXT,
+        reviewer TEXT,
+        called_ts REAL,
+        expires_ts REAL,
+        phase_ts REAL,
+        ordered_ts REAL NOT NULL,
+        updated_ts REAL NOT NULL,
+        async_review INTEGER NOT NULL DEFAULT 0,
+        async_settled_ts REAL, ci_override_head TEXT, ci_override_checks TEXT, default_base TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (workspace, slot_no),
+        FOREIGN KEY (workspace, slug) REFERENCES subjects(workspace, slug) ON DELETE CASCADE
+    )";
+
+/// Step 102's `jobs_dead`: its `job_id` is the integer id its job had, never the text of one (`jobs.id` is an
+/// `INTEGER`, and a `TEXT` id never equals it, so nothing could join the two). A value that is not an integer is no
+/// id: a dead letter outlives the job it names by design (`bury` deletes the job in the same transaction), so it
+/// references no row and carries no foreign key.
+const JOBS_DEAD_JOB_ID: &str = "(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        job_id INTEGER CHECK (job_id IS NULL OR typeof(job_id) = 'integer'),
+        type TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        enqueued REAL NOT NULL,
+        dead REAL NOT NULL,
+        error TEXT NOT NULL
+    )";
+
+/// Step 102's `session_names`: a reserved name is the name as it is written (`sessions.name` is BINARY), so one name
+/// is one row. Case-blindness lives in the code (`swarm::names::used_names` lowercases both sides,
+/// `store::sessions::name_held_elsewhere` compares `COLLATE NOCASE`), where it covers the sessions table too.
+const SESSION_NAMES_BINARY: &str = "(name TEXT PRIMARY KEY) WITHOUT ROWID";
+
+/// The `cron_schedule` step 102 builds in place of the old one: the cron a fire time belongs to is its workspace and
+/// its name, not the `format!("{key}#{name}")` a verb concatenated, and a removed cron has no fire time.
+const CRON_SCHEDULE_PARTS: &str = "
+    CREATE TABLE cron_schedule_new (
+        workspace TEXT NOT NULL,
+        name TEXT NOT NULL,
+        schedule TEXT NOT NULL,
+        next_run REAL,
+        PRIMARY KEY (workspace, name),
+        FOREIGN KEY (workspace, name) REFERENCES crons(workspace, name) ON DELETE CASCADE
+    );";
+
+/// The `cron_changes` step 102 builds: a change names its cron by its parts. No foreign key: `cron rm` deletes the row
+/// and publishes the change after it, so a change naming a cron that is gone is the normal case, and the applier
+/// drops the job that change names.
+const CRON_CHANGES_PARTS: &str = "
+    CREATE TABLE cron_changes_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace TEXT NOT NULL,
+        name TEXT NOT NULL
+    );";
+
+/// Step 102's repairs, before the constraints they make room for: a row that violates one is repaired, never deleted,
+/// and the runner refuses a step that leaves a dangling reference.
+const CONSTRAINT_GAP_REPAIRS: &str = "
+    -- F23: a main session is a lead one; the row the old CHECK let through is given the profile it was missing.
+    UPDATE sessions SET profile = 'lead' WHERE main = 1 AND profile IS NULL;
+    -- F24: a row of a slug no ticket holds. The ticket is gone, so the rows that named it go.
+    DELETE FROM subject_notes WHERE NOT EXISTS (SELECT 1 FROM subjects s WHERE s.workspace = subject_notes.workspace AND s.slug = subject_notes.slug);
+    DELETE FROM subject_alerts WHERE NOT EXISTS (SELECT 1 FROM subjects s WHERE s.workspace = subject_alerts.workspace AND s.slug = subject_alerts.slug);
+    DELETE FROM idle_watches WHERE NOT EXISTS (SELECT 1 FROM subjects s WHERE s.workspace = idle_watches.workspace AND s.slug = idle_watches.slug);
+    DELETE FROM waits WHERE NOT EXISTS (SELECT 1 FROM subjects s WHERE s.workspace = waits.workspace AND s.slug = waits.slug);
+    DELETE FROM task_links WHERE NOT EXISTS (SELECT 1 FROM subjects s WHERE s.workspace = task_links.workspace AND s.slug = task_links.slug);
+    DELETE FROM merge_slot WHERE NOT EXISTS (SELECT 1 FROM subjects s WHERE s.workspace = merge_slot.workspace AND s.slug = merge_slot.slug);
+    -- F25: a fact's body is JSON. One that is not reads as no body at all: its kind, key and times are the fact.
+    UPDATE facts SET body = '{}' WHERE NOT json_valid(body);
+    -- F28: the fire time of a cron that is gone (`cron rm` left it, or a step dropped the row).
+    DELETE FROM cron_schedule WHERE NOT EXISTS (SELECT 1 FROM crons r WHERE r.workspace || '#' || r.name = cron_schedule.job_id);
+";
+
+/// Step 102's rebuilds: the table, its columns with the constraint it gains, and the projection of its old columns.
+const CONSTRAINT_GAP_REBUILDS: &[(&str, &str, &str)] = &[
+    (
+        "sessions",
+        SESSIONS_NULL_SAFE_MAIN,
+        "workspace, name, profile, main, instance, pane, home, brief, model, session_file, created_ts, joined_ts, \
+         last_activity_ts, retired_ts, gone_ts, idle_ts, scan_start_ts, scan_end_ts, node",
+    ),
+    (
+        "subject_notes",
+        SUBJECT_NOTES_SUBJECT,
+        "id, workspace, slug, session, text, ts",
+    ),
+    (
+        "subject_alerts",
+        SUBJECT_ALERTS_SUBJECT,
+        "id, workspace, slug, kind, since_ts, detail, opened_ts, cleared_ts, cleared_by",
+    ),
+    (
+        "idle_watches",
+        IDLE_WATCHES_SUBJECT,
+        "workspace, session, slug, nudged_ts",
+    ),
+    (
+        "waits",
+        WAITS_SUBJECT,
+        "workspace, slug, session, kind, target, declared_ts, checked_ts, held_ts, evidence, released_ts, woken_ts",
+    ),
+    (
+        "task_links",
+        TASK_LINKS_SUBJECT,
+        "link_id, workspace, slug, repo, base, branch, pr, state, head, how, slot_no, seen_ts, merge_sha, repo_id",
+    ),
+    (
+        "merge_slot",
+        MERGE_SLOT_SUBJECT,
+        "workspace, slot_no, repo, base, slug, session, pr, head_sha, state, areas, size, eta_minutes, depends, \
+         note, reviewer, called_ts, expires_ts, phase_ts, ordered_ts, updated_ts, async_review, async_settled_ts, \
+         ci_override_head, ci_override_checks, default_base",
+    ),
+    (
+        "jobs_dead",
+        JOBS_DEAD_JOB_ID,
+        // F26's repair, in the projection: the old column is `TEXT NOT NULL`, so a value that is not an integer's own
+        // text becomes no id at all, and the one that is becomes the integer it names.
+        "id, CASE WHEN job_id IS NULL OR CAST(CAST(job_id AS INTEGER) AS TEXT) = job_id \
+         THEN CAST(job_id AS INTEGER) ELSE NULL END, type, payload, enqueued, dead, error",
+    ),
+    ("session_names", SESSION_NAMES_BINARY, "name"),
+];
+
+/// The indexes step 102's rebuilds dropped, under the same names. The two on `sessions` are not step 24's constants:
+/// step 97 (a later shipped step) rebuilt `sessions_instance` over every singleton profile, and a rebuild of
+/// `sessions` drops whatever index sits on it, so recreating step 24's narrow text here would undo step 97.
+const CONSTRAINT_GAP_INDEXES: &str = "
+    CREATE INDEX subject_notes_by_subject ON subject_notes(workspace, slug, ts);
+    CREATE UNIQUE INDEX subject_alerts_open ON subject_alerts(workspace, slug, kind) WHERE cleared_ts IS NULL;
+    CREATE UNIQUE INDEX merge_slot_pr ON merge_slot (workspace, repo, pr)
+        WHERE pr IS NOT NULL AND state IN ('preparing','ready','called','expired');
+    CREATE INDEX merge_slot_state ON merge_slot (workspace, state);
+    CREATE UNIQUE INDEX task_links_pr ON task_links (workspace, repo, pr) WHERE pr IS NOT NULL;
+    CREATE UNIQUE INDEX task_links_slot ON task_links (workspace, slot_no) WHERE slot_no IS NOT NULL;
+    CREATE INDEX task_links_slug ON task_links (workspace, slug);";
+
+/// `facts.body` as step 1 wrote it, and the same column with step 102's CHECK: one row whose body is not JSON fails
+/// the whole fold and replay (`state::facts::facts_of`), so it cannot be written.
+const FACTS_BODY_BEFORE: &str =
+    "body TEXT NOT NULL DEFAULT '{}',\n        UNIQUE (workspace, subject, kind, key)";
+const FACTS_BODY_AFTER: &str = "body TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(body)),\n        UNIQUE (workspace, subject, kind, key)";
+
+/// A `cron_schedule.job_id` or `cron_changes.job_id` as its parts, at its last `#`
+/// (`overlord::cron::scheduler::split_id`'s rule, which `cron name … must not contain '#'` kept unambiguous): with
+/// no `#`, the whole id is the name.
+fn split_job_id(id: &str) -> (&str, &str) {
+    id.rsplit_once('#').unwrap_or(("", id))
+}
+
+/// Step 102's `cron_schedule`: the stored fire times are read as parts and written back under the cron's own
+/// `(workspace, name)` (`cron_schedule_parts`).
+fn cron_schedule_parts(c: &Connection) -> rusqlite::Result<()> {
+    let stored: Vec<(String, String, Option<f64>)> = c
+        .prepare("SELECT job_id, schedule, next_run FROM cron_schedule")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    c.execute_batch(CRON_SCHEDULE_PARTS)?;
+    for (id, schedule, next_run) in stored {
+        let (workspace, name) = split_job_id(&id);
+        c.execute(
+            "INSERT OR REPLACE INTO cron_schedule_new (workspace, name, schedule, next_run) VALUES (?,?,?,?)",
+            rusqlite::params![workspace, name, schedule, next_run],
+        )?;
+    }
+    c.execute_batch(
+        "DROP TABLE cron_schedule;
+         ALTER TABLE cron_schedule_new RENAME TO cron_schedule;",
+    )
+}
+
+/// Step 102's `cron_changes`: every pending change keeps its id and its place in the feed, named by its parts. A
+/// change for a cron that is gone is kept — the applier drops the job it names.
+fn cron_changes_parts(c: &Connection) -> rusqlite::Result<()> {
+    let seq: Option<i64> = c
+        .query_row(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'cron_changes'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let stored: Vec<(i64, String)> = c
+        .prepare("SELECT id, job_id FROM cron_changes")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    c.execute_batch(CRON_CHANGES_PARTS)?;
+    for (id, job_id) in stored {
+        let (workspace, name) = split_job_id(&job_id);
+        c.execute(
+            "INSERT INTO cron_changes_new (id, workspace, name) VALUES (?,?,?)",
+            rusqlite::params![id, workspace, name],
+        )?;
+    }
+    c.execute_batch(
+        "DROP TABLE cron_changes;
+         ALTER TABLE cron_changes_new RENAME TO cron_changes;",
+    )?;
+    if let Some(seq) = seq {
+        c.execute(
+            "DELETE FROM sqlite_sequence WHERE name = 'cron_changes'",
+            [],
+        )?;
+        c.execute(
+            "INSERT INTO sqlite_sequence (name, seq) VALUES ('cron_changes', ?)",
+            [seq],
+        )?;
+    }
+    Ok(())
+}
+
+/// Step 102 (`overlord-db-deep-review`): the constraints the code already relies on and the schema did not state. The
+/// repairs first ([`CONSTRAINT_GAP_REPAIRS`]), then the rebuilds ([`CONSTRAINT_GAP_REBUILDS`]) and the two cron
+/// tables, whose stored id is split into the parts it concatenated, then the `watchers.session` rename, the indexes
+/// the rebuilds dropped, and the `facts` CHECK in place.
+///
+/// Declined here, with the measurement in the pull request: `merge_slot_pr`'s predicate (its four live states are
+/// what "one live slot per pull request" means, and history legitimately keeps a merged slot's pull request),
+/// `jobs_dead`'s foreign key (a dead letter outlives its job by construction) and `facts`' foreign key and `kind`
+/// CHECK (an upgrade fact is overlord-wide, `workspace = ''`, and a kind list would need editing on every new kind).
+fn constraint_gaps_step(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(CONSTRAINT_GAP_REPAIRS)?;
+    for (table, columns, select) in CONSTRAINT_GAP_REBUILDS {
+        rebuild(c, table, columns, select)?;
+    }
+    cron_schedule_parts(c)?;
+    cron_changes_parts(c)?;
+    c.execute_batch("ALTER TABLE watchers RENAME COLUMN session TO session_file")?;
+    // `sessions_main` is step 24's own text; `sessions_instance` is step 97's widened form (see
+    // [`CONSTRAINT_GAP_INDEXES`]).
+    c.execute_batch(&format!(
+        "{SESSIONS_MAIN};\n\
+         CREATE UNIQUE INDEX sessions_instance ON sessions(workspace, profile, COALESCE(instance, ''))\n\
+           WHERE retired_ts IS NULL AND profile IN {SINGLETON_PROFILES};\n\
+         {CONSTRAINT_GAP_INDEXES}"
+    ))?;
+    edit_table_sql(c, "facts", FACTS_BODY_BEFORE, FACTS_BODY_AFTER, 102)
+}
 
 /// The levels a model selector's `:level` suffix names (`overlord::model::thinking::ThinkingLevel`), in its order.
 const SELECTOR_LEVELS: [&str; 9] = [
