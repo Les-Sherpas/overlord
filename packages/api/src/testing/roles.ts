@@ -26,6 +26,9 @@ type PartSeed = {
 const SEEDS: readonly PartSeed[] = [
   { id: "common", kind: "ruled", role: null, scope: "shared", title: "Common prompt" },
   { id: "merge", kind: "ruled", role: null, scope: "shared", title: "Merge procedure" },
+  { id: "peers", kind: "ruled", role: null, scope: "shared", title: "Peers" },
+  { id: "delivery-basics", kind: "ruled", role: null, scope: "shared", title: "Delivery basics" },
+  { id: "delegate-to-omp", kind: "ruled", role: null, scope: "shared", title: "Delegate to omp" },
   { id: "lead-system", kind: "ruled", role: "lead", scope: "local", title: "Lead System" },
   {
     id: "lead-personality",
@@ -53,13 +56,14 @@ const SEEDS: readonly PartSeed[] = [
   { id: "sweeper", kind: "ruled", role: "sweeper", scope: "local", title: "Sweeper" },
 ];
 
+/** Each role's stack in the order `shipped_stack` (crates/overlord/src/swarm/stack.rs) ships it. */
 const STACKS: Readonly<Record<Profile, readonly string[]>> = {
-  documentalist: ["common", "documentalist"],
-  lead: ["common", "lead-system", "lead-personality"],
-  orchestrator: ["common", "merge", "orchestrator"],
-  reviewer: ["common", "merge", "reviewer"],
-  sweeper: ["common", "merge", "sweeper"],
-  worker: ["common", "merge", "worker"],
+  documentalist: ["common", "peers", "documentalist"],
+  lead: ["common", "delegate-to-omp", "lead-system", "lead-personality"],
+  orchestrator: ["common", "merge", "peers", "delivery-basics", "orchestrator"],
+  reviewer: ["common", "merge", "peers", "delivery-basics", "reviewer"],
+  sweeper: ["common", "merge", "peers", "sweeper"],
+  worker: ["common", "merge", "peers", "delivery-basics", "delegate-to-omp", "worker"],
 };
 
 const WORDS: Readonly<Record<Profile, string>> = {
@@ -138,6 +142,15 @@ const RULES: Readonly<Record<string, readonly RuleV1[]>> = {
       template: "Mark the slot ready once the gate is green on its head.",
     }),
   ],
+  peers: [
+    rule({
+      generated: "peers",
+      id: "peers",
+      part: "peers",
+      template: "{{ PEERS_START }}",
+      text: "Your overlord verbs are your MCP tools; message another session with `write` to its agent URI.",
+    }),
+  ],
   worker: [
     rule({
       examples: [
@@ -160,13 +173,6 @@ const RULES: Readonly<Record<string, readonly RuleV1[]>> = {
       id: "speed-over-history",
       part: "worker",
       template: "Quality is in the code, not in the history.",
-    }),
-    rule({
-      generated: "peers",
-      id: "peers",
-      part: "worker",
-      template: "{{ PEERS_START }}",
-      text: "Your overlord verbs are your MCP tools; message another session with `write` to its agent URI.",
     }),
     rule({
       id: "red-ci",
@@ -265,6 +271,7 @@ function include(id: string, role: Profile): IncludeV1 {
     part: id,
     position: STACKS[role].indexOf(id) + 1,
     scope: seed.scope,
+    state: "present",
     title: seed.title,
     usedBy: readersOf(id).length,
   };
@@ -276,8 +283,8 @@ function generatedOf(role: Profile): GeneratedLayerV1[] {
     { at: { at: "beforeStack" }, size: 6, what: "mcpInstructions" },
     { at: { at: "beforeStack" }, size: role === "lead" ? 41 : 24, what: "tools" },
     { at: { at: "first" }, size: 7, what: "fixed" },
-    ...(STACKS[role].includes("worker")
-      ? [{ at: { at: "rule", part: "worker", rule: "peers" }, size: 3, what: "peers" } as const]
+    ...(STACKS[role].includes("peers")
+      ? [{ at: { at: "rule", part: "peers", rule: "peers" }, size: 3, what: "peers" } as const]
       : []),
   ];
 }
@@ -296,6 +303,33 @@ export const ROLES: { readonly roles: readonly RoleV1[] } = {
     stackEdited: false,
     word: WORDS[role],
   })),
+};
+
+/**
+ * `ROLES` with the worker's stack naming, third, a part the workspace no longer has (`retired-part`, a shipped part a
+ * release renamed), and switching rule `slot-ready` of its merge procedure off.
+ */
+export const ROLES_WITH_MISSING_PART: { readonly roles: readonly RoleV1[] } = {
+  roles: ROLES.roles.map((r) => {
+    if (r.role !== "worker") {
+      return r;
+    }
+    const stack = r.stack.map((i) =>
+      i.part === "merge" ? { ...i, disabledRules: ["slot-ready"] } : i,
+    );
+    return {
+      ...r,
+      generated: r.generated.filter((g) => g.at.at === "beforeStack"),
+      promptError:
+        "no part `retired-part` in /test/workspace: the parts are the shipped prompts and the ones the workspace made",
+      stack: [
+        ...stack.slice(0, 2),
+        { disabledRules: [], part: "retired-part", position: 3, state: "missing" as const },
+        ...stack.slice(2).map((i) => ({ ...i, position: i.position + 1 })),
+      ],
+      stackEdited: true,
+    };
+  }),
 };
 
 /** What an edit of `part` reaches: every role reading it, their sessions, the rule `changed` and a one-line diff. */

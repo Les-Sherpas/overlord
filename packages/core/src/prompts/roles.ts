@@ -13,6 +13,7 @@ import type {
   RoleV1,
   RuleV1,
   SettingRow,
+  StackIncludeBodyV1,
 } from "@overlord/api/client/types.gen";
 import type { PartEdit } from "@overlord/api/prompts/roles";
 import { accessRowOf, accessWords } from "../settings/access";
@@ -64,11 +65,21 @@ export function countsText(part: PartSummaryV1, offHere: number): string {
     .join(" · ");
 }
 
+/** A part of a role's stack the workspace has; a `missing` one names a part it no longer has. */
+export type PresentInclude = Extract<IncludeV1, { readonly state: "present" }>;
+
 /** Who reads a part, in words: `shared · used by 6 roles`, or `this role` for a role's own part. */
-export function readersText(include: Pick<IncludeV1, "scope" | "usedBy">): string {
+export function readersText(include: Pick<PresentInclude, "scope" | "usedBy">): string {
   return include.scope === "shared"
     ? `shared · used by ${plural(include.usedBy, "role")}`
     : "this role";
+}
+
+/** The stack a write sets to leave `part` out of `stack`: every other entry as it is, missing ones included. */
+export function stackWithout(stack: readonly IncludeV1[], part: string): StackIncludeBodyV1[] {
+  return stack
+    .filter((i) => i.part !== part)
+    .map((i) => ({ disabledRules: [...i.disabledRules], part: i.part }));
 }
 
 /** Where a rule's text comes from: written by Overlord, shipped, shipped and edited here, or the workspace's own. */

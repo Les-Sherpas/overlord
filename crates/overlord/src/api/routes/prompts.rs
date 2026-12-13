@@ -566,8 +566,19 @@ fn role_v1(
     let vocab = vocabulary(db, key)?;
     let mut stack = Vec::new();
     for (at, inc) in role_stack(db, key, role)?.into_iter().enumerate() {
-        let p = part(db, key, &inc.part)?;
-        stack.push(schema::IncludeV1 {
+        let p = match part(db, key, &inc.part) {
+            Ok(p) => p,
+            Err(e) if e.is_refusal() => {
+                stack.push(schema::IncludeV1::Missing {
+                    part: inc.part,
+                    position: at + 1,
+                    disabled_rules: inc.disabled_rules,
+                });
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        stack.push(schema::IncludeV1::Present {
             used_by: readers_of(db, key, &p.id)?.len(),
             title: p.title,
             position: at + 1,

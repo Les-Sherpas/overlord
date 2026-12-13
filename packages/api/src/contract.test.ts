@@ -117,7 +117,7 @@ describe("the prompts contract", () => {
     ).toBe(false);
   });
 
-  it("takes a role's generated texts, each placed in its reading order", () => {
+  it("takes a role's stack, a missing part tagged as such, and its generated texts in reading order", () => {
     const answer = {
       roles: [
         {
@@ -126,6 +126,7 @@ describe("the prompts contract", () => {
           icon: "🛠️",
           stack: [
             {
+              state: "present",
               part: "worker",
               title: "Worker",
               position: 1,
@@ -134,22 +135,27 @@ describe("the prompts contract", () => {
               disabledRules: [],
               usedBy: 1,
             },
+            { state: "missing", part: "retired-part", position: 2, disabledRules: ["gate"] },
           ],
-          stackEdited: false,
+          stackEdited: true,
           shippedStackMoved: false,
           revision: 0,
           liveSessions: ["Ann"],
-          promptError: null,
+          promptError: "no part `retired-part` in /w",
           generated: [
             { what: "mcpInstructions", at: { at: "beforeStack" }, size: 1 },
             { what: "tools", at: { at: "beforeStack" }, size: 21 },
-            { what: "fixed", at: { at: "first" }, size: 6 },
-            { what: "peers", at: { at: "rule", part: "worker", rule: "peers" }, size: 17 },
           ],
         },
       ],
     };
     expect(zRolesV1.parse(answer)).toEqual(answer);
+    const [role] = answer.roles;
+    expect(
+      zRolesV1.safeParse({
+        roles: [{ ...role, stack: [{ part: "retired-part", position: 2, disabledRules: [] }] }],
+      }).success,
+    ).toBe(false);
   });
 
   it("takes a rule with its place, and a write whose rebrief failed, named", () => {

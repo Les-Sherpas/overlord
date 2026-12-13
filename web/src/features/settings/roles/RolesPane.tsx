@@ -4,12 +4,14 @@
  * (the text a session of the role reads of Overlord's prompt, each piece labelled). The section's
  * settings rows are drawn in their role's tab; a search that opens one picks its role and tab first.
  */
-import type { IncludeV1, PartSummaryV1, Profile, RoleV1 } from "@overlord/api/client/types.gen";
+import type { PartSummaryV1, Profile, RoleV1 } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { useParts, useRoles } from "@overlord/api/prompts/roles";
 import {
   countsText,
   generatedRow,
+  type PresentInclude,
+  problemText,
   type RoleView,
   readersText,
   roleName,
@@ -17,11 +19,12 @@ import {
   roleOfSetting,
   roleSettings,
 } from "@overlord/core/prompts/roles";
+import { useStackRemove } from "@overlord/core/prompts/stackRemove";
 import { MainModel } from "@overlord/core/settings/control";
 import type { Group, Shown } from "@overlord/core/settings/rows";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
-import { ChevronRightIcon } from "lucide-react";
+import { ChevronRightIcon, Trash2Icon } from "lucide-react";
 import { useContext, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -43,7 +46,7 @@ function sessionsWord(n: number): string {
 
 /** Who reads `part` and their sessions, as its editor says it before a save. */
 function readersOf(
-  include: IncludeV1,
+  include: PresentInclude,
   part: PartSummaryV1 | undefined,
   roles: readonly RoleV1[],
 ): Readers {
@@ -66,7 +69,7 @@ function StackRow({
   roles,
 }: {
   readonly project: string;
-  readonly include: IncludeV1;
+  readonly include: PresentInclude;
   readonly part: PartSummaryV1 | undefined;
   readonly roles: readonly RoleV1[];
 }) {
@@ -124,6 +127,46 @@ function StackRow({
   );
 }
 
+/**
+ * An entry of a role's stack naming a part the workspace no longer has (a shipped part a release renamed or removed):
+ * its place and id, and its removal from the stack, which lets the role's prompt render again.
+ */
+function MissingRow({
+  part,
+  position,
+  busy,
+  onRemove,
+}: {
+  readonly part: string;
+  readonly position: number;
+  readonly busy: boolean;
+  readonly onRemove: () => void;
+}) {
+  return (
+    <li className="flex items-start gap-3 px-4 py-3" data-part={part} data-state="missing">
+      <span className="w-4 shrink-0 text-right font-mono text-muted-foreground text-xs tabular-nums leading-5">
+        {position}
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="break-all font-medium font-mono text-sm">{part}</span>
+        <span className="text-pretty text-muted-foreground text-xs">
+          Missing: no part has this id any more. Remove it to render the role's prompt.
+        </span>
+      </span>
+      <Button
+        aria-label={`Remove missing part ${part} from the stack`}
+        className="text-destructive hover:text-destructive"
+        disabled={busy}
+        onClick={onRemove}
+        size="icon-sm"
+        variant="ghost"
+      >
+        <Trash2Icon aria-hidden="true" />
+      </Button>
+    </li>
+  );
+}
+
 /** A role's prompt: its parts in the order its sessions read them, after omp's own. */
 function RoleStack({
   project,
@@ -139,6 +182,12 @@ function RoleStack({
   readonly onFinal: () => void;
 }) {
   const { vocab } = useContext(MainModel);
+  const removal = useStackRemove({ project, role: role.role, stack: role.stack });
+  const titles = roleNames(roles);
+  const notRemoved = [
+    ...removal.refused.map((p) => problemText(p, titles)),
+    ...(removal.error === null ? [] : [removal.error]),
+  ];
   const generated = role.generated.flatMap((layer) => {
     const row = generatedRow(layer);
     return row === null ? [] : [{ ...row, what: layer.what }];
@@ -181,16 +230,31 @@ function RoleStack({
           ))}
         </ul>
       )}
+      {notRemoved.length === 0 ? null : (
+        <Callout className="max-w-none" title="Not removed" tone="fault">
+          {notRemoved.join(" ")}
+        </Callout>
+      )}
       <ol aria-label={`Parts a ${role.word} reads`} className={ROW_LIST}>
-        {role.stack.map((include) => (
-          <StackRow
-            include={include}
-            key={include.part}
-            part={parts.get(include.part)}
-            project={project}
-            roles={roles}
-          />
-        ))}
+        {role.stack.map((include) =>
+          include.state === "missing" ? (
+            <MissingRow
+              busy={removal.busy}
+              key={include.part}
+              onRemove={() => void removal.remove(include.part)}
+              part={include.part}
+              position={include.position}
+            />
+          ) : (
+            <StackRow
+              include={include}
+              key={include.part}
+              part={parts.get(include.part)}
+              project={project}
+              roles={roles}
+            />
+          ),
+        )}
       </ol>
     </div>
   );
