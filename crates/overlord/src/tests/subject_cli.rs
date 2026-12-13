@@ -365,6 +365,67 @@ fn received_line(at: &str, from_label: &str) -> String {
 }
 
 #[test]
+fn a_session_waits_on_the_main_session_only_with_a_question_it_has_not_answered() {
+    let s = Suite::new();
+    s.user_subject("add", &["--slug", "s1", "--session", "Ann"]);
+    let on = ["--slug", "s1", "--on", "main"];
+    let refused = s.as_subject("Ann", "wait", &on);
+    assert_eq!(refused.code, 1, "{}{}", refused.out, refused.err);
+    assert!(
+        refused
+            .error()
+            .starts_with("`main`: you sent Q nothing since its last answer, so it owes you none."),
+        "{}",
+        refused.error()
+    );
+    assert!(refused.error().contains("end your turn with no wait"));
+
+    let file = s.world.state_dir().join("ann.jsonl");
+    {
+        let db = overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
+            .unwrap();
+        crate::store::sessions::set_session_file(&db, KEY, "Ann", file.to_str()).unwrap();
+    }
+    let write =
+        |lines: &[String]| std::fs::write(&file, format!("{}\n", lines.join("\n"))).unwrap();
+    // A message to another session, or one the mesh did not deliver to the main session, asks it nothing.
+    write(&[
+        sent_line("2026-12-13T10:00:00Z", "Bob", "woken"),
+        sent_line("2026-12-13T10:01:00Z", "Q", "refused"),
+    ]);
+    assert_eq!(s.as_subject("Ann", "wait", &on).code, 1);
+
+    let asked = sent_line("2026-12-13T10:02:00Z", "Q", "woken");
+    write(std::slice::from_ref(&asked));
+    let ran = s.as_subject("Ann", "wait", &on);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    assert_eq!(ran.json()["waits"][0]["kind"], "main");
+
+    // Answered: the question is closed, so a new wait on main needs a new question.
+    write(&[asked.clone(), received_line("2026-12-13T10:05:00Z", "Q")]);
+    assert_eq!(s.as_subject("Ann", "wait", &on).code, 1);
+    write(&[
+        asked,
+        received_line("2026-12-13T10:05:00Z", "Q"),
+        sent_line("2026-12-13T10:06:00Z", "Q", "injected"),
+    ]);
+    assert_eq!(s.as_subject("Ann", "wait", &on).code, 0);
+}
+
+#[test]
+fn the_main_session_sets_a_sessions_wait_on_itself_without_a_question() {
+    let s = Suite::new();
+    s.user_subject("add", &["--slug", "s1", "--session", "Ann"]);
+    let ran = s.as_subject(
+        "Q",
+        "wait",
+        &["--slug", "s1", "--session", "Ann", "--on", "main"],
+    );
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    assert_eq!(ran.json()["waits"][0]["kind"], "main");
+}
+
+#[test]
 fn show_carries_the_watcher_once_the_ticket_has_one() {
     let s = Suite::new();
     s.user_subject("add", &["--slug", "s1", "--session", "Ann"]);
