@@ -1,8 +1,10 @@
 /**
- * One part of a role's stack, opened in place: a ruled part's header, its rules and its footer, a prose part's body.
- * Every field saves through the one flow (`usePartSave`): preview, then write under the preview's confirm, a shared
- * part's edit through the confirm that names the roles and sessions it reaches. While a shared part's field holds
- * unsaved text, a line above its Save says who saving changes it for.
+ * One part opened in place, in a role's stack or on a shared part's page: a ruled part's header, its rules and its
+ * footer, a prose part's body. Every field saves through the one flow (`usePromptSave`): preview, then write under the
+ * preview's confirm, a shared part's edit through the confirm that names the roles and sessions it reaches. While a
+ * shared part's field holds unsaved text, a panel above its Save says who saving changes it for, and offers a fork for
+ * the role it is opened in. A part Overlord writes (the peers part) is read-only. Unsaved text lives in the section's
+ * drafts (`useDraft`), so it survives a role switch.
  */
 import type {
   BlockNameV1,
@@ -14,22 +16,28 @@ import type {
 } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { type PartEdit, usePart } from "@overlord/api/prompts/roles";
-import { usePartSave } from "@overlord/core/prompts/partSave";
+import { useDraft } from "@overlord/core/prompts/drafts";
+import { usePromptSave } from "@overlord/core/prompts/promptSave";
 import {
+  editWords,
   examplesText,
   firstLine,
   namedRoles,
   newRule,
   originText,
+  placeKey,
+  placeOptions,
   problemText,
   type RuleDraft,
   ruleEdit,
   ruleIdProblem,
 } from "@overlord/core/prompts/roles";
+import { isGeneratedPart } from "@overlord/core/prompts/sharedParts";
 import { cn } from "cn";
-import { useId, useState } from "react";
+import { useId } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NATIVE_SELECT } from "@/components/ui/native-select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Callout } from "../Callout";
@@ -41,23 +49,43 @@ export type Readers = {
   readonly roles: readonly Profile[];
   readonly sessions: number;
   readonly titles: Readonly<Partial<Record<Profile, string>>>;
+  /** The role the part is opened in and its fork of the part, when one can take a copy of its own; null otherwise. */
+  readonly fork: { readonly role: Profile; readonly start: () => void } | null;
 };
 
 const FIELD = "field-sizing-content min-h-20 max-h-[50dvh] font-mono text-xs leading-relaxed";
 
-/** The line a shared part's editor keeps above Save while its text is unsaved. */
-function SharedLine({ readers }: { readonly readers: Readers }) {
+/**
+ * The panel a shared part's editor keeps above Save while its text is unsaved: the roles and sessions saving changes it
+ * for, and, opened in a role, the fork that changes it for that role alone.
+ */
+function SharedPanel({ readers }: { readonly readers: Readers }) {
   if (!readers.shared) {
     return null;
   }
   const n = readers.roles.length;
+  const role =
+    readers.fork === null ? null : (readers.titles[readers.fork.role] ?? readers.fork.role);
   return (
-    <p className="text-pretty text-muted-foreground text-xs">
-      This part is shared: saving changes it for {n === 1 ? "1 role" : `${n} roles`} (
-      {namedRoles(readers.roles, readers.titles)}) and their{" "}
-      {readers.sessions === 1 ? "1 session" : `${readers.sessions} sessions`}. You confirm who it
-      reaches before it is saved.
-    </p>
+    <section
+      aria-label="This part is shared"
+      className="flex flex-col gap-1.5 rounded-md border bg-muted/40 px-3 py-2"
+    >
+      <p className="text-pretty text-xs">
+        This part is shared: saving changes it for {n === 1 ? "1 role" : `${n} roles`} (
+        {namedRoles(readers.roles, readers.titles)}) and their{" "}
+        {readers.sessions === 1 ? "1 session" : `${readers.sessions} sessions`}. You confirm who it
+        reaches before it is saved.
+      </p>
+      {readers.fork === null || role === null ? null : (
+        <p className="flex flex-wrap items-center gap-x-2 text-muted-foreground text-xs">
+          Change it only for {role} instead?
+          <Button onClick={readers.fork.start} size="xs" variant="outline">
+            Fork for {role}
+          </Button>
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -73,7 +101,7 @@ function useField({
   readonly readers: Readers;
   readonly onSaved: () => void;
 }) {
-  const flow = usePartSave({ onSaved, part: part.id, project, shared: readers.shared });
+  const flow = usePromptSave({ confirmed: readers.shared, onSaved, project });
   const errorId = useId();
   const said = [
     ...flow.refused.map((p) => problemText(p, readers.titles)),
@@ -98,12 +126,13 @@ function useField({
       busy={flow.busy}
       onCancel={flow.cancel}
       onConfirm={(note) => void flow.confirm(note)}
-      partTitle={part.title}
       pending={flow.pending}
       titles={readers.titles}
+      words={(p) => editWords(part.title, p.blast.confirm.roles.length)}
     />
   );
-  return { dialog, errorId: said.length === 0 ? undefined : errorId, flow, problem };
+  const save = (edit: PartEdit) => void flow.save({ change: edit, on: "part", part: part.id });
+  return { dialog, errorId: said.length === 0 ? undefined : errorId, flow, problem, save };
 }
 
 const BLOCK_LABEL: Readonly<Record<BlockNameV1, string>> = {
@@ -112,31 +141,38 @@ const BLOCK_LABEL: Readonly<Record<BlockNameV1, string>> = {
   header: "Header",
 };
 
-/** A header, a footer or a prose part's body: its text folded to a few lines, Edit, and its editor in place. */
+/**
+ * A header, a footer or a prose part's body: its text folded to a few lines, Edit, and its editor in place; text only
+ * in a part Overlord writes.
+ */
 function BlockField({
   project,
   part,
   name,
   block,
   readers,
+  readOnly,
 }: {
   readonly project: string;
   readonly part: PartV1["part"];
   readonly name: BlockNameV1;
   readonly block: BlockV1;
   readonly readers: Readers;
+  readonly readOnly: boolean;
 }) {
-  const [typed, setTyped] = useState<string | null>(null);
+  const [typed, setTyped] = useDraft<string>(part.id, `block:${name}`);
   const field = useField({ onSaved: () => setTyped(null), part, project, readers });
   const label = BLOCK_LABEL[name];
-  const save = (edit: PartEdit) => void field.flow.save(edit);
   const shipped = block.repoTemplate;
+  if (readOnly && block.template.trim() === "") {
+    return null;
+  }
   return (
     <div className="flex flex-col gap-2 px-4 py-3">
       <div className="flex items-baseline gap-2">
         <span className="font-medium text-sm">{label}</span>
         {block.edited ? <span className="text-2xs text-muted-foreground">edited</span> : null}
-        {typed === null ? (
+        {typed === null && !readOnly ? (
           <Button
             aria-label={`Edit the ${label.toLowerCase()} of ${part.title}`}
             className="ml-auto"
@@ -173,12 +209,12 @@ function BlockField({
             value={typed}
           />
           {field.problem}
-          {typed === block.template ? null : <SharedLine readers={readers} />}
+          {typed === block.template ? null : <SharedPanel readers={readers} />}
           <div className="flex flex-wrap items-center gap-2">
             {block.edited && shipped !== null ? (
               <Button
                 disabled={field.flow.busy}
-                onClick={() => save({ block: name, op: "resetBlock" })}
+                onClick={() => field.save({ block: name, op: "resetBlock" })}
                 variant="ghost"
               >
                 Use the shipped text
@@ -189,7 +225,7 @@ function BlockField({
             </Button>
             <Button
               disabled={field.flow.busy || typed === block.template}
-              onClick={() => save({ block: name, op: "setBlock", text: typed })}
+              onClick={() => field.save({ block: name, op: "setBlock", text: typed })}
             >
               Save
             </Button>
@@ -206,18 +242,26 @@ const KIND_LABEL: Readonly<Record<ExampleKindV1, string>> = {
   pass: "Pass: the rule followed",
 };
 
-/** A rule's text and examples as typed: the editor of a rule and of a new one. */
+/** A rule's text, examples and place as typed: the editor of a rule and of a new one. */
 function RuleFields({
   label,
+  rule,
+  rules,
   draft,
   setDraft,
   describedBy,
 }: {
   readonly label: string;
+  /** The rule edited; null for a new one. */
+  readonly rule: RuleV1 | null;
+  /** Every rule of the part, in reading order: where this one can be read after. */
+  readonly rules: readonly RuleV1[];
   readonly draft: RuleDraft;
   readonly setDraft: (d: RuleDraft) => void;
   readonly describedBy: string | undefined;
 }) {
+  const placeId = useId();
+  const places = placeOptions(rule, rules);
   const setExample = (i: number, text: string) =>
     setDraft({ ...draft, examples: draft.examples.map((e, j) => (j === i ? { ...e, text } : e)) });
   const add = (kind: ExampleKindV1) =>
@@ -232,6 +276,28 @@ function RuleFields({
         spellCheck={false}
         value={draft.text}
       />
+      <div className="flex flex-col gap-1 text-xs">
+        <label className="text-muted-foreground" htmlFor={placeId}>
+          Read in the part
+        </label>
+        <select
+          className={cn(NATIVE_SELECT, "max-w-xs")}
+          id={placeId}
+          onChange={(e) => {
+            const picked = places.find((p) => p.key === e.target.value);
+            if (picked !== undefined) {
+              setDraft({ ...draft, place: picked.place });
+            }
+          }}
+          value={placeKey(draft.place ?? rule?.place ?? { at: "shipped" })}
+        >
+          {places.map((p) => (
+            <option key={p.key} value={p.key}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+      </div>
       <fieldset className="flex flex-col gap-2">
         <legend className="mb-1 text-muted-foreground text-xs">
           Examples, optional: one pass and one fail are recommended.
@@ -279,6 +345,52 @@ function RuleFields({
 }
 
 /**
+ * A rule Overlord writes (the peers text): its id, where it comes from and its text, never edited. An edit saved over
+ * it before it was generated still reads as edited, with "Use the shipped rule" to drop it.
+ */
+function GeneratedRuleRow({
+  project,
+  part,
+  rule,
+  readers,
+}: {
+  readonly project: string;
+  readonly part: PartV1["part"];
+  readonly rule: RuleV1;
+  readonly readers: Readers;
+}) {
+  const field = useField({ onSaved: () => undefined, part, project, readers });
+  const legacy = rule.origin === "repo" && rule.edited;
+  const meta = [originText(rule), legacy ? "edited before Overlord wrote it" : ""].filter(
+    (s) => s !== "",
+  );
+  return (
+    <li className="flex flex-col gap-1 px-4 py-3" data-rule={rule.id}>
+      <span className="flex flex-wrap items-baseline gap-x-2 pl-11">
+        <span className="font-mono text-sm">{rule.id}</span>
+        <span className="text-2xs text-muted-foreground">{meta.join(" · ")}</span>
+        {legacy ? (
+          <Button
+            className="ml-auto"
+            disabled={field.flow.busy}
+            onClick={() => field.save({ op: "deleteRule", rule: rule.id })}
+            size="sm"
+            variant="ghost"
+          >
+            Use the shipped rule
+          </Button>
+        ) : null}
+      </span>
+      <p className="line-clamp-3 whitespace-pre-wrap pl-11 font-mono text-muted-foreground text-xs leading-relaxed">
+        {(rule.text ?? rule.template).trim()}
+      </p>
+      {field.problem}
+      {field.dialog}
+    </li>
+  );
+}
+
+/**
  * One rule: its switch, id, where it comes from, its examples and its first line, with Edit; open, its editor. A
  * shipped rule is switched off, never deleted; an edited one can take the shipped text back; the workspace's own can be
  * deleted.
@@ -287,20 +399,21 @@ function RuleRow({
   project,
   part,
   rule,
+  rules,
   offHere,
   readers,
 }: {
   readonly project: string;
   readonly part: PartV1["part"];
   readonly rule: RuleV1;
+  readonly rules: readonly RuleV1[];
   readonly offHere: boolean;
   readonly readers: Readers;
 }) {
-  const [draft, setDraft] = useState<RuleDraft | null>(null);
+  const [draft, setDraft] = useDraft<RuleDraft>(part.id, `rule:${rule.id}`);
   const field = useField({ onSaved: () => setDraft(null), part, project, readers });
   // The switch saves on its own: an open draft of the text stays open across it.
   const toggle = useField({ onSaved: () => undefined, part, project, readers });
-  const save = (edit: PartEdit) => void field.flow.save(edit);
   const edit = draft === null ? null : ruleEdit(rule, draft);
   const meta = [
     originText(rule),
@@ -309,19 +422,6 @@ function RuleRow({
     offHere ? "off for this role" : "",
     rule.when === "userUnnamed" ? "only while the user has no name" : "",
   ].filter((s) => s !== "");
-  if (rule.generated !== null) {
-    return (
-      <li className="flex flex-col gap-1 px-4 py-3" data-rule={rule.id}>
-        <span className="flex flex-wrap items-baseline gap-x-2 pl-11">
-          <span className="font-mono text-sm">{rule.id}</span>
-          <span className="text-2xs text-muted-foreground">{originText(rule)}</span>
-        </span>
-        <p className="line-clamp-3 whitespace-pre-wrap pl-11 font-mono text-muted-foreground text-xs leading-relaxed">
-          {(rule.text ?? rule.template).trim()}
-        </p>
-      </li>
-    );
-  }
   return (
     <li className="flex flex-col gap-2 px-4 py-3" data-rule={rule.id}>
       <div className="flex items-start gap-3">
@@ -330,9 +430,7 @@ function RuleRow({
           checked={rule.active}
           className="mt-0.5"
           disabled={toggle.flow.busy || field.flow.busy}
-          onCheckedChange={(on) =>
-            void toggle.flow.save({ active: on, op: "editRule", rule: rule.id })
-          }
+          onCheckedChange={(on) => toggle.save({ active: on, op: "editRule", rule: rule.id })}
         />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex flex-wrap items-baseline gap-x-2">
@@ -350,7 +448,7 @@ function RuleRow({
         {draft === null ? (
           <Button
             aria-label={`Edit rule ${rule.id}`}
-            onClick={() => setDraft({ examples: rule.examples, text: rule.template })}
+            onClick={() => setDraft({ examples: rule.examples, place: null, text: rule.template })}
             size="sm"
             variant="outline"
           >
@@ -373,6 +471,8 @@ function RuleRow({
             describedBy={field.errorId}
             draft={draft}
             label={`Rule ${rule.id}`}
+            rule={rule}
+            rules={rules}
             setDraft={setDraft}
           />
           {rule.repoTemplate !== null && rule.repoTemplate !== draft.text ? (
@@ -384,12 +484,12 @@ function RuleRow({
             </details>
           ) : null}
           {field.problem}
-          {edit === null ? null : <SharedLine readers={readers} />}
+          {edit === null ? null : <SharedPanel readers={readers} />}
           <div className="flex flex-wrap items-center gap-2">
             {rule.origin === "workspace" ? (
               <Button
                 disabled={field.flow.busy}
-                onClick={() => save({ op: "deleteRule", rule: rule.id })}
+                onClick={() => field.save({ op: "deleteRule", rule: rule.id })}
                 variant="ghost"
               >
                 Delete the rule
@@ -398,7 +498,7 @@ function RuleRow({
             {rule.origin === "repo" && rule.edited ? (
               <Button
                 disabled={field.flow.busy}
-                onClick={() => save({ op: "deleteRule", rule: rule.id })}
+                onClick={() => field.save({ op: "deleteRule", rule: rule.id })}
                 variant="ghost"
               >
                 Use the shipped rule
@@ -409,7 +509,7 @@ function RuleRow({
             </Button>
             <Button
               disabled={field.flow.busy || edit === null || draft.text.trim() === ""}
-              onClick={() => (edit === null ? undefined : save(edit))}
+              onClick={() => (edit === null ? undefined : field.save(edit))}
             >
               Save
             </Button>
@@ -422,42 +522,40 @@ function RuleRow({
   );
 }
 
-const EMPTY: RuleDraft = { examples: [], text: "" };
+/** A rule being added, as typed: its id and its draft. */
+type NewRuleDraft = { readonly id: string; readonly draft: RuleDraft };
 
-/** Add rule: a button, then the new rule's id, text and examples; saved last in the part, before its footer. */
+const EMPTY: NewRuleDraft = { draft: { examples: [], place: null, text: "" }, id: "" };
+
+/** Add rule: a button, then the new rule's id, text, examples and place; last in the part unless placed elsewhere. */
 function NewRule({
   project,
   part,
-  taken,
+  rules,
   readers,
 }: {
   readonly project: string;
   readonly part: PartV1["part"];
-  readonly taken: readonly string[];
+  readonly rules: readonly RuleV1[];
   readonly readers: Readers;
 }) {
-  const [draft, setDraft] = useState<RuleDraft | null>(null);
-  const [id, setId] = useState("");
+  const [typed, setTyped] = useDraft<NewRuleDraft>(part.id, "newRule");
   const idField = useId();
-  const field = useField({
-    onSaved: () => {
-      setDraft(null);
-      setId("");
-    },
-    part,
-    project,
-    readers,
-  });
-  if (draft === null) {
+  const field = useField({ onSaved: () => setTyped(null), part, project, readers });
+  if (typed === null) {
     return (
       <li className="px-4 py-2">
-        <Button onClick={() => setDraft(EMPTY)} size="sm" variant="ghost">
+        <Button onClick={() => setTyped(EMPTY)} size="sm" variant="ghost">
           Add a rule
         </Button>
       </li>
     );
   }
-  const idProblem = ruleIdProblem(id, taken);
+  const { id, draft } = typed;
+  const idProblem = ruleIdProblem(
+    id,
+    rules.map((r) => r.id),
+  );
   const touched = id !== "";
   return (
     <li className="flex flex-col gap-2 px-4 py-3">
@@ -470,7 +568,7 @@ function NewRule({
           aria-invalid={touched && idProblem !== null}
           className="max-w-xs font-mono"
           id={idField}
-          onChange={(e) => setId(e.target.value)}
+          onChange={(e) => setTyped({ ...typed, id: e.target.value })}
           value={id}
         />
         {touched && idProblem !== null ? (
@@ -479,23 +577,23 @@ function NewRule({
           </span>
         ) : null}
       </div>
-      <RuleFields describedBy={field.errorId} draft={draft} label="New rule" setDraft={setDraft} />
+      <RuleFields
+        describedBy={field.errorId}
+        draft={draft}
+        label="New rule"
+        rule={null}
+        rules={rules}
+        setDraft={(d) => setTyped({ ...typed, draft: d })}
+      />
       {field.problem}
-      {draft.text === "" ? null : <SharedLine readers={readers} />}
+      {draft.text === "" ? null : <SharedPanel readers={readers} />}
       <div className="flex flex-wrap items-center gap-2">
-        <Button
-          className="ml-auto"
-          onClick={() => {
-            setDraft(null);
-            setId("");
-          }}
-          variant="outline"
-        >
+        <Button className="ml-auto" onClick={() => setTyped(null)} variant="outline">
           Cancel
         </Button>
         <Button
           disabled={field.flow.busy || idProblem !== null || draft.text.trim() === ""}
-          onClick={() => void field.flow.save(newRule(id, draft))}
+          onClick={() => field.save(newRule(id, draft))}
         >
           Add the rule
         </Button>
@@ -505,7 +603,10 @@ function NewRule({
   );
 }
 
-/** A part opened in a role's stack: read when opened, then its fields. `off`: its rules this role switches off. */
+/**
+ * A part opened in a role's stack or on its own page: read when opened, then its fields. `off`: its rules this role
+ * switches off. A part Overlord writes shows its text and rules, read-only.
+ */
 export function PartEditor({
   project,
   id,
@@ -528,6 +629,7 @@ export function PartEditor({
     return <p className="px-4 py-3 text-muted-foreground text-sm">Reading the part…</p>;
   }
   const summary = part.part;
+  const readOnly = isGeneratedPart(summary);
   if (part.body !== null) {
     return (
       <BlockField
@@ -536,11 +638,17 @@ export function PartEditor({
         part={summary}
         project={project}
         readers={readers}
+        readOnly={readOnly}
       />
     );
   }
   return (
     <div className="flex flex-col divide-y">
+      {readOnly ? (
+        <p className="px-4 py-3 text-muted-foreground text-xs">
+          Overlord writes this part for each session: it is read here, never edited.
+        </p>
+      ) : null}
       {part.header === null ? null : (
         <BlockField
           block={part.header}
@@ -548,28 +656,37 @@ export function PartEditor({
           part={summary}
           project={project}
           readers={readers}
+          readOnly={readOnly}
         />
       )}
       <ul aria-label={`Rules of ${summary.title}`} className="flex flex-col divide-y">
         {part.rules.length === 0 ? (
           <li className="px-4 py-3 text-muted-foreground text-xs">No rules yet.</li>
         ) : null}
-        {part.rules.map((rule) => (
-          <RuleRow
-            key={rule.id}
-            offHere={off.includes(rule.id)}
-            part={summary}
-            project={project}
-            readers={readers}
-            rule={rule}
-          />
-        ))}
-        <NewRule
-          part={summary}
-          project={project}
-          readers={readers}
-          taken={part.rules.map((r) => r.id)}
-        />
+        {part.rules.map((rule) =>
+          rule.generated === null ? (
+            <RuleRow
+              key={rule.id}
+              offHere={off.includes(rule.id)}
+              part={summary}
+              project={project}
+              readers={readers}
+              rule={rule}
+              rules={part.rules}
+            />
+          ) : (
+            <GeneratedRuleRow
+              key={rule.id}
+              part={summary}
+              project={project}
+              readers={readers}
+              rule={rule}
+            />
+          ),
+        )}
+        {readOnly ? null : (
+          <NewRule part={summary} project={project} readers={readers} rules={part.rules} />
+        )}
       </ul>
       {part.footer === null ? null : (
         <BlockField
@@ -578,6 +695,7 @@ export function PartEditor({
           part={summary}
           project={project}
           readers={readers}
+          readOnly={readOnly}
         />
       )}
     </div>

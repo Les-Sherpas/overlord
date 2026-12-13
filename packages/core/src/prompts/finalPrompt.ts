@@ -6,6 +6,7 @@
 
 import type {
   AssemblyV1,
+  GeneratedV1,
   PartTextV1,
   Profile,
   PromptBlock,
@@ -279,12 +280,22 @@ export type RolePromptView = {
   readonly tools: readonly PromptPiece[];
   /** The whole prompt file: what Copy puts on the clipboard. */
   readonly text: string;
+  /** The key of the first piece of each text Overlord writes, but its tools (the Tools layer holds them). */
+  readonly generated: Readonly<Partial<Record<GeneratedV1, string>>>;
 };
 
 export function rolePromptView(assembly: AssemblyV1): RolePromptView {
   const all = assembly.parts.map((part, index) => ({ part, piece: rolePiece(part, index) }));
+  const pieces = all.filter(({ part }) => part.source.kind !== "overlordTool");
+  const generated: Partial<Record<GeneratedV1, string>> = {};
+  for (const { part, piece } of pieces) {
+    if (part.generated !== null && generated[part.generated] === undefined) {
+      generated[part.generated] = piece.key;
+    }
+  }
   return {
-    pieces: all.filter(({ part }) => part.source.kind !== "overlordTool").map(({ piece }) => piece),
+    generated,
+    pieces: pieces.map(({ piece }) => piece),
     role: assembly.role,
     text: assembly.text,
     tools: all.filter(({ part }) => part.source.kind === "overlordTool").map(({ piece }) => piece),

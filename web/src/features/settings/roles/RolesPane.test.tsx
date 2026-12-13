@@ -1,5 +1,8 @@
 import type {
   BlastRadiusV1,
+  IncludeV1,
+  PartSummaryV1,
+  PartV1,
   RoleAccess,
   RoleV1,
   SettingRow,
@@ -18,7 +21,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { SettingsPage } from "../SettingsPage";
 
@@ -111,23 +114,20 @@ let roleAccessAnswer: Handler | undefined;
 let preview: Handler;
 /** What a part's write answers, by default its new revision. */
 let written: Handler;
-/** What `GET /api/roles` answers, by default every role on its shipped stack. */
-let roles: { readonly roles: readonly RoleV1[] };
-/** What a stack's preview answers, by default nothing in the way and the worker's revision 2. */
+/** What a role stack's preview answers, by default that role alone, one rule added. */
 let stackPreview: Handler;
+/** What a role stack's write answers, by default its new revision. */
+let stackWritten: Handler;
+/** The roles, the parts and each part's text overlordd answers now: a test changes them as a write would. */
+let roles: readonly RoleV1[];
+let parts: readonly PartSummaryV1[];
+let texts: Readonly<Record<string, PartV1 | undefined>>;
 
 const answered = (part: string): unknown => ({
   briefs: { changed: true, error: null, pane_gone: [], pending: [], rebriefed: [], version: 4 },
   part,
   revision: 4,
 });
-
-const NO_REACH: BlastRadiusV1 = {
-  confirm: { revision: 2, roles: ["worker"] },
-  problems: [],
-  roles: [],
-  sessions: { nextDispatch: [], nextStart: [], paneGone: [], toldNow: [] },
-};
 
 function Harness() {
   const [view, setView] = useState({ q: "", section: "roles" });
@@ -141,6 +141,20 @@ function Harness() {
     />
   );
 }
+
+/** A stack preview of `role`, over the stack `GET /api/roles` answers now (its revision). */
+const stackBlast = (role: RoleV1["role"]): BlastRadiusV1 => ({
+  confirm: { revision: roles.find((r) => r.role === role)?.revision ?? 0, roles: [role] },
+  problems: [],
+  roles: [
+    {
+      role,
+      ruleDiff: { added: ["slot-roles"], changed: [], removed: [] },
+      textDiff: '@@ -1 +1,2 @@\n+<rule id="slot-roles">',
+    },
+  ],
+  sessions: { nextDispatch: [], nextStart: ["Ada"], paneGone: [], toldNow: ["Ada"] },
+});
 
 beforeEach(() => {
   roleAccessAnswer = undefined;
@@ -161,28 +175,34 @@ beforeEach(() => {
   };
   preview = ({ params }) => blastOf(params.id ?? "", "ask");
   written = ({ params }) => answered(params.id ?? "");
-  roles = ROLES;
-  stackPreview = () => NO_REACH;
+  stackPreview = ({ params }) => stackBlast((params.role ?? "lead") as RoleV1["role"]);
+  stackWritten = ({ params }) => ({
+    briefs: { changed: true, error: null, pane_gone: [], pending: [], rebriefed: [], version: 4 },
+    revision: 3,
+    role: params.role,
+  });
+  roles = ROLES.roles;
+  parts = PARTS;
+  texts = PART_TEXTS;
   calls = serve({
+    "DELETE /api/parts/:id": (r) => written(r),
     "DELETE /api/parts/:id/rules/:rule": (r) => written(r),
     "GET /api/models": () => ({ models: ["mimic/one", "mimic/two"], no_tool_choice: [] }),
-    "GET /api/parts": () => ({ parts: PARTS }),
-    "GET /api/parts/:id": ({ params }) => PART_TEXTS[params.id ?? ""],
+    "GET /api/parts": () => ({ parts }),
+    "GET /api/parts/:id": ({ params }) => texts[params.id ?? ""],
     "GET /api/role-access": (r) =>
       roleAccessAnswer === undefined ? roleAccess : roleAccessAnswer(r),
-    "GET /api/roles": () => roles,
+    "GET /api/roles": () => ({ roles }),
     "GET /api/roles/:role/assembly": () => SAMPLE_ASSEMBLY,
     "GET /api/settings": () => SETTINGS,
+    "POST /api/parts": (r) => written(r),
+    "POST /api/parts/:id/fork": (r) => written(r),
     "POST /api/parts/:id/preview": (r) => preview(r),
     "POST /api/parts/:id/rules": (r) => written(r),
     "POST /api/roles/:role/stack/preview": (r) => stackPreview(r),
     "PUT /api/parts/:id/blocks/:block": (r) => written(r),
     "PUT /api/parts/:id/rules/:rule": (r) => written(r),
-    "PUT /api/roles/:role/stack": ({ params }) => ({
-      briefs: { changed: true, error: null, pane_gone: [], pending: [], rebriefed: [], version: 4 },
-      revision: 3,
-      role: params.role,
-    }),
+    "PUT /api/roles/:role/stack": (r) => stackWritten(r),
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
@@ -194,36 +214,48 @@ beforeEach(() => {
   );
 });
 
+afterEach(() => {
+  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+});
+
 const writes = () => calls.filter((c) => c.method !== "GET" && !c.path.endsWith("/preview"));
 const previews = () => calls.filter((c) => c.path.endsWith("/preview"));
 
 async function pickRole(name: string): Promise<HTMLElement> {
-  const roles = await screen.findByRole("navigation", { name: "Roles" });
-  await userEvent.click(within(roles).getByRole("button", { name: new RegExp(`^${name}`, "u") }));
+  const list = await screen.findByRole("list", { name: "Roles" });
+  await userEvent.click(within(list).getByRole("button", { name: new RegExp(`^${name}`, "u") }));
   return screen.findByRole("region", { name });
 }
 
+async function pickShared(name: string): Promise<HTMLElement> {
+  const list = await screen.findByRole("list", { name: "Shared parts" });
+  await userEvent.click(within(list).getByRole("button", { name: new RegExp(`^${name}`, "u") }));
+  return screen.findByRole("region", { name });
+}
+
+/** Opens or closes a part in the role's stack by the button that toggles it (its name starts with its place). */
 async function openPart(title: string): Promise<void> {
-  const parts = await screen.findByRole("list", { name: /^Parts a /u });
-  await userEvent.click(within(parts).getByRole("button", { name: new RegExp(title, "u") }));
+  const list = await screen.findByRole("list", { name: /^Parts a /u });
+  await userEvent.click(
+    within(list).getByRole("button", { name: new RegExp(`^\\d+\\s*${title}`, "u") }),
+  );
 }
 
 describe("Settings → Roles", () => {
   it("lists each role with its sessions, and a role's parts in reading order with who reads them and their rules", async () => {
     const worker = await pickRole("Worker");
     expect(within(worker).getByText("3 sessions: Ann, Bob, Cy")).toBeTruthy();
-    const parts = within(worker).getByRole("list", { name: "Parts a worker reads" });
-    const rows = within(parts)
-      .getAllByRole("button")
-      .map((b) => b.textContent);
+    const list = within(worker).getByRole("list", { name: "Parts a worker reads" });
+    const rows = [...list.querySelectorAll("button[aria-expanded]")].map((b) => b.textContent);
     expect(rows).toEqual([
-      "1Common promptshared · used by 6 roles2 rulesOpen",
-      "2Merge procedureshared · used by 4 roles3 rulesOpen",
-      "3Peersshared · used by 5 roles1 rule · 1 generatedOpen",
-      "4Delivery basicsshared · used by 3 roles2 rulesOpen",
-      "5Delegate to ompshared · used by 2 roles2 rulesOpen",
+      "1Common promptsharedused by 6 roles2 rulesOpen",
+      "2Merge proceduresharedused by 4 roles3 rulesOpen",
+      "3Peerssharedgenerated by Overlord, read-only1 rule · 1 generatedOpen",
+      "4Delivery basicssharedused by 3 roles3 rulesOpen",
+      "5Delegate to ompsharedused by 2 roles1 ruleOpen",
       "6Workerthis role· edited here4 rules · 1 yours · 1 offOpen",
     ]);
+    expect(within(list).getAllByRole("button", { name: /^The page of /u })).toHaveLength(5);
     const texts = within(worker).getByRole("list", { name: "Overlord's texts a worker reads" });
     expect(
       within(texts)
@@ -236,7 +268,7 @@ describe("Settings → Roles", () => {
     ]);
   });
 
-  it("shows the peers rule locked in its part: no switch, no edit", async () => {
+  it("shows the peers part read-only: its rule locked, no rule to add, no fork or exclude", async () => {
     await pickRole("Worker");
     await openPart("Peers");
     const rules = await screen.findByRole("list", { name: "Rules of Peers" });
@@ -244,6 +276,29 @@ describe("Settings → Roles", () => {
     expect(within(peers).getByText("generated by Overlord, read-only")).toBeTruthy();
     expect(within(peers).queryByRole("switch")).toBeNull();
     expect(within(peers).queryByRole("button")).toBeNull();
+    expect(within(rules).queryByRole("button", { name: "Add a rule" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Fork for Worker" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Exclude from Worker" })).toBeNull();
+  });
+
+  it("keeps an edit saved over the peers rule before Overlord wrote it, and drops it through the confirm", async () => {
+    const peers = PART_TEXTS.peers as PartV1;
+    texts = {
+      ...PART_TEXTS,
+      peers: { ...peers, rules: peers.rules.map((r) => ({ ...r, edited: true })) },
+    };
+    await pickRole("Worker");
+    await openPart("Peers");
+    const rules = await screen.findByRole("list", { name: "Rules of Peers" });
+    const rule = rules.querySelector('[data-rule="peers"]') as HTMLElement;
+    expect(
+      within(rule).getByText("generated by Overlord, read-only · edited before Overlord wrote it"),
+    ).toBeTruthy();
+    await userEvent.click(within(rule).getByRole("button", { name: "Use the shipped rule" }));
+    const dialog = await screen.findByRole("dialog", { name: "Change “Peers” for 5 roles?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Change for 5 roles" }));
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0]).toMatchObject({ method: "DELETE", path: "/api/parts/peers/rules/peers" });
   });
 
   it("opens a part in place on its header, its rules with their origin and examples, and its footer", async () => {
@@ -254,11 +309,10 @@ describe("Settings → Roles", () => {
     expect(within(ask).getByText("shipped · pass · fail")).toBeTruthy();
     const ticket = rules.querySelector('[data-rule="ticket"]') as HTMLElement;
     expect(within(ticket).getByText("edited · no examples")).toBeTruthy();
-    const off = rules.querySelector('[data-rule="speed-over-history"]') as HTMLElement;
+    const off = rules.querySelector('[data-rule="follow-ups"]') as HTMLElement;
     expect(within(off).getByText("shipped · no examples · off")).toBeTruthy();
     expect(
-      (within(off).getByRole("switch", { name: "Rule speed-over-history on" }) as HTMLElement)
-        .ariaChecked,
+      (within(off).getByRole("switch", { name: "Rule follow-ups on" }) as HTMLElement).ariaChecked,
     ).toBe("false");
     expect(screen.getByText("A task reaches you as a prompt: start it.")).toBeTruthy();
   });
@@ -286,13 +340,16 @@ describe("Settings → Roles", () => {
     });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(await screen.findByRole("button", { name: "Edit rule ask" })).toBeTruthy();
+    await pickRole("Reviewer");
+    await pickRole("Worker");
+    expect(screen.queryByRole("textbox", { name: "Rule ask: text" })).toBeNull();
   });
 
   it("asks before a shared part's edit is saved, naming the roles, sessions, rules and diff, then writes what the preview showed", async () => {
     await pickRole("Worker");
     await openPart("Common prompt");
     await userEvent.click(await screen.findByRole("button", { name: "Edit rule voice" }));
-    expect(screen.queryByText(/This part is shared/u)).toBeNull();
+    expect(screen.queryByRole("region", { name: "This part is shared" })).toBeNull();
     const text = screen.getByRole("textbox", { name: "Rule voice: text" });
     await userEvent.type(text, " Always.");
     expect(
@@ -533,7 +590,7 @@ describe("Settings → Roles", () => {
   });
 
   it("opens the role and tab of a Roles row a search finds", async () => {
-    await screen.findByRole("navigation", { name: "Roles" });
+    await screen.findByRole("navigation", { name: "Roles and shared parts" });
     const search = screen.getByRole("searchbox");
     await userEvent.type(search, "Skills of the reviewer{Enter}");
     const reviewer = await screen.findByRole("region", { name: "Reviewer" });
@@ -541,7 +598,374 @@ describe("Settings → Roles", () => {
       (within(reviewer).getByRole("tab", { name: "Access" }) as HTMLElement).ariaSelected,
     ).toBe("true");
   });
+  it("keeps a part's unsaved text across a role switch, the part open again on its draft", async () => {
+    await pickRole("Worker");
+    await openPart("Worker");
+    await userEvent.click(await screen.findByRole("button", { name: "Edit rule ask" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Rule ask: text" }), " Draft.");
+    await pickRole("Reviewer");
+    expect(screen.queryByRole("textbox", { name: "Rule ask: text" })).toBeNull();
+    await pickRole("Worker");
+    const text = (await screen.findByRole("textbox", {
+      name: "Rule ask: text",
+    })) as HTMLTextAreaElement;
+    expect(text.value).toMatch(/ Draft\.$/u);
+  });
 
+  it("moves a rule after another, first, or back to its place, saved with its edit", async () => {
+    preview = ({ params }) => ({
+      ...blastOf(params.id ?? "", "red-ci"),
+      confirm: { revision: 3, roles: ["worker"] },
+    });
+    await pickRole("Worker");
+    await openPart("Worker");
+    await userEvent.click(await screen.findByRole("button", { name: "Edit rule red-ci" }));
+    const place = screen.getByRole("combobox", { name: "Read in the part" });
+    expect((place as HTMLSelectElement).value).toBe("shipped");
+    expect(within(place).getByRole("option", { name: "Last, before the footer" })).toBeTruthy();
+    await userEvent.selectOptions(place, "First in the part");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0]).toMatchObject({
+      body: { place: { at: "first" } },
+      method: "PUT",
+      path: "/api/parts/worker/rules/red-ci",
+    });
+  });
+
+  it("lists the shared parts beside the roles, and a shared part's page says who reads it and where", async () => {
+    const list = await screen.findByRole("list", { name: "Shared parts" });
+    expect(
+      within(list)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual([
+      "Used byevery part by role",
+      "Common prompt6 roles",
+      "Merge procedure4 roles",
+      "Peersgenerated by Overlord",
+      "Delivery basics3 roles",
+      "Delegate to omp2 roles",
+    ]);
+    const page = await pickShared("Merge procedure");
+    expect(within(page).getByText("shipped · revision 0")).toBeTruthy();
+    expect(within(page).getByText("Used by 4 roles · 6 sessions · 3 rules")).toBeTruthy();
+    const worker = page.querySelector('[data-role="worker"]') as HTMLElement;
+    expect(within(worker).getByText("reads it 2nd")).toBeTruthy();
+    const lead = page.querySelector('[data-role="lead"]') as HTMLElement;
+    expect(within(lead).getByText("does not read it")).toBeTruthy();
+    expect(
+      await within(page).findByRole("list", { name: "Rules of Merge procedure" }),
+    ).toBeTruthy();
+    await userEvent.click(within(worker).getByRole("button", { name: "Open Worker" }));
+    expect(await screen.findByRole("region", { name: "Worker" })).toBeTruthy();
+  });
+
+  it("includes a shared part in a role, right before its own parts, through the confirm", async () => {
+    const page = await pickShared("Merge procedure");
+    const lead = page.querySelector('[data-role="lead"]') as HTMLElement;
+    await userEvent.click(within(lead).getByRole("button", { name: "Include in Main session" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Include “Merge procedure” in Main session?",
+    });
+    expect(previews()[0]).toMatchObject({
+      body: {
+        includes: [
+          { disabledRules: [], part: "common" },
+          { disabledRules: [], part: "delegate-to-omp" },
+          { disabledRules: [], part: "merge" },
+          { disabledRules: [], part: "lead-system" },
+          { disabledRules: [], part: "lead-personality" },
+        ],
+      },
+      path: "/api/roles/lead/stack/preview",
+    });
+    expect(
+      within(dialog).getByText("changed: none · added: slot-roles · removed: none"),
+    ).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Include in Main session" }));
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0]).toMatchObject({
+      body: { confirm: { revision: 0, roles: ["lead"] } },
+      method: "PUT",
+      path: "/api/roles/lead/stack",
+    });
+  });
+
+  it("excludes a shared part from a role in place, and offers no exclude for the common prompt", async () => {
+    await pickRole("Worker");
+    await openPart("Common prompt");
+    expect(screen.queryByRole("button", { name: "Exclude from Worker" })).toBeNull();
+    await openPart("Common prompt");
+    await openPart("Delivery basics");
+    await userEvent.click(await screen.findByRole("button", { name: "Exclude from Worker" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Exclude “Delivery basics” from Worker?",
+    });
+    const sent = previews()[0]?.body as { includes: { part: string }[] } | undefined;
+    expect(sent?.includes.map((i) => i.part)).toEqual([
+      "common",
+      "merge",
+      "peers",
+      "delegate-to-omp",
+      "worker",
+    ]);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Exclude from Worker" }));
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0]).toMatchObject({ method: "PUT", path: "/api/roles/worker/stack" });
+  });
+
+  it("says why a stack change is refused where it was asked, and opens no confirm", async () => {
+    stackPreview = ({ params }) => ({
+      ...stackBlast((params.role ?? "lead") as RoleV1["role"]),
+      problems: [{ detail: "rule `gate` given twice", kind: "idCollision", role: "lead" }],
+    });
+    const page = await pickShared("Delivery basics");
+    const lead = page.querySelector('[data-role="lead"]') as HTMLElement;
+    await userEvent.click(within(lead).getByRole("button", { name: "Include in Main session" }));
+    expect(await within(page).findByText("Main session: rule `gate` given twice")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writes()).toEqual([]);
+  });
+
+  it("forks a shared part for the role it is edited in, and the copy keeps the text typed", async () => {
+    const merge = PARTS.find((p) => p.id === "merge") as PartSummaryV1;
+    written = ({ params, path }) => {
+      if (path.endsWith("/fork")) {
+        const copy: PartSummaryV1 = {
+          ...merge,
+          forkedFrom: { part: "merge", revision: 0, sourceMoved: false },
+          id: "merge-worker",
+          owner: "workspace",
+          role: "worker",
+          scope: "local",
+          title: "Merge procedure for worker",
+          usedBy: [{ disabledRules: [], position: 5, role: "worker" }],
+        };
+        parts = [...PARTS, copy];
+        // overlordd writes a fork's rules as the workspace's own, each placed after the one before it.
+        const source = PART_TEXTS.merge as PartV1;
+        texts = {
+          ...PART_TEXTS,
+          "merge-worker": {
+            ...source,
+            part: copy,
+            rules: source.rules.map((r, at) => ({
+              ...r,
+              edited: true,
+              origin: "workspace" as const,
+              place:
+                at === 0
+                  ? ({ at: "first" } as const)
+                  : ({ at: "after", rule: source.rules[at - 1]?.id ?? "" } as const),
+              repoTemplate: null,
+            })),
+          },
+        };
+        roles = ROLES.roles.map((r) =>
+          r.role === "worker"
+            ? {
+                ...r,
+                stack: [
+                  ...r.stack.filter((i) => i.part !== "merge" && i.part !== "worker"),
+                  {
+                    disabledRules: [],
+                    kind: "ruled",
+                    part: "merge-worker",
+                    position: 5,
+                    scope: "local",
+                    state: "present",
+                    title: copy.title,
+                    usedBy: 1,
+                  } satisfies IncludeV1,
+                  ...r.stack.filter((i) => i.part === "worker"),
+                ].map((i, at) => ({ ...i, position: at + 1 })),
+              }
+            : r,
+        );
+        return answered("merge-worker");
+      }
+      return answered(params.id ?? "");
+    };
+    await pickRole("Worker");
+    await openPart("Merge procedure");
+    await userEvent.click(await screen.findByRole("button", { name: "Edit rule slot-order" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Rule slot-order: text" }), " Mine.");
+    const panel = screen.getByRole("region", { name: "This part is shared" });
+    await userEvent.click(within(panel).getByRole("button", { name: "Fork for Worker" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Fork “Merge procedure” for Worker?",
+    });
+    expect(previews()[0]?.body).toEqual({ change: { op: "fork", role: "worker" } });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Fork for Worker" }));
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0]).toMatchObject({
+      body: { confirm: { revision: 0 }, role: "worker" },
+      path: "/api/parts/merge/fork",
+    });
+    const copy = await screen.findByRole("button", {
+      name: /^\d+\s*Merge procedure for worker/u,
+    });
+    expect(copy.textContent).toContain("forked from Merge procedure at revision 0");
+    const text = (await screen.findByRole("textbox", {
+      name: "Rule slot-order: text",
+    })) as HTMLTextAreaElement;
+    expect(text.value).toMatch(/ Mine\.$/u);
+    const place = screen.getByRole("combobox", { name: "Read in the part" }) as HTMLSelectElement;
+    expect(place.value).toBe("after:slot-roles");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(writes()).toHaveLength(2));
+    expect(writes()[1]).toMatchObject({
+      method: "PUT",
+      path: "/api/parts/merge-worker/rules/slot-order",
+    });
+    expect(writes()[1]?.body).not.toHaveProperty("place");
+  });
+
+  it("makes rules of a role's own part shared, previewed then confirmed for the roles picked", async () => {
+    await pickRole("Worker");
+    await openPart("Worker");
+    await userEvent.click(await screen.findByRole("button", { name: "Make shared…" }));
+    const form = await screen.findByRole("dialog", { name: "Make part of “Worker” shared" });
+    await userEvent.click(await within(form).findByRole("checkbox", { name: "ask" }));
+    await userEvent.type(within(form).getByRole("textbox", { name: /^Title/u }), "Ask basics");
+    await userEvent.type(within(form).getByRole("textbox", { name: /^Id:/u }), "ask-basics");
+    await userEvent.click(within(form).getByRole("checkbox", { name: "Reviewer" }));
+    await userEvent.click(within(form).getByRole("button", { name: "Preview" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Make “Ask basics” a shared part read by 2 roles?",
+    });
+    expect(previews()[0]).toMatchObject({
+      body: {
+        change: {
+          id: "ask-basics",
+          op: "promote",
+          roles: [
+            { position: 6, role: "worker" },
+            { position: 5, role: "reviewer" },
+          ],
+          rules: ["ask"],
+          title: "Ask basics",
+        },
+      },
+      path: "/api/parts/worker/preview",
+    });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Share with 2 roles" }));
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0]).toMatchObject({
+      body: { from: { part: "worker", rules: ["ask"] }, id: "ask-basics", title: "Ask basics" },
+      method: "POST",
+      path: "/api/parts",
+    });
+  });
+
+  it("deletes a shared part the workspace made, through the confirm, and leaves for the overview", async () => {
+    const made: PartSummaryV1 = {
+      ...(PARTS.find((p) => p.id === "delegate-to-omp") as PartSummaryV1),
+      id: "house-style",
+      owner: "workspace",
+      title: "House style",
+      usedBy: [],
+    };
+    parts = [...PARTS, made];
+    texts = {
+      ...PART_TEXTS,
+      "house-style": { ...(PART_TEXTS["delegate-to-omp"] as PartV1), part: made },
+    };
+    preview = () => ({ ...blastOf("house-style", "x"), roles: [] });
+    written = () => {
+      parts = PARTS;
+      return answered("house-style");
+    };
+    const page = await pickShared("House style");
+    expect(within(page).getByText("made here · revision 0")).toBeTruthy();
+    await userEvent.click(within(page).getByRole("button", { name: "Delete the part" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete “House style”?" });
+    expect(within(dialog).getByText("No role's prompt changes.")).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete the part" }));
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0]).toMatchObject({ method: "DELETE", path: "/api/parts/house-style" });
+    expect(await screen.findByRole("region", { name: "Used by" })).toBeTruthy();
+  });
+
+  it("shows every part by role in the read-only Used by overview", async () => {
+    const overview = await pickShared("Used by");
+    const row = overview.querySelector('[data-part="delegate-to-omp"]') as HTMLElement;
+    expect([...row.querySelectorAll("td")].map((td) => td.textContent)).toEqual([
+      "2",
+      "5",
+      "·not read",
+      "·not read",
+      "·not read",
+      "·not read",
+      "2",
+    ]);
+    expect(within(overview).queryByRole("checkbox")).toBeNull();
+    await userEvent.click(within(row).getByRole("button", { name: "Delegate to omp" }));
+    expect(await screen.findByRole("region", { name: "Delegate to omp" })).toBeTruthy();
+  });
+
+  it("creates an empty shared part for the roles picked and opens its page", async () => {
+    written = (r) => {
+      const made: PartSummaryV1 = {
+        ...(PARTS.find((p) => p.id === "delegate-to-omp") as PartSummaryV1),
+        id: "house-style",
+        owner: "workspace",
+        title: "House style",
+      };
+      parts = [...PARTS, made];
+      texts = {
+        ...PART_TEXTS,
+        "house-style": { ...(PART_TEXTS["delegate-to-omp"] as PartV1), part: made },
+      };
+      return answered(r.params.id ?? "house-style");
+    };
+    await userEvent.click(await screen.findByRole("button", { name: "New shared part" }));
+    const form = await screen.findByRole("dialog", { name: "New shared part" });
+    const create = within(form).getByRole("button", { name: "Create" }) as HTMLButtonElement;
+    await userEvent.type(within(form).getByRole("textbox", { name: /^Id:/u }), "merge");
+    expect(within(form).getByText("A part `merge` exists already.")).toBeTruthy();
+    expect(create.disabled).toBe(true);
+    await userEvent.clear(within(form).getByRole("textbox", { name: /^Id:/u }));
+    await userEvent.type(within(form).getByRole("textbox", { name: /^Id:/u }), "house-style");
+    await userEvent.type(within(form).getByRole("textbox", { name: /^Title/u }), "House style");
+    await userEvent.click(within(form).getByRole("checkbox", { name: "Worker" }));
+    await userEvent.click(within(form).getByRole("radio", { name: /^Last/u }));
+    await userEvent.click(within(form).getByRole("radio", { name: /^Prose/u }));
+    await userEvent.click(create);
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0]).toMatchObject({
+      body: {
+        id: "house-style",
+        kind: "prose",
+        roles: [{ position: 7, role: "worker" }],
+        title: "House style",
+      },
+      path: "/api/parts",
+    });
+    expect(await screen.findByRole("region", { name: "House style" })).toBeTruthy();
+  });
+
+  it("scrolls the final prompt to the text a Read it names", async () => {
+    const scrolled: Element[] = [];
+    Reflect.set(Element.prototype, "scrollIntoView", function (this: Element) {
+      scrolled.push(this);
+    });
+    const worker = await pickRole("Worker");
+    await userEvent.click(
+      within(worker).getByRole("button", {
+        name: "Read “How to read this prompt” in the final prompt",
+      }),
+    );
+    await vi.waitFor(() => expect(scrolled).toHaveLength(1));
+    expect(scrolled[0]?.getAttribute("data-piece")).toBe("3");
+    await userEvent.click(within(worker).getByRole("tab", { name: "Prompt" }));
+    await userEvent.click(
+      within(worker).getByRole("button", { name: "Read “Overlord's tools” in the final prompt" }),
+    );
+    await vi.waitFor(() => expect(scrolled).toHaveLength(2));
+    expect((scrolled[1] as HTMLDetailsElement).open).toBe(true);
+  });
   it("draws a part's override the parser refuses above the roles, with its refusal and its editor", async () => {
     const overrides = await screen.findByRole("region", { name: "Overrides to fix" });
     expect(overrides.textContent).toContain("This override does not parse (line 3)");
@@ -550,8 +974,9 @@ describe("Settings → Roles", () => {
     expect(worker.textContent).not.toContain("does not parse");
   });
 
-  it("lists a part the workspace no longer has as missing, and removes it from the stack", async () => {
-    roles = ROLES_WITH_MISSING_PART;
+  it("lists a part the workspace no longer has as missing, and removes it from the stack at once", async () => {
+    roles = ROLES_WITH_MISSING_PART.roles;
+    stackPreview = () => ({ ...stackBlast("worker"), roles: [] });
     const worker = await pickRole("Worker");
     expect(within(worker).getByText(/^no part `retired-part`/u)).toBeTruthy();
     const missing = worker.querySelector('[data-state="missing"]') as HTMLElement;
@@ -576,8 +1001,9 @@ describe("Settings → Roles", () => {
       body: { includes },
       path: "/api/roles/worker/stack/preview",
     });
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(writes()[0]).toMatchObject({
-      body: { confirm: { revision: 2, roles: ["worker"] }, includes },
+      body: { confirm: { revision: 0, roles: ["worker"] }, includes },
       method: "PUT",
       path: "/api/roles/worker/stack",
     });
@@ -586,10 +1012,10 @@ describe("Settings → Roles", () => {
     );
   });
 
-  it("says why a missing part's removal is refused and writes nothing", async () => {
-    roles = ROLES_WITH_MISSING_PART;
+  it("says why a missing part's removal is refused, writes nothing, and leaves the refusal with its role", async () => {
+    roles = ROLES_WITH_MISSING_PART.roles;
     stackPreview = () => ({
-      ...NO_REACH,
+      ...stackBlast("worker"),
       problems: [
         { detail: "the worker stack reads part `merge` twice", kind: "stack", role: "worker" },
       ],
@@ -604,5 +1030,53 @@ describe("Settings → Roles", () => {
       await within(worker).findByText("Worker: the worker stack reads part `merge` twice"),
     ).toBeTruthy();
     expect(writes()).toEqual([]);
+    const reviewer = await pickRole("Reviewer");
+    expect(within(reviewer).queryByText("Not removed")).toBeNull();
+    expect(within(reviewer).queryByText(/reads part `merge` twice/u)).toBeNull();
+  });
+  it("refuses a stack change built over a stack that changed since, reads the roles again and writes nothing", async () => {
+    stackPreview = () => ({ ...stackBlast("lead"), confirm: { revision: 5, roles: ["lead"] } });
+    const page = await pickShared("Merge procedure");
+    const lead = page.querySelector('[data-role="lead"]') as HTMLElement;
+    await userEvent.click(within(lead).getByRole("button", { name: "Include in Main session" }));
+    expect(
+      await within(page).findByText(
+        /^This role's stack changed since it was read \(revision 0, now 5\)/u,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writes()).toEqual([]);
+    await vi.waitFor(() =>
+      expect(calls.filter((c) => c.method === "GET" && c.path === "/api/roles")).toHaveLength(2),
+    );
+  });
+
+  it("previews a refused stack write again, and refuses it when the stack moved meanwhile", async () => {
+    let previewed = 0;
+    stackPreview = () => {
+      previewed += 1;
+      return {
+        ...stackBlast("lead"),
+        confirm: { revision: previewed === 1 ? 0 : 1, roles: ["lead"] },
+      };
+    };
+    stackWritten = () =>
+      Response.json({ error: "the lead stack moved since the preview" }, { status: 409 });
+    const page = await pickShared("Merge procedure");
+    const lead = page.querySelector('[data-role="lead"]') as HTMLElement;
+    await userEvent.click(within(lead).getByRole("button", { name: "Include in Main session" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Include “Merge procedure” in Main session?",
+    });
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Include in Main session" }));
+    expect(
+      await within(page).findByText(
+        /^This role's stack changed since it was read \(revision 0, now 1\)/u,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(previews()).toHaveLength(2);
+    expect(writes()).toHaveLength(1);
   });
 });

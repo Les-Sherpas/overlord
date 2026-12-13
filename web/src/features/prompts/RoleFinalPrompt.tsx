@@ -1,10 +1,10 @@
-import type { Profile } from "@overlord/api/client/types.gen";
+import type { GeneratedV1, Profile } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { roleAssemblyQuery } from "@overlord/api/prompts/finalPrompt";
 import { GENERATED, rolePromptView } from "@overlord/core/prompts/finalPrompt";
 import { useQuery } from "@tanstack/react-query";
 import { RotateCwIcon } from "lucide-react";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import {
   CopyButton,
@@ -21,20 +21,40 @@ import {
  * stand-in session, every piece under the part, block, rule or server text it comes from; Overlord's own (the fixed
  * section, the peers text, its MCP instructions and tools) marked as generated. omp's own blocks (base prompt, skills,
  * the repo's AGENTS.md, other servers) depend on the session and its directory: a live session's prompt tab shows them.
- * Self-contained, so Settings → Roles mounts it as the role's Final prompt tab.
+ * Self-contained, so Settings → Roles mounts it as the role's Final prompt tab. `reveal` scrolls to one of Overlord's
+ * texts once the prompt is read (the Tools layer opened), again for each new `n`.
  */
 export function RoleFinalPrompt({
   project,
   profile,
+  reveal,
 }: {
   readonly project: string;
   readonly profile: Profile;
+  readonly reveal?: { readonly what: GeneratedV1; readonly n: number } | null;
 }) {
   const read = useQuery(roleAssemblyQuery(project, profile));
   const view = useMemo(
     () => (read.data === undefined ? null : rolePromptView(read.data)),
     [read.data],
   );
+  const root = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (reveal === undefined || reveal === null || view === null) {
+      return;
+    }
+    const key = view.generated[reveal.what];
+    let target: Element | null = null;
+    if (reveal.what === "tools") {
+      target = root.current?.querySelector("details[data-layer='tools']") ?? null;
+      if (target instanceof HTMLDetailsElement) {
+        target.open = true;
+      }
+    } else if (key !== undefined) {
+      target = root.current?.querySelector(`[data-piece="${key}"]`) ?? null;
+    }
+    target?.scrollIntoView({ block: "start" });
+  }, [reveal, view]);
   const all = useMemo(() => [...(view?.pieces ?? []), ...(view?.tools ?? [])], [view]);
   const { filter, shown } = useFilteredPieces(all);
   if (view === null) {
@@ -54,7 +74,11 @@ export function RoleFinalPrompt({
   }
   const shownSet = new Set(shown);
   return (
-    <section aria-label={`Final prompt of the ${profile} role`} className="flex min-w-0 flex-col">
+    <section
+      aria-label={`Final prompt of the ${profile} role`}
+      className="flex min-w-0 flex-col"
+      ref={root}
+    >
       <div className="flex flex-col gap-2 border-b border-border px-3 py-2">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className={META}>Preview · Overlord's part, for a stand-in session</span>

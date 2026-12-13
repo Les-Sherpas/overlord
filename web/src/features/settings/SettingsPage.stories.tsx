@@ -349,10 +349,10 @@ export const Roles: Story = { args: { section: "roles" } };
 export const RolesWorkerOpen: Story = {
   args: { section: "roles" },
   play: async () => {
-    const roles = await screen.findByRole("navigation", { name: "Roles" });
+    const roles = await screen.findByRole("list", { name: "Roles" });
     await userEvent.click(within(roles).getByRole("button", { name: /^Worker/u }));
     const parts = await screen.findByRole("list", { name: "Parts a worker reads" });
-    await userEvent.click(within(parts).getByRole("button", { name: /Worker/u }));
+    await userEvent.click(within(parts).getByRole("button", { name: /^\d+\s*Worker/u }));
     await screen.findByRole("list", { name: "Rules of Worker" });
   },
 };
@@ -362,7 +362,7 @@ export const RolesSharedConfirm: Story = {
   args: { section: "roles" },
   play: async () => {
     const parts = await screen.findByRole("list", { name: "Parts a main session reads" });
-    await userEvent.click(within(parts).getByRole("button", { name: /Common prompt/u }));
+    await userEvent.click(within(parts).getByRole("button", { name: /^\d+\s*Common prompt/u }));
     await userEvent.click(await screen.findByRole("button", { name: "Edit rule voice" }));
     await userEvent.type(screen.getByRole("textbox", { name: "Rule voice: text" }), " Always.");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -375,9 +375,74 @@ export const RolesMissingPart: Story = {
   args: { section: "roles" },
   parameters: { api: { "GET /api/roles": ROLES_WITH_MISSING_PART } },
   play: async () => {
-    const roles = await screen.findByRole("navigation", { name: "Roles" });
+    const roles = await screen.findByRole("list", { name: "Roles" });
     await userEvent.click(within(roles).getByRole("button", { name: /^Worker/u }));
     await screen.findByRole("button", { name: "Remove missing part retired-part from the stack" });
+  },
+};
+
+/** A shared part's page: who wrote it, every role with where it reads it and its actions, then its text. */
+export const RolesSharedPage: Story = {
+  args: { section: "roles" },
+  play: async () => {
+    const shared = await screen.findByRole("list", { name: "Shared parts" });
+    await userEvent.click(within(shared).getByRole("button", { name: /^Merge procedure/u }));
+    await screen.findByRole("list", { name: "Rules of Merge procedure" });
+  },
+};
+
+/** The Used by overview: every part by every role, each cell the part's place in the role's stack. */
+export const RolesUsedBy: Story = {
+  args: { section: "roles" },
+  play: async () => {
+    const shared = await screen.findByRole("list", { name: "Shared parts" });
+    await userEvent.click(within(shared).getByRole("button", { name: /^Used by/u }));
+    await screen.findByRole("region", { name: "Used by" });
+  },
+};
+
+/** A shared part edited in place in a worker's stack: the panel that names who saving reaches, and its fork. */
+export const RolesSharedInPlace: Story = {
+  args: { section: "roles" },
+  play: async () => {
+    const roles = await screen.findByRole("list", { name: "Roles" });
+    await userEvent.click(within(roles).getByRole("button", { name: /^Worker/u }));
+    const parts = await screen.findByRole("list", { name: "Parts a worker reads" });
+    await userEvent.click(within(parts).getByRole("button", { name: /^\d+\s*Merge procedure/u }));
+    await userEvent.click(await screen.findByRole("button", { name: "Edit rule slot-order" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Rule slot-order: text" }), " First.");
+    await screen.findByRole("region", { name: "This part is shared" });
+  },
+};
+
+/** A fork of the merge procedure for the worker waits for its confirm. */
+export const RolesForkConfirm: Story = {
+  args: { section: "roles" },
+  // A fork copies the text as the worker reads it: no role's prompt changes.
+  parameters: { api: { "POST /api/parts/merge/preview": { ...blastOf("merge", "x"), roles: [] } } },
+  play: async () => {
+    const roles = await screen.findByRole("list", { name: "Roles" });
+    await userEvent.click(within(roles).getByRole("button", { name: /^Worker/u }));
+    const parts = await screen.findByRole("list", { name: "Parts a worker reads" });
+    await userEvent.click(within(parts).getByRole("button", { name: /^\d+\s*Merge procedure/u }));
+    await userEvent.click(await screen.findByRole("button", { name: "Fork for Worker" }));
+    await screen.findByRole("dialog", { name: "Fork “Merge procedure” for Worker?" });
+  },
+};
+
+/** Make shared, on the worker's own part: what moves, the new part's name, who reads it and where. */
+export const RolesPromote: Story = {
+  args: { section: "roles" },
+  play: async () => {
+    const roles = await screen.findByRole("list", { name: "Roles" });
+    await userEvent.click(within(roles).getByRole("button", { name: /^Worker/u }));
+    const parts = await screen.findByRole("list", { name: "Parts a worker reads" });
+    await userEvent.click(within(parts).getByRole("button", { name: /^\d+\s*Worker/u }));
+    await userEvent.click(await screen.findByRole("button", { name: "Make shared…" }));
+    const form = await screen.findByRole("dialog", { name: "Make part of “Worker” shared" });
+    await userEvent.click(await within(form).findByRole("checkbox", { name: "ask" }));
+    await userEvent.type(within(form).getByRole("textbox", { name: /^Title/u }), "Ask basics");
+    await userEvent.type(within(form).getByRole("textbox", { name: /^Id:/u }), "ask-basics");
   },
 };
 
@@ -385,7 +450,7 @@ export const RolesMissingPart: Story = {
 export const RolesAccess: Story = {
   args: { section: "roles" },
   play: async () => {
-    const roles = await screen.findByRole("navigation", { name: "Roles" });
+    const roles = await screen.findByRole("list", { name: "Roles" });
     await userEvent.click(within(roles).getByRole("button", { name: /^Worker/u }));
     await userEvent.click(await screen.findByRole("tab", { name: "Access" }));
   },

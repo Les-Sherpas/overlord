@@ -1,265 +1,85 @@
 /**
- * Settings → Roles: the roles in a list beside the role picked, its tabs Prompt (the parts its sessions read, in
- * reading order, each opening in place), Access (what they are allowed and not, name by name: servers, skills, verbs),
- * Model and Final prompt
- * (the text a session of the role reads of Overlord's prompt, each piece labelled). The section's
- * settings rows are drawn in their role's tab; a search that opens one picks its role and tab first. A part's override
- * the parser refuses belongs to no one role: it is drawn above the roles until it is fixed or reverted.
+ * Settings → Roles: a list of the roles, then the Shared group (the Used by overview and a page per shared part),
+ * beside what is picked. A role has the tabs Prompt (the parts its sessions read, in reading order, each opening in
+ * place), Access (what they are allowed and not, name by name: servers, skills, verbs), Model and Final prompt (the
+ * text a session of the role reads of Overlord's prompt, each piece labelled). The section's settings rows are drawn in their role's tab; a search
+ * that opens one picks its role and tab first. Unsaved text is kept for the whole section, so a role switch or a move
+ * to a shared part's page keeps it. A part's override the parser refuses belongs to no one role: it is drawn above the
+ * roles until it is fixed or reverted.
  */
-import type { PartSummaryV1, Profile, RoleV1 } from "@overlord/api/client/types.gen";
+import type { GeneratedV1, PartSummaryV1, Profile, RoleV1 } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { useParts, useRoles } from "@overlord/api/prompts/roles";
+import { DraftsContext, useDraftStore } from "@overlord/core/prompts/drafts";
 import {
-  countsText,
-  generatedRow,
-  type PresentInclude,
-  problemText,
   type RoleView,
-  readersText,
   roleName,
-  roleNames,
   roleOfSetting,
   roleOverridesToFix,
   roleSettings,
 } from "@overlord/core/prompts/roles";
-import { useStackRemove } from "@overlord/core/prompts/stackRemove";
+import { isGeneratedPart } from "@overlord/core/prompts/sharedParts";
 import { MainModel } from "@overlord/core/settings/control";
 import type { Group, Shown } from "@overlord/core/settings/rows";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
-import { ChevronRightIcon, Trash2Icon } from "lucide-react";
 import { useContext, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RoleFinalPrompt } from "@/features/prompts/RoleFinalPrompt";
 import { Callout } from "../Callout";
-import { PART_HEADING, ROW_LIST } from "../Row";
+import { PART_HEADING } from "../Row";
 import { PartList } from "../SectionPane";
-import { PartEditor, type Readers } from "./PartEditor";
+import { NewSharedPart } from "./PartForms";
 import { RoleAccess } from "./RoleAccess";
+import { RoleStack } from "./RoleStack";
+import { SharedPartPage } from "./SharedPartPage";
+import { UsedByMatrix } from "./UsedByMatrix";
 
 /** A row a search opens: its id, and a count that tells two openings of the same row apart. */
 export type Reveal = { readonly row: string; readonly n: number };
 
 type View = "prompt" | "final" | RoleView;
 
+/** What the pane shows beside its list: a role, a shared part's page, or the Used by overview. */
+type Picked =
+  | { readonly kind: "role"; readonly role: Profile }
+  | { readonly kind: "part"; readonly part: string }
+  | { readonly kind: "usedBy" };
+
 function sessionsWord(n: number): string {
   return n === 1 ? "1 session" : `${n} sessions`;
 }
 
-/** Who reads `part` and their sessions, as its editor says it before a save. */
-function readersOf(
-  include: PresentInclude,
-  part: PartSummaryV1 | undefined,
-  roles: readonly RoleV1[],
-): Readers {
-  const reading = part?.usedBy.map((u) => u.role) ?? [];
-  return {
-    roles: reading,
-    sessions: roles
-      .filter((r) => reading.includes(r.role))
-      .reduce((n, r) => n + r.liveSessions.length, 0),
-    shared: include.scope === "shared",
-    titles: roleNames(roles),
-  };
-}
+const NAV_ITEM =
+  "flex w-full flex-col items-start rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11";
+const NAV_CURRENT =
+  "bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-[inset_2px_0_0_var(--primary)] hover:bg-sidebar-accent";
 
-/** One part in a role's stack: its place, title, readers and counts, opening on its editor. */
-function StackRow({
-  project,
-  include,
-  part,
-  roles,
+/** One entry of the list: its name, a fact under it, current when it is what the pane shows. */
+function NavItem({
+  current,
+  name,
+  fact,
+  onPick,
 }: {
-  readonly project: string;
-  readonly include: PresentInclude;
-  readonly part: PartSummaryV1 | undefined;
-  readonly roles: readonly RoleV1[];
+  readonly current: boolean;
+  readonly name: string;
+  readonly fact: string;
+  readonly onPick: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const panel = `part-${include.part}`;
   return (
-    <li className="flex flex-col" data-part={include.part}>
+    <li className="shrink-0">
       <button
-        aria-controls={open ? panel : undefined}
-        aria-expanded={open}
-        className="group flex w-full cursor-pointer items-start gap-3 px-4 py-3 text-left hover:bg-muted pointer-coarse:min-h-11"
-        onClick={() => setOpen(!open)}
+        aria-current={current ? "true" : undefined}
+        className={cn(NAV_ITEM, current && NAV_CURRENT)}
+        onClick={onPick}
         type="button"
       >
-        <span className="w-4 shrink-0 text-right font-mono text-muted-foreground text-xs tabular-nums leading-5">
-          {include.position}
-        </span>
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex flex-wrap items-baseline gap-x-2">
-            <span className="font-medium text-sm">{include.title}</span>
-            <span className="text-2xs text-muted-foreground">{readersText(include)}</span>
-            {part?.edited ? (
-              <span className="text-2xs text-muted-foreground">· edited here</span>
-            ) : null}
-          </span>
-          <span className="text-muted-foreground text-xs tabular-nums">
-            {part === undefined ? "" : countsText(part, include.disabledRules.length)}
-          </span>
-        </span>
-        <span className="flex shrink-0 items-center gap-1 text-muted-foreground text-xs leading-5">
-          {open ? "Close" : "Open"}
-          <ChevronRightIcon
-            aria-hidden="true"
-            className={cn("size-4 transition-transform duration-150", open && "rotate-90")}
-          />
-        </span>
+        <span>{name}</span>
+        <span className="font-normal text-2xs text-muted-foreground tabular-nums">{fact}</span>
       </button>
-      {open ? (
-        <div className="border-t bg-background/40" id={panel}>
-          {part?.baseMoved ? (
-            <Callout className="mx-4 mt-3 max-w-none" title="The shipped text changed" tone="note">
-              The shipped text of this part changed under an edit made here. The edited field says
-              so below.
-            </Callout>
-          ) : null}
-          <PartEditor
-            id={include.part}
-            off={include.disabledRules}
-            project={project}
-            readers={readersOf(include, part, roles)}
-          />
-        </div>
-      ) : null}
     </li>
-  );
-}
-
-/**
- * An entry of a role's stack naming a part the workspace no longer has (a shipped part a release renamed or removed):
- * its place and id, and its removal from the stack, which lets the role's prompt render again.
- */
-function MissingRow({
-  part,
-  position,
-  busy,
-  onRemove,
-}: {
-  readonly part: string;
-  readonly position: number;
-  readonly busy: boolean;
-  readonly onRemove: () => void;
-}) {
-  return (
-    <li className="flex items-start gap-3 px-4 py-3" data-part={part} data-state="missing">
-      <span className="w-4 shrink-0 text-right font-mono text-muted-foreground text-xs tabular-nums leading-5">
-        {position}
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="break-all font-medium font-mono text-sm">{part}</span>
-        <span className="text-pretty text-muted-foreground text-xs">
-          Missing: no part has this id any more. Remove it to render the role's prompt.
-        </span>
-      </span>
-      <Button
-        aria-label={`Remove missing part ${part} from the stack`}
-        className="text-destructive hover:text-destructive"
-        disabled={busy}
-        onClick={onRemove}
-        size="icon-sm"
-        variant="ghost"
-      >
-        <Trash2Icon aria-hidden="true" />
-      </Button>
-    </li>
-  );
-}
-
-/** A role's prompt: its parts in the order its sessions read them, after omp's own. */
-function RoleStack({
-  project,
-  role,
-  roles,
-  parts,
-  onFinal,
-}: {
-  readonly project: string;
-  readonly role: RoleV1;
-  readonly roles: readonly RoleV1[];
-  readonly parts: ReadonlyMap<string, PartSummaryV1>;
-  readonly onFinal: () => void;
-}) {
-  const { vocab } = useContext(MainModel);
-  const removal = useStackRemove({ project, role: role.role, stack: role.stack });
-  const titles = roleNames(roles);
-  const notRemoved = [
-    ...removal.refused.map((p) => problemText(p, titles)),
-    ...(removal.error === null ? [] : [removal.error]),
-  ];
-  const generated = role.generated.flatMap((layer) => {
-    const row = generatedRow(layer);
-    return row === null ? [] : [{ ...row, what: layer.what }];
-  });
-  return (
-    <div className="flex flex-col gap-2">
-      <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
-        What a {role.word} reads of Overlord's texts, top to bottom: what Overlord writes,
-        read-only, then the parts. A shared part is the same text in every role that reads it:
-        saving one asks you to confirm the roles and sessions it reaches.
-      </p>
-      {role.promptError === null ? null : (
-        <Callout className="max-w-none" title="This role's prompt does not render" tone="fault">
-          {role.promptError}
-        </Callout>
-      )}
-      {role.shippedStackMoved ? (
-        <Callout className="max-w-none" title="The shipped order changed" tone="note">
-          This {word(vocab, "workspace")} set this role's parts before a release changed the shipped
-          order.
-        </Callout>
-      ) : null}
-      {generated.length === 0 ? null : (
-        <ul aria-label={`Overlord's texts a ${role.word} reads`} className={ROW_LIST}>
-          {generated.map((g) => (
-            <li className="flex items-start gap-3 px-4 py-3" data-generated={g.what} key={g.what}>
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="font-medium text-sm">{g.title}</span>
-                <span className="text-2xs text-muted-foreground tabular-nums">{g.meta}</span>
-              </span>
-              <Button
-                aria-label={`Read “${g.title}” in the final prompt`}
-                onClick={onFinal}
-                size="sm"
-                variant="ghost"
-              >
-                Read it
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {notRemoved.length === 0 ? null : (
-        <Callout className="max-w-none" title="Not removed" tone="fault">
-          {notRemoved.join(" ")}
-        </Callout>
-      )}
-      <ol aria-label={`Parts a ${role.word} reads`} className={ROW_LIST}>
-        {role.stack.map((include) =>
-          include.state === "missing" ? (
-            <MissingRow
-              busy={removal.busy}
-              key={include.part}
-              onRemove={() => void removal.remove(include.part)}
-              part={include.part}
-              position={include.position}
-            />
-          ) : (
-            <StackRow
-              include={include}
-              key={include.part}
-              part={parts.get(include.part)}
-              project={project}
-              roles={roles}
-            />
-          ),
-        )}
-      </ol>
-    </div>
   );
 }
 
@@ -315,19 +135,24 @@ export function RolesPane({
 }) {
   const roles = useRoles(project);
   const parts = useParts(project);
-  const [picked, setPicked] = useState<Profile>("lead");
+  const drafts = useDraftStore();
+  const [picked, setPicked] = useState<Picked>({ kind: "role", role: "lead" });
   const [view, setView] = useState<View>("prompt");
+  // The generated text "Read it" asked for, and a count that tells two asks for the same one apart.
+  const [reading, setReading] = useState<{ readonly what: GeneratedV1; readonly n: number } | null>(
+    null,
+  );
   const [seen, setSeen] = useState(reveal);
   if (reveal !== seen) {
     setSeen(reveal);
     const at = reveal === null ? null : roleOfSetting(reveal.row);
     if (at !== null) {
-      setPicked(at.role);
+      setPicked({ kind: "role", role: at.role });
       setView(at.view);
     }
   }
-  const pick = (role: Profile, next: View) => {
-    setPicked(role);
+  const pickRole = (role: Profile, next: View) => {
+    setPicked({ kind: "role", role });
     setView(next);
   };
   if (roles.isError || parts.isError) {
@@ -349,20 +174,21 @@ export function RolesPane({
     );
   }
   const all = roles.data?.roles;
-  if (all === undefined || parts.data === undefined) {
+  const every = parts.data?.parts;
+  if (all === undefined || every === undefined) {
     return <p className="text-muted-foreground text-sm">Reading the roles…</p>;
   }
-  const byId = new Map(parts.data.parts.map((p) => [p.id, p]));
-  const role = all.find((r) => r.role === picked) ?? all[0];
-  if (role === undefined) {
-    return null;
-  }
-  const sectionRows = group.parts.flatMap((p) => p.shown.map((s) => s.row));
-  const rows = roleSettings(sectionRows, role.role);
-  const overrides = roleOverridesToFix(sectionRows);
-  const title = roleName(role);
+  const shared = every.filter((p) => p.scope === "shared");
+  const page = picked.kind === "part" ? shared.find((p) => p.id === picked.part) : undefined;
+  // A shared part deleted since it was picked leaves its page for the overview.
+  const showing: Picked =
+    picked.kind === "part" && page === undefined ? { kind: "usedBy" } : picked;
+  const role =
+    all.find((r) => showing.kind === "role" && r.role === showing.role) ??
+    (showing.kind === "role" ? all[0] : undefined);
+  const overrides = roleOverridesToFix(group.parts.flatMap((p) => p.shown.map((s) => s.row)));
   return (
-    <>
+    <DraftsContext value={drafts}>
       {overrides.length === 0 ? null : (
         <section aria-label="Overrides to fix" className="mb-6 flex flex-col gap-2">
           <h3 className={PART_HEADING}>Overrides to fix</h3>
@@ -374,73 +200,179 @@ export function RolesPane({
         </section>
       )}
       <div className="flex flex-col gap-4 md:flex-row md:items-start">
-        <nav aria-label="Roles" className="md:w-48 md:shrink-0">
-          <h3 className={cn(PART_HEADING, "mb-1.5 max-md:sr-only")}>Roles</h3>
-          <ul className="flex gap-1 overflow-x-auto max-md:pb-1 md:flex-col">
-            {all.map((r) => (
-              <li className="shrink-0" key={r.role}>
-                <button
-                  aria-current={r.role === role.role ? "true" : undefined}
-                  className={cn(
-                    "flex w-full flex-col items-start rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11",
-                    r.role === role.role &&
-                      "bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-[inset_2px_0_0_var(--primary)] hover:bg-sidebar-accent",
-                  )}
-                  onClick={() => pick(r.role, view)}
-                  type="button"
-                >
-                  <span>{roleName(r)}</span>
-                  <span className="font-normal text-2xs text-muted-foreground tabular-nums">
-                    {sessionsWord(r.liveSessions.length)}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </nav>
-        <section aria-label={title} className="flex min-w-0 flex-1 flex-col gap-3">
-          <div className="flex flex-wrap items-baseline gap-x-3">
-            <h3 className="font-semibold text-base">{title}</h3>
-            <span className="text-muted-foreground text-xs tabular-nums">
-              {sessionsWord(role.liveSessions.length)}
-              {role.liveSessions.length === 0 ? "" : `: ${role.liveSessions.join(", ")}`}
-            </span>
+        <nav
+          aria-label="Roles and shared parts"
+          className="flex flex-col gap-3 md:w-48 md:shrink-0"
+        >
+          <div>
+            <h3 className={cn(PART_HEADING, "mb-1.5")}>Roles</h3>
+            <ul aria-label="Roles" className="flex gap-1 overflow-x-auto max-md:pb-1 md:flex-col">
+              {all.map((r) => (
+                <NavItem
+                  current={role?.role === r.role}
+                  fact={sessionsWord(r.liveSessions.length)}
+                  key={r.role}
+                  name={roleName(r)}
+                  onPick={() => pickRole(r.role, view)}
+                />
+              ))}
+            </ul>
           </div>
-          <Tabs onValueChange={(v) => setView(v as View)} value={view}>
-            <TabsList>
-              <TabsTrigger value="prompt">Prompt</TabsTrigger>
-              <TabsTrigger value="access">Access</TabsTrigger>
-              <TabsTrigger value="model">Model</TabsTrigger>
-              <TabsTrigger value="final">Final prompt</TabsTrigger>
-            </TabsList>
-            <TabsContent className="pt-3" keepMounted={true} value="prompt">
-              <RoleStack
-                onFinal={() => setView("final")}
-                parts={byId}
-                project={project}
-                role={role}
-                roles={all}
+          <div>
+            <h3 className={cn(PART_HEADING, "mb-1.5")}>Shared</h3>
+            <ul
+              aria-label="Shared parts"
+              className="flex gap-1 overflow-x-auto max-md:pb-1 md:flex-col"
+            >
+              <NavItem
+                current={showing.kind === "usedBy"}
+                fact="every part by role"
+                name="Used by"
+                onPick={() => setPicked({ kind: "usedBy" })}
               />
-            </TabsContent>
-            <TabsContent className="pt-3" value="access">
-              <RoleAccess onSection={onSection} project={project} role={role} rows={rows.access} />
-            </TabsContent>
-            <TabsContent className="pt-3" value="model">
-              <RoleModel
-                onRole={pick}
-                onSection={onSection}
-                project={project}
-                role={role}
-                roles={all}
-                rows={rows.model}
-              />
-            </TabsContent>
-            <TabsContent className="pt-3" value="final">
-              {view === "final" ? <RoleFinalPrompt profile={role.role} project={project} /> : null}
-            </TabsContent>
-          </Tabs>
-        </section>
+              {shared.map((p) => (
+                <NavItem
+                  current={page?.id === p.id}
+                  fact={
+                    isGeneratedPart(p)
+                      ? "generated by Overlord"
+                      : `${p.usedBy.length} role${p.usedBy.length === 1 ? "" : "s"}`
+                  }
+                  key={p.id}
+                  name={p.title}
+                  onPick={() => setPicked({ kind: "part", part: p.id })}
+                />
+              ))}
+            </ul>
+            <NewSharedPart
+              onMade={(id) => setPicked({ kind: "part", part: id })}
+              project={project}
+              roles={all}
+              taken={every.map((p) => p.id)}
+            />
+          </div>
+        </nav>
+        {showing.kind === "usedBy" ? (
+          <UsedByMatrix
+            onPart={(id) => setPicked({ kind: "part", part: id })}
+            onRole={(r) => pickRole(r, "prompt")}
+            parts={every}
+            roles={all}
+          />
+        ) : null}
+        {page === undefined ? null : (
+          <SharedPartPage
+            key={page.id}
+            onRole={(r) => pickRole(r, "prompt")}
+            part={page}
+            project={project}
+            roles={all}
+          />
+        )}
+        {role === undefined ? null : (
+          <RolePage
+            group={group}
+            onFinal={(what) => {
+              setView("final");
+              setReading((was) => ({ n: (was?.n ?? 0) + 1, what }));
+            }}
+            onRole={pickRole}
+            onSection={onSection}
+            onSharedPage={(id) => setPicked({ kind: "part", part: id })}
+            parts={every}
+            project={project}
+            reading={reading}
+            role={role}
+            roles={all}
+            setView={setView}
+            view={view}
+          />
+        )}
       </div>
-    </>
+    </DraftsContext>
+  );
+}
+
+/** A role's page: its name and sessions, then its tabs. */
+function RolePage({
+  group,
+  project,
+  role,
+  roles,
+  parts,
+  view,
+  setView,
+  reading,
+  onFinal,
+  onRole,
+  onSection,
+  onSharedPage,
+}: {
+  readonly group: Group;
+  readonly project: string;
+  readonly role: RoleV1;
+  readonly roles: readonly RoleV1[];
+  readonly parts: readonly PartSummaryV1[];
+  readonly view: View;
+  readonly setView: (view: View) => void;
+  readonly reading: { readonly what: GeneratedV1; readonly n: number } | null;
+  readonly onFinal: (what: GeneratedV1) => void;
+  readonly onRole: (role: Profile, view: View) => void;
+  readonly onSection: (id: string) => void;
+  readonly onSharedPage: (part: string) => void;
+}) {
+  const rows = roleSettings(
+    group.parts.flatMap((p) => p.shown.map((s) => s.row)),
+    role.role,
+  );
+  const title = roleName(role);
+  return (
+    <section aria-label={title} className="flex min-w-0 flex-1 flex-col gap-3">
+      <div className="flex flex-wrap items-baseline gap-x-3">
+        <h3 className="font-semibold text-base">{title}</h3>
+        <span className="text-muted-foreground text-xs tabular-nums">
+          {sessionsWord(role.liveSessions.length)}
+          {role.liveSessions.length === 0 ? "" : `: ${role.liveSessions.join(", ")}`}
+        </span>
+      </div>
+      <Tabs onValueChange={(v) => setView(v as View)} value={view}>
+        <TabsList>
+          <TabsTrigger value="prompt">Prompt</TabsTrigger>
+          <TabsTrigger value="access">Access</TabsTrigger>
+          <TabsTrigger value="model">Model</TabsTrigger>
+          <TabsTrigger value="final">Final prompt</TabsTrigger>
+        </TabsList>
+        <TabsContent className="pt-3" keepMounted={true} value="prompt">
+          <RoleStack
+            // A role's stack is its own: a refusal said in one is not carried to the next role picked.
+            key={role.role}
+            onFinal={onFinal}
+            onSharedPage={onSharedPage}
+            parts={parts}
+            project={project}
+            role={role}
+            roles={roles}
+          />
+        </TabsContent>
+        <TabsContent className="pt-3" value="access">
+          <RoleAccess onSection={onSection} project={project} role={role} rows={rows.access} />
+        </TabsContent>
+        <TabsContent className="pt-3" value="model">
+          <RoleModel
+            onRole={onRole}
+            onSection={onSection}
+            project={project}
+            role={role}
+            roles={roles}
+            rows={rows.model}
+          />
+        </TabsContent>
+        <TabsContent className="pt-3" value="final">
+          {view === "final" ? (
+            <RoleFinalPrompt profile={role.role} project={project} reveal={reading} />
+          ) : null}
+        </TabsContent>
+      </Tabs>
+    </section>
   );
 }

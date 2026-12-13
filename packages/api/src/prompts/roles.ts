@@ -1,7 +1,7 @@
 /**
  * The roles' prompts as overlordd serves them (`/api/roles`, `/api/parts`): the reads Settings → Roles draws, and the
- * one write path every edit of a part takes, a preview that answers its blast radius then the write that restates the
- * preview's confirm.
+ * one write path every change takes, a preview that answers its blast radius then the write that restates the
+ * preview's confirm. A change is an op on a part (an edit, a fork, a promotion, a deletion) or a role's new stack.
  */
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -10,11 +10,14 @@ import {
   getApiRolesQueryKey,
 } from "../client/@tanstack/react-query.gen";
 import {
+  deleteApiPartsById,
   deleteApiPartsByIdBlocksByBlock,
   deleteApiPartsByIdRulesByRule,
   getApiParts,
   getApiPartsById,
   getApiRoles,
+  postApiParts,
+  postApiPartsByIdFork,
   postApiPartsByIdPreview,
   postApiPartsByIdRules,
   postApiRolesByRoleStackPreview,
@@ -26,7 +29,9 @@ import type {
   BlastRadiusV1,
   ConfirmV1,
   PartChangeV1,
+  PartKindV1,
   PartWrittenV1,
+  PositionV1,
   Profile,
   StackIncludeBodyV1,
   StackWrittenV1,
@@ -52,11 +57,33 @@ export function usePart(project: string, id: string, enabled: boolean) {
   return useQuery({ ...readPart({ path: { id }, query: { project } }), enabled });
 }
 
-/** The edits of a part Settings → Roles makes: a block set or reset, a rule added, patched or deleted. */
+/** The edits of a part's text: a block set or reset, a rule added, patched or deleted. */
 export type PartEdit = Extract<
   PartChangeV1,
   { readonly op: "setBlock" | "resetBlock" | "addRule" | "editRule" | "deleteRule" }
 >;
+
+/** An op on a part Settings → Roles makes: an edit of its text, a fork for a role, a promotion, its deletion. */
+export type PartChange =
+  | PartEdit
+  | Extract<PartChangeV1, { readonly op: "fork" | "promote" | "delete" }>;
+
+/**
+ * A change previewed then written: an op on part `part`, or role `role`'s stack set to `includes`, built over the
+ * stack of `revision` (`RoleV1.revision`). A stack write carries the whole stack: one built over an older revision
+ * than the preview's would put back what changed since, so it is refused before it is written.
+ */
+export type PromptChange =
+  | { readonly on: "part"; readonly part: string; readonly change: PartChange }
+  | {
+      readonly on: "stack";
+      readonly role: Profile;
+      readonly includes: readonly StackIncludeBodyV1[];
+      readonly revision: number;
+    };
+
+/** What a write answers: the part it is about (a fork's or a promotion's new one), or the role whose stack it set. */
+export type PromptWritten = PartWrittenV1 | StackWrittenV1;
 
 /** Reads the roles, the parts and every part again: one write can change the counts and text of any of them. */
 export async function invalidatePrompts(queryClient: QueryClient): Promise<void> {
@@ -67,44 +94,50 @@ export async function invalidatePrompts(queryClient: QueryClient): Promise<void>
   );
 }
 
-/** What `edit` would do to part `id`, nothing saved: the confirm its write restates, who it reaches, its problems. */
-export async function previewPart(
-  project: string,
-  id: string,
-  edit: PartEdit,
-): Promise<BlastRadiusV1> {
+/** What `change` would do, nothing saved: the confirm its write restates, who it reaches, its problems. */
+export async function previewChange(project: string, change: PromptChange): Promise<BlastRadiusV1> {
+  const query = { project };
+  if (change.on === "stack") {
+    return (
+      await postApiRolesByRoleStackPreview({
+        body: { includes: [...change.includes] },
+        path: { role: change.role },
+        query,
+        throwOnError: true,
+      })
+    ).data;
+  }
   return (
     await postApiPartsByIdPreview({
-      body: { change: edit },
-      path: { id },
-      query: { project },
+      body: { change: change.change },
+      path: { id: change.part },
+      query,
       throwOnError: true,
     })
   ).data;
 }
 
-/** `edit` on part `id`, saved under the `confirm` its preview answered, with `note` for the part's history. */
-export async function writePart({
+/** Op `op` on part `id`, saved under `confirm`, with `said` (a note for the part's history, or nothing). */
+async function writePartChange({
   project,
   id,
-  edit,
+  op,
   confirm,
-  note,
+  said,
 }: {
   readonly project: string;
   readonly id: string;
-  readonly edit: PartEdit;
+  readonly op: PartChange;
   readonly confirm: ConfirmV1;
-  readonly note: string;
+  readonly said: { readonly note?: string };
 }): Promise<PartWrittenV1> {
   const query = { project };
-  const said = note.trim() === "" ? {} : { note: note.trim() };
-  switch (edit.op) {
+  switch (op.op) {
     case "setBlock":
       return (
         await putApiPartsByIdBlocksByBlock({
-          body: { confirm, text: edit.text, ...said },
-          path: { block: edit.block, id },
+          body: { confirm, text: op.text, ...said },
+          path: { block: op.block, id },
           query,
           throwOnError: true,
         })
@@ -113,13 +146,13 @@ export async function writePart({
       return (
         await deleteApiPartsByIdBlocksByBlock({
           body: { confirm, ...said },
-          path: { block: edit.block, id },
+          path: { block: op.block, id },
           query,
           throwOnError: true,
         })
       ).data;
     case "addRule": {
-      const { op: _op, ...rule } = edit;
+      const { op: _op, ...rule } = op;
       return (
         await postApiPartsByIdRules({
           body: { ...rule, confirm, ...said },
@@ -130,7 +163,7 @@ export async function writePart({
       ).data;
     }
     case "editRule": {
-      const { op: _op, rule, ...patch } = edit;
+      const { op: _op, rule, ...patch } = op;
       return (
         await putApiPartsByIdRulesByRule({
           body: { ...patch, confirm, ...said },
@@ -144,7 +177,46 @@ export async function writePart({
       return (
         await deleteApiPartsByIdRulesByRule({
           body: { confirm, ...said },
-          path: { id, rule: edit.rule },
+          path: { id, rule: op.rule },
+          query,
+          throwOnError: true,
+        })
+      ).data;
+    case "fork":
+      return (
+        await postApiPartsByIdFork({
+          body: { confirm, role: op.role, ...said },
+          path: { id },
+          query,
+          throwOnError: true,
+        })
+      ).data;
+    case "promote": {
+      const { op: _op, id: newId, title, roles, rules, block } = op;
+      return (
+        await postApiParts({
+          body: {
+            confirm,
+            from: {
+              part: id,
+              ...(rules === undefined ? {} : { rules }),
+              ...(block === undefined ? {} : { block }),
+            },
+            id: newId,
+            roles,
+            title,
+            ...said,
+          },
+          query,
+          throwOnError: true,
+        })
+      ).data;
+    }
+    case "delete":
+      return (
+        await deleteApiPartsById({
+          body: { confirm, ...said },
+          path: { id },
           query,
           throwOnError: true,
         })
@@ -152,80 +224,79 @@ export async function writePart({
   }
 }
 
-/** The preview and the write of an edit of part `id`, each a mutation; a landed write reads every role and part again. */
-export function usePartWrites(project: string, id: string) {
+/**
+ * `change` saved under the `confirm` its preview answered, with `note` for the part's history. A role's stack keeps
+ * no note: its revision records who saved it.
+ */
+export async function writeChange({
+  project,
+  change,
+  confirm,
+  note,
+}: {
+  readonly project: string;
+  readonly change: PromptChange;
+  readonly confirm: ConfirmV1;
+  readonly note: string;
+}): Promise<PromptWritten> {
+  if (change.on === "stack") {
+    return (
+      await putApiRolesByRoleStack({
+        body: { confirm, includes: [...change.includes] },
+        path: { role: change.role },
+        query: { project },
+        throwOnError: true,
+      })
+    ).data;
+  }
+  const said = note.trim() === "" ? {} : { note: note.trim() };
+  return writePartChange({ confirm, id: change.part, op: change.change, project, said });
+}
+
+/** The preview and the write of a change, each a mutation; a landed write reads every role and part again. */
+export function usePromptWrites(project: string) {
   const queryClient = useQueryClient();
   const preview = useMutation({
-    mutationFn: (edit: PartEdit) => previewPart(project, id, edit),
+    mutationFn: (change: PromptChange) => previewChange(project, change),
   });
   const write = useMutation({
     mutationFn: ({
-      edit,
+      change,
       confirm,
       note,
     }: {
-      readonly edit: PartEdit;
+      readonly change: PromptChange;
       readonly confirm: ConfirmV1;
       readonly note: string;
-    }) => writePart({ confirm, edit, id, note, project }),
+    }) => writeChange({ change, confirm, note, project }),
     onSuccess: () => invalidatePrompts(queryClient),
   });
   return { preview, write };
 }
 
-/** What setting `role`'s stack to `includes` would do, nothing saved: the confirm its write restates, its problems. */
-export async function previewStack(
-  project: string,
-  role: Profile,
-  includes: readonly StackIncludeBodyV1[],
-): Promise<BlastRadiusV1> {
-  return (
-    await postApiRolesByRoleStackPreview({
-      body: { includes: [...includes] },
-      path: { role },
-      query: { project },
-      throwOnError: true,
-    })
-  ).data;
-}
+/** A new shared part as its form gives it: empty, of `kind`, read by `roles` at their places. */
+export type NewSharedPart = {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: PartKindV1;
+  readonly roles: readonly PositionV1[];
+};
 
-/** `role`'s stack set to `includes`, saved under the `confirm` its preview answered. */
-export async function writeStack({
-  project,
-  role,
-  includes,
-  confirm,
-}: {
-  readonly project: string;
-  readonly role: Profile;
-  readonly includes: readonly StackIncludeBodyV1[];
-  readonly confirm: ConfirmV1;
-}): Promise<StackWrittenV1> {
-  return (
-    await putApiRolesByRoleStack({
-      body: { confirm, includes: [...includes] },
-      path: { role },
-      query: { project },
-      throwOnError: true,
-    })
-  ).data;
-}
-
-/** The preview and the write of `role`'s stack, each a mutation; a landed write reads every role and part again. */
-export function useStackWrites(project: string, role: Profile) {
+/**
+ * Creates an empty shared part. It changes no role's text, so it takes no preview and no confirm; the roles reading it
+ * read nothing new until it has text.
+ */
+export function useCreatePart(project: string) {
   const queryClient = useQueryClient();
-  const preview = useMutation({
-    mutationFn: (includes: readonly StackIncludeBodyV1[]) => previewStack(project, role, includes),
-  });
-  const write = useMutation({
-    mutationFn: ({
-      includes,
-      confirm,
-    }: {
-      readonly includes: readonly StackIncludeBodyV1[];
-      readonly confirm: ConfirmV1;
-    }) => writeStack({ confirm, includes, project, role }),
+  return useMutation({
+    mutationFn: async (part: NewSharedPart): Promise<PartWrittenV1> =>
+      (
+        await postApiParts({
+          body: { id: part.id, kind: part.kind, roles: [...part.roles], title: part.title },
+          query: { project },
+          throwOnError: true,
+        })
+      ).data,
     onSuccess: () => invalidatePrompts(queryClient),
   });
-  return { preview, write };
 }

@@ -54,7 +54,8 @@ export function PromptPieceList({ pieces }: { readonly pieces: readonly PromptPi
     <ol className="@container min-w-0">
       {pieces.map((piece) => (
         <li
-          className="grid min-w-0 gap-1 border-t border-border-faint px-3 py-2 first:border-t-0 @2xl:grid-cols-[16rem_minmax(0,1fr)] @2xl:gap-4"
+          className="grid min-w-0 scroll-mt-2 gap-1 border-t border-border-faint px-3 py-2 first:border-t-0 @2xl:grid-cols-[16rem_minmax(0,1fr)] @2xl:gap-4"
+          data-piece={piece.key}
           key={piece.key}
         >
           <div className={`${META} flex min-w-0 flex-col @2xl:pt-0.5`}>
@@ -88,7 +89,7 @@ export function ToolsLayer({
     return null;
   }
   return (
-    <details className="border-t border-border">
+    <details className="scroll-mt-2 border-t border-border" data-layer="tools">
       <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground">
         {title} · <span className="tabular-nums">{tools.length}</span>
         {note === undefined ? null : <span className="font-normal"> · {note}</span>}

@@ -11,9 +11,9 @@ import type {
   ProblemV1,
   Profile,
   RoleV1,
+  RulePlaceV1,
   RuleV1,
   SettingRow,
-  StackIncludeBodyV1,
 } from "@overlord/api/client/types.gen";
 import type { PartEdit } from "@overlord/api/prompts/roles";
 import { accessRowOf, accessWords } from "../settings/access";
@@ -68,18 +68,9 @@ export function countsText(part: PartSummaryV1, offHere: number): string {
 /** A part of a role's stack the workspace has; a `missing` one names a part it no longer has. */
 export type PresentInclude = Extract<IncludeV1, { readonly state: "present" }>;
 
-/** Who reads a part, in words: `shared · used by 6 roles`, or `this role` for a role's own part. */
+/** Who reads a part, in words beside its `shared` badge: `used by 6 roles`, or `this role` for a role's own part. */
 export function readersText(include: Pick<PresentInclude, "scope" | "usedBy">): string {
-  return include.scope === "shared"
-    ? `shared · used by ${plural(include.usedBy, "role")}`
-    : "this role";
-}
-
-/** The stack a write sets to leave `part` out of `stack`: every other entry as it is, missing ones included. */
-export function stackWithout(stack: readonly IncludeV1[], part: string): StackIncludeBodyV1[] {
-  return stack
-    .filter((i) => i.part !== part)
-    .map((i) => ({ disabledRules: [...i.disabledRules], part: i.part }));
+  return include.scope === "shared" ? `used by ${plural(include.usedBy, "role")}` : "this role";
 }
 
 /** Where a rule's text comes from: written by Overlord, shipped, shipped and edited here, or the workspace's own. */
@@ -184,9 +175,43 @@ export function sessionsText(blast: BlastRadiusV1): string {
   ].join(" · ");
 }
 
-/** The confirm's button: it names how many roles the save changes. */
-export function confirmLabel(roles: number): string {
-  return `Change for ${plural(roles, "role")}`;
+/** What a confirm asks and what its button says: the button names who the change reaches. */
+export type ConfirmWords = { readonly title: string; readonly button: string };
+
+/** The confirm of an edit of part `part`'s text, read by `roles` roles. */
+export function editWords(part: string, roles: number): ConfirmWords {
+  return {
+    button: `Change for ${plural(roles, "role")}`,
+    title: `Change “${part}” for ${plural(roles, "role")}?`,
+  };
+}
+
+/** The confirm of a fork of shared part `part` for role `role`: that role alone reads a copy from then on. */
+export function forkWords(part: string, role: string): ConfirmWords {
+  return { button: `Fork for ${role}`, title: `Fork “${part}” for ${role}?` };
+}
+
+/** The confirm of a promotion: a new shared part `part`, read by `roles` roles. */
+export function promoteWords(part: string, roles: number): ConfirmWords {
+  return {
+    button: `Share with ${plural(roles, "role")}`,
+    title: `Make “${part}” a shared part read by ${plural(roles, "role")}?`,
+  };
+}
+
+/** The confirm of a deletion of part `part`, read by `roles` roles. */
+export function deleteWords(part: string, roles: number): ConfirmWords {
+  return {
+    button: roles === 0 ? "Delete the part" : `Delete for ${plural(roles, "role")}`,
+    title: `Delete “${part}”?`,
+  };
+}
+
+/** The confirm of role `role` starting (`include`) or stopping to read part `part`. */
+export function includeWords(part: string, role: string, include: boolean): ConfirmWords {
+  return include
+    ? { button: `Include in ${role}`, title: `Include “${part}” in ${role}?` }
+    : { button: `Exclude from ${role}`, title: `Exclude “${part}” from ${role}?` };
 }
 
 /** The setting each role's model is: the main session's is the workspace default the others inherit. */
@@ -253,8 +278,53 @@ export function roleOverridesToFix(rows: readonly SettingRow[]): Shown[] {
   return rows.filter((row) => roleOfSetting(row.id) === null).map((row) => ({ row }));
 }
 
-/** A rule as the editor holds it while typed: its text and its examples. */
-export type RuleDraft = { readonly text: string; readonly examples: readonly ExampleV1[] };
+/**
+ * A rule as the editor holds it while typed: its text, its examples, and the place picked for it in its part. `place`
+ * is null until one is picked: the rule then stays where the part reads it at the save (a new rule goes last), so a
+ * draft carried to another part (a fork's copy, whose rules are placed anew) never moves its rule by itself.
+ */
+export type RuleDraft = {
+  readonly text: string;
+  readonly examples: readonly ExampleV1[];
+  readonly place: RulePlaceV1 | null;
+};
+
+/** A place as one value of the place picker: `shipped`, `first`, `after:<rule>`. */
+export function placeKey(place: RulePlaceV1): string {
+  return place.at === "after" ? `after:${place.rule}` : place.at;
+}
+
+/** One choice of where a part reads a rule. */
+export type PlaceOption = {
+  readonly key: string;
+  readonly label: string;
+  readonly place: RulePlaceV1;
+};
+
+/**
+ * Where a part can read rule `rule` (null: a new rule): its default place (a shipped rule's place in the shipped part,
+ * last before the footer for the workspace's own), first, or right after any other rule of `rules`, in reading order.
+ */
+export function placeOptions(
+  rule: Pick<RuleV1, "id" | "origin"> | null,
+  rules: readonly Pick<RuleV1, "id">[],
+): readonly PlaceOption[] {
+  const shipped: RulePlaceV1 = { at: "shipped" };
+  return [
+    {
+      key: "shipped",
+      label: rule?.origin === "repo" ? "Where it ships" : "Last, before the footer",
+      place: shipped,
+    },
+    { key: "first", label: "First in the part", place: { at: "first" } },
+    ...rules
+      .filter((r) => r.id !== rule?.id)
+      .map((r): PlaceOption => {
+        const place: RulePlaceV1 = { at: "after", rule: r.id };
+        return { key: placeKey(place), label: `After ${r.id}`, place };
+      }),
+  ];
+}
 
 function sameExamples(a: readonly ExampleV1[], b: readonly ExampleV1[]): boolean {
   return a.length === b.length && a.every((e, i) => e.kind === b[i]?.kind && e.text === b[i]?.text);
@@ -272,17 +342,21 @@ export function ruleEdit(rule: RuleV1, draft: RuleDraft): PartEdit | null {
   const patch = {
     ...(text === rule.template.trim() ? {} : { text }),
     ...(sameExamples(examples, rule.examples) ? {} : { examples }),
+    ...(draft.place === null || placeKey(draft.place) === placeKey(rule.place)
+      ? {}
+      : { place: draft.place }),
   };
   return Object.keys(patch).length === 0 ? null : { op: "editRule", rule: rule.id, ...patch };
 }
 
-/** A new rule from its id and draft: last in the part, before its footer. */
+/** A new rule from its id and draft: at the draft's place, last before the footer unless it names another. */
 export function newRule(id: string, draft: RuleDraft): PartEdit {
   return {
     examples: keptExamples(draft.examples),
     id: id.trim(),
     op: "addRule",
     text: draft.text.trim(),
+    ...(draft.place === null || draft.place.at === "shipped" ? {} : { place: draft.place }),
   };
 }
 
