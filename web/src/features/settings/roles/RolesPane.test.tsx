@@ -190,6 +190,8 @@ beforeEach(() => {
     "GET /api/models": () => ({ models: ["mimic/one", "mimic/two"], no_tool_choice: [] }),
     "GET /api/parts": () => ({ parts }),
     "GET /api/parts/:id": ({ params }) => texts[params.id ?? ""],
+    // A saved part reads its history to tell which rules have one; PartHistory.test.tsx covers it.
+    "GET /api/parts/:id/revisions": ({ params }) => ({ part: params.id, revisions: [] }),
     "GET /api/role-access": (r) =>
       roleAccessAnswer === undefined ? roleAccess : roleAccessAnswer(r),
     "GET /api/roles": () => ({ roles }),

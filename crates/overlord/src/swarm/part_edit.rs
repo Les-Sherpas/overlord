@@ -182,6 +182,12 @@ pub enum PartOp {
     Restore {
         rev: i64,
     },
+    /// Rule `rule` as revision `rev` had it, the rest of the part as it is now: the workspace's row over it then, or
+    /// none (a repo rule as shipped, a rule of the workspace's own not yet written), saved as a new revision.
+    RestoreRule {
+        rule: String,
+        rev: i64,
+    },
     /// A shipped part as shipped: its layer emptied, as a new revision.
     Reset,
     /// A copy of a shared part, local to `role`, which reads it right before its own parts: in the part's place when the
@@ -517,6 +523,32 @@ fn next_layer(
                 .ok_or_else(|| Error::NotFound(format!("part `{}` has no revision {rev}", p.id)))?
                 .layer;
         }
+        PartOp::RestoreRule { rule, rev } => {
+            ruled(p)?;
+            let then = revisions(db, key, &p.id)?
+                .into_iter()
+                .find(|r| r.rev == *rev)
+                .ok_or_else(|| Error::NotFound(format!("part `{}` has no revision {rev}", p.id)))?
+                .layer;
+            let known = |l: &Layer| -> Result<bool, Error> {
+                Ok(rule_views(p, l)?.iter().any(|v| v.rule.id == *rule))
+            };
+            if !known(&then)? && !known(&layer)? {
+                return Err(Error::NotFound(format!(
+                    "part `{}` has no rule `{rule}`, now or in revision {rev}",
+                    p.id
+                ))
+                .into());
+            }
+            layer.rules.retain(|r| r.id != *rule);
+            if let Some(row) = then.rule(rule) {
+                layer.rules.push(RuleLayer {
+                    set_ts: now,
+                    ..row.clone()
+                });
+            }
+            sort_rows(&mut layer);
+        }
         PartOp::Reset => {
             if p.shipped.is_none() {
                 return Err(refused(format!(
@@ -534,6 +566,9 @@ fn next_layer(
 fn default_note(op: &PartOp) -> Option<String> {
     match op {
         PartOp::Restore { rev } => Some(format!("restore of revision {rev}")),
+        PartOp::RestoreRule { rule, rev } => {
+            Some(format!("restore of rule {rule} from revision {rev}"))
+        }
         PartOp::Reset => Some("reset to shipped".to_owned()),
         _ => None,
     }

@@ -3442,6 +3442,10 @@ pub enum PartChangeV1 {
     Restore {
         rev: i64,
     },
+    RestoreRule {
+        rule: String,
+        rev: i64,
+    },
     Reset,
     Fork {
         role: Profile,
@@ -3485,6 +3489,18 @@ pub struct RevisionV1 {
     pub ts: f64,
     /// The part as that revision reads over today's shipped text: a ruled part's TOML, a prose part's text
     pub source: String,
+    /// A ruled part's header as that revision reads it, a template; null for a prose part
+    #[schema(required = true)]
+    pub header: Option<String>,
+    /// A ruled part's footer as that revision reads it, a template; null for a prose part
+    #[schema(required = true)]
+    pub footer: Option<String>,
+    /// A prose part's text as that revision reads it, a template; null for a ruled part
+    #[schema(required = true)]
+    pub body: Option<String>,
+    /// A ruled part's rules as that revision reads them, switched-off ones included, in reading order; empty for a
+    /// prose part. What a rule's history compares and restores.
+    pub rules: Vec<RuleV1>,
 }
 
 /// Every save of a part, oldest first
