@@ -334,19 +334,16 @@ pub(crate) fn runtime(
     let rpc: Arc<dyn Backend> =
         Arc::new(crate::rpc::remote::Routed::new(local, Arc::clone(&nodes)));
     let open_swarm: OpenSwarm = {
-        let (open_db, env, clock, rpc, hooks, events) = (
+        let (open_db, env, clock, rpc, hooks) = (
             Arc::clone(open_db),
             env.clone(),
             Arc::clone(clock),
             Arc::clone(&rpc),
             Arc::clone(&hooks),
-            Arc::clone(&events),
         );
         Arc::new(move || {
             let mut swarm = Swarm::of(open_db()?, &env, Arc::clone(&clock), Arc::clone(&rpc))?;
             swarm.hooks = Arc::clone(&hooks);
-            // Every pass of a round reads this swarm, so a verb it runs publishes into the bus the boot loop waits on.
-            swarm.events = Some(Arc::clone(&events));
             Ok(swarm)
         })
     };
@@ -416,7 +413,7 @@ fn compose_loops(
         .with_events(Arc::clone(&rt.events)),
     ));
     // What an event makes due: the cross-process rows a producer in a session's own process appended, drained into
-    // the bus, and the two job passes an event fires now instead of at their row's next minute.
+    // the bus, and the job passes an event fires now instead of at their row's next slot.
     daemon.add_loop(Box::new(EventsLoop::new(
         shared((rt.open_db)()?),
         scheduler.clone(),

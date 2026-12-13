@@ -171,9 +171,6 @@ pub struct DaemonEvents {
     passes: Wake,
     /// The job passes' wake: the supervisor's or the upgrade advise's pass is due.
     jobs: Wake,
-    /// The loops outside the boot loop that weigh a turn end (the self-close loop, whose documentalist idle clock
-    /// starts there): woken by [`DaemonEvent::TurnEnded`] alone, so a session that settles runs them at once.
-    turns: Wake,
 }
 
 impl DaemonEvents {
@@ -182,7 +179,6 @@ impl DaemonEvents {
             due: Mutex::new(Due::default()),
             passes: Wake::new(),
             jobs: Wake::new(),
-            turns: Wake::new(),
         })
     }
 
@@ -205,9 +201,6 @@ impl DaemonEvents {
         }
         if jobs {
             self.jobs.wake();
-        }
-        if event == DaemonEvent::TurnEnded {
-            self.turns.wake();
         }
     }
 
@@ -254,11 +247,6 @@ impl DaemonEvents {
         self.jobs.clone()
     }
 
-    /// The wake of the loops that weigh a turn end ([`DaemonEvent::TurnEnded`]).
-    pub fn turns_wake(&self) -> Wake {
-        self.turns.clone()
-    }
-
     /// Whether anything is due right now: what a test asserts an event did without advancing the clock.
     pub fn pending(&self) -> bool {
         !self
@@ -285,15 +273,20 @@ tokio::task_local! {
 /// event published by a round would make that round due again a second later, forever. It is not a loss: the round
 /// already ran every pass that weighs what it just wrote, and a fact another process published meanwhile reaches the
 /// next round, exactly as it did before this bus existed. [`in_round`] is how a round says so.
-pub fn publish(db: &Db, event: DaemonEvent) -> Result<(), Error> {
+///
+/// Never fails its caller: the producer publishes after its own write committed, and an event that cannot be written
+/// only delays the passes to their round's own wait, so it is logged (`events: <name> not published: …`), not
+/// returned as an error for a write that succeeded.
+pub fn publish(db: &Db, event: DaemonEvent) {
     if IN_ROUND.try_with(|()| ()).is_ok() {
-        return Ok(());
+        return;
     }
-    db.conn().execute(
+    if let Err(e) = db.conn().execute(
         "INSERT INTO daemon_events (event, published_ts) VALUES (?, ?)",
         params![event.name(), now_ts()],
-    )?;
-    Ok(())
+    ) {
+        tracing::info!("events: {} not published: {e}", event.name());
+    }
 }
 
 /// Run `round` as a round: every [`publish`] inside it (on this task, and on every future it awaits) is dropped.

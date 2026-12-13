@@ -311,7 +311,7 @@ pub fn settle_open(
                 crate::daemon::events::publish(
                     db,
                     crate::daemon::events::DaemonEvent::UpgradeMoved,
-                )?;
+                );
                 tracing::info!(
                     "overlordd: upgrade: {} installed by the upgrade job, row landed",
                     open.target
@@ -323,7 +323,7 @@ pub fn settle_open(
                 crate::daemon::events::publish(
                     db,
                     crate::daemon::events::DaemonEvent::UpgradeMoved,
-                )?;
+                );
                 tracing::info!(
                     "overlordd: upgrade: {} failed: exit {}",
                     open.target,

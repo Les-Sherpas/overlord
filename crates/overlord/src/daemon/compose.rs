@@ -359,13 +359,10 @@ pub fn parts(rt: &Runtime) -> Parts {
     }));
     // Tickets close themselves on their own clock: no GitHub read or mail call stands before a close.
     parts.loops.push(Box::new(|rt| {
-        Ok(Box::new(
-            crate::swarm::self_close::SelfCloseLoop::new(
-                Arc::clone(&rt.open_swarm),
-                Arc::clone(&rt.clock),
-            )
-            .with_events(Arc::clone(&rt.events)),
-        ))
+        Ok(Box::new(crate::swarm::self_close::SelfCloseLoop::new(
+            Arc::clone(&rt.open_swarm),
+            Arc::clone(&rt.clock),
+        )))
     }));
     // The watchers: one structured call per open ticket every ~30 s; the loop backs the rows up and runs what is due.
     parts.loops.push(Box::new(|rt| {

@@ -225,6 +225,15 @@ impl BootLoop {
             Err(e) => {
                 let stage = if self.restored { "snapshot" } else { "restore" };
                 tracing::info!("overlordd: {stage}: {}", e.message());
+                // The retry is the next full round, so a wake in between waits for it instead of retrying at the
+                // event rate; it never moves a full round that was due sooner.
+                let now = self.clock.monotonic();
+                let retry = now + RESTORE_RETRY;
+                self.next_full = Some(
+                    self.next_full
+                        .filter(|at| *at > now)
+                        .map_or(retry, |at| at.min(retry)),
+                );
                 RESTORE_RETRY
             }
         }
@@ -257,43 +266,30 @@ impl BootLoop {
 
     async fn try_round(&mut self) -> Result<Duration, Error> {
         let woken = std::mem::take(&mut self.woken_without_work);
-        let due = self.due_passes();
-        if !due.is_empty() {
-            // Woken with work the gap keeps for later: it is kept, not lost, and the loop comes back for it.
-            if !self.past_gap() {
-                return Ok(PARTIAL_GAP);
-            }
-            self.last_partial = Some(self.clock.monotonic());
-            // Taken before they run, not after: an event published *while* this round runs (a frame that landed, a
-            // verb a pass called) must stay due for the next one instead of being cleared unrun.
-            if let Some(events) = self.events.as_ref() {
-                let _ = events.take_passes();
-            }
-            // A round's own writes publish nothing: the passes write the very facts they weigh, so an event from one
-            // would make it due again a second later, forever. The round already ran every pass that weighs what it
-            // just wrote (`daemon::events::in_round`).
-            let swarm = (self.open)()?;
-            crate::daemon::events::in_round(async {
-                for name in PASS_ORDER {
-                    if due.contains(&name)
-                        && let Some(pass) = self.passes.passes.get_mut(&name)
-                    {
-                        pass.run(&swarm).await?;
-                    }
+        // The full round goes first whenever its time has come, events or not: in a busy swarm something is always
+        // due (a tool result, a turn end, a node's liveness), and partial rounds taking every turn would starve the
+        // passes no event names. Before the restore, `next_full` is the restore's own retry time.
+        let now = self.clock.monotonic();
+        let full_due = self.next_full.is_none_or(|at| now >= at);
+        if !full_due {
+            let due = self.due_passes();
+            if due.is_empty() {
+                // Woken by the bus with nothing due: the permit an event left behind that a round already ran, or
+                // (before the restore) any publish. Wait the time left instead of running every pass, or retrying
+                // the restore, for nothing.
+                if woken {
+                    return Ok(self.wait_left());
                 }
-                Ok::<(), Error>(())
-            })
-            .await?;
-            // A partial round never postpones the full one, and never returns a zero wait: the loop would spin.
-            return Ok(self.wait_left());
-        }
-        // Woken by the bus with nothing due, after the restore: a spurious wake, the permit an event left behind
-        // that a round already ran. Wait the time left instead of running every pass for nothing.
-        if woken && self.restored {
-            return Ok(self.wait_left());
+            } else {
+                return self.partial_round(due).await;
+            }
         }
         let swarm = (self.open)()?;
         if self.restored {
+            // Every pass runs: what an event made due is covered, so it does not run again in a partial round next.
+            if let Some(events) = self.events.as_ref() {
+                let _ = events.take_passes();
+            }
             // A full round publishes nothing either, for the same reason a partial one does not: it runs every pass,
             // so every pass that weighs what it writes already ran.
             crate::daemon::events::in_round(async {
@@ -309,21 +305,55 @@ impl BootLoop {
             return Ok(SNAPSHOT_SECONDS);
         }
         let out = self.passes.restore.restore(&swarm).await?;
-        if let Some(busy) = out.busy {
+        let wait = if let Some(busy) = out.busy {
             tracing::info!("overlordd: restore: {busy}, retrying");
-            return Ok(RESTORE_RETRY);
+            RESTORE_RETRY
+        } else {
+            if let Some(seed) = &out.seed {
+                tracing::info!("restore: seed {}", dumps(seed));
+            }
+            for workspace in &out.workspaces {
+                tracing::info!("restore: {}", dumps(workspace));
+            }
+            self.restored = !out.workspaces.iter().any(|w| w.get("failed").is_some());
+            SNAPSHOT_SECONDS
+        };
+        self.next_full = Some(self.clock.monotonic() + wait);
+        Ok(wait)
+    }
+
+    /// The passes `due` alone, at most once per [`PARTIAL_GAP`]: the wait left before the full round.
+    async fn partial_round(
+        &mut self,
+        due: std::collections::BTreeSet<PassName>,
+    ) -> Result<Duration, Error> {
+        // Woken with work the gap keeps for later: it is kept, not lost, and the loop comes back for it.
+        if !self.past_gap() {
+            return Ok(PARTIAL_GAP);
         }
-        if let Some(seed) = &out.seed {
-            tracing::info!("restore: seed {}", dumps(seed));
+        self.last_partial = Some(self.clock.monotonic());
+        // Taken before they run, not after: an event published *while* this round runs (a frame that landed, a verb
+        // a pass called) must stay due for the next one instead of being cleared unrun.
+        if let Some(events) = self.events.as_ref() {
+            let _ = events.take_passes();
         }
-        for workspace in &out.workspaces {
-            tracing::info!("restore: {}", dumps(workspace));
-        }
-        self.restored = !out.workspaces.iter().any(|w| w.get("failed").is_some());
-        if self.restored {
-            self.next_full = Some(self.clock.monotonic() + SNAPSHOT_SECONDS);
-        }
-        Ok(SNAPSHOT_SECONDS)
+        // A round's own writes publish nothing: the passes write the very facts they weigh, so an event from one
+        // would make it due again a second later, forever. The round already ran every pass that weighs what it just
+        // wrote (`daemon::events::in_round`).
+        let swarm = (self.open)()?;
+        crate::daemon::events::in_round(async {
+            for name in PASS_ORDER {
+                if due.contains(&name)
+                    && let Some(pass) = self.passes.passes.get_mut(&name)
+                {
+                    pass.run(&swarm).await?;
+                }
+            }
+            Ok::<(), Error>(())
+        })
+        .await?;
+        // A partial round never postpones the full one, and never returns a zero wait: the loop would spin.
+        Ok(self.wait_left())
     }
 }
 

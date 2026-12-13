@@ -522,7 +522,7 @@ pub fn settle(db: &Db, key: &str, now: f64) -> Result<Vec<String>, Error> {
     if !out.is_empty() {
         // A closed request frees its reviewer: the pool's own pass hands the next one out, so it runs now instead of
         // at the round's own wait. Published only when something closed: a no-op settle wakes nothing.
-        crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::ReviewMoved)?;
+        crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::ReviewMoved);
     }
     Ok(out)
 }
@@ -643,7 +643,7 @@ pub fn assign(db: &Db, key: &str, now: f64) -> Result<Vec<Assignment>, Error> {
     if !made.is_empty() {
         // A request handed out holds a reviewer: the queue's own wait (`QUEUE_MINUTES`) now starts from this, so the
         // passes that weigh a held review run now instead of at the round's own wait.
-        crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::ReviewMoved)?;
+        crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::ReviewMoved);
     }
     Ok(made)
 }

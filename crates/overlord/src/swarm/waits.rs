@@ -204,7 +204,7 @@ pub fn declare_wait(
     let declared = declare_wait_here(db, key, slug, session, facts, now, sha)?;
     // The declared wait is a fact the `waits` and `reconcile` passes weigh: they run now, not at the round's own
     // wait, so a wait released by a merge a moment later is seen a minute earlier (`daemon::events`).
-    crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::WaitMoved)?;
+    crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::WaitMoved);
     Ok(declared)
 }
 
@@ -373,7 +373,7 @@ pub fn clear_wait(db: &Db, key: &str, slug: &str, session: &str, now: f64) -> Re
         }
         Ok(())
     })?;
-    crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::WaitMoved)?;
+    crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::WaitMoved);
     Ok(before)
 }
 
