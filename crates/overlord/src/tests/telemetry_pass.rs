@@ -1,8 +1,11 @@
 //! Spans from overlord's records, on in-memory exporters. The light ticket model has no
 //! `subject_events` or `pipeline_log`, so only the merge slots' spans are emitted.
+//!
+//! The SDK is one per process: each test takes `telemetry::otel::test_turn()` and starts it through `TestSdk::start`,
+//! the same turn `tests::telemetry` takes.
 #![allow(clippy::assert_is_empty)]
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use crate::daemon::boot::Pass as _;
@@ -10,7 +13,7 @@ use crate::rpc::fake::FakeHost;
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::swarm::Swarm;
 use crate::telemetry::config::TelemetryConfig;
-use crate::telemetry::otel::{Exporters, StartOptions, Telemetry, start_with};
+use crate::telemetry::otel::{Exporters, StartOptions, TestSdk, TestTurn, blocking_test_turn};
 use crate::telemetry::pass::{TelemetryPass, cursor_now, telemetry_pass};
 use opentelemetry::Value;
 use opentelemetry_sdk::logs::InMemoryLogExporter;
@@ -20,9 +23,6 @@ use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use overlord_core::FakeClock;
 use overlord_db::{Db, testdb};
 use overlord_testkit::World;
-
-/// One SDK per process: the tests take turns.
-static SDK: Mutex<()> = Mutex::new(());
 
 const KEY: &str = "/test/telemetry";
 const T0: f64 = 1_790_000_000.0;
@@ -40,15 +40,18 @@ fn config() -> TelemetryConfig {
 }
 
 struct Memory {
-    telemetry: Telemetry,
+    /// The process's SDK while this test runs: it holds the turn, so no other test starts one.
+    sdk: TestSdk,
     spans: InMemorySpanExporter,
     metrics: InMemoryMetricExporter,
 }
 
-fn start() -> Memory {
+/// The SDK on this test's `turn` (`test_turn()`), on in-memory exporters.
+fn start(turn: TestTurn) -> Memory {
     let spans = InMemorySpanExporter::default();
     let metrics = InMemoryMetricExporter::default();
-    let telemetry = start_with(
+    let sdk = TestSdk::start(
+        turn,
         &config(),
         Exporters {
             spans: spans.clone(),
@@ -95,7 +98,7 @@ fn secs(t: std::time::SystemTime) -> f64 {
 }
 
 fn spans(mem: &Memory) -> Vec<SpanData> {
-    mem.telemetry.flush();
+    mem.sdk.flush();
     mem.spans.get_finished_spans().unwrap()
 }
 
@@ -111,11 +114,9 @@ fn attrs(s: &SpanData) -> Vec<(String, Value)> {
 
 #[test]
 fn emits_rows_written_after_the_first_cursor_at_their_recorded_times_and_never_the_ones_before() {
-    let _turn = SDK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let turn = blocking_test_turn();
     let db = db();
-    let mem = start();
+    let mem = start(turn);
     merge(&db, 1, T0, "ordered", "");
     merge(&db, 1, T0 + 10.0, "merged", "");
     let cursor = cursor_now(&db).unwrap();
@@ -188,14 +189,12 @@ fn emits_rows_written_after_the_first_cursor_at_their_recorded_times_and_never_t
     mem.spans.reset();
     telemetry_pass(&db, next).unwrap();
     assert!(spans(&mem).is_empty());
-    mem.telemetry.shutdown();
+    mem.sdk.shutdown();
 }
 
 #[test]
 fn a_pass_with_telemetry_off_moves_its_cursor_and_records_nothing() {
-    let _turn = SDK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let turn = blocking_test_turn();
     let db = db();
     let cursor = cursor_now(&db).unwrap();
     merge(&db, 3, T0, "ordered", "");
@@ -203,17 +202,15 @@ fn a_pass_with_telemetry_off_moves_its_cursor_and_records_nothing() {
     let next = telemetry_pass(&db, cursor).unwrap();
     assert_eq!(next.merges, cursor.merges + 2);
     // Then started: the rows the earlier pass read stay read.
-    let mem = start();
+    let mem = start(turn);
     telemetry_pass(&db, next).unwrap();
     assert!(spans(&mem).is_empty());
-    mem.telemetry.shutdown();
+    mem.sdk.shutdown();
 }
 
 #[test]
 fn the_daemons_pass_skips_what_was_written_before_its_first_round_then_follows_its_cursor() {
-    let _turn = SDK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let turn = blocking_test_turn();
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
@@ -225,7 +222,7 @@ fn the_daemons_pass_skips_what_was_written_before_its_first_round_then_follows_i
         Arc::new(FakeHost::down()),
     )
     .unwrap();
-    let mem = start();
+    let mem = start(turn);
     merge(&swarm.db(), 1, T0, "ordered", "");
     merge(&swarm.db(), 1, T0 + 10.0, "merged", "");
     let mut pass = TelemetryPass::default();
@@ -238,5 +235,5 @@ fn the_daemons_pass_skips_what_was_written_before_its_first_round_then_follows_i
     assert_eq!(names, ["merge.slot"]);
     rt.block_on(pass.run(&swarm)).unwrap();
     assert_eq!(spans(&mem).len(), 1);
-    mem.telemetry.shutdown();
+    mem.sdk.shutdown();
 }
