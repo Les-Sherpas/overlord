@@ -2938,20 +2938,32 @@ pub enum PartOwnerV1 {
     Workspace,
 }
 
-/// One part of a role's stack, in reading order
+/// One part of a role's stack, in reading order: a part the workspace has (`present`), or one the stack names that it no
+/// longer has (`missing`: a shipped part a release renamed or removed), which the role's prompt cannot render until the
+/// stack leaves it out
 #[derive(Debug, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct IncludeV1 {
-    pub part: String,
-    pub title: String,
-    /// 1 for the common prompt, which every stack reads first
-    pub position: usize,
-    pub scope: PartScopeV1,
-    pub kind: PartKindV1,
-    /// The part's rules this role does not read
-    pub disabled_rules: Vec<String>,
-    /// How many roles read the part
-    pub used_by: usize,
+#[serde(tag = "state")]
+pub enum IncludeV1 {
+    #[serde(rename = "present", rename_all = "camelCase")]
+    Present {
+        part: String,
+        title: String,
+        /// 1 for the common prompt, which every stack reads first
+        position: usize,
+        scope: PartScopeV1,
+        kind: PartKindV1,
+        /// The part's rules this role does not read
+        disabled_rules: Vec<String>,
+        /// How many roles read the part
+        used_by: usize,
+    },
+    #[serde(rename = "missing", rename_all = "camelCase")]
+    Missing {
+        part: String,
+        position: usize,
+        /// The part's rules this role does not read
+        disabled_rules: Vec<String>,
+    },
 }
 
 /// A role, and the stack of parts its sessions read

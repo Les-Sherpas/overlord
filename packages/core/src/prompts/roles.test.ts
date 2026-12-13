@@ -1,4 +1,4 @@
-import type { RuleV1, SettingRow } from "@overlord/api/client/types.gen";
+import type { IncludeV1, RuleV1, SettingRow } from "@overlord/api/client/types.gen";
 import { blastOf, PART_TEXTS, PARTS } from "@overlord/api/testing/roles";
 import { describe, expect, it } from "vitest";
 import {
@@ -14,6 +14,7 @@ import {
   ruleEdit,
   ruleIdProblem,
   sessionsText,
+  stackWithout,
 } from "./roles";
 
 const part = (id: string) => PARTS.find((p) => p.id === id) as (typeof PARTS)[number];
@@ -22,10 +23,9 @@ const ruleOf = (part: string, id: string) =>
 
 describe("a part's row in a stack", () => {
   it("counts its rules, the workspace's own, the ones off and the ones this role switches off", () => {
-    expect(countsText(part("worker"), 0)).toBe("5 rules · 1 yours · 1 off · 1 generated");
-    expect(countsText(part("worker"), 2)).toBe(
-      "5 rules · 1 yours · 1 off · 2 off here · 1 generated",
-    );
+    expect(countsText(part("worker"), 0)).toBe("4 rules · 1 yours · 1 off");
+    expect(countsText(part("worker"), 2)).toBe("4 rules · 1 yours · 1 off · 2 off here");
+    expect(countsText(part("peers"), 0)).toBe("1 rule · 1 generated");
     expect(countsText(part("common"), 0)).toBe("2 rules");
     expect(countsText(part("lead-personality"), 0)).toBe("prose · 4 lines");
     expect(
@@ -37,6 +37,27 @@ describe("a part's row in a stack", () => {
     expect(readersText({ scope: "shared", usedBy: 6 })).toBe("shared · used by 6 roles");
     expect(readersText({ scope: "shared", usedBy: 1 })).toBe("shared · used by 1 role");
     expect(readersText({ scope: "local", usedBy: 1 })).toBe("this role");
+  });
+
+  it("leaves one entry out of a stack and keeps every other, a missing one and switched-off rules included", () => {
+    const stack: IncludeV1[] = [
+      {
+        disabledRules: ["voice"],
+        kind: "ruled",
+        part: "common",
+        position: 1,
+        scope: "shared",
+        state: "present",
+        title: "Common prompt",
+        usedBy: 6,
+      },
+      { disabledRules: [], part: "old-merge", position: 2, state: "missing" },
+      { disabledRules: ["gate"], part: "gone-too", position: 3, state: "missing" },
+    ];
+    expect(stackWithout(stack, "old-merge")).toEqual([
+      { disabledRules: ["voice"], part: "common" },
+      { disabledRules: ["gate"], part: "gone-too" },
+    ]);
   });
 
   it("names a rule's examples by kind", () => {
