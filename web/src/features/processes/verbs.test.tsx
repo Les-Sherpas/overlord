@@ -39,6 +39,7 @@ const QUEUE: ProcessesView = {
   cpu: AXIS,
   enabled: true,
   entries: [],
+  held: null,
   ram: AXIS,
   sessions: 0,
   source: "declared",
@@ -74,9 +75,9 @@ const stale = () => client.getQueryState(processesQuery(PROJECT).queryKey)?.isIn
 
 describe("the verbs on a queue entry", () => {
   it.each([
-    ["cancels", useCancelProcess, "cancel", "Cancelled"],
+    ["kills a running one", useCancelProcess, "cancel", "Killed"],
     ["runs now", useForceProcess, "force", "Running"],
-    ["stops tracking", useUntrackProcess, "untrack", "Stopped tracking"],
+    ["stops counting", useUntrackProcess, "untrack", "Stopped counting"],
   ] as const)(
     "%s the entry, says so with its command, and reads the queue again",
     async (_, use, path, said) => {
@@ -95,10 +96,15 @@ describe("the verbs on a queue entry", () => {
     },
   );
 
+  it("says a queued entry was removed from the queue, not killed", async () => {
+    await verb(useCancelProcess)({ ...entry, position: 1, running: false });
+    expect(lastNotice()).toMatchObject({ title: "Removed from queue" });
+  });
+
   it.each([
-    [useCancelProcess, "Couldn't cancel"],
+    [useCancelProcess, "Couldn't stop it"],
     [useForceProcess, "Couldn't run it"],
-    [useUntrackProcess, "Couldn't untrack"],
+    [useUntrackProcess, "Couldn't stop counting it"],
   ] as const)(
     "says why overlordd refused (%#), and still reads the queue again",
     async (use, failed) => {

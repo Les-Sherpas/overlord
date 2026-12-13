@@ -80,6 +80,7 @@ function serveWorkspace(todos: "on" | "vigie off" | "hidden" = "on") {
       cpu: axis,
       enabled: true,
       entries: [],
+      held: null,
       ram: axis,
       source: "declared",
     }),

@@ -19,7 +19,7 @@ function entry(over: Partial<ProcessEntry> & Pick<ProcessEntry, "id">): ProcessE
     running: true,
     service: false,
     since: NOW - 60_000,
-    ticket: { id: "BF", title: "Port the queue" },
+    ticket: { id: "BF", slug: "port-the-queue", title: "Port the queue" },
     untrackedBy: null,
     workspace: PROJECT,
     ...over,
@@ -56,9 +56,11 @@ const BUSY: ProcessesView = {
       id: "a",
       position: 1,
       running: false,
-      ticket: { id: "Q", title: "Storybook refresh" },
+      ticket: { id: "Q", slug: "storybook-refresh", title: "Storybook refresh" },
     }),
   ],
+  // Bob's heavy build heads the queue: 4 cores against the 2.2 left.
+  held: { axis: "cpu", id: "a", kind: "room", left: 2200, needs: 4000 },
   ram: {
     sessions: 6912,
     builds: 8192,
@@ -72,12 +74,19 @@ const BUSY: ProcessesView = {
 };
 
 /** The page with its view held in state, as the route holds it in the URL. */
-function Page({ data }: { readonly data: ProcessesView }) {
+function Page({
+  data,
+  fallbacks,
+}: {
+  readonly data: ProcessesView;
+  readonly fallbacks?: ReadonlyMap<string, ModelOverrideView>;
+}) {
   const [view, setView] = useState(PROCESSES_VIEW);
   return (
     <ProcessesPage
       cancel={fn()}
       data={data}
+      {...(fallbacks === undefined ? {} : { fallbacks })}
       force={fn()}
       hrefOf={() => "#"}
       now={NOW}
@@ -104,13 +113,14 @@ type Story = StoryObj<typeof meta>;
 /** Two running, two queued in admission order. */
 export const Busy: Story = {};
 
-export const Empty: Story = { args: { data: { ...BUSY, entries: [] } } };
+export const Empty: Story = { args: { data: { ...BUSY, entries: [], held: null } } };
 
 /** Declared services and an untracked run in their own groups, never holding a slot. */
 export const Services: Story = {
   args: {
     data: {
       ...BUSY,
+      held: null,
       entries: [
         entry({
           command: "FAKE_API_PORT=17491 FAKE_WEB_PORT=5174 bun e2e/fake/run.ts busy",
@@ -118,7 +128,7 @@ export const Services: Story = {
           load: "none",
           running: false,
           service: true,
-          ticket: { id: "Q", title: "Storybook refresh" },
+          ticket: { id: "Q", slug: "storybook-refresh", title: "Storybook refresh" },
         }),
         entry({
           command: "cargo test -p overlord-db",
@@ -132,7 +142,9 @@ export const Services: Story = {
 };
 
 /** The processing queue turned off: everything runs at once. */
-export const Disabled: Story = { args: { data: { ...BUSY, enabled: false, entries: [] } } };
+export const Disabled: Story = {
+  args: { data: { ...BUSY, enabled: false, entries: [], held: null } },
+};
 
 /** The queue off, a service still running: the card explains, and the service stays listed below it. */
 export const DisabledServices: Story = {
@@ -140,6 +152,7 @@ export const DisabledServices: Story = {
     data: {
       ...BUSY,
       enabled: false,
+      held: null,
       entries: [
         entry({
           command: "FAKE_API_PORT=17491 FAKE_WEB_PORT=5174 bun e2e/fake/run.ts busy",
@@ -159,6 +172,7 @@ export const BusyMac: Story = {
     data: {
       ...BUSY,
       cpu: { ...axis, left: 0, measured: 11_000, other: 5000 },
+      held: { axis: "cpu", id: "a", kind: "room", left: 0, needs: 4000 },
       ram: { ...BUSY.ram, left: 0, measured: 31_000, other: 15_000 },
     },
   },
@@ -170,6 +184,8 @@ export const Unsampled: Story = {
     data: {
       ...BUSY,
       cpu: { ...axis, left: 3950, measured: null, other: 0 },
+      // 3.95 cores left, said 3.9: the 4-core head does not fit.
+      held: { axis: "cpu", id: "a", kind: "room", left: 3950, needs: 4000 },
       ram: { ...BUSY.ram, left: 14_388, measured: null, other: 0 },
       source: "unsampled",
     },

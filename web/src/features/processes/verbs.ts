@@ -4,26 +4,27 @@ import { postFailure, postNotice } from "@/features/notify/notify";
 
 /**
  * What the queue says of a verb: a receipt on success, naming the verb over the entry's command (the whole command is
- * kept under Details in the centre), and a failure under `failed` with the reason. `verb` is said on the entry's
+ * kept under Details in the centre), and a failure under `failed` with the reason. `verb` (or its answer for the entry) is said on the entry's
  * command, `failed` is the failure's title.
  */
-function notices(verb: string, failed: string) {
+function notices(verb: string | ((entry: ProcessEntry) => string), failed: string) {
+  const said = (entry: ProcessEntry) => (typeof verb === "string" ? verb : verb(entry));
   return {
     onDone: (entry: ProcessEntry) =>
       void postNotice({
         area: "Processes",
         body: entry.command,
         details: entry.command,
-        key: `process:${verb}:${entry.command}`,
+        key: `process:${said(entry)}:${entry.command}`,
         kind: "success",
         mono: true,
-        title: verb,
+        title: said(entry),
       }),
     onError: (reason: string) => void postFailure(failed, reason, { area: "Processes" }),
   };
 }
 
-/** Cancel one entry, and say how it went. */
+/** End one entry, and say how it went: a queued one is removed from the queue (it never started), a running one is killed. */
 export function useCancelProcess(project: string): (entry: ProcessEntry) => Promise<void> {
   return useCancelEntry(project, notices("Cancelled", "Couldn't cancel"));
 }
@@ -33,7 +34,7 @@ export function useForceProcess(project: string): (entry: ProcessEntry) => Promi
   return useForceEntry(project, notices("Running", "Couldn't run it"));
 }
 
-/** Stop tracking one entry: free its slot without killing it; say how it went. */
+/** Stop counting one entry: free its slot without killing it; say how it went. */
 export function useUntrackProcess(project: string): (entry: ProcessEntry) => Promise<void> {
-  return useUntrackEntry(project, notices("Stopped tracking", "Couldn't untrack"));
+  return useUntrackEntry(project, notices("Stopped counting", "Couldn't stop counting it"));
 }

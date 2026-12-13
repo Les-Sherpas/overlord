@@ -69,6 +69,7 @@ const READS: readonly Read[] = [
       cpu: AXIS,
       enabled: true,
       entries: [],
+      held: null,
       ram: AXIS,
       source: "declared" as const,
     }),

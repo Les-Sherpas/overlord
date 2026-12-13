@@ -1,8 +1,10 @@
 import type { ModelOverrideView, ProcessEntry } from "@overlord/api/client/types.gen";
 import {
+  fallbackWhy,
   isState,
   LOAD_WORD,
   LOADS,
+  loadIsEstimate,
   loadWhy,
   STATE_LABELS,
   STATES,
@@ -32,6 +34,10 @@ export function processColumns(
   project: string,
   actions: {
     readonly cancel: (entry: ProcessEntry) => void;
+    /** Where a row's chat is: the session's, when it is this workspace's. */
+    readonly chatOf: (entry: ProcessEntry) => InAppLink | null;
+    /** Where a row's ticket opens: its panel on the Tasks page, when it is this workspace's. */
+    readonly taskOf: (entry: ProcessEntry) => InAppLink | null;
     readonly force: (entry: ProcessEntry) => void;
     readonly untrack: (entry: ProcessEntry) => void;
     /** The sessions on the provider fallback right now, by name: a row says so under the one that asked. */
@@ -53,7 +59,7 @@ export function processColumns(
       accessorFn: (r) => r.position,
       cell: ({ row, table }) => {
         const r = row.original;
-        // Grouped by state, the group row already says Running, Services or Untracked: only a queue place is drawn.
+        // Grouped by state, the group row already says Running, Services or Uncounted: only a queue place is drawn.
         const said = table.getColumn("state")?.getIsGrouped() === true;
         if (r.service) {
           return said ? null : (
@@ -65,7 +71,7 @@ export function processColumns(
         if (r.untrackedBy !== null) {
           return said ? null : (
             <Badge className={BRACKET_TAG} variant="outline">
-              Untracked
+              Uncounted
             </Badge>
           );
         }
@@ -83,7 +89,8 @@ export function processColumns(
         aside: true,
         foldLabel: (r: ProcessEntry) =>
           r.running || r.service || r.untrackedBy !== null ? "" : "queue",
-        label: "Place",
+        label: "Queue order",
+        sortWords: ["next first", "last first"],
       },
       size: 96,
       sortFn: "basic",
@@ -107,24 +114,33 @@ export function processColumns(
         return (
           <span className="flex min-w-0 flex-col items-start gap-0.5">
             {who}
+            {/* A phone wraps it whole (two lines from 360px, three at 320); a desk keeps it to one, the rest on hover. */}
             {fallback === undefined ? null : (
               <span
                 className="max-w-full truncate text-2xs text-warn"
                 title={`${fallback.reason}. Its own model ${fallback.back} is untouched, and it goes back when that ends.`}
               >
-                on fallback <span className="font-mono">{fallback.model}</span>
-                {fallback.slug === null ? " for its turn" : ` for ${fallback.slug}`}
+                on fallback <span className="font-mono">{fallback.model}</span>: {fallback.reason}
               </span>
             )}
             <span className="line-clamp-2 max-w-full font-mono text-xs break-all text-muted-foreground sm:hidden">
               {r.command}
             </span>
+            {loadIsEstimate(r) ? (
+              <span className="text-2xs text-muted-foreground md:hidden">estimate</span>
+            ) : null}
           </span>
         );
       },
       filterFn: oneOf,
       id: "who",
-      meta: { filter: true, label: "Asked by", primary: true, search: true },
+      meta: {
+        filter: true,
+        label: "Asked by",
+        primary: true,
+        search: true,
+        sortWords: ["A to Z", "Z to A"],
+      },
       size: 176,
       sortFn: "text",
     },
@@ -139,7 +155,7 @@ export function processColumns(
         </span>
       ),
       id: "command",
-      meta: { from: "sm", label: "Command", search: true },
+      meta: { from: "sm", headerSortOnly: true, label: "Command", search: true },
       sortFn: "text",
     },
     {
@@ -156,7 +172,7 @@ export function processColumns(
         );
       },
       id: "ticket",
-      meta: { from: "lg", label: "Ticket", search: true },
+      meta: { from: "lg", headerSortOnly: true, label: "Ticket", search: true },
       size: 288,
       sortFn: "text",
     },
@@ -176,9 +192,16 @@ export function processColumns(
           );
         }
         return (
-          <Badge className={BRACKET_TAG} title={loadWhy(r)} variant={LOAD_VARIANT[r.load]}>
-            {LOAD_WORD[r.load]}
-          </Badge>
+          <span className="inline-flex items-baseline gap-1.5">
+            <Badge className={BRACKET_TAG} title={loadWhy(r)} variant={LOAD_VARIANT[r.load]}>
+              {LOAD_WORD[r.load]}
+            </Badge>
+            {loadIsEstimate(r) ? (
+              <span className="text-2xs text-muted-foreground" title={loadWhy(r)}>
+                estimate
+              </span>
+            ) : null}
+          </span>
         );
       },
       filterFn: oneOf,
@@ -188,6 +211,7 @@ export function processColumns(
         filter: true,
         from: "md",
         label: "Load",
+        sortWords: ["lightest first", "heaviest first"],
         valueLabel: (v) => LOAD_WORD[LOADS.find((l) => l === v) ?? "medium"],
       },
       sortFn: (a, b, id) =>
@@ -210,7 +234,8 @@ export function processColumns(
         // Since admitted while it runs, since queued while it waits: a phone's second line says which.
         foldLabel: (r: ProcessEntry) =>
           !r.running && !r.service && r.untrackedBy === null ? "waiting" : "up",
-        label: "For",
+        label: "Time",
+        sortWords: ["shortest first", "longest first"],
       },
       size: 64,
       sortFn: "basic",
@@ -219,7 +244,9 @@ export function processColumns(
       cell: ({ row }) => (
         <RowActions
           actions={actions}
+          chat={actions.chatOf(row.original)}
           entry={row.original}
+          task={actions.taskOf(row.original)}
           fallback={
             row.original.session === null ? undefined : actions.fallbacks.get(row.original.session)
           }

@@ -28,7 +28,7 @@ function entry(over: Partial<ProcessEntry> & Pick<ProcessEntry, "id">): ProcessE
     running: true,
     service: false,
     since: NOW - 60_000,
-    ticket: { id: "BF", title: "Port the queue" },
+    ticket: { id: "BF", slug: "port-the-queue", title: "Port the queue" },
     untrackedBy: null,
     workspace: PROJECT,
     ...over,
@@ -53,6 +53,7 @@ const BUSY: ProcessesView = {
     entry({ command: "biome check", id: "b", load: "light", position: 2, running: false }),
     entry({ session: "Bob", id: "a", position: 1, running: false }),
   ],
+  held: null,
   ram: {
     sessions: 6912,
     builds: 8192,
@@ -143,34 +144,35 @@ describe("the Processes page", () => {
   it("kills a process only once confirmed, from its named actions menu", async () => {
     const { cancel } = renderPage();
     expect(screen.queryByRole("button", { name: /^Kill / })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Actions for biome check" }));
+    await userEvent.click(screen.getByRole("button", { name: "Actions for cargo nextest run" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Kill process" }));
     expect(screen.getByText("Kill the process?")).toBeTruthy();
     expect(cancel).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Keep it" }));
     expect(cancel).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "Actions for biome check" }));
+    await userEvent.click(screen.getByRole("button", { name: "Actions for cargo nextest run" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Kill process" }));
     await userEvent.click(screen.getByRole("button", { name: "Kill process" }));
-    expect(cancel).toHaveBeenCalledWith(expect.objectContaining({ id: "b" }));
+    expect(cancel).toHaveBeenCalledWith(expect.objectContaining({ id: "cleo" }));
   });
 
   it("gives a phone the same named menu, with Force run in it", async () => {
     stubMatchMedia(true);
     const { cancel } = renderPage();
-    await userEvent.click(screen.getByRole("button", { name: "Actions for biome check" }));
+    await userEvent.click(screen.getByRole("button", { name: "Actions for cargo nextest run" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Kill process" }));
     expect(screen.getByText("Kill the process?")).toBeTruthy();
     expect(cancel).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Kill process" }));
-    expect(cancel).toHaveBeenCalledWith(expect.objectContaining({ id: "b" }));
+    expect(cancel).toHaveBeenCalledWith(expect.objectContaining({ id: "cleo" }));
   });
 
   it("forces a queued process once confirmed; a running one offers no force", async () => {
     const { force } = renderPage();
     expect(screen.getAllByRole("button", { name: /^Force run / })).toHaveLength(2);
     await userEvent.click(screen.getByRole("button", { name: "Force run biome check" }));
-    expect(screen.getByText(/Runs now, over the CPU\/memory budget/u)).toBeTruthy();
+    expect(within(screen.getByRole("alertdialog")).getByText("biome check")).toBeTruthy();
+    expect(screen.getByText(/runs now, over the CPU\/memory budget/u)).toBeTruthy();
     expect(force).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Force run" }));
     expect(force).toHaveBeenCalledWith(expect.objectContaining({ id: "b" }));
@@ -178,36 +180,65 @@ describe("the Processes page", () => {
 
   it("shows what the Mac holds against what it has beside macOS, and the room left for builds", async () => {
     renderPage();
-    expect(screen.getByRole("meter", { name: "CPU: 8 of 10.2 cores in use" })).toBeTruthy();
-    expect(screen.getByRole("meter", { name: "Memory: 19 of 28.8 GiB in use" })).toBeTruthy();
-    // On a phone "for builds" is said to a screen reader only, so the words span two elements.
+    const cpu = screen.getByRole("meter", { name: "CPU" });
+    expect(cpu.getAttribute("aria-valuetext")).toBe("8 of 10.2 cores in use");
+    expect(screen.getByRole("meter", { name: "Memory" }).getAttribute("aria-valuetext")).toBe(
+      "19 of 28.8 GiB in use",
+    );
     const whole = (text: string) => (_: string, el: Element | null) => el?.textContent === text;
     expect(screen.getByText(whole("2.2 cores left for builds"))).toBeTruthy();
     expect(screen.getByText(whole("9.8 GiB left for builds"))).toBeTruthy();
     expect(screen.getByText("Measured on this Mac")).toBeTruthy();
-    // The breakdown opens from the meter's heading, on a tap as on a hover.
+    // The breakdown opens from the meter's heading, on a tap as on a hover: its parts add up to the in-use figure.
     await userEvent.click(screen.getByRole("button", { name: /^CPU/u }));
-    expect(
-      await screen.findByText(
-        "12 cores on this Mac · 7.8 measured in use (builds just started count in full) · 1.8 kept for macOS · 1.8 the rest of the Mac: macOS, apps, work outside the queue · 2.3 held by working agents · 4 the queue's builds · 2.2 left for builds",
-      ),
-    ).toBeTruthy();
+    const rows = within((await screen.findByText("Agents working")).closest("dl") as HTMLElement);
+    const term = (label: string) => rows.getByText(label).nextElementSibling?.textContent;
+    expect(term("Agents working")).toBe("2.3");
+    expect(term("Builds from the queue")).toBe("4");
+    expect(term("Other apps and the system")).toBe("1.7");
+    expect(term("In use")).toBe("8");
+    expect(term("On this Mac")).toBe("12");
+    expect(term("Kept free for macOS")).toBe("−1.8");
+    expect(term("Usable by agents")).toBe("10.2");
+    expect(term("Left for builds")).toBe("2.2");
   });
 
-  it("says when the Mac's load is unread and the pool counts declared loads only", async () => {
+  it("says in words why the queue is held, as the server reports it, and how long the next entry has waited", () => {
+    // Room is left (2.2 cores), but not the 4 cores the head needs: held all the same.
+    renderPage({ ...BUSY, held: { axis: "cpu", id: "a", kind: "room", left: 2200, needs: 4000 } });
+    const pool = screen.getByRole("region", { name: "Processing pool" });
+    const said = "Held: next in line needs 4 cores, 2.2 left";
+    expect(within(pool).getByText(said)).toBeTruthy();
+    expect(within(pool).getByText("Next in line has waited 1m")).toBeTruthy();
+    // The headline is a polite status that changes only when the queue does.
+    expect(within(pool).getByRole("status").textContent).toContain(said);
+  });
+
+  it("does not say held when the server says the queue moves, even with no room left", () => {
+    renderPage({ ...BUSY, cpu: { ...BUSY.cpu, left: 0 } });
+    expect(screen.queryByText(/^Held:/u)).toBeNull();
+  });
+
+  it("names the meter by its label alone, its value in words", () => {
+    renderPage();
+    const cpu = screen.getByRole("meter", { name: "CPU" });
+    expect(cpu.textContent).toBe("");
+    expect(cpu.getAttribute("aria-valuetext")).toBe("8 of 10.2 cores in use");
+  });
+
+  it("says when the Mac's load cannot be read and the pool counts estimates only", async () => {
     const declared = { ...BUSY.cpu, left: 3950, measured: null, other: 0 };
     renderPage({ ...BUSY, cpu: declared, source: "unsampled" });
-    expect(screen.getByText("Mac's load unread: declared loads only")).toBeTruthy();
-    expect(screen.getByRole("meter", { name: "CPU: 6.3 of 10.2 cores in use" })).toBeTruthy();
+    expect(screen.getByText("Can't read the Mac's load: figures are estimates")).toBeTruthy();
+    expect(screen.getByRole("meter", { name: "CPU" }).getAttribute("aria-valuetext")).toBe(
+      "6.3 of 10.2 cores in use",
+    );
     await userEvent.click(screen.getByRole("button", { name: /^CPU/u }));
-    expect(
-      await screen.findByText(
-        "12 cores on this Mac · 1.8 kept for macOS · 0 the rest of the Mac: macOS, apps, work outside the queue · 2.3 held by working agents · 4 the queue's builds · 4 left for builds",
-      ),
-    ).toBeTruthy();
+    expect(await screen.findByText("Builds from the queue")).toBeTruthy();
+    expect(screen.queryByText(/just started/u)).toBeNull();
   });
 
-  it("groups services and untracked rows, and stops tracking without killing", async () => {
+  it("groups services and uncounted rows, and stops counting without killing, once asked", async () => {
     const { untrack } = renderPage({
       ...BUSY,
       entries: [
@@ -216,16 +247,31 @@ describe("the Processes page", () => {
         entry({ command: "cargo build", id: "r", running: true }),
       ],
     });
-    expect(screen.getByText("1 running · 0 queued · 2 long-running")).toBeTruthy();
-    // A service's stop is the kill; it offers no "stop tracking" (it holds no slot).
+    expect(screen.getByText("1 running · 0 queued · 1 service · 1 uncounted")).toBeTruthy();
+    expect(screen.getByText("Uncounted")).toBeTruthy();
+    // A service's stop is the kill; it offers no "stop counting" (it holds no slot).
     await userEvent.click(screen.getByRole("button", { name: "Actions for bun run dev" }));
     expect(await screen.findByRole("menuitem", { name: "Stop service" })).toBeTruthy();
-    expect(screen.queryByRole("menuitem", { name: /^Stop tracking/u })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /^Stop counting/u })).toBeNull();
     await userEvent.keyboard("{Escape}");
-    // A running build offers "stop tracking".
+    // A running build offers "stop counting", and asks first: the next build may start in its slot.
     await userEvent.click(screen.getByRole("button", { name: "Actions for cargo build" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: /^Stop tracking/u }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /^Stop counting/u }));
+    expect(untrack).not.toHaveBeenCalled();
+    expect(screen.getByText("Stop counting it?")).toBeTruthy();
+    expect(screen.getByText(/next build in line may start in it/u)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Stop counting" }));
     expect(untrack).toHaveBeenCalledWith(expect.objectContaining({ id: "r" }));
+  });
+
+  it("says each sort in the View sheet in plain words", async () => {
+    vi.stubGlobal("innerWidth", 390);
+    renderPage();
+    await userEvent.click(screen.getByRole("button", { name: "View" }));
+    const sorts = (await screen.findAllByRole("menuitemradio")).map((r) => r.textContent);
+    expect(sorts).toContain("Asked by A to Z");
+    expect(sorts).toContain("Asked by Z to A");
+    expect(sorts.filter((s) => /ascending|descending/u.test(s ?? ""))).toEqual([]);
   });
 
   it("says when nothing runs", () => {
@@ -278,11 +324,57 @@ describe("the Processes page", () => {
     const titles = screen.getAllByTitle(/./u).map((e) => e.getAttribute("title"));
     expect(titles).toContain("test (package.json): the whole suite");
     expect(titles).toContain(
-      "From the command's launcher; this repository's commands are being ranked",
+      "Estimated from the command; measuring this repository's commands failed (402 Payment Required)",
     );
-    expect(titles).toContain(
-      "From the command's launcher; ranking this repository's commands failed: 402 Payment Required",
+    // Only the row whose measuring failed wears the small estimate marker.
+    expect(screen.getAllByText("estimate")).toHaveLength(2);
+  });
+
+  it("cancels a queued entry as Remove from queue, saying it never started; Kill process only for a running one", async () => {
+    const { cancel } = renderPage();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for biome check" }));
+    expect(screen.queryByRole("menuitem", { name: "Kill process" })).toBeNull();
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Remove from queue" }));
+    expect(screen.getByText("Take it out of the queue?")).toBeTruthy();
+    expect(screen.getByText(/never started/u)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Remove from queue" }));
+    expect(cancel).toHaveBeenCalledWith(expect.objectContaining({ id: "b" }));
+  });
+
+  it("offers Stop counting on a running process only: on a queued one it would start it outside the budget", async () => {
+    renderPage();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for biome check" }));
+    expect(await screen.findByRole("menuitem", { name: "Remove from queue" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: /^Stop counting/u })).toBeNull();
+  });
+
+  it("puts Open chat in a row's menu when the row leads to the session's chat", async () => {
+    renderPage();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for cargo nextest run" }));
+    const chat = await screen.findByRole("menuitem", { name: "Open chat" });
+    expect(chat.getAttribute("href")).toContain("/sessions/");
+  });
+
+  it("puts Open task in a row's menu, a link to its ticket's panel on Tasks, for a ticket of this workspace only", async () => {
+    renderPage({
+      ...BUSY,
+      entries: [
+        entry({ command: "here", id: "a" }),
+        entry({ command: "there", id: "b", workspace: "/other/ws" }),
+      ],
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Actions for here" }));
+    const task = await screen.findByRole("menuitem", { name: /^Open task/u });
+    expect(task.getAttribute("href")).toBe(
+      `/tasks?${new URLSearchParams({ project: PROJECT, task: "port-the-queue" }).toString()}`,
     );
+    expect(task.textContent).toContain("BF: Port the queue");
+    await userEvent.keyboard("{Escape}");
+    // Another workspace's ticket is named, never linked: its panel lives under its own workspace.
+    await userEvent.click(screen.getByRole("button", { name: "Actions for there" }));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).queryByRole("menuitem", { name: /^Open task/u })).toBeNull();
+    expect(within(menu).getByText("Task BF: Port the queue")).toBeTruthy();
   });
 
   it("says in a row's menu what the table says on hover or at a desk only: the full command, where it runs, its ticket and why its load", async () => {
@@ -294,6 +386,8 @@ describe("the Processes page", () => {
           cwd: "/repo/web",
           id: "ranked",
           loadBy: { file: "package.json", name: "test", why: "the whole suite" },
+          // Another workspace's: its ticket is named here, as no Open task leads to it.
+          workspace: "/other/ws",
         }),
       ],
     });
@@ -303,7 +397,7 @@ describe("the Processes page", () => {
     const menu = await screen.findByRole("menu");
     expect(within(menu).getByText("bun test ./test --coverage")).toBeTruthy();
     expect(within(menu).getByText("in /repo/web")).toBeTruthy();
-    expect(within(menu).getByText("Ticket BF: Port the queue")).toBeTruthy();
+    expect(within(menu).getByText("Task BF: Port the queue")).toBeTruthy();
     expect(within(menu).getByText("Heavy load: test (package.json): the whole suite")).toBeTruthy();
   });
 
@@ -318,7 +412,7 @@ describe("the Processes page", () => {
     expect(text("Cleo")).not.toContain("Running");
   });
 
-  it("sorted by state, puts what runs first, then the queue, then services, then untracked rows", () => {
+  it("sorted by state, puts what runs first, then the queue, then services, then uncounted rows", () => {
     renderPage(
       {
         ...BUSY,
@@ -378,6 +472,9 @@ describe("the Processes page", () => {
       },
     );
     const marks = screen.getAllByText(/^on fallback/u).map((e) => e.textContent);
-    expect(marks).toEqual(["on fallback gpt-5 for BF", "on fallback gpt-5 for its turn"]);
+    expect(marks).toEqual([
+      "on fallback gpt-5: Anthropic answered 529",
+      "on fallback gpt-5: Anthropic answered 529",
+    ]);
   });
 });

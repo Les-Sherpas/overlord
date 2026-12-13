@@ -24,7 +24,7 @@ use crate::config::row::{Section, SettingRow, Tab};
 use crate::footprint::status::FootprintStatus;
 use crate::processes::load::Load;
 use crate::processes::measure::LoadSource;
-use crate::processes::pass::{Axis, LoadBy};
+use crate::processes::pass::{Axis, Held, LoadBy};
 use crate::profile::Profile;
 use crate::secrets::Scope;
 
@@ -1513,6 +1513,10 @@ pub struct ProcessesView {
     pub cpu: Axis,
     pub ram: Axis,
     pub entries: Vec<ProcessEntry>,
+    /// Why the head of the queue waits, by the pass's own check; none when nothing tracked waits or the next pass
+    /// starts it.
+    #[schema(required = true)]
+    pub held: Option<Held>,
     #[schema(inline)]
     pub source: LoadSource,
 }
@@ -1520,6 +1524,8 @@ pub struct ProcessesView {
 /// A session's head ticket in a process's workspace.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ProcessEntryTicket {
+    /// The ticket's key: what the Tasks page opens it by.
+    pub slug: String,
     #[schema(required = true)]
     pub id: Option<String>,
     pub title: String,
