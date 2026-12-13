@@ -150,8 +150,7 @@ function MissingRow({
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="break-all font-medium font-mono text-sm">{part}</span>
         <span className="text-pretty text-muted-foreground text-xs">
-          Missing: this stack names a part the workspace no longer has. Remove it to render the
-          role's prompt.
+          Missing: no part has this id any more. Remove it to render the role's prompt.
         </span>
       </span>
       <Button

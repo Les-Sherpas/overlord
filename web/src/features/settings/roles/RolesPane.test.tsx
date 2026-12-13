@@ -425,7 +425,7 @@ describe("Settings → Roles", () => {
     expect(within(worker).getByText(/^no part `retired-part`/u)).toBeTruthy();
     const missing = worker.querySelector('[data-state="missing"]') as HTMLElement;
     expect(missing.textContent).toBe(
-      "3retired-partMissing: this stack names a part the workspace no longer has. Remove it to render the role's prompt.",
+      "3retired-partMissing: no part has this id any more. Remove it to render the role's prompt.",
     );
     await userEvent.click(
       within(missing).getByRole("button", {
