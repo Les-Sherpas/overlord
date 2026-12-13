@@ -123,7 +123,7 @@ This file lists the Overlord features a builder sees and uses, for builder tutor
 
 | Feature | Labels on screen | Setting (default) | Fake scenario | Source |
 |---|---|---|---|---|
-| Upgrades: footer, dialog; GitHub is asked every 6 hours; with automatic upgrades on, an upgrade is announced 10 minutes before it starts | "Upgrade…", "Check now", "Upgrade automatically" | `upgrade.auto` off | upgrade, upgrade-running, upgrade-failed | `web/src/features/upgrade/UpgradeDialog.tsx:156-157`, `crates/overlord/src/upgrade/release.rs:21` |
+| Upgrades: footer, dialog; GitHub is asked every `upgrade.release-poll-seconds` (15 minutes); with automatic upgrades on, an upgrade is announced `upgrade.countdown-seconds` (10 minutes) before it starts | "Upgrade…", "Check now", "Upgrade automatically" | `upgrade.auto` off | upgrade, upgrade-running, upgrade-failed | `web/src/features/shell/Footer.tsx:161,214`, `web/src/features/upgrade/UpgradeDialog.tsx:105,108`, `crates/overlord/src/upgrade/release.rs:30`, `crates/overlord/src/upgrade/store.rs:47` |
 | Offline banner after 30 s, with a close button | "Overlord isn't answering" + X | — | offline | `web/src/features/shell/NotAnswering.tsx:11,96-103` |
 | Every notification can be dismissed | X on toasts and banners | — | all | — |
 | Overlord installs as an app (PWA) | the browser's install prompt | — | none (the fake daemon offers no install) | `web/vite-plugin-pwa.ts` |
