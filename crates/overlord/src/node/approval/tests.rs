@@ -480,7 +480,7 @@ fn past_the_cap_the_oldest_settled_card_goes_and_open_ones_never_do() {
 
 #[test]
 fn a_command_with_a_control_or_bidirectional_character_is_refused_on_both_sides() {
-    for hidden in ["brew install jq\u{1b}[2K", "echo \u{202e}fdp.exe", "rm\rls"] {
+    for hidden in ["jq --version\u{1b}[2K", "echo \u{202e}fdp.exe", "rm\rls"] {
         assert!(super::command_problem(hidden).is_some(), "{hidden:?}");
         let approvals = Approvals::default();
         assert!(
@@ -490,7 +490,7 @@ fn a_command_with_a_control_or_bidirectional_character_is_refused_on_both_sides(
         );
     }
     assert_eq!(
-        super::command_problem("brew update\n\tbrew install jq"),
+        super::command_problem("softwareupdate --list\n\tjq --version"),
         None
     );
 }
