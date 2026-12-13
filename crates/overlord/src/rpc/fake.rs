@@ -541,7 +541,7 @@ impl Backend for FakeHost {
                 busy: child.settled != Some(true),
                 queue: Queue::default(),
                 session: child.session.clone(),
-                from: 0,
+                resumed: false,
             };
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             // The receiver is alive: the send cannot fail.

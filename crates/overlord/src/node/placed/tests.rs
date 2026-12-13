@@ -158,7 +158,7 @@ async fn a_watch_gets_a_hello_then_the_agent_s_events_then_a_reset_when_the_chil
                 busy: true,
                 queue: Queue::default(),
                 session: Some("/s/A.jsonl".to_owned()),
-                from: 0,
+                resumed: false,
             },
             WatchFrame::Event {
                 pid: 7,

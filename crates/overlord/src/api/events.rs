@@ -2,17 +2,20 @@
 //! session read so that each message reaches the client once, either from `/transcript` or from this stream.
 //!
 //! The join is list-then-watch over one position, the session file's byte offset. The client read the transcript up
-//! to cursor C. overlordd opens the watch first (live events queue), then reads the file. Every message persisted at
-//! or past C goes out as an `entry` frame. Every frame of a message the file already holds is dropped: the client has
-//! it from its transcript or from those `entry` frames. A message not in the file yet streams live as `agent` frames.
-//! The agent may write a message's line before or after its `message_end` reaches us (it persists alongside the
-//! fan-out), so the test is the file's content, by message key ([`entry_key`]), never the order of the two.
+//! to cursor C. overlordd opens the watch first (live events queue, the running turn's tail first), then reads the
+//! file. Every message persisted at or past C goes out as an `entry` frame, and every frame of one of those is dropped.
+//! A message not in the file yet streams live as `agent` frames. The agent may write a message's line before or after
+//! its `message_end` reaches us (it persists alongside the fan-out), so the test is the file's content, by message key
+//! ([`entry_key`]), never the order of the two. A message the client drew from its transcript (before C) it skips
+//! itself, by the same key.
+//!
+//! Each `agent` frame's id carries the file cursor the stream reached with the event's ([`EventId`]): a resume the
+//! session host's tail serves continues from the event; one it does not (the turn moved on, the child restarted) is a
+//! join again from that file cursor, never a `reset`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::fmt;
-use std::fs::File;
-use std::hash::BuildHasher;
 use std::path::Path;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
@@ -36,8 +39,8 @@ use super::transcript::{
 };
 use crate::rpc::backend::{Backend, WatchStream};
 use crate::rpc::watch::{WatchCursor, WatchFrame, decode_watch_cursor, encode_watch_cursor};
-use crate::session_files::cursor::{Cursor, FIRST_WINDOW, read_session};
-use crate::session_files::entry::{object_of, read_at};
+use crate::session_files::cursor::read_session;
+use crate::session_files::entry::object_of;
 
 /// Between SSE comments, so neither side's idle timer closes a quiet stream.
 pub const HEARTBEAT: Duration = Duration::from_secs(15);
@@ -50,8 +53,43 @@ const MAX_BACKLOG_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EventsFrom {
     Transcript(EntryCursor),
-    Event(WatchCursor),
+    Event(EventId),
     Now,
+}
+
+/// An `agent` frame's id: the event, and the file cursor its stream had reached (what the client holds of the
+/// session file), so that a resume the tail cannot serve reads the file from there. A stream started from now has
+/// none: a resume the tail cannot serve is a `reset` then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventId {
+    pub watch: WatchCursor,
+    pub file: Option<EntryCursor>,
+}
+
+/// `<pid>.<seq>`, then `/<transcript cursor>` when there is a file cursor.
+pub fn encode_event_id(id: &EventId) -> String {
+    agent_id(id.watch, id.file.as_ref().map(encode_cursor).as_deref())
+}
+
+/// [`encode_event_id`] of a file cursor already encoded.
+fn agent_id(watch: WatchCursor, file: Option<&str>) -> String {
+    let watch = encode_watch_cursor(watch);
+    match file {
+        Some(file) => format!("{watch}/{file}"),
+        None => watch,
+    }
+}
+
+/// The id `text` names; `None` for anything [`encode_event_id`] cannot have written.
+pub fn decode_event_id(text: &str) -> Option<EventId> {
+    let (watch, file) = match text.split_once('/') {
+        Some((watch, file)) => (watch, Some(decode_cursor(file)?)),
+        None => (text, None),
+    };
+    Some(EventId {
+        watch: decode_watch_cursor(watch)?,
+        file,
+    })
 }
 
 /// `value` as an SSE message's data, spelled as JS's `JSON.stringify` spells it.
@@ -81,103 +119,27 @@ pub struct EntryFrame {
     pub id: String,
 }
 
-/// What a join reads of the session: the `entry` frames past the cursor, and the keys of every persisted message
-/// around it, in the order first read.
+/// What a join reads of the session past its cursor: the `entry` frames, and the keys of the messages they came from.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct JoinRead {
     pub frames: Vec<EntryFrame>,
     pub keys: Vec<String>,
 }
 
-/// How far back [`line_start`] reads per step.
-const STEP: u64 = 64 * 1024;
-
-/// The start of the line holding `offset` (the offset itself when it starts one).
-fn line_start(path: &Path, offset: u64) -> u64 {
-    if offset == 0 {
-        return 0;
-    }
-    let Ok(file) = File::open(path) else {
-        return 0;
-    };
-    let mut end = offset;
-    while end > 0 {
-        let from = end.saturating_sub(STEP);
-        let Ok(buf) = read_at(&file, from, end - from) else {
-            return 0;
-        };
-        // The byte just before `offset` ending a line means `offset` starts one.
-        if let Some(nl) = buf.iter().rposition(|&b| b == b'\n') {
-            return from + u64::try_from(nl).unwrap_or(0) + 1;
-        }
-        end = from;
-    }
-    0
-}
-
 /// The session read a join needs: the `entry` frames past `cursor` (each with the cursor after it), and the keys of
-/// every message persisted from `from` (the watch's bound) or the recent tail, whichever starts first, to the end.
-/// The tail covers a message the agent wrote just before the watch opened but sent its `message_end` just after. A file
-/// not there yet holds nothing, which a cursor at its start fits. `None` when `cursor` no longer fits the file (it was
-/// rewritten, or is gone).
+/// the messages read. A file not there yet holds nothing, which a cursor at its start fits. `None` when `cursor` no
+/// longer fits the file (it was rewritten, or is gone).
 ///
 /// One session line can show several entries (a turn's thinking, text and tool calls). Each gets its own id: the
 /// line's last, the cursor after the line; any other, the cursor before the line with the entries already sent, so a
 /// client whose stream dropped mid-line resumes at the next entry. A `cursor` holding entries leaves them out. Harness
 /// notices are sent only when `internal` ([`notice_shown`]).
-pub fn join_read(
-    session: &Path,
-    cursor: &EntryCursor,
-    from: u64,
-    internal: bool,
-) -> Option<JoinRead> {
-    let Ok(meta) = std::fs::metadata(session) else {
+pub fn join_read(session: &Path, cursor: &EntryCursor, internal: bool) -> Option<JoinRead> {
+    if !session.exists() {
         return fits_unwritten(Some(cursor)).then(JoinRead::default);
-    };
-    let (frames, forward) = frames_from(session, cursor, internal)?;
-    let mut keys = Vec::new();
-    let mut seen = HashSet::new();
-    for key in replay_keys(session, cursor, from, meta.len())
-        .into_iter()
-        .chain(forward)
-    {
-        if seen.insert(key.clone()) {
-            keys.push(key);
-        }
     }
+    let (frames, keys) = frames_from(session, cursor, internal)?;
     Some(JoinRead { frames, keys })
-}
-
-/// The keys of every message persisted from the watch's bound (or the recent tail) up to `cursor`.
-fn replay_keys(session: &Path, cursor: &EntryCursor, from: u64, size: u64) -> Vec<String> {
-    let mut keys = Vec::new();
-    let back = from
-        .min(cursor.offset)
-        .min(size.saturating_sub(FIRST_WINDOW));
-    if back >= cursor.offset {
-        return keys;
-    }
-    let mut at = Cursor {
-        offset: line_start(session, back),
-        line: 0,
-        entry: None,
-    };
-    while at.offset < cursor.offset {
-        let Some(read) = read_session(session, Some(&at)) else {
-            break;
-        };
-        if read.next.offset <= at.offset {
-            break;
-        }
-        keys.extend(
-            read.entries
-                .iter()
-                .filter(|r| r.after.offset <= cursor.offset)
-                .filter_map(read_key),
-        );
-        at = read.next;
-    }
-    keys
 }
 
 /// The entries past `cursor`, each with the id a client resumes from, and the keys of the messages read; `None` when
@@ -232,34 +194,30 @@ fn frames_from(
 }
 
 /// Which agent frames a joined stream drops:
-/// - every frame of a message in `persisted`: the client has it from its transcript or an `entry` frame;
-/// - every other frame (tool runs, turn starts and ends) numbered before `boundary`, the last frame of a persisted
-///   message in the replay: it belongs to the history the client already drew;
-/// - the updates of a message whose start this stream never saw (a delta cannot apply to a block it never saw begin;
-///   its `message_end` carries it whole).
+/// - every frame of a message in `persisted`: the client has it from the `entry` frames the join read sent;
+/// - the updates of a message whose start this stream never saw (`orphans`: a delta cannot apply to a block it never
+///   saw begin; its `message_end` carries it whole).
 ///
-/// A resume (`orphans` false, no persisted keys, no boundary) drops nothing: the client saw everything before it.
+/// A resume the tail served (`orphans` false, no persisted keys) drops nothing: the client saw everything before it.
 #[derive(Debug, Clone, Default)]
 pub struct JoinFilter {
     persisted: HashSet<String>,
     orphans: bool,
-    boundary: u64,
     started: HashSet<String>,
     skipped: HashSet<String>,
 }
 
 impl JoinFilter {
-    pub fn new(persisted: HashSet<String>, orphans: bool, boundary: u64) -> JoinFilter {
+    pub fn new(persisted: HashSet<String>, orphans: bool) -> JoinFilter {
         JoinFilter {
             persisted,
             orphans,
-            boundary,
             started: HashSet::new(),
             skipped: HashSet::new(),
         }
     }
 
-    pub fn keep(&mut self, event: &Map<String, Value>, seq: u64) -> bool {
+    pub fn keep(&mut self, event: &Map<String, Value>) -> bool {
         let kind = event.get("type").and_then(Value::as_str);
         let lifecycle = matches!(
             kind,
@@ -270,7 +228,7 @@ impl JoinFilter {
             .and_then(Value::as_str)
             .filter(|_| lifecycle)
         else {
-            return seq > self.boundary;
+            return true;
         };
         if self.skipped.contains(id) {
             return false;
@@ -289,34 +247,6 @@ impl JoinFilter {
         }
         end || self.started.contains(id) || !self.orphans
     }
-}
-
-/// The sequence of the last frame in `frames` that belongs to a message in `persisted`; 0 for none.
-pub fn history_boundary<S: BuildHasher>(
-    frames: &[WatchFrame],
-    persisted: &HashSet<String, S>,
-) -> u64 {
-    let mut keys: HashMap<&str, String> = HashMap::new();
-    let mut last = 0;
-    for frame in frames {
-        let WatchFrame::Event { seq, event, .. } = frame else {
-            continue;
-        };
-        let Some(id) = event.get("messageId").and_then(Value::as_str) else {
-            continue;
-        };
-        let key = keys
-            .get(id)
-            .cloned()
-            .or_else(|| entry_key(event.get("message")));
-        if let Some(key) = key {
-            if persisted.contains(&key) {
-                last = *seq;
-            }
-            keys.insert(id, key);
-        }
-    }
-    last
 }
 
 /// Whether the stream's caller may still read it (a session not revoked nor expired), asked at each heartbeat.
@@ -370,7 +300,7 @@ pub async fn open_events(
     options: EventsOptions,
 ) -> Result<EventSession, Error> {
     let after = match &start {
-        EventsFrom::Event(cursor) => Some(*cursor),
+        EventsFrom::Event(id) => Some(id.watch),
         _ => None,
     };
     let watch = rpc.watch(session, after).await?;
@@ -395,6 +325,9 @@ struct Join {
     start: EventsFrom,
     internal: bool,
     filter: JoinFilter,
+    /// The file cursor the client holds, encoded: the last `entry` frame's id, else where it started; `None` for a
+    /// stream started from now.
+    file: Option<String>,
     /// The live messages of a harness notice this stream does not send, by id: their every frame stays out. Only a
     /// message's start or end carries its `customType`; an update carries its role alone and follows its id.
     hidden: HashSet<String>,
@@ -448,23 +381,26 @@ impl Join {
         false
     }
 
-    /// Write what `frame` shows; `replay` is the backlog the stream opened with. A join's session read runs on the
-    /// blocking pool: it reads the file from the client's cursor to its end, however long that is.
-    async fn handle(&mut self, frame: WatchFrame, replay: &[WatchFrame]) {
+    /// The stream ends with a `reset` saying `reason`: the client reads the transcript again.
+    fn reset(&mut self, reason: String) {
+        self.overlord(&SessionEventOverlordData::Reset(OverlordReset {
+            reason,
+            type_: ResetType::Reset,
+        }));
+        self.closed = true;
+    }
+
+    /// Write what `frame` shows. A join's session read runs on the blocking pool: it reads the file from the client's
+    /// cursor to its end, however long that is.
+    async fn handle(&mut self, frame: WatchFrame) {
         match frame {
-            WatchFrame::Reset { reason } => {
-                self.overlord(&SessionEventOverlordData::Reset(OverlordReset {
-                    reason,
-                    type_: ResetType::Reset,
-                }));
-                self.closed = true;
-            }
+            WatchFrame::Reset { reason } => self.reset(reason),
             WatchFrame::Hello {
                 pid,
                 busy,
                 queue,
                 session,
-                from,
+                resumed,
             } => {
                 self.overlord(&SessionEventOverlordData::Hello(OverlordHello {
                     busy,
@@ -472,30 +408,43 @@ impl Join {
                     queue,
                     type_: HelloType::Hello,
                 }));
-                let EventsFrom::Transcript(cursor) = &self.start else {
-                    return;
+                let cursor = match &self.start {
+                    EventsFrom::Now => return,
+                    EventsFrom::Event(_) if resumed => {
+                        self.filter = JoinFilter::new(HashSet::new(), false);
+                        return;
+                    }
+                    EventsFrom::Event(EventId { watch, file: None }) => {
+                        let reason = format!(
+                            "the events after {} are no longer kept: read the transcript again",
+                            encode_watch_cursor(*watch)
+                        );
+                        self.reset(reason);
+                        return;
+                    }
+                    EventsFrom::Event(EventId {
+                        file: Some(cursor), ..
+                    })
+                    | EventsFrom::Transcript(cursor) => cursor.clone(),
                 };
-                let read = read_joined(session, cursor.clone(), from, self.internal).await;
-                let Some(read) = read else {
-                    self.overlord(&SessionEventOverlordData::Reset(OverlordReset {
-                        reason:
-                            "the transcript cursor no longer fits the session file: read it again"
-                                .to_owned(),
-                        type_: ResetType::Reset,
-                    }));
-                    self.closed = true;
+                let Some(read) = read_joined(session, cursor, self.internal).await else {
+                    self.reset(
+                        "the transcript cursor no longer fits the session file: read it again"
+                            .to_owned(),
+                    );
                     return;
                 };
                 for f in &read.frames {
                     self.write("entry", Some(&f.id), &f.entry);
                 }
-                let keys: HashSet<String> = read.keys.into_iter().collect();
-                let boundary = history_boundary(replay, &keys);
-                self.filter = JoinFilter::new(keys, true, boundary);
+                if let Some(last) = read.frames.last() {
+                    self.file = Some(last.id.clone());
+                }
+                self.filter = JoinFilter::new(read.keys.into_iter().collect(), true);
             }
             WatchFrame::Event { pid, seq, event } => {
-                if !self.unshown(&event) && self.filter.keep(&event, seq) {
-                    let id = encode_watch_cursor(WatchCursor { pid, seq });
+                if !self.unshown(&event) && self.filter.keep(&event) {
+                    let id = agent_id(WatchCursor { pid, seq }, self.file.as_deref());
                     self.write("agent", Some(&id), &event);
                 }
             }
@@ -508,13 +457,11 @@ impl Join {
 async fn read_joined(
     session: Option<String>,
     cursor: EntryCursor,
-    from: u64,
     internal: bool,
 ) -> Option<JoinRead> {
     let session = session?;
-    let reading = tokio::task::spawn_blocking(move || {
-        join_read(Path::new(&session), &cursor, from, internal)
-    });
+    let reading =
+        tokio::task::spawn_blocking(move || join_read(Path::new(&session), &cursor, internal));
     match reading.await {
         Ok(read) => read,
         Err(e) => std::panic::resume_unwind(e.into_panic()),
@@ -537,27 +484,28 @@ impl EventSession {
             rx,
             queued: Arc::clone(&queued),
         };
-        let orphans = !matches!(start, EventsFrom::Event(_));
+        let file = match &start {
+            EventsFrom::Transcript(cursor) => Some(encode_cursor(cursor)),
+            EventsFrom::Event(id) => id.file.as_ref().map(encode_cursor),
+            EventsFrom::Now => None,
+        };
         let mut join = Join {
             start,
             internal: options.internal_notices,
-            filter: JoinFilter::new(HashSet::new(), orphans, 0),
+            filter: JoinFilter::new(HashSet::new(), true),
+            file,
             hidden: HashSet::new(),
             tx,
             queued,
             closed: false,
         };
-        let mut replay = Vec::new();
         while let Some(frame) = ready_frame(&mut watch) {
-            replay.push(frame);
-        }
-        for frame in replay.clone() {
-            join.handle(frame, &replay).await;
+            join.handle(frame).await;
             if join.closed {
                 break;
             }
         }
-        // A replay that ended the stream (a reset, a cursor that no longer fits) leaves nothing to keep alive.
+        // A backlog that ended the stream (a reset, a cursor that no longer fits) leaves nothing to keep alive.
         if join.closed {
             return backlog;
         }
@@ -570,7 +518,7 @@ impl EventSession {
                 tokio::select! {
                     biased;
                     frame = watch.next() => match frame {
-                        Some(frame) => join.handle(frame, &replay).await,
+                        Some(frame) => join.handle(frame).await,
                         None => break,
                     },
                     () = join.tx.closed() => break,
@@ -633,7 +581,7 @@ pub fn events_from(given: Option<&str>) -> Result<EventsFrom, Error> {
     let Some(given) = given.filter(|g| !g.is_empty()) else {
         return Ok(EventsFrom::Now);
     };
-    if let Some(event) = decode_watch_cursor(given) {
+    if let Some(event) = decode_event_id(given) {
         return Ok(EventsFrom::Event(event));
     }
     if let Some(cursor) = decode_cursor(given) {

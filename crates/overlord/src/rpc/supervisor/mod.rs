@@ -5,7 +5,7 @@
 //! the child in the order the state changed) and awaits its answer outside it. `child` is the process side (spawn,
 //! frames, handshake, exit), [`store`] the file side (the store, orphans, the exited-mid-turn marker).
 //!
-//! Beyond TS (plan decisions 1–3): the watch ring lingers [`WATCH_LINGER`] after its last watcher leaves; a child's
+//! Beyond TS (plan decisions 1–3): the watch tail lingers [`WATCH_LINGER`] after its last watcher leaves; a child's
 //! event filter always lets [`QUIET_EVENTS`] through, so the running tool calls are known ([`Supervisor::running_calls`],
 //! [`Supervisor::wait_quiet`]); every wait reads the injected [`Clock`].
 
@@ -31,7 +31,7 @@ use super::agent_commands::{AgentCommand, COMPACT_TIMEOUT};
 use super::backend::{AskSink, Backend, BoxFuture, WatchStream};
 use super::frames::Protocol;
 use super::protocol::{Foreground, ReadyProtocol, StatusReply};
-use super::watch::{EventRing, Queue, RING_CAP, WatchCursor, WatchFrame};
+use super::watch::{EventTail, Queue, WatchCursor, WatchFrame};
 use crate::mesh::Irc;
 use crate::store::sessions::NoRecord;
 use overlord_node_proto::session::{
@@ -63,7 +63,7 @@ pub const RECORD_SWEEP: Duration = Duration::from_secs(30);
 /// one) after which a session is not restarted: after delays of 1, 2, 4, 8, 16, 32 and 60 s, about two minutes. Its
 /// status says why (`SessionStatus::failed`) until a start (`session_restart`, `set-model`) clears it.
 pub const RESTART_CAP: u32 = 8;
-/// How long a child's event ring and full event stream outlive its last watcher (plan decision 1).
+/// How long a child's event tail and full event stream outlive its last watcher (plan decision 1).
 pub const WATCH_LINGER: Duration = Duration::from_secs(120);
 /// The longest a quiet-point restart waits for the running tool calls to end.
 pub const QUIET_BOUND: Duration = Duration::from_mins(15);
@@ -162,7 +162,7 @@ struct Shared {
     restart: watch::Sender<bool>,
     /// The last request id (`rpc-<n>`).
     requests: AtomicU64,
-    /// The last id given to an entry, a child, a ring or a watcher.
+    /// The last id given to an entry, a child, a tail or a watcher.
     ids: AtomicU64,
 }
 
@@ -240,10 +240,10 @@ struct Entry {
     /// Request ids of the forms the current child raised and nobody answered or withdrew yet.
     forms: BTreeSet<String>,
     watchers: Vec<Watcher>,
-    /// The current child's frames since its first watcher came; `None` while nobody watches (or lingers).
-    ring: Option<EventRing>,
-    /// The id of the ring: a watch that opened on one ring never continues on the next.
-    ring_id: u64,
+    /// The current child's running turn while someone watches (or lingers); `None` otherwise.
+    tail: Option<EventTail>,
+    /// The id of the tail: a watch that opened on one tail never continues on the next.
+    tail_id: u64,
     /// The generation of the pending linger: bumped to cancel it.
     linger: u64,
     /// The tool calls the current child runs (`toolCallId`).
@@ -317,13 +317,6 @@ fn queue_of(value: Option<&Value>) -> Queue {
         steering: texts("steering"),
         follow_up: texts("followUp"),
     }
-}
-
-/// The session file's size now; 0 when there is none (yet).
-fn session_size(session: Option<&str>) -> u64 {
-    session
-        .and_then(|s| std::fs::metadata(s).ok())
-        .map_or(0, |m| m.len())
 }
 
 /// The prompt command `prompt` and `steer` send: images only when there are some.
@@ -416,8 +409,8 @@ impl Supervisor {
             ready_waiter: None,
             forms: BTreeSet::new(),
             watchers: Vec::new(),
-            ring: None,
-            ring_id: 0,
+            tail: None,
+            tail_id: 0,
             linger: 0,
             calls: BTreeSet::new(),
         }
@@ -1124,10 +1117,10 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Watch the agent events: one `hello`, the ring after `after` (all of it without one), then each event as
-    /// it comes, until a `reset`. The first watcher of a ring turns the agent's full event stream on; a ring lingering
-    /// after its last watcher is continued as it is. A resume the ring cannot serve gets a `reset` and nothing else:
-    /// the watcher must join again from the session file. Dropping the stream is the unwatch.
+    /// Watch the agent events: one `hello`, the tail after `after` when it holds all that follows it (`resumed`),
+    /// else all the tail holds, then each event as it comes, until a `reset`. A watcher the tail did not resume reads
+    /// what it misses from the session file. The first watcher of a tail turns the agent's full event stream on; a
+    /// tail lingering after its last watcher is continued as it is. Dropping the stream is the unwatch.
     pub async fn watch(
         &self,
         session: &str,
@@ -1135,24 +1128,20 @@ impl Supervisor {
     ) -> Result<WatchStream, Error> {
         let (tx, rx) = mpsc::unbounded_channel();
         let watcher = self.next_id();
-        let (entry_id, ring_id, first) = {
+        let (entry_id, tail_id, first) = {
             let mut state = self.lock();
             let entry = state
                 .entries
                 .get_mut(session)
                 .filter(|e| e.ready && e.child.is_some())
                 .ok_or_else(|| Error::refused(format!("rpc {session} is not running")))?;
-            let first = entry.ring.is_none();
+            let first = entry.tail.is_none();
             if first {
-                // Before the filter request: whatever the agent sends once it lets events through lands in the ring.
-                entry.ring = Some(EventRing::new(
-                    entry.pid.unwrap_or(0),
-                    session_size(entry.session.as_deref()),
-                    RING_CAP,
-                ));
-                entry.ring_id = self.next_id();
+                // Before the filter request: whatever the agent sends once it lets events through lands in the tail.
+                entry.tail = Some(EventTail::new(entry.pid.unwrap_or(0)));
+                entry.tail_id = self.next_id();
             } else if entry.watchers.is_empty() {
-                // A lingering ring: its linger is cancelled, its filter is still the full one.
+                // A lingering tail: its linger is cancelled, its filter is still the full one.
                 entry.linger = entry.linger.wrapping_add(1);
             }
             entry.watchers.push(Watcher {
@@ -1160,7 +1149,7 @@ impl Supervisor {
                 tx: tx.clone(),
                 live: false,
             });
-            (entry.id, entry.ring_id, first)
+            (entry.id, entry.tail_id, first)
         };
         // From here on, dropping this future (or the stream it returns) is the unwatch.
         let guard = Unwatch {
@@ -1182,13 +1171,13 @@ impl Supervisor {
             Ok(())
         };
         if let Err(e) = filtered {
-            // A ring whose full stream never came on is not kept for whoever joins next: it goes at once, and every
+            // A tail whose full stream never came on is not kept for whoever joins next: it goes at once, and every
             // watcher that joined it meanwhile with it.
             let mut state = self.lock();
             if let Some(entry) = state
                 .entries
                 .get_mut(session)
-                .filter(|e| e.id == entry_id && e.ring_id == ring_id && e.ring.is_some())
+                .filter(|e| e.id == entry_id && e.tail_id == tail_id && e.tail.is_some())
             {
                 let reason = format!("the session's event stream could not be turned on: {e}");
                 self.reset_watchers(entry, session, &reason);
@@ -1205,42 +1194,30 @@ impl Supervisor {
             )
             .await?;
         // The session the join reads is the one the agent runs now: a switch since the last status resets every watcher
-        // (this one too), whose ring was measured on the old file.
+        // (this one too), whose tail belongs to the old file.
         self.record_session(session, entry_id, &state_data, false);
         let mut state = self.lock();
         let Some(entry) = state.entries.get_mut(session).filter(|e| e.id == entry_id) else {
             return Ok(WatchStream::new(rx, Box::new(guard)));
         };
         let live = entry.watchers.iter().any(|w| w.id == watcher);
-        let ring = match &entry.ring {
-            Some(ring) if entry.ring_id == ring_id && live => ring,
+        let tail = match &entry.tail {
+            Some(tail) if entry.tail_id == tail_id && live => tail,
             // The reset already told this watcher why: its child or its session changed while the watch opened.
             _ => return Ok(WatchStream::new(rx, Box::new(guard))),
         };
-        let pid = ring.pid();
-        let replay = ring.after(after.filter(|a| a.pid == pid).map(|a| a.seq));
-        let from = ring.from();
-        let replay = match (after, replay) {
-            (Some(a), replay) if a.pid != pid || replay.is_none() => {
-                let reason = if a.pid == pid {
-                    format!("the events after {} are no longer kept", a.seq)
-                } else {
-                    format!("the child {} is gone (now {pid})", a.pid)
-                };
-                self.unwatch_locked(entry, session, watcher);
-                drop(state);
-                let _ = tx.send(WatchFrame::Reset { reason });
-                return Ok(WatchStream::new(rx, Box::new(guard)));
-            }
-            (_, replay) => replay.unwrap_or_default(),
-        };
+        let pid = tail.pid();
+        let resumed = after
+            .filter(|a| a.pid == pid)
+            .and_then(|a| tail.after(a.seq));
         let _ = tx.send(WatchFrame::Hello {
             pid,
             busy: state_data.get("isStreaming").and_then(Value::as_bool) == Some(true),
             queue: queue_of(state_data.get("queuedMessages")),
             session: entry.session.clone(),
-            from,
+            resumed: resumed.is_some(),
         });
+        let replay = resumed.unwrap_or_else(|| tail.all());
         for frame in replay {
             let _ = tx.send(frame);
         }
@@ -1268,15 +1245,15 @@ impl Supervisor {
         }
     }
 
-    /// The last watcher left: the ring and the full event stream stay [`WATCH_LINGER`] for one joining again, then
-    /// the ring is dropped and the stream turned back to the quiet events. With no runtime left, at once and with no
+    /// The last watcher left: the tail and the full event stream stay [`WATCH_LINGER`] for one joining again, then
+    /// the tail is dropped and the stream turned back to the quiet events. With no runtime left, at once and with no
     /// filter request.
     fn linger(&self, entry: &mut Entry, session: &str) {
         entry.linger = entry.linger.wrapping_add(1);
         let generation = entry.linger;
         let entry_id = entry.id;
         if tokio::runtime::Handle::try_current().is_err() {
-            entry.ring = None;
+            entry.tail = None;
             return;
         }
         let sup = self.clone();
@@ -1291,7 +1268,7 @@ impl Supervisor {
             else {
                 return;
             };
-            entry.ring = None;
+            entry.tail = None;
             if entry.child.is_some() && entry.ready {
                 sup.quiet_filter(entry, &session);
             }
@@ -1301,11 +1278,11 @@ impl Supervisor {
     /// Every watcher gets a `reset` and is dropped: what they watched (that child, that session) is gone. A child
     /// still running gets its event stream turned back to the quiet events at once.
     fn reset_watchers(&self, entry: &mut Entry, session: &str, reason: &str) {
-        if entry.watchers.is_empty() && entry.ring.is_none() {
+        if entry.watchers.is_empty() && entry.tail.is_none() {
             return;
         }
         let watchers = std::mem::take(&mut entry.watchers);
-        entry.ring = None;
+        entry.tail = None;
         entry.linger = entry.linger.wrapping_add(1);
         if entry.child.is_some() && entry.ready {
             self.quiet_filter(entry, session);
@@ -1333,16 +1310,15 @@ impl Supervisor {
         }
     }
 
-    /// One event of the child `pid`, numbered into the ring and handed to the live watchers; none while unwatched.
+    /// One event of the child `pid`, numbered into the tail and handed to the live watchers; none while unwatched.
     fn relay(&self, entry: &mut Entry, session: &str, pid: u32, event: Map<String, Value>) {
-        let session_file = entry.session.clone();
-        let Some(ring) = entry.ring.as_mut() else {
+        let Some(tail) = entry.tail.as_mut() else {
             return;
         };
-        if entry.pid != Some(pid) || ring.pid() != pid {
+        if entry.pid != Some(pid) || tail.pid() != pid {
             return;
         }
-        let frame = ring.push(event, &mut || session_size(session_file.as_deref()));
+        let frame = tail.push(event);
         let before = entry.watchers.len();
         // A watcher whose stream is gone leaves, as its unwatch would; one still opening, once its future is dropped.
         entry.watchers.retain(|w| {

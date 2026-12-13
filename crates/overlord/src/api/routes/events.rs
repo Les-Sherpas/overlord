@@ -7,7 +7,7 @@ use overlord_core::Error;
 use overlord_core::json::repr;
 
 use crate::api::auth::sessions::live_session;
-use crate::api::events::{Alive, EventsOptions, events_from, open_events};
+use crate::api::events::{Alive, EventsOptions, decode_event_id, events_from, open_events};
 use crate::api::session_tree::live_branch;
 use crate::api::transcript::{
     EntryCursor, Transcript, decode_cursor, read_transcript_file, transcript_before, transcript_of,
@@ -21,7 +21,6 @@ use crate::api::extract::{self, ANY, Path, Query};
 use crate::api::gate::read;
 use crate::api::{ApiError, Call, Principal, Reply, Shared, ok, schema};
 use crate::config::panel::internal_notices;
-use crate::rpc::watch::decode_watch_cursor;
 use crate::store::sessions::session_file_of;
 use crate::store::sessions::{Session, find_session};
 
@@ -116,7 +115,7 @@ async fn session_events(
     Path(id): Path<String>,
 ) -> Result<Reply, ApiError> {
     let query_after = after.as_ref().map(|after| after.0.as_str());
-    let valid = |text: &str| decode_watch_cursor(text).is_some() || decode_cursor(text).is_some();
+    let valid = |text: &str| decode_event_id(text).is_some() || decode_cursor(text).is_some();
     if query_after.is_some_and(|a| !valid(a)) {
         return Err(refused_after(EVENTS_AFTER, true));
     }
