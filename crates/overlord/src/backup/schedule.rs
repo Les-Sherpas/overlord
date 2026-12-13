@@ -124,15 +124,5 @@ pub fn backup_schedule_problem(
         (None, Some(_)) => BackupScheduleCause::NoRow,
         (None, None) => BackupScheduleCause::WorkspaceUnset,
     };
-    let why = match &row {
-        Some(row) => format!(
-            "the hourly backup schedule is switched off: \
-             overlord cron enable --project {} --name {BACKUP_CRON}",
-            row.workspace
-        ),
-        None => "backup.workspace is unset, so overlordd seeds no hourly backup schedule: \
-                 overlord config set backup.workspace <workspace key>"
-            .to_owned(),
-    };
     Ok(Some(BackupScheduleProblem { cause, why }))
 }

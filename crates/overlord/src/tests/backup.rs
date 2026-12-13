@@ -990,6 +990,25 @@ fn a_named_workspace_with_no_row_is_a_problem_whose_fix_is_a_restart() {
 
 /// A name the db does not know is the same problem, and the fix says the workspace must exist.
 #[test]
+fn a_named_workspace_the_db_does_not_know_still_reads_a_problem() {
+    let w = BackupWorld::new();
+    let env = w.env.clone();
+    DaemonFile::of(&env)
+        .write("backup.workspace", "/nowhere")
+        .unwrap();
+    let problem = crate::backup::schedule::backup_schedule_problem(&w.db, &env, KEY)
+        .unwrap()
+        .expect("an unknown workspace is still a host with no schedule");
+    assert_eq!(problem.cause, BackupScheduleCause::NoRow);
+    assert!(problem.why.contains("/nowhere"), "{}", problem.why);
+    assert!(
+        problem.why.contains("must exist in the db"),
+        "{}",
+        problem.why
+    );
+}
+
+#[test]
 fn a_disabled_row_is_a_problem_naming_the_cron_enable_command() {
     let w = BackupWorld::new();
     let env = w.env.clone();
