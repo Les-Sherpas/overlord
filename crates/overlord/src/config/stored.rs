@@ -349,7 +349,7 @@ const fn plain(id: &'static str, section: Section, kind: StoredKind) -> StoredSp
 const fn mcp_servers_spec(profile: Profile) -> StoredSpec {
     plain(
         crate::session_access::mcp_setting_id(profile),
-        Section::RoleAccess,
+        Section::Roles,
         StoredKind::Text {
             fallback: "",
             check: Some(crate::session_access::check),
@@ -361,7 +361,7 @@ const fn mcp_servers_spec(profile: Profile) -> StoredSpec {
 const fn skills_spec(profile: Profile) -> StoredSpec {
     plain(
         crate::session_access::skills_setting_id(profile),
-        Section::RoleAccess,
+        Section::Roles,
         StoredKind::Text {
             fallback: crate::session_access::skills_default(profile),
             check: Some(crate::session_access::check),
@@ -450,7 +450,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             crate::vocab::USER_NAME_SETTING,
-            Section::Roles,
+            Section::Sessions,
             StoredKind::Text {
                 fallback: "",
                 check: Some(crate::vocab::check_user_name),
@@ -566,7 +566,7 @@ pub const STORED: &[StoredSpec] = &[
                 word(v, TermId::Reviewer, Say::many_case(WordCase::Sentence))
             )
         },
-        ..plain(POOL_SIZE, Section::Roles, int(POOL_SIZE_DEFAULT, 1))
+        ..plain(POOL_SIZE, Section::Sessions, int(POOL_SIZE_DEFAULT, 1))
     },
     StoredSpec {
         label: |v| {
@@ -583,7 +583,7 @@ pub const STORED: &[StoredSpec] = &[
                 word(v, TermId::Reviewer, Say::ONE)
             )
         },
-        ..plain(QUEUE_SETTING, Section::Roles, int(QUEUE_MINUTES, 1))
+        ..plain(QUEUE_SETTING, Section::Sessions, int(QUEUE_MINUTES, 1))
     },
     StoredSpec {
         label: |v| {
@@ -599,7 +599,11 @@ pub const STORED: &[StoredSpec] = &[
                 word(v, TermId::MainSession, Say::ONE)
             )
         },
-        ..plain(IDLE_HELD_SETTING, Section::Roles, int(IDLE_HELD_MINUTES, 1))
+        ..plain(
+            IDLE_HELD_SETTING,
+            Section::Sessions,
+            int(IDLE_HELD_MINUTES, 1),
+        )
     },
     StoredSpec {
         label: |v| {
@@ -617,7 +621,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             WORKING_HELD_SETTING,
-            Section::Roles,
+            Section::Sessions,
             int(WORKING_HELD_MINUTES, 1),
         )
     },
@@ -636,7 +640,7 @@ pub const STORED: &[StoredSpec] = &[
                 word(v, TermId::Reviewer, Say::ONE)
             )
         },
-        ..plain(POOL_MODEL, Section::Models, text(""))
+        ..plain(POOL_MODEL, Section::Roles, text(""))
     },
     StoredSpec {
         label: |v| {
@@ -652,7 +656,7 @@ pub const STORED: &[StoredSpec] = &[
                 word(v, TermId::Orchestrator, Say::ONE)
             )
         },
-        ..plain(ORCHESTRATOR_MODEL, Section::Models, text(""))
+        ..plain(ORCHESTRATOR_MODEL, Section::Roles, text(""))
     },
     StoredSpec {
         label: |v| {
@@ -668,7 +672,7 @@ pub const STORED: &[StoredSpec] = &[
                 word(v, TermId::Sweeper, Say::ONE)
             )
         },
-        ..plain(SWEEPER_MODEL, Section::Models, text(SWEEPER_MODEL_DEFAULT))
+        ..plain(SWEEPER_MODEL, Section::Roles, text(SWEEPER_MODEL_DEFAULT))
     },
     StoredSpec {
         label: |_| "Model that orders build and test commands".to_owned(),
@@ -751,7 +755,7 @@ pub const STORED: &[StoredSpec] = &[
                 word(v, TermId::MainSession, Say::ONE)
             )
         },
-        ..plain(SWEEPER_ENABLED, Section::Roles, choice("on", ON_OFF))
+        ..plain(SWEEPER_ENABLED, Section::Sessions, choice("on", ON_OFF))
     },
     StoredSpec {
         label: |v| {
@@ -765,7 +769,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             SWEEPER_RECHECK_SETTING,
-            Section::Roles,
+            Section::Sessions,
             int(SWEEPER_RECHECK_MINUTES, 5),
         )
     },
@@ -781,7 +785,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             SWEEPER_TURN_SETTING,
-            Section::Roles,
+            Section::Sessions,
             int(SWEEPER_TURN_MINUTES, 1),
         )
     },
@@ -790,7 +794,7 @@ pub const STORED: &[StoredSpec] = &[
         note: |_| {
             "On (the default): each ticket a session is on gets a watcher that reads its conversation at the interval below and keeps its progress state. Off: watchers stop; the panel keeps the last state, stale.".to_owned()
         },
-        ..plain(WATCHERS_ENABLED, Section::Roles, choice("on", ON_OFF))
+        ..plain(WATCHERS_ENABLED, Section::Sessions, choice("on", ON_OFF))
     },
     StoredSpec {
         label: |_| "Watchers: seconds between runs".to_owned(),
@@ -799,7 +803,7 @@ pub const STORED: &[StoredSpec] = &[
         },
         ..plain(
             WATCHERS_INTERVAL,
-            Section::Roles,
+            Section::Sessions,
             int(WATCHERS_INTERVAL_DEFAULT, WATCHERS_INTERVAL_MIN),
         )
     },
@@ -823,7 +827,7 @@ pub const STORED: &[StoredSpec] = &[
         note: |_| {
             "On (the default): the chat's contents and minimap title each message with a few words a model writes once. Off: they show the message's first sentence, cut short.".to_owned()
         },
-        ..plain(TITLES_ENABLED, Section::Roles, choice("on", ON_OFF))
+        ..plain(TITLES_ENABLED, Section::Sessions, choice("on", ON_OFF))
     },
     StoredSpec {
         label: |_| "Chat navigator: model".to_owned(),
@@ -859,7 +863,7 @@ pub const STORED: &[StoredSpec] = &[
         ],
         ..plain(
             MEMORY_BACKEND,
-            Section::Roles,
+            Section::Sessions,
             choice(MEMORY_BACKEND_DEFAULT, MEMORY_BACKENDS),
         )
     },
@@ -874,7 +878,7 @@ pub const STORED: &[StoredSpec] = &[
             "Off (the default): only tickets, their notes and Keep in mind pins are indexed. On: each message a session wrote or was sent is indexed too, at each ticket close and by `overlord memory init`.".to_owned()
         },
         when: Some((MEMORY_BACKEND, "local")),
-        ..plain(MEMORY_SESSIONS, Section::Roles, choice("off", ON_OFF))
+        ..plain(MEMORY_SESSIONS, Section::Sessions, choice("off", ON_OFF))
     },
     StoredSpec {
         label: |_| "Memory: embeddings".to_owned(),
@@ -901,7 +905,7 @@ pub const STORED: &[StoredSpec] = &[
         when: Some((MEMORY_BACKEND, "local")),
         ..plain(
             MEMORY_EMBEDDER,
-            Section::Roles,
+            Section::Sessions,
             choice("local", MEMORY_EMBEDDERS),
         )
     },
@@ -913,7 +917,7 @@ pub const STORED: &[StoredSpec] = &[
         when: Some((MEMORY_EMBEDDER, "api")),
         ..plain(
             MEMORY_API_MODEL,
-            Section::Roles,
+            Section::Sessions,
             text(MEMORY_API_MODEL_DEFAULT),
         )
     },
@@ -923,7 +927,7 @@ pub const STORED: &[StoredSpec] = &[
             "On (the default): a small local model reorders the best hits, downloaded once by `overlord memory init`. Without it, recall keeps the keyword and meaning order.".to_owned()
         },
         when: Some((MEMORY_BACKEND, "local")),
-        ..plain(MEMORY_RERANK, Section::Roles, choice("on", ON_OFF))
+        ..plain(MEMORY_RERANK, Section::Sessions, choice("on", ON_OFF))
     },
     StoredSpec {
         label: |v| {

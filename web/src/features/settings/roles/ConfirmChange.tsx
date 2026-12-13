@@ -1,0 +1,148 @@
+import type { Profile } from "@overlord/api/client/types.gen";
+import type { Pending } from "@overlord/core/prompts/partSave";
+import {
+  confirmLabel,
+  namedRoles,
+  problemText,
+  refuses,
+  ruleChanges,
+  sessionsText,
+} from "@overlord/core/prompts/roles";
+import { useId, useState } from "react";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Callout } from "../Callout";
+
+function Fact({ term, children }: { readonly term: string; readonly children: React.ReactNode }) {
+  return (
+    <div className="contents">
+      <dt className="text-muted-foreground text-xs leading-5">{term}</dt>
+      <dd className="min-w-0 text-pretty text-sm">{children}</dd>
+    </div>
+  );
+}
+
+function idList(ids: readonly string[]): string {
+  return ids.length === 0 ? "none" : ids.join(", ");
+}
+
+/**
+ * The confirm of an edit to a part: which roles it changes, which sessions are told now, at their next dispatch and at
+ * their next start, the rules it adds, changes and removes, the diff as the first role reads it, and the warnings its
+ * checks found. Its button names the count of roles; it is not red, since the part's history can undo the change. A
+ * write that failed since says why, over what saving does now.
+ */
+export function ConfirmChange({
+  pending,
+  partTitle,
+  titles,
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  readonly pending: Pending | null;
+  readonly partTitle: string;
+  readonly titles: Readonly<Partial<Record<Profile, string>>>;
+  readonly busy: boolean;
+  readonly onConfirm: (note: string) => void;
+  readonly onCancel: () => void;
+}) {
+  const [note, setNote] = useState("");
+  const [shown, setShown] = useState(pending);
+  // A confirm closed (written or cancelled) forgets its note; a re-preview after a failed write keeps it.
+  if (pending !== shown) {
+    setShown(pending);
+    if (pending === null) {
+      setNote("");
+    }
+  }
+  const noteId = useId();
+  if (pending === null) {
+    return null;
+  }
+  const { blast, failure } = pending;
+  const roles = blast.confirm.roles;
+  const rules = ruleChanges(blast);
+  const first = blast.roles[0];
+  const refusing = blast.problems.some(refuses);
+  return (
+    <Dialog onOpenChange={(open) => (open ? null : onCancel())} open={true}>
+      <DialogContent className="flex max-h-[min(92dvh,52rem)] flex-col sm:max-w-[min(48rem,calc(100%-2rem))]">
+        <DialogHeader>
+          <DialogTitle>
+            Change “{partTitle}” for {roles.length === 1 ? "1 role" : `${roles.length} roles`}?
+          </DialogTitle>
+          <DialogDescription>Sessions are counted as of now.</DialogDescription>
+        </DialogHeader>
+        <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
+          {failure === null ? null : (
+            <Callout className="max-w-none" title="Not saved" tone="fault">
+              {failure} Below is what saving does now.
+            </Callout>
+          )}
+          <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-2">
+            <Fact term="Roles">{namedRoles(roles, titles)}</Fact>
+            <Fact term="Sessions">
+              {sessionsText(blast)}
+              {blast.sessions.toldNow.length === 0 ? null : (
+                <span className="block text-muted-foreground text-xs">
+                  Told now: {blast.sessions.toldNow.join(", ")}
+                </span>
+              )}
+            </Fact>
+            <Fact term="Rules">
+              changed: {idList(rules.changed)} · added: {idList(rules.added)} · removed:{" "}
+              {idList(rules.removed)}
+            </Fact>
+            <Fact term="Checks">
+              {blast.problems.length === 0 ? (
+                "No problem in any role's prompt."
+              ) : (
+                <ul className="flex flex-col gap-1">
+                  {blast.problems.map((p) => (
+                    <li key={`${p.role}:${p.kind}:${p.detail}`}>
+                      {refuses(p) ? "Refused: " : "Warning: "}
+                      {problemText(p, titles)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Fact>
+          </dl>
+          {first === undefined || first.textDiff === "" ? null : (
+            <section aria-label="Diff of the prompt" className="flex min-h-0 flex-col gap-1">
+              <p className="text-muted-foreground text-xs">
+                Diff, as {titles[first.role] ?? first.role} reads it
+              </p>
+              <pre className="max-h-72 overflow-auto rounded-md border bg-muted p-2 font-mono text-xs leading-relaxed">
+                {first.textDiff}
+              </pre>
+            </section>
+          )}
+          <div className="flex flex-col gap-1">
+            <label className="text-muted-foreground text-xs" htmlFor={noteId}>
+              Note, kept in the part's history (optional)
+            </label>
+            <Input id={noteId} onChange={(e) => setNote(e.target.value)} value={note} />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button onClick={onCancel} variant="outline">
+            Cancel
+          </Button>
+          <Button disabled={busy || refusing} onClick={() => onConfirm(note)}>
+            {confirmLabel(roles.length)}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

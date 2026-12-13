@@ -777,16 +777,16 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::string("id").required().help(RULE_ID),
                 Opt::flag("raw").help("return the template as written, placeholders and {% if %} tags kept"),
             ])),
-            ("set", keyed_verb("Replace one session rule's text for this workspace, or with `new` add a rule the repo lacks before the brief's last rule; every session's brief is rewritten and re-sent.\n\nThe main session or the user (Settings → Prompts → Rules). Refused for an id that is no rule (unless `new`), `new` on an id the repo has, empty text, text carrying `<rule>` tags, and a template naming a placeholder the brief does not fill.", vec![
+            ("set", keyed_verb("Replace one session rule's text for this workspace, or with `new` add a rule the repo lacks before the brief's last rule; every session's brief is rewritten and re-sent.\n\nThe main session or the user (Settings → Roles). Refused for an id that is no rule (unless `new`), `new` on an id the repo has, empty text, text carrying `<rule>` tags, and a template naming a placeholder the brief does not fill.", vec![
                 Opt::string("id").required().help("the rule to replace, as `rule_list` shows it; with `new`, the id of the one to add: lowercase words, dots for a role's rules"),
                 Opt::string("text").required().help("the rule's body as a template, with no <rule> tags"),
                 Opt::flag("new").help("add a rule the repo lacks, before the brief's last rule"),
             ])),
-            ("clear", keyed_verb("Drop this workspace's amendment of a session rule, so the repo's text shows again; every session's brief is rewritten.\n\nThe main session or the user (Settings → Prompts → Rules). Returns whether there was an amendment.", vec![
+            ("clear", keyed_verb("Drop this workspace's amendment of a session rule, so the repo's text shows again; every session's brief is rewritten.\n\nThe main session or the user (Settings → Roles). Returns whether there was an amendment.", vec![
                 Opt::string("id").required().help(RULE_ID),
             ])),
         ])),
-        ("prompt", group("db: the default system prompts overlord ships, and the user's overrides of them (Settings → Prompts)", vec![
+        ("prompt", group("db: the default system prompts overlord ships, and the user's overrides of them (Settings → Roles for the prompts a role reads, Settings → Prompts for the others)", vec![
             ("list", keyed_verb("every prompt: whether it runs its shipped default or an override, whether the default changed under an override, and where a change reaches", vec![])),
             ("show", keyed_verb("the text that runs for one prompt, as written (placeholders kept): the user's override, else the shipped default", vec![
                 Opt::string("id").required().help("the prompt (`overlord prompt list`)"),

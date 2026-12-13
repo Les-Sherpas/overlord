@@ -168,7 +168,7 @@ export function Skills({ onSection }: { readonly onSection: (id: string) => void
         , and its built-in skills. Turn off a skill you do not want; a change reaches the sessions
         started from now on. Add a skill with <code>npx skills add</code> (into{" "}
         <code>~/.agents/skills</code>), a marketplace or <code>omp skill install</code>; it appears
-        here after the next read. Keep a skill a role needs in Role access.
+        here after the next read. Keep a skill a role needs in Roles, under the role's Access.
       </p>
       <ManageMarketplaces count={fromMarketplaces} onSection={onSection} />
       {dropped.length === 0 ? null : (
@@ -179,8 +179,8 @@ export function Skills({ onSection }: { readonly onSection: (id: string) => void
         >
           <p>
             Skill sources no longer exist, and these role entries named one omp does not know, so
-            they were removed and the role no longer follows them. List skill names in Role access
-            instead.
+            they were removed and the role no longer follows them. List skill names in Roles, under
+            the role's Access, instead.
           </p>
           <ul aria-label="Dropped skill entries" className="list-disc pl-4">
             {dropped.map((d) => (

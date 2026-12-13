@@ -72,8 +72,9 @@ describe("the settings sections", () => {
     expect(sectionId("Secrets & backup")).toBe("secrets-backup");
   });
 
-  it("reads the old Roles & models id as the Models section", () => {
+  it("reads an old link to Roles & models as Models, and to Role access as Roles", () => {
     expect(currentSectionId("roles-models")).toBe("models");
+    expect(currentSectionId("role-access")).toBe("roles");
     expect(currentSectionId("roles")).toBe("roles");
   });
 

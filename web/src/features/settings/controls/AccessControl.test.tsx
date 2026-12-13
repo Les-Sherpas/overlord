@@ -16,10 +16,10 @@ const mcpRow = (value: string): SettingRow => ({
   id: "sessions.mcp.worker",
   label: "MCP servers of the sessions",
   note: "",
-  section: "Role access",
+  section: "Roles",
   set: ["config", "set"],
   source: "s",
-  tab: "tools",
+  tab: "sessions",
   value,
   visible: true,
 });
@@ -127,13 +127,11 @@ describe("a role's MCP servers", () => {
   });
 });
 
-describe("the summary of every role", () => {
-  const sessionsRow = async () => {
-    const header = await screen.findByRole("rowheader", { name: /^Sessions/u });
-    return within(header.closest("tr") as HTMLElement);
-  };
+describe("the summary of a role's access", () => {
+  const sessionsRow = async () =>
+    within(await screen.findByRole("region", { name: "What its sessions start with" }));
 
-  it("says what each role starts with, against what is installed", async () => {
+  it("says what the role starts with, against what is installed", async () => {
     render(
       withQueries(<RoleAccessSummary project={PROJECT} rows={[mcpRow("exa,gone"), skillsRow]} />),
     );

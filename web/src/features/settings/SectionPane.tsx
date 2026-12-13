@@ -11,7 +11,7 @@ import {
   MIMIC_URL,
   type Part,
   PLUGINS,
-  ROLE_ACCESS,
+  ROLES_SECTION,
   type Shown,
   SKILLS,
 } from "@overlord/core/settings/rows";
@@ -23,8 +23,8 @@ import { MarketplacesPane } from "./MarketplacesPane";
 import { McpServers } from "./McpServers";
 import { MimicCard } from "./MimicCard";
 import { PluginsPane } from "./PluginsPane";
-import { RoleAccessSummary } from "./RoleAccessSummary";
 import { PART_HEADING, ROW_LIST, Row } from "./Row";
+import { type Reveal, RolesPane } from "./roles/RolesPane";
 import { ScheduleRow } from "./ScheduleRow";
 import { Skills } from "./Skills";
 
@@ -148,12 +148,18 @@ export function SectionPane({
   group,
   project,
   onSection,
+  reveal,
 }: {
   readonly group: Group;
   readonly project: string;
   /** Opens another section of the page, by id: a pane's link to the section that manages what it lists. */
   readonly onSection: (id: string) => void;
+  /** The last row a search opened, for a pane that draws rows behind its own tabs (Roles). */
+  readonly reveal: Reveal | null;
 }) {
+  if (group.section === ROLES_SECTION) {
+    return <RolesPane group={group} onSection={onSection} project={project} reveal={reveal} />;
+  }
   return (
     <div className="flex flex-col gap-4">
       {group.note === null ? null : (
@@ -165,12 +171,6 @@ export function SectionPane({
       {group.section === SKILLS ? <Skills onSection={onSection} /> : null}
       {group.section === PLUGINS ? <PluginsPane onSection={onSection} project={project} /> : null}
       {group.section === MARKETPLACES ? <MarketplacesPane project={project} /> : null}
-      {group.section === ROLE_ACCESS ? (
-        <RoleAccessSummary
-          project={project}
-          rows={group.parts.flatMap((p) => p.shown.map((s) => s.row))}
-        />
-      ) : null}
       {group.parts.map((part) => (
         <Fragment key={part.title ?? ""}>
           <PartView part={part} project={project} quietAsk={group.allAsk} />

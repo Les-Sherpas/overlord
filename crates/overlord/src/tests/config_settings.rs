@@ -209,8 +209,7 @@ fn a_rows_tab_is_the_one_its_section_is_grouped_under_each_section_on_exactly_on
             Section::McpLogins,
             Section::Skills,
             Section::Plugins,
-            Section::Marketplaces,
-            Section::RoleAccess
+            Section::Marketplaces
         ]
     );
     assert_eq!(
@@ -941,12 +940,19 @@ fn stored_settings_refuse_anything_but_a_whole_number_at_or_above_their_floor_an
 }
 
 #[test]
-fn the_models_page_holds_every_model_setting_and_roles_the_name_and_the_reviewer_pool() {
+fn roles_hold_each_role_model_models_the_others_and_sessions_the_name_and_the_reviewer_pool() {
     let ws = Ws::new();
     for id in [
         "workspace.model",
         "reviewers.model",
         "orchestrator.model",
+        "sweeper.model",
+        "sessions.mcp.worker",
+        "sessions.skills.lead",
+    ] {
+        assert_eq!((id, ws.row(id).section), (id, Section::Roles));
+    }
+    for id in [
         "footprint.model",
         "watchers.model",
         "navigator.model",
@@ -961,7 +967,7 @@ fn the_models_page_holds_every_model_setting_and_roles_the_name_and_the_reviewer
         "watchers.enabled",
         "watchers.interval",
     ] {
-        assert_eq!((id, ws.row(id).section), (id, Section::Roles));
+        assert_eq!((id, ws.row(id).section), (id, Section::Sessions));
     }
 }
 
@@ -1276,12 +1282,12 @@ fn the_rows_come_in_slot_order_and_a_registered_slot_takes_its_place_with_its_wr
     };
     let order = [
         "workspace.model",
+        "reviewers.model",
         "model.session.Ann",
         "model.session.Bob",
         "model.fallback",
         "anthropic429.mimic",
         "anthropic429.cooldown_minutes",
-        "reviewers.model",
         "footprint.model",
         "watchers.model",
         "navigator.model",
@@ -1313,8 +1319,8 @@ fn the_rows_come_in_slot_order_and_a_registered_slot_takes_its_place_with_its_wr
         "panel.section.roles",
         "panel.interval",
         "chat.internal-notices",
-        "prompt.common",
-        "prompt.merge",
+        "prompt.voice",
+        "prompt.chat-titles",
         "panel.section.progress",
     ];
     let positions: Vec<usize> = order.iter().map(|id| at(id)).collect();
@@ -1341,9 +1347,9 @@ fn the_rows_come_in_slot_order_and_a_registered_slot_takes_its_place_with_its_wr
     assert_eq!(
         sections,
         [
-            Section::Models,
             Section::Roles,
-            Section::RoleAccess,
+            Section::Models,
+            Section::Sessions,
             Section::Schedules,
             Section::Vigie,
             Section::Capacity,

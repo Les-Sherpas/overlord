@@ -8,7 +8,7 @@ import { modelName } from "../models";
 import { capitalise } from "../text";
 import { msOf } from "../time";
 import { word } from "../vocab";
-import { accessRowOf, accessWords, roleTitle } from "./access";
+import { accessWords } from "./access";
 import { editable } from "./control";
 
 type Sealed = NonNullable<SettingRow["sealed"]>;
@@ -203,8 +203,8 @@ export const MARKETPLACES = "Marketplaces";
 /** The sections that hold no row: the page draws each of them itself. */
 const DRAWN_SECTIONS: ReadonlySet<string> = new Set([MCP_SERVERS, SKILLS, PLUGINS, MARKETPLACES]);
 
-/** The section of each role's MCP servers and skills: its rows are chips, and the page summarises them. */
-export const ROLE_ACCESS = "Role access";
+/** The section of what is set per role (its prompt stack, its access, its model): the page draws it role by role. */
+export const ROLES_SECTION = "Roles";
 
 /**
  * A section of a tab: its heading, its parts, a note said once above it, and whether every editable row asks to be
@@ -270,7 +270,7 @@ export function needed(sealed: Sealed): boolean {
 
 /**
  * A section's rows split where they have a natural grouping: secrets by scope, merge rows by repo, terms by kind, and
- * the roles and models by what they set.
+ * the sessions' rows by what they set.
  */
 export function partsOf(
   section: string,
@@ -293,7 +293,7 @@ export function partsOf(
       [null, PROVIDERS],
     );
   }
-  if (section === ROLES) {
+  if (section === SESSIONS) {
     const workspace = word(vocab, "workspace", { sentence: true });
     const reviewers = word(vocab, "reviewer", { many: true, sentence: true });
     return bucket(
@@ -305,23 +305,6 @@ export function partsOf(
       }),
       false,
       [workspace, reviewers],
-    );
-  }
-  if (section === ROLE_ACCESS) {
-    return bucket(
-      rows,
-      (row) => {
-        const found = accessRowOf(row);
-        return {
-          shown: {
-            label: found === null ? row.label : capitalise(accessWords(found.kind).many),
-            row,
-          },
-          title: roleTitle(row.label),
-        };
-      },
-      false,
-      [],
     );
   }
   if (rows.every(isVocab)) {
@@ -380,7 +363,8 @@ const VOCAB_KINDS: readonly (readonly [prefix: string, title: string])[] = [
 ];
 const WORDS = "Words";
 const ROLES = "Roles";
-/** The workspace's own name: the first row of the Roles section. */
+const SESSIONS = "Sessions";
+/** The workspace's own name: the first row of the Sessions section. */
 export const WORKSPACE_NAME = "workspace.name";
 /** The row the Mimic card follows: it shows beside Mimic's address. */
 export const MIMIC_URL = "mimic.url";

@@ -1,10 +1,12 @@
 import type { McpServer, MimicState, Settings, Skill } from "@overlord/api/client/types.gen";
 import type { MarketplacesView } from "@overlord/api/plugins/query";
 import { REFERENCE_VIEW } from "@overlord/api/testing/plugins";
+import { SAMPLE_ASSEMBLY } from "@overlord/api/testing/prompts";
+import { blastOf, PART_TEXTS, PARTS, ROLES } from "@overlord/api/testing/roles";
 import { STORY_SETTINGS } from "@overlord/core/settings/story-fixture";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
-import { expect, fn, screen, waitFor } from "storybook/test";
+import { expect, fn, screen, userEvent, waitFor, within } from "storybook/test";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { SettingsPage } from "./SettingsPage";
 
@@ -207,6 +209,18 @@ const meta = {
       "GET /api/skills": { skills: SKILLS },
       "GET /api/skills/dropped-entries": { entries: [] },
       "GET /api/settings": STORY_SETTINGS,
+      "GET /api/roles": ROLES,
+      "GET /api/parts": { parts: PARTS },
+      "GET /api/role-access": {
+        servers: ["exa", "linear", "slack"],
+        sessions: [],
+        skills: ["research", "lint-fix"],
+      },
+      ...Object.fromEntries(
+        Object.entries(PART_TEXTS).map(([id, text]) => [`GET /api/parts/${id}`, text]),
+      ),
+      "POST /api/parts/common/preview": blastOf("common", "voice"),
+      "GET /api/roles/worker/assembly": SAMPLE_ASSEMBLY,
     },
     docs: { story: { inline: false, height: "48rem" } },
     layout: "fullscreen",
@@ -234,11 +248,49 @@ export const VigieAddress: Story = { args: { section: "vigie" } };
 /** Appearance open: the colour theme (select, import, export, remove), then the cats. */
 export const Appearance: Story = { args: { section: "appearance" } };
 
-/** Models open: the models each role runs on, then the providers' rows (the fallback). */
+/** Models open: the models no role holds, then the providers' rows (the fallback). */
 export const Models: Story = { args: { section: "models" } };
 
-/** Roles open: the workspace's name and the reviewers' pool. */
+/** Sessions open: the workspace's name and the reviewers' pool. */
+export const Sessions: Story = { args: { section: "sessions" } };
+
+/** Roles open: the roles, the main session's parts in reading order. */
 export const Roles: Story = { args: { section: "roles" } };
+
+/** A worker's parts with its own part opened in place: its rules, their origin and examples, its footer. */
+export const RolesWorkerOpen: Story = {
+  args: { section: "roles" },
+  play: async () => {
+    const roles = await screen.findByRole("navigation", { name: "Roles" });
+    await userEvent.click(within(roles).getByRole("button", { name: /^Worker/u }));
+    const parts = await screen.findByRole("list", { name: "Parts a worker reads" });
+    await userEvent.click(within(parts).getByRole("button", { name: /Worker/u }));
+    await screen.findByRole("list", { name: "Rules of Worker" });
+  },
+};
+
+/** An edit of the Common prompt waits for its confirm: the roles, sessions, rules and diff it reaches. */
+export const RolesSharedConfirm: Story = {
+  args: { section: "roles" },
+  play: async () => {
+    const parts = await screen.findByRole("list", { name: "Parts a main session reads" });
+    await userEvent.click(within(parts).getByRole("button", { name: /Common prompt/u }));
+    await userEvent.click(await screen.findByRole("button", { name: "Edit rule voice" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Rule voice: text" }), " Always.");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("dialog", { name: "Change “Common prompt” for 6 roles?" });
+  },
+};
+
+/** A role's Access tab: what its sessions start with, then its two lists. */
+export const RolesAccess: Story = {
+  args: { section: "roles" },
+  play: async () => {
+    const roles = await screen.findByRole("navigation", { name: "Roles" });
+    await userEvent.click(within(roles).getByRole("button", { name: /^Sweeper/u }));
+    await userEvent.click(await screen.findByRole("tab", { name: "Access" }));
+  },
+};
 
 /** A link saved before the split (`?settings=roles-models`) opens Models. */
 export const OldRolesModelsLink: Story = {
@@ -256,7 +308,7 @@ export const ModelsWithMimic: Story = {
   play: async () => {
     const card = await screen.findByRole("region", { name: "Mimic" });
     await waitFor(() => expect(card).toBeVisible());
-    await expect(screen.getByText("Default model")).toBeVisible();
+    await expect(screen.getByText("Fallback model on a provider refusal")).toBeVisible();
   },
 };
 

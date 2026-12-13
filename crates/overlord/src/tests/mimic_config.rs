@@ -208,7 +208,11 @@ fn settings_list_mimics_address_and_key_first_in_the_models_section() {
     let rows =
         crate::config::settings::settings(&f.open_db(), &f.env, crate::tests::api_support::KEY)
             .unwrap();
-    let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    let ids: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.section == crate::config::row::Section::Models)
+        .map(|r| r.id.as_str())
+        .collect();
     assert_eq!(&ids[..2], ["mimic.url", "mimic.key"], "{ids:?}");
 }
 
