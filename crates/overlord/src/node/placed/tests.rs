@@ -10,6 +10,7 @@ use overlord_node_proto::{EventBody, NodeId, SessionEvent};
 use serde_json::{Map, Value, json};
 
 use super::{AfterStop, PlacedSessions};
+use crate::node::offline::{OfflineChoice, ParkReason};
 use crate::rpc::watch::{Queue, WatchFrame};
 
 fn laptop() -> NodeId {
@@ -324,12 +325,40 @@ fn a_session_stopping_is_neither_placed_again_until_its_node_reports_it_stopped(
 }
 
 #[test]
-fn a_revoked_node_s_sessions_are_no_longer_placed() {
+fn a_revoked_node_s_sessions_are_parked_for_good_and_never_placed_again_until_failed() {
     let placed = PlacedSessions::default();
     let other = NodeId("nd_box".to_owned());
     placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
     placed.place("B", &other, "box", "folders/b").unwrap();
-    placed.forget_node(&laptop());
-    assert_eq!(placed.get("A"), None);
-    assert!(placed.get("B").is_some());
+    assert_eq!(placed.park_node(&laptop(), ParkReason::Silent, 5.0), ["A"]);
+    // A revocation turns the silent park into a revoked one; the session keeps its first park time.
+    assert_eq!(placed.park_node(&laptop(), ParkReason::Revoked, 9.0), ["A"]);
+    let parked = placed.get("A").unwrap().parked.unwrap();
+    assert_eq!((parked.reason, parked.since), (ParkReason::Revoked, 5.0));
+    assert_eq!(placed.get("B").unwrap().parked, None);
+    assert_eq!(placed.resume_node(&laptop()), Vec::<String>::new());
+    let refused = placed.place("A", &other, "box", "folders/a").unwrap_err();
+    assert!(refused.message().contains("parked"), "{refused:?}");
+    placed.choose("A", OfflineChoice::Fail).unwrap();
+    placed.place("A", &other, "box", "folders/a").unwrap();
+    let refused = placed.choose("B", OfflineChoice::Wait).unwrap_err();
+    assert!(refused.message().contains("not parked"), "{refused:?}");
+}
+
+#[test]
+fn a_session_failed_on_two_sleeping_nodes_in_turn_is_stopped_on_both() {
+    let placed = PlacedSessions::default();
+    let other = NodeId("nd_box".to_owned());
+    placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
+    placed.park_node(&laptop(), ParkReason::Silent, 5.0);
+    placed.choose("A", OfflineChoice::Fail).unwrap();
+    placed.place("A", &other, "box", "folders/a").unwrap();
+    placed.park_node(&other, ParkReason::Silent, 6.0);
+    placed.choose("A", OfflineChoice::Fail).unwrap();
+    assert_eq!(
+        placed.abandoned(),
+        [("A".to_owned(), other.clone()), ("A".to_owned(), laptop())]
+    );
+    placed.stopped_abandoned("A", &other);
+    assert_eq!(placed.abandoned(), [("A".to_owned(), laptop())]);
 }

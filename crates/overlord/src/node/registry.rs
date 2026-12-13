@@ -130,6 +130,11 @@ pub(super) fn is_live_in(conn: &Connection, node: &NodeId) -> rusqlite::Result<b
         .is_some())
 }
 
+/// Whether a node named `name` is enrolled and not revoked: one that can come online.
+pub fn is_live_name(db: &Db, name: &str) -> Result<bool, Error> {
+    Ok(live_node_named(db.conn(), name)?.is_some_and(|node| node.enrolled_ts.is_some()))
+}
+
 /// Every node, revoked ones included, oldest issue first.
 pub fn list(db: &Db) -> Result<Vec<NodeView>, Error> {
     let mut stmt = db.conn().prepare(

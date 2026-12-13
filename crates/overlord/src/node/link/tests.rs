@@ -210,6 +210,25 @@ async fn another_key_or_a_revoked_node_is_refused_unauthenticated() {
     );
 }
 
+/// A registry the central cannot read is no verdict on the node: its answer is refused `node_unavailable`, which the
+/// node retries, never `unauthenticated`, which stops it for good.
+#[tokio::test]
+async fn a_registry_the_central_cannot_read_refuses_the_node_for_now_not_for_good() {
+    let (central, identity) = central();
+    central
+        .db
+        .lock()
+        .unwrap()
+        .conn()
+        .execute_batch("DROP TABLE node_keys")
+        .unwrap();
+    let (_, first) = NodeEnd::answer(central.connect(), &identity).await;
+    assert!(
+        matches!(&first.body, Body::Error(e) if e.code == ErrorCode::NodeUnavailable),
+        "{first:?}"
+    );
+}
+
 /// `identity` linked, with its hello and a load: online.
 async fn online(central: &Central, identity: &NodeIdentity) -> NodeEnd {
     let (mut node, _) = NodeEnd::answer(central.connect(), identity).await;
@@ -221,7 +240,7 @@ async fn online(central: &Central, identity: &NodeIdentity) -> NodeEnd {
 }
 
 #[tokio::test]
-async fn a_revoked_node_is_cut_and_forgotten_with_its_sessions_and_takes_no_more_work() {
+async fn a_revoked_node_is_cut_its_sessions_parked_for_good_and_takes_no_more_work() {
     let (central, identity) = central();
     let mut node = online(&central, &identity).await;
     central
@@ -235,7 +254,8 @@ async fn a_revoked_node_is_cut_and_forgotten_with_its_sessions_and_takes_no_more
     assert_eq!(node.wire.rx.recv().await, None, "the uplink is cut");
     assert_eq!(central.links.live(), Vec::new());
     assert_eq!(central.links.node_named(LAPTOP), None);
-    assert_eq!(central.links.placed.get("S"), None);
+    let parked = central.links.placed.get("S").unwrap().parked.unwrap();
+    assert_eq!(parked.reason, crate::node::offline::ParkReason::Revoked);
     let refused = central
         .links
         .call(

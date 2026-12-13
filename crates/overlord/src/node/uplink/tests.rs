@@ -401,17 +401,17 @@ async fn the_central_s_frames_are_taken_once_acknowledged_and_handed_on() {
 }
 
 #[tokio::test]
-async fn a_refused_node_backs_off_doubling_up_to_the_cap() {
+async fn a_network_drop_or_another_refusal_backs_off_doubling_up_to_the_cap() {
     let mut node = node();
     let wire = node.centrals.recv().await.unwrap();
     let (mut central, answer) = Central::challenge(wire, &node.pkcs8).await;
-    central.send(Body::Error(overlord_node_proto::ErrorBody {
-        code: ErrorCode::Unauthenticated,
-        of: None,
-        majors: Vec::new(),
-        detail: "revoked".to_owned(),
-    }));
     assert_eq!(answer.node.0, NODE);
+    central.send(Body::Error(overlord_node_proto::ErrorBody {
+        code: ErrorCode::VersionUnsupported,
+        of: None,
+        majors: vec![MAJOR + 1],
+        detail: "the central speaks 2".to_owned(),
+    }));
     // 1 s, then 2 s, then 4 s between attempts.
     for wait in [1, 2, 4] {
         until_sleeping(&node.clock).await;
@@ -423,9 +423,38 @@ async fn a_refused_node_backs_off_doubling_up_to_the_cap() {
         );
         node.clock.advance(Duration::from_millis(1));
         let wire = node.centrals.recv().await.unwrap();
-        // This central offers no challenge and closes: the attempt fails.
+        // This central offers no challenge and closes, as a dropped network does: the attempt fails.
         drop(wire);
     }
+    assert_eq!(node.uplink.sender().refused(), None);
+}
+
+#[tokio::test]
+async fn an_unauthenticated_refusal_stops_the_uplink_for_good() {
+    let mut node = node();
+    let wire = node.centrals.recv().await.unwrap();
+    let (mut central, _) = Central::challenge(wire, &node.pkcs8).await;
+    central.send(Body::Error(overlord_node_proto::ErrorBody {
+        code: ErrorCode::Unauthenticated,
+        of: None,
+        majors: Vec::new(),
+        detail: "no key of an enrolled node signed this challenge".to_owned(),
+    }));
+    assert_eq!(
+        node.uplink.recv().await,
+        None,
+        "the uplink stops: no more frames"
+    );
+    let why = node.uplink.sender().refused().expect("the refusal is kept");
+    assert!(why.contains("unauthenticated"), "{why}");
+    node.clock.advance(Duration::from_secs(3_600));
+    assert!(
+        node.centrals.recv().await.is_none(),
+        "the driver is gone: it never dials again"
+    );
+    let exit = crate::node::run::stopped(Some(why)).unwrap_err();
+    assert!(exit.message().contains("revoked"), "{exit:?}");
+    assert!(crate::node::run::stopped(None).is_ok());
 }
 
 /// The central's end goes silent without a close (no pong, no frame): 30 s after its last word the node drops the

@@ -188,6 +188,7 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "node spawn"
         | "node send"
         | "node stop"
+        | "node choose"
         | "node sessions"
         | "panel-read" => Access::Main,
 

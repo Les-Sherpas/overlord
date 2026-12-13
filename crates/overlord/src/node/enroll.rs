@@ -32,7 +32,7 @@ pub struct EnrollCode {
 
 /// A node's name: a DNS label, as a host name is (`laptop-work-fpwffdbk`): 1 to 63 lowercase letters, digits and
 /// `-`, starting and ending with a letter or digit.
-fn check_name(name: &str) -> Result<(), Error> {
+pub fn check_name(name: &str) -> Result<(), Error> {
     let ok = (1..=63).contains(&name.len())
         && name
             .bytes()

@@ -29,6 +29,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use tokio::sync::{Notify, Semaphore};
 
+use super::offline::ParkReason;
 use super::placed::PlacedSessions;
 use super::wire::Wire;
 use super::{enroll, registry};
@@ -261,15 +262,17 @@ impl Links {
         self.live().into_iter().find(|node| node.name == name)
     }
 
-    /// Forget `node` and cut its connection now, with every session placed on it: it was revoked. Its calls waiting
-    /// for an answer fail `node_unavailable`; its next connection is refused at the challenge, its keys being gone.
+    /// Forget `node` and cut its connection now: it was revoked. Every session placed on it is parked for good
+    /// ([`super::offline`]); its calls waiting for an answer fail `node_unavailable`; its next connection is refused at
+    /// the challenge, its keys being gone.
     pub fn unlink(&self, node: &NodeId) {
         let link = self.nodes().remove(node);
         if let Some(conn) = link.as_ref().and_then(|link| link.conn.as_ref()) {
             conn.closed.notify_one();
         }
         if link.is_some() {
-            self.placed.forget_node(node);
+            self.placed
+                .park_node(node, ParkReason::Revoked, self.clock.now());
             tracing::info!("node {} unlinked: revoked", node.0);
         }
     }
@@ -477,26 +480,49 @@ impl Links {
             );
         }
         let db = db.lock().unwrap_or_else(PoisonError::into_inner);
-        let known = registry::verify(&db, &answer.node, challenge, &answer.signature)
-            .ok()
-            .filter(|ok| *ok)
-            .and_then(|_| registry::node_name(&db, &answer.node).ok().flatten());
-        drop(db);
-        if let Some(name) = known {
-            return Some((answer.node, name));
-        }
-        tracing::warn!(
-            "node {}: its answer to the challenge was refused",
-            answer.node.0
+        let known = registry::verify(&db, &answer.node, challenge, &answer.signature).and_then(
+            |verified| {
+                Ok(if verified {
+                    registry::node_name(&db, &answer.node)?
+                } else {
+                    None
+                })
+            },
         );
-        refuse(
-            answer.node,
-            refusal(
-                ErrorCode::Unauthenticated,
-                None,
-                "no key of an enrolled node signed this challenge: the node is unknown, revoked, or answered with another key",
-            ),
-        )
+        drop(db);
+        match known {
+            Ok(Some(name)) => Some((answer.node, name)),
+            // The node's key could not be read: not a refusal of the node, which the node would take as final.
+            Err(e) => {
+                tracing::warn!(
+                    "node {}: its key could not be checked: {}",
+                    answer.node.0,
+                    e.message()
+                );
+                refuse(
+                    answer.node,
+                    refusal(
+                        ErrorCode::NodeUnavailable,
+                        None,
+                        "the central could not read the node registry now: try again",
+                    ),
+                )
+            }
+            Ok(None) => {
+                tracing::warn!(
+                    "node {}: its answer to the challenge was refused",
+                    answer.node.0
+                );
+                refuse(
+                    answer.node,
+                    refusal(
+                        ErrorCode::Unauthenticated,
+                        None,
+                        "no key of an enrolled node signed this challenge: the node is unknown, revoked, or answered with another key",
+                    ),
+                )
+            }
+        }
     }
 
     /// One message of `node`'s connection `generation`.

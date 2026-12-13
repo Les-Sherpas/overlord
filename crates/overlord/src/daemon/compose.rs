@@ -247,6 +247,10 @@ pub fn parts(rt: &Runtime) -> Parts {
         Box::new(crate::swarm::idle::WakePass::default()),
     );
     parts.passes.set(
+        super::boot::PassName::Nodes,
+        Box::new(crate::node::offline::NodesPass::new(Arc::clone(&rt.nodes))),
+    );
+    parts.passes.set(
         super::boot::PassName::Waits,
         Box::new(crate::swarm::waits::WaitsPass::new(Arc::clone(&exec))),
     );

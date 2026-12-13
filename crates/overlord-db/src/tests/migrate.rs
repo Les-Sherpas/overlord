@@ -3785,3 +3785,54 @@ fn step_89_moves_the_workspaces_edits_with_the_rules_the_shared_parts_took() {
     MIGRATIONS[88](&c).unwrap();
     assert_eq!(prompt_rows(&c), after, "a second run changes nothing");
 }
+
+/// Step 91: `waits.kind` admits `node` (a node of distributed Overlord back online); every wait stays as it was, and a
+/// kind outside the four is still refused.
+#[test]
+fn step_91_lets_a_ticket_wait_on_a_node_and_keeps_every_wait() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..90]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/a', 0, 0);
+         INSERT INTO waits (workspace, slug, session, kind, target, declared_ts, checked_ts, held_ts, evidence, released_ts, woken_ts)
+           VALUES ('/a', 't', 'Ann', 'merged', 'https://github.com/o/r/pull/7', 1, 1.5, 2, 'o/r#7 merged', 3, 4),
+                  ('/a', 't', 'Ann', 'main', '', 1, NULL, NULL, NULL, NULL, NULL);",
+    )
+    .unwrap();
+    let rows = |c: &Connection| -> Vec<String> {
+        c.prepare(
+            "SELECT workspace || ' ' || slug || ' ' || session || ' ' || kind || ' ' || target || ' ' || declared_ts
+                    || ' ' || coalesce(checked_ts, '-') || ' ' || coalesce(held_ts, '-') || ' ' || coalesce(evidence, '-')
+                    || ' ' || coalesce(released_ts, '-') || ' ' || coalesce(woken_ts, '-')
+               FROM waits ORDER BY kind",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    };
+    let before = rows(&c);
+    assert!(
+        c.execute(
+            "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES ('/a', 't', 'Ann', 'node', 'laptop', 5)",
+            [],
+        )
+        .is_err(),
+        "before step 91, no wait on a node"
+    );
+    migrate(&c, &MIGRATIONS[..91]).unwrap();
+    assert_eq!(rows(&c), before);
+    c.execute(
+        "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES ('/a', 't', 'Ann', 'node', 'laptop', 5)",
+        [],
+    )
+    .unwrap();
+    assert!(
+        c.execute(
+            "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES ('/a', 't', 'Ann', 'lead', '', 5)",
+            [],
+        )
+        .is_err()
+    );
+}
