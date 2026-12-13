@@ -1,8 +1,9 @@
 /**
  * Mimic's status line, its pure half: vendored from acme/mimic
- * (`mimic-status.ts` under `crates/proxyd/assets`) at af9d5453 (`Status`, `Part`, `Tint`, `BLUE`, `gauge`, `resetTint`,
- * `countdown`, `parts`), so the usage bar says what Mimic's own line says, word for word. Changed only where this tree's lint
- * asks (no non-null assertion, braces, formatting); change Mimic first, then copy the change here.
+ * (`mimic-status.ts` under `crates/proxyd/assets`) at 7cf55d7 (`Status`, `LastFallback`, `Part`, `Tint`, `BLUE`, `gauge`,
+ * `resetTint`, `countdown`, `fallbackInUse`, `head`, `parts`), so the usage bar says what Mimic's own line says, word for
+ * word. Changed only where this tree's lint asks (no non-null assertion, braces, formatting); change Mimic first, then copy
+ * the change here.
  */
 
 const HOUR_MS = 3_600_000;
@@ -43,12 +44,27 @@ function resetTint(ms: number): Tint {
   return ms < RESET_NEAR_MS ? BLUE : "muted";
 }
 
+/** A request that left the pool, as `/status`'s `fallbackStatus.lastFallback` names it. */
+export type LastFallback = { reasonLabel: string; provider?: string | null | undefined };
+
 /** The fields of proxyd's `/status` this line reads. */
 export type Status = {
   proxyRunning: boolean;
   restoring?: boolean | undefined;
   poolLocked?: boolean | undefined;
   fallbackReady?: boolean | undefined;
+  fallbackStatus?:
+    | {
+        poolLocked?: boolean | undefined;
+        /** Every account is blocked. */
+        allBlocked?: boolean | undefined;
+        /** Why accounts are blocked; `short` is the head's word for each. */
+        reasons: { code: string; label: string; short: string }[];
+        /** The latest request when it fell back, else the latest that did. */
+        lastFallback?: LastFallback | null | undefined;
+      }
+    | null
+    | undefined;
   usage?:
     | {
         pool: {
@@ -96,11 +112,41 @@ export function countdown(ms: number): string {
   return `${Math.floor(hours / 24)}d ${hours % 24}h`;
 }
 
+/** The fallback provider serving requests now, or null. Locked: the last one that served, while a provider is up.
+ * Open: the latest request's, which `lastFallback` is only while no seat is blocked. */
+function fallbackInUse(
+  status: Status,
+  locked: boolean,
+): { provider: string; reasonLabel: string } | null {
+  const diagnostics = status.fallbackStatus;
+  const last = diagnostics?.lastFallback;
+  if (!diagnostics || !last?.provider) {
+    return null;
+  }
+  const serving = locked ? status.fallbackReady : !diagnostics.allBlocked;
+  return serving ? { provider: last.provider, reasonLabel: last.reasonLabel } : null;
+}
+
+/** The head's words: `fallback: <provider>` while one serves, `all seats blocked, fallback available` while one could,
+ * `incompatible` while none can. */
 function head(status: Status): Part {
-  if (status.poolLocked) {
+  const tags = (words: string[]): string => {
+    const unique = [...new Set(words)];
+    return unique.length > 0 ? ` (${unique.join(", ")})` : "";
+  };
+  const locked = Boolean(status.poolLocked || status.fallbackStatus?.poolLocked);
+  const why = locked
+    ? tags((status.fallbackStatus?.reasons ?? []).map((reason) => reason.short))
+    : "";
+  const serving = fallbackInUse(status, locked);
+  if (serving) {
+    const reasons = locked ? why : tags([serving.reasonLabel]);
+    return { text: `fallback: ${serving.provider}${reasons}`, color: "warning" };
+  }
+  if (locked) {
     return status.fallbackReady
-      ? { text: "mimic locked, fallback ready", color: "warning" }
-      : { text: "mimic locked", color: "error" };
+      ? { text: `all seats blocked${why}, fallback available`, color: "warning" }
+      : { text: `incompatible${why}`, color: "error" };
   }
   return { text: "mimic", color: "success" };
 }
