@@ -24,7 +24,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 
 use super::{
     Gathered, Launches, MOVES, MoveDeps, Moved, OnMove, Place, Target, move_session, out_of_turn,
-    replica_path, still_belongs,
+    replica_path, still_belongs, take,
 };
 use crate::node::lease::{self, Holder};
 use crate::node::link::Links;
@@ -749,6 +749,49 @@ async fn a_second_move_of_the_same_session_is_refused_before_anything_stops() {
     move_session(&rig.deps, "S", &Target::Node(LAPTOP.to_owned()))
         .await
         .expect("once the first is over, the next moves it");
+}
+
+#[tokio::test]
+async fn a_move_refused_a_node_transfer_stops_nothing_and_restarts_nothing() {
+    let rig = Rig::new();
+    let laptop = rig.node(LAPTOP).await;
+    let file = rig.node_session(&laptop, LAPTOP).await;
+    let id = rig.id(LAPTOP);
+    let place = Place::Node {
+        id: id.clone(),
+        name: LAPTOP.to_owned(),
+    };
+    // Another move holds this session's transfer, as one does from its first frame to its last.
+    let _held = rig
+        .links
+        .transfer_inbox("S", &id)
+        .expect("the first move registers");
+
+    let refused = take(&rig.deps, "S", &place, REPLICA, &file.to_string_lossy())
+        .await
+        .unwrap_err();
+
+    assert!(
+        refused.message().contains("S is already moving"),
+        "{refused:?}"
+    );
+    // The stop sits after the registration: a move refused the transfer stopped nothing, so `back` is never
+    // reached and no second child is spawned on a transcript the first move is landing on the target.
+    let calls = laptop.rpc.lock().unwrap().calls.clone();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("stop")),
+        "a refused transfer stops nothing: {calls:?}"
+    );
+    let running = rig
+        .links
+        .placed
+        .get("S")
+        .and_then(|p| p.status)
+        .is_some_and(|s| s.running);
+    assert!(
+        running,
+        "the session still runs on the node the first move holds it on"
+    );
 }
 
 impl Rig {
