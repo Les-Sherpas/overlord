@@ -682,7 +682,10 @@ async fn a_node_revoked_while_away_has_its_sessions_parked_for_good_at_the_next_
 fn hello_body() -> HelloBody {
     HelloBody {
         majors: vec![MAJOR],
-        caps: NodeCaps { nodes: 1 },
+        caps: NodeCaps {
+            nodes: 1,
+            session_layer: 1,
+        },
         host: HostFacts {
             os: "macos".to_owned(),
             arch: "aarch64".to_owned(),

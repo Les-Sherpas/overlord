@@ -3786,12 +3786,12 @@ fn step_89_moves_the_workspaces_edits_with_the_rules_the_shared_parts_took() {
     assert_eq!(prompt_rows(&c), after, "a second run changes nothing");
 }
 
-/// Step 90: `waits.kind` admits `node` (a node of distributed Overlord back online); every wait stays as it was, and a
+/// Step 91: `waits.kind` admits `node` (a node of distributed Overlord back online); every wait stays as it was, and a
 /// kind outside the four is still refused.
 #[test]
-fn step_90_lets_a_ticket_wait_on_a_node_and_keeps_every_wait() {
+fn step_91_lets_a_ticket_wait_on_a_node_and_keeps_every_wait() {
     let c = enforcing();
-    migrate(&c, &MIGRATIONS[..89]).unwrap();
+    migrate(&c, &MIGRATIONS[..90]).unwrap();
     c.execute_batch(
         "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/a', 0, 0);
          INSERT INTO waits (workspace, slug, session, kind, target, declared_ts, checked_ts, held_ts, evidence, released_ts, woken_ts)
@@ -3819,9 +3819,9 @@ fn step_90_lets_a_ticket_wait_on_a_node_and_keeps_every_wait() {
             [],
         )
         .is_err(),
-        "before step 90, no wait on a node"
+        "before step 91, no wait on a node"
     );
-    migrate(&c, &MIGRATIONS[..90]).unwrap();
+    migrate(&c, &MIGRATIONS[..91]).unwrap();
     assert_eq!(rows(&c), before);
     c.execute(
         "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES ('/a', 't', 'Ann', 'node', 'laptop', 5)",

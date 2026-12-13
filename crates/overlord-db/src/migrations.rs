@@ -2212,7 +2212,7 @@ const CLIENT_TOKENS_USER: &str = "(
         revoked_ts REAL
     ) WITHOUT ROWID";
 
-/// Step 90's `waits`: a fact is a pull request merged or live, a sha live, the main session's answer, or a node back.
+/// Step 91's `waits`: a fact is a pull request merged or live, a sha live, the main session's answer, or a node back.
 const WAITS_NODE: &str = "(
         workspace TEXT NOT NULL REFERENCES \"workspaces\"(key),
         slug TEXT NOT NULL,
