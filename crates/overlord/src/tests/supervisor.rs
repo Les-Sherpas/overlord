@@ -861,6 +861,11 @@ fn a_ready_is_never_stuck_while_its_review_runs_and_its_verdict_restarts_the_win
     let review = |state: &str, closed: Option<f64>| {
         exec(
             &fx,
+            "DELETE FROM review_requests WHERE workspace=?",
+            &[&KEY],
+        );
+        exec(
+            &fx,
             "INSERT INTO review_requests (workspace, kind, slug, repo, pr, sha, author, seq, state, subject, body,
                                           created_ts, closed_ts)
              VALUES (?, 'merge', 'a', 'o/r', 9, 'abc1234', 'AgentA', 1, ?, '', '', ?, ?)",
