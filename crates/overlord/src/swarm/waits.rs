@@ -11,7 +11,7 @@ use crate::notice::{Notice, OVERLORD, tell};
 use crate::upgrade::release;
 
 use crate::session_files::entry::{IrcMessage, irc_messages_after, irc_traffic};
-use crate::store::sessions::{live_session_file_of, main_name, session_file_of};
+use crate::store::sessions::{live_session_file_of, main_name};
 use crate::store::tickets::record_of;
 use overlord_core::state::iso;
 use overlord_db::Db;
@@ -280,11 +280,17 @@ pub fn main_question_open(file: &std::path::Path, main: &str) -> bool {
 }
 
 /// Refused unless `session`, declaring its own wait on `main`, has a question open with the main session
-/// ([`main_question_open`], read from the session file overlord recorded for it). A wait on main with nothing asked
-/// shows the ticket blocked on the main session while nobody owes it anything.
-pub fn require_main_question(db: &Db, key: &str, session: &str) -> Result<(), Error> {
+/// ([`main_question_open`], read from the file the session runs now: its live pane's, as
+/// [`live_session_file_of`] resolves it). A wait on main with nothing asked shows the ticket blocked on the main
+/// session while nobody owes it anything.
+pub fn require_main_question(
+    db: &Db,
+    key: &str,
+    session: &str,
+    live: &std::collections::BTreeMap<String, String>,
+) -> Result<(), Error> {
     let main = main_name(db, key)?;
-    let asked = session_file_of(db, key, session)?
+    let asked = live_session_file_of(db, key, session, live)?
         .is_some_and(|file| main_question_open(std::path::Path::new(&file), &main));
     if asked {
         return Ok(());
