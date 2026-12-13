@@ -227,6 +227,32 @@ export function chatProfile(
   return profileBeside(name, word(vocab, profile, { sentence: true }));
 }
 
+/**
+ * The profile of a session in the workspace's words, every one named (a worker too), for the explanation a tap opens: the
+ * header's own line (`chatProfile`) leaves out what its name already says. Null for a session with none.
+ */
+export function profileWord(
+  session: Pick<SessionStatus, "main" | "profile">,
+  vocab: Vocab,
+): string | null {
+  if (session.main) {
+    return word(vocab, "main-session", { sentence: true });
+  }
+  return session.profile === null ? null : word(vocab, session.profile, { sentence: true });
+}
+
+/**
+ * What the snapshot holds of why a session is in its state, as sentences: why it stopped or stalled, or, between turns, what
+ * its ticket waits on (the few words, then the sentence they stand for). Empty when the state explains itself.
+ */
+export function whyLines(state: Pick<SessionState, "reason" | "status" | "task">): string[] {
+  if (state.reason !== null) {
+    return [state.reason];
+  }
+  const waiting = state.status === "between" ? state.task?.waiting : undefined;
+  return waiting === undefined ? [] : [waiting.text, waiting.detail].filter((s) => s !== "");
+}
+
 /** A status in words, the workspace's own where the vocabulary has one. */
 export function statusWord(key: BadgeStatus, vocab: Vocab): string {
   switch (key) {

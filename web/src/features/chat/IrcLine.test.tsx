@@ -1,7 +1,16 @@
+import { IrcNamesContext } from "@overlord/core/chat/ircNames";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
 import { EXCERPT_MAX, excerptOf, IrcLine } from "./IrcLine";
+
+/** Ann's chat, as its transcript provides it to every line. */
+const annsChat = ({ children }: { readonly children: ReactNode }) => (
+  <IrcNamesContext.Provider value={{ pids: new Map(), self: "Ann" }}>
+    {children}
+  </IrcNamesContext.Provider>
+);
 
 const LONG = `QUESTION: ${"which queue should the retry go through? ".repeat(20)}`;
 
@@ -57,10 +66,17 @@ describe("an IRC message's line", () => {
     expect(line.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("reads `me → peer` for a message the session sent, so the direction shows at a glance", () => {
-    render(<IrcLine outgoing peer="agent 75372" text="done" />);
-    const line = screen.getByRole("button", { name: "Message from me to agent 75372: done" });
-    expect(line.textContent).toContain("me → agent 75372:");
+  it("names both ends by session in a session's chat, never `me`: `Lead → Ann` in, `Ann → Lead` out", () => {
+    render(<IrcLine peer="Lead" text="TASK fix-login: the redirect loops" />, {
+      wrapper: annsChat,
+    });
+    const incoming = screen.getByRole("button", { name: /^Message from Lead to Ann: TASK/u });
+    expect(incoming.textContent).toContain("Lead → Ann:");
+    render(<IrcLine outgoing peer="Lead" text="DONE fix-login: PR #742" />, { wrapper: annsChat });
+    const outgoing = screen.getByRole("button", {
+      name: "Message from Ann to Lead: DONE fix-login: PR #742",
+    });
+    expect(outgoing.textContent).toContain("Ann → Lead:");
   });
 
   it("opens when the browser's find reaches its hidden body", () => {

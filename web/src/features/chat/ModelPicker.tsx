@@ -28,10 +28,11 @@ function ModelThinkingChip({
       label={`Model: ${live ?? "unknown"}. Thinking: ${level ?? "unknown"}. Change model and thinking (${ALT_NAME}+P)`}
       title={`Change model and thinking level (${ALT}P)`}
     >
-      {/* On touch the chip's room goes to the model's name: the chip's place in the row says what it is. */}
+      {/* On touch the chip's room goes to the model's name: the chip's place in the row says what it is. Under 300px of
+          row the name goes (`ChipValue`), and the glyph comes back, so the chip is never an empty box. */}
       <CpuIcon
         aria-hidden="true"
-        className="size-3.25 shrink-0 text-muted-foreground pointer-coarse:hidden"
+        className="size-3.25 shrink-0 text-muted-foreground pointer-coarse:@min-[300px]:hidden"
       />
       <ChipValue>{live ?? "…"}</ChipValue>
       <span aria-hidden="true" className="text-muted-foreground @max-[430px]:hidden">

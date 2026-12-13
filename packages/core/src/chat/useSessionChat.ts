@@ -7,8 +7,10 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { queuedKeys } from "../brief/noteCitation";
 import { sessionNodes } from "../node/sessionNode";
-import { chatProfile, sessionState } from "../sessions/status";
+import { chatProfile, profileWord, sessionState } from "../sessions/status";
+import { unplacedAsks } from "./answers";
 import { type Citation, type PendingCitation, withCited } from "./cite";
+import { liveEntries } from "./fold";
 import { notReady } from "./notReady";
 import { echoes } from "./outbox";
 import { useComposerPrediction } from "./useComposerPrediction";
@@ -83,17 +85,44 @@ export function useSessionChat(
   const inTranscript = useMemo(() => sent.filter((s) => s.queue === null), [sent]);
   const inQueue = useMemo(() => sent.filter((s) => s.queue !== null), [sent]);
   const words = panel.data?.vocab ?? {};
-  // The process's own facts once read: a turn shows before the next snapshot, a stopped process at once.
+  // The process's own facts once read. A turn shows before the next snapshot when the stream tells it; with the stream down
+  // (before it joins, or while it reconnects) the status's `working` is the process's fact, and the one to follow, so a
+  // session in a turn never reads as waiting.
   const live =
     status.data === undefined || status.error !== null
       ? undefined
-      : { busy: chat.state.busy, running: !stopped };
+      : {
+          busy: chat.connected ? chat.state.busy : status.data?.working === true,
+          running: !stopped,
+        };
   const sessionAsks = useMemo(
     () => (panel.data?.asks ?? NO_ASKS).filter((a) => a.session === session),
     [panel.data?.asks, session],
   );
+  // The main session's asks are the home's to draw (its Brief, its strip); a stopped session answers none. Another
+  // session's chat draws the ones its transcript holds as cards, and the rest here, once the transcript is read so a card
+  // still coming is not taken for lost.
+  const main = status.data?.main === true;
+  const { loaded, state: chatState } = chat;
+  const ownerAsks = useMemo(
+    () =>
+      main || stopped || !loaded
+        ? NO_ASKS
+        : unplacedAsks(sessionAsks, [
+            ...chatState.entries,
+            ...liveEntries(chatState).map((l) => l.entry),
+          ]),
+    [main, stopped, loaded, sessionAsks, chatState],
+  );
+  const state = panel.data === undefined ? null : sessionState(panel.data, session, live);
   return {
     abort: writes.abort,
+    /**
+     * A turn runs, by the state the header shows: the stream's while it is joined, else the process's own `working`. The
+     * composer follows it, so a session in a turn offers steer and stop with the stream down too: both are plain POSTs
+     * (`/prompt`, `/abort`, `/queued/deliver`) that read the agent's own state, not the stream.
+     */
+    busy: state?.status === "working" || chat.state.busy,
     chat,
     citeChannel,
     cited,
@@ -107,6 +136,8 @@ export function useSessionChat(
     inTranscript,
     /** Why the composer cannot send; null when it can. */
     notReady: notReady(session, status.data, status.error),
+    /** The asks of this session its transcript draws no card for: they wait on the owner here. */
+    ownerAsks,
     /** The node the session runs on, from the snapshot; null for a session this machine runs. */
     node: panel.data === undefined ? null : (sessionNodes(panel.data).get(session) ?? null),
     panel: panel.data,
@@ -116,12 +147,15 @@ export function useSessionChat(
       status.data === undefined || status.data === null
         ? null
         : chatProfile(session, status.data, words),
+    /** The session's profile in the workspace's words, every one named: what the status explanation says. */
+    profileName:
+      status.data === undefined || status.data === null ? null : profileWord(status.data, words),
     prompt,
     queued: chat.state.queue.steering.length + chat.state.queue.followUp.length,
     removeQueued: writes.removeQueued,
     resend,
     setCited,
-    state: panel.data === undefined ? null : sessionState(panel.data, session, live),
+    state,
     startNew: writes.startNew,
     /** The session has no running process (known once its status is read). */
     stopped,

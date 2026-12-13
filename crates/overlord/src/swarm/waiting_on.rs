@@ -433,7 +433,7 @@ fn one(
         WaitingKind::Unknown,
         "Waiting on: unknown".to_owned(),
         format!(
-            "Nothing overlord holds explains it: no queue, wait, ask, pin, CI run or merge slot. Ask {session} where it stands."
+            "Overlord can see no reason it waits: no task ahead of it, no question for you, nothing {session} said it waits for, no checks running and no merge in line. Ask {session} where it stands."
         ),
         String::new(),
     ))

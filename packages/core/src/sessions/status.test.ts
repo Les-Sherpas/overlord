@@ -6,6 +6,7 @@ import {
   chatProfile,
   currentTickets,
   profileBeside,
+  profileWord,
   sessionAttention,
   sessionState,
   statusOf,
@@ -13,6 +14,7 @@ import {
   stopReason,
   type TicketFacts,
   ticketFacts,
+  whyLines,
 } from "./status";
 
 const PANEL = snapshotOf(fixture);
@@ -195,5 +197,25 @@ describe("a chat header's profile", () => {
         { ...VOCAB, reviewer: { many: "lookouts", one: "lookout" } },
       ),
     ]).toEqual([null, null, "Lead", "Lookout"]);
+  });
+});
+
+describe("what a session's state tap explains", () => {
+  it("names every profile, a worker's too, and the main session by the workspace's word for it", () => {
+    expect(profileWord({ main: false, profile: "worker" }, VOCAB)).toBe("Worker");
+    expect(profileWord({ main: true, profile: "lead" }, VOCAB)).toBe("Lead");
+    expect(profileWord({ main: false, profile: null }, VOCAB)).toBeNull();
+  });
+
+  it("gives the reason of a stop or stall first, else what a task between turns waits on, else nothing", () => {
+    // What overlordd says the task waits on, word for word: the fixture's, wherever the server's wording goes.
+    const annWaits = fixture.table.subjects.find((s) => s.id === "B")?.waiting;
+    expect(whyLines(sessionState(CY_DOWN, "Cy"))).toEqual(["Its session ended"]);
+    expect(whyLines(sessionState(PANEL, "Ann", { busy: false, running: true }))).toEqual([
+      annWaits?.text,
+      annWaits?.detail,
+    ]);
+    expect(whyLines(sessionState(PANEL, "Ann", { busy: true, running: true }))).toEqual([]);
+    expect(whyLines(sessionState(PANEL, "Cy"))).toEqual([]);
   });
 });

@@ -1,18 +1,20 @@
 import type { PromptBody } from "@overlord/api/client/types.gen";
 import { ComposerContext } from "@overlord/core/chat/cite";
 import { useSessionChat } from "@overlord/core/chat/useSessionChat";
+import { ticketLink } from "@overlord/core/panel/context";
 import { word } from "@overlord/core/vocab";
+import { useRouter } from "@tanstack/react-router";
 import { CircleAlertIcon, ListTreeIcon, ScrollTextIcon, SquareTerminalIcon } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { usePanelActions } from "@/components/panel/actions";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { createPopoverHandle, PopoverTrigger } from "@/components/ui/popover";
 import { Toggle } from "@/components/ui/toggle";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { useReading } from "@/features/reading/reading";
 import { NodeBadge } from "@/features/sessions/NodeBadge";
-import { StatusBadge } from "@/features/sessions/StatusBadge";
 import { PageHeader } from "@/features/shell/PageHeader";
 import { useOpenTerminal } from "@/features/terminal/useOpenTerminal";
 import { Composer } from "./Composer";
@@ -21,8 +23,11 @@ import { useChatDetails } from "./details";
 import { NodeApprovals } from "./NodeApprovalCard";
 import { NotLive } from "./NotLive";
 import { NavigatorToggle } from "./navigator/NavigatorToggle";
+import { OwnerAsks } from "./OwnerAsks";
 import { Queued } from "./Queued";
+import { StateChip } from "./StateChip";
 import { Stopped } from "./Stopped";
+import { TaskLabel, TaskLink } from "./TaskLink";
 import { Transcript } from "./Transcript";
 
 /**
@@ -43,6 +48,7 @@ export function SessionChat({
   const {
     abort,
     asks,
+    busy,
     chat,
     citeChannel,
     cited,
@@ -54,8 +60,10 @@ export function SessionChat({
     inTranscript,
     node,
     notReady,
+    ownerAsks,
     panel,
     profile,
+    profileName,
     prediction,
     prompt,
     queued,
@@ -105,71 +113,127 @@ export function SessionChat({
       ) : undefined,
     [phone, details, setDetails, project, session],
   );
+  // The state's popover, opened by the chip and, on a phone, by the title block too.
+  const whyHandle = useMemo(() => createPopoverHandle<unknown>(), []);
+  const isMain = session === dock?.main;
+  const router = useRouter();
+  // A session on a task: the task is one tap away, a link in the head and the way back on a phone.
+  const task = isMain ? null : (state?.task ?? null);
+  const notLive = chat.loaded && !chat.connected && !chat.unrecorded && !stopped;
   // On a phone the home's head names the main session as its tab does, by the vocabulary's word: a generated name cut
   // to a few letters would leave the owner unsure whom they write to. The box's placeholder still names it.
+  // Another session's name takes up to two lines there, broken at its hyphens, and a session on a task names it under
+  // them: three lines of 47px fit the 56px bar, and the whole block is one 44px-plus tap that explains the state, as
+  // the chip does (the task is a link there, a 44px row, and the chevron before the block goes back to it).
+  const name = phone ? (
+    <span className="line-clamp-2 break-words whitespace-normal">{session}</span>
+  ) : (
+    session
+  );
   const title =
-    phone && session === dock?.main ? word(words, "main-session", { sentence: true }) : session;
+    phone && isMain ? (
+      word(words, "main-session", { sentence: true })
+    ) : phone && task !== null ? (
+      <PopoverTrigger
+        className="flex min-h-11 w-full min-w-0 flex-col items-start justify-center rounded-md text-left leading-tight outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        handle={whyHandle}
+      >
+        {name}
+        <span className="flex w-full min-w-0 gap-1 text-xs font-normal text-muted-foreground">
+          <TaskLabel task={task} />
+        </span>
+      </PopoverTrigger>
+    ) : (
+      name
+    );
   return (
     // `reading`: the chat's text, measure and paper, set by Settings → Reading (`index.css`).
     <div className="reading flex h-full min-w-0 flex-col gap-3">
       <PageHeader
+        {...(phone && task !== null
+          ? {
+              back: {
+                label: `Back to ${word(words, "ticket")} ${task.title}`,
+                onBack: () => void router.navigate(ticketLink(task.slug, project)),
+              },
+            }
+          : {})}
+        // On a phone the toolbar is the state's one chip: the title takes the rest of the line.
+        compactToolbar
         title={title}
         toolbar={
           // The header's one line: the session's state on the left, the chat's own facts and Details on the right.
-          <div className="flex min-w-0 items-center gap-x-3 text-xs text-muted-foreground">
+          <div className="flex min-w-0 md:@container items-center gap-x-3 text-xs text-muted-foreground">
             {/* Announced as it changes: a screen reader hears the turn start and end. */}
             <span className="inline-flex shrink-0" role="status">
-              {state === null ? null : <StatusBadge status={state.status} vocab={words} wordy />}
+              {state === null ? null : (
+                <StateChip
+                  handle={whyHandle}
+                  notLive={notLive}
+                  node={node}
+                  profile={profileName}
+                  project={project}
+                  state={state}
+                  vocab={words}
+                  waitsOnYou={ownerAsks.length > 0}
+                />
+              )}
             </span>
             {profile === null ? null : <span className="shrink-0 max-lg:hidden">{profile}</span>}
-            {node === null ? null : <NodeBadge className="max-w-48" node={node} />}
+            {phone || task === null ? null : (
+              <TaskLink
+                className="shrink text-xs @max-[40rem]:hidden"
+                project={project}
+                task={task}
+              />
+            )}
+            {phone || node === null ? null : <NodeBadge className="max-w-48" node={node} />}
             {state === null || state.reason === null ? null : (
               <span className="min-w-0 truncate max-md:hidden" title={state.reason}>
                 {state.reason}
               </span>
             )}
-            <span className="ml-auto flex shrink-0 items-center gap-x-3">
-              {queued > 0 ? <span className="tabular-nums">{queued} queued</span> : null}
-              {!chat.loaded || chat.connected || chat.unrecorded || stopped ? null : <NotLive />}
-              {phone ? null : (
-                <>
-                  <NavigatorToggle />
+            {/* A phone's head has room for the state alone: a queue shows over the box, a lost stream on the chip. */}
+            {phone ? null : (
+              <span className="ml-auto flex shrink-0 items-center gap-x-3">
+                {queued > 0 ? <span className="tabular-nums">{queued} queued</span> : null}
+                {notLive ? <NotLive /> : null}
+                <NavigatorToggle />
+                <Button
+                  aria-label="Open a terminal"
+                  className="text-muted-foreground"
+                  onClick={() => void openTerminal(session === dock?.main ? {} : { session })}
+                  size="header"
+                  variant="outline"
+                >
+                  <SquareTerminalIcon aria-hidden="true" />
+                  Terminal
+                </Button>
+                {dock === null ? null : (
                   <Button
-                    aria-label="Open a terminal"
+                    aria-label={`Open ${session}'s system prompt`}
                     className="text-muted-foreground"
-                    onClick={() => void openTerminal(session === dock?.main ? {} : { session })}
-                    size="header"
+                    onClick={() => dock.prompts.open(session)}
+                    size="icon-header"
+                    title="System prompt"
                     variant="outline"
                   >
-                    <SquareTerminalIcon aria-hidden="true" />
-                    Terminal
+                    <ScrollTextIcon aria-hidden="true" />
                   </Button>
-                  {dock === null ? null : (
-                    <Button
-                      aria-label={`Open ${session}'s system prompt`}
-                      className="text-muted-foreground"
-                      onClick={() => dock.prompts.open(session)}
-                      size="icon-header"
-                      title="System prompt"
-                      variant="outline"
-                    >
-                      <ScrollTextIcon aria-hidden="true" />
-                    </Button>
-                  )}
-                  <Toggle
-                    aria-label="Details"
-                    className="text-muted-foreground"
-                    onPressedChange={setDetails}
-                    pressed={details}
-                    size="header"
-                    variant="outline"
-                  >
-                    <ListTreeIcon aria-hidden="true" />
-                    Details
-                  </Toggle>
-                </>
-              )}
-            </span>
+                )}
+                <Toggle
+                  aria-label="Details"
+                  className="text-muted-foreground"
+                  onPressedChange={setDetails}
+                  pressed={details}
+                  size="header"
+                  variant="outline"
+                >
+                  <ListTreeIcon aria-hidden="true" />
+                  Details
+                </Toggle>
+              </span>
+            )}
           </div>
         }
       />
@@ -195,7 +259,9 @@ export function SessionChat({
           empty={
             stopped
               ? `${session} isn't running, so it takes no message for now.`
-              : `Write to ${session} below to start the conversation.`
+              : isMain
+                ? `Write to ${session} below to start the conversation.`
+                : `Its work comes from the ${word(words, "main-session")}; a message you write below goes straight to ${session}.`
           }
           dismiss={dismiss}
           loading={!chat.loaded}
@@ -207,6 +273,9 @@ export function SessionChat({
         />
         {/* Below the log: past the navigator's column, which runs down beside them (`--nav-reserve`, set by the navigator). */}
         <div className="flex min-w-0 flex-col gap-3 ps-(--nav-reserve,0px)">
+          {isMain || panel === undefined ? null : (
+            <OwnerAsks all={panel.asks} asks={ownerAsks} project={project} vocab={words} />
+          )}
           {needs}
           <NodeApprovals session={session} />
           <Queued
@@ -222,7 +291,7 @@ export function SessionChat({
             key={session}
             abort={abort}
             session={session}
-            busy={chat.state.busy}
+            busy={busy}
             chat={chat.state}
             cited={cited}
             compact={compact}

@@ -99,6 +99,14 @@ pub struct ToolCall {
     pub name: String,
 }
 
+/// A message a session sent another agent over omp's IRC: a `write` to `agent://<pid>`, with the words it sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct IrcSent {
+    /// The omp child the message went to; a session holds it while it runs (`pid` of its summary).
+    pub pid: u32,
+    pub text: String,
+}
+
 /// One entry of the conversation. Its fields are declared in the order the web reads them in, so the JSON keys come
 /// out in that order too.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -131,6 +139,11 @@ pub struct TranscriptEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub from: Option<String>,
+    /// The message a [`Role::Tool`] entry's `write` call sent over IRC, with its recipient's pid: the tool line keeps
+    /// only the address, so the words ride here, typed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub sent: Option<IrcSent>,
     pub text: String,
     /// The skill a user's `/skill:<name> <args>` invoked; its `text` is the `<args>` typed.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -333,6 +346,27 @@ pub fn decode_cursor(text: &str) -> Option<EntryCursor> {
             entry => Some(percent_decode_str(entry).decode_utf8().ok()?.into_owned()),
         },
         held,
+    })
+}
+
+/// The message of a `write` to `agent://<pid>`, omp's IRC: the pid its `path` addresses and the words of its `content`;
+/// `None` for any other call, a subagent's address (`agent://<pid>/<id>`) or an empty message.
+fn irc_sent(name: &str, args: Option<&Map<String, Value>>) -> Option<IrcSent> {
+    if name != "write" {
+        return None;
+    }
+    let args = args?;
+    let pid = args.get("path")?.as_str()?.strip_prefix("agent://")?;
+    if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let text = args.get("content")?.as_str()?;
+    if js_trim(text).is_empty() {
+        return None;
+    }
+    Some(IrcSent {
+        pid: pid.parse().ok()?,
+        text: text.to_owned(),
     })
 }
 
@@ -559,6 +593,7 @@ impl Base {
             skill: None,
             steering: false,
             from: None,
+            sent: None,
         }
     }
 }
@@ -657,9 +692,12 @@ fn assistant_entries(m: &Entry, base: &Base) -> Vec<TranscriptEntry> {
     // One line per tool call other than a shown ask or ticket card, a server tool's call (its input read as a call's
     // arguments) and its web search result.
     for b in &blocks {
+        let mut sent = None;
         let line = match b.get("type").and_then(Value::as_str) {
             Some("toolCall") if shown_of(b, base).is_none() => {
-                tool_line(string_of(b, "name"), args_of(b).as_ref())
+                let args = args_of(b);
+                sent = irc_sent(string_of(b, "name"), args.as_ref());
+                tool_line(string_of(b, "name"), args.as_ref())
             }
             Some(SERVER_TOOL_USE) => tool_line(
                 string_of(b, "name"),
@@ -674,6 +712,7 @@ fn assistant_entries(m: &Entry, base: &Base) -> Vec<TranscriptEntry> {
         if let Some(line) = line {
             let mut e = base.entry(Role::Tool, line);
             e.call = Some(call(string_of(b, "id"), string_of(b, "name")));
+            e.sent = sent;
             out.push(e);
         }
     }
@@ -786,6 +825,7 @@ pub fn entries_of(read: &ReadEntry, blobs: &Path, internal: bool) -> Vec<Transcr
                         skill: None,
                         steering: false,
                         from: None,
+                        sent: None,
                     }]
                 }
                 _ => Vec::new(),
@@ -1036,6 +1076,49 @@ mod tests {
             .unwrap()
             .clone(),
             after: Cursor::default(),
+        }
+    }
+
+    fn write_call(path: &str, content: &Value) -> Vec<serde_json::Value> {
+        let m = json!({
+            "role": "assistant",
+            "content": [{
+                "type": "toolCall",
+                "id": "call_1",
+                "name": "write",
+                "arguments": { "path": path, "content": content },
+            }],
+            "timestamp": 1_796_480_255_203_u64,
+        });
+        message_entries(m.as_object().unwrap(), Some("e1"), None, Path::new("/"))
+            .iter()
+            .map(|e| serde_json::to_value(e).unwrap())
+            .collect()
+    }
+
+    /// A report to the lead is a `write` to `agent://<pid>`: its tool line keeps the address only, so the words and the
+    /// recipient ride on the entry as typed fields.
+    #[test]
+    fn a_write_to_an_agent_carries_its_words_and_recipient() {
+        let entries = write_call("agent://4242", &json!("Done: the login redirect is fixed."));
+        assert_eq!(entries[0]["text"], "write: agent://4242");
+        assert_eq!(
+            entries[0]["sent"],
+            json!({ "pid": 4242, "text": "Done: the login redirect is fixed." })
+        );
+    }
+
+    #[test]
+    fn only_a_write_to_a_running_agents_own_address_with_words_is_a_message() {
+        for (path, content) in [
+            ("agent://4242/sub", json!("hi")),
+            ("agent://x", json!("hi")),
+            ("src/a.ts", json!("hi")),
+            ("agent://4242", json!("  \n")),
+            ("agent://4242", json!(null)),
+        ] {
+            let entries = write_call(path, &content);
+            assert_eq!(entries[0].get("sent"), None, "{path}");
         }
     }
 

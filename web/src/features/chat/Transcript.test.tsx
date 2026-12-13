@@ -1,4 +1,5 @@
 import type { TranscriptEntry } from "@overlord/api/events";
+import { serve } from "@overlord/api/testing/fakeOverlordd";
 import { initial } from "@overlord/core/chat/fold";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -11,10 +12,36 @@ import {
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { replyAbove, Transcript } from "./Transcript";
 
 const SESSION = "SpongyTesla";
+
+/** The workspace's sessions: Lead's omp answers `agent://75372`. */
+beforeEach(() => {
+  serve({
+    "GET /api/sessions": () => [
+      {
+        main: true,
+        pid: 75_372,
+        profile: "lead",
+        running: true,
+        session: "Lead",
+        ticket: null,
+        working: false,
+      },
+      {
+        main: false,
+        pid: 80_111,
+        profile: "worker",
+        running: true,
+        session: SESSION,
+        ticket: "fix",
+        working: false,
+      },
+    ],
+  });
+});
 const AT = Date.UTC(2026, 11, 1, 9, 30);
 
 function entry(over: Partial<TranscriptEntry> & Pick<TranscriptEntry, "role" | "text">) {
@@ -33,7 +60,7 @@ const ENTRIES: TranscriptEntry[] = [
   entry({ at: AT + 90_000, role: "assistant", text: "Approved." }),
 ];
 
-async function renderTranscript(): Promise<HTMLElement> {
+async function renderTranscript(entries: TranscriptEntry[] = ENTRIES): Promise<HTMLElement> {
   const root = createRootRoute();
   const page = createRoute({
     component: () => (
@@ -49,7 +76,7 @@ async function renderTranscript(): Promise<HTMLElement> {
         resend={() => undefined}
         sends={0}
         sent={[]}
-        state={initial(ENTRIES)}
+        state={initial(entries)}
       />
     ),
     getParentRoute: () => root,
@@ -132,6 +159,37 @@ function Details() {
     </>
   );
 }
+
+describe("a session's IRC lines", () => {
+  it("name both ends by session, and a recipient's pid by the session that holds it, never `me` or a number", async () => {
+    const log = await renderTranscript([
+      entry({ at: AT, from: "Lead", role: "irc", text: "TASK fix: the login loops" }),
+      entry({
+        at: AT + 1_000,
+        call: { id: "w1", name: "write" },
+        role: "tool",
+        sent: { pid: 75372, text: "Done: the login redirect is fixed." },
+        text: "write: agent://75372",
+      }),
+      entry({
+        at: AT + 2_000,
+        call: { id: "w1", name: "write" },
+        role: "result",
+        text: "delivered",
+      }),
+    ]);
+    expect(
+      await within(log).findByRole("button", { name: /^Message from Lead to SpongyTesla: TASK/u }),
+    ).toBeDefined();
+    await userEvent.setup().click(within(log).getByRole("button", { name: /Messaged Lead/u }));
+    expect(
+      await within(log).findByRole("button", {
+        name: "Message from SpongyTesla to Lead: Done: the login redirect is fixed.",
+      }),
+    ).toBeDefined();
+    expect(log.textContent).not.toMatch(/75372|\bme\b|write/u);
+  });
+});
 
 describe("the groups of thinking and calls", () => {
   it("stay open as the user opened them, until flipping Details forgets their choice", async () => {

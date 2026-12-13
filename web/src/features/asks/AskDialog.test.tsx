@@ -367,6 +367,18 @@ describe("a group's Other", () => {
     expect(other.checked).toBe(false);
     expect(screen.getByRole<HTMLInputElement>("radio", { name: "Redis" }).checked).toBe(true);
   });
+
+  it("is a radio in a label of its own, so the room round the box checks it under a finger", async () => {
+    const user = userEvent.setup();
+    ask(STORE, { call: "call-1", id: 31 });
+    const other = screen.getByRole<HTMLInputElement>("radio", { name: "Other" });
+    const label = other.closest("label");
+    // Its own label: the one the listed options wrap is a different element, and the text field is not inside it.
+    expect(label?.querySelector("input[type=text], input:not([type])")).toBeNull();
+    await user.click(label as HTMLElement);
+    expect(other.checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "SQLite" }).checked).toBe(false);
+  });
 });
 
 /** Ask `id`, titled "Ask <id>", its one field labelled `label`. */

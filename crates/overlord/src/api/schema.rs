@@ -1019,6 +1019,9 @@ pub struct SessionSummariesItem {
     pub working: Option<bool>,
     #[schema(required = true)]
     pub ticket: Option<String>,
+    /// Its omp child's pid while the child runs (the `agent://<pid>` other sessions message it at); null once it is gone.
+    #[schema(required = true)]
+    pub pid: Option<u32>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

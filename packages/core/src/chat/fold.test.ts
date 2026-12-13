@@ -547,9 +547,39 @@ describe("groupRows", () => {
         { count: 1, name: "read" },
       ],
     });
-    expect(group === undefined ? null : groupLabel(group)).toBe(
+    expect(group === undefined ? null : groupLabel(group, (pid) => `agent ${pid}`)).toBe(
       "Thought · 3 tool calls (bash ×2, read)",
     );
+  });
+
+  it("names a message to another agent by its recipient, not as a `write` call", () => {
+    const report = entry({
+      call: { id: "c1", name: "write" },
+      key: KEY,
+      role: "tool",
+      sent: { pid: 75372, text: "Done." },
+      text: "write: agent://75372",
+    });
+    const [group] = groups(
+      groupRows(
+        drawnRows(
+          initial([
+            report,
+            tool(KEY, "c2", "write"),
+            { ...report, call: { id: "c3", name: "write" } },
+            entry({ call: { id: "c3", name: "write" }, error: true, key: "k3", role: "result" }),
+          ]),
+        ),
+        false,
+      ),
+    );
+    expect(group).toMatchObject({
+      messaged: [{ count: 1, pid: 75372 }],
+      tools: [{ count: 2, name: "write" }],
+    });
+    expect(
+      group === undefined ? null : groupLabel(group, (pid) => (pid === 75372 ? "Lead" : "?")),
+    ).toBe("Messaged Lead · 2 tool calls (write ×2)");
   });
 
   it("marks live only the tail group of a busy turn", () => {

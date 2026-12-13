@@ -1,4 +1,5 @@
 import type { ToolGroup } from "@overlord/core/chat/fold";
+import { IrcNamesContext } from "@overlord/core/chat/ircNames";
 import { OpenRowsContext, openRows } from "@overlord/core/chat/openRows";
 import { render, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -27,6 +28,7 @@ const GROUP: ToolGroup = {
   key: "g1",
   kind: "group",
   live: false,
+  messaged: [],
   rows: ROWS,
   thoughts: 2,
   to: AT + 2_000,
@@ -82,6 +84,18 @@ describe("a folded group of thinking and tool calls", () => {
   it("leads with what it did when it has no time to give, never a bare Worked", () => {
     expect(line({ to: AT + 400 }).textContent).toMatch(/^Thought/u);
     expect(line({ from: null, to: null }).textContent).not.toMatch(/Worked/u);
+  });
+
+  it("names the agent it messaged, by the session its pid is, not a `write` call", () => {
+    const { container } = render(
+      <IrcNamesContext.Provider value={{ pids: new Map([[75372, "Lead"]]), self: "Ann" }}>
+        <Group group={{ ...GROUP, calls: 1, messaged: [{ count: 1, pid: 75372 }], thoughts: 0 }} />
+      </IrcNamesContext.Provider>,
+    );
+    expect(within(container).getByRole("button").textContent).toMatch(
+      /Worked for 2s.*Messaged Lead/u,
+    );
+    expect(container.textContent).not.toMatch(/write/u);
   });
 
   it("draws its rows only while open, and opens and folds on a click under its own key", async () => {

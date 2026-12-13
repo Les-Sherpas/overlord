@@ -36,6 +36,12 @@ pub fn working_of(status: Option<&SessionStatus>) -> Option<bool> {
     status.settled.map(|settled| !(settled || status.asking))
 }
 
+/// The pid of the session's omp child while it runs: the `agent://<pid>` other sessions message it at. `None` once the
+/// child is gone, whose last pid the host keeps but another process may hold by now.
+pub fn pid_of(status: Option<&SessionStatus>) -> Option<u32> {
+    status.filter(|s| s.running).and_then(|s| s.pid)
+}
+
 /// How much of the model's context window a session fills, as its host reports it.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 #[schema(as = Context)]
@@ -177,6 +183,7 @@ pub async fn session_summaries(
                 ticket,
                 running: status.is_some_and(|s| s.running),
                 working: working_of(status),
+                pid: pid_of(status),
             })
         })
         .collect::<Result<_, _>>()
@@ -231,6 +238,22 @@ mod tests {
 
     fn live(pairs: &[(&str, Option<usize>)]) -> BTreeMap<String, Option<usize>> {
         pairs.iter().map(|(s, n)| ((*s).to_owned(), *n)).collect()
+    }
+
+    fn status(running: bool, pid: Option<u32>) -> SessionStatus {
+        SessionStatus {
+            running,
+            pid,
+            ..SessionStatus::not_running(None)
+        }
+    }
+
+    #[test]
+    fn a_session_s_pid_is_its_running_child_s_and_none_once_the_child_is_gone() {
+        assert_eq!(pid_of(Some(&status(true, Some(75372)))), Some(75372));
+        assert_eq!(pid_of(Some(&status(false, Some(75372)))), None);
+        assert_eq!(pid_of(Some(&status(true, None))), None);
+        assert_eq!(pid_of(None), None);
     }
 
     #[test]

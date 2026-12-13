@@ -20,4 +20,9 @@ describe("a status badge", () => {
     render(<StatusBadge status="idle" vocab={VOCAB} />);
     expect(screen.getByTitle("Idle").textContent).toBe("Idle");
   });
+
+  it("carries no tooltip where a tap explains it, its word still read", () => {
+    render(<StatusBadge explained narrow status="between" vocab={VOCAB} />);
+    expect(screen.getByText("Waiting").closest("[title]")).toBeNull();
+  });
 });

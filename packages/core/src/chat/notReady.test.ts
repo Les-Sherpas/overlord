@@ -17,7 +17,7 @@ const running: SessionStatus = {
 };
 
 describe("notReady", () => {
-  const stopped = "Ann stopped, so nothing can be sent. You can still write a draft.";
+  const stopped = "Draft only: it isn't running.";
   it.each([
     { name: "a status still loading", args: { status: undefined }, said: "Reading Ann's status…" },
     { name: "a session with no process", args: { status: null }, said: stopped },

@@ -14,6 +14,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { FakeEventSource } from "@/test/fakeEventSource";
+import { stubMatchMedia } from "@/test/matchMedia";
 import { SessionChat } from "./SessionChat";
 
 const PROJECT = "/test/workspace";
@@ -57,6 +58,7 @@ beforeEach(() => {
   calls = serve({
     "POST /api/sessions/:id/composer-prediction": () => ({ choices: heldOffer, supported: true }),
     "POST /api/sessions/:id/prompt": (received) => onPrompt(received),
+    "GET /api/sessions": () => [],
     "GET /api/sessions/:id/commands": () => ({ commands: [] }),
     "GET /api/sessions/:id/files": () => ({ files: [] }),
     "GET /api/sessions/:id/status": ({ params }) => ({ ...running, session: params.id }),
@@ -137,6 +139,7 @@ afterEach(() => {
   Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
   document.getSelection()?.removeAllRanges();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 async function messageBox(): Promise<HTMLTextAreaElement> {
@@ -361,32 +364,47 @@ describe("SessionChat", () => {
 });
 
 describe("a node session's chat", () => {
+  const onNode = () => ({
+    ...fixture,
+    status: {
+      ...fixture.status,
+      sessions: fixture.status.sessions.map((s) =>
+        s.name === "Ann"
+          ? {
+              ...s,
+              node: {
+                load_at: "2027-01-15T08:00:08Z",
+                load_average: 0.42,
+                name: "laptop-work",
+                online: false,
+                parked: "silent",
+                parked_since: "2027-01-15T08:00:10Z",
+              },
+            }
+          : s,
+      ),
+    },
+  });
+
   it("names its node in the head, node asleep while its node is silent; another session's chat names none", async () => {
-    snapshot = {
-      ...fixture,
-      status: {
-        ...fixture.status,
-        sessions: fixture.status.sessions.map((s) =>
-          s.name === "Ann"
-            ? {
-                ...s,
-                node: {
-                  load_at: "2027-01-15T08:00:08Z",
-                  load_average: 0.42,
-                  name: "laptop-work",
-                  online: false,
-                  parked: "silent",
-                  parked_since: "2027-01-15T08:00:10Z",
-                },
-              }
-            : s,
-        ),
-      },
-    };
+    snapshot = onNode();
     renderChat();
     const badge = (await screen.findByText("laptop-work")).closest("[data-slot=node-badge]");
     expect(badge?.textContent).toBe("Runs on node laptop-worknode asleep");
     await userEvent.click(screen.getByRole("button", { name: "Go to Bob" }));
     await waitFor(() => expect(document.querySelector("[data-slot=node-badge]")).toBeNull());
+  });
+
+  it("on a phone, where the head holds the state's chip alone, names its node in the chip's explanation", async () => {
+    stubMatchMedia(true);
+    snapshot = onNode();
+    renderChat();
+    // The fixture holds an ask of Ann's: the chip says so.
+    const chip = await screen.findByRole("button", { name: /^Waits on you/u });
+    expect(document.querySelector("[data-slot=node-badge]")).toBeNull();
+    await userEvent.click(chip);
+    const line = await screen.findByText(/laptop-work/u);
+    expect(line.closest("[data-slot=popover-content]")).not.toBeNull();
+    expect(line.closest("[data-slot=ticket-node]")?.textContent).toMatch(/asleep/u);
   });
 });

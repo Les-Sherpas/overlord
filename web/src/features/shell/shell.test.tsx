@@ -81,8 +81,24 @@ beforeEach(() => {
   calls = serve({
     "GET /api/sessions/:id/status": notFound,
     "GET /api/sessions": () => [
-      { main: true, profile: "lead", session: "Ada", running: true, ticket: null, working: true },
-      { main: false, profile: "worker", session: "w1", running: true, ticket: "B", working: false },
+      {
+        main: true,
+        profile: "lead",
+        session: "Ada",
+        running: true,
+        ticket: null,
+        working: true,
+        pid: null,
+      },
+      {
+        main: false,
+        profile: "worker",
+        session: "w1",
+        running: true,
+        ticket: "B",
+        working: false,
+        pid: null,
+      },
     ],
     // Bob's pane is gone: the one session that needs attention.
     "GET /api/snapshot": () =>
@@ -605,14 +621,14 @@ describe("the signed-in shell", () => {
     }
   });
 
-  it("on a phone, another session's chat lights the Sessions tab", async () => {
+  it("on a phone, another session's chat lights the Sessions tab, current as the place it holds, not the page", async () => {
     stubMatchMedia(true);
     workspaces = [{ key: "/test/workspace", name: "Test" }];
     renderShell("/test/workspace", "/sessions/w1");
     const tabs = await screen.findByRole("navigation", { name: "Sections" });
     const sessions = await within(tabs).findByRole("link", { name: /^Tasks/u });
     await waitFor(() => expect(sessions.hasAttribute("data-active")).toBe(true));
-    expect(sessions.getAttribute("aria-current")).toBe(null);
+    expect(sessions.getAttribute("aria-current")).toBe("true");
   });
 
   it("says no workspace exists for an unknown project, lists the others and links the setup", async () => {

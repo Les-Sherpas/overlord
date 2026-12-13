@@ -17,7 +17,7 @@ export function notReady(
     return `Reading ${session}'s status…`;
   }
   if (status === null || !status.running) {
-    return `${session} stopped, so nothing can be sent. You can still write a draft.`;
+    return "Draft only: it isn't running.";
   }
   return status.ready ? null : `${session} is starting; it takes messages once it is ready.`;
 }

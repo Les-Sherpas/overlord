@@ -12,6 +12,7 @@ const meta = {
     line: "bash: bun test ./test",
     result: " 2470 pass\n 0 fail\nRan 2470 tests across 210 files.",
     run: undefined,
+    sent: null,
   },
   component: ToolCall,
   decorators: [

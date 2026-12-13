@@ -1,9 +1,7 @@
+import { IrcNamesContext } from "@overlord/core/chat/ircNames";
 import { ArrowDownLeftIcon, ArrowUpRightIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, use } from "react";
 import { EVENT_PROSE, EventLine } from "./EventLine";
-
-/** The words the chat calls the session it draws, as the recipient of an incoming message and the sender of an outgoing. */
-const ME = "me";
 
 /** The longest excerpt kept, in characters; the line's width cuts it again with an ellipsis when it is narrower. */
 export const EXCERPT_MAX = 160;
@@ -21,8 +19,9 @@ export function excerptOf(text: string): string {
 }
 
 /**
- * An IRC message between agents as one event line, `peer → me: excerpt` when it came in and `me → peer: excerpt` when
- * the session sent it, the words in full below it once the line is opened. `time` is drawn in the time column.
+ * An IRC message between agents as one event line, `peer → Ann: excerpt` when it came in and `Ann → peer: excerpt` when
+ * the session sent it: both ends by name, the chat's own session the one its chat (`IrcNamesContext`) says, never "me",
+ * which a reader takes for themself. The words in full below it once the line is opened; `time` in the time column.
  */
 export function IrcLine({
   className,
@@ -39,8 +38,9 @@ export function IrcLine({
   readonly text: string;
   readonly time?: ReactNode | undefined;
 }) {
-  const from = outgoing ? ME : peer;
-  const to = outgoing ? peer : ME;
+  const { self } = use(IrcNamesContext);
+  const from = outgoing ? self : peer;
+  const to = outgoing ? peer : self;
   const Arrow = outgoing ? ArrowUpRightIcon : ArrowDownLeftIcon;
   const excerpt = excerptOf(text);
   return (

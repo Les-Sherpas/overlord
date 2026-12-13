@@ -61,10 +61,10 @@ beforeEach(() => {
 function renderStrip() {
   const root = createRootRoute({
     component: () => (
-      <>
+      <div id="page">
         <h1 tabIndex={-1}>Main</h1>
         <NeedsYou project={PROJECT} />
-      </>
+      </div>
     ),
   });
   const router = createRouter({
@@ -163,6 +163,23 @@ describe("the home's Needs you strip", () => {
         path: "/api/asks/1/answer",
       }),
     );
+  });
+
+  it("puts the focus on the page's heading once a one-tap answer went, the row that held it about to leave", async () => {
+    renderStrip();
+    await userEvent.click(await screen.findByRole("button", { name: "Answer Ann: Yes" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Main" })),
+    );
+  });
+
+  it("keeps the focus on the button when the answer was refused: the owner tries again from there", async () => {
+    refusal = "Ann's session is gone";
+    renderStrip();
+    const yes = await screen.findByRole("button", { name: "Answer Ann: Yes" });
+    await userEvent.click(yes);
+    await screen.findByRole("alert");
+    expect(document.activeElement).toBe(yes);
   });
 
   it("says why a one-tap answer was refused beside its buttons, not in a toast and the bell", async () => {
