@@ -29,6 +29,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use tokio::sync::{Notify, Semaphore};
 
+use super::approval::Approvals;
 use super::offline::ParkReason;
 use super::placed::PlacedSessions;
 use super::wire::Wire;
@@ -160,6 +161,8 @@ pub struct Links {
     generations: Mutex<u64>,
     /// The sessions the central placed on the nodes, as their `event` frames report them.
     pub placed: PlacedSessions,
+    /// The machine changes the nodes' sessions asked for, as cards for the user.
+    pub approvals: Approvals,
     /// The connections that have not answered their challenge yet.
     handshakes: Semaphore,
 }
@@ -199,6 +202,7 @@ impl Links {
             clock,
             generations: Mutex::new(0),
             placed: PlacedSessions::default(),
+            approvals: Approvals::default(),
             handshakes: Semaphore::new(HANDSHAKES_MAX),
         })
     }
@@ -273,6 +277,7 @@ impl Links {
         if link.is_some() {
             self.placed
                 .park_node(node, ParkReason::Revoked, self.clock.now());
+            self.approvals.forget_node(node);
             tracing::info!("node {} unlinked: revoked", node.0);
         }
     }
@@ -282,6 +287,16 @@ impl Links {
     /// `node_unavailable` when it is not connected, drops the connection first, or does not answer within
     /// [`CALL_WITHIN`].
     pub async fn call(&self, node: &NodeId, body: Body) -> Result<(), Error> {
+        self.call_recorded(node, body, |_| {}).await
+    }
+
+    /// [`Links::call`], with `sent` told the frame's id once it left: what an `error` naming it later answers.
+    pub async fn call_recorded(
+        &self,
+        node: &NodeId,
+        body: Body,
+        sent: impl FnOnce(&FrameId),
+    ) -> Result<(), Error> {
         let t = body.frame_type().as_str();
         let unavailable =
             |why: &str| Error::Unavailable(format!("node_unavailable: node {}: {why}", node.0));
@@ -294,6 +309,7 @@ impl Links {
             let frame = self
                 .send_on(link, node, body)
                 .ok_or_else(|| unavailable("its connection closed"))?;
+            sent(&frame.id);
             let (tx, rx) = oneshot::channel();
             link.waiting.insert(frame.seq, (frame.id, tx));
             (frame.seq, rx)
@@ -631,6 +647,11 @@ impl Links {
                 }
             }
             Body::Error(error) => {
+                if error.code == ErrorCode::ApprovalMismatch
+                    && let Some(of) = &error.of
+                {
+                    self.approvals.refused(node, of);
+                }
                 tracing::warn!(
                     "node {}: refused the central's frame {}: {}: {}",
                     link.name,
@@ -648,7 +669,29 @@ impl Links {
                 }
             }
             Body::Event(event) => self.placed.event(node, &link.name, event),
-            Body::Approval(_) | Body::Artifact(_) | Body::Ask(_) => {
+            Body::Approval(approval) => {
+                let placed_here = self
+                    .placed
+                    .get(&approval.session)
+                    .is_some_and(|placed| placed.node == *node);
+                let request = approval.request.clone();
+                let taken = if placed_here {
+                    self.approvals
+                        .requested(node, &link.name, approval, self.clock.now())
+                } else {
+                    Err(format!(
+                        "{} is not a session the central placed on this node",
+                        approval.session
+                    ))
+                };
+                if let Err(why) = taken {
+                    tracing::warn!(
+                        "node {}: its approval request {request} is dropped: {why}",
+                        link.name
+                    );
+                }
+            }
+            Body::Artifact(_) | Body::Ask(_) => {
                 tracing::info!(
                     "node {}: its {} frame is not one this central handles yet",
                     link.name,

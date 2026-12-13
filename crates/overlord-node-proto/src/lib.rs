@@ -17,6 +17,7 @@ pub mod session;
 
 use std::borrow::Cow;
 use std::fmt;
+use std::fmt::Write as _;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error as _;
@@ -59,6 +60,15 @@ impl Sha256 {
                 Value::from(hex)
             ))
         }
+    }
+
+    /// The digest's 32 bytes, as their 64 lowercase hexadecimal digits.
+    pub fn from_digest(digest: [u8; 32]) -> Sha256 {
+        let mut out = String::with_capacity(64);
+        for byte in digest {
+            let _ = write!(out, "{byte:02x}");
+        }
+        Sha256(out)
     }
 
     pub fn as_str(&self) -> &str {

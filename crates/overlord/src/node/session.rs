@@ -14,6 +14,8 @@
 //! - `op`: refused with `stale_epoch` when an op of a later lease epoch of its replica came first
 //!   ([`EpochFloor`]); a `snapshot` answers the replica's manifest ([`replica::snapshot`]) as `artifact` frames,
 //!   its `git bundle` kept under the node's state dir.
+//! - `approve`, `deny` and `op` `run`: the answers to the sessions' machine-change requests ([`NodeApprovals`]); an
+//!   approved run goes on beside the frames, which it never holds.
 //!
 //! A session's events are numbered from 1 in this process, its status first: the central starts its count again on
 //! an event 1.
@@ -32,6 +34,7 @@ use overlord_node_proto::{
     SessionEvent, SpawnBody, StopBody, StopMode,
 };
 
+use super::approval::NodeApprovals;
 use super::lease::EpochFloor;
 use super::replica;
 use super::uplink::{OutboxFull, UplinkSender};
@@ -88,6 +91,8 @@ pub struct NodeSessions {
     /// Held while a snapshot runs.
     snapshotting: tokio::sync::Mutex<()>,
     state: Mutex<State>,
+    /// The sessions' machine-change requests, each waiting for the central's answer.
+    approvals: NodeApprovals,
 }
 
 impl NodeSessions {
@@ -100,6 +105,12 @@ impl NodeSessions {
         exec: Arc<dyn Exec>,
         snapshots: PathBuf,
     ) -> Arc<NodeSessions> {
+        let approvals = NodeApprovals::new(
+            Arc::clone(&backend),
+            Arc::clone(&uplink),
+            Arc::clone(&exec),
+            Arc::clone(&clock),
+        );
         Arc::new(NodeSessions {
             backend,
             home,
@@ -110,7 +121,13 @@ impl NodeSessions {
             snapshots,
             snapshotting: tokio::sync::Mutex::new(()),
             state: Mutex::new(State::default()),
+            approvals,
         })
+    }
+
+    /// The sessions' machine-change requests.
+    pub fn approvals(&self) -> &NodeApprovals {
+        &self.approvals
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -164,6 +181,14 @@ impl NodeSessions {
                 Ok(())
             }
             Body::Op(op) => self.op(frame.id, op),
+            Body::Approve(approve) => {
+                self.approvals.approve(&frame.id, &approve);
+                Ok(())
+            }
+            Body::Deny(deny) => {
+                self.approvals.deny(&deny).await;
+                Ok(())
+            }
             _ => Err(Error::refused(format!(
                 "a node does not run {t} frames yet"
             ))),
@@ -217,7 +242,8 @@ impl NodeSessions {
     }
 
     /// An op of the central's: its epoch checked here, in frame order; a snapshot then runs in a task of its own, so
-    /// a large tree being hashed or bundled holds no other session's frame.
+    /// a large tree being hashed or bundled holds no other session's frame. A `run` is an approved command
+    /// ([`NodeApprovals::take_run`]): it runs beside the frames too.
     fn op(self: &Arc<Self>, of: FrameId, op: OpBody) -> Result<(), Error> {
         let admitted = self.state().epochs.admit(&op, Some(of.clone()));
         if let Err(refusal) = admitted {
@@ -241,7 +267,13 @@ impl NodeSessions {
             }
             Op::Restore { .. } => "restore",
             Op::Fetch { .. } => "fetch",
-            Op::Run { .. } => "run",
+            Op::Run { request, command } => {
+                if let Some(run) = self.approvals.take_run(&of, &request, &command) {
+                    let this = Arc::clone(self);
+                    tokio::spawn(async move { this.approvals.execute(run).await });
+                }
+                return Ok(());
+            }
         };
         Err(Error::refused(format!(
             "a node does not run {kind} ops yet"

@@ -53,6 +53,7 @@ mod api_host_alerts;
 mod api_mcp;
 mod api_mcp_auth;
 mod api_memory;
+mod api_node_approvals;
 mod api_openapi;
 mod api_panel;
 mod api_prompts;

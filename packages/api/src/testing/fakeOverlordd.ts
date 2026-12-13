@@ -86,8 +86,8 @@ export function serve(routes: Routes): Call[] {
 }
 
 /** What answers a request no route of the test names: the icons every source mark reads (none), the plugins the dock lists
- * and the marketplaces Settings → Plugins lists (none), a ticket's history (empty, so a panel opens without one), else a
- * failed fetch. */
+ * and the marketplaces Settings → Plugins lists (none), the nodes' machine-change requests every chat reads (none), a
+ * ticket's history (empty, so a panel opens without one), else a failed fetch. */
 function unrouted(call: Call): Response {
   if (call.method === "GET" && call.path === "/api/sources/icons") {
     return Response.json({ icons: [] });
@@ -101,6 +101,9 @@ function unrouted(call: Call): Response {
   }
   if (call.method === "GET" && call.path === "/api/plugins/marketplaces") {
     return Response.json({ marketplaces: [], offered: null });
+  }
+  if (call.method === "GET" && call.path === "/api/node-approvals") {
+    return Response.json({ approvals: [] });
   }
   if (call.method === "GET" && /^\/api\/tickets\/[^/]+\/history$/u.test(call.path)) {
     return Response.json({ entries: [], head: null, next_before: null });

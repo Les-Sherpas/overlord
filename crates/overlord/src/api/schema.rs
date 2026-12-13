@@ -1428,6 +1428,74 @@ pub struct HostAlertCleared {
     pub cleared: bool,
 }
 
+/// Where a node's machine-change request stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeApprovalState {
+    /// Waiting for the user.
+    Pending,
+    /// The user approved it; the central is sending it to the node.
+    Approving,
+    /// The node took the approval and the run: it runs the command once its digest matches.
+    Approved,
+    /// The user denied it: it never runs.
+    Denied,
+    /// The node refused it (`approval_mismatch`): nothing ran.
+    Refused,
+}
+
+/// A machine change a session on a node asks for: the exact command, run only once the user approves it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct NodeApproval {
+    /// The node's id (`nd_…`).
+    pub node: String,
+    /// The node's name, as it enrolled.
+    pub node_name: String,
+    /// The node's id for the request.
+    pub request: String,
+    /// The session that asks.
+    pub session: String,
+    /// The exact command line.
+    pub command: String,
+    /// SHA-256 of the command line: what an approval names.
+    #[schema(pattern = "^[0-9a-f]{64}$")]
+    pub command_sha256: String,
+    /// SHA-256 of the script the command fetches and runs, when it does.
+    #[schema(required = true, pattern = "^[0-9a-f]{64}$")]
+    pub script_sha256: Option<String>,
+    /// Why, in the session's words.
+    pub why: String,
+    pub requested: String,
+    #[schema(required = true)]
+    pub decided: Option<String>,
+    pub state: NodeApprovalState,
+}
+
+/// Every machine-change request the nodes' sessions made since overlordd started, oldest first.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct NodeApprovals {
+    pub approvals: Vec<NodeApproval>,
+}
+
+/// The user's answer to a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeApprovalDecision {
+    Approve,
+    Deny,
+}
+
+/// The body of `POST /node-approvals/{node}/{request}`: an approval names the digest of the command the user saw.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeApprovalDecisionBody {
+    pub decision: NodeApprovalDecision,
+    /// SHA-256 of the command the card showed; required to approve.
+    #[serde(default)]
+    #[schema(nullable = false, pattern = "^[0-9a-f]{64}$")]
+    pub command_sha256: Option<String>,
+}
+
 /// The queue: the pool, then running processes and the queue in admission order.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ProcessesView {
