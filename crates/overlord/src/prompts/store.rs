@@ -1,12 +1,14 @@
 //! Where an edit of a prompt is kept. A part of a session's stack (`Reach::Briefs`: the common prompt, the merge
 //! procedure, the roles' prompts) is edited per workspace: its text is the workspace's layer over the shipped part
-//! (`swarm::parts`), Settings' text editor writing the layer that reads as the text saved. Every other prompt (Voice, the
+//! (`swarm::parts`), `overlord prompt set` writing the layer that reads as the text saved (Settings → Roles edits the same
+//! layer part by part, through `/api/parts`). Every other prompt (Voice, the
 //! task prompts) is host-wide: `prompt_overrides`, one row per prompt the user edited, holding the text that runs instead
 //! and the hash of the default it was written against. The shipped default is never written.
 //!
 //! An override of a ruled prompt the parser refuses, left in `prompt_overrides` by step 87 (it could not read it into a
 //! layer), never stops a session's prompt from rendering: the shipped part runs in its place, [`unreadable`] lists it for
-//! the note that says so (`prompts::unreadable_pin`), and Settings shows its text until a save or a revert replaces it.
+//! the note that says so (`prompts::unreadable_pin`), and Settings → Prompts shows its text until a save or a revert
+//! replaces it.
 
 use overlord_core::Error;
 use overlord_db::Db;

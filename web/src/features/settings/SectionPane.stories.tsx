@@ -35,7 +35,7 @@ const ROW_STATES: Group = {
 const meta = {
   title: "Settings/SectionPane",
   component: SectionPane,
-  args: { group: group("merge"), onSection: fn(), project: PROJECT },
+  args: { group: group("merge"), onSection: fn(), project: PROJECT, reveal: null },
   decorators: [
     (Story) => {
       // Rows read the payload under its key (a sealed secret asks whether the key opens it); nothing is fetched.

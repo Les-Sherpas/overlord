@@ -212,7 +212,7 @@ and turns each on or off through omp's `disabledExtensions` (`skill:<name>`); it
 A marketplace's plugins are installed by omp per user (`~/.omp/plugins`), not per agent dir. A plugin's catalog `version`
 is what lets `omp plugin upgrade` see a change, so a marketplace bumps it with each change.
 
-A role keeps skills from its sessions in Role access: a skill name or a glob (`git-*`), each denied with a leading `-`.
+A role keeps skills from its sessions in Settings → Roles, the role's Access tab: a skill name or a glob (`git-*`), each denied with a leading `-`.
 The earlier releases' shipped copies (a `.overlord-pin` stamp in a skill's directory under the agent dir's `skills/`) are
 removed at each launch, since they would shadow the same skills of omp.
 A role whose skill list is empty or only denies names starts with every skill omp loads, `~/.agents/skills` included. A
@@ -297,7 +297,7 @@ Code: `crates/overlord-core/src/version.rs` (`agent_dir`), `src/omp.rs`.
   first); a server omp was refused at with an authentication challenge (never logged in, expired, revoked) shows its
   **Log in** button and no state word, as a disabled one shows its switch off. Every 15
   minutes overlordd asks omp about each server, so a token never lapses unnoticed, and the servers that need a login
-  and that some role starts with (Settings, Role access) share one medium Keep in mind note ("Apify, Slack logins expired: Log in again"),
+  and that some role starts with (Settings → Roles, a role's Access tab) share one medium Keep in mind note ("Apify, Slack logins expired: Log in again"),
   rewritten as the set changes. Overlord removes, at each omp start, the `Authorization`
   header its earlier token store wrote (a command, `mcp-auth token <server>`, that no longer exists); `mcp-auth.json` is
   no longer read, so each server is logged in again once. An `Authorization` you wrote yourself is never touched, and its
@@ -477,8 +477,11 @@ The prompts of a session's stack but the Lead Personality are ruled: TOML (`temp
 template; every role renders it with one value set (`KEY`, `WORKSPACE`, `W` and its alias `S`, `w`, `MAIN`,
 `PEERS_START`, `SOURCE`, the workspace's words). `overlord prompt list` gives each ruled prompt's rule count (`rules`: `total`, `withExamplePair`).
 
-The user overrides one in Settings → Prompts (`overlord prompt set|unset`), stored in `prompt_overrides`, never in the
-installed tree; a ruled prompt's override must read as its TOML. An override runs until reverted; one written against an
+The user edits the prompts a role reads in Settings → Roles: each part of the role's stack in reading order, its
+header, rules (with their pass and fail examples) and footer, as the workspace's layer over the shipped part; a part
+several roles read asks to confirm the roles and sessions a save reaches. The other prompts are overridden in
+Settings → Prompts, stored in `prompt_overrides`, never in the installed tree. `overlord prompt set|unset` writes
+either kind; a ruled prompt's text must read as its TOML. An override runs until reverted; one written against an
 older default is flagged.
 
 A session's prompt is one file under `$OVERLORD_STATE_DIR/briefs/<key>/sessions/`: a fixed section overlord writes (how
@@ -683,7 +686,7 @@ with no second warning. A reviewer still *working* on its first-held review (a r
 weighed only once the reviewer reaches it) past `reviewers.working-held-minutes` (default 30) is reported to the main
 session like a stalled ticket (`supervisor::stagnation`), escalated once and never nudged mid-turn. `reviewer show` and
 the panel's pool row say how long each held review has gone without a verdict, and a waiting slot's plan line names the
-reviewer and the minutes (both settings under Settings → Roles).
+reviewer and the minutes (both settings under Settings → Sessions).
 
 ### Merge slots
 

@@ -17,19 +17,20 @@ use crate::secrets::inventory::KeyStanding;
 /// the stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,
 /// `Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there
 /// (`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's
-/// marketplaces (`/api/plugins/marketplaces`). `RoleAccess` holds each profile's `sessions.mcp.*` and
-/// `sessions.skills.*` rows.
+/// marketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and
+/// `sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there
+/// (`/api/roles`, `/api/parts`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the
+/// sweeper, the watchers, memory).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, ToSchema)]
 pub enum Section {
-    Models,
     Roles,
+    Models,
+    Sessions,
     #[serde(rename = "MCP servers")]
     McpServers,
     Skills,
     Plugins,
     Marketplaces,
-    #[serde(rename = "Role access")]
-    RoleAccess,
     /// Vigie can send this section's rows; overlordd never does (the MCP logins are omp's).
     #[serde(rename = "MCP logins")]
     McpLogins,
@@ -54,13 +55,13 @@ pub enum Section {
 impl Section {
     /// `SECTIONS`, in order.
     pub const ALL: [Section; 22] = [
-        Section::Models,
         Section::Roles,
+        Section::Models,
+        Section::Sessions,
         Section::McpServers,
         Section::Skills,
         Section::Plugins,
         Section::Marketplaces,
-        Section::RoleAccess,
         Section::McpLogins,
         Section::Schedules,
         Section::Capacity,
@@ -80,13 +81,13 @@ impl Section {
 
     pub const fn name(self) -> &'static str {
         match self {
-            Section::Models => "Models",
             Section::Roles => "Roles",
+            Section::Models => "Models",
+            Section::Sessions => "Sessions",
             Section::McpServers => "MCP servers",
             Section::Skills => "Skills",
             Section::Plugins => "Plugins",
             Section::Marketplaces => "Marketplaces",
-            Section::RoleAccess => "Role access",
             Section::McpLogins => "MCP logins",
             Section::Schedules => "Schedules",
             Section::Capacity => "Capacity",
@@ -780,20 +781,24 @@ pub const TAB_META: [TabMeta; 10] = [
     TabMeta {
         tab: Tab::Sessions,
         label: "Sessions",
-        lead: "Which profiles the workspace runs, the models its sessions run and how much work each takes.",
-        groups: &[Section::Models, Section::Roles, Section::Capacity],
+        lead: "What each role's sessions read, start with and run on, the other models, and how the workspace runs its sessions.",
+        groups: &[
+            Section::Roles,
+            Section::Models,
+            Section::Sessions,
+            Section::Capacity,
+        ],
     },
     TabMeta {
         tab: Tab::Tools,
         label: "MCP, skills & plugins",
-        lead: "The MCP servers, skills and plugins installed for the workspace's sessions and panel, the marketplaces they come from, and which of them each role starts with.",
+        lead: "The MCP servers, skills and plugins installed for the workspace's sessions and panel, and the marketplaces they come from. Which of them each role starts with is set under Roles.",
         groups: &[
             Section::McpServers,
             Section::McpLogins,
             Section::Skills,
             Section::Plugins,
             Section::Marketplaces,
-            Section::RoleAccess,
         ],
     },
     TabMeta {
@@ -829,7 +834,7 @@ pub const TAB_META: [TabMeta; 10] = [
     TabMeta {
         tab: Tab::Prompts,
         label: "Prompts",
-        lead: "The system prompts overlord ships: read them, override one, or give its default back.",
+        lead: "The prompts no role's stack holds: the Voice and the one-shot task prompts. Read one, override it, or give its default back. What each role's sessions read is under Roles.",
         groups: &[Section::Prompts],
     },
     TabMeta {

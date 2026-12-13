@@ -2,17 +2,9 @@ import type { SettingRow } from "@overlord/api/client/types.gen";
 import type { AccessSummary } from "@overlord/core/settings/access";
 import { useRoleAccessSummary } from "@overlord/core/settings/accessCatalog";
 import { Button } from "@/components/ui/button";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { PART_HEADING } from "./Row";
 
-function Cell({
+function Said({
   summary,
   failed,
 }: {
@@ -24,7 +16,7 @@ function Cell({
   }
   return (
     <div className="flex flex-col gap-0.5">
-      <span className="whitespace-nowrap font-medium">{summary.headline}</span>
+      <span className="font-medium">{summary.headline}</span>
       {summary.listed === null ? null : (
         <span className="text-muted-foreground text-xs [overflow-wrap:break-word]">
           {summary.listed === "allowed" ? "Allowed" : "Kept out"}: {summary.names.join(", ")}
@@ -40,8 +32,9 @@ function Cell({
 }
 
 /**
- * What each role starts with, at a glance: its MCP servers and its skills as the settings below hold them, read against
- * what is installed now, and the running sessions still on what they started with.
+ * What one role's sessions start with, at a glance: its MCP servers and its skills as its rows below hold them, read
+ * against what is installed now, and its running sessions still on what they started with. `rows`: the role's two
+ * access rows.
  */
 export function RoleAccessSummary({
   project,
@@ -51,9 +44,13 @@ export function RoleAccessSummary({
   readonly rows: readonly SettingRow[];
 }) {
   const { lines, error, retry, retrying } = useRoleAccessSummary(project, rows);
+  const line = lines[0];
+  if (line === undefined) {
+    return null;
+  }
   return (
-    <div className="flex flex-col gap-2">
-      <h3 className={PART_HEADING}>What each role starts with</h3>
+    <section aria-label="What its sessions start with" className="flex flex-col gap-2">
+      <h3 className={PART_HEADING}>What its sessions start with</h3>
       {error === null ? null : (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-sm">
           <span className="text-muted-foreground">
@@ -64,47 +61,26 @@ export function RoleAccessSummary({
           </Button>
         </div>
       )}
-      <div className="overflow-hidden rounded-xl border bg-card">
-        <Table aria-label="What each role starts with">
-          <TableHeader>
-            <TableRow>
-              <TableHead scope="col">Role</TableHead>
-              <TableHead scope="col">MCP servers</TableHead>
-              <TableHead scope="col">Skills</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {lines.map((line) => (
-              <TableRow key={line.role}>
-                <TableHead
-                  className="h-auto whitespace-normal px-3 py-2 align-top font-medium text-foreground text-sm normal-case tracking-normal"
-                  scope="row"
-                >
-                  <div className="flex flex-col gap-0.5">
-                    <span>{line.title}</span>
-                    {line.awaitingRestart.length === 0 ? null : (
-                      <span className="font-normal text-muted-foreground text-xs [overflow-wrap:break-word]">
-                        Still on the access they started with: {line.awaitingRestart.join(", ")}.
-                        They get this one at their next start.
-                      </span>
-                    )}
-                  </div>
-                </TableHead>
-                <TableCell className="align-top whitespace-normal">
-                  <Cell failed={error !== null} summary={line.mcp} />
-                </TableCell>
-                <TableCell className="align-top whitespace-normal">
-                  <Cell failed={error !== null} summary={line.skills} />
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
+      <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-3 rounded-md border bg-card px-4 py-3 text-sm">
+        <dt className="text-muted-foreground">MCP servers</dt>
+        <dd>
+          <Said failed={error !== null} summary={line.mcp} />
+        </dd>
+        <dt className="text-muted-foreground">Skills</dt>
+        <dd>
+          <Said failed={error !== null} summary={line.skills} />
+        </dd>
+      </dl>
+      {line.awaitingRestart.length === 0 ? null : (
+        <p className="px-1 text-muted-foreground text-xs [overflow-wrap:break-word]">
+          Still on the access they started with: {line.awaitingRestart.join(", ")}. They get this
+          one at their next start.
+        </p>
+      )}
       <p className="max-w-[65ch] px-1 text-muted-foreground text-xs">
         A change applies at the next start of a session, a restart of Overlord included; a running
         session keeps what it started with until then. Overlord's own MCP server is always loaded.
       </p>
-    </div>
+    </section>
   );
 }

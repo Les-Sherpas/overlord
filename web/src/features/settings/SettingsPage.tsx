@@ -21,7 +21,7 @@ import {
 import { useSettingsLocation, useSettingsPage } from "@overlord/core/settings/settingsPage";
 import { cn } from "cn";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useHotkeys } from "react-hotkeys-hook";
 import { Button } from "@/components/ui/button";
@@ -37,6 +37,7 @@ import { singleKey } from "@/lib/keys";
 import { Callout } from "./Callout";
 import { InstallApp } from "./InstallApp";
 import { FOCUSABLE } from "./Row";
+import type { Reveal } from "./roles/RolesPane";
 import { PartList, SectionPane } from "./SectionPane";
 import { SettingsNav, sectionIcon } from "./SettingsNav";
 
@@ -133,12 +134,19 @@ function Body({
   const phone = useIsMobile();
   const searchRef = useRef<HTMLInputElement>(null);
   const [status, announce] = useAnnouncer();
+  // The row a search opens, told to the panes first: one that draws rows behind its own tabs (Roles) shows the row's
+  // tab before `openRow` looks for it.
+  const [revealed, setRevealed] = useState<Reveal | null>(null);
+  const reveal = useCallback((at: string, row: string) => {
+    flushSync(() => setRevealed((last) => ({ n: (last?.n ?? 0) + 1, row })));
+    openRow(at, row);
+  }, []);
   const page = useSettingsPage({
     clearQuery,
     onSection,
     phone,
     project,
-    reveal: openRow,
+    reveal,
     section,
     typed,
   });
@@ -242,6 +250,7 @@ function Body({
                     onSection={page.pick}
                     project={project}
                     retry={page.retry}
+                    reveal={revealed}
                     searching={searching}
                     sections={sections}
                     clearQuery={clearQuery}
@@ -281,7 +290,9 @@ function Panes({
   onOpenAt,
   onSection,
   clearQuery,
+  reveal,
 }: {
+  readonly reveal: Reveal | null;
   readonly data: Settings | undefined;
   readonly error: string | null;
   readonly retry: () => void;
@@ -331,7 +342,7 @@ function Panes({
       ) : null}
       {sections.map((s) => (
         <section aria-label={s.title} hidden={!shown(s.id)} id={`settings-pane-${s.id}`} key={s.id}>
-          <SectionPane group={s.group} onSection={onSection} project={project} />
+          <SectionPane group={s.group} onSection={onSection} project={project} reveal={reveal} />
         </section>
       ))}
       <section aria-label="Passkeys" hidden={!shown("passkeys")}>

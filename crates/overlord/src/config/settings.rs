@@ -21,7 +21,9 @@ use super::daemon::{DaemonFile, daemon_row, daemon_spec, write_daemon_row};
 use super::own_verb::OwnVerb;
 use super::panel::announce_section;
 use super::prompt_rows::prompt_rows;
-use super::row::{Applies, Control, PanelFlag, Section, Setting, Toggle, VALUE, config_set};
+use super::row::{
+    Applies, Control, PanelFlag, PromptInfo, Section, Setting, Toggle, VALUE, config_set,
+};
 use super::secret_rows::secret_rows;
 use super::stored::{
     CAPACITY_SCALE_IN, CHAT_NOTICES, CI_RED_SETTING, DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING,
@@ -132,9 +134,10 @@ fn argv(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| (*w).to_owned()).collect()
 }
 
-/// The Models slot: the workspace's name (drawn under Roles) and model, one row per plain session, then the stored
-/// model settings: the fallback, the 429 watch, the reviewers' pool (its size drawn under Roles), the orchestrator, the
-/// footprint, the watchers, the navigator's titles and the scout.
+/// The Models slot: the workspace's name (drawn under Sessions) and model (drawn under Roles, the main session's), one
+/// row per plain session, then the stored model settings: the fallback, the 429 watch, the reviewers' pool (its size
+/// drawn under Sessions, its model under Roles), the orchestrator, the footprint, the watchers, the navigator's titles
+/// and the scout.
 fn model_rows(db: &Db, key: &str, v: &Vocabulary) -> Result<Vec<Setting>, Error> {
     let workspace = read_workspace(db, key)?;
     let own = match &workspace.model {
@@ -150,7 +153,7 @@ fn model_rows(db: &Db, key: &str, v: &Vocabulary) -> Result<Vec<Setting>, Error>
             value: Some(workspace.name.clone().unwrap_or_default()),
             ..Setting::new(
                 "workspace.name",
-                Section::Roles,
+                Section::Sessions,
                 &format!(
                     "{} name",
                     word(v, TermId::Workspace, Say::case(WordCase::Title))
@@ -174,7 +177,7 @@ fn model_rows(db: &Db, key: &str, v: &Vocabulary) -> Result<Vec<Setting>, Error>
             value: Some(own.clone().unwrap_or_default()),
             ..Setting::new(
                 "workspace.model",
-                section,
+                Section::Roles,
                 &format!(
                     "{} model, the {} default",
                     word(v, TermId::MainSession, Say::case(WordCase::Sentence)),
@@ -273,7 +276,7 @@ fn model_rows(db: &Db, key: &str, v: &Vocabulary) -> Result<Vec<Setting>, Error>
     ] {
         rows.push(stored_row(db, key, id, v)?);
     }
-    // Models first, then Roles, each in the order pushed: the page reads its sections in sequence.
+    // Roles, then Models, then Sessions, each in the order pushed: the page reads its sections in sequence.
     rows.sort_by_key(|row| row.section);
     Ok(rows)
 }
@@ -314,15 +317,19 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
     let v = vocabulary(db, key)?;
     let stored = |id: &str| stored_row(db, key, id, &v);
     let mut rows = model_rows(db, key, &v)?;
-    // The user's name sits beside the workspace's name, under Roles.
+    // The user's name sits beside the workspace's name, under Sessions.
     let after_name = rows
         .iter()
         .position(|row| row.id == "workspace.name")
         .map_or(0, |i| i + 1);
     rows.insert(after_name, stored(crate::vocab::USER_NAME_SETTING)?);
-    // Mimic's address and key lead the list, hence the Models section: nothing below works without them.
-    rows.insert(0, crate::mimic::config::key_row(env, key)?);
-    rows.insert(0, daemon(env, key, crate::mimic::config::URL_ROW)?);
+    // Mimic's address and key lead the Models section: nothing below works without them.
+    let models = rows
+        .iter()
+        .position(|row| row.section == Section::Models)
+        .unwrap_or(rows.len());
+    rows.insert(models, crate::mimic::config::key_row(env, key)?);
+    rows.insert(models, daemon(env, key, crate::mimic::config::URL_ROW)?);
     rows.extend(slot_rows(Slot::Schedules, db, env, key, &v)?);
     // Integrations: whether Vigie is on, where it answers, and what it is reached with. Its own rows (scouts, models,
     // prompts, delivery) join them when Vigie is on and answers.
@@ -513,14 +520,49 @@ fn static_write(
 #[derive(Debug, Clone, PartialEq)]
 pub enum Planned {
     Written(Box<Setting>),
-    OwnVerb(Vec<String>),
+    OwnVerb(VerbPlan),
 }
 
-/// A row read back once its own verb ran; `reset` names an `unset` in the refusal.
-pub fn reread(db: &Db, env: &Env, key: &str, id: &str, reset: bool) -> Result<Setting, Error> {
+/// A row's own verb, and the row that answers the write when the verb's success removes the row itself: a role part's
+/// prompt row is listed only while it carries an override the parser refuses, which its fix or revert drops.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VerbPlan {
+    pub argv: Vec<String>,
+    pub gone: Option<Box<Setting>>,
+}
+
+/// The answer of a write to prompt row `row` that its own verb may remove (see [`VerbPlan`]): the row with `value`
+/// running; `overridden` whether that is an override.
+fn prompt_gone(row: &Setting, value: String, overridden: bool) -> Option<Box<Setting>> {
+    let prompt = row.prompt.clone()?;
+    Some(Box::new(Setting {
+        value: Some(value),
+        warning: None,
+        prompt: Some(PromptInfo {
+            overridden,
+            default_changed: false,
+            ..prompt
+        }),
+        ..row.clone()
+    }))
+}
+
+/// A row read back once its own verb ran: the row, else `gone` when the verb's success removed it; `reset` names an
+/// `unset` in the refusal.
+pub fn reread(
+    db: &Db,
+    env: &Env,
+    key: &str,
+    id: &str,
+    reset: bool,
+    gone: Option<Box<Setting>>,
+) -> Result<Setting, Error> {
     let what = if reset { "reset" } else { "write" };
-    setting(db, env, key, id)?
-        .ok_or_else(|| Error::refused(format!("{id} vanished after its {what}")))
+    match (setting(db, env, key, id)?, gone) {
+        (Some(row), _) => Ok(row),
+        (None, Some(gone)) => Ok(*gone),
+        (None, None) => Err(Error::refused(format!("{id} vanished after its {what}"))),
+    }
 }
 
 /// Run a planned own verb through the writer's runner, then read its row back.
@@ -535,11 +577,11 @@ fn finish(
 ) -> Result<Setting, Error> {
     match planned {
         Planned::Written(row) => Ok(*row),
-        Planned::OwnVerb(argv) => {
+        Planned::OwnVerb(verb) => {
             if let Some(own) = opts.own_verb {
-                own.run(&argv)?;
+                own.run(&verb.argv)?;
             }
-            reread(db, env, key, id, reset)
+            reread(db, env, key, id, reset, verb.gone)
         }
     }
 }
@@ -610,9 +652,13 @@ pub fn plan_set(
                 argv.join(" ")
             )));
         }
-        return Ok(Planned::OwnVerb(argv));
+        let overridden = row.default.as_deref() != Some(value);
+        return Ok(Planned::OwnVerb(VerbPlan {
+            argv,
+            gone: prompt_gone(&row, value.to_owned(), overridden),
+        }));
     }
-    reread(db, env, key, id, false).map(|row| Planned::Written(Box::new(row)))
+    reread(db, env, key, id, false, None).map(|row| Planned::Written(Box::new(row)))
 }
 
 /// `overlord config unset`: give a setting its default back, then answer its row as `get` would. No main gate of its
@@ -660,8 +706,12 @@ pub fn plan_unset(
         } else if let Some(spec) = daemon_spec(id) {
             DaemonFile::of(env).write(spec.name, "")?;
         } else {
+            let gone = row
+                .default
+                .clone()
+                .and_then(|default| prompt_gone(&row, default, false));
             return match (opts.own_verb, row.unset) {
-                (Some(_), Some(unset)) => Ok(Planned::OwnVerb(unset)),
+                (Some(_), Some(argv)) => Ok(Planned::OwnVerb(VerbPlan { argv, gone })),
                 (_, unset) => Err(Error::refused(format!(
                     "{id} resets through its own verb: overlord {}",
                     unset.unwrap_or_default().join(" ")
@@ -670,5 +720,5 @@ pub fn plan_unset(
         }
     }
     announce_section(db, env, key, id, now)?;
-    reread(db, env, key, id, true).map(|row| Planned::Written(Box::new(row)))
+    reread(db, env, key, id, true, None).map(|row| Planned::Written(Box::new(row)))
 }

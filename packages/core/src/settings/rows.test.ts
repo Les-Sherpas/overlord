@@ -191,9 +191,9 @@ describe("the Models and Roles sections", () => {
     row("anthropic429.mimic", "Models"),
     row("mimic.url", "Models"),
     row("mimic.key", "Models"),
-    row("workspace.name", "Roles", { control: { k: "text" } }),
+    row("workspace.name", "Sessions", { control: { k: "text" } }),
     row("model.agent.Ann", "Models", { control: { k: "model" } }),
-    row("reviewers.pool_size", "Roles", { control: { k: "number", min: 1 } }),
+    row("reviewers.pool_size", "Sessions", { control: { k: "number", min: 1 } }),
   ];
   const inSection = (section: SettingRow["section"]) => rows.filter((r) => r.section === section);
 
@@ -205,8 +205,8 @@ describe("the Models and Roles sections", () => {
     ]);
   });
 
-  it("splits the roles into the workspace and the reviewers", () => {
-    const parts = partsOf("Roles", inSection("Roles"));
+  it("splits the sessions' rows into the workspace and the reviewers", () => {
+    const parts = partsOf("Sessions", inSection("Sessions"));
     expect(parts.map((p) => [p.title, p.shown.map((s) => s.row.id)])).toEqual([
       ["Workspace", ["workspace.name"]],
       ["Reviewers", ["reviewers.pool_size"]],
@@ -220,7 +220,7 @@ describe("the Models and Roles sections", () => {
       value: "colony|colonies",
     });
     const [, roles] = tabGroups(
-      { groups: ["Models", "Roles"], id: "sessions", label: "Agents", lead: "" },
+      { groups: ["Models", "Sessions"], id: "sessions", label: "Agents", lead: "" },
       [...rows, term],
     );
     const [first] = roles?.parts ?? [];
@@ -229,29 +229,13 @@ describe("the Models and Roles sections", () => {
 
   it("keeps the MCP servers and Skills sections, which hold no row, out of Changed only", () => {
     const tab: SettingsTab = {
-      groups: ["MCP servers", "Skills", "Role access"],
+      groups: ["MCP servers", "Skills"],
       id: "tools",
       label: "MCP & skills",
       lead: "",
     };
     expect(tabGroups(tab, []).map((g) => g.section)).toEqual(["MCP servers", "Skills"]);
     expect(tabGroups(tab, [], true)).toEqual([]);
-  });
-
-  it("draws Role access one role at a time, its servers then its skills, each labelled by what it lists", () => {
-    const access = (id: string, label: string) =>
-      row(id, "Role access", {
-        control: { k: "access", kind: id.includes(".mcp.") ? "mcp" : "skills" },
-        label,
-      });
-    const parts = partsOf("Role access", [
-      access("sessions.mcp.lead", "MCP servers of the main session"),
-      access("sessions.skills.lead", "Skills of the main session"),
-      access("sessions.mcp.worker", "MCP servers of the sessions"),
-      access("sessions.skills.worker", "Skills of the sessions"),
-    ]);
-    expect(parts.map((p) => p.title)).toEqual(["Main session", "Sessions"]);
-    expect(parts[0]?.shown.map((s) => s.label)).toEqual(["Servers", "Skills"]);
   });
 });
 

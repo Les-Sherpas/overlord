@@ -124,7 +124,7 @@ export function MemoryPage({
   const [deleteFailure, setDeleteFailure] = useState<string | null>(null);
   const { page } = m;
   const unavailable = page !== undefined && page.backend !== "local";
-  const settings: PanelLink = { search: { project, section: "roles" }, to: "/settings" };
+  const settings: PanelLink = { search: { project, section: "sessions" }, to: "/settings" };
   return (
     <WorkspacePage hrefOf={hrefOf} open={open} project={project} vocab={vocab}>
       <div className="flex min-h-full flex-col gap-4">

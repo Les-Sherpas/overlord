@@ -19,16 +19,12 @@ use overlord_core::template::{
 };
 use serde::Serialize;
 
-use overlord_db::Db;
-
 use crate::profile::{LEAD_PERSONALITY_PROMPT_ID, Profile};
 use crate::swarm::brief::{
     BRIEF_TEMPLATE, COMMON_TEMPLATE, DELEGATE_TO_OMP_TEMPLATE, DELIVERY_BASICS_TEMPLATE,
     DOCUMENTALIST_TEMPLATE, LEAD_PERSONALITY_TEMPLATE, LEAD_SYSTEM_TEMPLATE, MERGE_TEMPLATE,
     PEERS_TEMPLATE, PromptFields, profile_brief_template, prompt_values,
 };
-use crate::swarm::parts::part;
-use crate::swarm::stack::role_stack;
 use crate::vocab::{Vocabulary, word_values};
 use overlord_core::prompt_doc::{PromptDoc, RuleCount, render_prompt};
 
@@ -391,35 +387,6 @@ pub fn def(id: &str) -> Result<&'static PromptDef, Error> {
             ids.join(", ")
         ))
     })
-}
-
-/// One kind of session that reads a prompt in its prompt file, and the parts it reads before it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reader {
-    /// `Profile::Lead` is the main session.
-    pub profile: Profile,
-    /// The titles of the parts its stack reads before this one.
-    pub after: Vec<String>,
-}
-
-/// Who reads prompt `id` in workspace `key`, from each role's stack (`swarm::stack`), in [`Profile::ALL`] order; none
-/// for a prompt read at each use.
-pub fn readers(db: &Db, key: &str, id: &str) -> Result<Vec<Reader>, Error> {
-    let mut out = Vec::new();
-    for profile in Profile::ALL {
-        let stack = role_stack(db, key, profile)?;
-        let Some(at) = stack.iter().position(|inc| inc.part == id) else {
-            continue;
-        };
-        let after = stack
-            .get(..at)
-            .unwrap_or_default()
-            .iter()
-            .map(|inc| part(db, key, &inc.part).map(|p| p.title))
-            .collect::<Result<_, _>>()?;
-        out.push(Reader { profile, after });
-    }
-    Ok(out)
 }
 
 impl PromptDef {

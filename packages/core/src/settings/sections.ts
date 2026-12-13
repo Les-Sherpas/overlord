@@ -24,7 +24,10 @@ export function sectionId(title: string): string {
 }
 
 /** Sections that were renamed or split, by their old id in a saved link: where the link lands now. */
-const RENAMED: Readonly<Record<string, string>> = { "roles-models": "models" };
+const RENAMED: Readonly<Record<string, string>> = {
+  "role-access": "roles",
+  "roles-models": "models",
+};
 
 /** The section id a link names, with a renamed section's old id read as its new one. */
 export function currentSectionId(id: string): string {

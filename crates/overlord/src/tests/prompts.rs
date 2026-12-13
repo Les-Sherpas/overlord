@@ -7,7 +7,7 @@ use crate::tests::verb_support;
 use std::sync::{Arc, Mutex};
 
 use crate::config::settings;
-use crate::prompts::{self, DEFS, State, def};
+use crate::prompts::{self, DEFS, Reach, State, def};
 use crate::rpc::fake::{FakeHost, FakeRpc};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use overlord_db::{Db, testdb};
@@ -487,7 +487,7 @@ fn the_verbs_show_the_override_over_the_default_and_only_the_user_writes() {
 }
 
 #[test]
-fn the_settings_page_lists_every_prompt_changed_only_while_overridden() {
+fn the_settings_page_lists_every_prompt_read_at_each_use_changed_only_while_overridden() {
     let world = World::new();
     std::fs::create_dir_all(world.state_dir()).unwrap();
     let db = Db::open(&overlord_db::path_in(&world.state_dir()), &world.env).unwrap();
@@ -509,8 +509,9 @@ fn the_settings_page_lists_every_prompt_changed_only_while_overridden() {
             .collect::<Vec<_>>()
     };
     let before = rows(&db);
-    assert_eq!(before.len(), DEFS.len());
-    for (row, d) in before.iter().zip(DEFS) {
+    let live: Vec<_> = DEFS.iter().filter(|d| d.reach == Reach::Live).collect();
+    assert_eq!(before.len(), live.len());
+    for (row, d) in before.iter().zip(live) {
         assert_eq!(row.id, format!("prompt.{}", d.id));
         assert_eq!(row.default.as_deref(), Some(d.default));
         assert_eq!(row.value.as_deref(), Some(d.default));

@@ -160,11 +160,11 @@ where
         let db = deps.db();
         let (row, db) = match plan(&db, &deps.env, &writer)? {
             Planned::Written(row) => (*row, db),
-            Planned::OwnVerb(argv) => {
+            Planned::OwnVerb(verb) => {
                 drop(db);
-                own.run(&argv)?;
+                own.run(&verb.argv)?;
                 let db = deps.db();
-                (reread(&db, &deps.env, &key, &id, reset)?, db)
+                (reread(&db, &deps.env, &key, &id, reset, verb.gone)?, db)
             }
         };
         let answer = written(&db, &deps.env, &key, &row)?;

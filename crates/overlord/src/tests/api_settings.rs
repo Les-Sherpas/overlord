@@ -247,8 +247,9 @@ async fn get_settings_lists_every_row_with_its_tab_changed_and_visible() {
             "experimental"
         ]
     );
-    assert_eq!(body["sections"][0], "Models");
-    assert_eq!(body["sections"][1], "Roles");
+    assert_eq!(body["sections"][0], "Roles");
+    assert_eq!(body["sections"][1], "Models");
+    assert_eq!(body["sections"][2], "Sessions");
     let ids: Vec<&str> = body["rows"]
         .as_array()
         .unwrap()
@@ -692,21 +693,9 @@ async fn each_own_verb_row_runs_its_verb_for_the_users_session_and_its_reset_too
             "model.session.Ann",
             "model.session.Bob",
             "prompt.chat-titles",
-            "prompt.common",
-            "prompt.delegate-to-omp",
-            "prompt.delivery-basics",
-            "prompt.documentalist",
             "prompt.footprint-rank",
-            "prompt.lead-personality",
-            "prompt.lead-system",
-            "prompt.merge",
-            "prompt.orchestrator",
-            "prompt.peers",
-            "prompt.reviewer",
-            "prompt.sweeper",
             "prompt.voice",
             "prompt.watcher-state",
-            "prompt.worker",
             "workspace.name"
         ]
     );
@@ -762,18 +751,6 @@ async fn each_own_verb_row_runs_its_verb_for_the_users_session_and_its_reset_too
         [
             "model.session.Ann",
             "model.session.Bob",
-            "prompt.common",
-            "prompt.merge",
-            "prompt.peers",
-            "prompt.delivery-basics",
-            "prompt.delegate-to-omp",
-            "prompt.lead-system",
-            "prompt.lead-personality",
-            "prompt.worker",
-            "prompt.documentalist",
-            "prompt.reviewer",
-            "prompt.orchestrator",
-            "prompt.sweeper",
             "prompt.voice",
             "prompt.footprint-rank",
             "prompt.watcher-state",
@@ -1299,5 +1276,92 @@ async fn role_access_lists_the_installed_names_and_says_which_running_session_aw
             {"name": "Ann", "role": "worker", "current": true},
         ]),
         "restarted on the saved access"
+    );
+}
+
+/// A row's own verb run for real when it is a prompt's: `prompt set` and `prompt unset` on the API's db.
+#[derive(Default)]
+struct PromptVerbs {
+    db: OnceLock<Arc<Mutex<Db>>>,
+}
+
+impl std::fmt::Debug for PromptVerbs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PromptVerbs").finish_non_exhaustive()
+    }
+}
+
+impl Verbs for PromptVerbs {
+    fn run(&self, argv: &[String]) -> Result<Value, Error> {
+        let db = self.db.get().unwrap().lock().unwrap();
+        let at = |flag: &str| {
+            argv.iter()
+                .position(|w| w == flag)
+                .map(|i| argv[i + 1].clone())
+        };
+        let id = at("--id").unwrap();
+        match argv.get(1).map(String::as_str) {
+            Some("set") => {
+                let text = argv.iter().find_map(|w| w.strip_prefix("--text=")).unwrap();
+                crate::prompts::set(&db, KEY, &id, text, 1.0)?;
+            }
+            Some("unset") => {
+                crate::prompts::unset(&db, KEY, &id, 1.0)?;
+            }
+            other => panic!("not a prompt verb: {other:?}"),
+        }
+        Ok(Value::Null)
+    }
+}
+
+#[tokio::test]
+async fn fixing_or_reverting_a_refused_role_part_override_answers_its_row_though_the_row_is_gone() {
+    let verbs = Arc::new(PromptVerbs::default());
+    let a = api(Setup {
+        verbs: Some(Arc::<PromptVerbs>::clone(&verbs)),
+        ..Setup::default()
+    });
+    verbs.db.set(Arc::clone(&a.db)).unwrap();
+    let broken = "[[rule]]\nid = \"only\"\ntext = '''\nRead this.\n</rule>\n'''\n";
+    let refuse = || {
+        a.f.open_db()
+            .conn()
+            .execute(
+                "INSERT OR REPLACE INTO prompt_overrides (id, text, default_sha, set_ts) VALUES ('common', ?, 'stale', 0)",
+                [broken],
+            )
+            .unwrap();
+    };
+    let path = format!("/settings/prompt.common?{}", p());
+    let shipped = crate::prompts::def("common").unwrap().default;
+
+    refuse();
+    let fixed = a
+        .call(Method::PUT, &path, Some(json!({ "value": shipped })), true)
+        .await;
+    assert_eq!(fixed.status, StatusCode::OK, "{}", fixed.text);
+    assert_eq!(fixed.json()["value"], shipped);
+    assert_eq!(fixed.json()["warning"], Value::Null);
+
+    refuse();
+    let reverted = a.call(Method::DELETE, &path, None, true).await;
+    assert_eq!(reverted.status, StatusCode::OK, "{}", reverted.text);
+    assert_eq!(reverted.json()["value"], shipped);
+    assert_eq!(reverted.json()["prompt"]["overridden"], false);
+
+    let left: i64 =
+        a.f.open_db()
+            .conn()
+            .query_row("SELECT COUNT(*) FROM prompt_overrides", [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(left, 0);
+    let page = a.list().await;
+    assert!(
+        !page["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "prompt.common"),
+        "the row goes once its override is fixed"
     );
 }
