@@ -18529,48 +18529,90 @@
         }
       },
       "IncludeV1": {
-        "type": "object",
-        "description": "One part of a role's stack, in reading order",
-        "required": [
-          "part",
-          "title",
-          "position",
-          "scope",
-          "kind",
-          "disabledRules",
-          "usedBy"
-        ],
-        "properties": {
-          "part": {
-            "type": "string"
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "part",
+              "title",
+              "position",
+              "scope",
+              "kind",
+              "disabledRules",
+              "usedBy",
+              "state"
+            ],
+            "properties": {
+              "part": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "position": {
+                "type": "integer",
+                "description": "1 for the common prompt, which every stack reads first",
+                "minimum": 0
+              },
+              "scope": {
+                "$ref": "#/components/schemas/PartScopeV1"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/PartKindV1"
+              },
+              "disabledRules": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The part's rules this role does not read"
+              },
+              "usedBy": {
+                "type": "integer",
+                "description": "How many roles read the part",
+                "minimum": 0
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "present"
+                ]
+              }
+            }
           },
-          "title": {
-            "type": "string"
-          },
-          "position": {
-            "type": "integer",
-            "description": "1 for the common prompt, which every stack reads first",
-            "minimum": 0
-          },
-          "scope": {
-            "$ref": "#/components/schemas/PartScopeV1"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/PartKindV1"
-          },
-          "disabledRules": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "The part's rules this role does not read"
-          },
-          "usedBy": {
-            "type": "integer",
-            "description": "How many roles read the part",
-            "minimum": 0
+          {
+            "type": "object",
+            "required": [
+              "part",
+              "position",
+              "disabledRules",
+              "state"
+            ],
+            "properties": {
+              "part": {
+                "type": "string"
+              },
+              "position": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "disabledRules": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The part's rules this role does not read"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "missing"
+                ]
+              }
+            }
           }
-        }
+        ],
+        "description": "One part of a role's stack, in reading order: a part the workspace has (`present`), or one the stack names that it no\nlonger has (`missing`: a shipped part a release renamed or removed), which the role's prompt cannot render until the\nstack leaves it out"
       },
       "Investigating": {
         "type": "object",

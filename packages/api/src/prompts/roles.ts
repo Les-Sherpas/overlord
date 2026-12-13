@@ -17,10 +17,20 @@ import {
   getApiRoles,
   postApiPartsByIdPreview,
   postApiPartsByIdRules,
+  postApiRolesByRoleStackPreview,
   putApiPartsByIdBlocksByBlock,
   putApiPartsByIdRulesByRule,
+  putApiRolesByRoleStack,
 } from "../client/sdk.gen";
-import type { BlastRadiusV1, ConfirmV1, PartChangeV1, PartWrittenV1 } from "../client/types.gen";
+import type {
+  BlastRadiusV1,
+  ConfirmV1,
+  PartChangeV1,
+  PartWrittenV1,
+  Profile,
+  StackIncludeBodyV1,
+  StackWrittenV1,
+} from "../client/types.gen";
 import { sdkQuery } from "../query";
 
 const readRoles = sdkQuery(getApiRoles, getApiRolesQueryKey);
@@ -158,6 +168,63 @@ export function usePartWrites(project: string, id: string) {
       readonly confirm: ConfirmV1;
       readonly note: string;
     }) => writePart({ confirm, edit, id, note, project }),
+    onSuccess: () => invalidatePrompts(queryClient),
+  });
+  return { preview, write };
+}
+
+/** What setting `role`'s stack to `includes` would do, nothing saved: the confirm its write restates, its problems. */
+export async function previewStack(
+  project: string,
+  role: Profile,
+  includes: readonly StackIncludeBodyV1[],
+): Promise<BlastRadiusV1> {
+  return (
+    await postApiRolesByRoleStackPreview({
+      body: { includes: [...includes] },
+      path: { role },
+      query: { project },
+      throwOnError: true,
+    })
+  ).data;
+}
+
+/** `role`'s stack set to `includes`, saved under the `confirm` its preview answered. */
+export async function writeStack({
+  project,
+  role,
+  includes,
+  confirm,
+}: {
+  readonly project: string;
+  readonly role: Profile;
+  readonly includes: readonly StackIncludeBodyV1[];
+  readonly confirm: ConfirmV1;
+}): Promise<StackWrittenV1> {
+  return (
+    await putApiRolesByRoleStack({
+      body: { confirm, includes: [...includes] },
+      path: { role },
+      query: { project },
+      throwOnError: true,
+    })
+  ).data;
+}
+
+/** The preview and the write of `role`'s stack, each a mutation; a landed write reads every role and part again. */
+export function useStackWrites(project: string, role: Profile) {
+  const queryClient = useQueryClient();
+  const preview = useMutation({
+    mutationFn: (includes: readonly StackIncludeBodyV1[]) => previewStack(project, role, includes),
+  });
+  const write = useMutation({
+    mutationFn: ({
+      includes,
+      confirm,
+    }: {
+      readonly includes: readonly StackIncludeBodyV1[];
+      readonly confirm: ConfirmV1;
+    }) => writeStack({ confirm, includes, project, role }),
     onSuccess: () => invalidatePrompts(queryClient),
   });
   return { preview, write };

@@ -2,7 +2,13 @@ import type { McpServer, MimicState, Settings, Skill } from "@overlord/api/clien
 import type { MarketplacesView } from "@overlord/api/plugins/query";
 import { REFERENCE_VIEW } from "@overlord/api/testing/plugins";
 import { SAMPLE_ASSEMBLY } from "@overlord/api/testing/prompts";
-import { blastOf, PART_TEXTS, PARTS, ROLES } from "@overlord/api/testing/roles";
+import {
+  blastOf,
+  PART_TEXTS,
+  PARTS,
+  ROLES,
+  ROLES_WITH_MISSING_PART,
+} from "@overlord/api/testing/roles";
 import { STORY_SETTINGS } from "@overlord/core/settings/story-fixture";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
@@ -279,6 +285,17 @@ export const RolesSharedConfirm: Story = {
     await userEvent.type(screen.getByRole("textbox", { name: "Rule voice: text" }), " Always.");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByRole("dialog", { name: "Change “Common prompt” for 6 roles?" });
+  },
+};
+
+/** A worker's stack naming a part the workspace no longer has: the row marked missing, its removal, the prompt's fault. */
+export const RolesMissingPart: Story = {
+  args: { section: "roles" },
+  parameters: { api: { "GET /api/roles": ROLES_WITH_MISSING_PART } },
+  play: async () => {
+    const roles = await screen.findByRole("navigation", { name: "Roles" });
+    await userEvent.click(within(roles).getByRole("button", { name: /^Worker/u }));
+    await screen.findByRole("button", { name: "Remove missing part retired-part from the stack" });
   },
 };
 
