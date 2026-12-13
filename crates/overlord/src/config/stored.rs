@@ -100,7 +100,8 @@ pub const QUEUE_MINUTES: i64 = 5;
 /// taken back and handed to another reviewer.
 pub const IDLE_HELD_SETTING: &str = "reviewers.idle-held-minutes";
 pub const IDLE_HELD_MINUTES: i64 = 3;
-/// Minutes a reviewer may keep working on one review before the main session is told.
+/// Minutes a reviewer may keep working on one review before the pool nudges it to record its verdict (and the main
+/// session is told), and again before the review is taken back and handed to another reviewer.
 pub const WORKING_HELD_SETTING: &str = "reviewers.working-held-minutes";
 pub const WORKING_HELD_MINUTES: i64 = 30;
 /// The sweeper (`crate::sweeper`): on by default, the minutes before an unchanged
@@ -699,14 +700,15 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |v| {
             format!(
-                "{} working on one review: minutes before the report",
+                "{} working on one review: minutes before the nudge",
                 word(v, TermId::Reviewer, Say::case(WordCase::Title))
             )
         },
         note: |v| {
             format!(
-                "{} still on one review this long is reported to the {} once, and again after the delay of \"Stalled: minutes before the one reminder\".",
+                "{} still on one review this long is told to record its verdict, and reported to the {} once, and again after the delay of \"Stalled: minutes before the one reminder\". After the same time again with still no verdict, the review returns to the queue and the {} is told once.",
                 a_word(v, TermId::Reviewer, true),
+                word(v, TermId::MainSession, Say::ONE),
                 word(v, TermId::MainSession, Say::ONE)
             )
         },
