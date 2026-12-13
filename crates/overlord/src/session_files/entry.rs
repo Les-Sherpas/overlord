@@ -438,7 +438,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        ProviderError, TAIL_BYTES, TAIL_LINES, newest_turn, newest_worktree, tail_error, tail_lines,
+        IrcTraffic, ProviderError, TAIL_BYTES, TAIL_LINES, irc_messages_after, irc_traffic,
+        newest_turn, newest_worktree, tail_error, tail_lines,
     };
 
     fn session(dir: &TempDir, lines: &[Value]) -> PathBuf {
