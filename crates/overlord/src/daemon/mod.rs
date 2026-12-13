@@ -31,6 +31,7 @@ use tokio::task::JoinSet;
 
 use self::boot::{BootLoop, JobsPass, OpenSwarm, PassName, Startup};
 use self::compose::{Parts, Runtime};
+use self::events::DaemonEvents;
 use self::loops::{Consumer, CronListener, CronTick, EventsLoop, consumer_name, hostname};
 use crate::config::daemon::JOB_CONSUMERS_DEFAULT;
 use crate::cron::scheduler::{CronScheduler, FireDeps, reconcile};
