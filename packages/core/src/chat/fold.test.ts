@@ -1362,6 +1362,31 @@ describe("messageEntries", () => {
     });
   });
 
+  it("carries a message the agent is writing to another agent, by pid or by name, as the server will read it", () => {
+    const writes = messageEntries({
+      content: [
+        {
+          arguments: { content: "Done.", path: "agent://75372" },
+          id: "c1",
+          name: "write",
+          type: "toolCall",
+        },
+        {
+          arguments: { content: "Review it.", path: "agent://ReviewOverlord52" },
+          id: "c2",
+          name: "write",
+          type: "toolCall",
+        },
+      ],
+      role: "assistant",
+      timestamp: AT,
+    });
+    expect(writes.map((e) => [e.text, e.sent])).toEqual([
+      ["write: agent://75372", { pid: 75372, text: "Done." }],
+      ["write: agent://ReviewOverlord52", { name: "ReviewOverlord52", text: "Review it." }],
+    ]);
+  });
+
   it("draws nothing for a message of any other role", () => {
     expect(draw({ content: "ran ls", role: "bashExecution", timestamp: AT })).toEqual([]);
   });

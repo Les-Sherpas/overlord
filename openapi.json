@@ -19238,22 +19238,42 @@
         }
       },
       "IrcSent": {
-        "type": "object",
-        "description": "A message a session sent another agent over omp's IRC: a `write` to `agent://<pid>`, with the words it sent.",
-        "required": [
-          "pid",
-          "text"
-        ],
-        "properties": {
-          "pid": {
-            "type": "integer",
-            "minimum": 0,
-            "description": "The omp child the message went to; a session holds it while it runs (`pid` of its summary)."
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "pid",
+              "text"
+            ],
+            "properties": {
+              "pid": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "The omp child the message went to; a session holds it while it runs (`pid` of its summary)."
+              },
+              "text": {
+                "type": "string"
+              }
+            }
           },
-          "text": {
-            "type": "string"
+          {
+            "type": "object",
+            "required": [
+              "name",
+              "text"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The agent the message went to by name: a session's name, or a subagent's id."
+              },
+              "text": {
+                "type": "string"
+              }
+            }
           }
-        }
+        ],
+        "description": "A message a session sent another agent over omp's IRC, with the words it sent: a `write` to `agent://<pid>`\ncarries the pid, one to `agent://<name>` the name as written."
       },
       "JobView": {
         "type": "object",

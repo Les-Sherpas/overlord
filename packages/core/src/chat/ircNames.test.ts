@@ -49,6 +49,15 @@ describe("a message a session sent over IRC", () => {
     });
   });
 
+  it("is a `write` to an agent's name with words, the name as the sender wrote it", () => {
+    expect(
+      ircSentOf("write", { content: "Review #58.", path: "agent://ReviewOverlord52" }),
+    ).toEqual({
+      name: "ReviewOverlord52",
+      text: "Review #58.",
+    });
+  });
+
   it("is none for another tool, another path, a subagent, or no words", () => {
     expect(ircSentOf("edit", { content: "Done.", path: "agent://75372" })).toBeNull();
     expect(ircSentOf("write", { content: "Done.", path: "notes.md" })).toBeNull();
