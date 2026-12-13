@@ -1,4 +1,4 @@
-//! The indexes step 95 adds and the ones the lowercased `repo` makes reachable: each is the index the planner picks for
+//! The indexes step 98 adds and the ones the lowercased `repo` makes reachable: each is the index the planner picks for
 //! the shape the code's reads use, on a db that holds rows. A plan is what the index buys: a scan or a temp b-tree where
 //! the index is missing, the index where it is there.
 //!
@@ -156,8 +156,9 @@ fn the_standing_session_lookups_use_the_live_instance_index() {
         uses(&by_instance, "USING INDEX sessions_live_instance"),
         "{by_instance:#?}"
     );
-    // The unique index cannot serve it: its predicate names three literal profiles, so forcing it onto the same
-    // statement is refused outright (`no query solution`) rather than answered.
+    // The unique index cannot serve it: its predicate is a literal `profile IN (…)` list (three profiles at step 24,
+    // five since `one-live-singleton-session`'s step 97), so forcing it onto the same statement is refused outright
+    // (`no query solution`) rather than answered — the reason this lookup index exists beside it.
     let refused = db.conn().prepare(
         "EXPLAIN QUERY PLAN SELECT 1 FROM sessions INDEXED BY sessions_instance
           WHERE workspace=?1 AND profile=?2 AND retired_ts IS NULL",
