@@ -1,10 +1,11 @@
 /**
  * Role access as text and as chips: what a `sessions.mcp.<role>` or `sessions.skills.<role>` setting lets a session
  * start with. The setting is a comma-separated list the daemon reads (`session_access.rs`): names allow (only those),
- * names with a leading `-` deny (everything but those), empty filters nothing. This module reads and writes that list
- * and says it in words; the chips and the summary draw from it.
+ * names with a leading `-` deny (everything but those), empty filters nothing. This module reads and writes that list,
+ * and says, name by name, what a role is allowed and what it is not: its servers and skills by its two settings, its
+ * overlord verbs as the role fixes them.
  */
-import type { SettingRow } from "@overlord/api/client/types.gen";
+import type { Profile, RoleAccess, RoleVerb, SettingRow } from "@overlord/api/client/types.gen";
 
 /** `all`: no filter. `only`: just the names. `except`: everything but the names. */
 export type AccessMode = "all" | "only" | "except";
@@ -14,12 +15,14 @@ export type Access = { readonly mode: AccessMode; readonly names: readonly strin
 /** What a row lists: the MCP servers or the skills a role starts with. */
 export type AccessKind = "mcp" | "skills";
 
-const WORDS: Readonly<Record<AccessKind, { readonly one: string; readonly many: string }>> = {
-  mcp: { many: "servers", one: "server" },
-  skills: { many: "skills", one: "skill" },
+const WORDS: Readonly<
+  Record<AccessKind, { readonly one: string; readonly many: string; readonly title: string }>
+> = {
+  mcp: { many: "servers", one: "server", title: "MCP servers" },
+  skills: { many: "skills", one: "skill", title: "Skills" },
 };
 
-/** What the list's entries are called: `server`/`servers` or `skill`/`skills`. */
+/** What the list's entries are called (`server`/`servers`), and the kind's title (`MCP servers`). */
 export function accessWords(kind: AccessKind) {
   return WORDS[kind];
 }
@@ -54,18 +57,6 @@ export function formatAccess({ mode, names }: Access): string {
   }
 }
 
-/** A role's access to one kind, in words for the summary. */
-export type AccessSummary = {
-  /** The headline: `All 4 servers`, `2 of 4 servers`, `All servers but 1`. */
-  readonly headline: string;
-  /** The names that stand out: the ones allowed, or the ones kept out. */
-  readonly names: readonly string[];
-  /** Whether `names` are allowed or kept out; null when there are none to show. */
-  readonly listed: "allowed" | "kept out" | null;
-  /** The names the list holds that nothing installed answers to (a removed server, a typo; a glob is no name). */
-  readonly unknown: readonly string[];
-};
-
 /** Whether `name` matches an entry: a `*` stands for any run of characters, as omp's skill filter reads it. */
 export function entryMatches(entry: string, name: string): boolean {
   if (!entry.includes("*")) {
@@ -87,38 +78,49 @@ export function allowedOf(access: Access, installed: readonly string[]): string[
   }
 }
 
-/** `access` over the `installed` names, said for the summary. */
-export function summarizeAccess(
-  kind: AccessKind,
+/** A role's access to one kind, name by name; an installed name is in exactly one of the first three lists. */
+export type Allowance = {
+  /** What its sessions start with: let through by the role, and not turned off. */
+  readonly allowed: readonly string[];
+  /** What the role keeps out. */
+  readonly notAllowed: readonly string[];
+  /** What the role lets through but is turned off for every role, so no session starts with it either. */
+  readonly off: readonly string[];
+  /** The entries the setting holds that nothing installed answers to (a removed server, a typo; a glob is no name). */
+  readonly unknown: readonly string[];
+};
+
+/** `access` over the `installed` names, of which `off` are turned off for every role. */
+export function allowanceOf(
   access: Access,
   installed: readonly string[],
-): AccessSummary {
-  const words = accessWords(kind);
-  const total = installed.length;
-  const unknown = access.names.filter((e) => !installed.some((n) => entryMatches(e, n)));
-  if (access.mode === "all") {
-    return {
-      headline: `All ${total} ${total === 1 ? words.one : words.many}`,
-      listed: null,
-      names: [],
-      unknown: [],
-    };
-  }
-  const allowed = allowedOf(access, installed);
-  if (access.mode === "only") {
-    return {
-      headline: `${allowed.length} of ${total} ${total === 1 ? words.one : words.many}`,
-      listed: "allowed",
-      names: access.names,
-      unknown,
-    };
-  }
+  off: readonly string[],
+): Allowance {
+  const through = allowedOf(access, installed);
   return {
-    headline: `${allowed.length} of ${total} ${total === 1 ? words.one : words.many}, all but ${access.names.length}`,
-    listed: "kept out",
-    names: access.names,
-    unknown,
+    allowed: through.filter((n) => !off.includes(n)),
+    notAllowed: installed.filter((n) => !through.includes(n)),
+    off: through.filter((n) => off.includes(n)),
+    unknown:
+      access.mode === "all"
+        ? []
+        : access.names.filter((e) => !installed.some((n) => entryMatches(e, n))),
   };
+}
+
+/** A role's overlord verbs: the ones its sessions call, and the other roles' ones, which it does not have. */
+export type VerbAllowance = {
+  readonly allowed: readonly RoleVerb[];
+  /** Every other role's verb this role lacks, sorted, each once. */
+  readonly notAllowed: readonly string[];
+};
+
+/** `role`'s verbs out of every role's `verbs`. */
+export function verbAllowance(verbs: RoleAccess["verbs"], role: Profile): VerbAllowance {
+  const allowed = verbs.find((v) => v.role === role)?.verbs ?? [];
+  const mine = new Set(allowed.map((v) => v.name));
+  const others = verbs.flatMap((v) => v.verbs.map((verb) => verb.name)).filter((n) => !mine.has(n));
+  return { allowed, notAllowed: unique(others).sort() };
 }
 
 /** The role and the kind a role-access row sets: `sessions.mcp.worker` is `worker`, `mcp`. Null for any other row. */
@@ -129,67 +131,48 @@ export function accessRowOf(
   return found === null ? null : { kind: found[1] as AccessKind, role: found[2] ?? "" };
 }
 
-/**
- * The role a row's label names (`MCP servers of the main session` is `Main session`): the part after ` of the `, its
- * first letter capital. The label itself when it has no such part.
- */
-export function roleTitle(label: string): string {
-  const after = /^.+? of the (.+)$/u.exec(label)?.[1] ?? label;
-  return after.charAt(0).toUpperCase() + after.slice(1);
-}
-
 /** The chips a field offers: the installed names, then the entries the list holds that are none of them. */
 export function accessOptions(installed: readonly string[], held: readonly string[]): string[] {
   return unique([...installed, ...held]);
 }
 
 /**
- * One role's line of the summary: what it starts with of each kind (null where its row is not read), and its running
- * sessions that started with something else: they get the saved access at their next start.
+ * What one role is allowed. A kind is null while the Role access read is not in, or when its row is not among the
+ * rows. `awaitingRestart`: the role's running sessions that started with something else; they get the saved access at
+ * their next start.
  */
-export type RoleAccessLine = {
-  readonly role: string;
-  readonly title: string;
-  readonly mcp: AccessSummary | null;
-  readonly skills: AccessSummary | null;
+export type RoleAllowance = {
+  readonly mcp: Allowance | null;
+  readonly skills: Allowance | null;
+  readonly verbs: VerbAllowance | null;
   readonly awaitingRestart: readonly string[];
 };
 
-/** A running session as the Role access read reports it: its role, and whether it runs what its role has saved now. */
-export type RunningAccess = {
-  readonly name: string;
-  readonly role: string;
-  readonly current: boolean;
-};
-
-/**
- * The summary of every role's access, in the rows' order, from the roles' rows, the names installed for each kind
- * (undefined while a list is read: its cells wait) and the running sessions (none while unread).
- */
-export function roleAccessLines(
+/** `role`'s allowance from the rows of its access (`rows`, any role's: the others are skipped) and the read. */
+export function roleAllowance(
+  role: Profile,
   rows: readonly SettingRow[],
-  installed: Readonly<Record<AccessKind, readonly string[] | undefined>>,
-  running: readonly RunningAccess[] = [],
-): RoleAccessLine[] {
-  const lines = new Map<string, { -readonly [K in keyof RoleAccessLine]: RoleAccessLine[K] }>();
-  for (const row of rows) {
-    const found = accessRowOf(row);
-    if (found === null) {
-      continue;
+  read: RoleAccess | undefined,
+): RoleAllowance {
+  const kind = (k: AccessKind): Allowance | null => {
+    const row = rows.find((r) => {
+      const at = accessRowOf(r);
+      return at?.role === role && at.kind === k;
+    });
+    if (row === undefined || read === undefined) {
+      return null;
     }
-    const line = lines.get(found.role) ?? {
-      awaitingRestart: running
-        .filter((s) => s.role === found.role && !s.current)
-        .map((s) => s.name),
-      mcp: null,
-      role: found.role,
-      skills: null,
-      title: roleTitle(row.label),
-    };
-    const names = installed[found.kind];
-    line[found.kind] =
-      names === undefined ? null : summarizeAccess(found.kind, parseAccess(row.value ?? ""), names);
-    lines.set(found.role, line);
-  }
-  return [...lines.values()];
+    const access = parseAccess(row.value ?? "");
+    return k === "mcp"
+      ? allowanceOf(access, read.servers, read.serversOff)
+      : allowanceOf(access, read.skills, read.skillsOff);
+  };
+  return {
+    awaitingRestart: (read?.sessions ?? [])
+      .filter((s) => s.role === role && !s.current)
+      .map((s) => s.name),
+    mcp: kind("mcp"),
+    skills: kind("skills"),
+    verbs: read === undefined ? null : verbAllowance(read.verbs, role),
+  };
 }

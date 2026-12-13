@@ -1,8 +1,8 @@
 /**
  * Settings → Roles: a list of the roles, then the Shared group (the Used by overview and a page per shared part),
  * beside what is picked. A role has the tabs Prompt (the parts its sessions read, in reading order, each opening in
- * place), Access (the MCP servers and skills they start with), Model and Final prompt (the text a session of the role
- * reads of Overlord's prompt, each piece labelled). The section's settings rows are drawn in their role's tab; a search
+ * place), Access (what they are allowed and not, name by name: servers, skills, verbs), Model and Final prompt (the
+ * text a session of the role reads of Overlord's prompt, each piece labelled). The section's settings rows are drawn in their role's tab; a search
  * that opens one picks its role and tab first. Unsaved text is kept for the whole section, so a role switch or a move
  * to a shared part's page keeps it.
  */
@@ -21,10 +21,10 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RoleFinalPrompt } from "@/features/prompts/RoleFinalPrompt";
 import { Callout } from "../Callout";
-import { RoleAccessSummary } from "../RoleAccessSummary";
 import { PART_HEADING } from "../Row";
 import { PartList } from "../SectionPane";
 import { NewSharedPart } from "./PartForms";
+import { RoleAccess } from "./RoleAccess";
 import { RoleStack } from "./RoleStack";
 import { SharedPartPage } from "./SharedPartPage";
 import { UsedByMatrix } from "./UsedByMatrix";
@@ -336,9 +336,8 @@ function RolePage({
             roles={roles}
           />
         </TabsContent>
-        <TabsContent className="flex flex-col gap-4 pt-3" value="access">
-          <RoleAccessSummary project={project} rows={rows.access.map((s) => s.row)} />
-          <PartList project={project} quietAsk={false} shown={rows.access} />
+        <TabsContent className="pt-3" value="access">
+          <RoleAccess onSection={onSection} project={project} role={role} rows={rows.access} />
         </TabsContent>
         <TabsContent className="pt-3" value="model">
           <RoleModel

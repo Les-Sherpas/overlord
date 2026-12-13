@@ -1,14 +1,15 @@
+import type { RoleAccess, SettingRow } from "@overlord/api/client/types.gen";
 import { describe, expect, it } from "vitest";
 import {
   accessOptions,
   accessRowOf,
+  allowanceOf,
   allowedOf,
   entryMatches,
   formatAccess,
   parseAccess,
-  roleAccessLines,
-  roleTitle,
-  summarizeAccess,
+  roleAllowance,
+  verbAllowance,
 } from "./access";
 
 describe("role access text", () => {
@@ -32,33 +33,64 @@ describe("role access text", () => {
   });
 });
 
-describe("what a role is allowed", () => {
+describe("what a role is allowed, name by name", () => {
   const installed = ["exa", "hindsight", "slack"];
 
-  it("says all, the allowed ones, or all but the kept-out ones", () => {
-    expect(summarizeAccess("mcp", parseAccess(""), installed).headline).toBe("All 3 servers");
-    expect(summarizeAccess("mcp", parseAccess("exa"), installed)).toMatchObject({
-      headline: "1 of 3 servers",
-      listed: "allowed",
-      names: ["exa"],
+  it("puts every installed name in one list: allowed, not allowed, or turned off for every role", () => {
+    expect(allowanceOf(parseAccess(""), installed, [])).toEqual({
+      allowed: installed,
+      notAllowed: [],
+      off: [],
+      unknown: [],
     });
-    expect(summarizeAccess("skills", parseAccess("-slack"), installed)).toMatchObject({
-      headline: "2 of 3 skills, all but 1",
-      listed: "kept out",
+    expect(allowanceOf(parseAccess("exa,hindsight"), installed, ["hindsight"])).toEqual({
+      allowed: ["exa"],
+      notAllowed: ["slack"],
+      off: ["hindsight"],
+      unknown: [],
+    });
+    expect(allowanceOf(parseAccess("-slack"), installed, ["slack"])).toMatchObject({
+      allowed: ["exa", "hindsight"],
+      notAllowed: ["slack"],
+      off: [],
     });
   });
 
-  it("flags a name nothing installed answers to, and counts a glob by what it matches", () => {
-    const summary = summarizeAccess("skills", parseAccess("git-*,gone"), [
-      "git-pr",
-      "git-log",
-      "x",
-    ]);
-    expect(summary.headline).toBe("2 of 3 skills");
-    expect(summary.unknown).toEqual(["gone"]);
+  it("matches a glob by what it covers, and lists an entry nothing installed answers to as not installed", () => {
+    const skills = ["git-pr", "git-log", "x"];
+    expect(allowanceOf(parseAccess("git-*,gone"), skills, [])).toEqual({
+      allowed: ["git-pr", "git-log"],
+      notAllowed: ["x"],
+      off: [],
+      unknown: ["gone"],
+    });
+    expect(allowanceOf(parseAccess("-gone"), skills, []).unknown).toEqual(["gone"]);
     expect(allowedOf(parseAccess("git-*"), ["git-pr", "x"])).toEqual(["git-pr"]);
     expect(entryMatches("a.c*", "a.cd")).toBe(true);
     expect(entryMatches("a.c*", "abcd")).toBe(false);
+  });
+
+  it("gives a role its own verbs and, as not allowed, every other role's verb once, sorted", () => {
+    const verbs: RoleAccess["verbs"] = [
+      { role: "worker", verbs: [{ name: "subject_note", summary: "Add a note." }] },
+      {
+        role: "reviewer",
+        verbs: [
+          { name: "review_verdict", summary: "Give a verdict." },
+          { name: "subject_note", summary: "Add a note." },
+        ],
+      },
+      { role: "orchestrator", verbs: [{ name: "merge_call", summary: "Call a slot." }] },
+      { role: "sweeper", verbs: [{ name: "merge_call", summary: "Call a slot." }] },
+    ];
+    expect(verbAllowance(verbs, "worker")).toEqual({
+      allowed: [{ name: "subject_note", summary: "Add a note." }],
+      notAllowed: ["merge_call", "review_verdict"],
+    });
+    expect(verbAllowance(verbs, "lead")).toEqual({
+      allowed: [],
+      notAllowed: ["merge_call", "review_verdict", "subject_note"],
+    });
   });
 
   it("offers the installed names first, then held entries that are none of them", () => {
@@ -67,43 +99,54 @@ describe("what a role is allowed", () => {
 });
 
 describe("role access rows", () => {
-  it("knows the role and the kind of a row and titles the role from its label", () => {
+  it("knows the role and the kind of a row", () => {
     expect(accessRowOf({ id: "sessions.skills.worker" })).toEqual({
       kind: "skills",
       role: "worker",
     });
     expect(accessRowOf({ id: "model.fallback" })).toBeNull();
-    expect(roleTitle("MCP servers of the main session")).toBe("Main session");
-    expect(roleTitle("Skills of the reviewers")).toBe("Reviewers");
   });
 });
 
-describe("the summary of every role", () => {
-  it("lines up each role's servers and skills from its rows and waits for a list not read", () => {
-    const row = (id: string, label: string, value: string) =>
-      ({ id, label, value }) as unknown as Parameters<typeof roleAccessLines>[0][number];
-    const lines = roleAccessLines(
-      [
-        row("sessions.mcp.lead", "MCP servers of the main session", "exa"),
-        row("sessions.skills.lead", "Skills of the main session", ""),
-        row("sessions.mcp.worker", "MCP servers of the sessions", ""),
-      ],
-      { mcp: ["exa", "slack"], skills: undefined },
-    );
-    expect(lines.map((l) => l.title)).toEqual(["Main session", "Sessions"]);
-    expect(lines[0]?.mcp?.headline).toBe("1 of 2 servers");
-    expect(lines[0]?.skills).toBeNull();
-    expect(lines[1]?.mcp?.headline).toBe("All 2 servers");
-  });
-});
+describe("a role's allowance from its rows and the read", () => {
+  const row = (id: string, value: string) => ({ id, value }) as unknown as SettingRow;
+  const read: RoleAccess = {
+    servers: ["exa", "slack"],
+    serversOff: [],
+    sessions: [
+      { current: false, name: "Ann", role: "worker" },
+      { current: true, name: "Bob", role: "worker" },
+      { current: false, name: "Lead", role: "lead" },
+    ],
+    skills: ["research", "lint-fix"],
+    skillsOff: ["lint-fix"],
+    verbs: [{ role: "worker", verbs: [{ name: "subject_note", summary: "Add a note." }] }],
+  };
+  const rows = [
+    row("sessions.mcp.lead", "slack"),
+    row("sessions.mcp.worker", "exa"),
+    row("sessions.skills.worker", "-research"),
+  ];
 
-describe("a skill entry that names no installed skill", () => {
-  it("is unknown and counts in no total", () => {
-    expect(
-      summarizeAccess("skills", parseAccess("@gone,mine"), ["mine", "feature"]).unknown,
-    ).toEqual(["@gone"]);
-    expect(summarizeAccess("skills", parseAccess("@gone,mine"), ["mine", "feature"]).headline).toBe(
-      "1 of 2 skills",
-    );
+  it("reads the role's own rows, each kind against its installed and turned-off names", () => {
+    const worker = roleAllowance("worker", rows, read);
+    expect(worker.mcp).toMatchObject({ allowed: ["exa"], notAllowed: ["slack"] });
+    expect(worker.skills).toMatchObject({
+      allowed: [],
+      notAllowed: ["research"],
+      off: ["lint-fix"],
+    });
+    expect(worker.verbs?.allowed.map((v) => v.name)).toEqual(["subject_note"]);
+    expect(worker.awaitingRestart).toEqual(["Ann"]);
+    expect(roleAllowance("lead", rows, read).skills).toBeNull();
+  });
+
+  it("waits on every kind while the read is not in", () => {
+    expect(roleAllowance("worker", rows, undefined)).toEqual({
+      awaitingRestart: [],
+      mcp: null,
+      skills: null,
+      verbs: null,
+    });
   });
 });

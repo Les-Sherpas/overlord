@@ -1,4 +1,10 @@
-import type { McpServer, MimicState, Settings, Skill } from "@overlord/api/client/types.gen";
+import type {
+  McpServer,
+  MimicState,
+  RoleAccess,
+  Settings,
+  Skill,
+} from "@overlord/api/client/types.gen";
 import type { MarketplacesView } from "@overlord/api/plugins/query";
 import { REFERENCE_VIEW } from "@overlord/api/testing/plugins";
 import { SAMPLE_ASSEMBLY } from "@overlord/api/testing/prompts";
@@ -180,6 +186,85 @@ const SKILLS: Skill[] = [
   { description: "Reviews a diff.", enabled: true, name: "review", source: null },
 ];
 
+const verb = (name: string, summary: string) => ({ name, summary });
+const TICKET_VERBS = [
+  verb("subject_note", "Add a milestone note to your ticket's record."),
+  verb("subject_set_title", "Rename a ticket: the short title the panel shows for it."),
+  verb("subject_wait", "Declare what your ticket waits on before it can go on."),
+  verb("subject_close", "Close a ticket for good once its work is done."),
+];
+const MERGE_READS = [
+  verb("merge_status", "Read the merge board: every live slot by repository and base."),
+  verb("merge_plan", "Read the order the orchestrator calls slots in."),
+];
+
+/** What the roles may name, with one server and one skill turned off, and each role's verbs. */
+const ROLE_ACCESS: RoleAccess = {
+  servers: ["calcom", "exa", "linear", "notion", "slack"],
+  serversOff: ["calcom"],
+  sessions: [{ current: false, name: "Ann", role: "worker" }],
+  skills: [
+    "brainstorm",
+    "bugfix",
+    "cite-or-refuse",
+    "debug-systematically",
+    "feature",
+    "harden-plan",
+    "lavish",
+    "research",
+    "review-pr",
+    "sanitize",
+    "scan-code-quality",
+    "ui-ux-playbook",
+  ],
+  skillsOff: ["lavish"],
+  verbs: [
+    {
+      role: "lead",
+      verbs: [
+        verb("subject_open", "Open a ticket and dispatch a session to it."),
+        ...TICKET_VERBS,
+        verb("pin_add", "Pin a note the user will need."),
+        ...MERGE_READS,
+      ],
+    },
+    {
+      role: "worker",
+      verbs: [
+        ...TICKET_VERBS,
+        verb(
+          "merge_order",
+          "Order a merge slot as soon as you know your ticket opens a pull request.",
+        ),
+        verb("merge_update", "Change your merge slot: mark it ready, give its new head."),
+        verb("merge_cancel", "Cancel your merge slot when its pull request will not merge."),
+        ...MERGE_READS,
+      ],
+    },
+    { role: "documentalist", verbs: TICKET_VERBS },
+    {
+      role: "reviewer",
+      verbs: [verb("review_verdict", "Give your verdict on a pull request."), ...MERGE_READS],
+    },
+    {
+      role: "orchestrator",
+      verbs: [
+        verb("merge_call", "Call a ready slot to merge."),
+        verb("merge_revoke", "Revoke a call."),
+        ...MERGE_READS,
+      ],
+    },
+    {
+      role: "sweeper",
+      verbs: [
+        verb("pin_list", "Read the Keep in mind notes."),
+        verb("pin_resolve", "Close a note whose end condition you verified."),
+        ...MERGE_READS,
+      ],
+    },
+  ],
+};
+
 const meta = {
   title: "Features/Settings/SettingsPage",
   component: SettingsPage,
@@ -217,11 +302,7 @@ const meta = {
       "GET /api/settings": STORY_SETTINGS,
       "GET /api/roles": ROLES,
       "GET /api/parts": { parts: PARTS },
-      "GET /api/role-access": {
-        servers: ["exa", "linear", "slack"],
-        sessions: [],
-        skills: ["research", "lint-fix"],
-      },
+      "GET /api/role-access": ROLE_ACCESS,
       ...Object.fromEntries(
         Object.entries(PART_TEXTS).map(([id, text]) => [`GET /api/parts/${id}`, text]),
       ),
@@ -364,12 +445,12 @@ export const RolesPromote: Story = {
   },
 };
 
-/** A role's Access tab: what its sessions start with, then its two lists. */
+/** A worker's Access tab: its servers and skills under their setting, name by name, then its verbs. */
 export const RolesAccess: Story = {
   args: { section: "roles" },
   play: async () => {
     const roles = await screen.findByRole("list", { name: "Roles" });
-    await userEvent.click(within(roles).getByRole("button", { name: /^Sweeper/u }));
+    await userEvent.click(within(roles).getByRole("button", { name: /^Worker/u }));
     await userEvent.click(await screen.findByRole("tab", { name: "Access" }));
   },
 };

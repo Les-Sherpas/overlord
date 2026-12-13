@@ -166,7 +166,12 @@ export const STORY_SETTINGS: Settings = {
           label: `${kind === "mcp" ? "MCP servers" : "Skills"} of the ${who}`,
           section: "Roles",
           tab: "sessions",
-          value: role === "sweeper" && kind === "mcp" ? "exa" : "",
+          value:
+            role === "sweeper" && kind === "mcp"
+              ? "exa"
+              : role === "worker"
+                ? { mcp: "-slack", skills: "-research,-cite-or-refuse" }[kind]
+                : "",
         }),
       ),
     ),
