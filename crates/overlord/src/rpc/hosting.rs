@@ -20,6 +20,7 @@ use super::backend::{AskSink, Backend};
 use super::on_runtime::OnRuntime;
 use super::supervisor::process::{OsProcesses, Processes};
 use super::supervisor::{AccessOverlays, LogFn, SessionRecords, Supervisor, SupervisorOptions};
+use crate::daemon::events::DaemonEvents;
 use crate::mesh::Mesh;
 use crate::omp::daemon_dir;
 use crate::session_access::overlays_for_spawn;
@@ -53,6 +54,9 @@ pub struct HostingOptions {
     pub access: Option<AccessOverlays>,
     /// Each child held to its `sessions` row ([`SessionRecords`]); `None`: no row is read.
     pub records: Option<SessionRecords>,
+    /// The daemon's event bus, handed to its supervisor: what a child reports wakes the passes that weigh it
+    /// ([`crate::daemon::events`]). `None`: nothing is published (a node's own hosting).
+    pub events: Option<Arc<DaemonEvents>>,
 }
 
 impl std::fmt::Debug for HostingOptions {
@@ -69,12 +73,14 @@ impl HostingOptions {
     /// overlordd's: the state dir's store, the system clock, an `info` event per log line, the forms its children raise
     /// kept on `db` ([`StoreAsks`]), each resumed child's access rebuilt from the settings on `access_db`, and the
     /// session rows each child is held to on `sessions_db`, each a handle of its own (the supervisor asks the last two
-    /// under its state lock, so neither shares a lock with anything else).
+    /// under its state lock, so neither shares a lock with anything else). `events` is the daemon's bus, handed to its
+    /// supervisor.
     pub fn for_daemon(
         env: &Env,
         db: Db,
         access_db: Db,
         sessions_db: Db,
+        events: Arc<DaemonEvents>,
     ) -> Result<HostingOptions, Error> {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let access_db = Mutex::new(access_db);
@@ -92,6 +98,7 @@ impl HostingOptions {
             processes: Arc::new(OsProcesses),
             access: Some(access),
             records: Some(records),
+            events: Some(events),
         })
     }
 
@@ -109,6 +116,7 @@ impl HostingOptions {
             processes: Arc::new(OsProcesses),
             access: None,
             records: None,
+            events: None,
         })
     }
 }
@@ -202,6 +210,7 @@ impl Hosting {
             tmp_root,
             records: opts.records,
             compact_timeout,
+            events: opts.events,
         });
         let to_resume = supervisor.load_stored().await;
         let rpc: Arc<dyn Backend> = Arc::new(OnRuntime::new(

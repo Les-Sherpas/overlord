@@ -8,6 +8,7 @@
 
 pub mod boot;
 pub mod compose;
+pub mod events;
 pub mod fds;
 pub mod loops;
 pub mod restart;
@@ -30,7 +31,8 @@ use tokio::task::JoinSet;
 
 use self::boot::{BootLoop, JobsPass, OpenSwarm, PassName, Startup};
 use self::compose::{Parts, Runtime};
-use self::loops::{Consumer, CronListener, CronTick, consumer_name, hostname};
+use self::events::DaemonEvents;
+use self::loops::{Consumer, CronListener, CronTick, EventsLoop, consumer_name, hostname};
 use crate::config::daemon::JOB_CONSUMERS_DEFAULT;
 use crate::cron::scheduler::{CronScheduler, FireDeps, reconcile};
 use crate::jobs::queue::ClaimFilter;
@@ -88,6 +90,10 @@ pub trait Loop: Send {
     fn wake(&self) -> Option<Wake> {
         None
     }
+    /// The loop was woken, not reached by its own interval. A loop whose wake can carry no work (the boot loop's bus:
+    /// `Notify` keeps one permit, so an event a round already ran wakes it once more) tells its next `pass` so, and
+    /// that pass may then wait instead of doing what its interval would have asked for. Nothing by default.
+    fn woken(&mut self) {}
     /// Called once before the first pass with the daemon's stop; nothing by default.
     fn started(&mut self, _stop: Stop) {}
     fn pass(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
@@ -129,10 +135,14 @@ async fn run_loop(mut each: Box<dyn Loop>, clock: Arc<dyn Clock>, mut stop: watc
         if *stop.borrow() {
             break;
         }
+        let mut by_wake = false;
         tokio::select! {
             () = stopped(&mut stop) => break,
             () = clock.sleep(each.interval()) => {}
-            () = woken(wake.as_ref()) => {}
+            () = woken(wake.as_ref()) => by_wake = true,
+        }
+        if by_wake {
+            each.woken();
         }
     }
 }
@@ -318,6 +328,7 @@ pub(crate) fn runtime(
     open_db: &OpenDb,
     hooks: Arc<dyn Hooks>,
     local: Arc<dyn Backend>,
+    events: Arc<DaemonEvents>,
 ) -> Result<Runtime, Error> {
     let nodes = crate::node::link::Links::new(Arc::clone(clock), shared(open_db()?))?;
     let rpc: Arc<dyn Backend> =
@@ -339,6 +350,7 @@ pub(crate) fn runtime(
     Ok(Runtime {
         env: env.clone(),
         clock: Arc::clone(clock),
+        events,
         rpc,
         nodes,
         open_db: Arc::clone(open_db),
@@ -392,9 +404,21 @@ fn compose_loops(
         (rt.open_db)()?,
         Arc::clone(&rt.clock),
     )));
-    daemon.add_loop(Box::new(BootLoop::new(
-        parts.passes,
-        Arc::clone(&rt.open_swarm),
+    daemon.add_loop(Box::new(
+        BootLoop::new(
+            parts.passes,
+            Arc::clone(&rt.open_swarm),
+            Arc::clone(&rt.clock),
+        )
+        .with_events(Arc::clone(&rt.events)),
+    ));
+    // What an event makes due: the cross-process rows a producer in a session's own process appended, drained into
+    // the bus, and the job passes an event fires now instead of at their row's next slot.
+    daemon.add_loop(Box::new(EventsLoop::new(
+        shared((rt.open_db)()?),
+        scheduler.clone(),
+        Arc::clone(&rt.events),
+        Arc::clone(&rt.clock),
     )));
     for factory in parts.loops {
         daemon.add_loop(factory(rt)?);
@@ -493,15 +517,27 @@ async fn serve(
     }
     // Built before the children are loaded, so a failure leaves nothing to stop.
     let hooks: Arc<dyn Hooks> = Arc::new(MemoryHooks::of(&env)?);
+    // The daemon's event bus, one per process: the supervisor's children publish into it as their frames land, and
+    // the boot loop and the job firings wait on it (`daemon::events`). Built before the hosting, whose supervisor is
+    // its first producer.
+    let events = DaemonEvents::new();
     let hosting = Hosting::load(HostingOptions::for_daemon(
         &env,
         open_db()?,
         open_db()?,
         open_db()?,
+        Arc::clone(&events),
     )?)
     .await?;
     let ran: Result<(), Error> = async {
-        let rt = runtime(&env, &clock, &open_db, hooks, Arc::clone(&hosting.rpc))?;
+        let rt = runtime(
+            &env,
+            &clock,
+            &open_db,
+            hooks,
+            Arc::clone(&hosting.rpc),
+            events,
+        )?;
         // The scheduler's own handle, as TS's `start` connects one.
         let scheduler = CronScheduler::new(
             shared(open_db()?),

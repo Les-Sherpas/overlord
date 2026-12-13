@@ -231,6 +231,7 @@ pub fn supervisor(
         compact_timeout: std::time::Duration::from_secs(
             crate::config::daemon::COMPACT_TIMEOUT_DEFAULT.unsigned_abs(),
         ),
+        events: None,
     };
     extra(&mut options);
     (Supervisor::new(options), logs, exits)

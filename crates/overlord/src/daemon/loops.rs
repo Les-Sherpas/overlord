@@ -9,10 +9,11 @@ use std::time::Duration;
 use overlord_core::{Clock, Error};
 use overlord_db::Db;
 
-use super::{Loop, Stop};
+use super::{Loop, Stop, Wake};
 use crate::cron::scheduler::{
     CHANGES_POLL_SECONDS, CronScheduler, RECONCILE_SECONDS, apply_changes, reconcile,
 };
+use crate::daemon::events::DaemonEvents;
 use crate::jobs::queue::{BLOCK, ClaimFilter, WorkOpts, work_once};
 use crate::jobs::{JobDeps, JobTables};
 
@@ -131,6 +132,122 @@ impl Loop for CronTick {
 
     fn pass(&mut self) -> PassFuture<'_> {
         Box::pin(async move { self.scheduler.tick(self.clock.now()).await })
+    }
+}
+
+/// The daemon's events loop: it drains the cross-process rows a producer in a session's or the CLI's own process
+/// appended ([`crate::daemon::events::publish`]) into the in-process bus, and fires the job passes an event can make
+/// due — the supervisor's own pass (`supervisor.pass`), the upgrade advise's (`upgrade.advise`) and the sweeper's
+/// (`sweeper.pass`) — now instead of at their cron row's next slot.
+///
+/// The bus the supervisor publishes into directly wakes the boot loop by itself; this loop's own poll is the
+/// cross-process half, which no `Notify` can carry. Both go through the same `DaemonEvents`, so a drain that finds
+/// rows publishes them exactly as the supervisor would have.
+///
+/// The job rows are a workspace's, and an event names no workspace: every live workspace's row fires, exactly as a
+/// `* * * * *` tick would have fired them a minute later. A disabled or absent row is skipped by the firing itself.
+/// One job fires at most once per [`JOB_FIRE_GAP`]: a flag raised inside the gap is held, not dropped, and fires once
+/// the gap has passed.
+#[derive(Debug)]
+pub struct EventsLoop {
+    db: Arc<Mutex<Db>>,
+    scheduler: CronScheduler,
+    events: Arc<DaemonEvents>,
+    clock: Arc<dyn Clock>,
+    /// The job passes in [`DaemonEvents::take_jobs`]' order: the supervisor's, the upgrade advise's, the sweeper's.
+    jobs: [EventJob; 3],
+}
+
+/// One job pass an event can make due, and what the gap holds of it.
+#[derive(Debug)]
+struct EventJob {
+    /// Its cron row's name.
+    row: fn() -> String,
+    /// An event made it due and it has not fired since: what the gap holds back.
+    held: bool,
+    /// When it last fired (monotonic).
+    last_fired: Option<Duration>,
+}
+
+impl EventJob {
+    fn new(row: fn() -> String) -> EventJob {
+        EventJob {
+            row,
+            held: false,
+            last_fired: None,
+        }
+    }
+}
+
+/// The least time between two event firings of one job pass. A watcher run's progress or a turn end comes often in a
+/// busy swarm, and each would otherwise queue a pass of every workspace; the row's own slot still fires on its clock.
+pub const JOB_FIRE_GAP: Duration = Duration::from_secs(30);
+
+impl EventsLoop {
+    pub fn new(
+        db: Arc<Mutex<Db>>,
+        scheduler: CronScheduler,
+        events: Arc<DaemonEvents>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        EventsLoop {
+            db,
+            scheduler,
+            events,
+            clock,
+            jobs: [
+                EventJob::new(|| crate::supervisor::handlers::supervisor_seed().name),
+                EventJob::new(|| crate::upgrade::advise::UPGRADE_CRON.to_owned()),
+                EventJob::new(|| crate::sweeper::pass::sweeper_seed().name),
+            ],
+        }
+    }
+}
+
+impl Loop for EventsLoop {
+    fn name(&self) -> &'static str {
+        "events"
+    }
+
+    fn interval(&self) -> Duration {
+        Duration::from_secs(crate::daemon::events::EVENTS_POLL_SECONDS)
+    }
+
+    /// An event published in this process wakes the loop at once; the interval is the cross-process poll, whose rows
+    /// no `Notify` can carry.
+    fn wake(&self) -> Option<Wake> {
+        Some(self.events.jobs_wake())
+    }
+
+    fn pass(&mut self) -> PassFuture<'_> {
+        Box::pin(async move {
+            // A producer in this process published straight into the bus; a producer in another left rows here.
+            let rows = {
+                let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+                crate::daemon::events::drain(&db)
+            };
+            match rows {
+                Ok(events) => {
+                    for event in events {
+                        self.events.publish(event);
+                    }
+                }
+                Err(e) => tracing::info!("events: drain: {}", e.message()),
+            }
+            let (supervisor, upgrade, sweeper) = self.events.take_jobs();
+            let now = self.clock.monotonic();
+            for (job, raised) in self.jobs.iter_mut().zip([supervisor, upgrade, sweeper]) {
+                job.held |= raised;
+                let past_gap = job
+                    .last_fired
+                    .is_none_or(|at| now.saturating_sub(at) >= JOB_FIRE_GAP);
+                if job.held && past_gap {
+                    job.held = false;
+                    job.last_fired = Some(now);
+                    self.scheduler.fire_now(&(job.row)()).await;
+                }
+            }
+        })
     }
 }
 

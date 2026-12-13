@@ -404,6 +404,12 @@ impl Links {
         if link.is_some() || !parked.is_empty() {
             tracing::info!("node {} unlinked: revoked", node.0);
         }
+        // A node that left is a fact the `nodes` and `waits` passes weigh (a wait on `node:<name>` is released, its
+        // sessions parked): they run now instead of at the round's own wait.
+        crate::daemon::events::publish(
+            &self.db.lock().unwrap_or_else(PoisonError::into_inner),
+            crate::daemon::events::DaemonEvent::NodeMoved,
+        );
     }
 
     /// Send `body` to `node` and wait for the node to take it: `Ok` once it acknowledged the frame (it took it; what
@@ -751,6 +757,8 @@ impl Links {
 
     /// One message of `node`'s connection `generation`.
     fn take(&self, node: &NodeId, generation: u64, text: &str) -> Next {
+        // Set by a frame that moved a fact the passes weigh; published once the nodes lock is released, below.
+        let mut moved = false;
         let mut nodes = self.nodes();
         let Some(link) = nodes.get_mut(node) else {
             return Next::Close;
@@ -847,7 +855,12 @@ impl Links {
                     next = Next::Close;
                 }
             }
-            Body::Load(load) => link.load = Some((load, self.clock.now())),
+            Body::Load(load) => {
+                link.load = Some((load, self.clock.now()));
+                // The node is alive and says so: a wait on `node:<name>`, an approval TTL and the offline sweep all
+                // weigh that, so they run now instead of at the round's own wait. Published below, under no lock.
+                moved = true;
+            }
             Body::Ack(AckBody { through }) => {
                 let kept = link.waiting.split_off(&through.saturating_add(1));
                 for (_, (_, answered)) in std::mem::replace(&mut link.waiting, kept) {
@@ -946,6 +959,15 @@ impl Links {
         }
         let through = link.taken.through;
         self.send_on(link, node, Body::Ack(AckBody { through }));
+        // The nodes lock is released before the db's: every other path takes them in that order (`serve` drops the db
+        // guard before `unlink`).
+        drop(nodes);
+        if moved {
+            crate::daemon::events::publish(
+                &self.db.lock().unwrap_or_else(PoisonError::into_inner),
+                crate::daemon::events::DaemonEvent::NodeMoved,
+            );
+        }
         next
     }
 }

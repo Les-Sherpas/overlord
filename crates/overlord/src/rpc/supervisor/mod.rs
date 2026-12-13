@@ -32,6 +32,7 @@ use super::backend::{AskSink, Backend, BoxFuture, WatchStream};
 use super::frames::Protocol;
 use super::protocol::{Foreground, ReadyProtocol, StatusReply};
 use super::watch::{EventTail, Queue, WatchCursor, WatchFrame};
+use crate::daemon::events::{DaemonEvent, DaemonEvents};
 use crate::mesh::Irc;
 use crate::store::sessions::NoRecord;
 use overlord_node_proto::session::{
@@ -68,7 +69,11 @@ pub const WATCH_LINGER: Duration = Duration::from_secs(120);
 /// The longest a quiet-point restart waits for the running tool calls to end.
 pub const QUIET_BOUND: Duration = Duration::from_mins(15);
 /// The session events every child forwards, watched or not (plan decision 2): the running tool calls.
-pub const QUIET_EVENTS: [&str; 2] = ["tool_execution_start", "tool_execution_end"];
+pub const QUIET_EVENTS: [&str; 3] = [
+    "tool_execution_start",
+    "tool_execution_end",
+    "session_settled",
+];
 /// The prompt that continues a cut turn the agent will not resume; user-authored, so the session's next `resume` works.
 pub const CUT_TURN_PROMPT: &str = "Your previous turn was cut by an overlord restart before it finished. Continue where you left off: check what the interrupted step did, then finish the work. A run_process that was running keeps running: call run_process again with the same command and cwd to get its result.";
 
@@ -124,6 +129,10 @@ pub struct SupervisorOptions {
     /// `rpc.compact-timeout-seconds` (`overlordd.json`), resolved once here: how long a summarizing command may take.
     /// The supervisor holds no workspace of its own to read a stored setting from.
     pub compact_timeout: Duration,
+    /// The daemon's event bus: a child's turn end and tool results are published here as they land, so the passes that
+    /// weigh them run before their round's own wait ([`crate::daemon::events`]). `None`: nothing is published (the
+    /// supervisor tests, and a node's own supervisor, whose boot loop reads no bus).
+    pub events: Option<Arc<DaemonEvents>>,
 }
 
 impl std::fmt::Debug for SupervisorOptions {
@@ -133,6 +142,7 @@ impl std::fmt::Debug for SupervisorOptions {
             .field("store", &self.store)
             .field("asks", &self.asks)
             .field("irc", &self.irc)
+            .field("events", &self.events.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -383,6 +393,14 @@ impl Supervisor {
     /// Wake [`Supervisor::wait_quiet`].
     fn changed(&self) {
         self.0.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Tell the daemon's passes what a child just reported (`daemon::events`); without a bus, nothing is published
+    /// and every pass still runs on its round's own schedule.
+    fn published(&self, event: DaemonEvent) {
+        if let Some(events) = self.0.opts.events.as_ref() {
+            events.publish(event);
+        }
     }
 
     fn new_entry(&self, session: &str) -> Entry {

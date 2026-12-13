@@ -81,6 +81,41 @@ pub async fn fire(
     Ok(job)
 }
 
+/// The job a firing of `key`'s row `name` queued that no consumer finished yet: queued, running, or waiting out a
+/// retry (`jobs::queue` deletes a row only once its handler returned).
+fn in_flight(db: &Db, key: &str, name: &str) -> Result<Option<i64>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT id FROM jobs
+              WHERE json_extract(payload, '$.cron') = ?1 AND json_extract(payload, '$.key') = ?2
+              ORDER BY id LIMIT 1",
+            rusqlite::params![name, key],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// A firing the scheduler made (its tick, or an event through [`CronScheduler::fire_now`]): [`fire`], unless the
+/// row's last job is still in the queue. Two jobs of one row never run at once: overlordd runs several consumers, and
+/// a pass that tells first and records after (the supervisor's pushes, the sweeper's flush) would tell twice.
+async fn fire_scheduled(
+    db: &Arc<Mutex<Db>>,
+    key: &str,
+    name: &str,
+    deps: &FireDeps,
+) -> Result<Option<String>, Error> {
+    let queued = in_flight(&lock(db), key, name)?;
+    if let Some(id) = queued {
+        tracing::info!(
+            at = deps.clock.now(),
+            "cron: {key}#{name} skipped: job {id} still queued"
+        );
+        return Ok(None);
+    }
+    fire(db, key, name, deps).await
+}
+
 /// The job a firing of `row` queues at `now`: its args plus `cron` and `key`.
 fn queue_row(db: &Arc<Mutex<Db>>, row: &CronDbRow, now: f64) -> Result<String, Error> {
     let mut payload: Map<String, Value> = serde_json::from_str(&row.args)?;
@@ -210,7 +245,7 @@ impl CronScheduler {
         let due = self.take_due(now);
         for (id, key, name) in &due {
             // The row's `last_status` carries an enqueue failure; any other failure is only this log line.
-            if let Err(e) = fire(&self.db, key, name, &self.fire_deps).await {
+            if let Err(e) = fire_scheduled(&self.db, key, name, &self.fire_deps).await {
                 tracing::warn!("cron: {id} firing failed: {}", e.message());
             }
         }
@@ -220,6 +255,49 @@ impl CronScheduler {
                 job.running = false;
             }
         }
+    }
+
+    /// Fire every live workspace's row named `name` now, as an event made it due (`daemon::loops::EventsLoop`),
+    /// instead of waiting for the row's next slot. The row's next fire time is left alone: a firing at age zero cannot
+    /// do the age-based work (a nudge, a recheck) its slot would, so the slot still fires; a job still in the queue
+    /// then is skipped by the slot ([`fire_scheduled`]), so the two never run at once.
+    ///
+    /// A row that is disabled, gone, already firing, or whose last job is still queued is left to its own tick.
+    /// Answers how many rows fired.
+    pub async fn fire_now(&self, name: &str) -> usize {
+        let due: Vec<(String, String)> = {
+            let mut jobs = lock_jobs(&self.state);
+            let ids: Vec<String> = jobs
+                .by_id
+                .iter()
+                .filter(|(_, job)| job.name == name && !job.running)
+                .map(|(id, _)| id.clone())
+                .collect();
+            let mut due = Vec::new();
+            for id in ids {
+                let Some(job) = jobs.by_id.get_mut(&id) else {
+                    continue;
+                };
+                job.running = true;
+                due.push((id, job.key.clone()));
+            }
+            due
+        };
+        let mut fired = 0;
+        for (id, key) in &due {
+            match fire_scheduled(&self.db, key, name, &self.fire_deps).await {
+                Ok(Some(_)) => fired += 1,
+                Ok(None) => {}
+                Err(e) => tracing::warn!("cron: {id} event firing failed: {}", e.message()),
+            }
+        }
+        let mut jobs = lock_jobs(&self.state);
+        for (id, _) in &due {
+            if let Some(job) = jobs.by_id.get_mut(id) {
+                job.running = false;
+            }
+        }
+        fired
     }
 
     /// The jobs due at `now`, each advanced and marked running; `(id, key, name)`.

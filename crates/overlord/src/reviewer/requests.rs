@@ -509,7 +509,7 @@ fn settled(db: &Db, key: &str, r: &ReviewRequest) -> Result<Option<String>, Erro
 
 /// Close every open request whose facts ended. Returns `<what>: <why>` per request closed.
 pub fn settle(db: &Db, key: &str, now: f64) -> Result<Vec<String>, Error> {
-    db.atomically(|| -> Result<_, Error> {
+    let out = db.atomically(|| -> Result<_, Error> {
         let mut out = Vec::new();
         for r in open_requests(db, key)? {
             if let Some(why) = settled(db, key, &r)? {
@@ -518,7 +518,13 @@ pub fn settle(db: &Db, key: &str, now: f64) -> Result<Vec<String>, Error> {
             }
         }
         Ok(out)
-    })
+    })?;
+    if !out.is_empty() {
+        // A closed request frees its reviewer: the pool's own pass hands the next one out, so it runs now instead of
+        // at the round's own wait. Published only when something closed: a no-op settle wakes nothing.
+        crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::ReviewMoved);
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -564,7 +570,7 @@ pub struct Assignment {
 /// rest, so they never take the idle reviewer an unpinned one would have). Every other request goes, in FIFO order, to
 /// the longest-idle reviewer that is not its author.
 pub fn assign(db: &Db, key: &str, now: f64) -> Result<Vec<Assignment>, Error> {
-    db.atomically(|| -> Result<_, Error> {
+    let made = db.atomically(|| -> Result<_, Error> {
         let mut idle = idle_reviewers(db, key)?;
         let mut made = Vec::new();
         let mut waiting: Vec<(ReviewRequest, Option<String>)> = Vec::new();
@@ -633,7 +639,13 @@ pub fn assign(db: &Db, key: &str, now: f64) -> Result<Vec<Assignment>, Error> {
             });
         }
         Ok(made)
-    })
+    })?;
+    if !made.is_empty() {
+        // A request handed out holds a reviewer: the queue's own wait (`QUEUE_MINUTES`) now starts from this, so the
+        // passes that weigh a held review run now instead of at the round's own wait.
+        crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::ReviewMoved);
+    }
+    Ok(made)
 }
 
 /// Take an assigned request back to the head of the queue.

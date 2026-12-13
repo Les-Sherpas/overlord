@@ -374,7 +374,11 @@ pub fn record_merge(
             now,
         )?;
         ticket_line(db, key, repo, pr, session, (now, id), Line::Merged)
-    })
+    })?;
+    // The call is spent by this merge: the ticket's own TTL is measured from here, so the passes that weigh it run
+    // now instead of at the round's own wait (`daemon::events`).
+    crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::CallSpent);
+    Ok(())
 }
 
 /// Who did what, for one line of the event log.
