@@ -29,14 +29,19 @@ pub fn decide(head: Option<&Run>, state: &State) -> Decision {
     let restarted = state.restarted(&run.sha);
     let acted = state.acted(&run.sha).is_some();
     // The restart's verdict: a rerun keeps the run id and posts a higher attempt, so a higher attempt is the restart's.
-    // Attempts GitHub's links do not name (both 0) leave only the verdict to go by: a rerun resets its failed jobs to
-    // pending first, so a red verdict on the same run id is the restart's own.
-    let after_restart = restarted.is_some_and(|r| {
-        (run.attempt > 0 && r.attempt > 0 && run.attempt > r.attempt)
-            || (run.attempt == 0 || r.attempt == 0) && run.run_id == r.run_id && run.run_id != 0
+    // Attempts GitHub's links do not name (a job's link carries the job id, not the attempt) leave the verdict to go
+    // by on the same run id, and a red one counts only once a round has seen the run pending since the restart:
+    // `gh run rerun` resets the failed jobs to pending first, so a red read in the seconds before that flip is still
+    // the first attempt's. A green read is unambiguous — the first attempt was red — and counts either way.
+    let restarted_some = restarted.as_ref();
+    let same_run = restarted_some.is_some_and(|r| {
+        (run.attempt == 0 || r.attempt == 0) && run.run_id == r.run_id && run.run_id != 0
     });
+    let after_restart = same_run && restarted_some.is_some_and(|r| r.pending_seen)
+        || restarted_some
+            .is_some_and(|r| run.attempt > 0 && r.attempt > 0 && run.attempt > r.attempt);
     match run.verdict {
-        Verdict::Green if after_restart && !acted => Decision::Flaky(run.clone()),
+        Verdict::Green if (after_restart || same_run) && !acted => Decision::Flaky(run.clone()),
         Verdict::Green => Decision::Green,
         Verdict::Red if !acted && restarted.is_none() => Decision::Restart(run.clone()),
         Verdict::Red if !acted && after_restart => Decision::Fail(run.clone()),
@@ -96,6 +101,7 @@ mod tests {
                 attempt,
                 url: String::new(),
                 failed: vec!["main / rust".to_owned()],
+                pending_seen: true,
             },
         );
         state
@@ -154,6 +160,36 @@ mod tests {
         assert_eq!(
             decide(Some(&green), &restarted_at(9, 0)),
             Decision::Flaky(green.clone())
+        );
+    }
+
+    #[test]
+    fn a_same_run_verdict_before_the_restart_s_pending_round_is_still_the_first_attempt_s() {
+        let mut state = State::default();
+        state.set_restarted(
+            &"a".repeat(40),
+            Restarted {
+                run_id: 9,
+                attempt: 0,
+                url: String::new(),
+                failed: vec!["main / rust".to_owned()],
+                pending_seen: false,
+            },
+        );
+        assert_eq!(
+            decide(Some(&run(9, 0, Verdict::Red)), &state),
+            Decision::Idle,
+            "the red read in the seconds after `gh run rerun` is the first attempt's"
+        );
+        assert_eq!(
+            decide(Some(&run(9, 0, Verdict::Green)), &state),
+            Decision::Flaky(run(9, 0, Verdict::Green)),
+            "a green read is unambiguous: the first attempt was red"
+        );
+        state.set_restarted_pending(&"a".repeat(40));
+        assert_eq!(
+            decide(Some(&run(9, 0, Verdict::Red)), &state),
+            Decision::Fail(run(9, 0, Verdict::Red))
         );
     }
 

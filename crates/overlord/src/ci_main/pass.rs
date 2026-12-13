@@ -3,7 +3,7 @@
 //! head still red after the restart opens a fix ticket with the failing checks, a log excerpt, the merges since the
 //! last green run and the flaky commits. While an earlier fix ticket is open, the next failure is told to its session
 //! instead of a second ticket. When no ticket can be dispatched, the main session is told. A head that has no check
-//! twenty minutes after its push is told to the main session once ([`head_is_stale`]). Each commit is acted on once
+//! fifteen minutes after its push is told to the main session once ([`head_is_stale`]). Each commit is acted on once
 //! ([`State`]). A red head acted on, and a failed release job, also tell the orchestrator `[merge] CI red …`
 //! ([`crate::merge::ci_red`]) when the watched repository has a live merge slot: a red base holds its calls.
 
@@ -494,6 +494,14 @@ pub async fn ci_main(deps: &CiDeps<'_>) -> Result<CiOutcome, Error> {
         state.save(deps.state_file)?;
         return Ok(CiOutcome::ReleaseCut(tag));
     }
+    // Seeing the restarted run pending is what makes its next same-run verdict the restart's: `gh run rerun` resets
+    // the failed jobs to pending first, and the rounds before that flip must not read the old red as the restart's.
+    if let Some(run) = head.as_ref()
+        && run.verdict == Verdict::Running
+        && state.restarted(&run.sha).is_some()
+    {
+        state.set_restarted_pending(&run.sha);
+    }
     let outcome = match decide(head.as_ref(), &state) {
         Decision::Idle => return Ok(CiOutcome::Idle),
         Decision::Green => return Ok(CiOutcome::Green),
@@ -521,6 +529,7 @@ pub async fn ci_main(deps: &CiDeps<'_>) -> Result<CiOutcome, Error> {
                     attempt: run.attempt,
                     url: run.url.clone(),
                     failed: run.red_checks().map(|c| c.name.clone()).collect(),
+                    pending_seen: false,
                 },
             );
             CiOutcome::Restarted(run.run_id)

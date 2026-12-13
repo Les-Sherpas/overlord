@@ -1040,8 +1040,9 @@ main's head is green when every check run on it is, and running while the Mac's 
 running, and no alarm: the fifteen-minute silence below needs no check at all). overlordd reads those check runs once
 a round, with main's last 50 commits, in one `gh api graphql` call as the repository's `gh` account
 (`crates/overlord/src/ci_main`, on the `ci-main.repo` setting, an `owner/name`; only the check runs of the `main /`
-and `release /` workflows count, and the commit statuses the Woodpecker pipelines posted before the migration still
-count; the setting is empty by default, which leaves the watch off, and tickets go to the workspace that holds them).
+and `release /` workflows count, and the commit statuses the Woodpecker pipelines posted before the migration count
+as nothing — Actions never reruns them, so counting them would wedge main on a check that can never clear; the
+setting is empty by default, which leaves the watch off, and tickets go to the workspace that holds them).
 Only main's head counts: a red run is restarted once (`gh run rerun --failed`); green on the restart is flaky, opens
 no ticket and is listed in the next ticket's body; red again opens a fix ticket `ci-main-<sha>`, working in the clone
 of `ci-main.repo`, carrying the failing jobs with the end of each failed step's log, the merges since the last green

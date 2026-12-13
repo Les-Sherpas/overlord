@@ -8,6 +8,8 @@ on:
   push:
     branches:
       - main
+  # A branch can be proven on macOS by hand: dispatch the workflow on the branch's ref.
+  workflow_dispatch:
 
 permissions:
   contents: read

@@ -84,6 +84,46 @@ env -i bun gh-app-token.ts --repo o/r --out .ci-tokens/release-read`),
     ]);
   });
 
+  it("refuses a cache restore in the release workflow, whose bytes ship", () => {
+    expect(
+      check({
+        "release.yml": {
+          on: { push: { branches: ["main"] }, workflow_dispatch: {} },
+          jobs: {
+            build: {
+              "runs-on": "macos-15",
+              steps: [
+                { uses: "actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8" },
+                {
+                  uses: "actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809",
+                  with: { path: "~/cache", key: "macos-rust" },
+                },
+              ],
+            },
+          },
+        },
+        "gate.yml": {
+          on: { push: { branches: ["main"] } },
+          jobs: {
+            build: {
+              "runs-on": "ubuntu-24.04",
+              steps: [
+                {
+                  uses: "actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809",
+                  with: { path: "~/.ci-cache", key: "rust" },
+                },
+              ],
+            },
+          },
+        },
+      }),
+    ).toEqual([
+      expect.stringContaining(
+        'release.yml: job "build" restores a cache (actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809)',
+      ),
+    ]);
+  });
+
   it("refuses a third-party action that is not pinned to a full commit SHA", () => {
     expect(
       check({

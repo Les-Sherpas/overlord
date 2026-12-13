@@ -71,9 +71,9 @@ how it was made ("Captured from the fake overlordd seeded by web/e2e/fake/seeds/
 Hand-drawn product assets under `web/public/`, `web/src/assets/` and `packaging/macos/app/` need none. A marker is a
 statement a reviewer checks: never add one to a file you did not generate.
 
-`.woodpecker/linux-leaks.yaml` fails a pull request on an unmarked file (`scripts/synthetic-data.ts`) and on a secret in
-any of its commits (gitleaks, `.gitleaks.toml`, whose allowlist names exact fake values, never paths). `just leaks` runs
-both locally.
+The `leaks` job of `.github/workflows/pr.yml` fails a pull request on an unmarked file (`scripts/synthetic-data.ts`) and
+on a secret in any of its commits (gitleaks, `.gitleaks.toml`, whose allowlist names exact fake values, never paths).
+`just leaks` runs both locally.
 
 # CI
 

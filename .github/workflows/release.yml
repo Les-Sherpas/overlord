@@ -35,7 +35,7 @@ defaults:
 jobs:
   please:
     name: please
-    if: ${{ github.event_name == 'push' }}
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.release.outputs.tag }}
@@ -88,25 +88,27 @@ jobs:
   macos:
     name: macos
     needs: please
-    if: ${{ (github.event_name == 'push' && needs.please.outputs.tag != '') || (github.event_name == 'workflow_dispatch' && inputs.tag != '') }}
+    # always(): a skipped `please` (manual dispatch, a push that is not main's) must drop the release jobs as skipped,
+    # not cut the chain; a failed `please` reports nothing to build, so the tag guard keeps them skipped.
+    if: ${{ always() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.please.outputs.tag != '') || (github.event_name == 'workflow_dispatch' && inputs.tag != '') || github.ref_type == 'tag') }}
     runs-on: macos-15
     env:
       CI_PIPELINE_EVENT: tag
-      CI_COMMIT_TAG: ${{ github.event_name == 'push' && needs.please.outputs.tag || inputs.tag }}
+      CI_COMMIT_TAG: ${{ github.ref_type == 'tag' && github.ref_name || (github.event_name == 'push' && needs.please.outputs.tag || inputs.tag) }}
       CI_REPO: ${{ github.repository }}
       CI_WORKSPACE: ${{ github.workspace }}
       DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
     outputs:
-      tag: ${{ github.event_name == 'push' && needs.please.outputs.tag || inputs.tag }}
+      tag: ${{ env.CI_COMMIT_TAG }}
     steps:
+      # No cache: a release builds from nothing, so a cache a pull request wrote can never reach the bytes Macs
+      # install (gha-trust.ts holds the gate open). persist-credentials: false: the build runs third-party code (bun
+      # postinstalls, build.rs, proc macros), and the checkout's token must not sit in the workspace's .git/config;
+      # the mint step below provisions the token the upload needs.
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           ref: ${{ env.CI_COMMIT_TAG }}
-      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: ~/cache
-          key: macos-release-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'packaging/pins.lock') }}
-          restore-keys: macos-release-${{ runner.os }}-
+          persist-credentials: false
       - name: read the tag
         run: bash scripts/ci/macos-release-source.sh
       # bun, pinned and checked here (packaging/pins.lock's darwin build), runs the checked copy of the minting script
@@ -230,7 +232,7 @@ jobs:
   deb:
     name: deb
     needs: macos
-    if: ${{ needs.macos.outputs.tag != '' }}
+    if: ${{ always() && needs.macos.outputs.tag != '' }}
     # glibc 2.35, older than the servers the deb installs on (trixie, 2.41), so the binary links against less.
     runs-on: ubuntu-22.04
     env:
@@ -242,9 +244,12 @@ jobs:
     outputs:
       tag: ${{ needs.macos.outputs.tag }}
     steps:
+      # persist-credentials: false: the build runs third-party code (bun postinstalls, build.rs, proc macros) and the
+      # checkout's token must not sit in the workspace's .git/config; the mint steps below provision what is needed.
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           ref: ${{ env.CI_COMMIT_TAG }}
+          persist-credentials: false
       # A token reading this repository before the build, which runs with no token at all.
       - name: mint the read token
         env:
@@ -297,7 +302,7 @@ jobs:
   apt:
     name: apt
     needs: deb
-    if: ${{ needs.deb.outputs.tag != '' }}
+    if: ${{ always() && needs.deb.outputs.tag != '' }}
     runs-on: ubuntu-24.04
     env:
       CI_PIPELINE_EVENT: tag
@@ -324,7 +329,7 @@ jobs:
   tap:
     name: tap
     needs: macos
-    if: ${{ needs.macos.outputs.tag != '' }}
+    if: ${{ always() && needs.macos.outputs.tag != '' }}
     runs-on: ubuntu-24.04
     env:
       CI_PIPELINE_EVENT: tag

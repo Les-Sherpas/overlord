@@ -13,6 +13,8 @@
  *   sha256 (`sha256sum -c` or `shasum -a 256 -c`) and runs the script under `env -i`, so nothing else in the step's
  *   environment rides along. A step that only spends a minted token (`ci-token.sh`, `.ci-tokens/`) needs no such
  *   shape; a pull request must reach neither.
+ * - The release workflow (`release.yml`) restores no cache: its bytes ship to Macs and servers, so nothing a pull
+ *   request's runs wrote may reach a release build.
  *
  * `trustViolations` names each break with its file, job or step, rule and fix; gha-trust.test.ts runs it over made-up
  * workflows and over the repository's own in the gate.
@@ -52,6 +54,8 @@ function reachableFromPullRequest(workflow: unknown, job: unknown): boolean {
 
 const SECRET_TEXT = /secrets\.\w/u;
 const SHA_CHECK = /sha256sum -c|shasum -a 256 -c/u;
+const CACHE_USES = /^actions\/cache(?:\/restore)?@|^hirose-takuya\/cache@|rust-cache@/u;
+const RELEASE_WORKFLOW_FILE = /^release\.ya?ml$/u;
 
 /** What `job` holds that a fork pull request must not get: a secret, a token, or nothing. */
 function heldOf(job: unknown): string | null {
@@ -75,6 +79,16 @@ export function trustViolations(workflows: ReadonlyMap<string, unknown>): string
         if (held !== null) {
           violations.push(
             `${where} can run on pull_request and holds ${held}: an approved fork pull request would get it. Keep the secrets and tokens in jobs whose \`if\` names \`github.event_name\`.`,
+          );
+        }
+      }
+      if (RELEASE_WORKFLOW_FILE.test(file)) {
+        const caches = stepsOf(job)
+          .map((step) => String(field(step, "uses") ?? ""))
+          .filter((uses) => CACHE_USES.test(uses));
+        if (caches.length > 0) {
+          violations.push(
+            `${where} restores a cache (${caches.join(", ")}): a release builds from nothing, so a cache a pull request wrote can never reach the bytes it ships. Delete the cache step.`,
           );
         }
       }

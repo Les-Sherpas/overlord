@@ -54,7 +54,7 @@ jobs:
             esac
             case $f in
               packaging/release/* | packaging/macos/* | packaging/pins.lock | rust-toolchain.toml | \
-                Cargo.toml | Cargo.lock | crates/overlord-app/* | .github/workflows/* | scripts/ci/macos-*)
+                Cargo.toml | Cargo.lock | crates/overlord-app/* | .github/workflows/release.yml | scripts/ci/macos-*)
                 macos=true ;;
             esac
           done <<<"$files"
@@ -139,19 +139,12 @@ jobs:
     name: leaks
     runs-on: ubuntu-24.04
     steps:
+      # No cache and no linux-tools: the job judges the pull request's own commits, so nothing a pull request's
+      # other jobs wrote may reach it; its two binaries are downloaded here, checksummed.
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 24
-      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: ~/.ci-cache/web
-          key: web-${{ runner.os }}-${{ hashFiles('web/bun.lock', 'scripts/ci/linux-tools.sh') }}
-          restore-keys: web-${{ runner.os }}-
-      - run: bash scripts/ci/linux-tools.sh web
-      # The image is gone with Woodpecker; the same gitleaks release, checksummed, runs in the step.
+      # The same gitleaks release the Woodpecker image carried, checksummed, runs in the step.
       - name: gitleaks over the pull request's own commits
         env:
           GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
@@ -167,9 +160,14 @@ jobs:
           "$tmp/gitleaks" git --no-banner --redact --config .gitleaks.toml --log-opts="$merge_base..HEAD" .
           git diff --name-status --no-renames -z "$merge_base" HEAD > .base.diff
       - name: synthetic data over the files the pull request touches
+        env:
+          BUN_SHA256: bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
         run: |
-          . scripts/ci/linux-env-web.sh
-          bun scripts/synthetic-data.ts .base.diff
+          tmp=$(mktemp -d)
+          curl -fsSLo "$tmp/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
+          echo "$BUN_SHA256  $tmp/bun.zip" | sha256sum --check --strict
+          unzip -q "$tmp/bun.zip" -d "$tmp"
+          "$tmp/bun-linux-x64/bun" scripts/synthetic-data.ts .base.diff
 
   macos:
     name: macos

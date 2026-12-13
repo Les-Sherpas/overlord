@@ -403,6 +403,7 @@ mod tests {
                     attempt: 1,
                     url: "https://github.com/o/r/actions/runs/6".to_owned(),
                     failed: vec!["main / web".to_owned()],
+                    pending_seen: true,
                 },
             }],
         };

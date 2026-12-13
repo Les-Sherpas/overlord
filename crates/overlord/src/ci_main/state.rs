@@ -37,6 +37,11 @@ pub struct Restarted {
     /// The attempt the run showed when it was restarted: the restart's verdict is a higher one.
     #[serde(default)]
     pub attempt: u64,
+    /// Whether a round has seen the run pending since the restart: `gh run rerun` first resets the failed jobs to
+    /// pending, and only a verdict read after that pending round is the restart's own, never the first attempt's red
+    /// still visible in the seconds after the rerun.
+    #[serde(default)]
+    pub pending_seen: bool,
     /// Its page.
     pub url: String,
     /// Its red checks.
@@ -152,6 +157,14 @@ impl State {
         self.entry(sha, run_id).restarted = Some(restarted);
     }
 
+    /// Notes that a round has seen the restarted run pending, arming the same-run verdict to count as the
+    /// restart's ([`super::decide`]).
+    pub fn set_restarted_pending(&mut self, sha: &str) {
+        if let Some(restarted) = self.entry(sha, 0).restarted.as_mut() {
+            restarted.pending_seen = true;
+        }
+    }
+
     pub fn set_acted(&mut self, sha: &str, run_id: u64, acted: Acted) {
         self.entry(sha, run_id).acted = Some(acted);
     }
@@ -189,6 +202,7 @@ mod tests {
             attempt: 1,
             url: format!("https://github.com/o/r/actions/runs/{run_id}"),
             failed: vec!["main / rust".to_owned()],
+            pending_seen: false,
         }
     }
 

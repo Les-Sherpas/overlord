@@ -1097,7 +1097,7 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |_| "Main CI watch: repository".to_owned(),
         note: |_| {
-            "The repository (`owner/name`) whose main branch overlordd watches on Woodpecker: a red head has its pipeline restarted once, then opens a fix ticket working in this repository's clone. A head red only in the release workflow, on a release commit whose GitHub Release already exists, is no failure. Empty, or without a Woodpecker server: no watch.".to_owned()
+            "The repository (`owner/name`) whose main branch overlordd watches on GitHub Actions: a red head has its run restarted once, then opens a fix ticket working in this repository's clone. A head red only in the release workflow, on a release commit whose GitHub Release already exists, is no failure. Empty: no watch.".to_owned()
         },
         ..plain(
             crate::ci_main::pass::REPO_SETTING,

@@ -499,7 +499,7 @@ mod tests {
         );
         assert!(
             e.message()
-                .contains("overlord secret authorize --scope perso WOODPECKER_TOKEN")
+                .contains(format!("overlord secret authorize --scope perso {NAME}").as_str())
         );
         assert_eq!(stored(&keys, &db, NAME), None);
         let log = audit(&db).unwrap();

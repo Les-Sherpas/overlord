@@ -70,7 +70,7 @@ pub struct CiRed {
     pub repo: String,
     /// The full sha the check ran on.
     pub head: String,
-    /// The check's name (a Woodpecker status's workflow, `linux-rust`).
+    /// The check's name (`main / rust`; a check run reads its job, `rust`).
     pub check: String,
     /// The check's page; empty when it has none.
     pub url: String,
@@ -118,7 +118,7 @@ fn told_detail(head: &str, check: &CiCheck) -> String {
     format!("{head} {}", check.name)
 }
 
-/// A red check's failed step as Woodpecker shows it, or why it was not read.
+/// A red check's failed step as GitHub Actions shows it, or why it was not read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FailedStep {
     /// `step` is `<workflow>/<step>`, `linux-rust/test`; `log` at most [`LOG_LINES`] lines around its cause.
