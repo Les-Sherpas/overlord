@@ -218,6 +218,7 @@ fn world() -> World {
             workspace: KEY.to_owned(),
             repo: REPO.to_owned(),
             woodpecker: SERVER.to_owned(),
+            stale_after_secs: crate::config::stored::CI_STALE_AFTER_SECONDS,
         },
         woodpecker: Woodpecker::default(),
         no_token: false,
@@ -705,6 +706,7 @@ fn the_config_reads_the_workspaces_repository_and_woodpecker_server_and_is_none_
             workspace: KEY.to_owned(),
             repo: "a/b".to_owned(),
             woodpecker: "https://ci.test".to_owned(),
+            stale_after_secs: crate::config::stored::CI_STALE_AFTER_SECONDS,
         })
     );
 }

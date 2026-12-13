@@ -24,14 +24,20 @@ use super::prompt_rows::prompt_rows;
 use super::row::{Applies, Control, PanelFlag, PromptInfo, Section, Setting, Toggle, VALUE};
 use super::secret_rows::secret_rows;
 use super::stored::{
-    CAPACITY_SCALE_IN, CHAT_NOTICES, CI_RED_SETTING, DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING,
-    FALLBACK_SETTING, FOOTPRINT_MODEL, IDLE_HELD_SETTING, MEMORY_API_MODEL, MEMORY_BACKEND,
-    MEMORY_EMBEDDER, MEMORY_RERANK, MEMORY_SESSIONS, PANEL_INTERVAL, PLACEMENT_LONG_TASK_SETTING,
-    PLACEMENT_MIN_DISK_SETTING, POOL_SIZE, STALL_ESCALATE_SETTING, STALL_HUNG_SETTING,
-    STALL_PROGRESS_SETTING, STUCK_SETTING, SWEEPER_ENABLED, SWEEPER_RECHECK_SETTING,
-    SWEEPER_TURN_SETTING, TICKET_TTL_SETTING, TITLES_ENABLED, TITLES_MODEL, UPGRADE_AUTO,
-    UPGRADE_CHANNEL, USAGE_RESET, WATCHERS_ENABLED, WATCHERS_INTERVAL, WATCHERS_MODEL,
-    WORKING_HELD_SETTING, forget_stored, stored_row, stored_spec, write_stored,
+    CALLABLE_NUDGE_SETTING, CALLABLE_PIN_SETTING, CAPACITY_SCALE_IN, CHAT_NOTICES, CI_RED_SETTING,
+    CI_STALE_AFTER_SETTING, DOC_TTL_SETTING, DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING,
+    FAILURE_PIN_EVERY_SETTING, FALLBACK_SETTING, FOOTPRINT_MODEL, IDLE_HELD_SETTING,
+    IDLE_NUDGE_SETTING, INCIDENT_WINDOW_SETTING, LAVISH_KEEP_SETTING, MAIN_WAIT_REMIND_SETTING,
+    MEMORY_API_MODEL, MEMORY_BACKEND, MEMORY_EMBEDDER, MEMORY_RERANK, MEMORY_SESSIONS,
+    NO_TURN_RED_SETTING, NO_TURN_SETTING, NOTE_TTL_SETTING, NUDGE_WINDOW_SETTING, PANEL_INTERVAL,
+    PLACEMENT_LONG_TASK_SETTING, PLACEMENT_MIN_DISK_SETTING, POOL_SIZE, PR_TTL_SETTING,
+    RESUME_SETTLE_POLL_SETTING, RESUME_SETTLE_SETTING, SPAWN_BACKOFF_SETTING,
+    STALL_ESCALATE_SETTING, STALL_HELD_SETTING, STALL_HUNG_SESSION_SETTING, STALL_HUNG_SETTING,
+    STALL_PROGRESS_SETTING, STARVED_BACKOFF_SETTING, STUCK_SETTING, SWEEPER_ENABLED,
+    SWEEPER_RECHECK_SETTING, SWEEPER_TURN_SETTING, TICKET_NUDGE_SETTING, TICKET_TTL_SETTING,
+    TITLES_ENABLED, TITLES_MODEL, TOOL_CALL_GRACE_SETTING, UPGRADE_AUTO, UPGRADE_CHANNEL,
+    USAGE_RESET, WAIT_STALL_SETTING, WATCHER_HISTORY_SETTING, WATCHERS_ENABLED, WATCHERS_INTERVAL,
+    WATCHERS_MODEL, WORKING_HELD_SETTING, forget_stored, stored_row, stored_spec, write_stored,
 };
 use super::vocab_rows::{vocab_rows, vocab_term, write_vocab};
 use crate::profile::Profile;
@@ -173,6 +179,13 @@ fn model_rows(db: &Db, key: &str, v: &Vocabulary) -> Result<Vec<Setting>, Error>
         MEMORY_EMBEDDER,
         MEMORY_API_MODEL,
         MEMORY_RERANK,
+        // The timeout policy's Sessions rows: the sweeper's failure pin, the reviewer pool's two backoffs, and the
+        // watcher history. A `run_process` run's own timeouts are host-wide (the processing queue serves every
+        // workspace) and sit under Capacity below.
+        FAILURE_PIN_EVERY_SETTING,
+        SPAWN_BACKOFF_SETTING,
+        STARVED_BACKOFF_SETTING,
+        WATCHER_HISTORY_SETTING,
     ] {
         rows.push(stored_row(db, key, id, v)?);
     }
@@ -235,6 +248,12 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
     );
     rows.insert(models, crate::mimic::config::key_row(env, key)?);
     rows.insert(models, daemon(env, key, crate::mimic::config::URL_ROW)?);
+    // The timeout policy's Sessions and MCP login rows, whose readers hold no workspace: the RPC compaction timeout,
+    // and the MCP logins pass's two clocks. They close the Sessions group and open the MCP logins one, in section
+    // order before the schedules.
+    rows.push(daemon(env, key, crate::config::daemon::COMPACT_TIMEOUT)?);
+    rows.push(daemon(env, key, crate::config::daemon::MCP_CHECK_EVERY)?);
+    rows.push(daemon(env, key, crate::config::daemon::MCP_RELOAD_LIMIT)?);
     rows.extend(slot_rows(Slot::Schedules, db, env, key, &v)?);
     // Integrations: whether Vigie is on, where it answers, and what it is reached with. Its own rows (scouts, models,
     // prompts, delivery) join them when Vigie is on and answers.
@@ -243,12 +262,43 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
     rows.push(daemon(env, key, crate::vigie::config::HOME_ROW)?);
     rows.push(crate::vigie::config::token_row(env, key));
     rows.push(crate::vigie::config::webhook_key_row(env, key));
+    rows.push(daemon(env, key, crate::config::daemon::INBOX_KEEP)?);
     rows.push(stored(CAPACITY_SCALE_IN)?);
     rows.push(stored(STALL_HUNG_SETTING)?);
     rows.push(stored(STALL_PROGRESS_SETTING)?);
     rows.push(stored(STALL_ESCALATE_SETTING)?);
     rows.push(daemon(env, key, "capacity.job-consumers")?);
     rows.push(daemon(env, key, "processes.enabled")?);
+    // The timeout policy's Capacity rows: the supervisor's own clocks (the stall, the nudge and the resume), the
+    // CLI's verb timeout, a node's approvals, doctor's steps and the processing queue's waits.
+    for id in [
+        WAIT_STALL_SETTING,
+        STALL_HELD_SETTING,
+        TICKET_NUDGE_SETTING,
+        NO_TURN_SETTING,
+        NO_TURN_RED_SETTING,
+        IDLE_NUDGE_SETTING,
+        NUDGE_WINDOW_SETTING,
+        MAIN_WAIT_REMIND_SETTING,
+        INCIDENT_WINDOW_SETTING,
+        STALL_HUNG_SESSION_SETTING,
+        TOOL_CALL_GRACE_SETTING,
+        RESUME_SETTLE_SETTING,
+        RESUME_SETTLE_POLL_SETTING,
+    ] {
+        rows.push(stored(id)?);
+    }
+    for id in [
+        crate::config::daemon::VERB_TIMEOUT,
+        crate::config::daemon::APPROVAL_REQUEST_TTL,
+        crate::config::daemon::APPROVAL_RUN,
+        crate::config::daemon::DOCTOR_STEP_TIMEOUT,
+        crate::config::daemon::QUEUE_WAIT,
+        crate::config::daemon::RUN,
+        crate::config::daemon::RUN_MAX,
+    ] {
+        rows.push(daemon(env, key, id)?);
+    }
     rows.push(stored(PLACEMENT_LONG_TASK_SETTING)?);
     rows.push(stored(PLACEMENT_MIN_DISK_SETTING)?);
     rows.push(stored(crate::node::replica::GENERATED_SETTING)?);
@@ -261,6 +311,11 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
     rows.push(stored(STUCK_SETTING)?);
     rows.push(stored(CI_RED_SETTING)?);
     rows.push(stored(TICKET_TTL_SETTING)?);
+    // The timeout policy's Merge rows: an uncalled slot's nudge and pin, and the age at which a commit on main with
+    // no status counts as no pipeline.
+    rows.push(stored(CALLABLE_NUDGE_SETTING)?);
+    rows.push(stored(CALLABLE_PIN_SETTING)?);
+    rows.push(stored(CI_STALE_AFTER_SETTING)?);
     rows.push(stored(crate::merge::gh::IGNORED_CHECKS)?);
     for id in [
         crate::merge::policy::GITHUB_ACCOUNTS,
@@ -284,7 +339,14 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
     ] {
         rows.push(daemon(env, key, id)?);
     }
+    rows.push(daemon(env, key, crate::config::daemon::BACKUP_KEEP)?);
     rows.extend(secret_rows(db, env)?);
+    rows.push(daemon(env, key, crate::config::daemon::SECRET_COOLDOWN)?);
+    rows.push(daemon(
+        env,
+        key,
+        crate::config::daemon::SECRET_AUTHORIZATION_TTL,
+    )?);
     for id in [
         "otel.enabled",
         "otel.logs",
@@ -297,6 +359,15 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
     }
     rows.extend(vocab_rows(db, key)?);
     rows.push(stored(UPGRADE_AUTO)?);
+    for id in [
+        crate::config::daemon::UPGRADE_STEP_TIMEOUT,
+        crate::config::daemon::UPGRADE_DOWNLOAD_TIMEOUT,
+        crate::config::daemon::RELEASE_POLL,
+        crate::config::daemon::UPGRADE_COUNTDOWN,
+        crate::config::daemon::UPGRADE_NO_RESULT,
+    ] {
+        rows.push(daemon(env, key, id)?);
+    }
     rows.push(stored(UPGRADE_CHANNEL)?);
     rows.push(stored(USAGE_RESET)?);
     // The panel's own rows, then its section flags: `PanelFlag::ALL` puts the experimental ones last, and each flag's
@@ -305,6 +376,13 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
         rows.push(flag_row(db, key, flag, &v)?);
     }
     rows.push(stored(PANEL_INTERVAL)?);
+    // The timeout policy's Panel rows: how long a Keep in mind note, a document pin and a pull request note are
+    // shown, and how long an ended lavish artifact and a capability link live.
+    for id in [NOTE_TTL_SETTING, DOC_TTL_SETTING, PR_TTL_SETTING] {
+        rows.push(stored(id)?);
+    }
+    rows.push(stored(LAVISH_KEEP_SETTING)?);
+    rows.push(daemon(env, key, crate::config::daemon::CAPABILITY_TTL)?);
     rows.push(daemon(env, key, crate::plugins::dev::DEV_DIRS_ID)?);
     rows.push(stored(CHAT_NOTICES)?);
     rows.push(stored(crate::config::stored::PLUGINS_ENABLED)?);

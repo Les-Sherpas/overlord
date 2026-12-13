@@ -7,9 +7,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::jobs::JobDeps;
+
+/// `lavish.keep-seconds` at its code default, in seconds: the ages this fixture writes are measured from it.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of seconds"
+)]
+const KEEP_SECONDS: f64 = crate::config::stored::LAVISH_KEEP_SECONDS as f64;
 use crate::lavish::clean::{
-    ARTIFACTS_CRON, ARTIFACTS_SCHEDULE, KEEP_SECONDS, artifacts_clean, clean,
-    ensure_artifacts_schedule,
+    ARTIFACTS_CRON, ARTIFACTS_SCHEDULE, artifacts_clean, clean, ensure_artifacts_schedule,
 };
 use crate::lavish::store;
 use crate::rpc::fake::FakeHost;

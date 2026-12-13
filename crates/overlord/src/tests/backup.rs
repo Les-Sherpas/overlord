@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::backup::naming::{stamp, to_prune};
+use crate::backup::naming::{Retention, stamp, to_prune};
 use crate::backup::schedule::BackupScheduleCause;
 use crate::backup::snapshot::SnapshotSources;
 use crate::backup::{Failure, RunResult, restore, run_recorded, status};
@@ -806,7 +806,10 @@ fn keeps_the_newest_hourlies_then_the_newest_of_each_day() {
             )
         })
         .collect();
-    let pruned = to_prune(&names);
+    let pruned = to_prune(
+        &names,
+        Retention::of(crate::config::daemon::BACKUP_KEEP_DEFAULT),
+    );
     let keep: Vec<&String> = names.iter().filter(|n| !pruned.contains(n)).collect();
     assert!(names[..48].iter().all(|n| keep.contains(&n)));
     let days: std::collections::HashSet<&str> = keep.iter().map(|n| &n[9..17]).collect();
@@ -827,8 +830,17 @@ fn a_stray_name_that_looks_like_an_archive_is_neither_pruned_nor_fatal() {
     let mut with_strays = names.clone();
     with_strays.push("overlord-latest.tar.gz.age".to_owned());
     with_strays.push("overlord-manual-copy.tar.gz.age".to_owned());
-    let pruned = to_prune(&with_strays);
-    assert_eq!(pruned, to_prune(&names));
+    let pruned = to_prune(
+        &with_strays,
+        Retention::of(crate::config::daemon::BACKUP_KEEP_DEFAULT),
+    );
+    assert_eq!(
+        pruned,
+        to_prune(
+            &names,
+            Retention::of(crate::config::daemon::BACKUP_KEEP_DEFAULT)
+        )
+    );
     assert_eq!(pruned.len(), names.len() - (48 + 30 - 2));
 }
 
@@ -838,7 +850,13 @@ fn never_prunes_the_mac_era_archives() {
         .map(|h| format!("overlord-{}.tar.gz", stamp(start() - f64::from(h) * 3600.0)))
         .collect();
     names.push(format!("overlord-{}.tar.gz.age", stamp(start())));
-    assert_eq!(to_prune(&names), Vec::<String>::new());
+    assert_eq!(
+        to_prune(
+            &names,
+            Retention::of(crate::config::daemon::BACKUP_KEEP_DEFAULT)
+        ),
+        Vec::<String>::new()
+    );
 }
 
 // ── Rust-only: an archive TS made ───────────────────────────────────────────────────────────────────────────────────

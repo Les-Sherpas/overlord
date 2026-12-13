@@ -3,8 +3,9 @@
 //!
 //! - **One authorization per change.** The user alone (`overlord secret authorize`, a user-only verb) records a
 //!   grant for one secret and one action ([`Action`]); the change it lets through spends it, so a second change needs
-//!   a second grant. A grant lapses [`AUTHORIZATION_TTL_SECONDS`] after it was given.
-//! - **A cooldown.** After a change is applied, the next one (any secret) waits [`COOLDOWN_SECONDS`]; the refusal
+//!   a second grant. A grant lapses `secrets.authorization-ttl-seconds` after it was given.
+//! - **A cooldown.** After a change is applied, the next one (any secret) waits `secrets.cooldown-seconds`; the
+//!   refusal
 //!   says how long is left. The cooldown reads the newest `applied` row of the audit, in the same transaction as the
 //!   write, so two racing changes cannot both pass.
 //!
@@ -20,14 +21,29 @@ use serde::Serialize;
 use super::store::{PutKind, SecretStore, hint_of, valid_name, valid_value, whole_seconds};
 use super::{OVERLORD_SECRETS, PutOutcome, Scope, SecretRef};
 
-/// How long after an applied change the next one is refused.
-pub const COOLDOWN_SECONDS: i64 = 15 * 60;
+/// How long after an applied change the next one is refused (`secrets.cooldown-seconds`, `overlordd.json`): the
+/// self-service holds no workspace to read a stored setting from.
+pub(crate) fn cooldown(env: &Env) -> i64 {
+    crate::config::daemon::daemon_number(
+        env,
+        crate::config::daemon::SECRET_COOLDOWN,
+        crate::config::daemon::SECRET_COOLDOWN_DEFAULT,
+    )
+    .unwrap_or(crate::config::daemon::SECRET_COOLDOWN_DEFAULT)
+}
 
-/// How long a grant stays good if no change spends it.
-pub const AUTHORIZATION_TTL_SECONDS: i64 = 30 * 60;
+/// How long a grant stays good if no change spends it (`secrets.authorization-ttl-seconds`).
+pub(crate) fn authorization_ttl(env: &Env) -> i64 {
+    crate::config::daemon::daemon_number(
+        env,
+        crate::config::daemon::SECRET_AUTHORIZATION_TTL,
+        crate::config::daemon::SECRET_AUTHORIZATION_TTL_DEFAULT,
+    )
+    .unwrap_or(crate::config::daemon::SECRET_AUTHORIZATION_TTL_DEFAULT)
+}
 
-/// How long an audit row is kept. The cooldown reads the audit, so this must stay far above [`COOLDOWN_SECONDS`]
-/// (90 days against 15 minutes); the newest `applied` row is kept regardless ([`prune_audit`]).
+/// How long an audit row is kept. The cooldown reads the audit, so this must stay far above the cooldown
+/// (90 days against 15 minutes by default); the newest `applied` row is kept regardless ([`prune_audit`]).
 pub const AUDIT_RETENTION_SECONDS: i64 = 90 * 24 * 60 * 60;
 
 /// The most audit rows kept; refusals and applied changes share the rule, so a flood of refusals cannot grow the
@@ -99,6 +115,7 @@ pub struct Authorization {
 /// change renews it; it is never two. The caller's gate (`Access::User`) has already proven who asks.
 pub fn authorize(
     db: &Db,
+    env: &Env,
     scope: Scope,
     name: &str,
     action: Action,
@@ -107,7 +124,7 @@ pub fn authorize(
 ) -> Result<Authorization, Error> {
     known(scope, name)?;
     let ts = whole_seconds(now);
-    let expires_ts = ts + AUTHORIZATION_TTL_SECONDS;
+    let expires_ts = ts + authorization_ttl(env);
     db.conn().execute(
         "INSERT INTO secret_tool_grant (scope, name, action, granted_by, granted_ts, expires_ts)
          VALUES (?, ?, ?, ?, ?, ?)
@@ -224,7 +241,7 @@ enum Refusal {
 }
 
 impl Refusal {
-    fn text(&self, scope: Scope, name: &str, action: Action) -> String {
+    fn text(&self, env: &Env, scope: Scope, name: &str, action: Action) -> String {
         match self {
             Refusal::Unauthorized => {
                 let clear = if action == Action::Clear {
@@ -241,12 +258,12 @@ impl Refusal {
                 "the user's authorization to {} {scope}/{name} lapsed after {} minutes unused: ask them to run \
                  `overlord secret authorize` again",
                 action.name(),
-                AUTHORIZATION_TTL_SECONDS / 60
+                authorization_ttl(env) / 60
             ),
             Refusal::Cooldown { remaining } => format!(
                 "a secret was changed less than {} minutes ago: wait {}m{:02}s before the next change (the user's \
                  authorization is kept)",
-                COOLDOWN_SECONDS / 60,
+                cooldown(env) / 60,
                 remaining / 60,
                 remaining % 60
             ),
@@ -297,6 +314,7 @@ fn prune_audit(conn: &Connection, now: i64, max_rows: i64) -> rusqlite::Result<(
 /// secret that is not stored. In that order, so an unauthorized call never learns the cooldown.
 fn refusal_for(
     conn: &Connection,
+    env: &Env,
     grant: Option<&(String, i64)>,
     target: (Scope, &str),
     action: Action,
@@ -313,11 +331,12 @@ fn refusal_for(
         [],
         |r| r.get(0),
     )?;
+    let cooldown = cooldown(env);
     if let Some(last) = last
-        && ts < last + COOLDOWN_SECONDS
+        && ts < last + cooldown
     {
         return Ok(Some(Refusal::Cooldown {
-            remaining: last + COOLDOWN_SECONDS - ts,
+            remaining: last + cooldown - ts,
         }));
     }
     if action == Action::Clear {
@@ -387,8 +406,8 @@ fn apply(
             )
             .optional()?;
         let authorized_by = grant.as_ref().map(|(by, _)| by.as_str());
-        if let Some(refusal) = refusal_for(conn, grant.as_ref(), target, action, ts)? {
-            let text = refusal.text(scope, name, action);
+        if let Some(refusal) = refusal_for(conn, env, grant.as_ref(), target, action, ts)? {
+            let text = refusal.text(env, scope, name, action);
             record(
                 conn,
                 ts,
@@ -451,8 +470,8 @@ mod tests {
     use overlord_db::{Db, testdb};
 
     use super::{
-        AUDIT_RETENTION_SECONDS, Action, Applied, Asker, COOLDOWN_SECONDS, audit, authorize, clear,
-        prune_audit, secret_row_id, set,
+        AUDIT_RETENTION_SECONDS, Action, Applied, Asker, audit, authorize, clear, prune_audit,
+        secret_row_id, set,
     };
     use crate::secrets::age::tests::Keys;
     use crate::secrets::store::{EventKind, SecretStore};
@@ -470,7 +489,16 @@ mod tests {
     }
 
     fn grant(db: &Db, name: &str, action: Action, now: f64) {
-        authorize(db, Scope::Perso, name, action, "the user", now).unwrap();
+        authorize(
+            db,
+            &Env::empty(),
+            Scope::Perso,
+            name,
+            action,
+            "the user",
+            now,
+        )
+        .unwrap();
     }
 
     fn stored(keys: &Keys, db: &Db, name: &str) -> Option<String> {
@@ -632,6 +660,7 @@ mod tests {
         let db = testdb();
         let e = authorize(
             &db,
+            &Env::empty(),
             Scope::Perso,
             "ANTHROPIC_API_KEY",
             Action::Set,
@@ -754,7 +783,8 @@ mod tests {
         let rows = audit(&db).unwrap();
         assert!(rows.iter().any(|r| r.outcome == "applied"));
         assert_eq!(rows.len(), 3);
-        const { assert!(AUDIT_RETENTION_SECONDS > 1000 * COOLDOWN_SECONDS) };
+        // The audit must outlive the cooldown it is read through: 90 days against the default 15 minutes.
+        const { assert!(AUDIT_RETENTION_SECONDS > 1000 * 900) };
     }
 
     #[test]

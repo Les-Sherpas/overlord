@@ -15,8 +15,8 @@ use super::checks::{
     Outcome, Run, due, forget_closed, last_of, mark_checked, recent_runs, record_run,
 };
 use crate::config::stored::{
-    SWEEPER_ENABLED, SWEEPER_RECHECK_MINUTES, SWEEPER_RECHECK_SETTING, SWEEPER_TURN_MINUTES,
-    SWEEPER_TURN_SETTING, stored_value,
+    FAILURE_PIN_EVERY_SECONDS, FAILURE_PIN_EVERY_SETTING, SWEEPER_ENABLED, SWEEPER_RECHECK_MINUTES,
+    SWEEPER_RECHECK_SETTING, SWEEPER_TURN_MINUTES, SWEEPER_TURN_SETTING, stored_value,
 };
 use crate::cron::seed::CronSeed;
 use crate::jobs::{JobDeps, JobHandler, JobPayload, handler, payload_key};
@@ -32,9 +32,8 @@ use overlord_core::levels::Level;
 /// The most notes handed over in one run: a run stays short and cheap, the rest wait for the next tick.
 pub const NOTES_PER_RUN: usize = 8;
 
-/// The one pin the sweeper's own failure keeps, and how long between two failures that raise it.
+/// The one pin the sweeper's own failure keeps.
 const FAILURE_SOURCE: &str = "sweeper";
-const FAILURE_PIN_EVERY_SECONDS: f64 = 900.0;
 
 fn locked(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
     db.lock().unwrap_or_else(PoisonError::into_inner)
@@ -222,11 +221,22 @@ pub async fn sweeper_pass(d: &PassDeps<'_>) -> Result<Run, Error> {
     }))
 }
 
-/// Record a failed pass, and pin it for the user unless a failure already was in the last 15 minutes.
+/// Record a failed pass, and pin it for the user unless a failure already was in the window
+/// (`sweeper.failure-pin-seconds`).
 fn raise_failure(d: &PassDeps<'_>, run: &Run) -> Result<(), Error> {
     let db = locked(d.db);
-    let recent = last_of(&db, d.key, Outcome::Error)?
-        .is_some_and(|ts| d.now - ts < FAILURE_PIN_EVERY_SECONDS);
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a stored number of seconds, far below f64's exact range"
+    )]
+    let window = stored_int(
+        &db,
+        d.key,
+        FAILURE_PIN_EVERY_SETTING,
+        FAILURE_PIN_EVERY_SECONDS,
+    )? as f64;
+    let recent = last_of(&db, d.key, Outcome::Error)?.is_some_and(|ts| d.now - ts < window);
     record_run(&db, d.key, d.now, run)?;
     if recent {
         return Ok(());

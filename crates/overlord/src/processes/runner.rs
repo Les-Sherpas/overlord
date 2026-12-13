@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use overlord_core::Env;
 use overlord_core::exec::Abort;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
@@ -19,10 +20,65 @@ use super::queue::{Queue, QueueState};
 
 /// Lines of each stream kept: the tail a session reads.
 pub const TAIL_LINES: usize = 200;
-/// How long a request waits for its admit, and a run may take, by default; neither more than [`MAX_S`].
-pub const QUEUED_S: f64 = 900.0;
-pub const RUN_S: f64 = 1800.0;
-pub const MAX_S: f64 = 7200.0;
+/// The three `run_process` timeouts as `overlordd.json` holds them (`processes.queue-wait-seconds`,
+/// `processes.run-seconds`, `processes.run-max-seconds`): how long a request waits for its admit, how long a run may
+/// take, and the ceiling on either. The guard's runner holds no workspace to read a stored setting from.
+#[derive(Debug, Clone, Copy)]
+pub struct RunClocks {
+    /// How long a request waits for its admit before it runs at once.
+    pub queued_s: f64,
+    /// How long a run may take when the request names no `timeout_s`.
+    pub run_s: f64,
+    /// The ceiling on either.
+    pub max_s: f64,
+}
+
+impl RunClocks {
+    /// The three, read from the host's file.
+    pub fn read(env: &Env) -> RunClocks {
+        RunClocks {
+            queued_s: seconds(
+                env,
+                crate::config::daemon::QUEUE_WAIT,
+                crate::config::daemon::QUEUE_WAIT_DEFAULT,
+            ),
+            run_s: seconds(
+                env,
+                crate::config::daemon::RUN,
+                crate::config::daemon::RUN_DEFAULT,
+            ),
+            max_s: seconds(
+                env,
+                crate::config::daemon::RUN_MAX,
+                crate::config::daemon::RUN_MAX_DEFAULT,
+            ),
+        }
+    }
+
+    /// The code defaults, for a caller with no environment.
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "whole numbers of seconds"
+    )]
+    pub fn defaults() -> RunClocks {
+        RunClocks {
+            queued_s: crate::config::daemon::QUEUE_WAIT_DEFAULT as f64,
+            run_s: crate::config::daemon::RUN_DEFAULT as f64,
+            max_s: crate::config::daemon::RUN_MAX_DEFAULT as f64,
+        }
+    }
+}
+
+/// One whole number of seconds setting from the host's file, as `f64`.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of seconds, far below f64's exact range"
+)]
+fn seconds(env: &Env, id: &str, default: i64) -> f64 {
+    crate::config::daemon::daemon_number(env, id, default).unwrap_or(default) as f64
+}
 /// The exit code of a run its deadline killed, as `timeout(1)` has it.
 pub const DEADLINE_CODE: i32 = 124;
 /// How long the pipes may stay open once the command exited: a descendant it left in the background (a dev server)
@@ -61,6 +117,8 @@ pub type Update<'a> = &'a (dyn Fn(&str) + Send + Sync);
 #[derive(Clone)]
 pub struct RunnerDeps {
     pub queue: Arc<dyn Queue>,
+    /// `processes.queue-wait-seconds`, `processes.run-seconds` and `processes.run-max-seconds` as this host set them.
+    pub clocks: RunClocks,
     pub session: String,
     pub workspace: String,
     /// This request's id: `<session uuid>.r<n>`.
@@ -96,10 +154,12 @@ pub fn system_now_ms() -> f64 {
 }
 
 impl RunnerDeps {
-    /// A request of `agent` in `workspace` on `queue`, by the default clock and polls (1 s, 2 s).
+    /// A request of `agent` in `workspace` on `queue`, by the default clock and polls (1 s, 2 s), with the code
+    /// defaults' timeouts: a caller that holds an environment reads the three with [`RunClocks::read`].
     pub fn new(queue: Arc<dyn Queue>, session: &str, workspace: &str, id: &str) -> RunnerDeps {
         RunnerDeps {
             queue,
+            clocks: RunClocks::defaults(),
             session: session.to_owned(),
             workspace: workspace.to_owned(),
             id: id.to_owned(),
@@ -159,7 +219,6 @@ impl OutputReports {
 }
 
 /// How [`run_command`] watches its child.
-#[derive(Default)]
 pub struct CommandOpts<'a> {
     pub abort: Option<&'a Abort>,
     pub on_update: Option<Update<'a>>,
@@ -167,6 +226,8 @@ pub struct CommandOpts<'a> {
     pub cancelled: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
     pub tick: Duration,
     pub report: Duration,
+    /// The three `run_process` timeouts, read from the host's file by the caller.
+    pub clocks: RunClocks,
 }
 
 impl std::fmt::Debug for CommandOpts<'_> {
@@ -233,7 +294,10 @@ fn kill_group(pid: Option<u32>) {
 /// `opts.report`, the whole group killed on its deadline (exit [`DEADLINE_CODE`]), when `opts.cancelled` says so
 /// (polled every `opts.tick`) or on `opts.abort`.
 pub async fn run_command(params: &Params, opts: &CommandOpts<'_>) -> (i32, String) {
-    let run_s = params.timeout_s.unwrap_or(RUN_S).clamp(0.0, MAX_S);
+    let run_s = params
+        .timeout_s
+        .unwrap_or(opts.clocks.run_s)
+        .clamp(0.0, opts.clocks.max_s);
     let spawned = tokio::process::Command::new("sh")
         .arg("-c")
         .arg(&params.command)
@@ -384,11 +448,15 @@ pub async fn run_process(
             cancelled: None,
             tick: deps.tick,
             report: deps.report,
+            clocks: deps.clocks,
         };
         let (code, output) = run_command(params, &opts).await;
         return Outcome::Ran { code, output };
     }
-    let queued_s = params.timeout_s.unwrap_or(QUEUED_S).min(MAX_S);
+    let queued_s = params
+        .timeout_s
+        .unwrap_or(deps.clocks.queued_s)
+        .min(deps.clocks.max_s);
     let outcome = queued(deps, params, abort, on_update, queued_s).await;
     deps.queue.remove(&deps.id);
     outcome
@@ -426,6 +494,7 @@ async fn queued(
                 cancelled: None,
                 tick: deps.tick,
                 report: deps.report,
+                clocks: deps.clocks,
             },
         )
         .await;
@@ -494,6 +563,7 @@ async fn queued(
             cancelled: Some(&cancelled),
             tick: deps.tick,
             report: deps.report,
+            clocks: deps.clocks,
         },
     )
     .await;

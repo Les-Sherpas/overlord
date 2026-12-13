@@ -7,7 +7,7 @@
 //! through the Security framework (never in a test process). Each call carries its token in its own `GH_TOKEN`; `gh`'s
 //! own state is never changed. The newest release found is kept in `<state>/upgrade/latest.json` with its channel,
 //! which every reader of that channel shares: the advise pass asks GitHub at its first run after a start, then every
-//! [`POLL_SECONDS`] or once the channel changed, `overlord version` and `overlord upgrade` on demand.
+//! `upgrade.release-poll-seconds` or once the channel changed, `overlord version` and `overlord upgrade` on demand.
 
 use std::path::{Path, PathBuf};
 
@@ -21,7 +21,13 @@ use serde::{Deserialize, Serialize};
 use super::channel::{Channel, TAP_CASK, cask_version};
 
 /// How old the cached newest release may grow before the advise pass asks GitHub again.
-pub const POLL_SECONDS: f64 = 15.0 * 60.0;
+/// `upgrade.release-poll-seconds` at its code default, in seconds: a release noticed an hour late costs nothing.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of seconds, far below f64's exact range"
+)]
+pub const POLL_SECONDS: f64 = crate::config::daemon::RELEASE_POLL_DEFAULT as f64;
 /// The Keychain item holding a GitHub token that reads the repository, for a Mac whose `gh` cannot.
 pub const KEYCHAIN_SERVICE: &str = "io.spare-cycles.overlord.github";
 /// The checksums asset every release carries beside its tarball.
@@ -195,11 +201,26 @@ pub fn gh(exec: &dyn Exec, env: &Env, args: &[&str]) -> Result<String, Error> {
 
 /// `gh <args>` for a download of `repo` (an asset of tens of megabytes), with each token until one answers.
 pub fn gh_download(exec: &dyn Exec, env: &Env, repo: &str, args: &[&str]) -> Result<String, Error> {
-    gh_within(exec, env, repo, args, DOWNLOAD_TIMEOUT)
+    gh_within(exec, env, repo, args, download_timeout(env))
 }
 
-/// A download of tens of megabytes: minutes, not the default call's two.
-const DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(15);
+/// A download of tens of megabytes (`upgrade.download-timeout-seconds`, `overlordd.json`): minutes, not the default
+/// call's two.
+pub(crate) fn download_timeout(env: &Env) -> std::time::Duration {
+    let default = crate::config::daemon::UPGRADE_DOWNLOAD_TIMEOUT_DEFAULT;
+    let seconds = crate::config::daemon::daemon_number(
+        env,
+        crate::config::daemon::UPGRADE_DOWNLOAD_TIMEOUT,
+        default,
+    )
+    .unwrap_or(default);
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_sign_loss,
+        reason = "a whole number of seconds, refused below 1 when it is set"
+    )]
+    std::time::Duration::from_secs(seconds.max(1) as u64)
+}
 
 fn gh_within(
     exec: &dyn Exec,
@@ -363,7 +384,7 @@ pub fn download(
             &into,
             "--clobber",
         ],
-        DOWNLOAD_TIMEOUT,
+        download_timeout(env),
     )?;
     let (t, s) = (dir.join(&tarball), dir.join(SUMS));
     if !t.exists() || !s.exists() {
@@ -753,7 +774,7 @@ mod tests {
                 "--clobber",
             ]
         );
-        assert_eq!(call.timeout, DOWNLOAD_TIMEOUT);
+        assert_eq!(call.timeout, download_timeout(&Env::empty()));
     }
 
     #[test]
@@ -914,7 +935,7 @@ mod tests {
         .unwrap();
         assert_eq!(out, "done");
         let download = exec.calls().pop().unwrap();
-        assert_eq!(download.timeout, DOWNLOAD_TIMEOUT);
+        assert_eq!(download.timeout, download_timeout(&Env::empty()));
     }
 
     #[test]

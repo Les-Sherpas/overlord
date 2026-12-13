@@ -13,8 +13,29 @@ use regex::Regex;
 
 use super::Failure;
 
+/// The most hourlies kept: the last two days, whatever `backup.keep` says.
 pub const KEEP_HOURLY: usize = 48;
-pub const KEEP_DAILY: usize = 30;
+
+/// The newest hourlies kept, and the newest daily of each of this many UTC days, from `backup.keep`
+/// (`overlordd.json`, a whole number of seconds, 30 d by default: 48 hourlies and 30 dailies).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retention {
+    pub hourly: usize,
+    pub daily: usize,
+}
+
+impl Retention {
+    /// `backup.keep` in seconds: the hourlies it covers, at most [`KEEP_HOURLY`], and the days it covers; at least
+    /// one of each, so a small value never prunes every archive.
+    pub fn of(seconds: i64) -> Retention {
+        let hours = usize::try_from(seconds / 3600).unwrap_or(usize::MAX);
+        let days = usize::try_from(seconds / 86_400).unwrap_or(usize::MAX);
+        Retention {
+            hourly: hours.clamp(1, KEEP_HOURLY),
+            daily: days.max(1),
+        }
+    }
+}
 pub const PREFIX: &str = "overlord-";
 pub const SUFFIX: &str = ".tar.gz.age";
 
@@ -70,18 +91,18 @@ pub fn newest_first(a: &str, b: &str) -> Ordering {
     compare_strings(b, a)
 }
 
-/// Archive names outside retention: the newest [`KEEP_HOURLY`], plus the newest of each of [`KEEP_DAILY`] UTC days. A
-/// name that only looks like an archive, its stamp unreadable, is neither kept nor pruned.
-pub fn to_prune(names: &[String]) -> Vec<String> {
+/// Archive names outside `keep`: the newest hourlies, plus the newest of each of the daily's UTC days. A name that
+/// only looks like an archive, its stamp unreadable, is neither kept nor pruned.
+pub fn to_prune(names: &[String], keep: Retention) -> Vec<String> {
     let mut snaps: Vec<(&String, Timestamp)> = names
         .iter()
         .filter(|n| n.starts_with(PREFIX) && n.ends_with(SUFFIX))
         .filter_map(|n| stamp_of(n).ok().map(|at| (n, at)))
         .collect();
     snaps.sort_by(|a, b| newest_first(a.0, b.0));
-    let mut keep: HashSet<&str> = snaps
+    let mut kept: HashSet<&str> = snaps
         .iter()
-        .take(KEEP_HOURLY)
+        .take(keep.hourly)
         .map(|(n, _)| n.as_str())
         .collect();
     let mut days: Vec<String> = Vec::new();
@@ -89,14 +110,14 @@ pub fn to_prune(names: &[String]) -> Vec<String> {
         let day = at.strftime("%Y-%m-%d").to_string();
         if !days.contains(&day) {
             days.push(day);
-            if days.len() <= KEEP_DAILY {
-                keep.insert(name.as_str());
+            if days.len() <= keep.daily {
+                kept.insert(name.as_str());
             }
         }
     }
     snaps
         .into_iter()
-        .filter(|(n, _)| !keep.contains(n.as_str()))
+        .filter(|(n, _)| !kept.contains(n.as_str()))
         .map(|(n, _)| n.clone())
         .collect()
 }

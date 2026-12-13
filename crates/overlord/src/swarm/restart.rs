@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use overlord_core::Error;
+use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 use serde_json::{Map, Value, json};
 
@@ -14,10 +15,14 @@ use super::rebrief::rebrief;
 use super::repo::workspace_cwd;
 use super::sessions_life::launch_main;
 use super::table::render_table;
+use crate::config::stored::{
+    RESUME_SETTLE_POLL_MS, RESUME_SETTLE_POLL_SETTING, RESUME_SETTLE_SECONDS, RESUME_SETTLE_SETTING,
+};
 use crate::notice::{Notice, OVERLORD, tell_main};
 use crate::profile::Profile;
 use crate::session_host::PROGRAM;
 use crate::store::sessions::{self, assert_session, main_session, read_session};
+use crate::store::stored::stored_int;
 use crate::store::workspaces::read_workspace;
 
 fn recorded_main(s: &Swarm, key: &str) -> Result<Option<String>, Error> {
@@ -174,10 +179,54 @@ pub async fn restart_main(s: &Swarm, key: &str, spec: &RestartSpec<'_>) -> Resul
     Ok(Value::Object(out))
 }
 
-/// How often [`resume_main`] looks whether the main session's turn has ended.
-pub const SETTLE_POLL: Duration = Duration::from_millis(250);
-/// The longest [`resume_main`] waits for the turn to end: a main session that never settles keeps its process.
-pub const SETTLE_LIMIT: Duration = Duration::from_secs(3600);
+/// The two clocks of a resume (`supervisor.resume-settle-poll-ms`, `supervisor.resume-settle-seconds`), read from a
+/// workspace once per call. The poll is milliseconds, the limit seconds.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Settle {
+    /// How often [`resume_main`] looks whether the main session's turn has ended.
+    pub(crate) poll: Duration,
+    /// The longest [`resume_main`] waits for the turn to end: a main session that never settles keeps its process.
+    pub(crate) limit: Duration,
+}
+
+impl Settle {
+    pub(crate) fn read(db: &Db, key: &str) -> Result<Settle, Error> {
+        Ok(Settle {
+            poll: Duration::from_millis(millis(
+                db,
+                key,
+                RESUME_SETTLE_POLL_SETTING,
+                RESUME_SETTLE_POLL_MS,
+            )?),
+            limit: Duration::from_secs(secs(
+                db,
+                key,
+                RESUME_SETTLE_SETTING,
+                RESUME_SETTLE_SECONDS,
+            )?),
+        })
+    }
+}
+
+/// A whole number of milliseconds setting, clamped to a `u64` a `Duration` takes: a stored 0 would spin.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_sign_loss,
+    reason = "a whole number of milliseconds, clamped to 1 or more first"
+)]
+fn millis(db: &Db, key: &str, id: &str, fallback: i64) -> Result<u64, Error> {
+    Ok(stored_int(db, key, id, fallback)?.max(1) as u64)
+}
+
+/// A whole number of seconds setting, clamped to a `u64` a `Duration` takes.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_sign_loss,
+    reason = "a whole number of seconds, clamped to 1 or more first"
+)]
+fn secs(db: &Db, key: &str, id: &str, fallback: i64) -> Result<u64, Error> {
+    Ok(stored_int(db, key, id, fallback)?.max(1) as u64)
+}
 
 /// The session file the main session runs on now (what the host reports), else the one recorded for it; refused when
 /// there is none or its file is not on disk, since nothing can resume from it.
@@ -211,6 +260,7 @@ pub enum Resume {
 /// starts it again on the same session file, same model and directory, and tells it so. A child that is not running
 /// starts at once. Refused before any wait when no session file can resume.
 pub async fn resume_main(s: &Swarm, key: &str, how: Resume) -> Result<Value, Error> {
+    let settle = Settle::read(&s.db(), key)?;
     let (main, _) = main_session_file(s, key).await?;
     let waited = std::time::Instant::now();
     loop {
@@ -219,13 +269,13 @@ pub async fn resume_main(s: &Swarm, key: &str, how: Resume) -> Result<Value, Err
         if state.is_none_or(|p| p.status.as_deref() == Some("idle")) {
             break;
         }
-        if waited.elapsed() >= SETTLE_LIMIT {
+        if waited.elapsed() >= settle.limit {
             return Err(Error::refused(format!(
                 "{main} did not end its turn within {}s: it was left running, nothing was restarted",
-                SETTLE_LIMIT.as_secs()
+                settle.limit.as_secs()
             )));
         }
-        tokio::time::sleep(SETTLE_POLL).await;
+        tokio::time::sleep(settle.poll).await;
     }
     // The file is read again after the wait: the turn that just ended may have written the first one.
     let (_, file) = main_session_file(s, key).await?;

@@ -10,6 +10,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use overlord_core::Env;
 use overlord_core::clock::FakeClock;
 use overlord_core::exec::FakeExec;
 use overlord_node_proto::session::SpawnSpec;
@@ -102,6 +103,7 @@ async fn a_stop_during_a_spawn_that_never_starts_ends_the_node_at_once_and_the_p
         home.path().join("snapshots"),
         home.path().join("sessions"),
         None,
+        &Env::empty(),
     );
     let (frames, frames_rx) = unbounded_channel();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();

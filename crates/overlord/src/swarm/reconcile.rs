@@ -31,28 +31,62 @@ use rusqlite::OptionalExtension as _;
 use super::Swarm;
 use super::alerts::{Fact, SubjectAlertKind, open_alert_sql, record_alert};
 use super::snapshot::pane_own;
+use crate::config::stored::{
+    NO_TURN_RED_SECONDS, NO_TURN_RED_SETTING, NO_TURN_SECONDS, NO_TURN_SETTING, STALL_HELD_SECONDS,
+    STALL_HELD_SETTING, TICKET_NUDGE_SECONDS, TICKET_NUDGE_SETTING, WAIT_STALL_SECONDS,
+    WAIT_STALL_SETTING,
+};
 use crate::daemon::boot::Pass;
 use crate::notice::{Notice, OVERLORD, tell, tell_main};
 use crate::rpc::backend::BoxFuture;
 use crate::session_files::entry::{newest_turn, newest_worktree};
 use crate::session_host::{PROGRAM, SessionPane};
 use crate::store::sessions::{record_pane_read, set_last_activity};
+use crate::store::stored::stored_int;
 use crate::store::workspaces::workspace_keys;
 use crate::vocab::{Say, StateKind, TermId, Vocabulary, state_word, vocabulary, word};
 
-/// How long a held ticket may go without any activity (a session write, a commit on its branch, its session
-/// working) before it is a stall. Longer than overlord's CI wait.
-pub const STALL_SECONDS: f64 = 900.0;
+/// The five clocks this pass weighs a ticket against, read from the workspace once per pass
+/// (`supervisor.stall.held-ticket-seconds`, `supervisor.wait-stall-seconds`, `supervisor.ticket-nudge-seconds`,
+/// `supervisor.no-turn-seconds`, `supervisor.no-turn-red-seconds`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Clocks {
+    /// How long a held ticket may go without any activity (a session write, a commit on its branch, its session
+    /// working) before it is a stall. Longer than overlord's CI wait.
+    pub(crate) stall: f64,
+    /// How long a declared wait may stay open before the ticket is a stall again.
+    pub(crate) wait_stall: f64,
+    /// The session's own rung before any alert: idle this long on a held ticket, it is mailed its thread once.
+    pub(crate) nudge: f64,
+    /// A ticket opened this long with nothing from its session since is `assigned-no-turn`.
+    pub(crate) no_turn: f64,
+    /// The same ticket turns red at this age.
+    pub(crate) no_turn_red: f64,
+}
 
-/// How long a declared wait may stay open before the ticket is a stall again.
-pub const WAIT_STALL_SECONDS: f64 = 6.0 * 3600.0;
+impl Clocks {
+    /// The workspace's five values, each falling back to its code default.
+    pub(crate) fn read(db: &Db, key: &str) -> Result<Clocks, Error> {
+        Ok(Clocks {
+            stall: seconds(db, key, STALL_HELD_SETTING, STALL_HELD_SECONDS)?,
+            wait_stall: seconds(db, key, WAIT_STALL_SETTING, WAIT_STALL_SECONDS)?,
+            nudge: seconds(db, key, TICKET_NUDGE_SETTING, TICKET_NUDGE_SECONDS)?,
+            no_turn: seconds(db, key, NO_TURN_SETTING, NO_TURN_SECONDS)?,
+            no_turn_red: seconds(db, key, NO_TURN_RED_SETTING, NO_TURN_RED_SECONDS)?,
+        })
+    }
+}
 
-/// The session's own rung before any alert: idle this long on a held ticket, it is mailed its thread once.
-pub const NUDGE_SECONDS: f64 = 180.0;
-
-/// A ticket opened this long with nothing from its session since is `assigned-no-turn`; red at `NO_TURN_RED_SECONDS`.
-pub const NO_TURN_SECONDS: f64 = 600.0;
-pub const NO_TURN_RED_SECONDS: f64 = 900.0;
+/// A whole number of seconds setting as `f64`: the supervisor's clocks are seconds, and every one of them is far
+/// below `2^53`.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "ages in seconds, far below f64's exact range"
+)]
+fn seconds(db: &Db, key: &str, id: &str, fallback: i64) -> Result<f64, Error> {
+    Ok(stored_int(db, key, id, fallback)? as f64)
+}
 
 /// Whether the ticket `s` (an unaliased-to-`s` `subjects` row) was started: a fact of its session's work on record, or
 /// its session active since it was opened. TS's claim (`claimed_ts`) and `OWNED_SQL`, which the light row has not.
@@ -344,9 +378,9 @@ async fn commit_ts(exec: &dyn Exec, worktree: Option<&str>) -> Option<f64> {
 }
 
 /// A wait buys silence, not forever: past its ceiling the ticket is a stall the main session hears of.
-fn held_stall(s: &Row, session: &str, now: f64) -> Option<Fact> {
+fn held_stall(s: &Row, session: &str, now: f64, clocks: Clocks) -> Option<Fact> {
     let since = s.wait_since.filter(|_| s.waiting)?;
-    (now - since >= WAIT_STALL_SECONDS).then(|| Fact {
+    (now - since >= clocks.wait_stall).then(|| Fact {
         detail: format!(
             "{session}'s wait has been open since {}",
             iso(Some(since)).unwrap_or_default()
@@ -369,6 +403,8 @@ struct Ctx<'a> {
     now: f64,
     exec: &'a dyn Exec,
     v: Vocabulary,
+    /// The workspace's five stall-and-nudge clocks, read once per pass.
+    clocks: Clocks,
 }
 
 fn forget_watch(db: &Db, key: &str, session: &str, slug: &str) -> Result<(), Error> {
@@ -379,7 +415,7 @@ fn forget_watch(db: &Db, key: &str, session: &str, slug: &str) -> Result<(), Err
     Ok(())
 }
 
-/// An idle session is nudged once past `NUDGE_SECONDS`; activity under it forgets the watch. Whether it nudged.
+/// An idle session is nudged once past its nudge clock; activity under it forgets the watch. Whether it nudged.
 async fn maybe_nudge(
     c: &Ctx<'_>,
     s: &Row,
@@ -397,7 +433,7 @@ async fn maybe_nudge(
                 |r| r.get(0),
             )
             .optional()?;
-        if idle < NUDGE_SECONDS {
+        if idle < c.clocks.nudge {
             forget_watch(&db, c.key, session, &s.slug)?;
             return Ok(false);
         }
@@ -447,7 +483,7 @@ async fn maybe_nudge(
 }
 
 /// A held ticket: a working session or one waiting (a wait) clears the idle episode; an idle one is nudged once at
-/// `NUDGE_SECONDS`, and past `STALL_SECONDS` without any
+/// its nudge clock, and past its stall clock without any
 /// activity it is a stall. A turn on another of its tickets (`turn_here` false) reads idle here: busy, so neither
 /// nudged nor stalled by the work.
 async fn claim(
@@ -476,7 +512,7 @@ async fn claim(
         forget_watch(&c.s.db(), c.key, session, &s.slug)?;
         let by = if s.waiting { "wait" } else { "working" };
         return Ok(Claim {
-            stall: held_stall(s, session, c.now),
+            stall: held_stall(s, session, c.now, c.clocks),
             by: by.to_owned(),
             nudged: false,
         });
@@ -491,7 +527,7 @@ async fn claim(
     }
     let idle = c.now - last.ts;
     let nudged = live != Live::Gone && maybe_nudge(c, s, session, idle, last.ts).await?;
-    let stall = (idle >= STALL_SECONDS).then(|| Fact {
+    let stall = (idle >= c.clocks.stall).then(|| Fact {
         detail: format!(
             "{session} {} since {}",
             state_word(&c.v, StateKind::Live, live.as_str(), None),
@@ -507,7 +543,13 @@ async fn claim(
 }
 
 /// A wait overlord released and its mail should have woken, but the session sits idle and took no turn since.
-fn wait_released(s: &Row, held: bool, view: Option<&SessionView>, now: f64) -> Option<Fact> {
+fn wait_released(
+    s: &Row,
+    held: bool,
+    view: Option<&SessionView>,
+    now: f64,
+    clocks: Clocks,
+) -> Option<Fact> {
     let session = s.session.as_deref()?;
     let released = s.wait_released_ts?;
     let view = view?;
@@ -515,7 +557,7 @@ fn wait_released(s: &Row, held: bool, view: Option<&SessionView>, now: f64) -> O
         || !held
         || view.live != Live::Idle
         || view.active.as_ref().map_or(0.0, |a| a.ts) >= released
-        || now - released < NUDGE_SECONDS
+        || now - released < clocks.nudge
     {
         return None;
     }
@@ -529,14 +571,14 @@ fn wait_released(s: &Row, held: bool, view: Option<&SessionView>, now: f64) -> O
 }
 
 /// A ticket its session did nothing on since it was opened: its agent never started, died at launch, or never gets
-/// mail. Warn at `NO_TURN_SECONDS`, red at `NO_TURN_RED_SECONDS`; its start ends it.
+/// mail. Warn at the no-turn clock, red at the no-turn-red one; its start ends it.
 struct NoTurn {
     warn: Option<Fact>,
     red: Option<Fact>,
     by: String,
 }
 
-fn no_turn(s: &Row, view: Option<&SessionView>, now: f64) -> NoTurn {
+fn no_turn(s: &Row, view: Option<&SessionView>, now: f64, clocks: Clocks) -> NoTurn {
     let quiet = |by: &str| NoTurn {
         warn: None,
         red: None,
@@ -552,7 +594,7 @@ fn no_turn(s: &Row, view: Option<&SessionView>, now: f64) -> NoTurn {
         return quiet("started");
     }
     let silent = now - s.created_ts;
-    if silent < NO_TURN_SECONDS {
+    if silent < clocks.no_turn {
         return quiet("assignment");
     }
     let last = view.and_then(|v| v.active.as_ref()).map_or_else(
@@ -568,7 +610,7 @@ fn no_turn(s: &Row, view: Option<&SessionView>, now: f64) -> NoTurn {
         ),
         since: s.created_ts,
     };
-    if silent >= NO_TURN_RED_SECONDS {
+    if silent >= clocks.no_turn_red {
         NoTurn {
             warn: None,
             red: Some(fact),
@@ -654,12 +696,12 @@ async fn reconcile_ticket(
             out.nudged.push(s.slug.clone());
         }
     }
-    let silent = no_turn(s, view, c.now);
+    let silent = no_turn(s, view, c.now, c.clocks);
     let facts = [
         (SubjectAlertKind::Stall, stall, by.as_str()),
         (
             SubjectAlertKind::WaitReleased,
-            wait_released(s, held, view, c.now),
+            wait_released(s, held, view, c.now, c.clocks),
             by.as_str(),
         ),
         (
@@ -713,12 +755,17 @@ pub async fn reconcile(s: &Swarm, key: &str, exec: &dyn Exec) -> Result<Reconcil
         (tickets_of(&db, key)?, vocabulary(&db, key)?)
     };
     let turns = turns_on(&rows, &views);
+    let clocks = {
+        let db = s.db();
+        Clocks::read(&db, key)?
+    };
     let c = Ctx {
         s,
         key,
         now,
         exec,
         v,
+        clocks,
     };
     let mut out = ReconcileOutcome {
         failed: reads.failed,

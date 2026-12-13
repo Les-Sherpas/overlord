@@ -14,7 +14,7 @@
 //!   session's to close, and once every pull request of it merged the nudge says so and names `subject_close`.
 //! - Dropped with their columns: the ETA nudge (`nudge-ready`), the done ask (`nudge-done`), the ship wait (`ship`),
 //!   the blocked set, and the progress note a nudge quoted. `blocked` names the one reminder to the main session of a
-//!   wait on its answer held past [`MAIN_WAIT_REMIND`].
+//!   wait on its answer held past `supervisor.main-wait-remind-minutes`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,6 +25,10 @@ use overlord_db::Db;
 use serde::Serialize;
 
 use crate::config::stored::{CI_RED_MINUTES, CI_RED_SETTING, STUCK_MINUTES, STUCK_SETTING};
+use crate::config::stored::{
+    IDLE_NUDGE_MINUTES, IDLE_NUDGE_SETTING, MAIN_WAIT_REMIND_MINUTES, MAIN_WAIT_REMIND_SETTING,
+    NUDGE_WINDOW_MINUTES, NUDGE_WINDOW_SETTING,
+};
 use crate::merge::ci::slot_ci;
 use crate::rpc::Backend;
 use crate::rpc::busy::{SessionState, session_state};
@@ -36,15 +40,31 @@ use crate::store::stored::stored_int;
 use crate::store::task_links::HAS_OPEN_PR_SQL;
 use crate::store::tickets::MERGED_TS_SQL;
 
-/// An idle session is nudged once its last turn or claim is this old.
-pub const IDLE_NUDGE: f64 = 600.0;
-/// At most one nudge per session in this window, whatever the ticket.
-pub const NUDGE_WINDOW: f64 = 900.0;
 /// Nudges a session ignored (no turn since) before the main session is told instead.
 pub const IGNORED_MAX: usize = 2;
-/// A wait on the main session's answer held this long: the main session is reminded of it, once per wait. Every such
-/// wait carries a question the main session has not answered (`swarm::waits::require_main_question`).
-pub const MAIN_WAIT_REMIND: f64 = 15.0 * 60.0;
+/// `supervisor.idle-nudge-minutes`'s code default in seconds: what a workspace that stored nothing reads, and what a
+/// test weighs its clock against.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of minutes, far below f64's exact range"
+)]
+pub const IDLE_NUDGE: f64 = IDLE_NUDGE_MINUTES as f64 * 60.0;
+/// `supervisor.nudge-window-minutes`'s code default in seconds.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of minutes, far below f64's exact range"
+)]
+pub const NUDGE_WINDOW: f64 = NUDGE_WINDOW_MINUTES as f64 * 60.0;
+/// `supervisor.main-wait-remind-minutes`'s code default in seconds. Every wait on the main session carries a question
+/// the main session has not answered (`swarm::waits::require_main_question`).
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of minutes, far below f64's exact range"
+)]
+pub const MAIN_WAIT_REMIND: f64 = MAIN_WAIT_REMIND_MINUTES as f64 * 60.0;
 /// How far back the supervisor's pushes count: older ones throttle nothing.
 const PUSH_MEMORY: f64 = 7.0 * 86_400.0;
 
@@ -123,7 +143,7 @@ pub enum DueKind {
     Escalate,
     #[serde(rename = "stuck")]
     Stuck,
-    /// Its session has waited on the main session's answer past [`MAIN_WAIT_REMIND`].
+    /// Its session has waited on the main session's answer past `supervisor.main-wait-remind-minutes`.
     #[serde(rename = "blocked")]
     Blocked,
     /// Its pull request's head has been red past `supervisor.ci-red-minutes` with its session idle or waiting: the
@@ -297,6 +317,12 @@ struct Reading<'a> {
     stuck: f64,
     /// `supervisor.ci-red-minutes`, in seconds.
     ci_red: f64,
+    /// `supervisor.idle-nudge-minutes`, in seconds.
+    idle_nudge: f64,
+    /// `supervisor.nudge-window-minutes`, in seconds.
+    nudge_window: f64,
+    /// `supervisor.main-wait-remind-minutes`, in seconds.
+    main_wait_remind: f64,
     live: Option<LiveState>,
     activity: Option<f64>,
     pushes: &'a [PushRow],
@@ -352,8 +378,8 @@ fn derive(r: &Row, g: &Reading<'_>) -> Derived {
     }
 }
 
-fn nudge_window_open(d: &Derived, now: f64) -> bool {
-    d.last_nudge.is_none_or(|t| now - t >= NUDGE_WINDOW)
+fn nudge_window_open(d: &Derived, g: &Reading<'_>) -> bool {
+    d.last_nudge.is_none_or(|t| g.now - t >= g.nudge_window)
 }
 
 /// The idle nudge due on a ticket, if any: an open wait or a waiting READY silences it; a merged pull request does not,
@@ -363,7 +389,7 @@ fn nudge_wanted(r: &Row, d: &Derived, g: &Reading<'_>) -> bool {
     !r.documentalist
         && !r.waiting
         && g.live == Some(LiveState::Idle)
-        && d.idle.is_some_and(|i| i >= js_round(IDLE_NUDGE))
+        && d.idle.is_some_and(|i| i >= js_round(g.idle_nudge))
         && r.ready_ts.is_none()
 }
 
@@ -383,7 +409,7 @@ fn nudge_due(r: &Row, d: &Derived, g: &Reading<'_>) -> Option<Due> {
             mark,
         });
     }
-    nudge_window_open(d, g.now).then(|| Due {
+    nudge_window_open(d, g).then(|| Due {
         kind: DueKind::NudgeIdle,
         mark: r.session.clone(),
     })
@@ -409,7 +435,8 @@ fn stuck_due(r: &Row, d: &Derived, g: &Reading<'_>) -> Option<Due> {
     })
 }
 
-/// One reminder to the main session of a wait on its answer held past [`MAIN_WAIT_REMIND`], once per declared wait.
+/// One reminder to the main session of a wait on its answer held past `supervisor.main-wait-remind-minutes`, once per
+/// declared wait.
 fn blocked_due(r: &Row, g: &Reading<'_>) -> Option<Due> {
     let since = r.main_wait_ts?;
     let mark = format!(
@@ -417,7 +444,7 @@ fn blocked_due(r: &Row, g: &Reading<'_>) -> Option<Due> {
         r.slug,
         iso(Some(since)).unwrap_or_else(|| "?".to_owned())
     );
-    (g.now - since >= MAIN_WAIT_REMIND && !told(g.pushes, "blocked", &mark)).then_some(Due {
+    (g.now - since >= g.main_wait_remind && !told(g.pushes, "blocked", &mark)).then_some(Due {
         kind: DueKind::Blocked,
         mark,
     })
@@ -646,6 +673,26 @@ pub fn tickets(db: &Db, key: &str, now: f64, observed: &Observed) -> Result<Tick
         reason = "a stored number of minutes, far below f64's exact range"
     )]
     let ci_red = stored_int(db, key, CI_RED_SETTING, CI_RED_MINUTES)?.max(1) as f64 * 60.0;
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a stored number of minutes, far below f64's exact range"
+    )]
+    let idle_nudge = stored_int(db, key, IDLE_NUDGE_SETTING, IDLE_NUDGE_MINUTES)? as f64 * 60.0;
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a stored number of minutes, far below f64's exact range"
+    )]
+    let nudge_window =
+        stored_int(db, key, NUDGE_WINDOW_SETTING, NUDGE_WINDOW_MINUTES)? as f64 * 60.0;
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a stored number of minutes, far below f64's exact range"
+    )]
+    let main_wait_remind =
+        stored_int(db, key, MAIN_WAIT_REMIND_SETTING, MAIN_WAIT_REMIND_MINUTES)? as f64 * 60.0;
     let mut ci_reds = ci_red_rows(db, key)?;
     let mut rows = rows(db, key)?;
     for r in &mut rows {
@@ -667,6 +714,9 @@ pub fn tickets(db: &Db, key: &str, now: f64, observed: &Observed) -> Result<Tick
                 now,
                 stuck,
                 ci_red,
+                idle_nudge,
+                nudge_window,
+                main_wait_remind,
                 live: observed.states.get(&r.session).copied(),
                 activity: activity.get(&r.session).copied().flatten(),
                 pushes: &pushes,

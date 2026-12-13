@@ -10,6 +10,7 @@
 //! child" (translated on `pin add`, the same gate, in `tests/it/workspace_verbs.rs`).
 
 use crate::tests::verb_support;
+use overlord_core::Env;
 
 use std::sync::{Arc, Mutex};
 
@@ -262,7 +263,16 @@ fn authorize(s: &Suite, name: &str, action: Action) {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs_f64();
-    self_service::authorize(&s.db(), Scope::Perso, name, action, "the user", now).unwrap();
+    self_service::authorize(
+        &s.db(),
+        &Env::empty(),
+        Scope::Perso,
+        name,
+        action,
+        "the user",
+        now,
+    )
+    .unwrap();
 }
 
 fn stored(s: &Suite, name: &str) -> bool {
@@ -485,4 +495,65 @@ fn a_worker_is_refused_vigie_url_and_enabled_and_the_main_session_sets_them() {
     let backend = s.run(MAIN, "set", &["--id", "todos.backend", "--value", "vigie"]);
     assert_ne!(backend.code, 0);
     assert!(backend.error().contains("no setting"), "{}", backend.out);
+}
+
+// ── the timeout policy, through the CLI the ticket names ────────────────────────────────────────────────────────────
+
+/// `overlord config get --id <id>` as the main session, which may write every one of them.
+fn timeout_ids() -> Vec<&'static str> {
+    crate::tests::config_settings::TIMEOUT_STORED
+        .iter()
+        .chain(crate::tests::config_settings::TIMEOUT_DAEMON.iter())
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+#[test]
+fn every_timeout_row_is_readable_and_writable_through_the_config_verb() {
+    let s = Suite::new();
+    let ids = timeout_ids();
+    assert_eq!(ids.len(), 44, "{ids:?}");
+    // `config get` lists every row; each of the 44 must be one of them, with the default it documents.
+    let all = s.run(MAIN, "get", &[]);
+    assert_eq!(all.code, 0, "config get: {}", all.err);
+    let listed: Vec<(String, Option<String>)> = all
+        .json()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["id"].as_str().unwrap().to_owned(),
+                r["default"].as_str().map(str::to_owned),
+            )
+        })
+        .collect();
+    for id in &ids {
+        assert!(
+            listed.iter().any(|(i, _)| i == id),
+            "config get does not list {id}"
+        );
+        let default = listed
+            .iter()
+            .find(|(i, _)| i == id)
+            .unwrap()
+            .1
+            .clone()
+            .unwrap_or_else(|| panic!("{id} lists no default"));
+        let set = s.run(MAIN, "set", &["--id", id, "--value", &default]);
+        assert_eq!(set.code, 0, "config set --id {id}: {}", set.err);
+        assert_eq!(
+            set.json()["value"].as_str(),
+            Some(default.as_str()),
+            "{id} after config set"
+        );
+        let cleared = s.run(MAIN, "unset", &["--id", id]);
+        assert_eq!(cleared.code, 0, "config unset --id {id}: {}", cleared.err);
+        // Unset, the row reads its code default again, not null: the store holds no value for it.
+        assert_eq!(
+            cleared.json()["value"].as_str(),
+            Some(default.as_str()),
+            "{id} after unset"
+        );
+    }
 }

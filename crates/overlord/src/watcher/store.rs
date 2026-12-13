@@ -16,8 +16,8 @@ use serde::Serialize;
 
 use super::state::{Confidence, INITIAL_STATUS, TicketState};
 use crate::config::stored::{
-    WATCHERS_ENABLED, WATCHERS_INTERVAL, WATCHERS_INTERVAL_DEFAULT, WATCHERS_INTERVAL_MIN,
-    WATCHERS_MODEL, WATCHERS_MODEL_DEFAULT,
+    WATCHER_HISTORY_DAYS, WATCHER_HISTORY_SETTING, WATCHERS_ENABLED, WATCHERS_INTERVAL,
+    WATCHERS_INTERVAL_DEFAULT, WATCHERS_INTERVAL_MIN, WATCHERS_MODEL, WATCHERS_MODEL_DEFAULT,
 };
 use crate::store::stored::{stored_choice, stored_int, stored_text};
 use crate::store::workspaces::list_workspaces;
@@ -29,8 +29,6 @@ pub const CLAIM_SECONDS: f64 = 120.0;
 pub const MAX_BACKOFF: f64 = 300.0;
 /// The delay a row gets before its first run, so a backfill does not fire every ticket at once.
 pub const FIRST_DELAY: f64 = 5.0;
-/// History older than this many days is pruned.
-pub const HISTORY_DAYS: f64 = 30.0;
 /// The smallest progress change worth a history point.
 pub const HISTORY_STEP: f64 = 0.02;
 /// A state whose last successful run is older than this many intervals reads stale.
@@ -500,12 +498,28 @@ pub fn forget(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
     }
 }
 
-/// Drop history points older than [`HISTORY_DAYS`].
+/// Drop every workspace's history points older than its own `watchers.history-days`, each counted separately: one
+/// workspace that keeps a month never prunes a second that keeps a day of it.
 pub fn prune(db: &Db, now: f64) -> Result<usize, Error> {
-    Ok(db.conn().execute(
-        "DELETE FROM watcher_history WHERE ts < ?",
-        [now - HISTORY_DAYS * 86_400.0],
-    )?)
+    let mut pruned = 0;
+    for key in crate::store::workspaces::workspace_keys(db)? {
+        pruned += db.conn().execute(
+            "DELETE FROM watcher_history WHERE workspace = ?1 AND ts < ?2",
+            rusqlite::params![key, now - cutoff(db, &key)?],
+        )?;
+    }
+    Ok(pruned)
+}
+
+/// The seconds `watchers.history-days` covers, in `key`'s workspace.
+fn cutoff(db: &Db, key: &str) -> Result<f64, Error> {
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a stored number of days, far below f64's exact range"
+    )]
+    let days = stored_int(db, key, WATCHER_HISTORY_SETTING, WATCHER_HISTORY_DAYS)? as f64;
+    Ok(days * 86_400.0)
 }
 
 /// One ticket's reading for the panel and `subject show`: its state, when it last succeeded, its last error, and

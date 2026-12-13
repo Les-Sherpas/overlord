@@ -21,7 +21,7 @@ use crate::secrets::age;
 use crate::telemetry::config as otel;
 
 /// The environment variables the file may set.
-pub const DAEMON_SETTINGS: [&str; 26] = [
+pub const DAEMON_SETTINGS: [&str; 46] = [
     "OVERLORD_JOB_CONSUMERS",
     "OVERLORD_BACKUP_TARGET",
     "backup.workspace",
@@ -48,7 +48,94 @@ pub const DAEMON_SETTINGS: [&str; 26] = [
     "OVERLORD_VIGIE_HOME",
     "OVERLORD_PLUGIN_DEV_DIRS",
     "OVERLORD_PLUGIN_MARKETPLACE",
+    MCP_CHECK_EVERY,
+    MCP_RELOAD_LIMIT,
+    VERB_TIMEOUT,
+    APPROVAL_REQUEST_TTL,
+    APPROVAL_RUN,
+    DOCTOR_STEP_TIMEOUT,
+    UPGRADE_STEP_TIMEOUT,
+    UPGRADE_DOWNLOAD_TIMEOUT,
+    RELEASE_POLL,
+    UPGRADE_COUNTDOWN,
+    UPGRADE_NO_RESULT,
+    QUEUE_WAIT,
+    RUN,
+    RUN_MAX,
+    SECRET_COOLDOWN,
+    SECRET_AUTHORIZATION_TTL,
+    INBOX_KEEP,
+    BACKUP_KEEP,
+    CAPABILITY_TTL,
+    COMPACT_TIMEOUT,
 ];
+
+// ── The timeout policy's host-wide rows ─────────────────────────────────────────────────────────────
+//
+// The timeouts page's rows whose reader holds neither the workspace's `Db` nor its key: the node daemon, the bare
+// CLI client, `doctor`, the guard's `run_process` runner, the secrets self-service, the Vigie inbox, the backup
+// pruner, a lavish capability and the RPC compaction. They are host-wide (one `overlordd.json` for every workspace
+// on this Mac), which is what [`DaemonFile`] is for; a reader takes one with [`daemon_number`].
+/// `mcp-auth.check-every-seconds`: How often every MCP server's auth is checked.
+pub const MCP_CHECK_EVERY: &str = "mcp-auth.check-every-seconds";
+pub const MCP_CHECK_EVERY_DEFAULT: i64 = 900;
+/// `mcp-auth.reload-limit-seconds`: Longest an MCP reload waits on one busy session's turn.
+pub const MCP_RELOAD_LIMIT: &str = "mcp-auth.reload-limit-seconds";
+pub const MCP_RELOAD_LIMIT_DEFAULT: i64 = 900;
+/// `client.verb-timeout-seconds`: A CLI verb may run this long on overlordd (dispatch, wait-joined hold the request).
+pub const VERB_TIMEOUT: &str = "client.verb-timeout-seconds";
+pub const VERB_TIMEOUT_DEFAULT: i64 = 600;
+/// `nodes.approval-request-ttl-seconds`: A node keeps an unanswered approval request this long, then forgets it.
+pub const APPROVAL_REQUEST_TTL: &str = "nodes.approval-request-ttl-seconds";
+pub const APPROVAL_REQUEST_TTL_DEFAULT: i64 = 3600;
+/// `nodes.approval-run-seconds`: An approved command may run on a node this long.
+pub const APPROVAL_RUN: &str = "nodes.approval-run-seconds";
+pub const APPROVAL_RUN_DEFAULT: i64 = 3600;
+/// `doctor.step-timeout-seconds`: One doctor fix step (download/unpack) may take this long.
+pub const DOCTOR_STEP_TIMEOUT: &str = "doctor.step-timeout-seconds";
+pub const DOCTOR_STEP_TIMEOUT_DEFAULT: i64 = 900;
+/// `upgrade.step-timeout-seconds`: One runtime step (a bun download on a cold cache) may take this long.
+pub const UPGRADE_STEP_TIMEOUT: &str = "upgrade.step-timeout-seconds";
+pub const UPGRADE_STEP_TIMEOUT_DEFAULT: i64 = 1800;
+/// `upgrade.download-timeout-seconds`: A release download may take this long.
+pub const UPGRADE_DOWNLOAD_TIMEOUT: &str = "upgrade.download-timeout-seconds";
+pub const UPGRADE_DOWNLOAD_TIMEOUT_DEFAULT: i64 = 900;
+/// `upgrade.release-poll-seconds`: The cached newest release is re-read from GitHub only when older than this: a new release can go unnoticed this long.
+pub const RELEASE_POLL: &str = "upgrade.release-poll-seconds";
+pub const RELEASE_POLL_DEFAULT: i64 = 900;
+/// `upgrade.countdown-seconds`: How long an automatic upgrade is announced before it fires.
+pub const UPGRADE_COUNTDOWN: &str = "upgrade.countdown-seconds";
+pub const UPGRADE_COUNTDOWN_DEFAULT: i64 = 600;
+/// `upgrade.no-result-seconds`: An upgrade handoff with no install and no result by then is reported failed.
+pub const UPGRADE_NO_RESULT: &str = "upgrade.no-result-seconds";
+pub const UPGRADE_NO_RESULT_DEFAULT: i64 = 5400;
+/// `processes.queue-wait-seconds`: Default wait of a `run_process` request for its admit.
+pub const QUEUE_WAIT: &str = "processes.queue-wait-seconds";
+pub const QUEUE_WAIT_DEFAULT: i64 = 900;
+/// `processes.run-seconds`: Default run time of a `run_process` command.
+pub const RUN: &str = "processes.run-seconds";
+pub const RUN_DEFAULT: i64 = 1800;
+/// `processes.run-max-seconds`: Ceiling on either of the two above.
+pub const RUN_MAX: &str = "processes.run-max-seconds";
+pub const RUN_MAX_DEFAULT: i64 = 7200;
+/// `secrets.cooldown-seconds`: After an applied secret change, the next one is refused for this long.
+pub const SECRET_COOLDOWN: &str = "secrets.cooldown-seconds";
+pub const SECRET_COOLDOWN_DEFAULT: i64 = 900;
+/// `secrets.authorization-ttl-seconds`: A secret-change grant stays good this long if no change spends it.
+pub const SECRET_AUTHORIZATION_TTL: &str = "secrets.authorization-ttl-seconds";
+pub const SECRET_AUTHORIZATION_TTL_DEFAULT: i64 = 1800;
+/// `vigie.inbox-keep-days`: Vigie inbox rows are kept this long.
+pub const INBOX_KEEP: &str = "vigie.inbox-keep-days";
+pub const INBOX_KEEP_DEFAULT: i64 = 30;
+/// `backup.keep`: Backups kept: 48 hourly, 30 daily.
+pub const BACKUP_KEEP: &str = "backup.keep";
+pub const BACKUP_KEEP_DEFAULT: i64 = 2_592_000;
+/// `lavish.capability-ttl-seconds`: A lavish page capability link opens this long.
+pub const CAPABILITY_TTL: &str = "lavish.capability-ttl-seconds";
+pub const CAPABILITY_TTL_DEFAULT: i64 = 43200;
+/// `rpc.compact-timeout-seconds`: A summarizing (compaction) command may take this long.
+pub const COMPACT_TIMEOUT: &str = "rpc.compact-timeout-seconds";
+pub const COMPACT_TIMEOUT_DEFAULT: i64 = 600;
 
 /// overlordd's job consumers when neither the file nor `$OVERLORD_JOB_CONSUMERS` names a count.
 pub const JOB_CONSUMERS_DEFAULT: i64 = 2;
@@ -250,6 +337,28 @@ pub struct DaemonRow {
     pub fallback: Option<fn() -> String>,
 }
 
+/// A timeout-policy daemon row's value, in seconds: the number the file or the environment holds, else `default`. A
+/// value that is no whole number of 1 or more reads as unset, as [`job_consumers`] has it, so a hand-edited file
+/// cannot make a timeout zero or negative.
+pub fn daemon_number(env: &Env, id: &str, default: i64) -> Result<i64, Error> {
+    let stored = daemon_setting(env, id)?;
+    Ok(js_parse_int(stored.as_deref().unwrap_or(""))
+        .filter(|n| *n >= 1)
+        .unwrap_or(default))
+}
+
+/// What [`write_daemon_row`] refuses for a timeout-policy row: anything but a whole number of 1 or more. The floor is
+/// 1 s: a timeout of 0 makes every wait endless, and a negative one makes it immediate.
+fn check_number(id: &str, v: &str) -> Result<(), Error> {
+    if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) || v.bytes().all(|b| b == b'0') {
+        return Err(Error::refused(format!(
+            "{id} takes a whole number of at least 1; not {}",
+            repr(v)
+        )));
+    }
+    Ok(())
+}
+
 fn otel_protocol(env: &Env) -> Result<String, Error> {
     Ok(daemon_setting(env, "OTEL_EXPORTER_OTLP_PROTOCOL")?
         .unwrap_or_else(|| otel::OTEL_PROTOCOLS[0].to_owned()))
@@ -340,6 +449,153 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         control: text_mono,
         fallback: Some(|| crate::plugins::marketplace::DEFAULT_MARKETPLACE.to_owned()),
     },
+    // The timeout policy's Capacity rows: the CLI's own verb timeout, a node's approvals, doctor's steps,
+    // and the processing queue's waits.
+    DaemonRow {
+        id: "client.verb-timeout-seconds",
+        name: VERB_TIMEOUT,
+        section: Section::Capacity,
+        label: "CLI verb timeout: seconds a verb may run on overlordd",
+        note: || {
+            "A CLI verb may run this long on overlordd (dispatch, wait-joined hold the request). 10 min default; a caller that really waits passes --timeout".to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| Ok(daemon_number(env, VERB_TIMEOUT, VERB_TIMEOUT_DEFAULT)?.to_string()),
+        check: |_, v| check_number("client.verb-timeout-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| VERB_TIMEOUT_DEFAULT.to_string()),
+    },
+    DaemonRow {
+        id: "nodes.approval-request-ttl-seconds",
+        name: APPROVAL_REQUEST_TTL,
+        section: Section::Capacity,
+        label: "Approval request TTL: seconds a node keeps an unanswered request",
+        note: || {
+            "A node keeps an unanswered approval request this long, then forgets it. 1 h: an approval is a security grant. Read when the node daemon starts: restart it to change this".to_owned()
+        },
+        applies: Applies::Restart,
+        current: |env| {
+            Ok(daemon_number(env, APPROVAL_REQUEST_TTL, APPROVAL_REQUEST_TTL_DEFAULT)?.to_string())
+        },
+        check: |_, v| check_number("nodes.approval-request-ttl-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| APPROVAL_REQUEST_TTL_DEFAULT.to_string()),
+    },
+    DaemonRow {
+        id: "nodes.approval-run-seconds",
+        name: APPROVAL_RUN,
+        section: Section::Capacity,
+        label: "Approval run: seconds an approved command may run on a node",
+        note: || {
+            "An approved command may run on a node this long. 1 h (keep): an approved command on a node. Read when the node daemon starts: restart it to change this".to_owned()
+        },
+        applies: Applies::Restart,
+        current: |env| Ok(daemon_number(env, APPROVAL_RUN, APPROVAL_RUN_DEFAULT)?.to_string()),
+        check: |_, v| check_number("nodes.approval-run-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| APPROVAL_RUN_DEFAULT.to_string()),
+    },
+    DaemonRow {
+        id: "doctor.step-timeout-seconds",
+        name: DOCTOR_STEP_TIMEOUT,
+        section: Section::Capacity,
+        label: "Doctor step timeout: seconds one fix step may take",
+        note: || {
+            "One doctor fix step (download/unpack) may take this long. 15 min (keep): a cold-network download".to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| {
+            Ok(daemon_number(env, DOCTOR_STEP_TIMEOUT, DOCTOR_STEP_TIMEOUT_DEFAULT)?.to_string())
+        },
+        check: |_, v| check_number("doctor.step-timeout-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| DOCTOR_STEP_TIMEOUT_DEFAULT.to_string()),
+    },
+    DaemonRow {
+        id: "processes.queue-wait-seconds",
+        name: QUEUE_WAIT,
+        section: Section::Capacity,
+        label: "Queue wait: seconds a run waits for room before it runs at once",
+        note: || {
+            "Default wait of a run_process request for its admit. 15 min waiting for room"
+                .to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| Ok(daemon_number(env, QUEUE_WAIT, QUEUE_WAIT_DEFAULT)?.to_string()),
+        check: |_, v| check_number("processes.queue-wait-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| QUEUE_WAIT_DEFAULT.to_string()),
+    },
+    DaemonRow {
+        id: "processes.run-seconds",
+        name: RUN,
+        section: Section::Capacity,
+        label: "Run time: seconds a run_process command may take",
+        note: || {
+            "Default run time of a run_process command. 30 min (keep): exempt under the rule"
+                .to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| Ok(daemon_number(env, RUN, RUN_DEFAULT)?.to_string()),
+        check: |_, v| check_number("processes.run-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| RUN_DEFAULT.to_string()),
+    },
+    DaemonRow {
+        id: "processes.run-max-seconds",
+        name: RUN_MAX,
+        section: Section::Capacity,
+        label: "Run ceiling: seconds the longest run_process run may take",
+        note: || "Ceiling on either of the two above. 2 h (keep): the ceiling".to_owned(),
+        applies: Applies::Live,
+        current: |env| Ok(daemon_number(env, RUN_MAX, RUN_MAX_DEFAULT)?.to_string()),
+        check: |_, v| check_number("processes.run-max-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| RUN_MAX_DEFAULT.to_string()),
+    },
+    // The timeout policy's MCP logins rows.
+    DaemonRow {
+        id: "mcp-auth.check-every-seconds",
+        name: MCP_CHECK_EVERY,
+        section: Section::McpLogins,
+        label: "MCP auth check: seconds between two checks of every server's auth",
+        note: || {
+            "How often every MCP server's auth is checked. 15 min. The timeouts review recommends 5 min: cheap and notices a dead token sooner".to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| {
+            Ok(daemon_number(env, MCP_CHECK_EVERY, MCP_CHECK_EVERY_DEFAULT)?.to_string())
+        },
+        check: |_, v| check_number("mcp-auth.check-every-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| MCP_CHECK_EVERY_DEFAULT.to_string()),
+    },
+    DaemonRow {
+        id: "mcp-auth.reload-limit-seconds",
+        name: MCP_RELOAD_LIMIT,
+        section: Section::McpLogins,
+        label: "MCP reload limit: seconds to wait on one busy session's turn",
+        note: || {
+            "Longest an MCP reload waits on one busy session's turn. 15 min, then retry later"
+                .to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| {
+            Ok(daemon_number(env, MCP_RELOAD_LIMIT, MCP_RELOAD_LIMIT_DEFAULT)?.to_string())
+        },
+        check: |_, v| check_number("mcp-auth.reload-limit-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| MCP_RELOAD_LIMIT_DEFAULT.to_string()),
+    },
     DaemonRow {
         id: "worktree.command",
         name: "OVERLORD_WORKTREE_COMMAND",
@@ -381,6 +637,24 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         warning: None,
         control: text_mono,
         fallback: None,
+    },
+    // The timeout policy's Sessions row: a summarizing (compaction) command's own timeout.
+    DaemonRow {
+        id: "rpc.compact-timeout-seconds",
+        name: COMPACT_TIMEOUT,
+        section: Section::Sessions,
+        label: "Compaction timeout: seconds a summarizing command may take",
+        note: || {
+            "A summarizing (compaction) command may take this long. 10 min: already a slow model call. Read once by each daemon that runs sessions (overlordd and a node's), when it starts: restart it to change this".to_owned()
+        },
+        applies: Applies::Restart,
+        current: |env| {
+            Ok(daemon_number(env, COMPACT_TIMEOUT, COMPACT_TIMEOUT_DEFAULT)?.to_string())
+        },
+        check: |_, v| check_number("rpc.compact-timeout-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| COMPACT_TIMEOUT_DEFAULT.to_string()),
     },
     DaemonRow {
         id: "mimic.url",
@@ -672,6 +946,174 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         warning: None,
         control: text_mono,
         fallback: Some(|| otel::OTEL_RATIO_DEFAULT.to_owned()),
+    },
+    // The timeout policy: the upgrade's own clocks, the Vigie inbox retention, the secrets self-service's
+    // cooldown and grant, a lavish capability link's life, and the backup pruner's retention.
+    DaemonRow {
+        id: "upgrade.step-timeout-seconds",
+        name: UPGRADE_STEP_TIMEOUT,
+        section: Section::Upgrade,
+        label: "Upgrade step timeout: seconds one runtime step may take",
+        note: || {
+            "One runtime step (a bun download on a cold cache) may take this long. 30 min (keep): a cold bun download".to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| {
+            Ok(daemon_number(env, UPGRADE_STEP_TIMEOUT, UPGRADE_STEP_TIMEOUT_DEFAULT)?.to_string())
+        },
+        check: |_, v| check_number("upgrade.step-timeout-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| UPGRADE_STEP_TIMEOUT_DEFAULT.to_string()),
+    },
+    DaemonRow {
+        id: "upgrade.download-timeout-seconds",
+        name: UPGRADE_DOWNLOAD_TIMEOUT,
+        section: Section::Upgrade,
+        label: "Upgrade download timeout: seconds a release download may take",
+        note: || {
+            "A release download may take this long. 15 min (keep): tens of megabytes".to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| {
+            Ok(daemon_number(
+                env,
+                UPGRADE_DOWNLOAD_TIMEOUT,
+                UPGRADE_DOWNLOAD_TIMEOUT_DEFAULT,
+            )?
+            .to_string())
+        },
+        check: |_, v| check_number("upgrade.download-timeout-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| UPGRADE_DOWNLOAD_TIMEOUT_DEFAULT.to_string()),
+    },
+    DaemonRow {
+        id: "upgrade.release-poll-seconds",
+        name: RELEASE_POLL,
+        section: Section::Upgrade,
+        label: "Release poll: seconds the cached newest release may grow old",
+        note: || {
+            "The cached newest release is re-read from GitHub only when older than this: a new release can go unnoticed this long. 1 h: a release noticed an hour late costs nothing".to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| Ok(daemon_number(env, RELEASE_POLL, RELEASE_POLL_DEFAULT)?.to_string()),
+        check: |_, v| check_number("upgrade.release-poll-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| RELEASE_POLL_DEFAULT.to_string()),
+    },
+    DaemonRow {
+        id: "upgrade.countdown-seconds",
+        name: UPGRADE_COUNTDOWN,
+        section: Section::Upgrade,
+        label: "Upgrade countdown: seconds an automatic upgrade is announced",
+        note: || {
+            "How long an automatic upgrade is announced before it fires. 10 min. The timeouts review recommends 5 min before an automatic upgrade fires".to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| {
+            Ok(daemon_number(env, UPGRADE_COUNTDOWN, UPGRADE_COUNTDOWN_DEFAULT)?.to_string())
+        },
+        check: |_, v| check_number("upgrade.countdown-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| UPGRADE_COUNTDOWN_DEFAULT.to_string()),
+    },
+    DaemonRow {
+        id: "upgrade.no-result-seconds",
+        name: UPGRADE_NO_RESULT,
+        section: Section::Upgrade,
+        label: "Upgrade no result: seconds before a silent handoff reads failed",
+        note: || {
+            "An upgrade handoff with no install and no result by then is reported failed. 1.5 h. The timeouts review recommends 30 min: past that the upgrade has failed".to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| {
+            Ok(daemon_number(env, UPGRADE_NO_RESULT, UPGRADE_NO_RESULT_DEFAULT)?.to_string())
+        },
+        check: |_, v| check_number("upgrade.no-result-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| UPGRADE_NO_RESULT_DEFAULT.to_string()),
+    },
+    DaemonRow {
+        id: "secrets.cooldown-seconds",
+        name: SECRET_COOLDOWN,
+        section: Section::Secrets,
+        label: "Secret cooldown: seconds between two applied secret changes",
+        note: || {
+            "After an applied secret change, the next one is refused for this long.".to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| {
+            Ok(daemon_number(env, SECRET_COOLDOWN, SECRET_COOLDOWN_DEFAULT)?.to_string())
+        },
+        check: |_, v| check_number("secrets.cooldown-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| SECRET_COOLDOWN_DEFAULT.to_string()),
+    },
+    DaemonRow {
+        id: "secrets.authorization-ttl-seconds",
+        name: SECRET_AUTHORIZATION_TTL,
+        section: Section::Secrets,
+        label: "Authorization TTL: seconds a secret-change grant stays good",
+        note: || "A secret-change grant stays good this long if no change spends it.".to_owned(),
+        applies: Applies::Live,
+        current: |env| {
+            Ok(daemon_number(
+                env,
+                SECRET_AUTHORIZATION_TTL,
+                SECRET_AUTHORIZATION_TTL_DEFAULT,
+            )?
+            .to_string())
+        },
+        check: |_, v| check_number("secrets.authorization-ttl-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| SECRET_AUTHORIZATION_TTL_DEFAULT.to_string()),
+    },
+    DaemonRow {
+        id: "vigie.inbox-keep-days",
+        name: INBOX_KEEP,
+        section: Section::Vigie,
+        label: "Inbox retention: days of Vigie deliveries kept",
+        note: || "Vigie inbox rows are kept this long.".to_owned(),
+        applies: Applies::Live,
+        current: |env| Ok(daemon_number(env, INBOX_KEEP, INBOX_KEEP_DEFAULT)?.to_string()),
+        check: |_, v| check_number("vigie.inbox-keep-days", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| INBOX_KEEP_DEFAULT.to_string()),
+    },
+    DaemonRow {
+        id: "backup.keep",
+        name: BACKUP_KEEP,
+        section: Section::Backup,
+        label: "Backup retention: seconds of backups kept",
+        note: || "Backups kept: 48 hourly, 30 daily.".to_owned(),
+        applies: Applies::Live,
+        current: |env| Ok(daemon_number(env, BACKUP_KEEP, BACKUP_KEEP_DEFAULT)?.to_string()),
+        check: |_, v| check_number("backup.keep", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| BACKUP_KEEP_DEFAULT.to_string()),
+    },
+    DaemonRow {
+        id: "lavish.capability-ttl-seconds",
+        name: CAPABILITY_TTL,
+        section: Section::Panel,
+        label: "Capability TTL: seconds a lavish capability link opens",
+        note: || {
+            "A lavish page capability link opens this long. 12 h. The timeouts review recommends 1 h: a capability link opens for an hour, not 12. Read when overlordd starts: restart it to change this".to_owned()
+        },
+        applies: Applies::Restart,
+        current: |env| Ok(daemon_number(env, CAPABILITY_TTL, CAPABILITY_TTL_DEFAULT)?.to_string()),
+        check: |_, v| check_number("lavish.capability-ttl-seconds", v),
+        warning: None,
+        control: || Control::Number { min: 1 },
+        fallback: Some(|| CAPABILITY_TTL_DEFAULT.to_string()),
     },
 ];
 

@@ -174,6 +174,21 @@ impl Hosting {
             .store
             .parent()
             .map(|state| state.join(crate::rpc::supervisor::tmpdir::ROOT_NAME));
+        let compact_timeout = {
+            #[allow(
+                clippy::as_conversions,
+                clippy::cast_sign_loss,
+                reason = "a whole number of seconds, refused below 1 when it is set"
+            )]
+            let seconds = crate::config::daemon::daemon_number(
+                &opts.env,
+                crate::config::daemon::COMPACT_TIMEOUT,
+                crate::config::daemon::COMPACT_TIMEOUT_DEFAULT,
+            )
+            .unwrap_or(crate::config::daemon::COMPACT_TIMEOUT_DEFAULT)
+            .max(1) as u64;
+            Duration::from_secs(seconds)
+        };
         let supervisor = Supervisor::new(SupervisorOptions {
             env: opts.env,
             clock: Arc::clone(&opts.clock),
@@ -186,6 +201,7 @@ impl Hosting {
             access: opts.access,
             tmp_root,
             records: opts.records,
+            compact_timeout,
         });
         let to_resume = supervisor.load_stored().await;
         let rpc: Arc<dyn Backend> = Arc::new(OnRuntime::new(

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use overlord_core::clock::FakeClock;
 use overlord_core::exec::Ran;
-use overlord_core::{Error, FakeExec};
+use overlord_core::{Env, Error, FakeExec};
 use overlord_db::{Db, testdb};
 use overlord_node_proto::enroll::ChallengeOffer;
 use overlord_node_proto::{
@@ -105,6 +105,7 @@ fn node() -> Node {
         Arc::<FakeExec>::clone(&exec),
         Arc::new(FakeClock::new(1_000.0)),
         None,
+        &Env::empty(),
     );
     Node {
         approvals,
@@ -306,6 +307,7 @@ async fn the_node_takes_approve_deny_and_run_frames_off_its_uplink() {
         std::env::temp_dir().join("snapshots"),
         std::env::temp_dir().join("sessions"),
         None,
+        &Env::empty(),
     );
     let request = sessions
         .approvals()
@@ -569,13 +571,16 @@ async fn a_request_no_answer_came_for_is_forgotten_after_its_ttl_and_never_runs(
         Arc::new(FakeExec::new()),
         Arc::new(clock.clone()),
         None,
+        &Env::empty(),
     );
     let mut stale = Vec::new();
     for _ in 0..NODE_REQUESTS_MAX {
         stale.push(approvals.request("S", INSTALL, None, "why").await.unwrap());
     }
     assert!(approvals.request("S", INSTALL, None, "why").await.is_err());
-    clock.advance(super::REQUEST_TTL);
+    clock.advance(std::time::Duration::from_secs(
+        crate::config::daemon::APPROVAL_REQUEST_TTL_DEFAULT.unsigned_abs(),
+    ));
     approvals.request("S", INSTALL, None, "why").await.unwrap();
     approvals.approve(
         &FrameId("c1".to_owned()),
@@ -839,6 +844,7 @@ async fn approved_runs_denied_never_runs_a_mismatch_is_refused_and_no_frame_carr
         std::env::temp_dir().join("snapshots"),
         std::env::temp_dir().join("sessions"),
         None,
+        &Env::empty(),
     );
     let serving = {
         let (sessions, clock) = (Arc::clone(&sessions), clock.clone());
@@ -1023,6 +1029,7 @@ async fn a_session_s_ask_reaches_a_card_and_the_user_s_approval_runs_it() {
         std::env::temp_dir().join("snapshots"),
         std::env::temp_dir().join("sessions"),
         None,
+        &Env::empty(),
     );
     let serving = {
         let (sessions, clock) = (Arc::clone(&sessions), clock.clone());

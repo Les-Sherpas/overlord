@@ -1,14 +1,15 @@
 //! overlordd's `upgrade.advise` (cron `upgrade-advise`, every five minutes): whether a newer release of overlord is
 //! out, and installing it without the user at the Mac.
 //!
-//! GitHub is asked at the first pass after the daemon starts and then every [`POLL_SECONDS`]; the passes between read
-//! the answer kept in `<state>/upgrade/latest.json` and only settle rows and fire countdowns. A release newer than the
-//! installed version is announced by the workspace's one `upgrade` pin. With `upgrade.auto` on (off by default) a
+//! GitHub is asked at the first pass after the daemon starts and then every `upgrade.release-poll-seconds`; the
+//! passes between read the answer kept in `<state>/upgrade/latest.json` and only settle rows and fire countdowns. A
+//! release newer than the installed version is announced by the workspace's one `upgrade` pin. With `upgrade.auto` on (off by default) a
 //! countdown is armed: the pin tells when it fires (what overlordd would tell the main session is a quiet kind, logged,
 //! never sent), and `overlord upgrade --cancel` stops it. At
 //! fire time the row is marked requested and handed to the upgrade job. It lands once the installed version holds the
 //! target or the job reports it installed; it fails on the job's non-zero exit (the job's `--apply` fails it itself)
-//! or on silence past [`NO_RESULT_SECONDS`], and a release that failed or was cancelled is never re-armed by itself.
+//! or on silence past `upgrade.no-result-seconds`, and a release that failed or was cancelled is never re-armed by
+//! itself.
 //! Every new installed version, however it got there, rewrites every workspace's briefs.
 
 use std::fmt;
@@ -26,7 +27,7 @@ use super::Fut;
 use super::channel::{Channel, channel_in};
 use super::pin::{PinRow, PinState, Want, pin_for};
 use super::queue::{Handoff, LastResult, UpgradeJob, last_result};
-use super::release::{self, Latest, POLL_SECONDS, holds, is_newer};
+use super::release::{self, Latest, holds, is_newer};
 use super::run::{HandOffFn, contains, real_hand_off};
 use super::source::UpgradeSource;
 use super::store::{
@@ -48,7 +49,46 @@ pub const UPGRADE_CRON: &str = "upgrade-advise";
 pub const UPGRADE_SCHEDULE: &str = "*/5 * * * *";
 pub const PIN_SOURCE: &str = "upgrade";
 /// A handoff with neither an install nor a result from the upgrade job by then is reported failed.
-pub const NO_RESULT_SECONDS: f64 = 5400.0;
+/// `upgrade.no-result-seconds` at its code default, in seconds: a handoff with no install and no result by then is
+/// reported failed.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of seconds, far below f64's exact range"
+)]
+pub const NO_RESULT_SECONDS: f64 = crate::config::daemon::UPGRADE_NO_RESULT_DEFAULT as f64;
+
+/// `upgrade.no-result-seconds` (`overlordd.json`), in seconds.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of seconds, far below f64's exact range"
+)]
+pub(crate) fn no_result(env: &Env) -> f64 {
+    crate::config::daemon::daemon_number(
+        env,
+        crate::config::daemon::UPGRADE_NO_RESULT,
+        crate::config::daemon::UPGRADE_NO_RESULT_DEFAULT,
+    )
+    .unwrap_or(crate::config::daemon::UPGRADE_NO_RESULT_DEFAULT) as f64
+}
+/// `upgrade.release-poll-seconds` (`overlordd.json`), in seconds: how old the kept answer may grow before GitHub is
+/// asked again.
+pub(crate) fn poll_seconds(env: &Env) -> f64 {
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a whole number of seconds, far below f64's exact range"
+    )]
+    let seconds = crate::config::daemon::daemon_number(
+        env,
+        crate::config::daemon::RELEASE_POLL,
+        crate::config::daemon::RELEASE_POLL_DEFAULT,
+    )
+    .unwrap_or(crate::config::daemon::RELEASE_POLL_DEFAULT) as f64;
+    seconds
+}
+
 /// The job's clock and overlordd's are the same host's; this only absorbs the seconds between the two writes.
 const CLOCK_SLACK_SECONDS: f64 = 60.0;
 
@@ -143,12 +183,14 @@ impl AdviseDeps {
 }
 
 /// The newest release on `channel` as this pass sees it: asked of GitHub when this process never asked, or the kept
-/// answer is missing, older than [`POLL_SECONDS`] or another channel's; the kept answer otherwise.
+/// answer is missing, older than `upgrade.release-poll-seconds` (the daemon's `overlordd.json`, which
+/// [`AdviseDeps::env`] carries) or another channel's; the kept answer otherwise.
 async fn latest_release(deps: &AdviseDeps, channel: Channel) -> Option<Latest> {
     let kept = release::cached(&deps.state, channel);
+    let poll = poll_seconds(&deps.env);
     let stale = kept
         .as_ref()
-        .is_none_or(|k| deps.now - k.checked_ts >= POLL_SECONDS);
+        .is_none_or(|k| deps.now - k.checked_ts >= poll);
     if !stale && deps.checked.load(Ordering::SeqCst) {
         return kept;
     }
@@ -227,10 +269,11 @@ async fn reinject_if_new(
 
 /// Close the open row when its outcome is known: the installed version holds its target ([`record_installed`]), the
 /// job's result for it (exit 0 is the install, health-checked; anything else fails it), or silence past
-/// [`NO_RESULT_SECONDS`]. Every verb that touches a row runs it first, and so does the web's status read, so a row
+/// `upgrade.no-result-seconds`. Every verb that touches a row runs it first, and so does the web's status read, so a row
 /// the job ended never refuses what follows.
 pub fn settle_open(
     db: &Db,
+    env: &Env,
     read_last: &dyn Fn() -> Option<LastResult>,
     installed: Option<&str>,
     now: f64,
@@ -249,6 +292,7 @@ pub fn settle_open(
     let Some(requested) = open.requested_ts else {
         return Ok(());
     };
+    let silent = no_result(env);
     let result = read_last();
     #[allow(
         clippy::cast_precision_loss,
@@ -278,11 +322,11 @@ pub fn settle_open(
             }
         }
         None => {
-            if now - requested > NO_RESULT_SECONDS
+            if now - requested > silent
                 && fail(
                     db,
                     open.id,
-                    &format!("no result after {} min", NO_RESULT_SECONDS / 60.0),
+                    &format!("no result after {} min", silent / 60.0),
                     now,
                     by,
                 )?
@@ -301,6 +345,7 @@ pub fn settle_open(
 /// release when it is past the installed version.
 async fn act(
     db: &Mutex<Db>,
+    env: &Env,
     auto: bool,
     now: f64,
     newer: Option<&str>,
@@ -325,7 +370,7 @@ async fn act(
             .and_then(|l| l.outcome)
             .is_some_and(|o| o.starts_with("failed") || o.starts_with("cancelled"));
         if open.is_none() && auto && !refused {
-            let armed = arm(&db, newer, now, installed)?;
+            let armed = arm(&db, env, newer, now, installed)?;
             tracing::info!(
                 "overlordd: upgrade: {newer} armed, fires at {}",
                 hhmm(armed.fire_ts.unwrap_or(now))
@@ -454,6 +499,7 @@ pub async fn advise_pass(db: &Mutex<Db>, key: &str, deps: &AdviseDeps) -> Result
     }
     settle_open(
         &lock(db),
+        &deps.env,
         deps.last_result.as_ref(),
         installed.as_deref(),
         deps.now,
@@ -471,6 +517,7 @@ pub async fn advise_pass(db: &Mutex<Db>, key: &str, deps: &AdviseDeps) -> Result
         && stored_choice(&lock(db), key, UPGRADE_AUTO, &AUTO_CHOICES, AUTO_DEFAULT)? == "on";
     let open = act(
         db,
+        &deps.env,
         auto,
         deps.now,
         newer.as_deref(),

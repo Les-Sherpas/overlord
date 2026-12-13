@@ -9,8 +9,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::config::stored::SPAWN_BACKOFF_SECONDS;
 use crate::config::stored::{FALLBACK_DEFAULT, POOL_SIZE};
-use crate::reviewer::pool::{PoolMemory, PoolOps, SPAWN_BACKOFF_SECONDS, keep_pool};
+use crate::reviewer::pool::{PoolMemory, PoolOps, keep_pool};
 use crate::reviewer::requests::{
     Ask, MergeAsk, RequestState, assign, open_requests, request_merge,
 };
@@ -28,7 +29,8 @@ use crate::swarm::fallback::{
     fallback_idle, fallback_model, refusal_at,
 };
 use crate::swarm::hung::{
-    HungEpisodes, HungKind, HungOps, HungOutcome, STALL_SECONDS, hung_all, hung_idle, session_state,
+    HungClocks, HungEpisodes, HungKind, HungOps, HungOutcome, STALL_SECONDS, hung_all, hung_idle,
+    session_state,
 };
 use crate::tests::slot_support::{ReadySlot, ready_slot};
 use overlord_core::Error;
@@ -495,6 +497,11 @@ async fn a_reviewer_with_no_pane_is_suspect_on_the_first_tick_and_respawned_on_t
 }
 
 #[tokio::test]
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of seconds"
+)]
 async fn a_failed_spawn_waits_out_its_backoff_before_the_next_try() {
     let db = pool_db();
     store_value(&db.lock().unwrap(), POOL_KEY, POOL_SIZE, "1", T0).unwrap();
@@ -505,7 +512,8 @@ async fn a_failed_spawn_waits_out_its_backoff_before_the_next_try() {
     *fake.fail_spawn.lock().unwrap() = false;
     fake.tick(&mut memory, T0 + 60.0).await;
     none(&fake.spawned());
-    fake.tick(&mut memory, T0 + SPAWN_BACKOFF_SECONDS).await;
+    fake.tick(&mut memory, T0 + SPAWN_BACKOFF_SECONDS as f64)
+        .await;
     assert_eq!(fake.spawned(), ["1"]);
 }
 
@@ -697,7 +705,7 @@ fn said(ts: f64) -> String {
 }
 
 fn hung_of(files: &Sessions, body: &str) -> Option<crate::swarm::hung::Hung> {
-    session_state(&files.write(body), T0).hung
+    session_state(&files.write(body), T0, HungClocks::defaults()).hung
 }
 
 #[test]
@@ -769,7 +777,11 @@ fn a_session_silent_for_twenty_minutes_with_no_call_in_flight_is_stalled() {
         (HungKind::Stalled, T0 - STALL_SECONDS - 1.0, None)
     );
     assert!(hung_of(&f, &said(T0 - 10.0)).is_none());
-    assert!(session_state(&f.absent(), T0).hung.is_none());
+    assert!(
+        session_state(&f.absent(), T0, HungClocks::defaults())
+            .hung
+            .is_none()
+    );
 }
 
 /// The hung pass's world: a db behind its lock, panes, and the relaunches. A hung session's notice to the main session

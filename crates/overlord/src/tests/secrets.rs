@@ -843,7 +843,7 @@ fn every_row_says_refs_false_when_there_is_no_refs_file() {
     let (keys, db) = settings_world();
     let rows: Vec<Setting> = secret_rows(keys.env(), &db)
         .into_iter()
-        .filter(|r| r.id != "secret.key")
+        .filter(|r| r.id.starts_with("secret.") && r.id != "secret.key")
         .collect();
     assert_ne!(rows.len(), 0);
     assert!(rows.iter().all(|r| !r.sealed.as_ref().unwrap().refs));

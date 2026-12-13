@@ -23,7 +23,9 @@ pub use login::{
 #[cfg(test)]
 pub(crate) use omp_mcp::omp_tested;
 pub use omp_mcp::{OmpLogin, Probe, ask as ask_omp};
-pub use pass::{McpLoginsPass, expired_title, keep_login_pins, reload_sessions};
+#[cfg(test)]
+pub(crate) use pass::check_every;
+pub use pass::{McpLoginsPass, expired_title, keep_login_pins, reload_limit, reload_sessions};
 pub use probe::{
     Answer, FRESH_FOR, LoginState, McpProbes, PROBE_BOUND, ServerState, Standing, probe,
 };

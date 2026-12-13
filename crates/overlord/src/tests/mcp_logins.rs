@@ -354,7 +354,12 @@ async fn a_completed_login_has_every_running_idle_session_reload_its_mcp_servers
     host.with("Ann", true, "idle");
     host.with("Bob", true, "idle");
     host.with("Gone", false, "idle");
-    reload_sessions(host.clone(), "the slack login").await;
+    reload_sessions(
+        host.clone(),
+        "the slack login",
+        std::time::Duration::from_secs(30),
+    )
+    .await;
     for _ in 0..50 {
         if host.prompts.lock().unwrap().len() >= 2 {
             break;

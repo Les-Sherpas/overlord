@@ -180,6 +180,9 @@ impl ApiDeps {
             Arc::new(crate::mcp_auth::OmpLogin),
             Arc::clone(&swarm.clock),
         ));
+        // Both capability holders read `lavish.capability-ttl-seconds` once, at start: the lavish runtime's and the
+        // plugin frames', so a plugin link opens for the same time a lavish artifact link does.
+        let plugins = Arc::new(crate::plugins::Plugins::of_env(&swarm.env));
         let terminals = Arc::new(crate::terminal::Terminals::new(
             Arc::new(crate::terminal::pty::RealPty),
             Arc::clone(&swarm.db),
@@ -206,7 +209,7 @@ impl ApiDeps {
             verbs,
             lavish,
             artifact_watch: Arc::default(),
-            plugins: Arc::default(),
+            plugins,
             seams: Seams::default(),
             generation: crate::vigie::events::Generation::default(),
             mcp_probes,

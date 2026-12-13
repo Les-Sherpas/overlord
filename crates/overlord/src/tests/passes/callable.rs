@@ -2,9 +2,23 @@
 //! a nudge after ten minutes, a Keep in mind pin for the main session after thirty.
 
 use super::*;
-use crate::merge::callable::{NUDGE_AFTER_SECONDS, PIN_AFTER_SECONDS};
 use crate::pins::Store as Pins;
 use crate::sha::short;
+
+/// The callable windows as the pass reads them, in seconds: the settings' defaults, which this fixture stores nothing
+/// for.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of seconds"
+)]
+const NUDGE_AFTER_SECONDS: f64 = crate::config::stored::CALLABLE_NUDGE_SECONDS as f64;
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of seconds"
+)]
+const PIN_AFTER_SECONDS: f64 = crate::config::stored::CALLABLE_PIN_SECONDS as f64;
 
 /// `#5` open on `head`, its non-macOS checks in `linux` (`SUCCESS`, `PENDING`…) and a macOS check that failed.
 fn open_with_checks(fx: &Fx, head: &str, linux: &str) {
