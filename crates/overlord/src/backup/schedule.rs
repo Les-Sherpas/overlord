@@ -26,7 +26,10 @@ pub fn ensure_backup_schedule(db: &Db, env: &Env, now: f64) -> Result<String, Er
     // Never a fallback workspace: a second host writing the same archive names to the same target would have the
     // pruning delete the other's backups.
     let Some(workspace) = backup_workspace(env)? else {
-        return Ok("not added: backup.workspace is unset (overlord config set backup.workspace <workspace key>)".to_owned());
+        return Ok(
+            "not added: backup.workspace is unset (overlord config set --id backup.workspace --value <workspace key>)"
+                .to_owned(),
+        );
     };
     ensure_host_cron(db, &workspace, &row, now)
 }
@@ -67,7 +70,7 @@ fn fix(cause: BackupScheduleCause, named: Option<&str>, row: Option<&str>) -> St
     match cause {
         BackupScheduleCause::WorkspaceUnset => {
             "backup.workspace is unset, so overlordd seeds no hourly backup schedule: \
-             overlord config set backup.workspace <workspace key>"
+             overlord config set --id backup.workspace --value <workspace key>"
                 .to_owned()
         }
         // The row is seeded at start for the workspace `backup.workspace` names, so the fix is both halves: a name the

@@ -1619,7 +1619,7 @@ async fn a_target_with_no_hourly_schedule_is_told_once_per_cause() {
     );
     let sent = fx.told.sent();
     assert!(
-        body(&sent[0]).contains("overlord config set backup.workspace"),
+        body(&sent[0]).contains("overlord config set --id backup.workspace"),
         "{}",
         body(&sent[0])
     );
