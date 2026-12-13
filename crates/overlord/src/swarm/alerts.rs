@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Swarm;
 use crate::backup::backup_failing;
+use crate::backup::schedule::backup_schedule_problem;
 use crate::daemon::boot::Pass;
 use crate::notice::{Notice, OVERLORD, tell_main};
 use crate::rpc::backend::BoxFuture;
@@ -296,6 +297,16 @@ pub struct BackupFact {
     pub error: String,
 }
 
+/// A `backup.target` configured with no hourly schedule to fill it: the one breakage a failed run never shows, because
+/// no run happens at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupScheduleFact {
+    /// The cause's token ([`crate::backup::schedule::BackupScheduleCause::as_str`]): the episode's key.
+    pub cause: String,
+    /// The breakage and its fix.
+    pub why: String,
+}
+
 /// A host alert as the alerts read it: raised over the API by a process outside overlordd.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostAlertFact {
@@ -329,6 +340,8 @@ pub struct AlertFacts {
     /// The panel's alone: why the checkout's CLI refused its read.
     pub checkout: Option<String>,
     pub backup: Option<BackupFact>,
+    /// The scheduled half of the backup: read even when no run has failed, and when none ever runs.
+    pub backup_schedule: Option<BackupScheduleFact>,
     pub host: Vec<HostAlertFact>,
 }
 
@@ -494,6 +507,21 @@ fn singleton_alerts(facts: &AlertFacts) -> Vec<Alert> {
             ),
         });
     }
+    // A target with nothing scheduled to fill it: no run fails, so no failed run can report it. One episode per cause,
+    // so fixing one cause and hitting the next is told again.
+    if let Some(schedule) = &facts.backup_schedule {
+        found.push(Alert {
+            session: None,
+            key: format!("backup-schedule:{}", schedule.cause),
+            kind: AlertKind::Backup,
+            // The start only logs its `not added: …` line, and a switched-off row is silent.
+            notice: MainNotice::Notice,
+            since: None,
+            subject: None,
+            what: "off-host backup not scheduled".to_owned(),
+            why: schedule.why.clone(),
+        });
+    }
     found
 }
 
@@ -604,6 +632,10 @@ pub async fn current_alerts(
             runs: b.runs,
             since: iso(Some(b.since)),
             error: b.error,
+        }),
+        backup_schedule: backup_schedule_problem(&db, &s.env, key)?.map(|p| BackupScheduleFact {
+            cause: p.cause.as_str().to_owned(),
+            why: p.why,
         }),
         host: crate::store::host_alerts::live(&db, now)?
             .into_iter()

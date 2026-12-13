@@ -120,6 +120,22 @@ pub fn find_row(db: &Db, key: &str, name: &str) -> Result<Option<CronDbRow>, Err
         .optional()?)
 }
 
+/// The host's row `name`, wherever it stands; `None` when no workspace holds one. `ensure_host_cron` seeds one per host
+/// and answers `present` for a row of that name in any workspace, so a second left by an older setup is not an error: an
+/// enabled one is read first, the alphabetically first among equals, so a stray disabled row never hides a live one.
+pub fn find_host_row(db: &Db, name: &str) -> Result<Option<CronDbRow>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            &format!(
+                "SELECT {COLUMNS} FROM crons WHERE name=? ORDER BY enabled DESC, workspace LIMIT 1"
+            ),
+            [name],
+            CronDbRow::from_sql,
+        )
+        .optional()?)
+}
+
 /// The workspace's row `name`, refused when it has none.
 pub fn get_row(db: &Db, key: &str, name: &str) -> Result<CronDbRow, Error> {
     find_row(db, key, name)?

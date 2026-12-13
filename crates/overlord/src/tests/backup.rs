@@ -18,6 +18,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::backup::naming::{stamp, to_prune};
+use crate::backup::schedule::BackupScheduleCause;
 use crate::backup::snapshot::SnapshotSources;
 use crate::backup::{Failure, RunResult, restore, run_recorded, status};
 use crate::config::daemon::DaemonFile;
@@ -952,6 +953,8 @@ fn adds_no_row_without_the_workspace() {
     );
 }
 
+/// A configured target with no `backup.workspace`: the migrated host's own state, and the state no failed run reports
+/// (no run happens at all).
 #[test]
 fn the_handler_runs_the_backup_the_row_fires_and_returns_its_result() {
     let w = BackupWorld::new();
