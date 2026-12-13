@@ -19,11 +19,9 @@ import {
   roleSettings,
 } from "@overlord/core/prompts/roles";
 import { isGeneratedPart } from "@overlord/core/prompts/sharedParts";
-import { MainModel } from "@overlord/core/settings/control";
-import type { Group, Shown } from "@overlord/core/settings/rows";
-import { word } from "@overlord/core/vocab";
+import type { Group } from "@overlord/core/settings/rows";
 import { cn } from "cn";
-import { useContext, useState } from "react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RoleFinalPrompt } from "@/features/prompts/RoleFinalPrompt";
@@ -32,6 +30,7 @@ import { PART_HEADING } from "../Row";
 import { PartList } from "../SectionPane";
 import { NewSharedPart } from "./PartForms";
 import { RoleAccess } from "./RoleAccess";
+import { RoleModel } from "./RoleModel";
 import { RoleStack } from "./RoleStack";
 import { SharedPartPage } from "./SharedPartPage";
 import { UsedByMatrix } from "./UsedByMatrix";
@@ -80,45 +79,6 @@ function NavItem({
         <span className="font-normal text-2xs text-muted-foreground tabular-nums">{fact}</span>
       </button>
     </li>
-  );
-}
-
-/** A role's model: its row, or for a role with none, what it runs on and where that is set. */
-function RoleModel({
-  project,
-  role,
-  roles,
-  rows,
-  onRole,
-  onSection,
-}: {
-  readonly project: string;
-  readonly role: RoleV1;
-  readonly roles: readonly RoleV1[];
-  readonly rows: readonly Shown[];
-  readonly onRole: (role: Profile, view: View) => void;
-  readonly onSection: (id: string) => void;
-}) {
-  const { vocab } = useContext(MainModel);
-  if (rows.length > 0) {
-    return <PartList project={project} quietAsk={false} shown={rows} />;
-  }
-  const main = roles.find((r) => r.role === "lead")?.word ?? word(vocab, "main-session");
-  return (
-    <div className="flex flex-col gap-2">
-      <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
-        A {role.word} runs on the {word(vocab, "workspace")} default, the {main}'s model, unless it
-        has a model of its own under Models.
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <Button onClick={() => onRole("lead", "model")} size="sm" variant="outline">
-          The {main}'s model
-        </Button>
-        <Button onClick={() => onSection("models")} size="sm" variant="outline">
-          Models
-        </Button>
-      </div>
-    </div>
   );
 }
 
@@ -283,7 +243,6 @@ export function RolesPane({
               setView("final");
               setReading((was) => ({ n: (was?.n ?? 0) + 1, what }));
             }}
-            onRole={pickRole}
             onSection={onSection}
             onSharedPage={(id) => setPicked({ kind: "part", part: id })}
             parts={every}
@@ -311,7 +270,6 @@ function RolePage({
   setView,
   reading,
   onFinal,
-  onRole,
   onSection,
   onSharedPage,
 }: {
@@ -324,7 +282,6 @@ function RolePage({
   readonly setView: (view: View) => void;
   readonly reading: { readonly what: GeneratedV1; readonly n: number } | null;
   readonly onFinal: (what: GeneratedV1) => void;
-  readonly onRole: (role: Profile, view: View) => void;
   readonly onSection: (id: string) => void;
   readonly onSharedPage: (part: string) => void;
 }) {
@@ -362,17 +319,10 @@ function RolePage({
           />
         </TabsContent>
         <TabsContent className="pt-3" value="access">
-          <RoleAccess onSection={onSection} project={project} role={role} rows={rows.access} />
+          <RoleAccess onSection={onSection} project={project} role={role} rows={rows} />
         </TabsContent>
         <TabsContent className="pt-3" value="model">
-          <RoleModel
-            onRole={onRole}
-            onSection={onSection}
-            project={project}
-            role={role}
-            roles={roles}
-            rows={rows.model}
-          />
+          <RoleModel project={project} role={role} />
         </TabsContent>
         <TabsContent className="pt-3" value="final">
           {view === "final" ? (

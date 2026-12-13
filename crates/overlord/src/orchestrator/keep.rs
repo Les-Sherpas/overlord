@@ -1,7 +1,7 @@
 //! overlordd keeps one orchestrator (and one sweeper) per running workspace, the way it keeps the reviewer pool (`reviewer::pool`) at a
 //! size of one. A missing orchestrator is spawned; one whose pane is gone on two ticks in a row (one session host
-//! hiccup never respawns it) is spawned again; and an idle one on another model than a set `orchestrator.model` is
-//! relaunched on it. A spawn that fails waits [`SPAWN_BACKOFF_SECONDS`] before the next try. A stopped workspace is
+//! hiccup never respawns it) is spawned again, on the role's model (`role_models`); a live one keeps the model it runs.
+//! A spawn that fails waits [`SPAWN_BACKOFF_SECONDS`] before the next try. A stopped workspace is
 //! left alone. The daemon's `orchestrator` pass ([`OrchestratorPass`]) keeps every
 //! workspace's.
 
@@ -11,7 +11,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use overlord_core::Error;
 use overlord_db::Db;
 
-use crate::config::stored::{ORCHESTRATOR_MODEL, SWEEPER_ENABLED, SWEEPER_MODEL, stored_value};
+use crate::config::stored::{SWEEPER_ENABLED, stored_value};
 use crate::daemon::boot::Pass;
 use crate::profile::Profile;
 use crate::reviewer::pool::SPAWN_BACKOFF_SECONDS;
@@ -20,15 +20,12 @@ use crate::session_host::SessionPane;
 use crate::store::sessions::{Session, standing_sessions};
 use crate::store::workspaces::{is_stopped, list_workspaces};
 use crate::swarm::Swarm;
-use crate::swarm::set_model::{SetModelOptions, set_model};
 use crate::swarm::spawn::{SpecialSpawn, spawn_special};
 
-/// A standing role kept one per workspace: its profile, the setting naming its model, and whether the workspace wants it
-/// spawned now.
+/// A standing role kept one per workspace: its profile, and whether the workspace wants it spawned now.
 #[derive(Debug, Clone, Copy)]
 pub struct Standing {
     pub profile: Profile,
-    pub model_setting: &'static str,
     pub wanted: fn(&Db, &str) -> Result<bool, Error>,
 }
 
@@ -46,14 +43,12 @@ fn sweeper_on(db: &Db, key: &str) -> Result<bool, Error> {
 
 pub const ORCHESTRATOR: Standing = Standing {
     profile: Profile::Orchestrator,
-    model_setting: ORCHESTRATOR_MODEL,
     wanted: always,
 };
 
 /// The sweeper is spawned while `sweeper.enabled` is on; one already running is left alone when it goes off.
 pub const SWEEPER: Standing = Standing {
     profile: Profile::Sweeper,
-    model_setting: SWEEPER_MODEL,
     wanted: sweeper_on,
 };
 
@@ -70,10 +65,8 @@ pub struct KeepMemory {
 pub trait KeepOps: Send + Sync {
     /// The session host's view of a home; none when it is gone.
     fn status<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionPane>>;
-    /// Spawn the workspace's orchestrator on `model` (none: the one it ran, else the workspace's); its name.
-    fn spawn<'a>(&'a self, key: &'a str, model: Option<&'a str>) -> BoxFuture<'a, String>;
-    /// Relaunch the orchestrator on `model`, its session kept.
-    fn relaunch<'a>(&'a self, key: &'a str, name: &'a str, model: &'a str) -> BoxFuture<'a, ()>;
+    /// Spawn the workspace's session of the role on the role's model; its name.
+    fn spawn<'a>(&'a self, key: &'a str) -> BoxFuture<'a, String>;
 }
 
 fn locked(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
@@ -89,18 +82,15 @@ pub async fn keep_standing(
     ops: &dyn KeepOps,
     memory: &mut KeepMemory,
 ) -> Result<Vec<String>, Error> {
-    let (model, row, wanted) = {
+    let (row, wanted) = {
         let db = locked(db);
         if is_stopped(&db, key)? {
             return Ok(Vec::new());
         }
-        let model = stored_value(&db, key, standing.model_setting)?
-            .trim()
-            .to_owned();
         let row: Option<Session> = standing_sessions(&db, key)?
             .into_iter()
             .find(|a| a.profile == Some(standing.profile));
-        (model, row, (standing.wanted)(&db, key)?)
+        (row, (standing.wanted)(&db, key)?)
     };
     let mut out = Vec::new();
     if let Some(row) = &row {
@@ -119,24 +109,8 @@ pub async fn keep_standing(
             },
             None => None,
         };
-        if let Some(pane) = pane {
+        if pane.is_some() {
             memory.suspect.remove(key);
-            // Only between turns: a relaunch mid-turn would cut a call it is weighing.
-            if !model.is_empty()
-                && row.model.as_deref() != Some(model.as_str())
-                && pane.status.as_deref() == Some("idle")
-            {
-                match ops.relaunch(key, &row.name, &model).await {
-                    Ok(()) => out.push(format!("{}: relaunched on {model}", row.name)),
-                    Err(e) => {
-                        tracing::info!(
-                            "orchestrator {key}: relaunch {}: {}",
-                            row.name,
-                            e.message()
-                        );
-                    }
-                }
-            }
             return Ok(out);
         }
         if memory.suspect.insert(key.to_owned()) {
@@ -153,8 +127,7 @@ pub async fn keep_standing(
     {
         return Ok(out);
     }
-    let model = (!model.is_empty()).then_some(model);
-    match ops.spawn(key, model.as_deref()).await {
+    match ops.spawn(key).await {
         Ok(name) => {
             memory.failed.remove(key);
             out.push(format!("spawned {name}"));
@@ -167,7 +140,7 @@ pub async fn keep_standing(
     Ok(out)
 }
 
-/// Spawn the workspace's session of `profile`: the special-role spawn.
+/// Spawn the workspace's session of `profile` on `model` (none: the role's): the special-role spawn.
 pub async fn spawn_standing(
     s: &Swarm,
     key: &str,
@@ -197,15 +170,8 @@ impl KeepOps for SwarmKeeper<'_> {
         self.0.host.status(pane)
     }
 
-    fn spawn<'a>(&'a self, key: &'a str, model: Option<&'a str>) -> BoxFuture<'a, String> {
-        Box::pin(spawn_standing(self.0, key, self.1, model))
-    }
-
-    fn relaunch<'a>(&'a self, key: &'a str, name: &'a str, model: &'a str) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            set_model(self.0, key, name, model, &SetModelOptions::default()).await?;
-            Ok(())
-        })
+    fn spawn<'a>(&'a self, key: &'a str) -> BoxFuture<'a, String> {
+        Box::pin(spawn_standing(self.0, key, self.1, None))
     }
 }
 
@@ -266,10 +232,8 @@ mod tests {
     use overlord_db::{Db, testdb};
 
     use super::{KeepMemory, KeepOps, ORCHESTRATOR, SPAWN_BACKOFF_SECONDS, keep_standing};
-    use crate::config::stored::ORCHESTRATOR_MODEL;
     use crate::rpc::backend::BoxFuture;
     use crate::session_host::SessionPane;
-    use crate::store::stored::store_value;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
 
     const KEY: &str = "/test/workspace";
@@ -318,8 +282,7 @@ mod tests {
         /// The status every live pane reads: `idle` unless a test says otherwise.
         state: Mutex<&'static str>,
         fail_spawn: Mutex<bool>,
-        spawned: Mutex<Vec<Option<String>>>,
-        relaunched: Mutex<Vec<(String, String)>>,
+        spawned: Mutex<Vec<String>>,
     }
 
     impl<'a> Fake<'a> {
@@ -331,7 +294,6 @@ mod tests {
                 state: Mutex::new("idle"),
                 fail_spawn: Mutex::new(false),
                 spawned: Mutex::default(),
-                relaunched: Mutex::default(),
             }
         }
 
@@ -378,14 +340,14 @@ mod tests {
             })
         }
 
-        fn spawn<'a>(&'a self, key: &'a str, model: Option<&'a str>) -> BoxFuture<'a, String> {
+        fn spawn<'a>(&'a self, key: &'a str) -> BoxFuture<'a, String> {
             Box::pin(async move {
                 if *self.fail_spawn.lock().unwrap() {
                     return Err(Error::refused("session host down"));
                 }
                 let mut spawned = self.spawned.lock().unwrap();
                 let name = format!("O{}", spawned.len());
-                spawned.push(model.map(str::to_owned));
+                spawned.push(name.clone());
                 let db = self.db.lock().unwrap();
                 db.conn()
                     .execute(
@@ -393,23 +355,8 @@ mod tests {
                         [key],
                     )
                     .unwrap();
-                add_orchestrator(&db, &name, model);
+                add_orchestrator(&db, &name, None);
                 Ok(name)
-            })
-        }
-
-        fn relaunch<'a>(
-            &'a self,
-            _key: &'a str,
-            name: &'a str,
-            model: &'a str,
-        ) -> BoxFuture<'a, ()> {
-            Box::pin(async move {
-                self.relaunched
-                    .lock()
-                    .unwrap()
-                    .push((name.to_owned(), model.to_owned()));
-                Ok(())
             })
         }
     }
@@ -425,7 +372,7 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(fake.names(), ["O0"]);
-        assert_eq!(*fake.spawned.lock().unwrap(), [None]);
+        assert_eq!(*fake.spawned.lock().unwrap(), ["O0"]);
     }
 
     #[tokio::test]
@@ -475,37 +422,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_set_model_relaunches_a_live_one_on_another_and_spawns_a_missing_one_on_it() {
+    async fn a_live_one_on_another_model_than_its_role_s_is_left_on_it() {
         let db = keeper_db();
         {
             let db = db.lock().unwrap();
             add_orchestrator(&db, "Old", Some("anthropic/a"));
-            store_value(&db, KEY, ORCHESTRATOR_MODEL, " anthropic/b ", T0).unwrap();
+            crate::role_models::write_role_model(
+                &db,
+                KEY,
+                crate::profile::Profile::Orchestrator,
+                &crate::role_models::RoleModel {
+                    model: Some("anthropic/b".to_owned()),
+                    effort: None,
+                },
+                T0,
+            )
+            .unwrap();
         }
         let fake = Fake::new(&db);
         let mut memory = KeepMemory::default();
-        // Mid-turn it is left on its model.
-        *fake.state.lock().unwrap() = "working";
         assert_eq!(fake.tick(&mut memory, T0).await, Vec::<String>::new());
-        *fake.state.lock().unwrap() = "idle";
-        assert_eq!(
-            fake.tick(&mut memory, T0 + 30.0).await,
-            ["Old: relaunched on anthropic/b"]
-        );
-        assert_eq!(
-            *fake.relaunched.lock().unwrap(),
-            [("Old".to_owned(), "anthropic/b".to_owned())]
-        );
-        db.lock()
-            .unwrap()
-            .conn()
-            .execute("DELETE FROM sessions WHERE profile='orchestrator'", [])
-            .unwrap();
-        fake.tick(&mut memory, T0 + 60.0).await;
-        assert_eq!(
-            *fake.spawned.lock().unwrap(),
-            [Some("anthropic/b".to_owned())]
-        );
+        assert!(fake.spawned.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

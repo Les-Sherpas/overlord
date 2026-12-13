@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::config::stored::{FALLBACK_DEFAULT, POOL_MODEL, POOL_SIZE};
+use crate::config::stored::{FALLBACK_DEFAULT, POOL_SIZE};
 use crate::reviewer::pool::{PoolMemory, PoolOps, SPAWN_BACKOFF_SECONDS, keep_pool};
 use crate::reviewer::requests::{
     Ask, MergeAsk, RequestState, assign, open_requests, request_merge,
@@ -222,9 +222,6 @@ struct PoolFake<'a> {
     spawned: Mutex<Vec<String>>,
     retired: Mutex<Vec<String>>,
     fail_spawn: Mutex<bool>,
-    /// Each `(name, model)` a relaunch was asked for.
-    relaunched: Mutex<Vec<(String, String)>>,
-    fail_relaunch: Mutex<bool>,
     now: Mutex<f64>,
 }
 
@@ -237,8 +234,6 @@ impl<'a> PoolFake<'a> {
             spawned: Mutex::default(),
             retired: Mutex::default(),
             fail_spawn: Mutex::new(false),
-            relaunched: Mutex::default(),
-            fail_relaunch: Mutex::new(false),
             now: Mutex::new(T0),
         }
     }
@@ -269,10 +264,6 @@ impl<'a> PoolFake<'a> {
     fn retired(&self) -> Vec<String> {
         self.retired.lock().unwrap().clone()
     }
-
-    fn relaunched(&self) -> Vec<(String, String)> {
-        self.relaunched.lock().unwrap().clone()
-    }
 }
 
 impl PoolOps for PoolFake<'_> {
@@ -298,12 +289,7 @@ impl PoolOps for PoolFake<'_> {
         })
     }
 
-    fn spawn<'a>(
-        &'a self,
-        key: &'a str,
-        slot: &'a str,
-        _model: Option<&'a str>,
-    ) -> BoxFuture<'a, String> {
+    fn spawn<'a>(&'a self, key: &'a str, slot: &'a str) -> BoxFuture<'a, String> {
         Box::pin(async move {
             if *self.fail_spawn.lock().unwrap() {
                 return Err(Error::refused("session host down"));
@@ -331,19 +317,6 @@ impl PoolOps for PoolFake<'_> {
                 "DELETE FROM sessions WHERE profile='reviewer' AND workspace=? AND instance=?",
                 rusqlite::params![key, reviewer.instance],
             );
-            Ok(())
-        })
-    }
-
-    fn relaunch<'a>(&'a self, _key: &'a str, name: &'a str, model: &'a str) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            if *self.fail_relaunch.lock().unwrap() {
-                return Err(Error::refused("the agent did not come back"));
-            }
-            self.relaunched
-                .lock()
-                .unwrap()
-                .push((name.to_owned(), model.to_owned()));
             Ok(())
         })
     }
@@ -462,13 +435,23 @@ async fn a_session_host_error_on_every_tick_never_reads_as_a_gone_pane() {
     assert_eq!(r.reviewer.as_deref(), Some("Old"));
 }
 
-/// A pool of one slot whose live reviewer `Old` runs `on`, the workspace's reviewer model set to `ANOTHER`.
+/// A pool of one slot whose live reviewer `Old` runs `on`, the reviewer role's model set to `ANOTHER`.
 fn pool_on_model(on: Option<&str>) -> Mutex<Db> {
     let db = pool_db();
     {
         let db = db.lock().unwrap();
         store_value(&db, POOL_KEY, POOL_SIZE, "1", T0).unwrap();
-        store_value(&db, POOL_KEY, POOL_MODEL, ANOTHER, T0).unwrap();
+        crate::role_models::write_role_model(
+            &db,
+            POOL_KEY,
+            crate::profile::Profile::Reviewer,
+            &crate::role_models::RoleModel {
+                model: Some(ANOTHER.to_owned()),
+                effort: None,
+            },
+            T0,
+        )
+        .unwrap();
         add_reviewer(&db, POOL_KEY, "Old", T0 - 10.0, "1");
         db.conn()
             .execute(
@@ -483,59 +466,10 @@ fn pool_on_model(on: Option<&str>) -> Mutex<Db> {
 const ANOTHER: &str = "anthropic/claude-sonnet-5-5";
 
 #[tokio::test]
-async fn an_idle_reviewer_on_another_model_than_the_configured_one_is_relaunched_once_on_it() {
+async fn a_live_reviewer_on_another_model_than_its_role_s_keeps_its_own() {
     let db = pool_on_model(Some("anthropic/claude-opus-5-5"));
     let fake = PoolFake::new(&db);
-    let mut memory = PoolMemory::default();
-    let out = fake.tick(&mut memory, T0 + 10.0).await;
-    assert_eq!(out, [format!("1 Old: relaunched on {ANOTHER}")]);
-    assert_eq!(fake.relaunched(), [("Old".to_owned(), ANOTHER.to_owned())]);
-    none(&fake.spawned());
-    // A reviewer that records no model is on the default: relaunched too.
-    let db = pool_on_model(None);
-    let fake = PoolFake::new(&db);
-    fake.tick(&mut PoolMemory::default(), T0 + 10.0).await;
-    assert_eq!(fake.relaunched(), [("Old".to_owned(), ANOTHER.to_owned())]);
-}
-
-#[tokio::test]
-async fn a_reviewer_already_on_the_configured_model_is_never_relaunched() {
-    let db = pool_on_model(Some(ANOTHER));
-    let fake = PoolFake::new(&db);
     none(&fake.tick(&mut PoolMemory::default(), T0 + 10.0).await);
-    none(&fake.relaunched());
-    // With no configured model there is nothing to move onto.
-    store_value(&db.lock().unwrap(), POOL_KEY, POOL_MODEL, "", T0).unwrap();
-    sql(
-        &db,
-        "UPDATE sessions SET model='anthropic/claude-opus-5-5' WHERE name='Old'",
-        [],
-    );
-    none(&fake.tick(&mut PoolMemory::default(), T0 + 20.0).await);
-    none(&fake.relaunched());
-}
-
-#[tokio::test]
-async fn a_reviewer_holding_a_review_is_never_relaunched_mid_review() {
-    let db = pool_on_model(Some("anthropic/claude-opus-5-5"));
-    {
-        let db = db.lock().unwrap();
-        ticket(&db, POOL_KEY, "s1", Some("Ann"), "s1");
-        merge_request(&db, POOL_KEY, REPO, Some("Ann"));
-        assign(&db, POOL_KEY, T0 + 1.0).unwrap();
-    }
-    let fake = PoolFake::new(&db);
-    none(&fake.tick(&mut PoolMemory::default(), T0 + 10.0).await);
-    none(&fake.relaunched());
-}
-
-#[tokio::test]
-async fn a_refused_relaunch_says_nothing_and_spawns_nothing() {
-    let db = pool_on_model(Some("anthropic/claude-opus-5-5"));
-    let fake = PoolFake::new(&db);
-    *fake.fail_relaunch.lock().unwrap() = true;
-    none(&fake.tick(&mut PoolMemory::default(), T0 + 10.0).await);
-    none(&fake.relaunched());
     none(&fake.spawned());
 }
 
@@ -558,7 +492,6 @@ async fn a_reviewer_with_no_pane_is_suspect_on_the_first_tick_and_respawned_on_t
         ["1 Old: pane gone".to_owned(), "1: spawned R1x0".to_owned()]
     );
     assert!(memory.suspect.is_empty());
-    none(&fake.relaunched());
 }
 
 #[tokio::test]

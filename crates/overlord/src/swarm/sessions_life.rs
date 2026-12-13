@@ -74,7 +74,8 @@ pub struct TicketPlacing<'a> {
 }
 
 /// Name one worker session, open its home, write its brief, record it, start the agent on it. The model is
-/// `model` when given, else the workspace's own: a session never inherits the agent's configured default.
+/// `model` when given, else the role's (`role_models::launch_model`): a session never inherits the agent's configured
+/// default.
 pub async fn spawn_session(s: &Swarm, key: &str, model: Option<&str>) -> Result<Spawned, Error> {
     spawn_ticket_session(s, key, model, Profile::Worker, None).await
 }
@@ -89,7 +90,7 @@ pub async fn spawn_ticket_session(
     profile: Profile,
     ticket: Option<TicketPlacing<'_>>,
 ) -> Result<Spawned, Error> {
-    let workspace = spawnable(s, key)?;
+    let workspace = spawnable(s, key, profile)?;
     // No node holds a replica yet (plan T8): replica locality has nothing to match.
     let on_node = match ticket {
         None => None,

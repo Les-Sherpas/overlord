@@ -24,8 +24,10 @@ use crate::api::http::{Params, param};
 use crate::api::schema::{self, Project};
 use crate::api::{ApiError, Call, Reply, Shared, Target, ok};
 use crate::cli::tools::{Tool, for_role, tools};
+use crate::model::thinking::ThinkingLevel;
 use crate::omp::OVERLORD_SERVER;
 use crate::profile::Profile;
+use crate::role_models::{RoleModel, launch_model, read_role_model, write_role_model};
 use crate::store::sessions::{ListOptions, ListScope, sessions};
 use crate::store::workspaces::assert_workspace;
 use crate::swarm::assembly::{
@@ -80,6 +82,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .routes(read().on(routes!(stack_preview)))
         .routes(audited("role.stack.set", Target::Param("role")).on(routes!(stack_set)))
         .routes(audited("role.stack.reset", Target::Param("role")).on(routes!(stack_reset)))
+        .routes(audited("role.model.set", Target::Param("role")).on(routes!(role_model_set)))
         .routes(read().on(routes!(parts_read)))
         .routes(audited("part.create", Target::Fixed("parts")).on(routes!(part_create)))
         .routes(read().on(routes!(part_read)))
@@ -612,6 +615,51 @@ fn role_v1(
             .collect(),
         generated: generated_layers(server, a.as_ref()),
         prompt_error,
+        model: role_model_v1(db, key, role, &read_role_model(db, key, role)?)?,
+    })
+}
+
+fn effort_v1(level: ThinkingLevel) -> Result<schema::EffortV1, Error> {
+    Ok(match level {
+        ThinkingLevel::Off => schema::EffortV1::Off,
+        ThinkingLevel::Minimal => schema::EffortV1::Minimal,
+        ThinkingLevel::Low => schema::EffortV1::Low,
+        ThinkingLevel::Medium => schema::EffortV1::Medium,
+        ThinkingLevel::High => schema::EffortV1::High,
+        ThinkingLevel::Xhigh => schema::EffortV1::Xhigh,
+        ThinkingLevel::Max => schema::EffortV1::Max,
+        ThinkingLevel::Auto => schema::EffortV1::Auto,
+        ThinkingLevel::Inherit => {
+            return Err(Error::internal(
+                "a stored effort is inherit, which is no level",
+            ));
+        }
+    })
+}
+
+const fn effort_level(effort: schema::EffortV1) -> ThinkingLevel {
+    match effort {
+        schema::EffortV1::Off => ThinkingLevel::Off,
+        schema::EffortV1::Minimal => ThinkingLevel::Minimal,
+        schema::EffortV1::Low => ThinkingLevel::Low,
+        schema::EffortV1::Medium => ThinkingLevel::Medium,
+        schema::EffortV1::High => ThinkingLevel::High,
+        schema::EffortV1::Xhigh => ThinkingLevel::Xhigh,
+        schema::EffortV1::Max => ThinkingLevel::Max,
+        schema::EffortV1::Auto => ThinkingLevel::Auto,
+    }
+}
+
+fn role_model_v1(
+    db: &Db,
+    key: &str,
+    role: Profile,
+    setting: &RoleModel,
+) -> Result<schema::RoleModelV1, Error> {
+    Ok(schema::RoleModelV1 {
+        model: setting.model.clone(),
+        effort: setting.effort.map(effort_v1).transpose()?,
+        starts_on: launch_model(db, key, role)?,
     })
 }
 
@@ -998,6 +1046,43 @@ async fn stack_reset(
         revision,
         briefs,
     })
+}
+
+#[utoipa::path(
+    put,
+    path = "/roles/{role}/model",
+    tag = "settings",
+    params(("role" = Profile, Path), Project),
+    request_body(content = schema::RoleModelBodyV1),
+    responses(
+        (status = 200, description = "The role's model and effort are saved: new sessions of the role start on them, live ones keep theirs", body = schema::RoleModelV1),
+        (status = 400, description = "The body, the path or the query does not fit", body = schema::Error),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 409, description = "No such workspace, or refused: the model is no `provider/id`, or carries an `:effort` suffix", body = schema::Error),
+        (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
+        (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
+    )
+)]
+async fn role_model_set(
+    call: Call,
+    Query(Project { project }): Query<Project>,
+    Path(RolePath { role }): Path<RolePath>,
+    Json(body): Json<schema::RoleModelBodyV1>,
+) -> Result<Reply, ApiError> {
+    let db = call.deps.db();
+    assert_workspace(&db, &project)?;
+    let setting = write_role_model(
+        &db,
+        &project,
+        role,
+        &RoleModel {
+            model: body.model,
+            effort: body.effort.map(effort_level),
+        },
+        call.now(),
+    )?;
+    ok(role_model_v1(&db, &project, role, &setting)?)
 }
 
 // ── parts ───────────────────────────────────────────────────────────────────────────────────────────────────────

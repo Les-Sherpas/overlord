@@ -155,17 +155,6 @@ export const STORY_SETTINGS: Settings = {
       tab: "sessions",
     }),
     row({
-      applies: "restart",
-      changed: true,
-      control: { k: "model" },
-      default: "anthropic/claude-sonnet-5",
-      id: "workspace.model",
-      label: "Main session model, the workspace default",
-      section: "Roles",
-      tab: "sessions",
-      value: "anthropic/claude-opus-5",
-    }),
-    row({
       control: { k: "model" },
       id: "model.fallback",
       label: "Fallback model on a provider refusal",
@@ -206,15 +195,6 @@ export const STORY_SETTINGS: Settings = {
       section: "Sessions",
       tab: "sessions",
       value: "10",
-    }),
-    row({
-      control: { k: "model" },
-      id: "sweeper.model",
-      label: "Sweeper model",
-      note: "The sweeper goes through Keep in mind on this model: keep it cheap, its checks are short. Empty uses the default, Claude Haiku 5.5.",
-      section: "Roles",
-      tab: "sessions",
-      value: "mimic/claude-haiku-5-5",
     }),
     ...(
       [

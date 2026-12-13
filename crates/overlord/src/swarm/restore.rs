@@ -30,10 +30,11 @@ use super::restart::{AdoptProfile, AdoptTarget, adopt_pane};
 use super::sessions_life::{main_label, session_label};
 use crate::daemon::boot::{Restore, RestoreOutcome};
 use crate::profile::{Profile, profile_mark};
+use crate::role_models::launch_model;
 use crate::rpc::backend::BoxFuture;
 use crate::session_host::{Launch, SessionPane};
 use crate::store::sessions::{
-    ListOptions, ListScope, main_model, main_session, node_sessions, sessions, set_session_file,
+    ListOptions, ListScope, main_session, node_sessions, sessions, set_session_file,
     standing_sessions,
 };
 use crate::store::workspaces::{is_stopped, read_workspace, workspace_keys, workspace_label};
@@ -464,17 +465,13 @@ async fn restore_session(
     })
 }
 
-/// Sessions (each with its own model), then each special role, then the main session: `create`'s order. A session that
-/// runs on a node (`store::sessions::node_sessions`) is not one: its node runs it, and starting it here too would run
-/// it twice and retire the token its node's child holds.
+/// Sessions (each with its own model, else its role's), then each special role, then the main session: `create`'s
+/// order. A session that runs on a node (`store::sessions::node_sessions`) is not one: its node runs it, and starting it
+/// here too would run it twice and retire the token its node's child holds.
 fn sessions_of(s: &Swarm, key: &str) -> Result<(Vec<Session>, Vec<Session>, Session), Error> {
     let db = s.db();
     let on_nodes = node_sessions(&db, key)?;
-    let workspace = read_workspace(&db, key)?;
-    let own = match workspace.model.clone() {
-        Some(model) => Some(model),
-        None => main_model(&db, key)?,
-    };
+    let role_model = |role: Profile| launch_model(&db, key, role);
     let main = main_session(&db, key)?;
     let plain = ListOptions {
         scope: ListScope::Every,
@@ -484,41 +481,50 @@ fn sessions_of(s: &Swarm, key: &str) -> Result<(Vec<Session>, Vec<Session>, Sess
         .into_iter()
         .filter(|w| w.profile.is_none_or(Profile::is_ticket_session))
         .filter(|w| !on_nodes.contains_key(&w.name))
-        .map(|w| Session {
-            role: w.profile.unwrap_or(Profile::Worker),
-            profile: w.profile,
-            session: w.session_file,
-            model: w.model.or_else(|| own.clone()),
-            pane: w.pane,
-            home: w.home,
-            brief: w.brief,
-            instance: None,
-            name: w.name,
+        .map(|w| {
+            let role = w.profile.unwrap_or(Profile::Worker);
+            Ok(Session {
+                role,
+                profile: w.profile,
+                session: w.session_file,
+                model: match w.model {
+                    Some(model) => Some(model),
+                    None => role_model(role)?,
+                },
+                pane: w.pane,
+                home: w.home,
+                brief: w.brief,
+                instance: None,
+                name: w.name,
+            })
         })
-        .collect();
+        .collect::<Result<_, Error>>()?;
     let special = standing_sessions(&db, key)?
         .into_iter()
         .map(|a| {
             let role = a.profile.unwrap_or(Profile::Worker);
-            Session {
+            Ok(Session {
                 role,
                 profile: Some(role),
                 name: a.name,
-                model: a.model.or_else(|| own.clone()),
+                model: match a.model {
+                    Some(model) => Some(model),
+                    None => role_model(role)?,
+                },
                 pane: a.pane,
                 home: a.home,
                 brief: a.brief,
                 session: a.session_file,
                 instance: a.instance,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_, Error>>()?;
     let main_session = Session {
         role: Profile::Lead,
         profile: Some(Profile::Lead),
         session: main.session_file,
         name: main.name,
-        model: own,
+        model: role_model(Profile::Lead)?,
         pane: main.pane,
         home: main.home,
         brief: None,

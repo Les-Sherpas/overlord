@@ -142,6 +142,7 @@ describe("the prompts contract", () => {
           revision: 0,
           liveSessions: ["Ann"],
           promptError: "no part `retired-part` in /w",
+          model: { model: null, effort: "high", startsOn: "mimic/claude-opus-5-5:high" },
           generated: [
             { what: "mcpInstructions", at: { at: "beforeStack" }, size: 1 },
             { what: "tools", at: { at: "beforeStack" }, size: 21 },
@@ -155,6 +156,11 @@ describe("the prompts contract", () => {
       zRolesV1.safeParse({
         roles: [{ ...role, stack: [{ part: "retired-part", position: 2, disabledRules: [] }] }],
       }).success,
+    ).toBe(false);
+    // `inherit` is no effort of omp's: a role following the main session's sends null.
+    expect(
+      zRolesV1.safeParse({ roles: [{ ...role, model: { ...role?.model, effort: "inherit" } }] })
+        .success,
     ).toBe(false);
   });
 

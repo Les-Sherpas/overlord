@@ -1154,7 +1154,120 @@ END;",
     // 92: what a ticket asked of placement at its dispatch (`overlord_core::placement::PlacementInputs`, JSON: target,
     // estimate, durable, needed tools; docs/design/distributed-overlord README section 5). NULL: it asked nothing.
     &|c: &Connection| c.execute_batch("ALTER TABLE subjects ADD COLUMN placement TEXT;"),
+    // 93: a role's model and effort (`overlord::role_models`): `role_models`, one row per role a workspace set, its
+    // `provider/id` and its omp effort level apart (NULL: the main session's). The main session's `workspaces.model`
+    // and the stored `reviewers.model`, `orchestrator.model` and `sweeper.model` move there, each `:level` suffix
+    // split off into the effort ([`role_models_step`]); `workspaces.model` is dropped.
+    &|c: &Connection| role_models_step(c),
 ];
+
+/// The levels a model selector's `:level` suffix names (`overlord::model::thinking::ThinkingLevel`), in its order.
+const SELECTOR_LEVELS: [&str; 9] = [
+    "inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
+];
+
+/// The level a selector's suffix names as `ThinkingLevel::parse` reads it: a whole name, or a unique prefix of 2+
+/// characters of one other than `auto`.
+fn selector_level(suffix: &str) -> Option<&'static str> {
+    if let Some(level) = SELECTOR_LEVELS.iter().find(|l| **l == suffix) {
+        return Some(level);
+    }
+    if suffix.chars().count() < 2 {
+        return None;
+    }
+    let mut matches = SELECTOR_LEVELS
+        .iter()
+        .filter(|l| **l != "auto" && l.starts_with(suffix));
+    match (matches.next(), matches.next()) {
+        (Some(level), None) => Some(level),
+        _ => None,
+    }
+}
+
+/// A stored model selector split into its `provider/id` and its effort: `p/m:high` is (`p/m`, `high`), `p/m` and
+/// `p/m:inherit` are (`p/m`, none), a suffix that names no level stays in the id. None for an empty selector.
+fn split_selector(selector: &str) -> Option<(String, Option<&'static str>)> {
+    let selector = selector.trim();
+    if selector.is_empty() {
+        return None;
+    }
+    let colon = selector
+        .rfind(':')
+        .filter(|c| selector.rfind('/').is_none_or(|slash| *c > slash));
+    let Some((id, level)) = colon.and_then(|c| {
+        let level = selector_level(selector.get(c + 1..)?)?;
+        Some((selector.get(..c)?, level))
+    }) else {
+        return Some((selector.to_owned(), None));
+    };
+    Some((id.to_owned(), (level != "inherit").then_some(level)))
+}
+
+/// Step 93 ([`MIGRATIONS`]' comment): the table, the main session's model and the three stored role models moved into
+/// it, then the old homes gone. An empty stored `sweeper.model` ran the sweeper on the workspace's model, so it becomes
+/// a row naming none; an empty reviewers' or orchestrator's one needs no row.
+fn role_models_step(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE role_models (
+            workspace TEXT NOT NULL REFERENCES workspaces(key),
+            role TEXT NOT NULL,
+            model TEXT,
+            effort TEXT,
+            set_ts REAL NOT NULL,
+            PRIMARY KEY (workspace, role)
+        );",
+    )?;
+    let mut moved: Vec<(String, &str, String, f64)> = Vec::new();
+    {
+        let mut stmt =
+            c.prepare("SELECT key, model, updated_ts FROM workspaces WHERE model IS NOT NULL")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, f64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (key, model, ts) = row?;
+            moved.push((key, "lead", model, ts));
+        }
+        let mut stmt = c.prepare(
+            "SELECT workspace, id, value, updated_ts FROM settings
+              WHERE id IN ('reviewers.model', 'orchestrator.model', 'sweeper.model')",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, f64>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (key, id, value, ts) = row?;
+            let role = match id.as_str() {
+                "reviewers.model" => "reviewer",
+                "orchestrator.model" => "orchestrator",
+                _ => "sweeper",
+            };
+            if role == "sweeper" || !value.trim().is_empty() {
+                moved.push((key, role, value, ts));
+            }
+        }
+    }
+    for (key, role, selector, ts) in moved {
+        let (model, effort) = split_selector(&selector).map_or((None, None), |(m, e)| (Some(m), e));
+        c.execute(
+            "INSERT INTO role_models (workspace, role, model, effort, set_ts) VALUES (?, ?, ?, ?, ?)",
+            rusqlite::params![key, role, model, effort, ts],
+        )?;
+    }
+    c.execute_batch(
+        "DELETE FROM settings WHERE id IN ('reviewers.model', 'orchestrator.model', 'sweeper.model');
+         ALTER TABLE workspaces DROP COLUMN model;",
+    )
+}
 
 /// When Les-Sherpas/oh-my-pi (GitHub id 1488753519) was renamed oh-my-pi-archive and the public fork (id 1492117122)
 /// took its name: 2026-12-12T12:27:19Z. The archive was deleted after.

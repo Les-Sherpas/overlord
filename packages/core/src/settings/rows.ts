@@ -520,8 +520,6 @@ export function history(sealed: Sealed): string {
   return capitalised([...changes, read].join(" · "));
 }
 
-/** The main session's model row: the workspace default every other session's model row falls back to. */
-export const MAIN_MODEL = "workspace.model";
 /** Model rows with a default of their own, not the main session's: the fallback, and the model that orders commands. */
 const OWN_DEFAULT: Readonly<Record<string, true>> = {
   "footprint.model": true,
@@ -529,16 +527,13 @@ const OWN_DEFAULT: Readonly<Record<string, true>> = {
 };
 
 /**
- * What a model row runs on while it holds no model of its own, in one sentence: the main session's row the agent's default, every
- * session's and the reviewers' row the main session's model, named (`main`, the main session row's value; empty when that is the agent's
- * default too). Null for a row that is no model row or that has a default of its own, which its field shows.
+ * What a model row runs on while it holds no model of its own, in one sentence: the main session's model, named
+ * (`main`, what a new main session starts on; empty when that is the agent's default). Null for a row that is no model
+ * row or that has a default of its own, which its field shows.
  */
 export function inheritance(row: SettingRow, main: string, vocab: Vocab): string | null {
   if (row.control.k !== "model" || OWN_DEFAULT[row.id] === true) {
     return null;
-  }
-  if (row.id === MAIN_MODEL) {
-    return "Uses the agent's default model";
   }
   return `Uses the ${word(vocab, "main-session")}'s model (${main === "" ? "the agent's default" : modelName(main)})`;
 }

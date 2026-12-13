@@ -21,6 +21,7 @@ use super::restore::restore_one;
 use crate::notice::{Notice, OVERLORD, tell_main};
 use crate::profile::Profile;
 use crate::reviewer::requests::{describe_request, held_by, take_back_from};
+use crate::role_models::launch_model;
 use crate::rpc::backend::BoxFuture;
 use crate::rpc::supervisor::STOP_TIMEOUT;
 use crate::session_files::session::SessionModel;
@@ -28,9 +29,8 @@ use crate::session_host::{AgentProcess, Launch, PROGRAM, SessionPane, agent_pid,
 use crate::store::overrides::drop_override;
 use crate::store::sessions;
 use crate::store::sessions::{
-    is_member, main_model, main_session, read_session, session_load, standing_sessions,
+    is_member, main_session, read_session, session_load, standing_sessions,
 };
-use crate::store::workspaces::read_workspace;
 
 /// Seconds a launch on a session file that is missing gets, before one fresh retry: the agent exits at once on it.
 const FRESH_WINDOW: f64 = 5.0;
@@ -581,7 +581,7 @@ async fn relaunch_model(
             .unwrap_or_else(|| model.to_owned())
     } else if model.is_empty() {
         // No model of its own: it runs on the one it inherits, not on the agent's default.
-        inherited_model(&s.db(), key)?.unwrap_or_default()
+        inherited_model(&s.db(), key, name, &run.target)?.unwrap_or_default()
     } else {
         model.to_owned()
     };
@@ -635,13 +635,16 @@ pub async fn set_model(
     Ok(out)
 }
 
-/// The model a row with none of its own runs on: the workspace's, else the main session's.
-fn inherited_model(db: &Db, key: &str) -> Result<Option<String>, Error> {
-    let workspace = read_workspace(db, key)?;
-    match workspace.model {
-        Some(m) => Ok(Some(m)),
-        None => main_model(db, key),
-    }
+/// The model a row with none of its own runs on: its role's (`role_models::launch_model`). A plain session's role is
+/// the one its row records, a worker's when it records none.
+fn inherited_model(db: &Db, key: &str, name: &str, t: &Target) -> Result<Option<String>, Error> {
+    let role = match t.profile {
+        Some(profile) => profile,
+        None => read_session(db, key, name)?
+            .and_then(|a| a.profile)
+            .unwrap_or(Profile::Worker),
+    };
+    launch_model(db, key, role)
 }
 
 /// The model `restore` would start `name` on: its own row's, else the one it inherits.
@@ -652,7 +655,7 @@ fn recorded_model(db: &Db, key: &str, name: &str, t: &Target, now: f64) -> Resul
     };
     Ok(match mine {
         Some(mine) => mine,
-        None => inherited_model(db, key)?.unwrap_or_default(),
+        None => inherited_model(db, key, name, t)?.unwrap_or_default(),
     })
 }
 
@@ -701,7 +704,7 @@ pub async fn restart_session(
         )));
     };
     let launched = match model {
-        Some("") => inherited_model(&s.db(), key)?.unwrap_or_default(),
+        Some("") => inherited_model(&s.db(), key, name, &target)?.unwrap_or_default(),
         Some(m) => m.to_owned(),
         None => recorded_model(&s.db(), key, name, &target, s.now())?,
     };

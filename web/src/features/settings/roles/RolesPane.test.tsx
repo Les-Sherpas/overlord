@@ -47,13 +47,6 @@ const row = (o: Partial<SettingRow> & Pick<SettingRow, "id" | "label">): Setting
 
 const SETTINGS: Settings = {
   rows: [
-    row({
-      control: { k: "model" },
-      id: "workspace.model",
-      label: "Main session model, the workspace default",
-      value: "mimic/one",
-    }),
-    row({ control: { k: "model" }, id: "reviewers.model", label: "Reviewer model" }),
     ...(["lead", "worker", "reviewer"] as const).flatMap((role) => [
       row({
         id: `sessions.mcp.${role}`,
@@ -119,6 +112,8 @@ let written: Handler;
 let stackPreview: Handler;
 /** What a role stack's write answers, by default its new revision. */
 let stackWritten: Handler;
+/** What a role model's write answers, by default the model and effort it was sent. */
+let modelWritten: Handler;
 /** The roles, the parts and each part's text overlordd answers now: a test changes them as a write would. */
 let roles: readonly RoleV1[];
 let parts: readonly PartSummaryV1[];
@@ -244,6 +239,15 @@ beforeEach(() => {
     revision: 3,
     role: params.role,
   });
+  modelWritten = ({ body, params }) => {
+    const sent = body as { model: string | null; effort: RoleV1["model"]["effort"] };
+    const model = {
+      ...sent,
+      startsOn: `${sent.model ?? "mimic/claude-opus-5-5"}:${sent.effort ?? "medium"}`,
+    };
+    roles = roles.map((r) => (r.role === params.role ? { ...r, model } : r));
+    return model;
+  };
   roles = ROLES.roles;
   parts = PARTS;
   texts = PART_TEXTS;
@@ -267,6 +271,7 @@ beforeEach(() => {
     "POST /api/roles/:role/stack/preview": (r) => stackPreview(r),
     "PUT /api/parts/:id/blocks/:block": (r) => written(r),
     "PUT /api/parts/:id/rules/:rule": (r) => written(r),
+    "PUT /api/roles/:role/model": (r) => modelWritten(r),
     "PUT /api/roles/:role/stack": (r) => stackWritten(r),
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -285,6 +290,8 @@ afterEach(() => {
 
 const writes = () => calls.filter((c) => c.method !== "GET" && !c.path.endsWith("/preview"));
 const previews = () => calls.filter((c) => c.path.endsWith("/preview"));
+/** How many times the roles were read. */
+const rolesReads = () => calls.filter((c) => c.method === "GET" && c.path === "/api/roles").length;
 
 async function pickRole(name: string): Promise<HTMLElement> {
   const list = await screen.findByRole("list", { name: "Roles" });
@@ -759,15 +766,92 @@ describe("Settings → Roles", () => {
     expect(within(worker).queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
-  it("says where a role without a model of its own gets one", async () => {
-    const worker = await pickRole("Worker");
-    await userEvent.click(within(worker).getByRole("tab", { name: "Model" }));
-    expect(
-      within(worker).getByText(/A worker runs on the workspace default, the main session's model/u),
-    ).toBeTruthy();
-    await userEvent.click(within(worker).getByRole("button", { name: "The main session's model" }));
-    const lead = await screen.findByRole("region", { name: "Main session" });
-    expect(lead.querySelector('[data-setting="workspace.model"]')).not.toBeNull();
+  describe("a role's model and effort", () => {
+    async function modelTab(name: string): Promise<HTMLElement> {
+      const role = await pickRole(name);
+      await userEvent.click(within(role).getByRole("tab", { name: "Model" }));
+      return role;
+    }
+
+    /** What picker `name` shows chosen. */
+    const shown = (role: HTMLElement, name: string) =>
+      within(role).getByRole("combobox", { name }).querySelector('[data-slot="select-value"]')
+        ?.textContent;
+
+    /** The role model writes sent, each its path and body. */
+    const modelWrites = () =>
+      writes()
+        .filter((c) => c.path.endsWith("/model"))
+        .map(({ body, path }) => ({ body, path }));
+
+    async function pick(role: HTMLElement, picker: string, option: RegExp): Promise<void> {
+      await userEvent.click(within(role).getByRole("combobox", { name: picker }));
+      await userEvent.click(await screen.findByRole("option", { name: option }));
+    }
+
+    it("shows a role following the main session's, and what a new session of it starts on", async () => {
+      const worker = await modelTab("Worker");
+      expect(shown(worker, "Model")).toBe("Same as the main session");
+      expect(shown(worker, "Effort")).toBe("Same as the main session");
+      expect(
+        within(worker).getByText(
+          "A new worker starts on Claude Opus 5.5 at medium effort; a live one keeps the model it runs.",
+        ),
+      ).toBeTruthy();
+    });
+
+    it("shows a role's own model and effort", async () => {
+      const reviewer = await modelTab("Reviewer");
+      expect(shown(reviewer, "Model")).toBe("Claude Sonnet 5.5");
+      expect(shown(reviewer, "Effort")).toBe("high");
+    });
+
+    it("says the main session's model and effort are not set when it has none", async () => {
+      roles = ROLES.roles.map((r) =>
+        r.role === "lead" ? { ...r, model: { effort: null, model: null, startsOn: null } } : r,
+      );
+      const lead = await modelTab("Main session");
+      expect(shown(lead, "Model")).toBe("Not set");
+      expect(shown(lead, "Effort")).toBe("Not set");
+      expect(
+        within(lead).getByText(
+          "A new main session starts on the agent's default model; a live one keeps the model it runs.",
+        ),
+      ).toBeTruthy();
+    });
+
+    it("writes a picked model at once, then a picked effort with that model kept", async () => {
+      const worker = await modelTab("Worker");
+      await pick(worker, "Model", /^Two/u);
+      await vi.waitFor(() =>
+        expect(modelWrites()).toEqual([
+          { body: { effort: null, model: "mimic/two" }, path: "/api/roles/worker/model" },
+        ]),
+      );
+      await vi.waitFor(() => expect(shown(worker, "Model")).toBe("Two"));
+      await pick(worker, "Effort", /^xhigh$/u);
+      await vi.waitFor(() =>
+        expect(modelWrites().at(-1)).toEqual({
+          body: { effort: "xhigh", model: "mimic/two" },
+          path: "/api/roles/worker/model",
+        }),
+      );
+      await pick(worker, "Model", /^Same as the main session/u);
+      await vi.waitFor(() =>
+        expect(modelWrites().at(-1)?.body).toEqual({ effort: "xhigh", model: null }),
+      );
+    });
+
+    it("says a refused write and keeps the role's stored model", async () => {
+      modelWritten = () =>
+        Response.json({ error: "model 'x' is not a provider/id" }, { status: 409 });
+      const reviewer = await modelTab("Reviewer");
+      await pick(reviewer, "Effort", /^low$/u);
+      expect((await within(reviewer).findByRole("alert")).textContent).toBe(
+        "Not saved: model 'x' is not a provider/id",
+      );
+      expect(shown(reviewer, "Effort")).toBe("high");
+    });
   });
 
   it("reads a role's final prompt only once its tab is opened", async () => {
@@ -1273,6 +1357,7 @@ describe("Settings → Roles", () => {
     roles = ROLES_WITH_MISSING_PART.roles;
     stackPreview = () => ({ ...stackBlast("worker"), roles: [] });
     const worker = await pickRole("Worker");
+    const readsBefore = rolesReads();
     expect(within(worker).getByText(/^no part `retired-part`/u)).toBeTruthy();
     const missing = worker.querySelector('[data-state="missing"]') as HTMLElement;
     expect(missing.textContent).toBe(
@@ -1302,9 +1387,7 @@ describe("Settings → Roles", () => {
       method: "PUT",
       path: "/api/roles/worker/stack",
     });
-    await vi.waitFor(() =>
-      expect(calls.filter((c) => c.method === "GET" && c.path === "/api/roles")).toHaveLength(2),
-    );
+    await vi.waitFor(() => expect(rolesReads()).toBe(readsBefore + 1));
   });
 
   it("says why a missing part's removal is refused, writes nothing, and leaves the refusal with its role", async () => {
@@ -1332,6 +1415,7 @@ describe("Settings → Roles", () => {
   it("refuses a stack change built over a stack that changed since, reads the roles again and writes nothing", async () => {
     stackPreview = () => ({ ...stackBlast("lead"), confirm: { revision: 5, roles: ["lead"] } });
     const page = await pickShared("Merge procedure");
+    const readsBefore = rolesReads();
     const lead = page.querySelector('[data-role="lead"]') as HTMLElement;
     await userEvent.click(within(lead).getByRole("button", { name: "Include in Main session" }));
     expect(
@@ -1341,9 +1425,7 @@ describe("Settings → Roles", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(writes()).toEqual([]);
-    await vi.waitFor(() =>
-      expect(calls.filter((c) => c.method === "GET" && c.path === "/api/roles")).toHaveLength(2),
-    );
+    await vi.waitFor(() => expect(rolesReads()).toBe(readsBefore + 1));
   });
 
   it("previews a refused stack write again, and refuses it when the stack moved meanwhile", async () => {

@@ -220,59 +220,37 @@ export function includeWords(part: string, role: string, include: boolean): Conf
     : { button: `Exclude from ${role}`, title: `Exclude “${part}” from ${role}?` };
 }
 
-/** The setting each role's model is: the main session's is the workspace default the others inherit. */
-const MODEL_ROW: Readonly<Record<Profile, string | null>> = {
-  documentalist: null,
-  lead: "workspace.model",
-  orchestrator: "orchestrator.model",
-  reviewer: "reviewers.model",
-  sweeper: "sweeper.model",
-  worker: null,
-};
-
-/** The tabs of a role the settings rows of Roles go in. */
+/** A role's tabs beside its prompt: its access (settings rows) and its model (`roleModel`, no row). */
 export type RoleView = "access" | "model";
 
-const PROFILES = Object.keys(MODEL_ROW) as Profile[];
+const PROFILES: readonly Profile[] = [
+  "lead",
+  "worker",
+  "documentalist",
+  "reviewer",
+  "orchestrator",
+  "sweeper",
+];
 
 /** The role and the tab a Roles row belongs to: `sessions.mcp.worker` is the worker's access. Null for another row. */
 export function roleOfSetting(
   id: string,
 ): { readonly role: Profile; readonly view: RoleView } | null {
   const access = accessRowOf({ id });
-  const role =
-    access === null
-      ? PROFILES.find((p) => MODEL_ROW[p] === id)
-      : PROFILES.find((p) => p === access.role);
-  if (role === undefined) {
-    return null;
-  }
-  return { role, view: access === null ? "model" : "access" };
+  const role = PROFILES.find((p) => p === access?.role);
+  return role === undefined ? null : { role, view: "access" };
 }
 
-/**
- * The rows of `role` among the Roles section's rows, in the order they come: its access rows, each labelled by what it
- * lists (`MCP servers`, `Skills`), and its model row.
- */
-export function roleSettings(
-  rows: readonly SettingRow[],
-  role: Profile,
-): { readonly access: readonly Shown[]; readonly model: readonly Shown[] } {
+/** The access rows of `role` among the Roles section's rows, in the order they come, each labelled by what it lists. */
+export function roleSettings(rows: readonly SettingRow[], role: Profile): readonly Shown[] {
   const access: Shown[] = [];
-  const model: Shown[] = [];
   for (const row of rows) {
-    const at = roleOfSetting(row.id);
-    const kind = accessRowOf(row)?.kind;
-    if (at?.role !== role) {
-      continue;
-    }
-    if (kind === undefined) {
-      model.push({ row });
-    } else {
-      access.push({ label: accessWords(kind).title, row });
+    const at = accessRowOf(row);
+    if (at !== null && at.role === role) {
+      access.push({ label: accessWords(at.kind).title, row });
     }
   }
-  return { access, model };
+  return access;
 }
 
 /**

@@ -92,21 +92,12 @@ impl PoolOps for Fx {
         })
     }
 
-    fn spawn<'a>(
-        &'a self,
-        _key: &'a str,
-        _slot: &'a str,
-        _model: Option<&'a str>,
-    ) -> BoxFuture<'a, String> {
+    fn spawn<'a>(&'a self, _key: &'a str, _slot: &'a str) -> BoxFuture<'a, String> {
         Box::pin(async { Err(Error::refused("no spawning in this test")) })
     }
 
     fn retire<'a>(&'a self, _key: &'a str, _reviewer: &'a Session) -> BoxFuture<'a, ()> {
         Box::pin(async { Err(Error::refused("no retiring in this test")) })
-    }
-
-    fn relaunch<'a>(&'a self, _key: &'a str, _name: &'a str, _model: &'a str) -> BoxFuture<'a, ()> {
-        Box::pin(async { Err(Error::refused("no relaunching in this test")) })
     }
 }
 
