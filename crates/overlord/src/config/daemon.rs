@@ -472,9 +472,9 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         section: Section::Capacity,
         label: "Approval request TTL: seconds a node keeps an unanswered request",
         note: || {
-            "A node keeps an unanswered approval request this long, then forgets it. 1 h: an approval is a security grant".to_owned()
+            "A node keeps an unanswered approval request this long, then forgets it. 1 h: an approval is a security grant. Read when the node daemon starts: restart it to change this".to_owned()
         },
-        applies: Applies::Live,
+        applies: Applies::Restart,
         current: |env| {
             Ok(daemon_number(env, APPROVAL_REQUEST_TTL, APPROVAL_REQUEST_TTL_DEFAULT)?.to_string())
         },
@@ -489,9 +489,9 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         section: Section::Capacity,
         label: "Approval run: seconds an approved command may run on a node",
         note: || {
-            "An approved command may run on a node this long. 1 h (keep): an approved command on a node".to_owned()
+            "An approved command may run on a node this long. 1 h (keep): an approved command on a node. Read when the node daemon starts: restart it to change this".to_owned()
         },
-        applies: Applies::Live,
+        applies: Applies::Restart,
         current: |env| Ok(daemon_number(env, APPROVAL_RUN, APPROVAL_RUN_DEFAULT)?.to_string()),
         check: |_, v| check_number("nodes.approval-run-seconds", v),
         warning: None,
@@ -645,9 +645,9 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         section: Section::Sessions,
         label: "Compaction timeout: seconds a summarizing command may take",
         note: || {
-            "A summarizing (compaction) command may take this long. 10 min: already a slow model call".to_owned()
+            "A summarizing (compaction) command may take this long. 10 min: already a slow model call. Read when overlordd starts: restart it to change this".to_owned()
         },
-        applies: Applies::Live,
+        applies: Applies::Restart,
         current: |env| {
             Ok(daemon_number(env, COMPACT_TIMEOUT, COMPACT_TIMEOUT_DEFAULT)?.to_string())
         },
@@ -1106,9 +1106,9 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         section: Section::Panel,
         label: "Capability TTL: seconds a lavish capability link opens",
         note: || {
-            "A lavish page capability link opens this long. 12 h. The timeouts review recommends 1 h: a capability link opens for an hour, not 12".to_owned()
+            "A lavish page capability link opens this long. 12 h. The timeouts review recommends 1 h: a capability link opens for an hour, not 12. Read when overlordd starts: restart it to change this".to_owned()
         },
-        applies: Applies::Live,
+        applies: Applies::Restart,
         current: |env| Ok(daemon_number(env, CAPABILITY_TTL, CAPABILITY_TTL_DEFAULT)?.to_string()),
         check: |_, v| check_number("lavish.capability-ttl-seconds", v),
         warning: None,

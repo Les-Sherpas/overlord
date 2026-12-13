@@ -1755,6 +1755,15 @@ const TIMEOUT_DAEMON: [(&str, i64); 20] = {
     ]
 };
 
+/// The 4 timeout rows whose reader runs once, when a daemon starts, rather than at each use: it reads its value then,
+/// so the page must say `restart` and not `live`.
+const TIMEOUT_RESTART: [&str; 4] = [
+    "nodes.approval-request-ttl-seconds",
+    "nodes.approval-run-seconds",
+    "rpc.compact-timeout-seconds",
+    "lavish.capability-ttl-seconds",
+];
+
 /// What a test sets a timeout row to: its default plus 7, so no reader can pass by returning the default.
 fn timeout_changed(default: i64) -> i64 {
     default + 7
@@ -1778,6 +1787,13 @@ fn every_timeout_row_shows_its_code_default_refuses_less_than_one_and_reads_back
             Some(shown.as_str()),
             "{id}'s default"
         );
+        // `live` is a claim the page shows: only a row its reader re-reads at each use may make it.
+        let expected = if TIMEOUT_RESTART.contains(&id) {
+            Applies::Restart
+        } else {
+            Applies::Live
+        };
+        assert_eq!(ws.row(id).applies, expected, "{id}'s applies");
         for bad in ["0", "-3", "x"] {
             assert!(ws.set(id, bad).is_err(), "{id} took {bad:?}");
         }
