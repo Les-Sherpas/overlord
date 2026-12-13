@@ -15,14 +15,14 @@
 #            on another branch (`branch`; it stops accidents, not push access: README "Cut a release"). A pull request
 #            is the dry run of a branch's tree.
 #   pull_request that changes what the build reads: the same build and checks, nothing uploaded.
-# Only the `gh_app_id` and `gh_app_pem` repository secrets (events tag and manual; the GitHub App
-# les-sherpas-woodpecker-ci) write to GitHub, and only the mint step holds them (AGENTS.md "CI"): it runs before any
+# Only the `sesame_client` repository secret (events push, tag and manual; the credential broker's handle) writes to
+# GitHub, and only the mint step holds it (AGENTS.md "CI"): it runs the VM image's own /usr/local/bin/sesame before any
 # build, as on this backend every step runs as the same user in the same VM, where a process a build left behind could
 # read a later step's environment. It writes a token reading this repository for the steps that look at the release and,
 # when the run publishes, one writing it for the attach step: that token lives an hour, which a release build stays
 # well within. A pull request never reaches the mint step (Woodpecker refuses to compile a pipeline whose step names a
-# secret the event cannot read). Without the secrets a tag or manual pipeline does not compile (`secret "gh_app_id" not
-# found`); with an empty one the mint step stops.
+# secret the event cannot read). Without the secret a tag or manual pipeline does not compile (`secret "sesame_client"
+# not found`); a mint the broker refuses stops the mint step.
 labels:
   backend: local
   platform: darwin/arm64
@@ -48,41 +48,29 @@ when:
         - .woodpecker/macos-release.yaml
         - .woodpecker/scripts/macos-*
 
-variables:
-  - &github_app
-    GH_APP_ID:
-      from_secret: gh_app_id
-    GH_APP_PEM:
-      from_secret: gh_app_pem
-
 steps:
   - name: read the tag
     image: bash
     commands:
       - bash .woodpecker/scripts/macos-release-source.sh
 
-  # bun, pinned and checked here (packaging/pins.lock's darwin build), runs the checked copy of the minting script with
-  # nothing else in its environment.
+  # The VM image's own sesame (/usr/local/bin/sesame; SESAME_URL is already in the step environment).
   - name: mint the tokens
     image: bash
     when:
       - event: [tag, manual]
-    environment: *github_app
+    environment:
+      SESAME_HANDLE:
+        from_secret: sesame_client
     commands:
       - |
         set -eu
         . "$HOME/release.env"
-        t=$(mktemp -d)
-        curl -q -fsSLo "$t/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-darwin-aarch64.zip
-        echo "c240d7f0ccb90c263a849fcdb09b7ee62630d921348ed6aafda86b9d577bc510  $t/bun.zip" | shasum -a 256 -c -
-        unzip -q "$t/bun.zip" -d "$t"
-        cp scripts/gh-app-token.ts "$t/"
-        echo "731d1dfb685f24c2ac45c1301c3a7caea49a0c5e191b201047b319aea455f30e  $t/gh-app-token.ts" | shasum -a 256 -c -
-        cd "$t"
-        mint() { env -i HOME="$t" PATH=/usr/bin:/bin GH_APP_ID="$GH_APP_ID" GH_APP_PEM="$GH_APP_PEM" CI_PIPELINE_EVENT="$CI_PIPELINE_EVENT" "$t/bun-darwin-aarch64/bun" gh-app-token.ts "$@"; }
-        mint --repo "$CI_REPO" --permission contents=read --out "$CI_WORKSPACE/.ci-tokens/release-read"
+        umask 077
+        mkdir -p "$CI_WORKSPACE/.ci-tokens"
+        /usr/local/bin/sesame mint "$CI_REPO" --perm contents=read > "$CI_WORKSPACE/.ci-tokens/release-read"
         if [ "$PUBLISH" = 1 ]; then
-          mint --repo "$CI_REPO" --permission contents=write --out "$CI_WORKSPACE/.ci-tokens/release-write"
+          /usr/local/bin/sesame mint "$CI_REPO" --perm contents=write > "$CI_WORKSPACE/.ci-tokens/release-write"
         fi
 
   - name: fetch the tag

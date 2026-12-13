@@ -10,7 +10,7 @@
 # already holds with other content. A release that already carries overlord_X.Y.Z_amd64.deb is therefore not built at all:
 # the attached deb is the release's, and this succeeds. Nothing is ever replaced (no --clobber).
 #
-# No phase holds the GitHub App's key: the workflow's mint steps write the tokens (ci-token.sh, AGENTS.md "CI").
+# No phase holds the broker handle: the workflow's mint steps write the tokens with sesame (ci-token.sh, AGENTS.md "CI").
 #   prepare  takes release-read (contents read): looks at the release, and on a manual run fetches the tag's tree into
 #            dist/tag-tree. A release that carries its deb leaves dist/deb/carried.
 #   build    no token at all. Runs third-party code (bun install, cargo build.rs and proc macros) without the clone's
