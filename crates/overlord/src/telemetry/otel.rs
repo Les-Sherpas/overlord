@@ -3,7 +3,8 @@
 //!
 //! Off (the default), [`start_telemetry`] with no config builds nothing, and every helper here records nothing: a
 //! wrapped body runs unchanged. On, the SDK's providers export over OTLP until [`Telemetry::shutdown`], which flushes
-//! (at most [`SHUTDOWN`]) and puts the no-ops back. One SDK per process: a second start before the shutdown is refused.
+//! (at most [`SHUTDOWN`]) and puts the no-ops back. One SDK per process: a second start before the shutdown is refused,
+//! which is why the in-process tests take one turn each (the `#[cfg(test)]` `TestSdk` below).
 //!
 //! TS registers the SDK as the API's global providers; here the providers live in this module's one slot, which every
 //! helper reads, so nothing outside overlord sees them. Spans are `tracing` spans: the process's subscriber
@@ -412,9 +413,138 @@ pub fn trace_suffix() -> Option<String> {
         .then(|| format!("trace_id={} span_id={}", sc.trace_id(), sc.span_id()))
 }
 
+/// The process's one in-process SDK turn: the SDK is one per process, so the tests that start it take turns here. One
+/// static, in the module that starts it, and the only lock any test module takes.
+#[cfg(test)]
+static TEST_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Whether a [`TestTurn`] is alive. [`start_with`] and [`start_telemetry`] start nothing without one, so a test
+/// module cannot reach the SDK behind the turn's back.
+#[cfg(test)]
+static TEST_TURN_HELD: AtomicBool = AtomicBool::new(false);
+
+/// One test's turn on `TEST_TURN`, held until it drops: while it lives, no other test starts the SDK or reads
+/// [`telemetry_on`].
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct TestTurn {
+    /// The lock itself: held, never read.
+    _guard: tokio::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for TestTurn {
+    fn drop(&mut self) {
+        TEST_TURN_HELD.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Take the process's SDK turn, waiting for the test that holds it: what a test does before it starts the SDK, and
+/// before it asserts that none runs.
+#[cfg(test)]
+pub(crate) async fn test_turn() -> TestTurn {
+    let guard = TEST_TURN.lock().await;
+    TEST_TURN_HELD.store(true, Ordering::SeqCst);
+    TestTurn { _guard: guard }
+}
+
+/// [`test_turn`] for a `#[test]` with no runtime of its own, which blocks its thread until the turn is free.
+///
+/// # Panics
+///
+/// Inside a runtime: take [`test_turn`] there instead.
+#[cfg(test)]
+pub(crate) fn blocking_test_turn() -> TestTurn {
+    let guard = TEST_TURN.blocking_lock();
+    TEST_TURN_HELD.store(true, Ordering::SeqCst);
+    TestTurn { _guard: guard }
+}
+
+/// The turn a start under `cfg(test)` must hold: the only way a test reaches [`start_with`] is [`TestSdk::start`],
+/// which takes it, so a new test module cannot start the SDK without it.
+#[cfg(test)]
+fn assert_test_turn_held() {
+    assert!(
+        TEST_TURN_HELD.load(Ordering::SeqCst),
+        "the telemetry SDK is one per process: a test starts it through \
+         `telemetry::otel::TestSdk::start` (or, driving a start by hand, after `telemetry::otel::test_turn`)"
+    );
+}
+
+/// The SDK one test runs, with the turn it holds. The only way a test starts the SDK, so no test module can start
+/// one without the guard. Dropping it shuts the SDK down (`telemetry_on` false again) and then frees the turn for
+/// the next test, in that order.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct TestSdk {
+    telemetry: Telemetry,
+    _turn: TestTurn,
+}
+
+#[cfg(test)]
+impl TestSdk {
+    /// The SDK on `exporters`, on `turn` — the process's one turn, from [`test_turn`].
+    pub(crate) fn start<S, M, L>(
+        turn: TestTurn,
+        cfg: &TelemetryConfig,
+        exporters: Exporters<S, M, L>,
+        opts: StartOptions,
+    ) -> Result<TestSdk, Error>
+    where
+        S: SpanExporter + 'static,
+        M: PushMetricExporter,
+        L: LogExporter + 'static,
+    {
+        let telemetry = start_with(cfg, exporters, opts)?;
+        Ok(TestSdk {
+            telemetry,
+            _turn: turn,
+        })
+    }
+
+    /// The error a second start gives while a test's SDK runs: the refusal the tests pin by message. The error says
+    /// the second start was accepted when it should not have been, so a broken refusal fails the test that reads it.
+    pub(crate) fn second_start_error<S, M, L>(
+        cfg: &TelemetryConfig,
+        exporters: Exporters<S, M, L>,
+        opts: StartOptions,
+    ) -> Error
+    where
+        S: SpanExporter + 'static,
+        M: PushMetricExporter,
+        L: LogExporter + 'static,
+    {
+        match start_with(cfg, exporters, opts) {
+            Err(e) => e,
+            Ok(second) => {
+                second.shutdown();
+                Error::internal("a second start was accepted while one ran")
+            }
+        }
+    }
+
+    /// Export what this SDK has batched now.
+    pub(crate) fn flush(&self) {
+        self.telemetry.flush();
+    }
+
+    /// Stop this SDK before the test ends: `telemetry_on` false again, the turn held until this drops.
+    pub(crate) fn shutdown(&self) {
+        self.telemetry.shutdown();
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestSdk {
+    fn drop(&mut self) {
+        self.telemetry.shutdown();
+    }
+}
+
 /// The SDK on the given exporters (the tests' in-memory ones; production's [`otlp_exporters`]). Refused while one
-/// already runs in this process.
-pub fn start_with<S, M, L>(
+/// already runs in this process. Private: production starts it through [`start_telemetry`], a test through
+/// `TestSdk::start`, which holds the process's one turn.
+fn start_with<S, M, L>(
     cfg: &TelemetryConfig,
     exporters: Exporters<S, M, L>,
     opts: StartOptions,
@@ -424,6 +554,8 @@ where
     M: PushMetricExporter,
     L: LogExporter + 'static,
 {
+    #[cfg(test)]
+    assert_test_turn_held();
     let mut slot = LIVE.write().unwrap_or_else(PoisonError::into_inner);
     if slot.is_some() {
         return Err(Error::internal("telemetry already started in this process"));
