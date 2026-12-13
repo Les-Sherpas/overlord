@@ -1469,6 +1469,9 @@ pub struct NodeApproval {
     #[schema(required = true)]
     pub decided: Option<String>,
     pub state: NodeApprovalState,
+    /// Its `run` was sent to the node, which may have run it even when the send did not come back taken: it is no
+    /// longer denied, only approved again (a request runs at most once on the node).
+    pub run_sent: bool,
 }
 
 /// Every machine-change request the nodes' sessions made since overlordd started, oldest first.

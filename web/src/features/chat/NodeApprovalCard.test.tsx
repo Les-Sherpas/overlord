@@ -19,6 +19,7 @@ function approval(over: Partial<NodeApproval> = {}): NodeApproval {
     node_name: "laptop-demo",
     request: "ap_1",
     requested: "2026-12-13T08:59:00Z",
+    run_sent: false,
     script_sha256: null,
     session: "Wren",
     state: "pending",
@@ -74,6 +75,13 @@ describe("NodeApprovalCardView", () => {
   it("marks a script digest as the session's claim, not a checked one", () => {
     draw({ script_sha256: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90" });
     expect(screen.getByText("Script SHA-256 (stated, not checked)")).toBeDefined();
+  });
+
+  it("offers only Approve once a run was sent that may have run", () => {
+    draw({ run_sent: true });
+    expect(screen.getByRole("button", { name: "Approve and run" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Deny" })).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("it may have run");
   });
 
   it("says on the card why an answer did not land", () => {

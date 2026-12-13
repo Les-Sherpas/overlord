@@ -29,7 +29,7 @@ const OUTCOME_ICON: Readonly<Record<ApprovalCardView["state"], LucideIcon>> = {
   approved: CircleCheckIcon,
   approving: LoaderCircleIcon,
   denied: CircleSlashIcon,
-  pending: CircleSlashIcon,
+  pending: CircleAlertIcon,
   refused: CircleAlertIcon,
 };
 
@@ -138,9 +138,11 @@ export const NodeApprovalCardView = memo(function NodeApprovalCardView({
             {deciding ? <LoaderCircleIcon aria-hidden="true" className="animate-spin" /> : null}
             Approve and run
           </Button>
-          <Button disabled={deciding} onClick={onDeny} variant="outline">
-            Deny
-          </Button>
+          {card.deniable ? (
+            <Button disabled={deciding} onClick={onDeny} variant="outline">
+              Deny
+            </Button>
+          ) : null}
         </div>
       ) : null}
     </section>

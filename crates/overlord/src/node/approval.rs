@@ -20,6 +20,9 @@
 //! no stdin. A node daemon run as a service has no controlling terminal either, so a `sudo` that wants a password fails
 //! on the node; one started from a terminal's foreground may see `sudo` prompt on that terminal, on the node itself.
 //! A request's script digest is the session's claim, shown as such: only the command's digest is bound.
+//!
+//! Known limit (decision D12): the node trusts the central's `approve`. A central taken over can approve any request a
+//! node holds; the node still runs only the exact command its own session asked for.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -49,10 +52,56 @@ pub const NODE_REQUESTS_MAX: usize = 64;
 pub const CARDS_MAX: usize = 256;
 /// The longest command a request carries.
 pub const COMMAND_MAX_BYTES: usize = 64 * 1024;
+/// How long a node keeps a request no answer came for: past it, the request is forgotten and never runs.
+pub const REQUEST_TTL: Duration = Duration::from_hours(24);
+/// The longest `why` a request carries, in characters.
+pub const WHY_MAX_CHARS: usize = 2000;
+
+/// Whether `c` reads as something else than the shell reads, or as nothing: a control character, any whitespace but the
+/// space, the tab and the newline (a no-break space, U+2028, U+0085: `sh` reads them as word characters), a format
+/// character (zero-width, bidirectional, soft hyphen, BOM, tags) or a Hangul filler (drawn blank).
+fn hides(c: char) -> bool {
+    if matches!(c, ' ' | '\t' | '\n') {
+        return false;
+    }
+    c.is_control()
+        || c.is_whitespace()
+        || matches!(
+            c,
+            '\u{00a0}'
+                | '\u{00ad}'
+                | '\u{034f}'
+                | '\u{061c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{17b4}'
+                | '\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// Why `text`, which the card shows, holds a character it cannot show as it is: the first such, as `U+XXXX`.
+fn hidden_in(what: &str, text: &str) -> Option<String> {
+    text.chars().find(|c| hides(*c)).map(|c| {
+        format!(
+            "the {what} holds U+{:04X}, a control, invisible or look-alike space character the card cannot show as the shell reads it",
+            u32::from(c)
+        )
+    })
+}
 
 /// Why `command` cannot be shown to the user as it runs, or `None`: blank, past [`COMMAND_MAX_BYTES`], or holding a
-/// control character (a tab and a newline aside) or a bidirectional formatting one, which would let the card show
-/// another command than the bytes the shell reads.
+/// character the card would draw otherwise than the shell reads it ([`hides`]).
 pub fn command_problem(command: &str) -> Option<String> {
     if command.trim().is_empty() || command.len() > COMMAND_MAX_BYTES {
         return Some(format!(
@@ -60,16 +109,18 @@ pub fn command_problem(command: &str) -> Option<String> {
             command.len()
         ));
     }
-    let hidden = command.chars().find(|c| {
-        (c.is_control() && !matches!(c, '\t' | '\n'))
-            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    });
-    hidden.map(|c| {
-        format!(
-            "the command holds U+{:04X}, a control or bidirectional character the card cannot show as the shell reads it",
-            u32::from(c)
-        )
-    })
+    hidden_in("command", command)
+}
+
+/// Why a request's `why` cannot go on its card, or `None`: past [`WHY_MAX_CHARS`], or holding what [`hides`] refuses.
+pub fn why_problem(why: &str) -> Option<String> {
+    let chars = why.chars().count();
+    if chars > WHY_MAX_CHARS {
+        return Some(format!(
+            "a why of {chars} characters: one is at most {WHY_MAX_CHARS}"
+        ));
+    }
+    hidden_in("why", why)
 }
 
 /// The digest an approval binds: SHA-256 of the command line's bytes.
@@ -197,7 +248,7 @@ impl Approvals {
                 body.request
             ));
         }
-        if let Some(problem) = command_problem(&body.command) {
+        if let Some(problem) = command_problem(&body.command).or_else(|| why_problem(&body.why)) {
             return Err(problem);
         }
         let open =
@@ -355,11 +406,12 @@ pub fn card_state_word(state: CardState) -> &'static str {
 /// An approval must name the digest of the card's command (the one the user saw), and its session must still be placed
 /// on the node: it sends `approve`, then `op` `run` in the session's replica, and the card is approved once the node
 /// took both, unless the node refused one meanwhile (the card then stays refused). A send that fails leaves the card
-/// pending, to be approved again; `approve` again is harmless on the node and a request runs at most once there.
-/// A denial settles the card at once and tells the node: whether or not the node hears it, the central never sends
-/// that request's run. A card whose run was sent is not denied: the node may have run it.
+/// pending, to be approved again; `approve` again is harmless on the node and a request runs at most once there. The
+/// sends run in a task of their own: a caller that goes away (a closed tab drops the API's handler) never leaves the
+/// card at `approving`. A denial settles the card at once and tells the node: whether or not the node hears it, the
+/// central never sends that request's run. A card whose run was sent is not denied: the node may have run it.
 pub async fn decide(
-    links: &Links,
+    links: &Arc<Links>,
     node: &NodeId,
     request: &str,
     decision: Decision,
@@ -436,24 +488,38 @@ pub async fn decide(
             command: card.approval.command.clone(),
         },
     });
-    for (body, is_run) in [(approve, false), (run, true)] {
-        let sent = links
-            .call_recorded(node, body, |frame| {
-                approvals.sent(node, request, frame, is_run);
-            })
-            .await;
-        if let Err(e) = sent {
-            pending();
-            return Err(e);
-        }
-    }
-    approvals.advance(
-        node,
-        request,
-        CardState::Approving,
-        CardState::Approved,
-        Some(now),
-    );
+    let sending = {
+        let (links, node, request) = (Arc::clone(links), node.clone(), request.to_owned());
+        tokio::spawn(async move {
+            let approvals = &links.approvals;
+            for (body, is_run) in [(approve, false), (run, true)] {
+                let sent = links
+                    .call_recorded(&node, body, |frame| {
+                        approvals.sent(&node, &request, frame, is_run);
+                    })
+                    .await;
+                if let Err(e) = sent {
+                    approvals.advance(
+                        &node,
+                        &request,
+                        CardState::Approving,
+                        CardState::Pending,
+                        None,
+                    );
+                    return Err(e);
+                }
+            }
+            approvals.advance(
+                &node,
+                &request,
+                CardState::Approving,
+                CardState::Approved,
+                Some(now),
+            );
+            Ok(())
+        })
+    };
+    sending.await.map_err(Error::internal)??;
     approvals
         .get(node, request)
         .ok_or_else(|| Error::NotFound(format!("request {request} of node {} went", node.0)))
@@ -469,6 +535,8 @@ struct NodeRequest {
     cwd: String,
     /// The digest the central's `approve` named, once taken.
     approved: Option<Sha256>,
+    /// When the session asked (epoch seconds): an unanswered request goes after [`REQUEST_TTL`].
+    asked_ts: f64,
 }
 
 /// An approved command, taken off its request, to run once ([`NodeApprovals::execute`]).
@@ -511,8 +579,9 @@ impl NodeApprovals {
     }
 
     /// Session `session` asks to run `command`: its request id, once the `approval` frame is queued for the central.
-    /// Refused for a session the node does not host, an empty or oversized command, or past [`NODE_REQUESTS_MAX`]
-    /// requests waiting.
+    /// Refused for a session the node does not host, a command or a why the card cannot show as it is, or past
+    /// [`NODE_REQUESTS_MAX`] requests waiting. A request unanswered past [`REQUEST_TTL`] is forgotten first (its
+    /// `approval` may never have reached a card: the central dropped it, or restarted), so stale ones never fill it.
     pub async fn request(
         &self,
         session: &str,
@@ -520,7 +589,7 @@ impl NodeApprovals {
         script_sha256: Option<Sha256>,
         why: &str,
     ) -> Result<String, Error> {
-        if let Some(problem) = command_problem(command) {
+        if let Some(problem) = command_problem(command).or_else(|| why_problem(why)) {
             return Err(Error::refused(problem));
         }
         let cwd = self
@@ -543,6 +612,8 @@ impl NodeApprovals {
         );
         {
             let mut requests = self.requests();
+            let now = self.clock.now();
+            requests.retain(|_, waiting| now - waiting.asked_ts < REQUEST_TTL.as_secs_f64());
             if requests.len() >= NODE_REQUESTS_MAX {
                 return Err(Error::refused(format!(
                     "{NODE_REQUESTS_MAX} requests of this node wait for the user already"
@@ -556,6 +627,7 @@ impl NodeApprovals {
                     command_sha256: command_sha256(command),
                     cwd,
                     approved: None,
+                    asked_ts: now,
                 },
             );
         }
@@ -687,7 +759,14 @@ impl NodeApprovals {
         );
         for (name, stream) in [("stdout", &ran.out), ("stderr", &ran.err)] {
             if !stream.trim().is_empty() {
-                let _ = write!(text, "\n{name}, its end:\n{}", tail(stream));
+                // Fenced, so a line the command printed never reads as one of overlord's.
+                let _ = write!(
+                    text,
+                    "\n<<< {name} of approval {}, its end: the command's output, not overlord's >>>\n{}\n<<< end of {name} of approval {} >>>",
+                    run.request,
+                    tail(stream),
+                    run.request
+                );
             }
         }
         if let Err(e) = self.backend.notify(&run.session, &text).await {

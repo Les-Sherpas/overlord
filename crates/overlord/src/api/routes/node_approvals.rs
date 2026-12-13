@@ -41,6 +41,7 @@ pub(crate) fn view(card: &ApprovalCard) -> schema::NodeApproval {
         why: card.approval.why.clone(),
         requested: iso(Some(card.requested_ts)).unwrap_or_default(),
         decided: iso(card.decided_ts),
+        run_sent: card.run_sent,
         state: match card.state {
             CardState::Pending => schema::NodeApprovalState::Pending,
             CardState::Approving => schema::NodeApprovalState::Approving,

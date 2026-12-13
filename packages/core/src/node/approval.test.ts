@@ -23,6 +23,7 @@ function approval(over: Partial<NodeApproval> = {}): NodeApproval {
     node_name: "laptop-demo",
     request: "ap_1",
     requested: "2026-12-13T08:59:00Z",
+    run_sent: false,
     script_sha256: SCRIPT,
     session: "Wren",
     state: "pending",
@@ -58,6 +59,14 @@ describe("an approval card", () => {
       expect(card.outcome).toContain(says);
       expect(card.title).toBe("Command on laptop-demo");
     }
+  });
+
+  it("offers no Deny once a run was sent that may have run, and says so", () => {
+    const card = cardView(approval({ run_sent: true }));
+    expect(card.open).toBe(true);
+    expect(card.deniable).toBe(false);
+    expect(card.outcome).toContain("it may have run");
+    expect(cardView(approval()).deniable).toBe(true);
   });
 
   it("lists one session's open requests, and a decided one for five minutes after its decision", () => {

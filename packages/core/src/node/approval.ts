@@ -34,8 +34,10 @@ export type ApprovalCardView = {
   readonly scriptDigest: Digest | null;
   readonly why: string;
   readonly state: NodeApprovalState;
-  /** Waiting for the owner: Approve and Deny show. */
+  /** Waiting for the owner: Approve shows, and Deny unless `deniable` is false. */
   readonly open: boolean;
+  /** False once a run was sent that may have run (its send failed): only Approve again, which runs it at most once. */
+  readonly deniable: boolean;
   readonly status: { readonly word: string; readonly tone: ApprovalTone };
   /** What came of a decision, in a sentence; null while it waits. */
   readonly outcome: string | null;
@@ -78,12 +80,16 @@ export function cardView(approval: NodeApproval): ApprovalCardView {
   return {
     command: approval.command,
     commandDigest: digest(approval.command_sha256),
+    deniable: !approval.run_sent,
     key: `${approval.node}/${approval.request}`,
     node: approval.node,
     nodeName: approval.node_name,
     note: `Runs on ${approval.node_name} with no input from here. Overlord never asks for a password or carries one.`,
     open,
-    outcome: outcome(approval.state, approval.node_name),
+    outcome:
+      open && approval.run_sent
+        ? `The run was sent to ${approval.node_name} but not confirmed: it may have run. Approve again to resend it; it runs at most once.`
+        : outcome(approval.state, approval.node_name),
     request: approval.request,
     scriptDigest: approval.script_sha256 === null ? null : digest(approval.script_sha256),
     session: approval.session,

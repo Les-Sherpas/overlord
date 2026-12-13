@@ -12,6 +12,7 @@ const PENDING: NodeApproval = {
   node_name: "laptop-demo",
   request: "ap_01JF7Q8M2X3Y4Z5A6B7C8D9E0F",
   requested: "2026-12-13T08:59:00Z",
+  run_sent: false,
   script_sha256: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
   session: "Wren",
   state: "pending",
@@ -44,6 +45,11 @@ type Story = StoryObj<typeof meta>;
 export const Waiting: Story = {};
 
 export const Sending: Story = { args: { deciding: true } };
+
+/** A run was sent but its send did not come back: it may have run, so only Approve again (it runs at most once). */
+export const RunSentUnconfirmed: Story = {
+  args: { card: cardView({ ...PENDING, run_sent: true }) },
+};
 
 export const NotDelivered: Story = {
   args: { failure: "node_unavailable: node laptop-demo: not connected" },

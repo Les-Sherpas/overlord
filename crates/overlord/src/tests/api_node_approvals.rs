@@ -65,6 +65,7 @@ async fn the_cards_list_each_request_and_the_user_s_denial_settles_it() {
     assert_eq!(card["script_sha256"], json!(null));
     assert_eq!(card["state"], "pending");
     assert_eq!(card["decided"], json!(null));
+    assert_eq!(card["run_sent"], false);
 
     let deny = json!({ "decision": "deny" }).to_string();
     let denied = send(&api, Method::POST, PATH, &user, Some(&deny)).await;
