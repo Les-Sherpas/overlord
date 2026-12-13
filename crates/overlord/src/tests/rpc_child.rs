@@ -11,6 +11,7 @@ use crate::rpc::supervisor::{
     COMMAND_TIMEOUT, KILL_TIMEOUT, READY_TIMEOUT, RESTART_CAP, STOP_TIMEOUT,
 };
 use crate::rpc::{Supervisor, WatchFrame};
+use base64::Engine as _;
 use overlord_core::FakeClock;
 use overlord_node_proto::session::{ContextUsage, ImageContent, StreamingBehavior};
 use rustix::process::Signal;
@@ -48,6 +49,27 @@ fn responses(fake: &Fake) -> Vec<(String, bool)> {
                 e["cancelled"] == json!(true),
             )
         })
+        .collect()
+}
+
+/// One `rpc_chunk` line, as a child writes it: the payload base64-encoded under omp's own field names.
+fn chunk_line(id: &str, index: usize, count: usize, byte_length: usize, payload: &[u8]) -> String {
+    json!({
+        "byteLength": byte_length,
+        "chunkId": id,
+        "count": count,
+        "data": base64::engine::general_purpose::STANDARD.encode(payload),
+        "index": index,
+        "type": "rpc_chunk",
+    })
+    .to_string()
+}
+
+/// The `negotiate_protocol` commands the fake was asked, in order.
+fn negotiations(fake: &Fake) -> Vec<Value> {
+    recorded(fake)
+        .into_iter()
+        .filter(|e| e["type"] == "negotiate_protocol")
         .collect()
 }
 
@@ -704,6 +726,147 @@ async fn a_prompt_carries_its_pictures_and_its_streaming_behavior_to_the_agent()
     assert_eq!(prompts[0]["streamingBehavior"], "followUp");
     assert!(prompts[1].get("images").is_none());
     assert!(prompts[1].get("streamingBehavior").is_none());
+}
+
+#[tokio::test]
+async fn protocol_v2_is_negotiated_only_with_a_child_that_offers_it_on_our_own_terms() {
+    // A child that offers v2 on this host's own caps is asked for it once, and the version it agreed is logged.
+    let fake = Fake::new().with("FAKE_AGENT_V2", "1");
+    let (sup, logs, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    assert!(
+        logs.has(&format!("rpc: {SESSION} protocol v2")),
+        "{:?}",
+        logs.lines()
+    );
+    let asked = negotiations(&fake);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0]["type"], json!("negotiate_protocol"));
+    assert_eq!(asked[0]["protocolVersion"], json!(2));
+    sup.stop(SESSION).await.unwrap();
+
+    // A child that offers v2 but answers anything else: the start still succeeds, and the session keeps v1.
+    let fake = Fake::new()
+        .with("FAKE_AGENT_V2", "1")
+        .with("FAKE_AGENT_V2_REFUSE", "1");
+    let (sup, logs, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    assert_eq!(negotiations(&fake).len(), 1);
+    assert!(
+        logs.has(&format!(
+            "rpc: {SESSION} offered protocol v2 but the negotiation failed \
+             (rpc {SESSION} negotiate_protocol: Unsupported RPC protocol version: 2); staying on v1"
+        )),
+        "{:?}",
+        logs.lines()
+    );
+    assert!(!logs.has(&format!("rpc: {SESSION} protocol v2")));
+    sup.stop(SESSION).await.unwrap();
+
+    // A v1-only child is never asked: v1 behaviour exactly, no command and no line about a version.
+    let fake = Fake::new();
+    let (sup, logs, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    assert_eq!(negotiations(&fake).len(), 0);
+    assert!(
+        !logs.lines().iter().any(|l| l.contains("protocol v2")),
+        "{:?}",
+        logs.lines()
+    );
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_past_the_line_cap_round_trips_when_v2_is_negotiated_and_not_before() {
+    // v1: the same answer is the transport-limit error, unchanged.
+    let fake = Fake::new().with("FAKE_AGENT_ENTRIES_BYTES", "1500000");
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let err = sup
+        .command(SESSION, &AgentCommand::GetEntries { since: None })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.message(),
+        "rpc ProbeAgent get_entries: RPC response exceeded the transport limit"
+    );
+    sup.stop(SESSION).await.unwrap();
+
+    // v2: the answer crosses the pipe as chunks and reaches the caller as the frame it was.
+    let fake = Fake::new()
+        .with("FAKE_AGENT_V2", "1")
+        .with("FAKE_AGENT_ENTRIES_BYTES", "1500000");
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let data = sup
+        .command(SESSION, &AgentCommand::GetEntries { since: None })
+        .await
+        .unwrap();
+    assert_eq!(
+        data["entries"][0]["text"].as_str().unwrap().len(),
+        1_500_000
+    );
+    assert_eq!(data["leafId"], Value::Null);
+    sup.stop(SESSION).await.unwrap();
+}
+
+/// A chunk line the child never finished stops it: a chunked stream cannot be resynchronized, so nothing after the
+/// violation is decoded.
+#[tokio::test]
+async fn a_chunk_sequence_that_never_completes_stops_the_child() {
+    let fake = Fake::new().with("FAKE_AGENT_V2", "1");
+    let (sup, logs, mut exits) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let pid = pid_of(&sup).await;
+    // The first of two chunks, then a frame the child could not have written mid-sequence.
+    fake.processes
+        .emit_raw(pid, &chunk_line("rpc-1", 0, 2, 1 << 20, &[b'x'; 1024]));
+    fake.processes.emit_raw(pid, r#"{"type":"notice"}"#);
+    logs.until(&format!(
+        "rpc: {SESSION} protocol violation (rpc chunk sequence interrupted); stopping the child"
+    ))
+    .await;
+    exits.next().await;
+    assert!(!fake.processes.alive(pid));
+}
+
+/// A chunk past the reassembly ceiling is refused by its metadata: the decoder never allocates on it, and the child
+/// that sent it is stopped.
+#[tokio::test]
+async fn a_chunk_past_the_reassembly_ceiling_stops_the_child() {
+    let fake = Fake::new().with("FAKE_AGENT_V2", "1");
+    let (sup, logs, mut exits) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let pid = pid_of(&sup).await;
+    fake.processes.emit_raw(
+        pid,
+        &chunk_line("rpc-1", 0, 2, (64 * 1024 * 1024) + 1, &[b'x'; 1024]),
+    );
+    logs.until(&format!(
+        "rpc: {SESSION} protocol violation (invalid rpc chunk metadata); stopping the child"
+    ))
+    .await;
+    exits.next().await;
+    assert!(!fake.processes.alive(pid));
+}
+
+/// A chunk from a child on v1 is the error omp's client raises, never a frame: this is what "a v1-only child keeps
+/// v1 behaviour exactly" means on the wire.
+#[tokio::test]
+async fn a_chunk_before_protocol_negotiation_stops_the_child() {
+    let fake = Fake::new();
+    let (sup, logs, mut exits) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let pid = pid_of(&sup).await;
+    fake.processes
+        .emit_raw(pid, &chunk_line("rpc-1", 0, 2, 1 << 20, &[b'x'; 1024]));
+    logs.until(&format!(
+        "rpc: {SESSION} protocol violation (rpc chunk received before protocol negotiation); \
+         stopping the child"
+    ))
+    .await;
+    exits.next().await;
+    assert!(!fake.processes.alive(pid));
 }
 
 #[tokio::test]

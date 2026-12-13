@@ -29,7 +29,8 @@ use store::{StoredEntry, exited_mid_turn, orphan_alive, read_store, write_store}
 
 use super::agent_commands::{AgentCommand, COMPACT_TIMEOUT};
 use super::backend::{AskSink, Backend, BoxFuture, WatchStream};
-use super::protocol::{Foreground, StatusReply};
+use super::frames::Protocol;
+use super::protocol::{Foreground, ReadyProtocol, StatusReply};
 use super::watch::{EventRing, Queue, RING_CAP, WatchCursor, WatchFrame};
 use crate::mesh::Irc;
 use overlord_node_proto::session::{
@@ -201,6 +202,10 @@ struct Entry {
     compacting: bool,
     /// The current child's `ready` frame carried `supportsComposerPredictions: true`.
     composer_predictions: bool,
+    /// The protocol fields of the current child's `ready` frame: what it offers, before anything is negotiated on it.
+    offered: Option<ReadyProtocol>,
+    /// The RPC protocol agreed with the current child: v1 until its `ready` frame's offer is negotiated.
+    protocol: Protocol,
     stopping: bool,
     failing: Option<String>,
     attempts: u32,
@@ -378,6 +383,8 @@ impl Supervisor {
             context: None,
             compacting: false,
             composer_predictions: false,
+            offered: None,
+            protocol: Protocol::V1,
             stopping: false,
             failing: None,
             attempts: 0,
@@ -1610,6 +1617,8 @@ impl Supervisor {
         entry.context = None;
         entry.compacting = false;
         entry.composer_predictions = false;
+        entry.offered = None;
+        entry.protocol = Protocol::V1;
         if entry.attempts >= RESTART_CAP {
             let failed = format!(
                 "{why}, {} times in a row, never ready for {STABLE_SECONDS} s",
