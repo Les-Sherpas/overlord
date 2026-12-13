@@ -1,6 +1,8 @@
+import { getApiPartsByIdQueryKey } from "@overlord/api/client/@tanstack/react-query.gen";
 import type {
   McpServer,
   MimicState,
+  PartV1,
   RoleAccess,
   Settings,
   Skill,
@@ -17,6 +19,7 @@ import {
 } from "@overlord/api/testing/roles";
 import { STORY_SETTINGS } from "@overlord/core/settings/story-fixture";
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import type { QueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { expect, fn, screen, userEvent, waitFor, within } from "storybook/test";
 import { SidebarProvider } from "@/components/ui/sidebar";
@@ -443,6 +446,50 @@ export const RolesPromote: Story = {
     await userEvent.click(await within(form).findByRole("checkbox", { name: "ask" }));
     await userEvent.type(within(form).getByRole("textbox", { name: /^Title/u }), "Ask basics");
     await userEvent.type(within(form).getByRole("textbox", { name: /^Id:/u }), "ask-basics");
+  },
+};
+
+/** The worker part as another tab saved it while rule `ask` was being edited here: its text, at revision 4. */
+const WORKER_SAVED_ELSEWHERE = (() => {
+  const worker = PART_TEXTS.worker as PartV1;
+  return {
+    ...worker,
+    part: { ...worker.part, revision: 4 },
+    rules: worker.rules.map((r) =>
+      r.id === "ask"
+        ? { ...r, edited: true, template: "Ask only what the code and the notes cannot answer." }
+        : r,
+    ),
+  } satisfies PartV1;
+})();
+
+/**
+ * A rule's draft refused at its save: the text was saved elsewhere since the draft opened. The text now, then reapply
+ * or drop; Save stays off until one is taken.
+ */
+export const RolesDraftMoved: Story = {
+  args: { section: "roles" },
+  parameters: {
+    api: { "GET /api/parts/worker": WORKER_SAVED_ELSEWHERE },
+    // The editor opened on the text as it was: the cache holds it until the save reads the part again.
+    seed: (queryClient: QueryClient) => {
+      const key = getApiPartsByIdQueryKey({
+        path: { id: "worker" },
+        query: { project: "/test/workspace" },
+      });
+      queryClient.setQueryDefaults(key, { staleTime: Number.POSITIVE_INFINITY });
+      queryClient.setQueryData(key, PART_TEXTS.worker);
+    },
+  },
+  play: async () => {
+    const roles = await screen.findByRole("list", { name: "Roles" });
+    await userEvent.click(within(roles).getByRole("button", { name: /^Worker/u }));
+    const parts = await screen.findByRole("list", { name: "Parts a worker reads" });
+    await userEvent.click(within(parts).getByRole("button", { name: /^\d+\s*Worker/u }));
+    await userEvent.click(await screen.findByRole("button", { name: "Edit rule ask" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Rule ask: text" }), " Mine.");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Changed since you opened it");
   },
 };
 

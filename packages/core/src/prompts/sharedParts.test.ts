@@ -8,6 +8,7 @@ import {
   partFacts,
   partIdProblem,
   sharedPosition,
+  sharedPositions,
   usedByMatrix,
   withInclude,
   withoutInclude,
@@ -39,6 +40,15 @@ describe("a stack a role's include or exclude writes", () => {
       ),
     ).toBe(2);
     expect(sharedPosition([], "beforeOwn")).toBe(2);
+  });
+
+  it("places a new shared part in each role picked, in the roles' order, from the stacks given", () => {
+    expect(sharedPositions(ROLES.roles, ["reviewer", "lead"], "beforeOwn")).toEqual([
+      { position: 3, role: "lead" },
+      { position: sharedPosition(stackOf("reviewer"), "beforeOwn"), role: "reviewer" },
+    ]);
+    expect(sharedPositions(ROLES.roles, ["lead"], "last")).toEqual([{ position: 5, role: "lead" }]);
+    expect(sharedPositions(ROLES.roles, [], "last")).toEqual([]);
   });
 
   it("inserts or drops the part and keeps every other part with the rules the role switches off", () => {

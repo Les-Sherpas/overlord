@@ -178,8 +178,14 @@ export function sessionsText(blast: BlastRadiusV1): string {
 /** What a confirm asks and what its button says: the button names who the change reaches. */
 export type ConfirmWords = { readonly title: string; readonly button: string };
 
-/** The confirm of an edit of part `part`'s text, read by `roles` roles. */
+/**
+ * The confirm of an edit of part `part`'s text, which changes the prompt of `roles` roles (`BlastRadiusV1.roles`, not
+ * every reader: a rule switched off where it is read changes no one's).
+ */
 export function editWords(part: string, roles: number): ConfirmWords {
+  if (roles === 0) {
+    return { button: "Save", title: `Save “${part}”? No role's prompt changes.` };
+  }
   return {
     button: `Change for ${plural(roles, "role")}`,
     title: `Change “${part}” for ${plural(roles, "role")}?`,
@@ -280,14 +286,64 @@ export function roleOverridesToFix(rows: readonly SettingRow[]): Shown[] {
 
 /**
  * A rule as the editor holds it while typed: its text, its examples, and the place picked for it in its part. `place`
- * is null until one is picked: the rule then stays where the part reads it at the save (a new rule goes last), so a
- * draft carried to another part (a fork's copy, whose rules are placed anew) never moves its rule by itself.
+ * is null until a place other than the rule's own is picked: the rule then stays where the part reads it at the save
+ * (a new rule goes last), so a draft carried to another part (a fork's copy, whose rules are placed anew) never moves
+ * its rule by itself.
  */
 export type RuleDraft = {
   readonly text: string;
   readonly examples: readonly ExampleV1[];
   readonly place: RulePlaceV1 | null;
 };
+
+/**
+ * What a rule read when its editor opened, and the part's revision then: its save is refused once the rule reads
+ * otherwise, since writing the draft would put back the text it was typed over.
+ */
+export type RuleBase = Pick<RuleV1, "template" | "examples" | "origin"> & {
+  readonly revision: number;
+};
+
+/** A draft of an existing rule: what is typed, over what. */
+export type RuleEditDraft = RuleDraft & { readonly base: RuleBase };
+
+/** Rule `rule` of a part at `revision`, as the base of a draft. */
+export function ruleBase(rule: RuleV1, revision: number): RuleBase {
+  return { examples: rule.examples, origin: rule.origin, revision, template: rule.template };
+}
+
+/**
+ * Whether `rule` no longer reads as its draft's base: its text or examples were saved since the draft opened, in
+ * another tab or by another editor. Its place and switch are not compared: the draft writes them only when changed.
+ */
+export function ruleMoved(base: RuleBase, rule: Pick<RuleV1, "template" | "examples">): boolean {
+  return rule.template !== base.template || !sameExamples(rule.examples, base.examples);
+}
+
+/** A header, footer or prose text as typed, over the template its editor opened on at the part's `revision`. */
+export type BlockDraft = {
+  readonly text: string;
+  readonly base: { readonly template: string; readonly revision: number };
+};
+
+/** The place a pick stores: null when it is where `rule` is read already (a new rule: last), so it stays portable. */
+export function pickedPlace(
+  rule: Pick<RuleV1, "place"> | null,
+  picked: RulePlaceV1,
+): RulePlaceV1 | null {
+  return placeKey(picked) === placeKey(rule?.place ?? { at: "shipped" }) ? null : picked;
+}
+
+/**
+ * The place `draft` names for `rule`. "Where it ships" picked on a shipped rule names no place once the draft is
+ * carried to a fork's copy, where the rule is the workspace's own and `shipped` means last: the rule stays where the
+ * copy reads it, which is where the source read it.
+ */
+export function draftPlace(draft: RuleEditDraft, rule: Pick<RuleV1, "origin">): RulePlaceV1 | null {
+  return draft.place?.at === "shipped" && draft.base.origin === "repo" && rule.origin !== "repo"
+    ? null
+    : draft.place;
+}
 
 /** A place as one value of the place picker: `shipped`, `first`, `after:<rule>`. */
 export function placeKey(place: RulePlaceV1): string {
@@ -336,15 +392,14 @@ function keptExamples(examples: readonly ExampleV1[]): ExampleV1[] {
 }
 
 /** The patch a draft makes to `rule`: only what differs; null when nothing does. */
-export function ruleEdit(rule: RuleV1, draft: RuleDraft): PartEdit | null {
+export function ruleEdit(rule: RuleV1, draft: RuleEditDraft): PartEdit | null {
   const text = draft.text.trim();
   const examples = keptExamples(draft.examples);
+  const place = draftPlace(draft, rule);
   const patch = {
     ...(text === rule.template.trim() ? {} : { text }),
     ...(sameExamples(examples, rule.examples) ? {} : { examples }),
-    ...(draft.place === null || placeKey(draft.place) === placeKey(rule.place)
-      ? {}
-      : { place: draft.place }),
+    ...(place === null || placeKey(place) === placeKey(rule.place) ? {} : { place }),
   };
   return Object.keys(patch).length === 0 ? null : { op: "editRule", rule: rule.id, ...patch };
 }

@@ -22,7 +22,8 @@ import {
  * section, the peers text, its MCP instructions and tools) marked as generated. omp's own blocks (base prompt, skills,
  * the repo's AGENTS.md, other servers) depend on the session and its directory: a live session's prompt tab shows them.
  * Self-contained, so Settings → Roles mounts it as the role's Final prompt tab. `reveal` scrolls to one of Overlord's
- * texts once the prompt is read (the Tools layer opened), again for each new `n`.
+ * texts once the prompt is read (the Tools layer opened): once for each new `n`, never again when the prompt is read
+ * anew, so a refetch leaves the reader where they are.
  */
 export function RoleFinalPrompt({
   project,
@@ -39,10 +40,12 @@ export function RoleFinalPrompt({
     [read.data],
   );
   const root = useRef<HTMLElement>(null);
+  const revealed = useRef<number | null>(null);
   useEffect(() => {
-    if (reveal === undefined || reveal === null || view === null) {
+    if (reveal === undefined || reveal === null || view === null || revealed.current === reveal.n) {
       return;
     }
+    revealed.current = reveal.n;
     const key = view.generated[reveal.what];
     let target: Element | null = null;
     if (reveal.what === "tools") {
