@@ -2554,6 +2554,33 @@ pub struct VigieEndedPin {
     pub id: String,
 }
 
+/// A Mimic sign-in started: the page to open, where Anthropic shows the code to paste back
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MimicSignIn {
+    /// Anthropic's authorization page for a new account
+    pub url: String,
+}
+
+/// The code Anthropic's page showed at the end of the sign-in, and the new account's name
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MimicSignInFinish {
+    /// The code as the page shows it, `<code>#<state>`
+    #[serde(deserialize_with = "extract::text::<_, 1, 4096>")]
+    #[schema(min_length = 1, max_length = 4096)]
+    pub code: String,
+    /// The new account's name in Mimic (1 to 200 characters); absent: Mimic's default
+    #[serde(default, deserialize_with = "extract::opt_text::<_, 1, 200>")]
+    #[schema(nullable = false, min_length = 1, max_length = 200)]
+    pub label: Option<String>,
+}
+
+/// An account switched on or off in Mimic
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MimicAccountChange {
+    /// On: Mimic routes to it and reads its usage. Off: it stays listed with its credential and serves nothing
+    pub enabled: bool,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct McpLoginServers {
     pub servers: Vec<crate::mcp_auth::ServerState>,

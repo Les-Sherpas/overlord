@@ -29,7 +29,7 @@ import { useContext, useEffect, useState } from "react";
 import { Announce } from "./announce";
 
 /** Whether `url` is a web page: an authorization server's answer goes nowhere else (no `javascript:`). */
-function webPage(url: string): boolean {
+export function webPage(url: string): boolean {
   return URL.canParse(url) && ["http:", "https:"].includes(new URL(url).protocol);
 }
 

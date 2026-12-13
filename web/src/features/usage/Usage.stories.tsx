@@ -149,6 +149,53 @@ const FOUR: UsageStatus = {
   },
 };
 
+/**
+ * Mimic naming its eight accounts, one switched off: each row has its switch and its remove button, and the list
+ * scrolls inside the details while the line and the chart stay put.
+ */
+const LABELS = ["Work", "Perso", "Acme team", "Lab", "Spare", "Night", "Ops", "Archive"];
+const POOL: UsageStatus = {
+  at: NOW,
+  status: {
+    accounts: LABELS.map((label, i) => ({ enabled: label !== "Archive", id: `${i + 1}`, label })),
+    proxyRunning: true,
+    usage: {
+      accounts: LABELS.slice(0, 7).map((label, i) => ({
+        fiveHour: { resetsAt: NOW + (i + 1) * HOUR, usedPct: 10 * i },
+        key: `acct-${i + 1}`,
+        label: `${label} - 20x`,
+        lastError: null,
+        sevenDay: { resetsAt: NOW + (20 + 12 * i) * HOUR, usedPct: 12 * i },
+        stale: false,
+      })),
+      lockout: null,
+      pace: { short: 0.9, sustainable: 1.05 },
+      pool: { approx: false, nextResetAt: NOW + 20 * HOUR, staleSince: null, usedPct: 41 },
+      prediction: null,
+      projection: { at: NOW + 20 * HOUR, state: "ready", usedPctAtReset: 70 },
+    },
+  },
+};
+
+export const ManageAccountsOpen: Story = {
+  parameters: {
+    api: {
+      "DELETE /api/mimic/accounts/:id": POOL,
+      "GET /api/usage/status": POOL,
+      "PATCH /api/mimic/accounts/:id": POOL,
+      "POST /api/mimic/accounts/sign-in": { url: "https://claude.example/oauth/authorize" },
+      "POST /api/mimic/accounts/sign-in/finish": POOL,
+    },
+  },
+  play: async ({ canvasElement }) => {
+    await userEvent.click(
+      await within(canvasElement).findByRole("button", { name: /Subscription Usage/u }),
+    );
+    const add = await within(document.body).findByRole("button", { name: "Add account" });
+    await waitFor(() => expect(add).toBeVisible());
+  },
+};
+
 /** Four accounts, opened. */
 export const FourAccountsOpen: Story = {
   parameters: { api: { "GET /api/usage/status": FOUR } },

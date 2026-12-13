@@ -68,7 +68,7 @@ fn mimic_reader(deps: &ApiDeps) -> Arc<dyn MimicRead> {
     }
 }
 
-fn status_reader(deps: &ApiDeps) -> &StatusReader {
+pub(crate) fn status_reader(deps: &ApiDeps) -> &StatusReader {
     deps.seams
         .reads
         .status

@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use overlord_core::Env;
-use overlord_core::http::HttpClient;
+use overlord_core::http::{HttpClient, Reply};
 use serde_json::Value;
 
 use super::error::MimicError;
-use super::gateway::bearer_json;
+use super::gateway::{bearer_json, bearer_send};
 
 /// Where Mimic writes its control API's port and token: its state directory's `control.json`.
 pub fn control_file(env: &Env) -> PathBuf {
@@ -51,6 +51,26 @@ impl Control {
         &self.url
     }
 
+    /// `method {url}{path}` with the token and `body` as JSON, its reply whatever the status: only the transport fails
+    /// it.
+    pub async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        timeout: Duration,
+    ) -> Result<Reply, MimicError> {
+        bearer_send(
+            &self.http,
+            &self.url,
+            &self.token,
+            (method, path),
+            body,
+            timeout,
+        )
+        .await
+    }
+
     /// `GET {url}{path}` with the token, its body as JSON. A refused token is no gateway key to set again: it says
     /// `control.json`'s token was refused.
     pub async fn get_json(&self, path: &str, timeout: Duration) -> Result<Value, MimicError> {
@@ -61,12 +81,17 @@ impl Control {
                     url,
                     status: status @ (401 | 403),
                     ..
-                } => MimicError::Unreachable {
-                    url,
-                    why: format!("its control API refused the token in control.json ({status})"),
-                },
+                } => refused_token(url, status),
                 e => e,
             })
+    }
+}
+
+/// The control API refused `control.json`'s token with `status`.
+pub(super) fn refused_token(url: String, status: u16) -> MimicError {
+    MimicError::Unreachable {
+        url,
+        why: format!("its control API refused the token in control.json ({status})"),
     }
 }
 

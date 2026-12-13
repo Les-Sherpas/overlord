@@ -1,76 +1,148 @@
 import type { UsageStatus } from "@overlord/api/client/types.gen";
+import {
+  accountRows,
+  type MimicAccountRow,
+  type MimicAccounts,
+  useMimicAccounts,
+} from "@overlord/core/usage/accounts";
 import { forecastOfStatus } from "@overlord/core/usage/forecast";
-import { type UsageAccount, useUsage, windowText } from "@overlord/core/usage/useUsage";
+import { useUsage, windowText } from "@overlord/core/usage/useUsage";
 import { cn } from "cn";
-import { ChevronUpIcon, CloudOffIcon, GaugeIcon } from "lucide-react";
+import { ChevronUpIcon, CloudOffIcon, GaugeIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useMemo, useState } from "react";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
+import { Switch } from "@/components/ui/switch";
 import { SHEET_ROW, STRIP_CELL } from "@/features/shell/strip";
+import { openLoginTab } from "@/lib/loginTab";
 import { UsageForecast } from "./UsageForecast";
 import { gaugeTone, UsageLine } from "./UsageLine";
 
 /**
  * One account on two lines at every width, so rows stay aligned: its name with what is wrong with it (stale, failing
- * to refresh) on the right, then what each window has left and its reset, the 7-day one in its gauge tone (red when
- * little is left).
+ * to refresh) and its controls on the right, then what each window has left and its reset, the 7-day one in its gauge
+ * tone (red when little is left). An account that is off says so instead. Controls only for an account Mimic names.
  */
 function AccountRow({
-  account,
+  row,
   now,
   hot,
   onHot,
+  busy,
+  onEnabled,
+  onRemove,
 }: {
-  readonly account: UsageAccount;
+  readonly row: MimicAccountRow;
   readonly now: number;
   readonly hot: boolean;
   readonly onHot: (on: boolean) => void;
+  readonly busy: boolean;
+  readonly onEnabled: (enabled: boolean) => void;
+  readonly onRemove: () => void;
 }) {
-  const five = windowText("5h", account.fiveHour, now);
-  const seven = windowText("7d", account.sevenDay, now);
+  const { usage } = row;
+  const five = usage === null ? null : windowText("5h", usage.fiveHour, now);
+  const seven = usage === null ? null : windowText("7d", usage.sevenDay, now);
   return (
     <li
-      className={cn("-mx-1.5 flex flex-col gap-0.5 rounded-sm px-1.5 py-1.5", hot && "bg-accent")}
+      className={cn("flex flex-col gap-0.5 rounded-sm px-1.5 py-1.5", hot && "bg-accent")}
       data-hot={hot ? "true" : undefined}
       onPointerEnter={() => onHot(true)}
       onPointerLeave={() => onHot(false)}
     >
-      <span className="flex items-baseline gap-2">
-        <span className="min-w-0 flex-1 truncate font-medium">
-          {account.label ?? "unnamed account"}
+      <span className="flex items-center gap-2">
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate font-medium",
+            !row.enabled && "text-muted-foreground",
+          )}
+        >
+          {row.label}
         </span>
-        {account.stale ? <span className="shrink-0 text-warn">stale</span> : null}
-        {account.lastError === null ? null : (
+        {usage?.stale ? <span className="shrink-0 text-warn">stale</span> : null}
+        {usage === null || usage.lastError === null ? null : (
           <span className="shrink-0 text-destructive">refresh failing</span>
         )}
-      </span>
-      <span className="flex flex-wrap gap-x-3 tabular-nums">
-        {five === null ? null : <span className="text-muted-foreground">{five}</span>}
-        {seven === null ? null : (
-          <span style={gaugeTone(account.sevenDay?.usedPct ?? 0)}>{seven}</span>
+        {row.id === null ? null : (
+          <>
+            <Switch
+              aria-label={`Use ${row.label}`}
+              checked={row.enabled}
+              disabled={busy}
+              onCheckedChange={onEnabled}
+              size="sm"
+            />
+            <Button
+              aria-label={`Remove ${row.label}`}
+              disabled={busy}
+              onClick={onRemove}
+              size="icon-xs"
+              title="Remove from Mimic"
+              variant="ghost"
+            >
+              <Trash2Icon aria-hidden="true" />
+            </Button>
+          </>
         )}
       </span>
+      {row.enabled ? (
+        <span className="flex flex-wrap gap-x-3 tabular-nums">
+          {five === null ? null : <span className="text-muted-foreground">{five}</span>}
+          {seven === null ? null : (
+            <span style={gaugeTone(usage?.sevenDay?.usedPct ?? 0)}>{seven}</span>
+          )}
+        </span>
+      ) : (
+        <span className="text-muted-foreground">Off: Mimic sends it no request.</span>
+      )}
     </li>
   );
 }
 
 /**
- * What the cell opens: the whole status line (the cell cuts it to one line, a phone to its key parts), each account's
- * windows and resets, and where the figures come from.
+ * What the cell opens: the whole status line (the cell cuts it to one line, a phone to its key parts), the week's
+ * forecast, each account with its windows and controls (the list scrolls past a few rows; the rest stays put), and
+ * where the figures come from.
  */
 function Details({
   answer,
   now,
   stale,
+  accounts,
+  onRemove,
 }: {
   readonly answer: UsageStatus;
   readonly now: number;
   readonly stale: boolean;
+  readonly accounts: MimicAccounts;
+  readonly onRemove: (row: MimicAccountRow) => void;
 }) {
-  const accounts = answer.status?.usage?.accounts ?? [];
+  const rows = useMemo(() => accountRows(answer.status), [answer.status]);
   const forecast = useMemo(() => forecastOfStatus(answer.status, now), [answer.status, now]);
   // The account the list hovers lights its refills in the chart; the refills under the chart's cursor light theirs here.
   const [rowHot, setRowHot] = useState<number | null>(null);
   const [chartHot, setChartHot] = useState<readonly number[]>([]);
+  // Accounts Mimic names can be added to; a Mimic that names none offers no controls.
+  const managed = answer.status?.accounts !== undefined;
   return (
     <>
       <PopoverTitle className="text-sm font-medium">Subscription usage</PopoverTitle>
@@ -84,19 +156,44 @@ function Details({
         ) : null}
       </div>
       <UsageForecast forecast={forecast} hot={rowHot} onHot={setChartHot} />
-      <h3 className="border-t pt-2 text-xs font-medium text-muted-foreground">Accounts</h3>
-      {accounts.length === 0 ? (
+      <div className="flex items-center justify-between gap-2 border-t pt-2">
+        <h3 className="text-xs font-medium text-muted-foreground" id="usage-accounts">
+          Accounts
+        </h3>
+        {managed ? (
+          <Button onClick={accounts.openSignIn} size="xs" variant="ghost">
+            <PlusIcon aria-hidden="true" />
+            Add account
+          </Button>
+        ) : null}
+      </div>
+      {accounts.failure === null ? null : (
+        <p className="text-xs text-destructive" role="alert">
+          {accounts.failure}
+        </p>
+      )}
+      {rows.length === 0 ? (
         <p className="text-xs text-muted-foreground">No account reported yet.</p>
       ) : (
-        <ul className="divide-y text-xs">
-          {accounts.map((account, i) => (
+        // Scrolls past a few rows; its controls are tab stops, so focusing one brings its row into view.
+        <ul
+          aria-labelledby="usage-accounts"
+          className="-mx-1.5 max-h-56 min-h-16 shrink divide-y overflow-y-auto overscroll-contain text-xs"
+          data-testid="usage-accounts"
+        >
+          {rows.map((row) => (
             <AccountRow
-              account={account}
-              hot={rowHot === i || chartHot.includes(i)}
-              // biome-ignore lint/suspicious/noArrayIndexKey: an account is its place in the answer, and two may share a label.
-              key={i}
+              busy={accounts.busy}
+              hot={
+                row.usageIndex !== null &&
+                (rowHot === row.usageIndex || chartHot.includes(row.usageIndex))
+              }
+              key={row.key}
               now={now}
-              onHot={(on) => setRowHot(on ? i : null)}
+              onEnabled={(enabled) => row.id !== null && accounts.setEnabled(row.id, enabled)}
+              onHot={(on) => setRowHot(on ? row.usageIndex : null)}
+              onRemove={() => onRemove(row)}
+              row={row}
             />
           ))}
         </ul>
@@ -105,6 +202,102 @@ function Details({
         Figures from Mimic, as its status line shows them, read every 15 s.
       </p>
     </>
+  );
+}
+
+/**
+ * Adding a Mimic account: the sign-in page opens in a new tab; it ends on a code, pasted here with an optional name, and
+ * Mimic adds the account to its pool.
+ */
+function AddAccountDialog({ accounts }: { readonly accounts: MimicAccounts }) {
+  const { signIn } = accounts;
+  const [code, setCode] = useState("");
+  const [label, setLabel] = useState("");
+  return (
+    <Dialog
+      onOpenChange={(open) => {
+        if (!open) {
+          setCode("");
+          setLabel("");
+          accounts.closeSignIn();
+        }
+      }}
+      open={signIn.step !== "closed"}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Add a Mimic account</DialogTitle>
+          <DialogDescription>
+            Sign in to the Anthropic account in a new tab. The page ends on a code: paste it here
+            and Mimic adds the account to its pool.
+          </DialogDescription>
+        </DialogHeader>
+        {signIn.step === "code" ? (
+          <form
+            className="flex flex-col gap-3"
+            id="mimic-sign-in"
+            onSubmit={(e) => {
+              e.preventDefault();
+              accounts.finishSignIn(code, label);
+            }}
+          >
+            <p className="text-muted-foreground text-sm">
+              The sign-in page opened in a new tab.{" "}
+              <a
+                className="text-primary underline-offset-4 hover:underline"
+                href={signIn.url}
+                rel="noopener noreferrer"
+                target="_blank"
+              >
+                Open it again
+              </a>
+            </p>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="mimic-sign-in-code">Code</Label>
+              <Input
+                autoComplete="off"
+                className="font-mono"
+                id="mimic-sign-in-code"
+                onChange={(e) => setCode(e.target.value)}
+                spellCheck={false}
+                value={code}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="mimic-sign-in-label">Name</Label>
+              <Input
+                autoComplete="off"
+                id="mimic-sign-in-label"
+                maxLength={200}
+                onChange={(e) => setLabel(e.target.value)}
+                placeholder="Anthropic"
+                value={label}
+              />
+              <span className="text-muted-foreground text-xs">
+                How the account shows in this list. Optional.
+              </span>
+            </div>
+          </form>
+        ) : null}
+        {accounts.signInFailure === null ? null : (
+          <p className="text-destructive text-sm" role="alert">
+            {accounts.signInFailure}
+          </p>
+        )}
+        <DialogFooter>
+          {/* Keyed apart: one element reused would become the submit button before the start click's default action. */}
+          {signIn.step === "code" ? (
+            <Button disabled={accounts.finishing} form="mimic-sign-in" key="finish" type="submit">
+              {accounts.finishing ? "Adding…" : "Add account"}
+            </Button>
+          ) : (
+            <Button disabled={accounts.starting} key="start" onClick={accounts.startSignIn}>
+              {accounts.starting ? "Opening…" : "Open the sign-in page"}
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -121,43 +314,83 @@ export function Usage({
   readonly variant?: "strip" | "sheet";
 }) {
   const { answer, now, stale } = useUsage(project);
+  const accounts = useMimicAccounts(project, openLoginTab);
+  const [open, setOpen] = useState(false);
+  const [removing, setRemoving] = useState<MimicAccountRow | null>(null);
   if (answer === undefined) {
     return null;
   }
+  // A dialog opened from the popover is pressed outside it: the popover stays open behind it, to show the change.
+  const dialogOpen = accounts.signIn.step !== "closed" || removing !== null;
   return (
-    <Popover>
-      <PopoverTrigger
-        className={cn(
-          variant === "strip" ? STRIP_CELL : SHEET_ROW,
-          variant === "strip" && "data-popup-open:bg-accent",
-          stale && "grayscale",
-        )}
-      >
-        {variant === "sheet" ? <GaugeIcon aria-hidden="true" /> : null}
-        {/* Named by what it shows, after a main session a screen reader hears: speech input can say what it sees. The
-            spaces between the spans make the name read as words; flex lays out none of them. */}
-        <span className="sr-only">Subscription</span>{" "}
-        <span className="shrink-0 font-medium text-foreground">Usage</span>{" "}
-        <span className="min-w-0 flex-1 overflow-hidden">
-          <UsageLine now={now} status={answer.status} />
-        </span>
-        {stale ? (
-          <span className="flex shrink-0 items-center gap-1 text-warn">
-            <CloudOffIcon aria-hidden="true" className="size-3.5" />
-            Not updating
+    <>
+      <Popover onOpenChange={(next) => (next || !dialogOpen) && setOpen(next)} open={open}>
+        <PopoverTrigger
+          className={cn(
+            variant === "strip" ? STRIP_CELL : SHEET_ROW,
+            variant === "strip" && "data-popup-open:bg-accent",
+            stale && "grayscale",
+          )}
+        >
+          {variant === "sheet" ? <GaugeIcon aria-hidden="true" /> : null}
+          {/* Named by what it shows, after a main session a screen reader hears: speech input can say what it sees. The
+              spaces between the spans make the name read as words; flex lays out none of them. */}
+          <span className="sr-only">Subscription</span>{" "}
+          <span className="shrink-0 font-medium text-foreground">Usage</span>{" "}
+          <span className="min-w-0 flex-1 overflow-hidden">
+            <UsageLine now={now} status={answer.status} />
           </span>
-        ) : null}
-        <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0" />
-      </PopoverTrigger>
-      {/* Inset from the window's edge: flush with it, the popup's collision padding flips it to the other side. */}
-      <PopoverContent
-        align={variant === "strip" ? "end" : "start"}
-        alignOffset={12}
-        className="w-[min(30rem,calc(100vw-1.5rem))]"
-        side="top"
-      >
-        <Details answer={answer} now={now} stale={stale} />
-      </PopoverContent>
-    </Popover>
+          {stale ? (
+            <span className="flex shrink-0 items-center gap-1 text-warn">
+              <CloudOffIcon aria-hidden="true" className="size-3.5" />
+              Not updating
+            </span>
+          ) : null}
+          <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0" />
+        </PopoverTrigger>
+        {/* Inset from the window's edge: flush with it, the popup's collision padding flips it to the other side. No
+            taller than the room above the cell: the account list gives way first, then the whole popup scrolls. */}
+        <PopoverContent
+          align={variant === "strip" ? "end" : "start"}
+          alignOffset={12}
+          className="max-h-(--available-height) w-[min(40rem,calc(100vw-1.5rem))] overflow-y-auto"
+          side="top"
+        >
+          <Details
+            accounts={accounts}
+            answer={answer}
+            now={now}
+            onRemove={setRemoving}
+            stale={stale}
+          />
+        </PopoverContent>
+      </Popover>
+      <AddAccountDialog accounts={accounts} />
+      <AlertDialog onOpenChange={(next) => !next && setRemoving(null)} open={removing !== null}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove {removing?.label} from Mimic?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Mimic deletes the account and its credential. Adding it back takes a new sign-in. To
+              stop using it for a while, switch it off instead.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <Button
+              onClick={() => {
+                if (removing?.id) {
+                  accounts.remove(removing.id);
+                }
+                setRemoving(null);
+              }}
+              variant="destructive"
+            >
+              Remove
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   );
 }

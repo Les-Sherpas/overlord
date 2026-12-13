@@ -106,6 +106,32 @@ pub struct Status {
         skip_serializing_if = "Option::is_none"
     )]
     pub usage: Option<Option<Usage>>,
+    /// Every account of the pool, switched off ones included, in Mimic's order: what the account routes name
+    /// (`mimic::accounts`). Absent from a Mimic that does not send it.
+    #[serde(
+        default,
+        deserialize_with = "key::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(nullable = false)]
+    pub accounts: Option<Vec<PoolAccount>>,
+}
+
+/// One account of Mimic's pool, as its account routes name it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolAccount {
+    pub id: String,
+    pub label: String,
+    /// Off: listed with its credential, but Mimic routes nothing to it and reads no usage of it, so it has no row in
+    /// `usage.accounts`. A Mimic older than the switch sends none: every account is on.
+    #[serde(default = "on")]
+    #[schema(required = true)]
+    pub enabled: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 impl Status {
@@ -254,6 +280,15 @@ pub struct Prediction {
     reason = "a key is absent, `null` or a value: three states"
 )]
 pub struct Account {
+    /// Mimic's key of the account: `acct-<id>`, the id of its entry in `accounts`. Absent from a Mimic that does not
+    /// send it.
+    #[serde(
+        default,
+        deserialize_with = "key::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(nullable = false)]
+    pub key: Option<String>,
     #[serde(
         default,
         deserialize_with = "key::nullish",
@@ -370,6 +405,11 @@ impl StatusReader {
             mimic,
             held: Mutex::new(None),
         }
+    }
+
+    /// Drops the held answer: the next read asks Mimic, as after a change to its accounts.
+    pub async fn forget(&self) {
+        *self.held.lock().await = None;
     }
 
     /// One status read: Mimic's `Status`, or no status when it does not answer.

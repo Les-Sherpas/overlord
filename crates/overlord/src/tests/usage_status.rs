@@ -34,7 +34,7 @@ const RESET: f64 = NOW + 30.0 * H;
 /// A full `/status` as Mimic answers it, secrets included.
 fn mimic_body() -> Value {
     json!({
-        "accounts": [{"active": true, "expiresAt": 1, "id": "acct-secret-id", "label": "Work"}],
+        "accounts": [{"active": true, "expiresAt": 1, "id": "7", "label": "Work", "credential": {"state": "ok"}}],
         "apiKey": "sk-local-secret",
         "fallbackReady": false,
         "poolLocked": false,
@@ -48,7 +48,7 @@ fn mimic_body() -> Value {
                     "fable": null,
                     "fetchedAt": NOW,
                     "fiveHour": null,
-                    "key": "acct-secret-id",
+                    "key": "acct-7",
                     "label": "Work",
                     "lastError": null,
                     "sevenDay": {"resetsAt": RESET, "usedPct": 43},
@@ -100,6 +100,7 @@ fn relayed() -> Value {
             },
             "accounts": [
                 {
+                    "key": "acct-7",
                     "label": "Work",
                     "weight": 5,
                     "sevenDay": {"resetsAt": RESET, "usedPct": 43},
@@ -109,6 +110,7 @@ fn relayed() -> Value {
                 }
             ],
         },
+        "accounts": [{"id": "7", "label": "Work", "enabled": true}],
     })
 }
 
@@ -303,7 +305,8 @@ async fn relays_status_cut_to_status_the_values_untouched_the_api_key_and_the_re
     let wire = overlord_core::json::stringify(&status.json());
     for secret in [
         "sk-local-secret",
-        "acct-secret-id",
+        "expiresAt",
+        "credential",
         "8787",
         "routing",
         "usageLine",
