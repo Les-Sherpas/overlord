@@ -1,6 +1,7 @@
 import type { TranscriptEntry } from "@overlord/api/events";
 import { serve } from "@overlord/api/testing/fakeOverlordd";
 import { initial } from "@overlord/core/chat/fold";
+import { HELD_WHOLE, type History } from "@overlord/core/chat/useSessionEvents";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -12,10 +13,39 @@ import {
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { replyAbove, Transcript } from "./Transcript";
 
 const SESSION = "SpongyTesla";
+
+/** How far down every row sits while the "lands above" case runs: a page above pushes them all down. */
+let landing = 0;
+
+/** A log whose first page holds only the end, and whose page above lands when asked. */
+function Landing() {
+  const [history, setHistory] = useState<History>({ ...HELD_WHOLE, more: true });
+  return (
+    <Transcript
+      act={() => undefined}
+      asks={[]}
+      details={false}
+      dismiss={() => undefined}
+      empty=""
+      history={history}
+      loadEarlier={() => {
+        landing = 300;
+        setHistory({ ...HELD_WHOLE, above: 900, lines: 1_000 });
+      }}
+      loading={false}
+      project="/p"
+      resend={() => undefined}
+      sends={0}
+      sent={[]}
+      session={SESSION}
+      state={initial(ENTRIES)}
+    />
+  );
+}
 
 /** The workspace's sessions: Lead's omp answers `agent://75372`. */
 beforeEach(() => {
@@ -60,7 +90,11 @@ const ENTRIES: TranscriptEntry[] = [
   entry({ at: AT + 90_000, role: "assistant", text: "Approved." }),
 ];
 
-async function renderTranscript(entries: TranscriptEntry[] = ENTRIES): Promise<HTMLElement> {
+async function renderTranscript(
+  entries: TranscriptEntry[] = ENTRIES,
+  history: History = HELD_WHOLE,
+  loadEarlier: () => void = () => undefined,
+): Promise<HTMLElement> {
   const root = createRootRoute();
   const page = createRoute({
     component: () => (
@@ -70,6 +104,8 @@ async function renderTranscript(entries: TranscriptEntry[] = ENTRIES): Promise<H
         asks={[]}
         details={false}
         dismiss={() => undefined}
+        history={history}
+        loadEarlier={loadEarlier}
         loading={false}
         empty="Write below to start the conversation."
         project="/p"
@@ -148,6 +184,8 @@ function Details() {
         asks={[]}
         details={details}
         dismiss={() => undefined}
+        history={HELD_WHOLE}
+        loadEarlier={() => undefined}
         loading={false}
         empty=""
         project="/p"
@@ -159,6 +197,83 @@ function Details() {
     </>
   );
 }
+
+describe("a log that holds only the latest part of the conversation", () => {
+  it("offers the page above, and reads it when asked", async () => {
+    const loadEarlier = vi.fn();
+    await renderTranscript(
+      ENTRIES,
+      { ...HELD_WHOLE, above: 900, lines: 1_000, more: true },
+      loadEarlier,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    expect(loadEarlier).toHaveBeenCalledOnce();
+  });
+
+  it("is no empty conversation while a page above it may hold messages", async () => {
+    await renderTranscript([], { ...HELD_WHOLE, above: 900, lines: 1_000, more: true });
+    expect(screen.queryByText("No messages yet")).toBeNull();
+    expect(screen.getByRole("button", { name: "Load earlier messages" })).toBeTruthy();
+  });
+
+  it("says it was read again when the session file changed under it, and why the page above did not load", async () => {
+    await renderTranscript(ENTRIES, {
+      ...HELD_WHOLE,
+      dropped: "entry e2 is no longer before byte 20",
+      error: "overlordd is down",
+      more: true,
+    });
+    expect(
+      screen.getByText(
+        "The session file changed, so the conversation was read again from its latest messages.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Earlier messages didn't load: overlordd is down")).toBeTruthy();
+  });
+
+  it("says it was read again when the session file changed, even with nothing left to ask for", async () => {
+    await renderTranscript(ENTRIES, {
+      ...HELD_WHOLE,
+      dropped: "the file shrank below the cursor (2 < 20)",
+    });
+    expect(screen.getByText(/The session file changed/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load earlier messages" })).toBeNull();
+  });
+
+  it("draws nothing above a conversation it holds whole", async () => {
+    await renderTranscript();
+    expect(screen.queryByRole("button", { name: "Load earlier messages" })).toBeNull();
+  });
+
+  it("keeps the row the reader was looking at where it was when a page lands above", async () => {
+    // The page above is 300 px of rows: every row moves down by that much, and the log takes it out of its scroll.
+    landing = 0;
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      const key = (this as HTMLElement).dataset["navKey"];
+      return new DOMRect(0, key === undefined ? 0 : 100 + landing, 0, key === undefined ? 0 : 40);
+    });
+    const root = createRootRoute();
+    const page = createRoute({ component: Landing, getParentRoute: () => root, path: "/" });
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <RouterProvider
+          router={createRouter({
+            history: createMemoryHistory({ initialEntries: ["/"] }),
+            routeTree: root.addChildren([page]),
+          })}
+        />
+      </QueryClientProvider>,
+    );
+    const log = await screen.findByRole("log");
+    await userEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    expect(log.scrollTop).toBe(300);
+    rect.mockRestore();
+  });
+});
 
 describe("a session's IRC lines", () => {
   it("name both ends by session, and a recipient's pid by the session that holds it, never `me` or a number", async () => {

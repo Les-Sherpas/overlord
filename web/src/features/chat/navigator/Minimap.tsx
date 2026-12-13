@@ -1,5 +1,10 @@
 import type { NavKind, NavLine, NavMark } from "@overlord/core/chat/navigator/entries";
-import type { LogLayout } from "@overlord/core/chat/navigator/layout";
+import {
+  ALL_HELD,
+  type HeldSpan,
+  heightAbove,
+  type LogLayout,
+} from "@overlord/core/chat/navigator/layout";
 import type { MinimapLook } from "@overlord/core/reading/reading";
 import { cn } from "cn";
 import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
@@ -28,8 +33,9 @@ const ORDER: readonly NavKind[] = [
 ];
 
 /**
- * The pixels per log pixel the minimap draws at, for a column `column` high: the whole conversation over the whole
- * column, a short one stretched as a long one is squeezed, so the map always reaches the bottom of the chat.
+ * The pixels per log pixel the minimap draws at, for a column `column` high and a conversation `height` log pixels tall
+ * (its rows, and the part above them not loaded): the whole conversation over the whole column, a short one stretched as
+ * a long one is squeezed, so the map always reaches the bottom of the chat.
  */
 export function scaleOf(column: number, height: number): number {
   return height <= 0 ? 0 : column / height;
@@ -133,9 +139,12 @@ export function Minimap({
   look = "code",
   className,
   width,
+  held = ALL_HELD,
 }: {
   readonly log: HTMLElement | null;
   readonly layout: LogLayout;
+  /** Where the log's rows sit in the whole conversation: the part above them is drawn as not loaded. */
+  readonly held?: HeldSpan | undefined;
   readonly marks: readonly NavMark[];
   readonly sections: readonly NavLine[];
   /** Each section's title, by section index. */
@@ -155,7 +164,9 @@ export function Minimap({
   const [hover, setHover] = useState<{ y: number; title: string } | null>(null);
   const drag = useRef<number | null>(null);
   const palette = useColours();
-  const scale = scaleOf(column, layout.height);
+  const unloaded = heightAbove(layout.height, held);
+  const scale = scaleOf(column, layout.height + unloaded);
+  const offset = unloaded * scale;
 
   useEffect(() => {
     const el = box.current;
@@ -194,19 +205,20 @@ export function Minimap({
       column,
       g,
       marks: drawn,
+      offset,
       palette,
       ratio,
       scale,
       width,
     });
-  }, [marks, boxes, column, scale, palette, look, width]);
+  }, [marks, boxes, column, scale, offset, palette, look, width]);
 
   const view = layout.view * scale;
-  const top = scrollTop * scale;
+  const top = offset + scrollTop * scale;
   const max = Math.max(0, layout.height - layout.view);
   const to = (y: number) => {
     if (log !== null && scale > 0) {
-      log.scrollTop = withinLog(y / scale, max);
+      log.scrollTop = withinLog((y - offset) / scale, max);
     }
   };
   const tops = sections.map((s) => boxes.get(s.key)?.top ?? 0);
@@ -226,7 +238,7 @@ export function Minimap({
     if (drag.current !== null) {
       to(y - drag.current);
     }
-    const i = sectionAt(tops, y, scale);
+    const i = sectionAt(tops, y - offset, scale);
     setHover(i < 0 ? null : { title: titles[i] ?? "", y });
   };
   const key = (event: KeyboardEvent) => {
@@ -260,6 +272,15 @@ export function Minimap({
       <div aria-hidden="true" className="absolute inset-0">
         <canvas ref={canvas} style={{ height: column, width }} />
       </div>
+      {offset > 0 ? (
+        // The part of the conversation the log has not loaded: an empty band, the marks below it.
+        <div
+          aria-hidden="true"
+          className="absolute inset-x-0 top-0 rounded-[3px] bg-muted/50"
+          data-unloaded=""
+          style={{ height: offset }}
+        />
+      ) : null}
       <div
         aria-label="Conversation minimap"
         aria-orientation="vertical"

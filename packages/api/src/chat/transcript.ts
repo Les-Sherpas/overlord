@@ -4,12 +4,23 @@ import { FRAME_EVENTS, parseFrame, type SessionEventFrame } from "../events";
 import type { EventStream } from "../platform";
 import { openEventStream } from "../stream";
 
+/** Which part of the conversation a read asks for: its latest page without either. */
+export type TranscriptRange = { readonly after?: string } | { readonly before: string };
+
 /**
- * The session's conversation as recorded so far (`GET /transcript`); null when none is recorded yet (`404`), which is an
- * empty conversation, not a failure. Rejects with the error body when the read fails.
+ * The session's conversation as recorded so far (`GET /transcript`): its latest page, what came `after` a cursor, or the
+ * page above a page's `before`. Null when none is recorded yet (`404`), which is an empty conversation, not a failure.
+ * Rejects with the error body when the read fails.
  */
-export async function readTranscript(session: string, project: string): Promise<Transcript | null> {
-  const read = await getApiSessionsByIdTranscript({ path: { id: session }, query: { project } });
+export async function readTranscript(
+  session: string,
+  project: string,
+  range: TranscriptRange = {},
+): Promise<Transcript | null> {
+  const read = await getApiSessionsByIdTranscript({
+    path: { id: session },
+    query: { project, ...range },
+  });
   if (read.response?.status === 404) {
     return null;
   }

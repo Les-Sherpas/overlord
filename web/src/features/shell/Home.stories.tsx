@@ -151,6 +151,9 @@ const meta = {
       },
       "GET /api/sessions/Lead/transcript": {
         entries: ENTRIES,
+        above: 0,
+        before: null,
+        lines: 0,
         next: "0",
         reset: null,
         session: "/sessions/lead.jsonl",

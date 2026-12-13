@@ -55,6 +55,9 @@ beforeEach(() => {
     }),
     "GET /api/sessions/:id/transcript": () => ({
       entries,
+      above: 0,
+      before: null,
+      lines: 0,
       next: "0",
       reset: null,
       session: "/sessions/ann.jsonl",

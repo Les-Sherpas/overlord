@@ -1,5 +1,6 @@
 import type { TranscriptEntry } from "@overlord/api/events";
 import { initial } from "@overlord/core/chat/fold";
+import { HELD_WHOLE } from "@overlord/core/chat/useSessionEvents";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useEffect, useState } from "react";
 import { expect, fn, userEvent, waitFor } from "storybook/test";
@@ -83,6 +84,8 @@ const meta = {
     details: false,
     dismiss: fn(),
     empty: "Write below to start the conversation.",
+    history: HELD_WHOLE,
+    loadEarlier: fn(),
     loading: false,
     project: "/test/workspace",
     resend: fn(),
@@ -110,6 +113,28 @@ export const Loading: Story = { args: { loading: true, state: initial([]) } };
 
 /** Each session turn starts at the column's edge, its start time at the end of its first line. */
 export const Turns: Story = {};
+
+/** A long session's latest page: the way to the page above at the top of the log. */
+export const EarlierAbove: Story = {
+  args: { history: { ...HELD_WHOLE, above: 9_400, lines: 10_000, more: true } },
+  play: async ({ args, canvas }) => {
+    await userEvent.click(await canvas.findByRole("button", { name: "Load earlier messages" }));
+    await expect(args.loadEarlier).toHaveBeenCalledOnce();
+  },
+};
+
+/** The session file was rewritten under the cursor: the log says it was read again from its latest messages. */
+export const ReadAgain: Story = {
+  args: {
+    history: {
+      ...HELD_WHOLE,
+      above: 9_400,
+      dropped: "entry e9 is no longer before byte 51",
+      lines: 10_000,
+      more: true,
+    },
+  },
+};
 
 /** Overlordd's notice over IRC after the user's exchange: a message from overlord, beside their own but never drawn as their. */
 export const NoticeFromOverlord: Story = {

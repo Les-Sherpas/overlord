@@ -448,6 +448,9 @@ export const CitingANote: Story = {
       "GET /api/sessions/Lead/thinking": { current: "low", levels: ["off", "low"], model: null },
       "GET /api/sessions/Lead/transcript": {
         entries: [],
+        above: 0,
+        before: null,
+        lines: 0,
         next: "0",
         reset: null,
         session: "/sessions/lead.jsonl",

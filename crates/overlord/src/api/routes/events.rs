@@ -10,7 +10,7 @@ use crate::api::auth::sessions::live_session;
 use crate::api::events::{Alive, EventsOptions, events_from, open_events};
 use crate::api::session_tree::live_branch;
 use crate::api::transcript::{
-    EntryCursor, Transcript, decode_cursor, read_transcript_file, transcript_of,
+    EntryCursor, Transcript, decode_cursor, read_transcript_file, transcript_before, transcript_of,
 };
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -30,6 +30,9 @@ const EVENTS_AFTER: &str =
     "after is neither a transcript cursor nor an event id this API handed out";
 /// TS `TranscriptQuery`'s refinement of `after`.
 const TRANSCRIPT_AFTER: &str = "after is not a cursor this API handed out";
+/// `before`'s refinement: a transcript's `before`, never with `after`.
+const TRANSCRIPT_BEFORE: &str = "before is not a cursor this API handed out";
+const TRANSCRIPT_BOTH: &str = "before and after cannot be given together";
 
 pub fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
@@ -37,7 +40,8 @@ pub fn router() -> OpenApiRouter<Shared> {
         .routes(read().on(routes!(session_events)))
 }
 
-/// A transcript read's query: the session's workspace when the name is not enough, and the cursor to read after.
+/// A transcript read's query: the session's workspace when the name is not enough, and the cursor to read after, or
+/// the `before` of a page whose page above to read.
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 struct TranscriptQuery {
@@ -46,6 +50,8 @@ struct TranscriptQuery {
     project: Option<String>,
     #[param(nullable = false)]
     after: Option<String>,
+    #[param(nullable = false)]
+    before: Option<String>,
 }
 
 /// An event stream's query: the session's workspace, and where it starts.
@@ -61,10 +67,14 @@ struct EventsQuery {
 
 /// A zod refinement that failed: at the query's `after`, or at the root (a bare header value).
 fn refused_after(message: &str, at_query: bool) -> ApiError {
-    ApiError::Invalid(if at_query {
-        format!("✖ {message}\n  → at after")
-    } else {
-        format!("✖ {message}")
+    refused_at(message, at_query.then_some("after"))
+}
+
+/// A zod refinement that failed, at the query's `field` or at the root.
+fn refused_at(message: &str, field: Option<&str>) -> ApiError {
+    ApiError::Invalid(match field {
+        Some(field) => format!("✖ {message}\n  → at {field}"),
+        None => format!("✖ {message}"),
     })
 }
 
@@ -172,14 +182,14 @@ pub(crate) async fn transcript_source(
     Ok((rec, session, internal))
 }
 
-/// The session's transcript after `after` ([`transcript_source`]).
+/// The session's transcript after `after`, or the page above `before` ([`transcript_source`]).
 #[utoipa::path(
     get,
     path = "/sessions/{id}/transcript",
     tag = "reads",
     params(("id" = String, Path), TranscriptQuery),
     responses(
-        (status = 200, description = "The session's transcript after the given cursor", body = crate::api::transcript::Transcript),
+        (status = 200, description = "The session's transcript after the given cursor, its latest page without one, or the page above `before`", body = crate::api::transcript::Transcript),
         (status = 400, description = "The query does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 404, description = "No such session, or no session recorded for it", body = schema::Error)
@@ -187,7 +197,11 @@ pub(crate) async fn transcript_source(
 )]
 async fn session_transcript(
     call: Call,
-    Query(TranscriptQuery { project, after }): Query<TranscriptQuery>,
+    Query(TranscriptQuery {
+        project,
+        after,
+        before,
+    }): Query<TranscriptQuery>,
     Path(name): Path<String>,
 ) -> Result<Reply, ApiError> {
     let after = match after.as_deref() {
@@ -196,6 +210,26 @@ async fn session_transcript(
         }
         None => None,
     };
+    let before = match before.as_deref() {
+        Some(text) => Some(
+            decode_cursor(text)
+                .filter(|c| c.held == 0)
+                .ok_or_else(|| refused_at(TRANSCRIPT_BEFORE, Some("before")))?,
+        ),
+        None => None,
+    };
+    if let Some(before) = before {
+        if after.is_some() {
+            return Err(refused_at(TRANSCRIPT_BOTH, None));
+        }
+        let (_, session, internal) =
+            transcript_source(&call.deps, &name, project.as_deref()).await?;
+        let page =
+            tokio::task::spawn_blocking(move || transcript_before(&session, &before, internal))
+                .await
+                .map_err(Error::internal)?;
+        return ok(page);
+    }
     ok(read_transcript(&call.deps, &name, project.as_deref(), after.as_ref()).await?)
 }
 

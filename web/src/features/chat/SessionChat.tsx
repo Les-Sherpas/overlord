@@ -264,6 +264,8 @@ export function SessionChat({
                 : `Its work comes from the ${word(words, "main-session")}; a message you write below goes straight to ${session}.`
           }
           dismiss={dismiss}
+          history={chat.history}
+          loadEarlier={chat.loadEarlier}
           loading={!chat.loaded}
           project={project}
           resend={resend}

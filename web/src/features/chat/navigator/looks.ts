@@ -42,6 +42,8 @@ type Scene = {
   readonly width: number;
   readonly column: number;
   readonly scale: number;
+  /** Map pixels above the first row the log holds: the part of the conversation not loaded. */
+  readonly offset: number;
   /** Device pixels per CSS pixel: marks are snapped to this grid. */
   readonly ratio: number;
   /** The marks in the order they are drawn: a problem or an ask last, never hidden under an update. */
@@ -78,7 +80,7 @@ function each(scene: Scene, draw: (mark: NavMark, y: number, h: number) => void)
   for (const mark of scene.marks) {
     const at = scene.boxes.get(mark.key);
     if (at !== undefined) {
-      draw(mark, at.top * scene.scale, at.height * scene.scale);
+      draw(mark, scene.offset + at.top * scene.scale, at.height * scene.scale);
     }
   }
 }

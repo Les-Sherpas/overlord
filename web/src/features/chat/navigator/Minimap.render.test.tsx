@@ -72,6 +72,44 @@ describe("the minimap's slider", () => {
     expect(slider().style.top).toBe(`${MAX / 2 / 10}px`);
   });
 
+  it("draws the log's rows under the part of the conversation it has not loaded, the box as tall as it shows of the whole", () => {
+    // The log holds the last half of the session file's lines: the conversation is twice its height.
+    const { container } = minimap(logAt(), { held: { above: 500, lines: 1_000 }, scrollTop: MAX });
+    expect(slider().style.height).toBe(`${VIEW / 20}px`);
+    expect(slider().style.top).toBe(`${COLUMN / 2 + MAX / 20}px`);
+    const unloaded = container.querySelector<HTMLElement>("[data-unloaded]");
+    expect(unloaded?.style.height).toBe(`${COLUMN / 2}px`);
+  });
+
+  it("keeps the box's size when the log holds less of the same conversation", () => {
+    // The same 1000-line session, read again as a page half as long: the box stays the share of the whole it shows.
+    const half: LogLayout = {
+      ...layout,
+      boxes: new Map([...layout.boxes].slice(outline.marks.length / 2)),
+      height: HEIGHT / 2,
+    };
+    const whole = minimap(logAt(), { held: { above: 500, lines: 1_000 } });
+    const tall = slider().style.height;
+    whole.unmount();
+    minimap(logAt(), { held: { above: 750, lines: 1_000 }, layout: half });
+    expect(slider().style.height).toBe(tall);
+  });
+
+  it("scrolls to the log's first row when the band above it is pressed", () => {
+    const log = logAt(MAX);
+    const { container } = minimap(log, { held: { above: 500, lines: 1_000 }, scrollTop: MAX });
+    Object.defineProperty(container.firstElementChild, "setPointerCapture", {
+      configurable: true,
+      value: vi.fn(),
+    });
+    fireEvent.pointerDown(container.firstElementChild as Element, {
+      button: 0,
+      clientY: 5,
+      pointerId: 1,
+    });
+    expect(log.scrollTop).toBe(0);
+  });
+
   it("names only the percentage above the first section", () => {
     minimap(logAt(), { current: -1 });
     expect(slider().getAttribute("aria-valuetext")).toBe("0%");
