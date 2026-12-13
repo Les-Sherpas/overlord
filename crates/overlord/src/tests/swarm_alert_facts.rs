@@ -191,6 +191,27 @@ fn a_ticket_with_no_slug_is_named_by_its_title_and_a_session_less_one_by_the_voc
 /// A target with no schedule at all reads on its own: a run that never happens is not a run that failed, and the two
 /// alerts are separate episodes.
 #[test]
+fn a_schedule_that_fires_nothing_is_its_own_alert_beside_the_failed_runs() {
+    let facts = AlertFacts {
+        backup_schedule: Some(BackupScheduleFact {
+            cause: "workspace-unset".to_owned(),
+            why: "backup.workspace is unset, so overlordd seeds no hourly backup schedule"
+                .to_owned(),
+        }),
+        ..AlertFacts::default()
+    };
+    let found = alerts(&facts, &Vocabulary::default());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].key, "backup-schedule:workspace-unset");
+    assert_eq!(found[0].kind, AlertKind::Backup);
+    assert_eq!(found[0].notice, MainNotice::Notice);
+    assert_eq!(
+        alert_line(&found[0]),
+        "⚠ off-host backup not scheduled · backup.workspace is unset, so overlordd seeds no hourly backup schedule"
+    );
+}
+
+#[test]
 fn an_alert_reads_as_one_line_and_what_changed_has_its_word() {
     let alert = |why: &str| Alert {
         key: "k".to_owned(),

@@ -956,6 +956,120 @@ fn adds_no_row_without_the_workspace() {
 /// A configured target with no `backup.workspace`: the migrated host's own state, and the state no failed run reports
 /// (no run happens at all).
 #[test]
+fn a_target_with_no_workspace_named_is_a_problem_naming_the_setting() {
+    let w = BackupWorld::new();
+    let problem = crate::backup::schedule::backup_schedule_problem(&w.db, &w.env, KEY)
+        .unwrap()
+        .expect("a target with nothing scheduled");
+    assert_eq!(problem.cause, BackupScheduleCause::WorkspaceUnset);
+    assert!(
+        problem.why.contains("backup.workspace is unset")
+            && problem.why.contains("overlord config set backup.workspace"),
+        "{}",
+        problem.why
+    );
+}
+
+#[test]
+fn a_named_workspace_with_no_row_is_a_problem_whose_fix_is_a_restart() {
+    let w = BackupWorld::new();
+    let env = w.env.clone();
+    DaemonFile::of(&env).write("backup.workspace", KEY).unwrap();
+    let problem = crate::backup::schedule::backup_schedule_problem(&w.db, &env, KEY)
+        .unwrap()
+        .expect("a named workspace with no row");
+    assert_eq!(problem.cause, BackupScheduleCause::NoRow);
+    assert!(
+        problem
+            .why
+            .contains("overlordd seeds no hourly backup schedule"),
+        "{}",
+        problem.why
+    );
+}
+
+#[test]
+fn a_disabled_row_is_a_problem_naming_the_cron_enable_command() {
+    let w = BackupWorld::new();
+    let env = w.env.clone();
+    DaemonFile::of(&env).write("backup.workspace", KEY).unwrap();
+    assert_eq!(
+        crate::backup::schedule::ensure_backup_schedule(&w.db, &env, T0).unwrap(),
+        "added"
+    );
+    assert_eq!(
+        crate::backup::schedule::backup_schedule_problem(&w.db, &env, KEY).unwrap(),
+        None,
+        "an enabled row on a configured target is no problem"
+    );
+    crate::cron::index::set_enabled(&w.db, KEY, "backup", false, T0 + 60.0).unwrap();
+    let problem = crate::backup::schedule::backup_schedule_problem(&w.db, &env, KEY)
+        .unwrap()
+        .expect("a switched-off row");
+    assert_eq!(problem.cause, BackupScheduleCause::Off);
+    assert_eq!(
+        problem.why,
+        format!(
+            "the hourly backup schedule is switched off: overlord cron enable --project {KEY} --name backup"
+        )
+    );
+}
+
+/// The setting the whole alert hangs on: a host that backs nothing up is its own choice, and its alerts say nothing.
+#[test]
+fn no_configured_target_is_never_a_problem() {
+    let w = BackupWorld::new();
+    let env = w.env.clone().without("OVERLORD_BACKUP_TARGET");
+    assert_eq!(
+        crate::backup::schedule::backup_schedule_problem(&w.db, &env, KEY).unwrap(),
+        None
+    );
+}
+
+/// One host, one schedule: only the workspace the row fires in carries the alert, so the other's is not told twice.
+#[test]
+fn only_the_workspace_the_schedule_is_about_reads_a_problem() {
+    let w = BackupWorld::new();
+    let env = w.env.clone();
+    init_workspace(
+        &w.db,
+        "/other",
+        "Other",
+        T0 + 1.0,
+        &WorkspaceFields::default(),
+    )
+    .unwrap();
+    DaemonFile::of(&env)
+        .write("backup.workspace", "/other")
+        .unwrap();
+    assert_eq!(
+        crate::backup::schedule::backup_schedule_problem(&w.db, &env, KEY).unwrap(),
+        None,
+        "backup.workspace names /other: KEY is not the workspace the schedule is about"
+    );
+    let problem = crate::backup::schedule::backup_schedule_problem(&w.db, &env, "/other")
+        .unwrap()
+        .expect("/other is named, and no row stands yet");
+    assert_eq!(problem.cause, BackupScheduleCause::NoRow);
+    assert_eq!(
+        crate::backup::schedule::ensure_backup_schedule(&w.db, &env, T0).unwrap(),
+        "added"
+    );
+    crate::cron::index::set_enabled(&w.db, "/other", "backup", false, T0 + 60.0).unwrap();
+    assert_eq!(
+        crate::backup::schedule::backup_schedule_problem(&w.db, &env, KEY).unwrap(),
+        None,
+        "the row stands in /other: it alone carries the alert"
+    );
+    assert_eq!(
+        crate::backup::schedule::backup_schedule_problem(&w.db, &env, "/other")
+            .unwrap()
+            .map(|p| p.cause),
+        Some(BackupScheduleCause::Off)
+    );
+}
+
+#[test]
 fn the_handler_runs_the_backup_the_row_fires_and_returns_its_result() {
     let w = BackupWorld::new();
     let deps = job_deps(&w);
