@@ -30,6 +30,7 @@ use crate::config::stored::{
     NUDGE_WINDOW_MINUTES, NUDGE_WINDOW_SETTING,
 };
 use crate::merge::ci::slot_ci;
+use crate::merge::slots::ready_held_by_policy;
 use crate::rpc::Backend;
 use crate::rpc::busy::{SessionState, session_state};
 use crate::rpc::live::live_sessions;
@@ -283,6 +284,8 @@ struct Row {
     main_wait_ts: Option<f64>,
     m_state: Option<String>,
     m_note: Option<String>,
+    /// The newest live slot's number (`ready` or `called`), the one [`crate::merge::slots::ready_held_by_policy`] reads.
+    m_slot_no: Option<i64>,
     ready_sha: Option<String>,
     ready_ts: Option<f64>,
     merged: Merged,
@@ -326,6 +329,9 @@ struct Reading<'a> {
     live: Option<LiveState>,
     activity: Option<f64>,
     pushes: &'a [PushRow],
+    /// The workspace's ready slots whose call `merge.auto-merge` holds by policy: held by design, never a stall. Read
+    /// once per pass from the same place a call reads it (`merge::slots::ready_held_by_policy`).
+    held: &'a BTreeSet<i64>,
 }
 
 /// The facts both the due rules and the view derive from a row.
@@ -334,6 +340,8 @@ struct Derived {
     last_nudge: Option<f64>,
     ignored: usize,
     ready: Option<Ready>,
+    /// The ready slot's call is held by `merge.auto-merge` (the policy, not a stall): the stuck rule leaves it be.
+    ready_held_by_policy: bool,
 }
 
 fn latest(ts: &[Option<f64>]) -> Option<f64> {
@@ -375,6 +383,7 @@ fn derive(r: &Row, g: &Reading<'_>) -> Derived {
             }),
             _ => None,
         },
+        ready_held_by_policy: r.m_slot_no.is_some_and(|no| g.held.contains(&no)),
     }
 }
 
@@ -418,6 +427,12 @@ fn nudge_due(r: &Row, d: &Derived, g: &Reading<'_>) -> Option<Due> {
 fn stuck_due(r: &Row, d: &Derived, g: &Reading<'_>) -> Option<Due> {
     // A review takes as long as it takes (reviews are exempt from the supervisor's waits); its verdict is progress.
     if r.reviewing {
+        return None;
+    }
+    // A ready slot `merge.auto-merge` holds by policy (`no`, or `ask` without the user's approval) is blocked by
+    // design: nothing the orchestrator, the session or the user could do now would move it, so it is no stall. The
+    // same rule the call reads decides it, so a stall is reported exactly when a call would be allowed.
+    if d.ready_held_by_policy {
         return None;
     }
     // `ready_ts` is the merge slot's last progress (an event, its order, or a review's verdict): a ticket that moves is
@@ -527,7 +542,7 @@ fn ticket(r: Row, g: &Reading<'_>) -> Ticket {
 fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
     let mut stmt = db.conn().prepare(&format!(
         "WITH q AS (
-           SELECT m.slug, MAX(m.updated_ts) AS updated_ts, m.head_sha, m.state, m.note,
+           SELECT m.slug, MAX(m.updated_ts) AS updated_ts, m.head_sha, m.state, m.note, m.slot_no,
                   MAX(m.ordered_ts, COALESCE((SELECT MAX(e.ts) FROM merge_event e
                     WHERE e.workspace=m.workspace AND e.slot_no=m.slot_no), 0),
                     COALESCE((SELECT MAX(v.closed_ts) FROM review_requests v
@@ -555,7 +570,8 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                         WHERE o.workspace=s.workspace AND o.slug=s.slug
                           AND o.state IN ('ordered','preparing','ready','called','expired')),
                 EXISTS (SELECT 1 FROM review_requests v WHERE v.workspace=s.workspace AND v.slug=s.slug
-                        AND v.state IN ('waiting','assigned'))
+                        AND v.state IN ('waiting','assigned')),
+                q.slot_no
            FROM subjects s LEFT JOIN q ON q.slug = s.slug
           WHERE s.workspace=?1 AND s.session IS NOT NULL AND s.closed_ts IS NULL
           ORDER BY s.created_ts, s.slug"
@@ -576,6 +592,7 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                 m_note: r.get(10)?,
                 ready_sha: r.get(11)?,
                 ready_ts: r.get(12)?,
+                m_slot_no: r.get(17)?,
                 merged: match (r.get::<_, bool>(15)?, r.get::<_, bool>(13)?) {
                     (true, _) => Merged::Every,
                     (false, true) => Merged::Pr,
@@ -699,6 +716,15 @@ pub fn tickets(db: &Db, key: &str, now: f64, observed: &Observed) -> Result<Tick
         r.ci_red = ci_reds.remove(&r.slug);
     }
     let pushes = pushes(db, key, now)?;
+    // The ready slots `merge.auto-merge` holds by policy, read once: the same rule a call refuses on.
+    let mut held: BTreeSet<i64> = BTreeSet::new();
+    for r in &rows {
+        if let Some(no) = r.m_slot_no
+            && ready_held_by_policy(db, key, no)?
+        {
+            held.insert(no);
+        }
+    }
     let mut activity: BTreeMap<String, Option<f64>> = BTreeMap::new();
     let sessions: BTreeSet<&str> = rows.iter().map(|r| r.session.as_str()).collect();
     for session in sessions {
@@ -720,6 +746,7 @@ pub fn tickets(db: &Db, key: &str, now: f64, observed: &Observed) -> Result<Tick
                 live: observed.states.get(&r.session).copied(),
                 activity: activity.get(&r.session).copied().flatten(),
                 pushes: &pushes,
+                held: &held,
             };
             ticket(r, &g)
         })

@@ -491,6 +491,13 @@ fn pushed(fx: &Fixture, kind: &str, mark: &str, ts: f64) {
     );
 }
 
+/// The workspace's `merge.auto-merge`: `yes` lets the orchestrator call a ready slot (the stuck rule then watches it),
+/// `no`/`ask` hold it by policy (never a stall).
+fn auto_merge(fx: &Fixture, mode: &str) {
+    crate::store::stored::store_value(&fx.db.lock().unwrap(), KEY, "merge.auto-merge", mode, t0())
+        .unwrap();
+}
+
 fn request(fx: &Fixture, sha: &str, at: f64, note: &str) {
     exec(
         fx,
@@ -829,6 +836,7 @@ fn holds_one_nudge_per_session_per_window_and_escalates_after_two_ignored_ones_u
 fn tells_the_main_of_a_ready_only_once_it_made_no_progress_for_the_stuck_window_once_per_ready() {
     let fx = Fixture::new();
     let t0 = t0();
+    auto_merge(&fx, "yes");
     request(&fx, "abc1234", t0, "");
     assert!(ticket_a(&fx, t0 + STUCK - 1.0, None).due.is_empty());
     let due = ticket_a(&fx, t0 + STUCK, None).due;
@@ -851,12 +859,39 @@ fn tells_the_main_of_a_ready_only_once_it_made_no_progress_for_the_stuck_window_
     assert!(marks[0].starts_with("a@def5678@"), "{marks:?}");
 }
 
+/// A ready slot `merge.auto-merge` holds by policy is blocked by design, never a stall: `no` holds any slot, `ask` one
+/// the user has not approved. The same slot under `yes`, or one `ask` the user approved, is watched and stuck.
+#[test]
+fn a_ready_slot_held_by_auto_merge_policy_is_never_stuck() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    request(&fx, "abc1234", t0, "");
+    for mode in ["no", "ask"] {
+        auto_merge(&fx, mode);
+        assert!(
+            ticket_a(&fx, t0 + STUCK, None).due.is_empty(),
+            "auto-merge {mode} holds the slot: no stuck"
+        );
+    }
+    // `ask` with the user's approval on this head: the call is allowed, so the stuck rule watches it again.
+    exec(
+        &fx,
+        "INSERT INTO merge_event (workspace, slot_no, ts, kind, detail) VALUES (?, 1, ?, 'approved', 'abc1234')",
+        &[&KEY, &t0],
+    );
+    assert_eq!(kinds(&ticket_a(&fx, t0 + STUCK, None)), ["stuck"]);
+    // `yes` calls any ready slot: stuck past the window.
+    auto_merge(&fx, "yes");
+    assert_eq!(kinds(&ticket_a(&fx, t0 + STUCK, None)), ["stuck"]);
+}
+
 /// Reviews are exempt from the supervisor's waits: a ready slot is never stuck while its review is queued or under way,
 /// however long it takes, and the verdict is progress the stuck window counts from.
 #[test]
 fn a_ready_is_never_stuck_while_its_review_runs_and_its_verdict_restarts_the_window() {
     let fx = Fixture::new();
     let t0 = t0();
+    auto_merge(&fx, "yes");
     request(&fx, "abc1234", t0, "");
     let review = |state: &str, closed: Option<f64>| {
         exec(
@@ -890,6 +925,7 @@ fn a_ready_is_never_stuck_while_its_review_runs_and_its_verdict_restarts_the_win
 async fn stays_quiet_on_a_ticket_that_progresses_and_names_what_holds_a_ticket_that_stopped() {
     let fx = Fixture::new();
     let t0 = t0();
+    auto_merge(&fx, "yes");
     request(&fx, "abc1234", t0, "review: pending (Rev)");
     // A rewrite of the row is no progress. A call or a review asked is.
     let progress = |ts: f64, kind: &str| {
@@ -1253,6 +1289,7 @@ async fn sends_nothing_before_it_is_due_sends_and_records_it_once_due_then_not_a
 async fn tells_the_main_of_one_ticket_by_its_id_then_its_slug() {
     let fx = Fixture::new();
     let t0 = t0();
+    auto_merge(&fx, "yes");
     exec(
         &fx,
         "INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts) VALUES (?, 'a', 'o/r', 9, 'open', 'branch', 0)",
@@ -1301,6 +1338,7 @@ async fn a_push_sent_but_not_recorded_goes_out_again() {
         let fx = Fixture::new();
         let t0 = t0();
         let now = if tell {
+            auto_merge(&fx, "yes");
             exec(
                 &fx,
                 "INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts) VALUES (?, 'a', 'o/r', 9, 'open', 'branch', 0)",
