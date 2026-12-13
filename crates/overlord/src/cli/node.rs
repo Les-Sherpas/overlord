@@ -301,9 +301,7 @@ async fn move_verb(mut ctx: Ctx) -> Result<Output, Error> {
     };
     let moved = move_session(&deps, &session, &target).await?;
     let db = launches.db.lock().unwrap_or_else(PoisonError::into_inner);
-    if target == Target::Central {
-        set_session_file(&db, &key, &session, Some(&moved.file))?;
-    }
+    record_file(&db, &key, &session, &target, Some(&moved.file))?;
     if let Some(token) = launches
         .tokens
         .lock()
@@ -327,6 +325,23 @@ async fn move_verb(mut ctx: Ctx) -> Result<Output, Error> {
             "restart": moved.restart,
         },
     })))
+}
+
+/// Record the transcript `session` runs on now that it moved: its file here for a session that came back to this
+/// machine, none for one that went to a node, whose file is a path on that machine — as `node spawn` leaves the row.
+/// A row naming the transcript it left would have every reader without a live child (`store::sessions::session_file_of`,
+/// `swarm::fallback`) read a copy that stops being the session's the moment it writes again there.
+fn record_file(
+    db: &Db,
+    key: &str,
+    session: &str,
+    on: &Target,
+    file: Option<&str>,
+) -> Result<(), Error> {
+    match on {
+        Target::Central => set_session_file(db, key, session, file),
+        Target::Node(_) => set_session_file(db, key, session, None),
+    }
 }
 
 /// Refused unless `session` is a live session of `key` other than its main one: the main session drives the workspace
@@ -489,8 +504,8 @@ mod tests {
 
     use std::sync::Mutex;
 
-    use super::{RowLaunches, movable, node_session_spec};
-    use crate::node::r#move::{Launches, Place};
+    use super::{RowLaunches, movable, node_session_spec, record_file};
+    use crate::node::r#move::{Launches, Place, Target};
     use crate::profile::Profile;
     use crate::store::sessions::{NewSession, add_session, node_sessions, retire_node_session};
     use crate::store::tokens::{TokenOwner, retire_session_tokens, token_owner};
@@ -591,6 +606,44 @@ mod tests {
             )
             .unwrap();
         assert_eq!(reserved, 1, "the name is reserved for good");
+    }
+
+    #[test]
+    fn a_moved_session_s_row_names_the_transcript_its_holder_has() {
+        let db = testdb();
+        init_workspace(&db, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
+        add_session(
+            &db,
+            KEY,
+            NewSession {
+                name: "Remote",
+                profile: Some(Profile::Worker),
+                ..NewSession::default()
+            },
+            1.0,
+        )
+        .unwrap();
+        let here = "/agent/sessions/--w--/a.jsonl";
+
+        record_file(&db, KEY, "Remote", &Target::Central, Some(here)).unwrap();
+        assert_eq!(
+            crate::store::sessions::session_file_of(&db, KEY, "Remote").unwrap(),
+            Some(here.to_owned())
+        );
+
+        record_file(
+            &db,
+            KEY,
+            "Remote",
+            &Target::Node(LAPTOP.to_owned()),
+            Some("/node/home/x.jsonl"),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::store::sessions::session_file_of(&db, KEY, "Remote").unwrap(),
+            None,
+            "a node's session file is a path on the node: the row names none, as `node spawn` leaves it"
+        );
     }
 
     #[test]
