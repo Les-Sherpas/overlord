@@ -13,11 +13,11 @@ import { drawLook, type Palette } from "./looks";
 
 /**
  * The minimap's width, in pixels: the narrowest it draws at (an 8 px marker lane and a short body), and the widest it
- * grows to in a wide gutter, a twelfth of the reading column at its default measure (36 em of 16 px), so it stays a thin
- * margin strip beside the text, never a second column.
+ * grows to in a wide gutter, a 115 px body that reads as text at 1x. Never wider than the gutter leaves before the
+ * reading column, so it stays a margin strip beside the text, never a second column.
  */
 export const MINIMAP_MIN = 24;
-export const MINIMAP_MAX = 48;
+export const MINIMAP_MAX = 128;
 /** The pixels a wheel's line counts for, when it counts lines (Firefox) rather than pixels. */
 const WHEEL_LINE = 40;
 
