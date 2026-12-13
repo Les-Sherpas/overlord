@@ -104,15 +104,11 @@ export function forkedText(
   return from.sourceMoved ? `${at} · it changed since` : at;
 }
 
-/** Who wrote a part and who reads it, for its page: `shared · shipped · revision 4`. */
-export function partFacts(
-  part: Pick<PartSummaryV1, "scope" | "owner" | "revision" | "edited">,
-): string {
-  return [
-    part.scope === "shared" ? "shared" : "one role's own",
-    part.owner === "repo" ? (part.edited ? "shipped, edited here" : "shipped") : "made here",
-    `revision ${part.revision}`,
-  ].join(" · ");
+/** Who wrote a shared part and its revision, beside its `shared` badge on its page: `shipped · revision 4`. */
+export function partFacts(part: Pick<PartSummaryV1, "owner" | "revision" | "edited">): string {
+  const by =
+    part.owner === "repo" ? (part.edited ? "shipped, edited here" : "shipped") : "made here";
+  return `${by} · revision ${part.revision}`;
 }
 
 /**

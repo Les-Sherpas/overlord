@@ -336,7 +336,8 @@ export const RolesSharedInPlace: Story = {
 /** A fork of the merge procedure for the worker waits for its confirm. */
 export const RolesForkConfirm: Story = {
   args: { section: "roles" },
-  parameters: { api: { "POST /api/parts/merge/preview": blastOf("merge", "slot-order") } },
+  // A fork copies the text as the worker reads it: no role's prompt changes.
+  parameters: { api: { "POST /api/parts/merge/preview": { ...blastOf("merge", "x"), roles: [] } } },
   play: async () => {
     const roles = await screen.findByRole("list", { name: "Roles" });
     await userEvent.click(within(roles).getByRole("button", { name: /^Worker/u }));

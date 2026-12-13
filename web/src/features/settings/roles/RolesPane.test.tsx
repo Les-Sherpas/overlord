@@ -523,7 +523,7 @@ describe("Settings → Roles", () => {
       "Delegate to omp2 roles",
     ]);
     const page = await pickShared("Merge procedure");
-    expect(within(page).getByText("shared · shipped · revision 0")).toBeTruthy();
+    expect(within(page).getByText("shipped · revision 0")).toBeTruthy();
     expect(within(page).getByText("Used by 4 roles · 6 sessions · 3 rules")).toBeTruthy();
     const worker = page.querySelector('[data-role="worker"]') as HTMLElement;
     expect(within(worker).getByText("reads it 2nd")).toBeTruthy();
@@ -726,7 +726,7 @@ describe("Settings → Roles", () => {
       return answered("house-style");
     };
     const page = await pickShared("House style");
-    expect(within(page).getByText("shared · made here · revision 0")).toBeTruthy();
+    expect(within(page).getByText("made here · revision 0")).toBeTruthy();
     await userEvent.click(within(page).getByRole("button", { name: "Delete the part" }));
     const dialog = await screen.findByRole("dialog", { name: "Delete “House style”?" });
     expect(within(dialog).getByText("No role's prompt changes.")).toBeTruthy();

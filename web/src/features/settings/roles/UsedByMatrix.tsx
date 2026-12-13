@@ -1,12 +1,71 @@
 /**
- * The Shared group's overview: every part by every role, each cell the part's place in that role's stack. Read-only:
- * a part's page or a role's stack changes who reads what, under its confirm.
+ * The Shared group's overview: every part by every role, each cell the part's place in that role's stack, the shared
+ * parts first, then each role's own. Read-only: a part's page or a role's stack changes who reads what, under its
+ * confirm. A shared part's name opens its page; a role's own part opens its role.
  */
 import type { PartSummaryV1, Profile, RoleV1 } from "@overlord/api/client/types.gen";
 import { roleName } from "@overlord/core/prompts/roles";
-import { usedByMatrix } from "@overlord/core/prompts/sharedParts";
-import { Badge } from "@/components/ui/badge";
+import { type UsedByRow, usedByMatrix } from "@overlord/core/prompts/sharedParts";
 import { Button } from "@/components/ui/button";
+
+const HEAD = "px-3 py-2 font-medium text-muted-foreground text-xs";
+
+function Rows({
+  label,
+  rows,
+  columns,
+  onOpen,
+}: {
+  readonly label: string;
+  readonly rows: readonly UsedByRow[];
+  readonly columns: number;
+  readonly onOpen: (part: PartSummaryV1) => void;
+}) {
+  return (
+    <tbody>
+      <tr className="border-b bg-muted/40">
+        <th
+          className={`${HEAD} text-left uppercase tracking-[0.08em]`}
+          colSpan={columns}
+          scope="rowgroup"
+        >
+          {label}
+        </th>
+      </tr>
+      {rows.map(({ part, places }) => (
+        <tr className="border-b last:border-b-0" data-part={part.id} key={part.id}>
+          <th className="px-3 py-1 text-left font-normal" scope="row">
+            <Button className="-ml-2" onClick={() => onOpen(part)} size="xs" variant="link">
+              {part.title}
+            </Button>
+          </th>
+          {places.map((place, i) => (
+            <td
+              className="px-2 py-1 text-center font-mono text-xs tabular-nums"
+              // The columns are the roles, in order: a place's index is its role.
+              // biome-ignore lint/suspicious/noArrayIndexKey: see above
+              key={i}
+            >
+              {place === null ? (
+                <>
+                  <span aria-hidden="true" className="text-subtle-foreground">
+                    ·
+                  </span>
+                  <span className="sr-only">not read</span>
+                </>
+              ) : (
+                place
+              )}
+            </td>
+          ))}
+          <td className="px-3 py-1 text-right font-mono text-xs tabular-nums">
+            {part.usedBy.length}
+          </td>
+        </tr>
+      ))}
+    </tbody>
+  );
+}
 
 export function UsedByMatrix({
   parts,
@@ -23,6 +82,8 @@ export function UsedByMatrix({
     parts,
     roles.map((r) => r.role),
   );
+  const open = (part: PartSummaryV1) =>
+    part.scope === "shared" || part.role === null ? onPart(part.id) : onRole(part.role);
   return (
     <section aria-label="Used by" className="flex min-w-0 flex-1 flex-col gap-3">
       <div className="flex flex-col gap-1">
@@ -37,72 +98,31 @@ export function UsedByMatrix({
           <caption className="sr-only">Each part's place in each role's stack</caption>
           <thead>
             <tr className="border-b">
-              <th
-                className="px-3 py-2 text-left font-medium text-muted-foreground text-xs"
-                scope="col"
-              >
+              <th className={`${HEAD} text-left`} scope="col">
                 Part
               </th>
               {roles.map((r) => (
-                <th className="px-2 py-1 text-center font-medium text-xs" key={r.role} scope="col">
-                  <Button onClick={() => onRole(r.role)} size="xs" variant="ghost">
-                    {roleName(r)}
-                  </Button>
+                <th className={`${HEAD} text-center`} key={r.role} scope="col">
+                  {roleName(r)}
                 </th>
               ))}
-              <th
-                className="px-3 py-2 text-right font-medium text-muted-foreground text-xs"
-                scope="col"
-              >
+              <th className={`${HEAD} text-right`} scope="col">
                 Roles
               </th>
             </tr>
           </thead>
-          <tbody>
-            {rows.map(({ part, places }) => (
-              <tr className="border-b last:border-b-0" data-part={part.id} key={part.id}>
-                <th className="px-3 py-1.5 text-left font-normal" scope="row">
-                  <span className="flex items-center gap-2">
-                    {part.scope === "shared" ? (
-                      <Button
-                        className="-ml-2"
-                        onClick={() => onPart(part.id)}
-                        size="xs"
-                        variant="link"
-                      >
-                        {part.title}
-                      </Button>
-                    ) : (
-                      <span className="text-muted-foreground">{part.title}</span>
-                    )}
-                    {part.scope === "shared" ? <Badge variant="outline">shared</Badge> : null}
-                  </span>
-                </th>
-                {places.map((place, i) => (
-                  <td
-                    className="px-2 py-1.5 text-center font-mono text-xs tabular-nums"
-                    // The columns are the roles, in order: a place's index is its role.
-                    // biome-ignore lint/suspicious/noArrayIndexKey: see above
-                    key={i}
-                  >
-                    {place === null ? (
-                      <>
-                        <span aria-hidden="true" className="text-subtle-foreground">
-                          ·
-                        </span>
-                        <span className="sr-only">not read</span>
-                      </>
-                    ) : (
-                      place
-                    )}
-                  </td>
-                ))}
-                <td className="px-3 py-1.5 text-right font-mono text-xs tabular-nums">
-                  {part.usedBy.length}
-                </td>
-              </tr>
-            ))}
-          </tbody>
+          <Rows
+            columns={roles.length + 2}
+            label="Shared"
+            onOpen={open}
+            rows={rows.filter((r) => r.part.scope === "shared")}
+          />
+          <Rows
+            columns={roles.length + 2}
+            label="A role's own"
+            onOpen={open}
+            rows={rows.filter((r) => r.part.scope === "local")}
+          />
         </table>
       </div>
     </section>

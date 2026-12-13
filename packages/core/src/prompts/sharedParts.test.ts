@@ -83,10 +83,10 @@ describe("what a part says of itself", () => {
   });
 
   it("says who wrote it and its revision", () => {
-    expect(partFacts(part("common"))).toBe("shared · shipped · revision 0");
-    expect(partFacts(part("worker"))).toBe("one role's own · shipped, edited here · revision 3");
+    expect(partFacts(part("common"))).toBe("shipped · revision 0");
+    expect(partFacts(part("worker"))).toBe("shipped, edited here · revision 3");
     expect(partFacts({ ...part("merge"), owner: "workspace", revision: 2 })).toBe(
-      "shared · made here · revision 2",
+      "made here · revision 2",
     );
   });
 

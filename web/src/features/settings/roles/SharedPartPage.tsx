@@ -78,6 +78,7 @@ function ReaderRow({
       <span className="ml-auto flex flex-wrap gap-2">
         {at === undefined ? (
           <Button
+            aria-label={`Include in ${title}`}
             disabled={busy}
             onClick={() =>
               onStart(
@@ -96,12 +97,13 @@ function ReaderRow({
             size="sm"
             variant="outline"
           >
-            Include in {title}
+            Include
           </Button>
         ) : null}
         {at !== undefined && optional ? (
           <>
             <Button
+              aria-label={`Fork for ${title}`}
               disabled={busy}
               onClick={() =>
                 onStart(
@@ -112,9 +114,10 @@ function ReaderRow({
               size="sm"
               variant="outline"
             >
-              Fork for {title}
+              Fork
             </Button>
             <Button
+              aria-label={`Exclude from ${title}`}
               disabled={busy}
               onClick={() =>
                 onStart(
@@ -125,7 +128,7 @@ function ReaderRow({
               size="sm"
               variant="ghost"
             >
-              Exclude from {title}
+              Exclude
             </Button>
           </>
         ) : null}
