@@ -15,22 +15,28 @@
 //!    is the approved one; anything else is refused with an `approval_mismatch` `error` frame and runs nothing. A run
 //!    is single use, a denied request is forgotten: neither ever runs. The command runs in the session's directory
 //!    with no stdin and its output and exit code go back to the session as a notice ([`NodeApprovals::execute`]).
+//! 5. A `sudo` in it asks for the password on the node itself, in the OS's own dialog ([`PasswordPrompt`]: `sudo`'s
+//!    askpass, macOS's dialog through `osascript`); the user types it there. A cancelled prompt is answered to the
+//!    central with a `prompt_cancelled` `error` frame naming the `run`, and its card says so.
 //!
-//! No secret travels: no frame has a field that could carry one (`overlord_node_proto`'s schema test), and the run has
-//! no stdin. A node daemon run as a service has no controlling terminal either, so a `sudo` that wants a password fails
-//! on the node; one started from a terminal's foreground may see `sudo` prompt on that terminal, on the node itself.
-//! A request's script digest is the session's claim, shown as such: only the command's digest is bound.
+//! No secret travels: no frame has a field that could carry one (`overlord_node_proto`'s schema test), the run has no
+//! stdin, and the password goes from the dialog to `sudo`'s pipe only. A node with no [`PasswordPrompt`] (one not on
+//! macOS) runs the command as is: a `sudo` that wants a password fails there, unless the node daemon was started from a
+//! terminal's foreground, where `sudo` prompts on that terminal. A request's script digest is the session's claim,
+//! shown as such: only the command's digest is bound.
 //!
-//! Known limit (decision D12): the node trusts the central's `approve`. A central taken over can approve any request a
-//! node holds; the node still runs only the exact command its own session asked for.
+//! Known limits (decision D12): the node trusts the central's `approve`. A central taken over can approve any request a
+//! node holds; the node still runs only the exact command its own session asked for. A run's askpass lives in a private
+//! directory (0700) of the node user: a process of that same user, the node's sessions included, could still reach it.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use overlord_core::exec::{Call, Exec};
-use overlord_core::{Clock, Error};
+use overlord_core::{Clock, Env, Error};
 use overlord_node_proto::{
     ApprovalBody, ApproveBody, Body, DenyBody, ErrorBody, ErrorCode, FrameId, NodeId, Op, OpBody,
     Sha256,
@@ -154,6 +160,9 @@ pub enum CardState {
     Denied,
     /// The node refused the approval or the run with `approval_mismatch`: it did not run on that answer.
     Refused,
+    /// The node ran it and the user cancelled its password prompt there (`prompt_cancelled`): what needed the password
+    /// did not run.
+    Cancelled,
 }
 
 /// One request as the central holds it.
@@ -270,7 +279,10 @@ impl Approvals {
             let settled = state.cards.iter().position(|card| {
                 matches!(
                     card.state,
-                    CardState::Approved | CardState::Denied | CardState::Refused
+                    CardState::Approved
+                        | CardState::Denied
+                        | CardState::Refused
+                        | CardState::Cancelled
                 )
             });
             match settled {
@@ -382,6 +394,23 @@ impl Approvals {
         }
     }
 
+    /// `node` answered the central's `run` frame `of` with `prompt_cancelled`: the user cancelled the command's password
+    /// prompt on the node. A card the node refused or the user denied keeps that state.
+    pub fn cancelled(&self, node: &NodeId, of: &FrameId) {
+        let mut state = self.state();
+        let Some((owner, request)) = state.frames.get(of).cloned() else {
+            return;
+        };
+        if owner != *node {
+            return;
+        }
+        if let Some(card) = state.card_mut(&owner, &request)
+            && matches!(card.state, CardState::Approving | CardState::Approved)
+        {
+            card.state = CardState::Cancelled;
+        }
+    }
+
     /// `node` was revoked: its requests go with it, none of them ever runs.
     pub fn forget_node(&self, node: &NodeId) {
         let mut state = self.state();
@@ -398,6 +427,7 @@ pub fn card_state_word(state: CardState) -> &'static str {
         CardState::Approved => "approved",
         CardState::Denied => "denied",
         CardState::Refused => "refused",
+        CardState::Cancelled => "cancelled",
     }
 }
 
@@ -539,9 +569,125 @@ struct NodeRequest {
     asked_ts: f64,
 }
 
+/// How an approved command's `sudo` asks for the password on the node: the OS's own dialog, through `sudo`'s askpass.
+///
+/// Each run gets a private directory (0700) under `runs_dir`, removed once it ends, holding [`ASKPASS`] (the program
+/// `SUDO_ASKPASS` names: macOS's dialog through `osascript`, the password printed to `sudo`'s pipe only), a `sudo` that
+/// runs `/usr/bin/sudo -A` with it (first on the run's `PATH`), and the dialog's text. A `sudo` named by its full path
+/// asks through the askpass only when given `-A`, as Homebrew's installer does whenever `SUDO_ASKPASS` is set. When
+/// the user cancels the dialog, the askpass leaves the mark [`CANCELLED`] in the directory, and only then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasswordPrompt {
+    /// Where each run's directory is made.
+    pub runs_dir: PathBuf,
+    /// The node's `PATH`, which the run gets after its own directory.
+    pub path: String,
+}
+
+/// The askpass program in a run's directory.
+pub const ASKPASS: &str = "askpass";
+/// The mark the askpass leaves in a run's directory when the user cancels its dialog.
+pub const CANCELLED: &str = "cancelled";
+/// The most of a command the dialog shows, in characters.
+const PROMPT_COMMAND_CHARS: usize = 300;
+
+const ASKPASS_SCRIPT: &str = r#"#!/bin/sh
+# sudo's askpass for one approved run: macOS's dialog, the password printed to sudo's pipe and nowhere else.
+# A cancel leaves the mark `cancelled` beside this script; any other failure leaves none.
+here=$(dirname "$0")
+exec /usr/bin/osascript \
+  -e 'on run argv' \
+  -e 'try' \
+  -e 'return text returned of (display dialog (item 1 of argv) default answer "" with hidden answer with title "Overlord" with icon caution buttons {"Cancel", "OK"} default button "OK" cancel button "Cancel")' \
+  -e 'on error errText number errNum' \
+  -e 'if errNum is -128 then do shell script ": > " & quoted form of (item 2 of argv)' \
+  -e 'error errText number errNum' \
+  -e 'end try' \
+  -e 'end run' \
+  "$(cat "$here/prompt")" "$here/cancelled"
+"#;
+
+const SUDO_SCRIPT: &str = "#!/bin/sh\nexec /usr/bin/sudo -A \"$@\"\n";
+
+impl PasswordPrompt {
+    /// The node's prompt: on macOS, its dialog, each run's directory under `runs_dir`; elsewhere none, as no OS dialog
+    /// is sure to be there (a server has no screen).
+    pub fn for_node(env: &Env, runs_dir: PathBuf) -> Option<PasswordPrompt> {
+        cfg!(target_os = "macos").then(|| PasswordPrompt {
+            runs_dir,
+            path: env
+                .get("PATH")
+                .filter(|path| !path.is_empty())
+                .unwrap_or("/usr/bin:/bin:/usr/sbin:/sbin")
+                .to_owned(),
+        })
+    }
+
+    /// `run`'s directory, with its askpass, its `sudo` and the dialog's text written.
+    fn prepare(&self, run: &ApprovedRun) -> std::io::Result<PromptedRun> {
+        std::fs::create_dir_all(&self.runs_dir)?;
+        let dir = tempfile::Builder::new()
+            .prefix("run-")
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir_in(&self.runs_dir)?;
+        let mut shown: String = run.command.chars().take(PROMPT_COMMAND_CHARS).collect();
+        if shown.len() < run.command.len() {
+            shown.push('…');
+        }
+        let text = format!(
+            "A command you approved in Overlord (request {}) asks for your password to run on this computer:\n\n{shown}",
+            run.request
+        );
+        write_private(&dir.path().join("prompt"), text.as_bytes(), 0o600)?;
+        write_private(&dir.path().join(ASKPASS), ASKPASS_SCRIPT.as_bytes(), 0o700)?;
+        write_private(&dir.path().join("sudo"), SUDO_SCRIPT.as_bytes(), 0o700)?;
+        Ok(PromptedRun { dir })
+    }
+}
+
+/// Write `bytes` to a new file `path` readable by the node's user alone (`mode`).
+fn write_private(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)?
+        .write_all(bytes)
+}
+
+/// One run's prompt directory ([`PasswordPrompt`]), removed when dropped.
+#[derive(Debug)]
+struct PromptedRun {
+    dir: tempfile::TempDir,
+}
+
+impl PromptedRun {
+    /// `call` asking through this directory's askpass: `SUDO_ASKPASS`, and its `sudo` first on `PATH`.
+    fn apply(&self, call: Call, path: &str) -> std::io::Result<Call> {
+        let dir = self.dir.path().to_str().ok_or_else(|| {
+            std::io::Error::other(format!(
+                "the run's directory {} is not UTF-8",
+                self.dir.path().display()
+            ))
+        })?;
+        Ok(call
+            .env_add("SUDO_ASKPASS", format!("{dir}/{ASKPASS}"))
+            .env_add("PATH", format!("{dir}:{path}")))
+    }
+
+    /// Whether the user cancelled the dialog: the askpass left its mark.
+    fn cancelled(&self) -> bool {
+        self.dir.path().join(CANCELLED).exists()
+    }
+}
+
 /// An approved command, taken off its request, to run once ([`NodeApprovals::execute`]).
 #[derive(Debug)]
 pub struct ApprovedRun {
+    /// The central's `run` frame: what a refusal of the run names.
+    of: FrameId,
     request: String,
     session: String,
     command: String,
@@ -555,6 +701,8 @@ pub struct NodeApprovals {
     uplink: Arc<dyn Outgoing>,
     exec: Arc<dyn Exec>,
     clock: Arc<dyn Clock>,
+    /// How a `sudo` asks for the password; none: it gets no prompt.
+    prompt: Option<PasswordPrompt>,
     requests: Mutex<BTreeMap<String, NodeRequest>>,
 }
 
@@ -564,12 +712,14 @@ impl NodeApprovals {
         uplink: Arc<dyn Outgoing>,
         exec: Arc<dyn Exec>,
         clock: Arc<dyn Clock>,
+        prompt: Option<PasswordPrompt>,
     ) -> NodeApprovals {
         NodeApprovals {
             backend,
             uplink,
             exec,
             clock,
+            prompt,
             requests: Mutex::new(BTreeMap::new()),
         }
     }
@@ -726,6 +876,7 @@ impl NodeApprovals {
                     Some(_) => {
                         let taken = requests.remove(request)?;
                         return Some(ApprovedRun {
+                            of: of.clone(),
                             request: request.to_owned(),
                             session: taken.session,
                             command: taken.command,
@@ -741,13 +892,59 @@ impl NodeApprovals {
         None
     }
 
+    /// Tell the central its `run` frame `of` ended as `code` (`op_failed`, `prompt_cancelled`): a typed answer, whose
+    /// `detail` carries nothing the user typed.
+    fn answer_run(&self, of: &FrameId, code: ErrorCode, detail: String) {
+        tracing::warn!("node: run {}: {}: {detail}", of.0, code.as_str());
+        let body = Body::Error(ErrorBody {
+            code,
+            of: Some(of.clone()),
+            majors: Vec::new(),
+            detail,
+        });
+        if let Err(full) = self.uplink.send(body) {
+            tracing::warn!("node: the answer to run {} is dropped: {full}", of.0);
+        }
+    }
+
     /// Run an approved command in its session's directory, with no stdin and at most [`RUN_FOR`], then tell the
-    /// session how it went: its exit code and the end of its output.
+    /// session how it went: its exit code and the end of its output. With a [`PasswordPrompt`], a `sudo` in it asks
+    /// for the password in the node's own dialog; a cancelled dialog is answered to the central (`prompt_cancelled`)
+    /// and told to the session. A prompt directory that cannot be made runs nothing (`op_failed`).
     pub async fn execute(&self, run: ApprovedRun) {
         let call = Call::new(["/bin/sh", "-c", run.command.as_str()])
             .cwd(&run.cwd)
             .timeout(RUN_FOR);
+        let (call, prompted) = match &self.prompt {
+            None => (call, None),
+            Some(prompt) => {
+                let applied = prompt
+                    .prepare(&run)
+                    .and_then(|prompted| Ok((prompted.apply(call, &prompt.path)?, prompted)));
+                match applied {
+                    Ok((call, prompted)) => (call, Some(prompted)),
+                    Err(e) => {
+                        let why = format!(
+                            "its password prompt could not be set up in {}: {e}",
+                            prompt.runs_dir.display()
+                        );
+                        self.answer_run(&run.of, ErrorCode::OpFailed, why.clone());
+                        self.tell(
+                            &run.session,
+                            &format!(
+                                "Approval {}: the user approved this command, and it did not run: {why}.\n{}",
+                                run.request, run.command
+                            ),
+                        )
+                        .await;
+                        return;
+                    }
+                }
+            }
+        };
         let ran = self.exec.run_async(&call).await;
+        let cancelled = prompted.as_ref().is_some_and(PromptedRun::cancelled);
+        drop(prompted);
         let ended = if ran.timed_out {
             format!("was stopped after {} s", RUN_FOR.as_secs())
         } else {
@@ -757,6 +954,20 @@ impl NodeApprovals {
             "Approval {}: the user approved this command; it ran on this node in {} and {ended}.\n{}",
             run.request, run.cwd, run.command
         );
+        if cancelled {
+            self.answer_run(
+                &run.of,
+                ErrorCode::PromptCancelled,
+                format!(
+                    "the user cancelled the password prompt of request {}: what needed the password did not run",
+                    run.request
+                ),
+            );
+            text.push_str(
+                "\nThe user cancelled its password prompt on this computer: what needed the password did not run. Ask \
+                 again only if the user wants it.",
+            );
+        }
         for (name, stream) in [("stdout", &ran.out), ("stderr", &ran.err)] {
             if !stream.trim().is_empty() {
                 // Fenced, so a line the command printed never reads as one of overlord's.
@@ -769,12 +980,13 @@ impl NodeApprovals {
                 );
             }
         }
-        if let Err(e) = self.backend.notify(&run.session, &text).await {
-            tracing::warn!(
-                "node: tell {} how its run went: {}",
-                run.session,
-                e.message()
-            );
+        self.tell(&run.session, &text).await;
+    }
+
+    /// Tell `session` how its run went; a session gone is only logged.
+    async fn tell(&self, session: &str, text: &str) {
+        if let Err(e) = self.backend.notify(session, text).await {
+            tracing::warn!("node: tell {session} how its run went: {}", e.message());
         }
     }
 }

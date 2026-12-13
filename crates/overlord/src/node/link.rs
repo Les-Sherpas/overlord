@@ -651,10 +651,12 @@ impl Links {
                 }
             }
             Body::Error(error) => {
-                if error.code == ErrorCode::ApprovalMismatch
-                    && let Some(of) = &error.of
-                {
-                    self.approvals.refused(node, of);
+                if let Some(of) = &error.of {
+                    match error.code {
+                        ErrorCode::ApprovalMismatch => self.approvals.refused(node, of),
+                        ErrorCode::PromptCancelled => self.approvals.cancelled(node, of),
+                        _ => {}
+                    }
                 }
                 tracing::warn!(
                     "node {}: refused the central's frame {}: {}: {}",

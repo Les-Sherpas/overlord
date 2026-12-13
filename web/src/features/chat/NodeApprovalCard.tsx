@@ -28,6 +28,7 @@ const BADGE: Readonly<Record<ApprovalTone, "info" | "ok" | "outline" | "warn">> 
 const OUTCOME_ICON: Readonly<Record<ApprovalCardView["state"], LucideIcon>> = {
   approved: CircleCheckIcon,
   approving: LoaderCircleIcon,
+  cancelled: CircleSlashIcon,
   denied: CircleSlashIcon,
   pending: CircleAlertIcon,
   refused: CircleAlertIcon,

@@ -1442,6 +1442,9 @@ pub enum NodeApprovalState {
     Denied,
     /// The node refused it (`approval_mismatch`): nothing ran.
     Refused,
+    /// It ran on the node, and the user cancelled its password prompt there (`prompt_cancelled`): what needed the
+    /// password did not run.
+    Cancelled,
 }
 
 /// A machine change a session on a node asks for: the exact command, run only once the user approves it.

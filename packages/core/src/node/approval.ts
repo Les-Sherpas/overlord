@@ -54,6 +54,7 @@ const STATUS: Readonly<
 > = {
   approved: { tone: "ok", word: "Approved" },
   approving: { tone: "info", word: "Sending" },
+  cancelled: { tone: "neutral", word: "Password cancelled" },
   denied: { tone: "neutral", word: "Denied" },
   pending: { tone: "info", word: "Waiting for you" },
   refused: { tone: "warn", word: "Refused by the node" },
@@ -69,6 +70,8 @@ function outcome(state: NodeApprovalState, node: string): string | null {
       return `Sent to ${node}. It runs this exact command, and only if the command's digest still matches.`;
     case "denied":
       return "Denied. It will not run.";
+    case "cancelled":
+      return `It ran on ${node} and its password prompt there was cancelled: what needed the password did not run.`;
     case "refused":
       return `${node} refused it: the request was not waiting there (it ran, the node restarted) or the command was not the one approved. It did not run on this answer.`;
   }
@@ -84,7 +87,7 @@ export function cardView(approval: NodeApproval): ApprovalCardView {
     key: `${approval.node}/${approval.request}`,
     node: approval.node,
     nodeName: approval.node_name,
-    note: `Runs on ${approval.node_name} with no input from here. Overlord never asks for a password or carries one.`,
+    note: `Runs on ${approval.node_name}. If it needs your password, you type it on ${approval.node_name} itself, never here: Overlord never asks for it or carries it.`,
     open,
     outcome:
       open && approval.run_sent

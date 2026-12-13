@@ -48,6 +48,7 @@ pub(crate) fn view(card: &ApprovalCard) -> schema::NodeApproval {
             CardState::Approved => schema::NodeApprovalState::Approved,
             CardState::Denied => schema::NodeApprovalState::Denied,
             CardState::Refused => schema::NodeApprovalState::Refused,
+            CardState::Cancelled => schema::NodeApprovalState::Cancelled,
         },
     }
 }

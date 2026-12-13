@@ -12,6 +12,7 @@ use overlord_core::state::StateDir;
 use overlord_core::{Clock, Env, Error};
 use overlord_node_proto::Frame;
 
+use super::approval::PasswordPrompt;
 use super::host::{HostProbe, RunningSessions};
 use super::identity::NodeIdentity;
 use super::session::NodeSessions;
@@ -150,6 +151,7 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         Arc::clone(&clock),
     );
     let sender = uplink.sender();
+    let state = StateDir::resolve(&env)?;
     let node = NodeSessions::new(
         Arc::clone(&hosting.rpc),
         home,
@@ -157,7 +159,8 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         Arc::new(sender.clone()),
         Arc::clone(&clock),
         Arc::new(RealExec::new(env.clone())),
-        StateDir::resolve(&env)?.node_snapshots_dir(),
+        state.node_snapshots_dir(),
+        PasswordPrompt::for_node(&env, state.node_approval_runs_dir()),
     );
     let _ = sessions.set(Arc::clone(&node));
     hosting.resume();

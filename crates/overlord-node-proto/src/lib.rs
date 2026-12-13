@@ -382,7 +382,8 @@ pub enum Op {
     /// `git fetch` these refs from the central's remote.
     Fetch { refs: Vec<String> },
     /// Run `command`, approved by the `approve` of `request`; the node runs it only when its SHA-256 is the approved
-    /// one (`approval_mismatch` otherwise).
+    /// one (`approval_mismatch` otherwise). A `sudo` in it asks for the password in the node's own dialog; the user
+    /// cancelling it is answered with `prompt_cancelled`.
     Run { request: String, command: String },
 }
 
@@ -465,7 +466,8 @@ pub struct ErrorBody {
 }
 
 /// Why a frame was refused. Closed: a receiver refuses a code it does not know. A code is added only where its
-/// receiver is sure to know it (decision D18): `op_failed` answers an `op`, which only a central that knows it sends.
+/// receiver is sure to know it (decision D18): `op_failed` answers an `op`, which only a central that knows it sends;
+/// `prompt_cancelled` answers an `op` `run`, which no released central sends without knowing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -488,6 +490,9 @@ pub enum ErrorCode {
     /// An `op` the node took could not be carried out (its replica is not on the node, git failed, the node's
     /// outbox filled partway through its artifact); `detail` says which. Nothing of it is to be used.
     OpFailed,
+    /// The user cancelled the node's own password prompt (`sudo`'s askpass) during an approved `run`: what needed the
+    /// password did not run. The password, typed or not, never leaves the node.
+    PromptCancelled,
 }
 
 impl ErrorCode {
@@ -503,6 +508,7 @@ impl ErrorCode {
             ErrorCode::Replay => "replay",
             ErrorCode::Malformed => "malformed",
             ErrorCode::OpFailed => "op_failed",
+            ErrorCode::PromptCancelled => "prompt_cancelled",
         }
     }
 }

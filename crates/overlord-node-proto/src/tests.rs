@@ -227,6 +227,7 @@ fn error_codes_are_the_closed_list_the_contract_names() {
         ErrorCode::Replay,
         ErrorCode::Malformed,
         ErrorCode::OpFailed,
+        ErrorCode::PromptCancelled,
     ]
     .into_iter()
     .map(|c| {

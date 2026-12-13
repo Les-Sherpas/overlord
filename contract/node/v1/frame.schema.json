@@ -816,7 +816,7 @@
           ]
         },
         {
-          "description": "Run `command`, approved by the `approve` of `request`; the node runs it only when its SHA-256 is the approved\none (`approval_mismatch` otherwise).",
+          "description": "Run `command`, approved by the `approve` of `request`; the node runs it only when its SHA-256 is the approved\none (`approval_mismatch` otherwise). A `sudo` in it asks for the password in the node's own dialog; the user\ncancelling it is answered with `prompt_cancelled`.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1251,7 +1251,7 @@
       ]
     },
     "ErrorCode": {
-      "description": "Why a frame was refused. Closed: a receiver refuses a code it does not know. A code is added only where its\nreceiver is sure to know it (decision D18): `op_failed` answers an `op`, which only a central that knows it sends.",
+      "description": "Why a frame was refused. Closed: a receiver refuses a code it does not know. A code is added only where its\nreceiver is sure to know it (decision D18): `op_failed` answers an `op`, which only a central that knows it sends;\n`prompt_cancelled` answers an `op` `run`, which no released central sends without knowing it.",
       "oneOf": [
         {
           "description": "The frame's `v`, or every major of a `hello`, is one this side does not speak.",
@@ -1297,6 +1297,11 @@
           "description": "An `op` the node took could not be carried out (its replica is not on the node, git failed, the node's\noutbox filled partway through its artifact); `detail` says which. Nothing of it is to be used.",
           "type": "string",
           "const": "op_failed"
+        },
+        {
+          "description": "The user cancelled the node's own password prompt (`sudo`'s askpass) during an approved `run`: what needed the\npassword did not run. The password, typed or not, never leaves the node.",
+          "type": "string",
+          "const": "prompt_cancelled"
         }
       ]
     }

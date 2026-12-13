@@ -67,6 +67,11 @@ export const RefusedByTheNode: Story = {
   args: { card: cardView({ ...PENDING, decided: "2026-12-13T09:00:00Z", state: "refused" }) },
 };
 
+/** It ran, and the owner cancelled its password prompt on the node. */
+export const PasswordCancelled: Story = {
+  args: { card: cardView({ ...PENDING, decided: "2026-12-13T09:00:00Z", state: "cancelled" }) },
+};
+
 /** No script: a plain command, its digest the only one. */
 export const PlainCommand: Story = {
   args: {
