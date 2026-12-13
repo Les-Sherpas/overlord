@@ -79,7 +79,7 @@ mod build_cache;
 mod ci_main_pass;
 mod cli;
 mod client_enroll;
-mod config_settings;
+pub(crate) mod config_settings;
 mod cron_trigger;
 mod daemon;
 mod daemon_loops;

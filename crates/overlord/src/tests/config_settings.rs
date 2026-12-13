@@ -1713,7 +1713,7 @@ fn config_set_refuses_a_secret_row_as_read_only_and_stores_nothing() {
 // ── the timeout policy ──────────────────────────────────────────────────────────────────────────────────────────────
 
 /// The 24 timeout-policy rows stored per workspace, each with its code default in the unit its id names.
-const TIMEOUT_STORED: [(&str, i64); 24] = {
+pub(crate) const TIMEOUT_STORED: [(&str, i64); 24] = {
     use crate::config::stored::*;
     [
         (WAIT_STALL_SETTING, WAIT_STALL_SECONDS),
@@ -1744,7 +1744,7 @@ const TIMEOUT_STORED: [(&str, i64); 24] = {
 };
 
 /// The 20 host-wide timeout-policy rows (`overlordd.json`), each with its code default in the unit its id names.
-const TIMEOUT_DAEMON: [(&str, i64); 20] = {
+pub(crate) const TIMEOUT_DAEMON: [(&str, i64); 20] = {
     use crate::config::daemon::*;
     [
         (MCP_CHECK_EVERY, MCP_CHECK_EVERY_DEFAULT),
