@@ -645,7 +645,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         section: Section::Sessions,
         label: "Compaction timeout: seconds a summarizing command may take",
         note: || {
-            "A summarizing (compaction) command may take this long. 10 min: already a slow model call. Read when overlordd starts: restart it to change this".to_owned()
+            "A summarizing (compaction) command may take this long. 10 min: already a slow model call. Read once by each daemon that runs sessions (overlordd and a node's), when it starts: restart it to change this".to_owned()
         },
         applies: Applies::Restart,
         current: |env| {

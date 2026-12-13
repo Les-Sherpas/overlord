@@ -888,7 +888,10 @@ workspace; a row read where no workspace is at hand (the node daemon, the bare C
 `run_process` runner, the secrets self-service, the Vigie inbox, the backup pruner, lavish capabilities, the RPC
 compaction, the upgrade job, the MCP-login pass) is host-wide, in `overlordd.json`. Each takes a whole number of 1 or
 more in the unit its id names (`-seconds`, `-minutes`, `-days`, `-ms`; `backup.keep` is seconds: it keeps at most 48
-hourly archives and one daily archive per day it covers). Unset, a row reads its code default.
+hourly archives and one daily archive per day it covers). Unset, a row reads its code default. A changed row takes effect
+at its next read, except four a daemon reads once when it starts: `nodes.approval-request-ttl-seconds`,
+`nodes.approval-run-seconds`, `rpc.compact-timeout-seconds` and `lavish.capability-ttl-seconds`. Restart the daemon that
+reads one: the page marks it `restart` rather than `live`, and the row's description names the daemon.
 
 | Setting | Stored | Default |
 | --- | --- | --- |
