@@ -89,6 +89,7 @@ function ReaderRow({
                     sharedPosition(role.stack, "beforeOwn"),
                   ),
                   on: "stack",
+                  revision: role.revision,
                   role: role.role,
                 },
                 includeWords(part.title, title, true),
@@ -121,7 +122,12 @@ function ReaderRow({
               disabled={busy}
               onClick={() =>
                 onStart(
-                  { includes: withoutInclude(role.stack, part.id), on: "stack", role: role.role },
+                  {
+                    includes: withoutInclude(role.stack, part.id),
+                    on: "stack",
+                    revision: role.revision,
+                    role: role.role,
+                  },
                   includeWords(part.title, title, false),
                 )
               }

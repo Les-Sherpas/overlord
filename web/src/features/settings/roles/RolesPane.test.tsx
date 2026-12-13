@@ -86,6 +86,8 @@ let preview: Handler;
 let written: Handler;
 /** What a role stack's preview answers, by default that role alone, one rule added. */
 let stackPreview: Handler;
+/** What a role stack's write answers, by default its new revision. */
+let stackWritten: Handler;
 /** The roles, the parts and each part's text overlordd answers now: a test changes them as a write would. */
 let roles: readonly RoleV1[];
 let parts: readonly PartSummaryV1[];
@@ -110,8 +112,9 @@ function Harness() {
   );
 }
 
+/** A stack preview of `role`, over the stack `GET /api/roles` answers now (its revision). */
 const stackBlast = (role: RoleV1["role"]): BlastRadiusV1 => ({
-  confirm: { revision: 2, roles: [role] },
+  confirm: { revision: roles.find((r) => r.role === role)?.revision ?? 0, roles: [role] },
   problems: [],
   roles: [
     {
@@ -127,6 +130,11 @@ beforeEach(() => {
   preview = ({ params }) => blastOf(params.id ?? "", "ask");
   written = ({ params }) => answered(params.id ?? "");
   stackPreview = ({ params }) => stackBlast((params.role ?? "lead") as RoleV1["role"]);
+  stackWritten = ({ params }) => ({
+    briefs: { changed: true, error: null, pane_gone: [], pending: [], rebriefed: [], version: 4 },
+    revision: 3,
+    role: params.role,
+  });
   roles = ROLES.roles;
   parts = PARTS;
   texts = PART_TEXTS;
@@ -151,11 +159,7 @@ beforeEach(() => {
     "POST /api/roles/:role/stack/preview": (r) => stackPreview(r),
     "PUT /api/parts/:id/blocks/:block": (r) => written(r),
     "PUT /api/parts/:id/rules/:rule": (r) => written(r),
-    "PUT /api/roles/:role/stack": ({ params }) => ({
-      briefs: { changed: true, error: null, pane_gone: [], pending: [], rebriefed: [], version: 4 },
-      revision: 3,
-      role: params.role,
-    }),
+    "PUT /api/roles/:role/stack": (r) => stackWritten(r),
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
@@ -293,6 +297,9 @@ describe("Settings → Roles", () => {
     });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(await screen.findByRole("button", { name: "Edit rule ask" })).toBeTruthy();
+    await pickRole("Reviewer");
+    await pickRole("Worker");
+    expect(screen.queryByRole("textbox", { name: "Rule ask: text" })).toBeNull();
   });
 
   it("asks before a shared part's edit is saved, naming the roles, sessions, rules and diff, then writes what the preview showed", async () => {
@@ -561,7 +568,7 @@ describe("Settings → Roles", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Include in Main session" }));
     await vi.waitFor(() => expect(writes()).toHaveLength(1));
     expect(writes()[0]).toMatchObject({
-      body: { confirm: { revision: 2, roles: ["lead"] } },
+      body: { confirm: { revision: 0, roles: ["lead"] } },
       method: "PUT",
       path: "/api/roles/lead/stack",
     });
@@ -843,7 +850,7 @@ describe("Settings → Roles", () => {
     });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(writes()[0]).toMatchObject({
-      body: { confirm: { revision: 2, roles: ["worker"] }, includes },
+      body: { confirm: { revision: 0, roles: ["worker"] }, includes },
       method: "PUT",
       path: "/api/roles/worker/stack",
     });
@@ -873,5 +880,50 @@ describe("Settings → Roles", () => {
     const reviewer = await pickRole("Reviewer");
     expect(within(reviewer).queryByText("Not removed")).toBeNull();
     expect(within(reviewer).queryByText(/reads part `merge` twice/u)).toBeNull();
+  });
+  it("refuses a stack change built over a stack that changed since, reads the roles again and writes nothing", async () => {
+    stackPreview = () => ({ ...stackBlast("lead"), confirm: { revision: 5, roles: ["lead"] } });
+    const page = await pickShared("Merge procedure");
+    const lead = page.querySelector('[data-role="lead"]') as HTMLElement;
+    await userEvent.click(within(lead).getByRole("button", { name: "Include in Main session" }));
+    expect(
+      await within(page).findByText(
+        /^This role's stack changed since it was read \(revision 0, now 5\)/u,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writes()).toEqual([]);
+    await vi.waitFor(() =>
+      expect(calls.filter((c) => c.method === "GET" && c.path === "/api/roles")).toHaveLength(2),
+    );
+  });
+
+  it("previews a refused stack write again, and refuses it when the stack moved meanwhile", async () => {
+    let previewed = 0;
+    stackPreview = () => {
+      previewed += 1;
+      return {
+        ...stackBlast("lead"),
+        confirm: { revision: previewed === 1 ? 0 : 1, roles: ["lead"] },
+      };
+    };
+    stackWritten = () =>
+      Response.json({ error: "the lead stack moved since the preview" }, { status: 409 });
+    const page = await pickShared("Merge procedure");
+    const lead = page.querySelector('[data-role="lead"]') as HTMLElement;
+    await userEvent.click(within(lead).getByRole("button", { name: "Include in Main session" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Include “Merge procedure” in Main session?",
+    });
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Include in Main session" }));
+    expect(
+      await within(page).findByText(
+        /^This role's stack changed since it was read \(revision 0, now 1\)/u,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(previews()).toHaveLength(2);
+    expect(writes()).toHaveLength(1);
   });
 });

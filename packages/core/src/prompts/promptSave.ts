@@ -1,10 +1,12 @@
 import type { BlastRadiusV1, ProblemV1 } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import {
+  invalidatePrompts,
   type PromptChange,
   type PromptWritten,
   usePromptWrites,
 } from "@overlord/api/prompts/roles";
+import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { needsConfirm, refuses } from "./roles";
 
@@ -14,6 +16,18 @@ export type Pending = {
   readonly blast: BlastRadiusV1;
   readonly failure: string | null;
 };
+
+/**
+ * Why a stack change cannot be written over `blast`: the stack it was built over is not the one the preview read (it
+ * changed since the roles were read, in another tab or by another write), so writing it would put back what changed.
+ * Null for a part's change, and for a stack built over the preview's revision.
+ */
+export function staleStack(change: PromptChange, blast: BlastRadiusV1): string | null {
+  if (change.on !== "stack" || change.revision === blast.confirm.revision) {
+    return null;
+  }
+  return `This role's stack changed since it was read (revision ${change.revision}, now ${blast.confirm.revision}). It is read again: make the change once more.`;
+}
 
 /**
  * The one way Settings → Roles saves a change, from a shared part's page or in place in a role's stack: preview it,
@@ -34,9 +48,22 @@ export function usePromptSave({
   readonly onSaved: (written: PromptWritten) => void;
 }) {
   const { preview, write } = usePromptWrites(project);
+  const queryClient = useQueryClient();
   const [pending, setPending] = useState<Pending | null>(null);
   const [refused, setRefused] = useState<readonly ProblemV1[]>([]);
   const [error, setError] = useState<string | null>(null);
+
+  /** Refuses a stack change built over a stack that moved, and reads the roles again; true when it did. */
+  const refusedStale = (change: PromptChange, blast: BlastRadiusV1): boolean => {
+    const stale = staleStack(change, blast);
+    if (stale === null) {
+      return false;
+    }
+    setPending(null);
+    setError(stale);
+    void invalidatePrompts(queryClient);
+    return true;
+  };
 
   const written = async (change: PromptChange, blast: BlastRadiusV1, note: string) => {
     let answer: PromptWritten;
@@ -45,7 +72,11 @@ export function usePromptSave({
     } catch (thrown) {
       const failure = messageOf(thrown);
       try {
-        setPending({ blast: await preview.mutateAsync(change), change, failure });
+        const now = await preview.mutateAsync(change);
+        if (refusedStale(change, now)) {
+          return;
+        }
+        setPending({ blast: now, change, failure });
       } catch (again) {
         setPending(null);
         setError(`${failure} ${messageOf(again)}`);
@@ -64,6 +95,9 @@ export function usePromptSave({
       blast = await preview.mutateAsync(change);
     } catch (thrown) {
       setError(messageOf(thrown));
+      return;
+    }
+    if (refusedStale(change, blast)) {
       return;
     }
     const refusing = blast.problems.filter(refuses);

@@ -68,13 +68,18 @@ export type PartChange =
   | PartEdit
   | Extract<PartChangeV1, { readonly op: "fork" | "promote" | "delete" }>;
 
-/** A change previewed then written: an op on part `part`, or role `role`'s stack set to `includes`. */
+/**
+ * A change previewed then written: an op on part `part`, or role `role`'s stack set to `includes`, built over the
+ * stack of `revision` (`RoleV1.revision`). A stack write carries the whole stack: one built over an older revision
+ * than the preview's would put back what changed since, so it is refused before it is written.
+ */
 export type PromptChange =
   | { readonly on: "part"; readonly part: string; readonly change: PartChange }
   | {
       readonly on: "stack";
       readonly role: Profile;
       readonly includes: readonly StackIncludeBodyV1[];
+      readonly revision: number;
     };
 
 /** What a write answers: the part it is about (a fork's or a promotion's new one), or the role whose stack it set. */

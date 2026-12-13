@@ -129,12 +129,15 @@ export function ConfirmChange({
               </pre>
             </section>
           )}
-          <div className="flex flex-col gap-1">
-            <label className="text-muted-foreground text-xs" htmlFor={noteId}>
-              Note, kept in the part's history (optional)
-            </label>
-            <Input id={noteId} onChange={(e) => setNote(e.target.value)} value={note} />
-          </div>
+          {pending.change.on === "stack" ? null : (
+            // A role's stack keeps no note: its revision records who saved it.
+            <div className="flex flex-col gap-1">
+              <label className="text-muted-foreground text-xs" htmlFor={noteId}>
+                Note, kept in the part's history (optional)
+              </label>
+              <Input id={noteId} onChange={(e) => setNote(e.target.value)} value={note} />
+            </div>
+          )}
         </div>
         <DialogFooter>
           <Button onClick={onCancel} variant="outline">

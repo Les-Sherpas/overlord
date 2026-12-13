@@ -180,6 +180,7 @@ function StackRow({
                         {
                           includes: withoutInclude(role.stack, include.part),
                           on: "stack",
+                          revision: role.revision,
                           role: role.role,
                         },
                         includeWords(include.title, roleTitle, false),
@@ -317,6 +318,7 @@ function IncludeShared({
                       sharedPosition(role.stack, "beforeOwn"),
                     ),
                     on: "stack",
+                    revision: role.revision,
                     role: role.role,
                   },
                   includeWords(part.title, roleName(role), true),
@@ -415,6 +417,7 @@ export function RoleStack({
                 void removal.save({
                   includes: withoutInclude(role.stack, include.part),
                   on: "stack",
+                  revision: role.revision,
                   role: role.role,
                 })
               }
