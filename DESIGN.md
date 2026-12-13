@@ -410,7 +410,7 @@ A phone has no strip. overlordd's row, Usage and the process count sit at the fo
 
 ### Page header
 
-Every page heads itself the same way, on one line, on the card surface under a 1px rule: on a phone the rail's menu button, then the title (14px semibold, ellipsed when long), then, on a list page, its toolbar filling the rest of the line. Nothing else rides in the bar but, at its outer edge while the right dock is not on screen, the dock's button: no facts, no actions, no meters. It is 48px tall on desktop and 56px on a phone, its rule included (`HEADER_BAR`), with a 16px inset (`HEADER_INSET`) so the title meets the content's edge. It is the one header line: the rail's head, the right dock's tab strip and a side panel's head sit on the same line, on the same rule (`border`), so every rule along the top of the window falls on one pixel row.
+Every page heads itself the same way, on one line, on the card surface under a 1px rule: the title (14px semibold, ellipsed when long), then, on a list page, its toolbar filling the rest of the line. Nothing else rides in the bar but, at its outer edge while the right dock is not on screen, the dock's button, and on a phone the notifications' bell: no facts, no actions, no meters. A phone reaches the rail from the tab bar's More, so no menu button takes the title's room. It is 48px tall on desktop and 56px on a phone, its rule included (`HEADER_BAR`), with a 16px inset (`HEADER_INSET`) so the title meets the content's edge. It is the one header line: the rail's head, the right dock's tab strip and a side panel's head sit on the same line, on the same rule (`border`), so every rule along the top of the window falls on one pixel row.
 
 The content starts right under the rule. A warning the page owes and no row carries (base CI red, on Tasks) is one line at the top of the body.
 
@@ -423,7 +423,9 @@ Tasks, Inbox, Processes, Roles & jobs, Schedules and the merge queue share one s
 **Narrow toolbar.** Under 768px of toolbar it stays one row of borderless icons: search and Filter beside the title, the rest on the right.
 - Search is a magnifier until tapped. Then the field takes the whole line (the title steps aside) with a close ×, and stays open while it holds a query; the chips and the count step out.
 - Filter tints and carries a dot while filters hold.
-- A page's own tools fold to icons too (Inbox: Mark seen ✓✓, and New todo + in the primary tone).
+- A page's own tools fold to icons too (Inbox: Mark seen ✓✓). The one a phone must still reach — the Inbox's New todo, whose
+  page has three icons, the bell and the dock's button on the line already — takes the View menu's first row instead,
+  keeping the primary tone on its plus, and the header line is the title's alone.
 
 **Menus on a phone.** Under 768px of viewport, every menu and select in the app, the toolbar's included, opens as a sheet from the bottom edge instead of hanging off its trigger: full width, 44px rows with body-size words that wrap rather than truncate, the page dimmed behind; a tap outside or Escape closes it. Since the sheet covers the button that opened it, every menu leads with its name ("Postpone", "Mark as", "Group by"), and a submenu, a sheet in turn over its parent, repeats its row's words as that heading. Keyboard shortcuts are left off on touch. Comboboxes, driven by typing, stay under their field with the same 44px rows.
 

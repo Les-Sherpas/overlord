@@ -13,6 +13,7 @@ import { useRef } from "react";
 import { usePanelActions } from "@/components/panel/actions";
 import { useListMotion } from "@/components/ui/animated-list";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
 import { PageHeader } from "@/features/shell/PageHeader";
@@ -38,7 +39,7 @@ function todoAttention(state: string): AttentionTone | undefined {
 
 /**
  * The header's action: one of the user's own todos to send. In a compact toolbar it is a plus in the primary tone, the one
- * coloured icon in the row; elsewhere (the empty state) the full button.
+ * coloured icon in the row; elsewhere (the empty state, a failed read) the full button.
  */
 function NewTodo() {
   const { vocab, project, prompt } = usePanel();
@@ -53,6 +54,21 @@ function NewTodo() {
       <PlusIcon className="@3xl/toolbar:hidden" />
       <span className="@max-3xl/toolbar:sr-only">New {noun}…</span>
     </Button>
+  );
+}
+
+/**
+ * The same action as the View menu's first row, where a phone reaches it: the header line carries three icons, the
+ * bell and the dock's button as it is, and the title needs the rest. The plus keeps the primary tone, so the one
+ * coloured control of the page is still the one that adds a todo.
+ */
+function NewTodoItem() {
+  const { vocab, project, prompt } = usePanel();
+  const noun = word(vocab, "todo");
+  return (
+    <DropdownMenuItem onClick={() => prompt(newTodoPrompt(vocab, project))}>
+      <PlusIcon className="text-primary" /> New {noun}…
+    </DropdownMenuItem>
   );
 }
 
@@ -197,6 +213,7 @@ export function InboxPage({
             },
           ];
     },
+    phoneTool: <NewTodoItem />,
     selectable: true,
     tools: () => <NewTodo />,
     view,

@@ -772,6 +772,7 @@ function Toolbar<T extends RowData>({
   selectAll,
   filterInView,
   primary,
+  phoneTool,
 }: {
   readonly table: ListTable<T>;
   readonly view: View;
@@ -803,6 +804,11 @@ function Toolbar<T extends RowData>({
   readonly filterInView: boolean;
   /** The column whose cell names the row and carries its link. */
   readonly primary: string | undefined;
+  /**
+   * A page action a phone reaches from the View menu's first row instead of a header button (`tools`), which then
+   * leaves the line: the Inbox's New todo, whose page still wants the primary tone but not an icon's width.
+   */
+  readonly phoneTool?: ReactNode;
 }) {
   const setFilter = (id: string, values: string[]) => onView(setColumnFilter(view, id, values));
   const filterable = table.getAllLeafColumns().filter((c) => c.columnDef.meta?.filter);
@@ -917,6 +923,9 @@ function Toolbar<T extends RowData>({
   useHeldWidth(box, bar, phone && !open);
   const menuTools = phone ? secondary : [];
   const barTools = phone ? [] : secondary;
+  // A page action given for a phone (`phoneTool`) takes the View menu's first row there, and the page's own `tools`
+  // leave the header line, which the title then keeps to itself.
+  const inView = phone && phoneTool !== undefined;
   // Columns says what a reader can change: two columns or more besides the row's own (the primary, which names the
   // row), or one hidden to bring back. A lone column to hide is no choice worth a section on a phone's short sheet.
   // Held while the menu is open, so a tick never takes the section away under the finger.
@@ -996,17 +1005,22 @@ function Toolbar<T extends RowData>({
               <span className="@max-3xl/toolbar:sr-only">{t.label}</span>
             </Button>
           ))}
-          {children}
+          {inView ? null : children}
           {!viewSections &&
           menuTools.length === 0 &&
           selectAll === undefined &&
+          phoneTool === undefined &&
           !menuFilter ? null : (
             <DropdownMenu onOpenChange={(on) => setColumnsHeld(on ? columnsNow : null)}>
               <DropdownMenuTrigger render={viewTrigger} />
               <DropdownMenuContent align="end" className="min-w-44">
-                {menuTools.length === 0 && selectAll === undefined && !menuFilter ? null : (
+                {menuTools.length === 0 &&
+                selectAll === undefined &&
+                phoneTool === undefined &&
+                !menuFilter ? null : (
                   <>
                     <DropdownMenuGroup>
+                      {phoneTool}
                       {menuTools.map((t) => (
                         <DropdownMenuItem key={t.id} onClick={t.onSelect}>
                           {t.icon} {t.label}
@@ -1182,6 +1196,7 @@ export function useDataTable<T extends RowData>({
   filterInView = false,
   remote,
   motion,
+  phoneTool,
 }: {
   /** The key its folds and hidden columns are kept under in the browser. */
   readonly name: string;
@@ -1245,6 +1260,11 @@ export function useDataTable<T extends RowData>({
   readonly motion?: ListMotion;
   /** The page's own tools in the toolbar, given the rows on screen (Mark seen marks only those). */
   readonly tools?: (onScreen: readonly T[]) => ReactNode;
+  /**
+   * A page action a phone reaches from the View menu's first row instead of a header button: `tools` then draws
+   * nothing on a phone, so the title keeps the line. Everywhere else it is drawn as `tools` is.
+   */
+  readonly phoneTool?: ReactNode;
   /**
    * Page tools that step into the View menu on a phone (given the rows on screen, as `tools` is): the header's icons
    * the title shares the line with stay few. Elsewhere each is a header button before `tools`.
@@ -1454,6 +1474,7 @@ export function useDataTable<T extends RowData>({
       secondary={secondaryTools?.(onScreen.map((r) => r.original)) ?? []}
       filterInView={filterInView}
       primary={primary}
+      {...(phoneTool === undefined ? {} : { phoneTool })}
       selectAll={
         selectable && phone && bulk !== undefined && !allOn && onScreen.length > 0
           ? { count: onScreen.length, run: () => selection.pickAll(true) }

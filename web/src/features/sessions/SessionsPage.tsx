@@ -86,6 +86,8 @@ export function SessionsPage({
     current: shown,
     defaultFolded: ["band:closed"],
     defaultSort: SESSIONS_VIEW.sort,
+    // On a phone the Filter button folds into View, so the title fits beside the toolbar, the bell and the dock's button.
+    filterInView: true,
     empty: {
       action:
         main === null ? undefined : (
