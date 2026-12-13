@@ -571,7 +571,7 @@ impl PlacedSessions {
             busy: status.settled != Some(true),
             queue: Queue::default(),
             session: status.session.clone(),
-            from: 0,
+            resumed: false,
         };
         // The receiver is alive: the send cannot fail.
         let _ = tx.send(hello);

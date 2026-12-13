@@ -1,7 +1,7 @@
 //! The TS watch suite's "watching a child" (5 cases): the subscription follows the watchers, the frames arrive in
 //! order, a restart or a session switch resets them, a resume replays only what follows its cursor. With plan
 //! decisions 1–2: the handshake's filter keeps the quiet events, and the last watcher leaving turns the full stream
-//! off only after `WATCH_LINGER`, a watcher joining within it continuing the same ring. ("the ring" cases are
+//! off only after `WATCH_LINGER`, a watcher joining within it continuing the same tail. (The tail's own rules are
 //! `watch.rs`'s unit tests.)
 
 use crate::tests::rpc_support as support;
@@ -159,7 +159,7 @@ async fn opens_with_a_hello_naming_the_child_and_resumes_a_cursor_with_only_what
     let WatchFrame::Hello {
         pid,
         busy,
-        from,
+        resumed,
         session,
         ..
     } = frames[0].clone()
@@ -167,35 +167,68 @@ async fn opens_with_a_hello_naming_the_child_and_resumes_a_cursor_with_only_what
         panic!("not a hello: {:?}", frames[0]);
     };
     assert!(!busy);
-    assert_eq!(from, 0);
+    assert!(!resumed);
     assert_eq!(session, Some(fake.session_text()));
     let mut again = sup
         .watch(SESSION, Some(WatchCursor { pid, seq: 9 }))
         .await
         .unwrap();
     let replayed = until(&mut again, settled).await;
+    assert!(matches!(
+        replayed[0],
+        WatchFrame::Hello { resumed: true, .. }
+    ));
     assert_eq!(
         replayed.iter().map(kind).collect::<Vec<_>>(),
         ["hello", "prompt_result", "session_settled"]
     );
     drop(again);
-    let mut gone = sup
-        .watch(
-            SESSION,
-            Some(WatchCursor {
-                pid: pid + 1,
-                seq: 1,
-            }),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        rest(&mut gone).await,
-        [WatchFrame::Reset {
-            reason: format!("the child {} is gone (now {pid})", pid + 1)
-        }]
-    );
     drop(first);
+    sup.stop(SESSION).await.unwrap();
+}
+
+/// A watch resuming after `cursor` once turn "one" ran: its frames up to the turn's `session_settled`.
+async fn resumed_after(sup: &Supervisor, cursor: impl Fn(u32) -> WatchCursor) -> Vec<WatchFrame> {
+    let mut first = sup.watch(SESSION, None).await.unwrap();
+    sup.prompt(SESSION, "one", None, &[]).await.unwrap();
+    let frames = until(&mut first, settled).await;
+    let WatchFrame::Hello { pid, .. } = frames[0] else {
+        panic!("not a hello: {:?}", frames[0]);
+    };
+    let mut resumed = sup.watch(SESSION, Some(cursor(pid))).await.unwrap();
+    until(&mut resumed, settled).await
+}
+
+#[tokio::test]
+async fn a_resume_the_tail_no_longer_holds_gets_the_whole_tail_unresumed_never_a_reset() {
+    let fake = Fake::new();
+    let sup = started(&fake, &FakeClock::new(T0)).await;
+    // From inside the message the turn ended since, from a child that is gone, from past the last event: the hello
+    // says the tail did not resume it, and what follows is all the tail holds: the run's ended message, then from its
+    // end on.
+    let whole = [
+        "hello",
+        "message_end",
+        "agent_end",
+        "prompt_result",
+        "session_settled",
+    ];
+    let cursors: [fn(u32) -> WatchCursor; 3] = [
+        |pid| WatchCursor { pid, seq: 3 },
+        |pid| WatchCursor {
+            pid: pid + 1,
+            seq: 1,
+        },
+        |pid| WatchCursor { pid, seq: 1_000 },
+    ];
+    for cursor in cursors {
+        let frames = resumed_after(&sup, cursor).await;
+        assert!(
+            matches!(frames[0], WatchFrame::Hello { resumed: false, .. }),
+            "{frames:?}"
+        );
+        assert_eq!(frames.iter().map(kind).collect::<Vec<_>>(), whole);
+    }
     sup.stop(SESSION).await.unwrap();
 }
 
@@ -247,7 +280,7 @@ async fn refuses_to_watch_a_session_that_is_not_running() {
 }
 
 #[tokio::test]
-async fn a_watcher_within_the_linger_resumes_the_same_ring() {
+async fn a_watcher_within_the_linger_resumes_the_same_tail() {
     let fake = Fake::new();
     let clock = FakeClock::new(T0);
     let sup = started(&fake, &clock).await;
@@ -259,19 +292,23 @@ async fn a_watcher_within_the_linger_resumes_the_same_ring() {
     };
     let last = *seqs(&frames).last().unwrap();
     drop(first);
-    sup.prompt(SESSION, "two", None, &[]).await.unwrap();
     let mut again = sup
         .watch(SESSION, Some(WatchCursor { pid, seq: last }))
         .await
         .unwrap();
+    sup.prompt(SESSION, "two", None, &[]).await.unwrap();
     let frames = until(&mut again, settled).await;
-    let WatchFrame::Hello { pid: same, .. } = frames[0] else {
+    let WatchFrame::Hello {
+        pid: same, resumed, ..
+    } = frames[0]
+    else {
         panic!("not a hello: {:?}", frames[0]);
     };
     assert_eq!(same, pid);
+    assert!(resumed);
     assert_eq!(frames[1..].iter().map(kind).collect::<Vec<_>>(), TURN);
     assert_eq!(seqs(&frames), (last + 1..=last + 11).collect::<Vec<u64>>());
-    // No new filter: the ring and its full stream lingered.
+    // No new filter: the tail and its full stream lingered.
     assert_eq!(filters(&fake), [quiet(), full()]);
     sup.stop(SESSION).await.unwrap();
 }
@@ -348,42 +385,11 @@ async fn a_full_stream_that_cannot_be_turned_on_fails_the_watch_resets_whoever_j
         reason.starts_with("the session's event stream could not be turned on: "),
         "{reason}"
     );
-    // The ring went with it: the next watcher is the first of a new one and turns the full stream on again.
+    // The tail went with it: the next watcher is the first of a new one and turns the full stream on again.
     let mut next = sup.watch(SESSION, None).await.unwrap();
     assert!(matches!(next.next().await, Some(WatchFrame::Hello { .. })));
     sup.status(SESSION).await.unwrap();
     assert_eq!(filters(&fake), [quiet(), full(), quiet(), full()]);
     drop(next);
-    sup.stop(SESSION).await.unwrap();
-}
-
-#[tokio::test]
-async fn a_resume_past_what_the_ring_holds_gets_one_reset_and_no_events() {
-    let fake = Fake::new();
-    let clock = FakeClock::new(T0);
-    let sup = started(&fake, &clock).await;
-    let mut first = sup.watch(SESSION, None).await.unwrap();
-    sup.prompt(SESSION, "one", None, &[]).await.unwrap();
-    let frames = until(&mut first, settled).await;
-    let WatchFrame::Hello { pid, .. } = frames[0] else {
-        panic!("not a hello: {:?}", frames[0]);
-    };
-    let last = *seqs(&frames).last().unwrap();
-    let ahead = last + 1_000;
-    let mut resumed = sup
-        .watch(SESSION, Some(WatchCursor { pid, seq: ahead }))
-        .await
-        .unwrap();
-    assert_eq!(
-        rest(&mut resumed).await,
-        [WatchFrame::Reset {
-            reason: format!("the events after {ahead} are no longer kept")
-        }]
-    );
-    // The watcher it refused is gone; the first one still has its stream.
-    sup.prompt(SESSION, "two", None, &[]).await.unwrap();
-    let more = until(&mut first, settled).await;
-    assert_eq!(seqs(&more), (last + 1..=last + 11).collect::<Vec<u64>>());
-    drop(first);
     sup.stop(SESSION).await.unwrap();
 }

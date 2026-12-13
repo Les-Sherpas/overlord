@@ -1,9 +1,6 @@
-//! An rpc child's agent events while someone watches it: the frames a watcher gets (`hello`, each
-//! event with its sequence, `reset`), and the ring that replays them to a watcher joining late or resuming after a
-//! drop.
-
-use std::collections::{HashMap, HashSet};
-use std::io;
+//! An rpc child's agent events while someone watches it: the frames a watcher gets (`hello`, each event with its
+//! sequence, `reset`), and the live tail that replays the running turn to a watcher joining late or resuming after a
+//! drop. Everything before the turn is in the session file, which the watcher reads instead.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -18,8 +15,9 @@ pub struct Queue {
 }
 
 /// What a watcher receives, in order: one `hello`, then the child's events with their sequence, until a `reset` says
-/// the stream is gone (the child exited, its session changed, or the ring no longer holds where the watcher resumes).
-/// `from` is the session file's byte offset every message of the ring was persisted at or after (or will be).
+/// the stream is gone (the child exited, or its session changed). `resumed` says the events after the `hello` continue
+/// right after the cursor the watcher asked for; false, they are the whole live tail, and what the watcher misses
+/// before it is in the session file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum WatchFrame {
@@ -28,7 +26,7 @@ pub enum WatchFrame {
         busy: bool,
         queue: Queue,
         session: Option<String>,
-        from: u64,
+        resumed: bool,
     },
     Event {
         pid: u32,
@@ -47,7 +45,7 @@ pub struct WatchCursor {
     pub seq: u64,
 }
 
-/// `<pid>.<seq>`, the SSE id of an event frame.
+/// `<pid>.<seq>`, the event part of an `agent` frame's SSE id.
 pub fn encode_watch_cursor(c: WatchCursor) -> String {
     format!("{}.{}", c.pid, c.seq)
 }
@@ -55,7 +53,7 @@ pub fn encode_watch_cursor(c: WatchCursor) -> String {
 /// The largest integer a JS number holds exactly (`Number.MAX_SAFE_INTEGER`): TS refuses a sequence past it.
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
-/// The cursor an SSE id names; `None` for anything [`encode_watch_cursor`] cannot have written.
+/// The cursor `text` names; `None` for anything [`encode_watch_cursor`] cannot have written.
 pub fn decode_watch_cursor(text: &str) -> Option<WatchCursor> {
     let (pid, seq) = text.split_once('.')?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
@@ -67,106 +65,66 @@ pub fn decode_watch_cursor(text: &str) -> Option<WatchCursor> {
     Some(WatchCursor { pid, seq })
 }
 
-/// Frames one watched child keeps for watchers that join late or resume.
-pub const RING_CAP: usize = 20_000;
-
-/// Bytes of frames, as written, one watched child keeps: a joining watcher gets the whole ring at once.
-pub const RING_BYTES: usize = 6 * 1024 * 1024;
-
-/// One frame the ring keeps.
-#[derive(Debug)]
-struct Kept {
-    /// Always a [`WatchFrame::Event`]; `None` once a later frame of its tool call stands for it.
-    frame: Option<WatchFrame>,
-    /// Its length as written; 0 once superseded.
-    bytes: usize,
-    /// Its sequence.
-    seq: u64,
-    /// The agent's `messageId` for a message frame; `None` for any other event.
-    message: Option<String>,
-    /// For a `message_start`: the session file's size when it was seen.
-    from: Option<u64>,
+/// The event's `type`.
+fn kind_of(event: &Map<String, Value>) -> Option<&str> {
+    event.get("type").and_then(Value::as_str)
 }
 
-/// The length of what [`io::Write`] is given.
-struct Count(usize);
-
-impl io::Write for Count {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0 += buf.len();
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// The `toolCallId` of a `tool_execution_update` or `tool_execution_end`, and whether it is the update. The agent's
-/// update carries the call's whole output so far, and its end the final one: either stands for every update before it.
-fn tool_call_of(event: &Map<String, Value>) -> Option<(&str, bool)> {
-    let update = match event.get("type").and_then(Value::as_str) {
-        Some("tool_execution_update") => true,
-        Some("tool_execution_end") => false,
-        _ => return None,
-    };
-    let call = event.get("toolCallId").and_then(Value::as_str)?;
-    Some((call, update))
-}
-
-/// The `messageId` of a message lifecycle frame, which the agent stamps on its start, updates and end.
-fn message_id_of(event: &Map<String, Value>) -> Option<String> {
-    let lifecycle = matches!(
-        event.get("type").and_then(Value::as_str),
+/// The `messageId` of a message lifecycle event, which the agent stamps on its start, updates and end.
+fn message_id_of(event: &Map<String, Value>) -> Option<&str> {
+    matches!(
+        kind_of(event),
         Some("message_start" | "message_update" | "message_end")
-    );
-    if !lifecycle {
-        return None;
+    )
+    .then(|| event.get("messageId").and_then(Value::as_str))
+    .flatten()
+}
+
+/// The `toolCallId` of a `tool_execution_update`.
+fn tool_update_of(event: &Map<String, Value>) -> Option<&str> {
+    (kind_of(event) == Some("tool_execution_update"))
+        .then(|| event.get("toolCallId").and_then(Value::as_str))
+        .flatten()
+}
+
+/// The event of a frame the tail keeps (always a [`WatchFrame::Event`]).
+fn event_of(frame: &WatchFrame) -> Option<&Map<String, Value>> {
+    match frame {
+        WatchFrame::Event { event, .. } => Some(event),
+        _ => None,
     }
-    event
-        .get("messageId")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
 }
 
-/// The frames of one child since its first watcher came, at most `cap` of them and [`RING_BYTES`] as written. Every
-/// message the ring holds has its `message_start` in it, or began before the subscription; either way the agent
-/// persists it at or after `from()`. Trimming drops whole messages, so that stays true, and a resume behind a trimmed
-/// frame is refused. A tool call's update is dropped once a later update or its end is kept: a resume behind it gets
-/// the later one, which holds all it did.
+/// The running turn of one watched child, as frames: what the session file does not hold yet, so that a watcher
+/// joining mid-turn still gets the deltas of the message streaming now. A turn boundary (`agent_start`, `turn_start`,
+/// `agent_end`) starts it again, from that frame: what came before is persisted, and a watcher reads it from the file.
+///
+/// Within a turn, a message that ended keeps only its `message_end` (which carries it whole), and a tool call keeps
+/// its start and its last update or its end (an update carries the call's whole output so far): a frame dropped so is
+/// stood for by a later one, so a resume anywhere in the turn is still served. The ended messages of the turn before
+/// stay one more turn in `settled`, for a watcher joining while the agent may still be writing them: the join drops
+/// those the file already has.
 #[derive(Debug)]
-pub struct EventRing {
+pub struct EventTail {
     pid: u32,
-    cap: usize,
-    kept: Vec<Kept>,
-    /// The bytes of what `kept` still holds.
-    bytes: usize,
+    /// The sequence of the last event pushed (0 before any).
     seq: u64,
-    /// The highest sequence trimmed away: a resume at or before it would miss frames.
-    lost: u64,
-    /// The bound for what the ring holds when no `message_start` of it is older: the file size at subscribe or trim.
-    floor: u64,
-    /// Messages a trim dropped: their later frames still go to the watchers that saw them start, but the ring keeps
-    /// none, since the agent may have persisted them before the new floor (it writes the file alongside `message_end`,
-    /// not after it).
-    gone: HashSet<String>,
-    /// Each running tool call's update the ring keeps, by its sequence.
-    updates: HashMap<String, u64>,
+    /// The sequence just before the last turn boundary: the tail holds every frame after it, or one standing for it.
+    since: u64,
+    frames: Vec<WatchFrame>,
+    /// The `message_end` frames of the turn before.
+    settled: Vec<WatchFrame>,
 }
 
-impl EventRing {
-    /// The ring of child `pid`, whose session file is `size` bytes now, keeping at most `cap` frames.
-    pub fn new(pid: u32, size: u64, cap: usize) -> EventRing {
-        EventRing {
+impl EventTail {
+    /// The tail of child `pid`, from its next event on.
+    pub fn new(pid: u32) -> EventTail {
+        EventTail {
             pid,
-            cap,
-            kept: Vec::new(),
-            bytes: 0,
             seq: 0,
-            lost: 0,
-            floor: size,
-            gone: HashSet::new(),
-            updates: HashMap::new(),
+            since: 0,
+            frames: Vec::new(),
+            settled: Vec::new(),
         }
     }
 
@@ -175,154 +133,60 @@ impl EventRing {
         self.pid
     }
 
-    /// The sequence of the last event pushed (0 before any).
-    #[cfg(test)]
-    fn seq(&self) -> u64 {
-        self.seq
-    }
-
-    /// Number one event of the child, and keep it unless its message was trimmed (then a resume before it is
-    /// refused). `size` reads the session file's size, asked only for a `message_start` and a trim.
-    pub fn push(&mut self, event: Map<String, Value>, size: &mut dyn FnMut() -> u64) -> WatchFrame {
+    /// Number one event of the child and keep what the turn still needs of it; the frame, for the live watchers.
+    pub fn push(&mut self, event: Map<String, Value>) -> WatchFrame {
         self.seq += 1;
-        let seq = self.seq;
-        let message = message_id_of(&event);
-        let starts = event.get("type").and_then(Value::as_str) == Some("message_start");
-        if let Some((call, update)) = tool_call_of(&event) {
-            let before = if update {
-                self.updates.insert(call.to_owned(), seq)
-            } else {
-                self.updates.remove(call)
-            };
-            if let Some(before) = before {
-                self.supersede(before);
-            }
+        let kind = kind_of(&event);
+        if matches!(kind, Some("agent_start" | "turn_start" | "agent_end")) {
+            self.settled = std::mem::take(&mut self.frames)
+                .into_iter()
+                .filter(|f| event_of(f).and_then(kind_of) == Some("message_end"))
+                .collect();
+            self.since = self.seq - 1;
+        } else if kind == Some("message_end")
+            && let Some(id) = message_id_of(&event)
+        {
+            self.frames
+                .retain(|f| event_of(f).and_then(message_id_of) != Some(id));
+        } else if matches!(kind, Some("tool_execution_update" | "tool_execution_end"))
+            && let Some(call) = event.get("toolCallId").and_then(Value::as_str)
+        {
+            self.frames
+                .retain(|f| event_of(f).and_then(tool_update_of) != Some(call));
         }
-        let frame = WatchFrame::Event {
-            pid: self.pid,
-            seq,
-            event,
-        };
-        if message.as_ref().is_some_and(|m| self.gone.contains(m)) {
-            self.lost = seq;
-            return frame;
-        }
-        let mut count = Count(0);
-        // Writing to a counter cannot fail, and a frame's JSON always writes.
-        let _ = serde_json::to_writer(&mut count, &frame);
-        self.bytes += count.0;
-        self.kept.push(Kept {
-            frame: Some(frame.clone()),
-            bytes: count.0,
-            seq,
-            message,
-            from: starts.then(&mut *size),
-        });
-        if self.kept.len() > self.cap {
-            // Superseded updates hold no frame: they go before the cap counts what the ring keeps.
-            self.kept.retain(|k| k.frame.is_some());
-        }
-        if self.kept.len() > self.cap || self.bytes > RING_BYTES {
-            self.trim(size());
-        }
+        let frame = self.frame(event);
+        self.frames.push(frame.clone());
         frame
     }
 
-    /// Drop the frame `seq` names, if the ring still keeps it: a later frame of its tool call stands for it.
-    fn supersede(&mut self, seq: u64) {
-        if let Ok(at) = self.kept.binary_search_by_key(&seq, |k| k.seq)
-            && let Some(k) = self.kept.get_mut(at)
-        {
-            k.frame = None;
-            self.bytes -= std::mem::take(&mut k.bytes);
+    fn frame(&self, event: Map<String, Value>) -> WatchFrame {
+        WatchFrame::Event {
+            pid: self.pid,
+            seq: self.seq,
+            event,
         }
     }
 
-    /// The session offset every message of the ring is persisted at or after.
-    pub fn from(&self) -> u64 {
-        self.kept
-            .iter()
-            .filter_map(|k| k.from)
-            .fold(self.floor, u64::min)
-    }
-
-    /// The frames after `seq` (all of them for `None`); `None` when frames after it were trimmed away, or `seq` is
-    /// past the last one.
-    pub fn after(&self, seq: Option<u64>) -> Option<Vec<WatchFrame>> {
-        let Some(seq) = seq else {
-            return Some(self.kept.iter().filter_map(|k| k.frame.clone()).collect());
-        };
-        if seq < self.lost || seq > self.seq {
-            return None;
-        }
-        Some(
-            self.kept
+    /// What a watcher resuming after event `seq` misses; `None` when the tail no longer holds it all (`seq` is
+    /// before the turn's start) or `seq` is past the last event.
+    pub fn after(&self, seq: u64) -> Option<Vec<WatchFrame>> {
+        (self.since..=self.seq).contains(&seq).then(|| {
+            self.frames
                 .iter()
-                .filter(|k| k.seq > seq)
-                .filter_map(|k| k.frame.clone())
-                .collect(),
-        )
-    }
-
-    /// Drop the oldest tenth (past `cap`), or enough of the oldest that the rest fits nine tenths of [`RING_BYTES`]
-    /// (past it), then every message whose start is gone with it (or never was in the ring): a message the ring keeps
-    /// must still be persisted at or after `from()`, and the new floor is the file's size now.
-    fn trim(&mut self, size: u64) {
-        let by_count = if self.kept.len() > self.cap {
-            (self.cap / 10).max(1)
-        } else {
-            0
-        };
-        let mut over = self.bytes.saturating_sub(RING_BYTES / 10 * 9);
-        let by_bytes = self
-            .kept
-            .iter()
-            .take_while(|k| {
-                let more = over > 0;
-                over = over.saturating_sub(k.bytes);
-                more
-            })
-            .count();
-        let cut = by_count.max(by_bytes).min(self.kept.len());
-        let dropped: Vec<Kept> = self.kept.drain(..cut).collect();
-        let orphaned: Vec<bool> = {
-            let started: HashSet<&str> = self
-                .kept
-                .iter()
-                .filter(|k| k.from.is_some())
-                .filter_map(|k| k.message.as_deref())
-                .collect();
-            self.kept
-                .iter()
-                .map(|k| k.message.as_deref().is_some_and(|m| !started.contains(m)))
+                .filter(|f| matches!(f, WatchFrame::Event { seq: s, .. } if *s > seq))
+                .cloned()
                 .collect()
-        };
-        let mut rest = Vec::with_capacity(self.kept.len());
-        let mut orphans = Vec::new();
-        for (k, orphan) in std::mem::take(&mut self.kept).into_iter().zip(orphaned) {
-            if orphan {
-                orphans.push(k);
-            } else {
-                rest.push(k);
-            }
-        }
-        for k in dropped.into_iter().chain(orphans) {
-            self.lost = self.lost.max(k.seq);
-            self.bytes -= k.bytes;
-            if let Some(message) = k.message {
-                self.gone.insert(message);
-            }
-        }
-        self.kept = rest;
-        self.floor = size;
-        let kept = &self.kept;
-        self.updates
-            .retain(|_, seq| kept.binary_search_by_key(seq, |k| k.seq).is_ok());
+        })
+    }
+
+    /// Everything the tail holds, for a watcher that reads the session file first: the turn before's ended messages,
+    /// then the running turn.
+    pub fn all(&self) -> Vec<WatchFrame> {
+        self.settled.iter().chain(&self.frames).cloned().collect()
     }
 }
 
-/// The TS watch suite's "the ring" block (the rest of that suite is the supervisor's and the socket's), plus the
-/// cursor and frame wire.
+/// The live tail's rules, plus the cursor and frame wire.
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -339,14 +203,23 @@ mod tests {
         value.as_object().unwrap().clone()
     }
 
-    fn start(id: &str) -> Map<String, Value> {
+    fn kind(t: &str) -> Map<String, Value> {
+        event(&json!({ "type": t }))
+    }
+
+    fn message(t: &str, id: &str) -> Map<String, Value> {
         event(
-            &json!({ "message": { "role": "assistant", "timestamp": 1 }, "messageId": id, "type": "message_start" }),
+            &json!({ "message": { "role": "assistant", "timestamp": 1 }, "messageId": id, "type": t }),
         )
     }
 
-    fn update(id: &str) -> Map<String, Value> {
-        event(&json!({ "messageId": id, "type": "message_update" }))
+    fn tool(t: &str, call: &str, text: &str) -> Map<String, Value> {
+        event(&json!({
+            "type": t,
+            "toolCallId": call,
+            "toolName": "bash",
+            "partialResult": { "content": [{ "type": "text", "text": text }] },
+        }))
     }
 
     fn seqs(frames: &[WatchFrame]) -> Vec<u64> {
@@ -360,47 +233,73 @@ mod tests {
     }
 
     #[test]
-    fn bounds_what_it_keeps_by_the_oldest_message_start_it_holds() {
-        let mut size = 100;
-        let mut ring = EventRing::new(7, size, 50);
-        ring.push(event(&json!({ "type": "agent_start" })), &mut || size);
-        size = 120;
-        ring.push(start("m1"), &mut || size);
-        assert_eq!(ring.from(), 100);
-        assert_eq!(seqs(&ring.after(None).unwrap()), [1, 2]);
-        assert_eq!(seqs(&ring.after(Some(1)).unwrap()), [2]);
-        assert_eq!(ring.after(Some(5)), None);
-        assert_eq!(ring.pid(), 7);
-        assert_eq!(ring.seq(), 2);
+    fn keeps_the_deltas_of_the_message_streaming_now_for_a_watcher_joining_mid_turn() {
+        let mut tail = EventTail::new(7);
+        tail.push(kind("agent_start"));
+        tail.push(message("message_start", "m1"));
+        tail.push(message("message_update", "m1"));
+        tail.push(message("message_update", "m1"));
+        assert_eq!(seqs(&tail.all()), [1, 2, 3, 4]);
+        assert_eq!(seqs(&tail.after(3).unwrap()), [4]);
+        assert_eq!(tail.pid(), 7);
     }
 
     #[test]
-    fn trims_whole_messages_a_message_whose_start_went_is_never_kept_again_and_a_resume_behind_it_is_refused()
+    fn keeps_only_the_end_of_a_message_that_ended_and_still_serves_a_resume_from_inside_it() {
+        let mut tail = EventTail::new(7);
+        tail.push(kind("turn_start"));
+        tail.push(message("message_start", "m1"));
+        tail.push(message("message_update", "m1"));
+        tail.push(message("message_end", "m1"));
+        tail.push(message("message_start", "m2"));
+        assert_eq!(seqs(&tail.all()), [1, 4, 5]);
+        // A watcher that saw m1 begin gets its end, which carries it whole.
+        assert_eq!(seqs(&tail.after(2).unwrap()), [4, 5]);
+        assert_eq!(seqs(&tail.after(1).unwrap()), [4, 5]);
+    }
+
+    #[test]
+    fn keeps_a_tool_calls_start_and_its_last_update_or_its_end() {
+        let mut tail = EventTail::new(7);
+        tail.push(tool("tool_execution_start", "a", ""));
+        tail.push(tool("tool_execution_update", "a", "1"));
+        tail.push(tool("tool_execution_update", "b", "x"));
+        tail.push(tool("tool_execution_update", "a", "12"));
+        assert_eq!(seqs(&tail.all()), [1, 3, 4]);
+        assert_eq!(seqs(&tail.after(2).unwrap()), [3, 4]);
+        tail.push(tool("tool_execution_end", "a", "123"));
+        assert_eq!(seqs(&tail.all()), [1, 3, 5]);
+    }
+
+    #[test]
+    fn a_turn_boundary_empties_it_keeping_the_turn_befores_ended_messages_one_more_turn_for_a_join_only()
      {
-        let mut size = 0;
-        let mut ring = EventRing::new(7, size, 10);
-        ring.push(start("old"), &mut || size);
-        for _ in 0..8 {
-            ring.push(update("old"), &mut || size);
-        }
-        size = 500;
-        ring.push(start("new"), &mut || size);
-        ring.push(update("new"), &mut || size); // the 11th frame: a trim drops "old" whole
-        ring.push(update("old"), &mut || size);
-        let kept = ring.after(None).unwrap();
-        let ids: Vec<&Value> = kept
-            .iter()
-            .map(|f| match f {
-                WatchFrame::Event { event, .. } => &event["messageId"],
-                other => panic!("not an event: {other:?}"),
-            })
-            .collect();
-        assert_eq!(ids, [&json!("new"), &json!("new")]);
-        assert_eq!(ring.from(), 500);
-        assert_eq!(ring.after(Some(3)), None);
-        // Frame 12 (an update of the trimmed message) was not kept: a resume at 11 would miss it.
-        assert_eq!(ring.after(Some(11)), None);
-        assert_eq!(ring.after(Some(12)), Some(Vec::new()));
+        let mut tail = EventTail::new(7);
+        tail.push(kind("turn_start"));
+        tail.push(message("message_start", "m1"));
+        tail.push(message("message_end", "m1"));
+        tail.push(tool("tool_execution_start", "a", ""));
+        tail.push(tool("tool_execution_end", "a", "done"));
+        tail.push(kind("turn_end"));
+        tail.push(kind("turn_start")); // 7
+        assert_eq!(seqs(&tail.all()), [3, 7]);
+        // A resume that saw the turn before end gets the boundary; one from inside that turn is not served.
+        assert_eq!(seqs(&tail.after(6).unwrap()), [7]);
+        assert_eq!(tail.after(5), None);
+        tail.push(message("message_start", "m2"));
+        assert_eq!(seqs(&tail.all()), [3, 7, 8]);
+        tail.push(kind("agent_end")); // 9: the ended messages of the turn before go
+        assert_eq!(seqs(&tail.all()), [9]);
+        tail.push(kind("composer_prediction"));
+        assert_eq!(seqs(&tail.after(9).unwrap()), [10]);
+    }
+
+    #[test]
+    fn refuses_a_resume_past_its_last_event() {
+        let mut tail = EventTail::new(7);
+        assert_eq!(tail.after(0), Some(Vec::new()));
+        tail.push(kind("queue_update"));
+        assert_eq!(tail.after(2), None);
     }
 
     #[test]
@@ -448,55 +347,16 @@ mod tests {
             busy: false,
             queue: Queue::default(),
             session: None,
-            from: 3,
+            resumed: true,
         };
         assert_eq!(
             serde_json::to_value(&hello).unwrap(),
-            json!({ "type": "hello", "pid": 7, "busy": false, "queue": { "steering": [], "followUp": [] }, "session": null, "from": 3 })
+            json!({ "type": "hello", "pid": 7, "busy": false, "queue": { "steering": [], "followUp": [] }, "session": null, "resumed": true })
         );
         let event: WatchFrame = serde_json::from_str(
             r#"{"type":"event","pid":7,"seq":1,"event":{"type":"agent_start"}}"#,
         )
         .unwrap();
         assert!(matches!(event, WatchFrame::Event { seq: 1, .. }));
-    }
-
-    fn tool(kind: &str, call: &str, text: &str) -> Map<String, Value> {
-        event(&json!({
-            "type": kind,
-            "toolCallId": call,
-            "toolName": "bash",
-            "partialResult": { "content": [{ "type": "text", "text": text }] },
-        }))
-    }
-
-    #[test]
-    fn keeps_only_the_latest_update_of_a_tool_call_and_none_once_it_ends() {
-        let mut ring = EventRing::new(7, 0, 50);
-        ring.push(tool("tool_execution_start", "a", ""), &mut || 0);
-        ring.push(tool("tool_execution_update", "a", "1"), &mut || 0);
-        ring.push(tool("tool_execution_update", "b", "1"), &mut || 0);
-        ring.push(tool("tool_execution_update", "a", "12"), &mut || 0);
-        // Each update carries the call's whole output so far: the latest stands for the ones before it.
-        assert_eq!(seqs(&ring.after(None).unwrap()), [1, 3, 4]);
-        // A watcher that saw the first update resumes onto the latest.
-        assert_eq!(seqs(&ring.after(Some(2)).unwrap()), [3, 4]);
-        ring.push(tool("tool_execution_end", "a", "123"), &mut || 0);
-        assert_eq!(seqs(&ring.after(None).unwrap()), [1, 3, 5]);
-    }
-
-    #[test]
-    fn superseded_updates_take_no_place_in_the_cap() {
-        let mut ring = EventRing::new(7, 0, 10);
-        ring.push(start("m"), &mut || 0);
-        for i in 0..20 {
-            ring.push(
-                tool("tool_execution_update", "a", &i.to_string()),
-                &mut || 0,
-            );
-        }
-        // Two frames stand: no trim, so the message keeps its start and a resume anywhere is served.
-        assert_eq!(seqs(&ring.after(None).unwrap()), [1, 21]);
-        assert_eq!(seqs(&ring.after(Some(1)).unwrap()), [21]);
     }
 }

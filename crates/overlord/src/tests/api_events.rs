@@ -18,7 +18,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use crate::api::events::{EventsFrom, EventsOptions, join_read, open_events};
+use crate::api::events::{
+    EventId, EventsFrom, EventsOptions, decode_event_id, encode_event_id, join_read, open_events,
+};
 use crate::api::transcript::{
     EntryCursor, RESULT_CUT, Transcript, TranscriptEntry, decode_cursor, encode_cursor, entry_key,
     message_entries, transcript,
@@ -916,19 +918,15 @@ fn message(id: &str, role: &str, timestamp: u64, text: &str) -> Vec<Value> {
     ]
 }
 
-fn size(path: &Path) -> u64 {
-    fs::metadata(path).unwrap().len()
-}
-
-/// TS `fakeWatch`: a host whose watch hands back `hello` with the ring bound `from`, the ring frames after the
-/// cursor, then whatever the test emits live.
+/// TS `fakeWatch`: a host whose watch hands back `hello`, the tail's frames (numbered from 1; only those after
+/// `resumed_after` when it resumed a cursor), then whatever the test emits live.
 struct FakeWatch {
     rpc: FakeBackend,
     seq: u64,
 }
 
 impl FakeWatch {
-    fn new(session: Option<&Path>, ring: Vec<Value>, from: u64, after: Option<u64>) -> FakeWatch {
+    fn new(session: Option<&Path>, tail: Vec<Value>, resumed_after: Option<u64>) -> FakeWatch {
         let rpc = FakeBackend::default();
         let mut frames = vec![WatchFrame::Hello {
             pid: 9,
@@ -938,11 +936,11 @@ impl FakeWatch {
                 follow_up: vec![],
             },
             session: session.map(|s| s.to_str().unwrap().to_owned()),
-            from,
+            resumed: resumed_after.is_some(),
         }];
-        let count = u64::try_from(ring.len()).unwrap();
-        for (seq, event) in (1..).zip(ring) {
-            if after.is_none_or(|a| seq > a) {
+        let count = u64::try_from(tail.len()).unwrap();
+        for (seq, event) in (1..).zip(tail) {
+            if resumed_after.is_none_or(|a| seq > a) {
                 frames.push(WatchFrame::Event {
                     pid: 9,
                     seq,
@@ -1070,77 +1068,202 @@ fn transcript_at(session: &Path, after: Option<&EntryCursor>) -> EntryCursor {
     cursor(&read(session, after, false).next)
 }
 
-#[tokio::test]
-async fn never_streams_what_the_transcript_held_sends_what_was_written_since_as_entries_and_streams_the_rest()
- {
-    let (_dir, session) = events_session();
+/// The running turn as the session host's tail holds it: `m1` and `m2` ended (their `message_end` alone), a tool run
+/// between them, `m3` still streaming, then a tool run after it.
+fn turn_tail() -> Vec<Value> {
+    let m1 = message("m1", "assistant", 2000, "persisted before C");
+    let m2 = message("m2", "assistant", 3000, "persisted past C");
+    let m3 = message("m3", "assistant", 4000, "streaming");
+    vec![
+        json!({ "type": "agent_start" }),
+        m1[2].clone(),
+        json!({ "toolCallId": "t1", "toolName": "bash", "type": "tool_execution_start" }),
+        json!({ "toolCallId": "t1", "toolName": "bash", "type": "tool_execution_end" }),
+        m2[2].clone(),
+        m3[0].clone(),
+        m3[1].clone(),
+        json!({ "toolCallId": "t2", "toolName": "bash", "type": "tool_execution_start" }),
+    ]
+}
+
+/// What a join or a resume reading the file from before `m2` draws of [`turn_tail`], then `m3`'s end streamed live:
+/// `m2` once, as its entry; `m1`'s end, which the client skips itself (its transcript drew it, by the same key); `m3`
+/// live with every delta.
+const TURN_DRAWN: [&str; 10] = [
+    "overlord hello",
+    "entry persisted past C",
+    "agent_start undefined",
+    "message_end m1",
+    "tool_execution_start t1",
+    "tool_execution_end t1",
+    "message_start m3",
+    "message_update m3",
+    "tool_execution_start t2",
+    "message_end m3",
+];
+
+/// A session file holding `m1` (before the cursor it returns) and `m2` (after it).
+fn turn_session() -> (TempDir, PathBuf, EntryCursor) {
+    let (dir, session) = events_session();
     persist(&session, "e1", "user", 1000, "before the cursor");
-    let watch_from = size(&session);
-    // m1: started and ended after the watch opened, written before the client's transcript read.
     persist(&session, "e2", "assistant", 2000, "persisted before C");
     let c = transcript_at(&session, None);
-    // m2: written between the transcript read and the stream's join.
-    persist(
-        &session,
-        "e3",
-        "assistant",
-        3000,
-        "persisted between C and the join",
-    );
-    let mut ring = vec![json!({ "type": "agent_start" })];
-    ring.extend(message("m1", "assistant", 2000, "persisted before C"));
-    // A tool run of the persisted history: the client drew it from its transcript.
-    ring.push(json!({ "toolCallId": "t1", "toolName": "bash", "type": "tool_execution_start" }));
-    ring.push(json!({ "toolCallId": "t1", "toolName": "bash", "type": "tool_execution_end" }));
-    ring.extend(message(
-        "m2",
-        "assistant",
-        3000,
-        "persisted between C and the join",
-    ));
-    // m3: still streaming, not in the file, and a tool run after the history.
-    ring.extend(
-        message("m3", "assistant", 4000, "streaming")
-            .into_iter()
-            .take(2),
-    );
-    ring.push(json!({ "toolCallId": "t2", "toolName": "bash", "type": "tool_execution_start" }));
-    let mut w = FakeWatch::new(Some(&session), ring, watch_from, None);
+    persist(&session, "e3", "assistant", 3000, "persisted past C");
+    (dir, session, c)
+}
+
+#[tokio::test]
+async fn a_join_mid_turn_sends_what_was_written_past_its_cursor_as_entries_and_streams_the_turn_with_its_deltas()
+ {
+    let (_dir, session, c) = turn_session();
+    let mut w = FakeWatch::new(Some(&session), turn_tail(), None);
     let rx = w.stream(EventsFrom::Transcript(c.clone()), false).await;
     w.emit(&message("m3", "assistant", 4000, "streaming")[2]);
-    let frames = take(rx, 6).await;
-    assert_eq!(
-        drawn(&frames),
-        [
-            "overlord hello",
-            "entry persisted between C and the join",
-            "message_start m3",
-            "message_update m3",
-            "tool_execution_start t2",
-            "message_end m3",
-        ]
-    );
+    let frames = take(rx, TURN_DRAWN.len()).await;
+    assert_eq!(drawn(&frames), TURN_DRAWN);
     assert_eq!(
         frames[0].data,
         json!({ "busy": true, "pid": 9, "queue": { "steering": ["hurry"], "followUp": [] }, "type": "hello" })
     );
     assert_eq!(frames[1].data["key"], json!("assistant:3000"));
+    let next = read(&session, Some(&c), false).next;
+    assert_eq!(frames[1].id.as_deref(), Some(next.as_str()));
+    // Each agent frame carries the file cursor the stream reached: a resume the tail cannot serve reads from there.
+    assert_eq!(frames.last().unwrap().id, Some(format!("9.9/{next}")));
+}
+
+#[tokio::test]
+async fn a_resume_the_tail_no_longer_serves_reads_the_file_from_its_ids_cursor_never_a_reset() {
+    // The client drew up to m1 and resumes from an event of the turn before; the tail moved on since, and m2 was
+    // persisted meanwhile.
+    let (_dir, session, c) = turn_session();
+    let mut w = FakeWatch::new(Some(&session), turn_tail(), None);
+    let from = EventId {
+        watch: WatchCursor { pid: 9, seq: 1 },
+        file: Some(c.clone()),
+    };
+    let rx = w.stream(EventsFrom::Event(from), false).await;
+    w.emit(&message("m3", "assistant", 4000, "streaming")[2]);
+    let frames = take(rx, TURN_DRAWN.len()).await;
+    assert_eq!(drawn(&frames), TURN_DRAWN);
+    assert_eq!(w.rpc.calls(), [json!(["watch", "A", "9.1"])]);
+    let next = read(&session, Some(&c), false).next;
+    assert_eq!(frames.last().unwrap().id, Some(format!("9.9/{next}")));
+}
+
+#[tokio::test]
+async fn a_resume_from_a_child_that_restarted_on_the_same_file_reads_it_from_the_ids_cursor() {
+    // The id names child 8; the host now runs 9 on the same session file and its tail cannot resume 8's events.
+    let (_dir, session, c) = turn_session();
+    let w = FakeWatch::new(Some(&session), vec![json!({ "type": "agent_start" })], None);
+    let from = EventId {
+        watch: WatchCursor { pid: 8, seq: 40 },
+        file: Some(c),
+    };
+    let frames = take(w.stream(EventsFrom::Event(from), false).await, 3).await;
     assert_eq!(
-        frames[1].id.as_deref(),
-        Some(read(&session, Some(&c), false).next.as_str())
+        drawn(&frames),
+        [
+            "overlord hello",
+            "entry persisted past C",
+            "agent_start undefined"
+        ]
     );
-    assert_eq!(frames.last().unwrap().id.as_deref(), Some("9.13"));
+}
+
+#[tokio::test]
+async fn a_resume_the_tail_serves_continues_from_the_event_keeping_its_file_cursor_and_reads_nothing()
+ {
+    let (_dir, session, c) = turn_session();
+    let mut w = FakeWatch::new(Some(&session), turn_tail(), Some(6));
+    let from = EventId {
+        watch: WatchCursor { pid: 9, seq: 6 },
+        file: Some(c.clone()),
+    };
+    let rx = w.stream(EventsFrom::Event(from), false).await;
+    w.emit(&message("m3", "assistant", 4000, "streaming")[2]);
+    let frames = take(rx, 4).await;
+    // m2, persisted past the cursor, is not read again: the client drew it from the stream it resumes.
+    assert_eq!(
+        drawn(&frames),
+        [
+            "overlord hello",
+            "message_update m3",
+            "tool_execution_start t2",
+            "message_end m3"
+        ]
+    );
+    assert_eq!(frames[1].id, Some(format!("9.7/{}", encode_cursor(&c))));
+}
+
+#[tokio::test]
+async fn a_resume_from_now_the_tail_no_longer_serves_is_a_reset_since_no_file_cursor_says_what_the_client_holds()
+ {
+    let (_dir, session) = events_session();
+    let w = FakeWatch::new(Some(&session), vec![json!({ "type": "agent_start" })], None);
+    let from = EventId {
+        watch: WatchCursor { pid: 9, seq: 40 },
+        file: None,
+    };
+    let frames = take(w.stream(EventsFrom::Event(from), false).await, 3).await;
+    assert_eq!(drawn(&frames), ["overlord hello", "overlord reset"]);
+    assert_eq!(
+        frames[1].data["reason"],
+        json!("the events after 9.40 are no longer kept: read the transcript again")
+    );
+}
+
+#[tokio::test]
+async fn a_resume_of_a_session_that_ended_is_refused_before_any_stream_opens() {
+    let rpc = FakeBackend::default();
+    rpc.0
+        .lock()
+        .unwrap()
+        .refuse
+        .insert("watch".to_owned(), "rpc A is not running".to_owned());
+    let from = EventId {
+        watch: WatchCursor { pid: 9, seq: 4 },
+        file: Some(EntryCursor::default()),
+    };
+    let err = open_events(&rpc, "A", EventsFrom::Event(from), EventsOptions::default())
+        .await
+        .unwrap_err();
+    assert!(err.message().contains("not running"), "{err}");
+}
+
+#[test]
+fn an_event_id_reads_back_as_written_with_or_without_its_file_cursor_and_nothing_else_reads() {
+    let watch = WatchCursor { pid: 9, seq: 13 };
+    let file = cursor("120:3.1:e%3A7");
+    for id in [
+        EventId {
+            watch,
+            file: Some(file.clone()),
+        },
+        EventId { watch, file: None },
+    ] {
+        assert_eq!(decode_event_id(&encode_event_id(&id)), Some(id));
+    }
+    assert_eq!(
+        encode_event_id(&EventId {
+            watch,
+            file: Some(file)
+        }),
+        "9.13/120:3.1:e:7"
+    );
+    for text in ["9.13/", "9.13/bogus", "/120:3:e", "9/120:3:e", "120:3:e"] {
+        assert_eq!(decode_event_id(text), None, "{text}");
+    }
 }
 
 #[tokio::test]
 async fn drops_a_message_agent_wrote_before_its_end_reached_the_watch_whichever_came_first() {
     let (_dir, session) = events_session();
-    let watch_from = size(&session);
     let c = transcript_at(&session, None);
     // The agent persisted m1 alongside its message_end: the file has it, the end frame comes later.
     persist(&session, "e1", "assistant", 5000, "written first");
     let m1 = message("m1", "assistant", 5000, "written first");
-    let mut w = FakeWatch::new(Some(&session), m1[..2].to_vec(), watch_from, None);
+    let mut w = FakeWatch::new(Some(&session), m1[..2].to_vec(), None);
     let rx = w.stream(EventsFrom::Transcript(c), false).await;
     w.emit(&m1[2]);
     w.emit(&json!({ "type": "agent_end" }));
@@ -1159,10 +1282,9 @@ async fn drops_a_message_agent_wrote_before_its_end_reached_the_watch_whichever_
 #[tokio::test]
 async fn drops_the_deltas_of_a_message_already_streaming_when_the_watch_began_and_keeps_its_end() {
     let (_dir, session) = events_session();
-    let watch_from = size(&session);
     let c = transcript_at(&session, None);
     let m1 = message("m1", "assistant", 6000, "midway");
-    let mut w = FakeWatch::new(Some(&session), vec![m1[1].clone()], watch_from, None);
+    let mut w = FakeWatch::new(Some(&session), vec![m1[1].clone()], None);
     let rx = w.stream(EventsFrom::Transcript(c), false).await;
     w.emit(&m1[2]);
     let frames = take(rx, 2).await;
@@ -1175,12 +1297,13 @@ async fn resumes_after_an_event_id_with_only_what_follows_it_and_passes_the_curs
     let w = FakeWatch::new(
         Some(&session),
         message("m1", "assistant", 7000, "x"),
-        0,
         Some(1),
     );
-    let rx = w
-        .stream(EventsFrom::Event(WatchCursor { pid: 9, seq: 1 }), false)
-        .await;
+    let from = EventId {
+        watch: WatchCursor { pid: 9, seq: 1 },
+        file: None,
+    };
+    let rx = w.stream(EventsFrom::Event(from), false).await;
     let frames = take(rx, 3).await;
     assert_eq!(w.rpc.calls(), [json!(["watch", "A", "9.1"])]);
     let ids: Vec<Option<&str>> = frames.iter().map(|f| f.id.as_deref()).collect();
@@ -1190,7 +1313,7 @@ async fn resumes_after_an_event_id_with_only_what_follows_it_and_passes_the_curs
 #[tokio::test]
 async fn ends_with_a_reset_the_client_re_joins_on_when_the_watch_is_gone() {
     let (_dir, session) = events_session();
-    let w = FakeWatch::new(Some(&session), vec![], 0, None);
+    let w = FakeWatch::new(Some(&session), vec![], None);
     let rx = w.stream(EventsFrom::Now, false).await;
     w.reset("the session's agent exited 1");
     let frames = take(rx, 3).await;
@@ -1210,7 +1333,7 @@ async fn asks_for_a_fresh_read_when_the_clients_cursor_no_longer_fits_the_file()
     persist(&session, "e1", "user", 1000, "one");
     let c = transcript_at(&session, None);
     fs::write(&session, "").unwrap(); // rewritten under the cursor
-    let w = FakeWatch::new(Some(&session), vec![], 0, None);
+    let w = FakeWatch::new(Some(&session), vec![], None);
     let frames = take(w.stream(EventsFrom::Transcript(c), false).await, 3).await;
     assert_eq!(frames.last().unwrap().data["type"], json!("reset"));
 }
@@ -1219,7 +1342,7 @@ async fn asks_for_a_fresh_read_when_the_clients_cursor_no_longer_fits_the_file()
 async fn streams_live_messages_to_a_fresh_session_whose_session_file_agent_has_not_written_yet() {
     let (_dir, session) = events_session();
     fs::remove_file(&session).unwrap();
-    let mut w = FakeWatch::new(Some(&session), vec![], 0, None);
+    let mut w = FakeWatch::new(Some(&session), vec![], None);
     let rx = w
         .stream(EventsFrom::Transcript(EntryCursor::default()), false)
         .await;
@@ -1244,7 +1367,7 @@ async fn asks_for_a_fresh_read_when_the_file_is_gone_from_under_a_cursor_past_it
     persist(&session, "e1", "user", 1000, "one");
     let c = transcript_at(&session, None);
     fs::remove_file(&session).unwrap();
-    let w = FakeWatch::new(Some(&session), vec![], 0, None);
+    let w = FakeWatch::new(Some(&session), vec![], None);
     let frames = take(w.stream(EventsFrom::Transcript(c), false).await, 3).await;
     assert_eq!(frames.last().unwrap().data["type"], json!("reset"));
 }
@@ -1252,12 +1375,11 @@ async fn asks_for_a_fresh_read_when_the_file_is_gone_from_under_a_cursor_past_it
 #[tokio::test]
 async fn sends_a_skill_invocation_the_file_holds_once_as_its_entry_never_again_live() {
     let (_dir, session) = events_session();
-    let watch_from = size(&session);
     let c = transcript_at(&session, None);
-    // The agent wrote the invocation alongside its message_end; the ring still holds its frames.
+    // The agent wrote the invocation alongside its message_end; the tail still holds its frames.
     append(&session, &skill_line("s1", "do", "I merged the PR", 7000));
-    let ring = skill_frames("m1", "do", "I merged the PR", 7000);
-    let mut w = FakeWatch::new(Some(&session), ring, watch_from, None);
+    let tail = skill_frames("m1", "do", "I merged the PR", 7000);
+    let mut w = FakeWatch::new(Some(&session), tail, None);
     let rx = w.stream(EventsFrom::Transcript(c), false).await;
     w.emit(&json!({ "type": "agent_end" }));
     let frames = take(rx, 3).await;
@@ -1301,7 +1423,7 @@ async fn sends_a_harness_notice_neither_as_an_entry_nor_live_unless_internal_a_s
         events.extend(injected("m3", "irc:incoming", 4000));
         events.push(json!({ "type": "agent_end" }));
         async move {
-            let mut w = FakeWatch::new(Some(&session), vec![], 0, None);
+            let mut w = FakeWatch::new(Some(&session), vec![], None);
             let rx = w.stream(EventsFrom::Transcript(c), internal).await;
             for event in &events {
                 w.emit(event);
@@ -1343,13 +1465,13 @@ async fn sends_a_harness_notice_neither_as_an_entry_nor_live_unless_internal_a_s
 }
 
 #[test]
-fn join_read_keys_every_message_from_the_watchs_bound_and_gives_entries_only_past_the_cursor() {
+fn join_read_keys_and_gives_entries_only_past_the_cursor() {
     let (_dir, session) = events_session();
     persist(&session, "e1", "user", 1000, "one");
     let c = transcript_at(&session, None);
     persist(&session, "e2", "assistant", 2000, "two");
-    let read = join_read(&session, &c, 0, false).unwrap();
-    assert_eq!(read.keys, ["user:1000", "assistant:2000"]);
+    let read = join_read(&session, &c, false).unwrap();
+    assert_eq!(read.keys, ["assistant:2000"]);
     let texts: Vec<&str> = read.frames.iter().map(|f| f.entry.text.as_str()).collect();
     assert_eq!(texts, ["two"]);
 }
@@ -1395,7 +1517,7 @@ fn join_read_sends_a_turns_thinking_tool_call_and_result_as_the_very_entries_tra
     let (_dir, session) = events_session();
     let c = transcript_at(&session, None);
     append_turn(&session, true);
-    let frames: Vec<TranscriptEntry> = join_read(&session, &c, 0, false)
+    let frames: Vec<TranscriptEntry> = join_read(&session, &c, false)
         .unwrap()
         .frames
         .into_iter()
@@ -1423,14 +1545,14 @@ fn join_read_gives_each_entry_of_one_session_line_its_own_id_and_resumes_after_a
     let (_dir, session) = events_session();
     let c = transcript_at(&session, None);
     append_turn(&session, false);
-    let frames = join_read(&session, &c, 0, false).unwrap().frames;
+    let frames = join_read(&session, &c, false).unwrap().frames;
     let ids: Vec<String> = frames.iter().map(|f| f.id.clone()).collect();
     assert_eq!(
         ids.iter().collect::<std::collections::HashSet<_>>().len(),
         4
     );
     let texts = |from: &str| -> Vec<String> {
-        join_read(&session, &cursor(from), 0, false)
+        join_read(&session, &cursor(from), false)
             .unwrap()
             .frames
             .into_iter()
@@ -1450,7 +1572,7 @@ fn join_read_gives_each_entry_of_one_session_line_its_own_id_and_resumes_after_a
     );
     // The ids resume each other's ids: a second drop mid-record resumes as well.
     let second = cursor(&ids[0]);
-    let again: Vec<String> = join_read(&session, &second, 0, false)
+    let again: Vec<String> = join_read(&session, &second, false)
         .unwrap()
         .frames
         .into_iter()
@@ -1469,7 +1591,7 @@ fn join_read_gives_each_entry_of_one_session_line_its_own_id_and_resumes_after_a
 #[tokio::test(start_paused = true)]
 async fn ends_the_stream_at_the_first_heartbeat_after_its_session_is_gone_and_not_before() {
     let (_dir, session) = events_session();
-    let w = FakeWatch::new(Some(&session), vec![], 0, None);
+    let w = FakeWatch::new(Some(&session), vec![], None);
     let live = Arc::new(AtomicBool::new(true));
     let beats = Arc::new(AtomicUsize::new(0));
     let alive = {
@@ -1509,7 +1631,7 @@ async fn a_stream_that_ended_during_its_replay_ends_at_once() {
     let (_dir, session) = events_session();
     // The session file is gone from under the cursor: the replay's `hello` resets and ends the stream.
     fs::remove_file(&session).unwrap();
-    let w = FakeWatch::new(Some(&session), vec![], 0, None);
+    let w = FakeWatch::new(Some(&session), vec![], None);
     let c = EntryCursor {
         offset: 40,
         line: 1,
@@ -1524,11 +1646,11 @@ async fn a_stream_that_ended_during_its_replay_ends_at_once() {
 async fn a_client_that_leaves_megabytes_unread_has_its_stream_ended() {
     let (_dir, session) = events_session();
     let big = "x".repeat(1 << 20);
-    let ring: Vec<Value> = (0..20)
+    let tail: Vec<Value> = (0..20)
         .map(|n| json!({ "partialResult": big, "toolCallId": format!("c{n}"), "type": "tool_execution_update" }))
         .collect();
-    let w = FakeWatch::new(Some(&session), ring, 0, None);
-    // The whole ring is queued before the client reads a byte.
+    let w = FakeWatch::new(Some(&session), tail, None);
+    // The whole tail is queued before the client reads a byte.
     let frames = tokio::time::timeout(
         Duration::from_secs(20),
         take(w.stream(EventsFrom::Now, false).await, usize::MAX),
@@ -1552,7 +1674,7 @@ async fn a_join_reads_a_long_transcript_without_holding_up_the_runtime() {
         })));
     }
     append(&session, &text);
-    let w = FakeWatch::new(Some(&session), vec![], 0, None);
+    let w = FakeWatch::new(Some(&session), vec![], None);
     let joining = Arc::new(AtomicBool::new(true));
     let ticks = Arc::new(AtomicUsize::new(0));
     let ticker = {
@@ -1578,32 +1700,6 @@ async fn a_join_reads_a_long_transcript_without_holding_up_the_runtime() {
         drawn(&frames),
         ["overlord hello".to_owned(), format!("entry {words}")]
     );
-}
-
-/// A session whose second message's line is `long` bytes of words, followed by more than `FIRST_WINDOW` of other
-/// messages: a watch bound inside that line is no tail read. The offset the second line starts at.
-fn session_with_a_line_of(session: &Path, long: usize) -> u64 {
-    persist(session, "e1", "user", 1000, "before");
-    let start = size(session);
-    persist(session, "e2", "assistant", 2000, &"w".repeat(long));
-    let filler = "f".repeat(100 * 1024);
-    for n in 0..12 {
-        persist(session, &format!("f{n}"), "assistant", 3000 + n, &filler);
-    }
-    start
-}
-
-#[test]
-fn join_read_keys_the_message_whose_line_holds_the_watchs_bound_once_and_none_before_it() {
-    for (long, into) in [(100, 0), (100, 30), (200 * 1024, 150 * 1024)] {
-        let (_dir, session) = events_session();
-        let start = session_with_a_line_of(&session, long);
-        let c = transcript_at(&session, None);
-        let keys = join_read(&session, &c, start + into, false).unwrap().keys;
-        assert_eq!(keys.len(), 13, "{long} bytes, {into} in: {keys:?}");
-        assert_eq!(keys[0], "assistant:2000", "{long} bytes, {into} in");
-        assert!(!keys.contains(&"user:1000".to_owned()));
-    }
 }
 
 // ---------------------------------------------------------------------------------------- server.test.ts (routes)
@@ -2001,7 +2097,7 @@ async fn events_stream_as_sse_and_last_event_id_wins_over_after() {
             busy: false,
             queue: Queue::default(),
             session: None,
-            from: 0,
+            resumed: true,
         },
         WatchFrame::Event {
             pid: 9,
@@ -2014,14 +2110,14 @@ async fn events_stream_as_sse_and_last_event_id_wins_over_after() {
     ];
     let api = app(f.deps());
     let (status, kind, body) =
-        get_resuming(&api, "/api/sessions/Ann/events?after=0:0:", "9.1").await;
+        get_resuming(&api, "/api/sessions/Ann/events?after=0:0:", "9.1/12:1:e1").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(kind, "text/event-stream");
     assert_eq!(f.rpc.calls(), [json!(["watch", "Ann", "9.1"])]);
     assert_eq!(
         body,
         "event: overlord\ndata: {\"busy\":false,\"pid\":9,\"queue\":{\"steering\":[],\"followUp\":[]},\"type\":\"hello\"}\n\n\
-         id: 9.2\nevent: agent\ndata: {\"type\":\"agent_end\"}\n\n\
+         id: 9.2/12:1:e1\nevent: agent\ndata: {\"type\":\"agent_end\"}\n\n\
          event: overlord\ndata: {\"reason\":\"the session's agent exited 1\",\"type\":\"reset\"}\n\n"
     );
     let (status, _, body) = get_resuming(&api, "/api/sessions/Ann/events", "bogus").await;
