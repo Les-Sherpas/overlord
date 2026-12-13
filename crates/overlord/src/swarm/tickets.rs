@@ -39,7 +39,7 @@ impl TicketHooks {
                 Arc::new(crate::vigie::reconcile::LinkEvents),
                 Arc::new(crate::lavish::archive::ArchiveArtifacts::default()),
                 Arc::new(crate::swarm::retire_on_close::RetireSession),
-                Arc::new(crate::swarm::build_cache::FreeBuildCaches),
+                Arc::new(crate::swarm::build_cache::FreeBuildCaches::default()),
             ],
         }
     }

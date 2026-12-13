@@ -1,20 +1,25 @@
 //! Freeing a closed ticket's build caches: `target/` and `node_modules/.cache` inside the worktree overlord recorded
 //! for it (8 to 58 GB each; 69 closed worktrees once filled the host's disk). The worktree and its git state stay. A
-//! close hook of `TicketHooks::baseline()` queues the delete on the blocking pool and returns, so a slow delete never
-//! holds a close; [`sweep_at_boot`] frees the worktrees of tickets closed before.
+//! close hook of `TicketHooks::baseline()` hands the delete to a detached OS thread and returns, and [`sweep_at_boot`]
+//! frees the worktrees of tickets closed before the same way. Never a tokio blocking task: a verb runs on a per-call
+//! runtime whose drop waits for every blocking task already started, so the close's reply would wait for the delete.
 //!
-//! What is deleted is bounded three ways: only a worktree a closed ticket records and no open ticket records, links
-//! resolved; only one that is a linked git worktree (its `.git` a file, never a clone's directory, so a shared checkout
-//! recorded by an older dispatch is never touched); only a cache path whose every component is a real directory, so
-//! a symlinked `target` (or `node_modules`) is left alone and its target never reached. `remove_dir_all` removes a
-//! link met inside a cache without following it.
+//! What is deleted is bounded four ways: only a worktree a closed ticket records by an absolute path and no open ticket
+//! records, links resolved, read again right before the delete; only a linked git worktree (`git rev-parse` gives a
+//! `--git-dir` other than its `--git-common-dir`: never a clone, a submodule or a `--separate-git-dir` checkout); only a
+//! cache git ignores and holds no tracked file of; only a cache path whose every component is a real directory, so a
+//! symlinked `target` (or `node_modules`) is left alone and its target never reached. `remove_dir_all` removes a link
+//! met inside a cache without following it.
 
+use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use overlord_core::Error;
+use overlord_core::exec::{Call, Exec};
 use overlord_core::physical_path::physical_path;
+use overlord_core::{Error, RealExec};
 use overlord_db::Db;
 
 use super::Swarm;
@@ -24,7 +29,10 @@ use crate::store::tickets::Closed;
 /// The cache directories freed, relative to the worktree's top.
 pub const BUILD_CACHES: [&str; 2] = ["target", "node_modules/.cache"];
 
-/// One cache directory removed, and the disk space its files held.
+/// Ceiling on one git call.
+const GIT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// One cache directory removed, and the disk space it gave back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FreedCache {
     pub path: PathBuf,
@@ -32,20 +40,23 @@ pub struct FreedCache {
 }
 
 /// Remove [`BUILD_CACHES`] inside `worktree`, a linked git worktree. Nothing is removed when it is not one; a cache
-/// that is missing, or reached through a link, is left as it is. Each removal is logged.
-pub fn free_build_caches(worktree: &Path) -> Result<Vec<FreedCache>, Error> {
-    if !is_linked_worktree(worktree) {
-        return Ok(Vec::new());
+/// that is missing, reached through a link, tracked or not ignored is left as it is; a cache that fails to go is
+/// logged and the next one still goes. Each removal is logged.
+pub fn free_build_caches(exec: &dyn Exec, worktree: &Path) -> Vec<FreedCache> {
+    if !is_linked_worktree(exec, worktree) {
+        return Vec::new();
     }
     let mut freed = Vec::new();
     for cache in BUILD_CACHES {
         let path = worktree.join(cache);
-        if !real_directory_path(worktree, cache) {
+        if !real_directory_path(worktree, cache) || !disposable(exec, worktree, cache) {
             continue;
         }
-        let bytes = disk_bytes(&path);
-        std::fs::remove_dir_all(&path)
-            .map_err(|e| Error::internal(format!("removing {}: {e}", path.display())))?;
+        let bytes = freed_bytes(&path);
+        if let Err(e) = std::fs::remove_dir_all(&path) {
+            tracing::info!("build cache: removing {}: {e}", path.display());
+            continue;
+        }
         tracing::info!(
             "build cache: freed {} ({} MB)",
             path.display(),
@@ -53,15 +64,53 @@ pub fn free_build_caches(worktree: &Path) -> Result<Vec<FreedCache>, Error> {
         );
         freed.push(FreedCache { path, bytes });
     }
-    Ok(freed)
+    freed
 }
 
-/// `worktree` is the top of a linked git worktree: a real directory whose `.git` is a regular file pointing at its
-/// clone. A clone's own checkout has a `.git` directory, and a link is never taken for either.
-fn is_linked_worktree(worktree: &Path) -> bool {
-    worktree.is_absolute()
-        && std::fs::symlink_metadata(worktree).is_ok_and(|m| m.is_dir())
-        && std::fs::symlink_metadata(worktree.join(".git")).is_ok_and(|m| m.is_file())
+fn git(exec: &dyn Exec, dir: &Path, words: &[&str]) -> Option<String> {
+    let mut argv = vec!["git", "-C", dir.to_str()?];
+    argv.extend_from_slice(words);
+    let ran = exec.run(&Call::new(argv).timeout(GIT_TIMEOUT));
+    (ran.code == 0).then_some(ran.out)
+}
+
+/// `worktree` is the top of a linked git worktree: an absolute real directory (not a link) whose git dir is not its
+/// common dir.
+fn is_linked_worktree(exec: &dyn Exec, worktree: &Path) -> bool {
+    if !worktree.is_absolute() || !std::fs::symlink_metadata(worktree).is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    let Some(out) = git(
+        exec,
+        worktree,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+        ],
+    ) else {
+        return false;
+    };
+    let mut lines = out.lines().map(str::trim);
+    match (lines.next(), lines.next()) {
+        (Some(dir), Some(common)) => !dir.is_empty() && !common.is_empty() && dir != common,
+        _ => false,
+    }
+}
+
+/// Git ignores `cache` in `worktree` and tracks no file under it.
+fn disposable(exec: &dyn Exec, worktree: &Path, cache: &str) -> bool {
+    let ignored = git(exec, worktree, &["check-ignore", "-q", cache]).is_some();
+    let untracked =
+        git(exec, worktree, &["ls-files", "--", cache]).is_some_and(|out| out.trim().is_empty());
+    if !(ignored && untracked) {
+        tracing::info!(
+            "build cache: {} kept, git tracks it or does not ignore it",
+            worktree.join(cache).display()
+        );
+    }
+    ignored && untracked
 }
 
 /// Every component of `relative` under `top` exists and is a directory, not a link to one.
@@ -81,10 +130,12 @@ fn real_directory_path(top: &Path, relative: &str) -> bool {
     true
 }
 
-/// The disk space the files under `dir` hold, links counted as themselves and never followed; unreadable entries
-/// count nothing.
-fn disk_bytes(dir: &Path) -> u64 {
+/// The disk space removing `dir` gives back: each entry's blocks, links counted as themselves and never followed, a
+/// hard-linked file only once all its links lie under `dir` (cargo hard-links its outputs); unreadable entries count
+/// nothing.
+fn freed_bytes(dir: &Path) -> u64 {
     let mut total = 0;
+    let mut links: HashMap<(u64, u64), u64> = HashMap::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(at) = pending.pop() {
         let Ok(entries) = std::fs::read_dir(&at) else {
@@ -94,10 +145,16 @@ fn disk_bytes(dir: &Path) -> u64 {
             let Ok(m) = std::fs::symlink_metadata(entry.path()) else {
                 continue;
             };
-            total += m.blocks() * 512;
             if m.is_dir() {
                 pending.push(entry.path());
+            } else if m.nlink() > 1 {
+                let seen = links.entry((m.dev(), m.ino())).or_insert(0);
+                *seen += 1;
+                if *seen < m.nlink() {
+                    continue;
+                }
             }
+            total += m.blocks() * 512;
         }
     }
     total
@@ -105,13 +162,9 @@ fn disk_bytes(dir: &Path) -> u64 {
 
 /// The worktrees open tickets record, in every workspace, links resolved.
 fn open_worktrees(db: &Db) -> Result<Vec<PathBuf>, Error> {
-    recorded_worktrees(db, "closed_ts IS NULL")
-}
-
-fn recorded_worktrees(db: &Db, filter: &str) -> Result<Vec<PathBuf>, Error> {
-    let mut stmt = db.conn().prepare(&format!(
-        "SELECT DISTINCT worktree FROM subjects WHERE {filter} AND worktree IS NOT NULL AND worktree != ''"
-    ))?;
+    let mut stmt = db.conn().prepare(
+        "SELECT DISTINCT worktree FROM subjects WHERE closed_ts IS NULL AND worktree IS NOT NULL AND worktree != ''",
+    )?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
     let mut out = Vec::new();
     for row in rows {
@@ -120,13 +173,22 @@ fn recorded_worktrees(db: &Db, filter: &str) -> Result<Vec<PathBuf>, Error> {
     Ok(out)
 }
 
-/// The worktrees closed tickets record that no open ticket records, links resolved, each once, sorted.
+/// The worktrees closed tickets record by an absolute path that no open ticket records, links resolved, each once,
+/// sorted.
 pub fn closed_worktrees(db: &Db) -> Result<Vec<PathBuf>, Error> {
     let open = open_worktrees(db)?;
-    let mut closed: Vec<PathBuf> = recorded_worktrees(db, "closed_ts IS NOT NULL")?
-        .into_iter()
-        .filter(|w| !open.contains(w))
-        .collect();
+    let mut stmt = db.conn().prepare(
+        "SELECT DISTINCT worktree FROM subjects WHERE closed_ts IS NOT NULL AND worktree IS NOT NULL",
+    )?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let mut closed = Vec::new();
+    for row in rows {
+        let recorded = PathBuf::from(row?);
+        if recorded.is_absolute() {
+            closed.push(physical_path(&recorded));
+        }
+    }
+    closed.retain(|w| !open.contains(w));
     closed.sort();
     closed.dedup();
     Ok(closed)
@@ -134,7 +196,11 @@ pub fn closed_worktrees(db: &Db) -> Result<Vec<PathBuf>, Error> {
 
 /// Free the build caches of `worktree`, recorded by a ticket just closed, unless an open ticket records it too. The
 /// open tickets are read under the lock, which is released before anything is removed.
-pub fn free_closed_worktree(db: &Mutex<Db>, worktree: &Path) -> Result<Vec<FreedCache>, Error> {
+pub fn free_closed_worktree(
+    db: &Mutex<Db>,
+    exec: &dyn Exec,
+    worktree: &Path,
+) -> Result<Vec<FreedCache>, Error> {
     let worktree = physical_path(worktree);
     let open = open_worktrees(&db.lock().unwrap_or_else(PoisonError::into_inner))?;
     if open.contains(&worktree) {
@@ -144,55 +210,86 @@ pub fn free_closed_worktree(db: &Mutex<Db>, worktree: &Path) -> Result<Vec<Freed
         );
         return Ok(Vec::new());
     }
-    free_build_caches(&worktree)
+    Ok(free_build_caches(exec, &worktree))
 }
 
-/// Free the build caches of every worktree [`closed_worktrees`] lists; one worktree's failure is logged and the next
-/// goes on.
-pub fn sweep(db: &Db) -> Result<Vec<FreedCache>, Error> {
+/// Free the build caches of every worktree [`closed_worktrees`] lists, the open tickets read again before each one.
+pub fn sweep(db: &Db, exec: &dyn Exec) -> Result<Vec<FreedCache>, Error> {
     let mut freed = Vec::new();
     for worktree in closed_worktrees(db)? {
-        match free_build_caches(&worktree) {
-            Ok(caches) => freed.extend(caches),
-            Err(e) => tracing::info!("build cache: {}: {}", worktree.display(), e.message()),
+        if open_worktrees(db)?.contains(&worktree) {
+            continue;
         }
+        freed.extend(free_build_caches(exec, &worktree));
     }
     Ok(freed)
 }
 
-/// overlordd's start: [`sweep`] on its own db handle, on the blocking pool, never awaited by the start.
-pub fn sweep_at_boot(open_db: Arc<dyn Fn() -> Result<Db, Error> + Send + Sync>) {
-    tokio::task::spawn_blocking(move || match open_db().and_then(|db| sweep(&db)) {
-        Ok(freed) => tracing::info!(
-            "build cache: boot sweep freed {} caches, {} MB",
-            freed.len(),
-            freed.iter().map(|f| f.bytes).sum::<u64>() / 1_000_000
-        ),
-        Err(e) => tracing::info!("build cache: boot sweep failed: {}", e.message()),
-    });
+/// Run `work` on a detached OS thread named `build-cache`: nothing waits for it, no runtime's drop included.
+fn detached<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<std::thread::JoinHandle<T>> {
+    match std::thread::Builder::new()
+        .name("build-cache".to_owned())
+        .spawn(work)
+    {
+        Ok(handle) => Some(handle),
+        Err(e) => {
+            tracing::info!("build cache: no thread to free caches on: {e}");
+            None
+        }
+    }
 }
 
-/// The close hook that frees the closed ticket's build caches, off the close: the delete runs on the blocking pool.
-#[derive(Debug)]
-pub struct FreeBuildCaches;
+/// overlordd's start: [`sweep`] on its own db handle, on a detached thread the start never waits for.
+pub fn sweep_at_boot(
+    open_db: Arc<dyn Fn() -> Result<Db, Error> + Send + Sync>,
+    exec: Arc<dyn Exec>,
+) {
+    detached(
+        move || match open_db().and_then(|db| sweep(&db, exec.as_ref())) {
+            Ok(freed) => tracing::info!(
+                "build cache: boot sweep freed {} caches, {} MB",
+                freed.len(),
+                freed.iter().map(|f| f.bytes).sum::<u64>() / 1_000_000
+            ),
+            Err(e) => tracing::info!("build cache: boot sweep failed: {}", e.message()),
+        },
+    );
+}
+
+/// The close hook that frees the closed ticket's build caches on a detached thread. `exec` runs git: none means the
+/// real one.
+#[derive(Debug, Default)]
+pub struct FreeBuildCaches {
+    pub exec: Option<Arc<dyn Exec>>,
+}
 
 impl FreeBuildCaches {
-    /// Queue the delete for `closed`'s worktree; `None` when it records none. The handle answers what was freed.
+    /// Start the delete for `closed`'s worktree; `None` when it records no absolute one (or no thread starts). The
+    /// handle answers what was freed; dropping it detaches the delete.
     pub fn queue(
+        &self,
         swarm: &Swarm,
         closed: &Closed,
-    ) -> Option<tokio::task::JoinHandle<Result<Vec<FreedCache>, Error>>> {
-        let worktree = PathBuf::from(
-            closed
-                .ticket
-                .worktree
-                .as_deref()
-                .filter(|w| !w.is_empty())?,
-        );
+    ) -> Option<std::thread::JoinHandle<Result<Vec<FreedCache>, Error>>> {
+        let worktree = PathBuf::from(closed.ticket.worktree.as_deref()?);
+        if !worktree.is_absolute() {
+            return None;
+        }
+        let exec: Arc<dyn Exec> = self
+            .exec
+            .clone()
+            .unwrap_or_else(|| Arc::new(RealExec::new(swarm.env.clone())));
         let db = Arc::clone(&swarm.db);
-        Some(tokio::task::spawn_blocking(move || {
-            free_closed_worktree(&db, &worktree)
-        }))
+        let slug = closed.ticket.slug.clone();
+        detached(move || {
+            let freed = free_closed_worktree(&db, exec.as_ref(), &worktree);
+            if let Err(e) = &freed {
+                tracing::info!("close {slug}: free build caches: {}", e.message());
+            }
+            freed
+        })
     }
 }
 
@@ -203,18 +300,7 @@ impl CloseHook for FreeBuildCaches {
 
     fn run<'a>(&'a self, swarm: &'a Swarm, _key: &'a str, closed: &'a Closed) -> HookFuture<'a> {
         Box::pin(async move {
-            if let Some(handle) = FreeBuildCaches::queue(swarm, closed) {
-                let slug = closed.ticket.slug.clone();
-                tokio::spawn(async move {
-                    match handle.await {
-                        Ok(Ok(_)) => {}
-                        Ok(Err(e)) => {
-                            tracing::info!("close {slug}: free build caches: {}", e.message());
-                        }
-                        Err(e) => tracing::info!("close {slug}: free build caches: {e}"),
-                    }
-                });
-            }
+            drop(self.queue(swarm, closed));
             Ok(())
         })
     }
