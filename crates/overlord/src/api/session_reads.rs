@@ -31,7 +31,10 @@ static ANY: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 
 /// The reads of one session's own conversation and session file: the caller's alone.
 static OWN: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r"^/sessions/([^/]+)/(?:transcript|tree|events|models|thinking|commands)$").ok()
+    Regex::new(
+        r"^/sessions/([^/]+)/(?:transcript|tree|events|models|thinking|commands|last-request)$",
+    )
+    .ok()
 });
 
 /// Whether `session`'s token may make this read: GET only, deny by default.
@@ -55,6 +58,8 @@ mod tests {
         assert!(read_allowed("GET", "/snapshot", "Ann"));
         assert!(read_allowed("GET", "/sessions/Ann/transcript", "Ann"));
         assert!(!read_allowed("GET", "/sessions/Bob/transcript", "Ann"));
+        assert!(read_allowed("GET", "/sessions/Ann/last-request", "Ann"));
+        assert!(!read_allowed("GET", "/sessions/Bob/last-request", "Ann"));
         assert!(!read_allowed("POST", "/snapshot", "Ann"));
         assert!(!read_allowed("GET", "/settings", "Ann"));
         assert!(!read_allowed("GET", "/sessions/Ann/files", "Ann"));

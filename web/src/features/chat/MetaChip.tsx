@@ -21,6 +21,21 @@ function Chevron() {
 }
 
 /**
+ * The chip's fill: `plain` the neutral one; `auto` while Mimic's auto router picks the model (`mimic/auto*`); `fallback`
+ * when a fallback provider, not Mimic's pool, served the last request.
+ */
+export type ChipTone = "plain" | "auto" | "fallback";
+
+/** On a coloured fill the chip's muted glyphs and dots take the fill's own text colour, dimmed, for contrast. */
+const TINTED = "[&_.text-muted-foreground]:text-current [&_.text-muted-foreground]:opacity-70";
+
+const TONES: Readonly<Record<ChipTone, string>> = {
+  auto: `bg-accent text-accent-foreground ring-accent-border hover:bg-accent/70 aria-expanded:bg-accent/70 ${TINTED}`,
+  fallback: `bg-info-soft text-info ring-info-border hover:bg-info-soft/70 aria-expanded:bg-info-soft/70 ${TINTED}`,
+  plain: "bg-muted text-foreground ring-border-faint hover:bg-surface-3 aria-expanded:bg-surface-3",
+};
+
+/**
  * The model and thinking chip: glyphs and values, in the one control row, always drawn (the model is never hidden in a
  * menu), the trigger of the popover above itself; the popover's trigger props (click, `aria-expanded`, ref) pass
  * through. 28px, 44px on touch. It is the row's one item that shrinks: the row gives up the caret, then the value's
@@ -29,16 +44,22 @@ function Chevron() {
 export function MetaChip({
   children,
   label,
+  tone = "plain",
   ...props
 }: Omit<ComponentProps<typeof Button>, "aria-label" | "className" | "size" | "variant"> & {
   readonly children: ReactNode;
   readonly label: string;
+  readonly tone?: ChipTone;
 }) {
   return (
     <Button
       {...props}
       aria-label={label}
-      className="max-w-[60%] min-w-0 shrink gap-1.25 @max-[430px]:gap-1 @max-[430px]:px-1 pointer-coarse:min-w-11 bg-muted font-medium text-foreground shadow-none ring-1 ring-border-faint ring-inset hover:bg-surface-3 aria-expanded:bg-surface-3"
+      className={cn(
+        "max-w-[60%] min-w-0 shrink gap-1.25 @max-[430px]:gap-1 @max-[430px]:px-1 pointer-coarse:min-w-11 font-medium shadow-none ring-1 ring-inset",
+        TONES[tone],
+      )}
+      data-tone={tone}
       size="compact"
       variant="ghost"
     >

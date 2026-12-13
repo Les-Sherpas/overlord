@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { agentCountsQuery } from "../agentCounts/query";
 import { artifactsKey, frameKey } from "../artifacts/api";
-import { sessionStatusQuery } from "../chat/query";
+import { sessionLastRequestQuery, sessionStatusQuery } from "../chat/query";
 import { titlesKey } from "../chat/titles";
 import { nodeApprovalsQuery } from "../node/approvals";
 import { pluginFramesKey, pluginSettingsKey, pluginsQuery } from "../plugins/query";
@@ -41,7 +41,10 @@ describe("a change's topics", () => {
     expect(topicKeys(P, "skills")).toEqual([skillsQuery().queryKey]);
     expect(topicKeys(P, "node-approvals")).toEqual([nodeApprovalsQuery.queryKey]);
     expect(topicKeys(P, "todos")).toEqual([todosKey(P)]);
-    expect(topicKeys(P, "status:w1:p1")).toEqual([sessionStatusQuery("w1:p1", P).queryKey]);
+    expect(topicKeys(P, "status:w1:p1")).toEqual([
+      sessionStatusQuery("w1:p1", P).queryKey,
+      sessionLastRequestQuery("w1:p1", P).queryKey,
+    ]);
     expect(topicKeys(P, "titles:Ann")).toEqual([titlesKey("Ann", P)]);
     expect(topicKeys(P, "artifact:art-k3j9x2qd")).toEqual([frameKey(P, "art-k3j9x2qd")]);
     expect(topicKeys(P, "artifacts")).toEqual([artifactsKey(P)]);

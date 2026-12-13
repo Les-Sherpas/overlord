@@ -51,6 +51,10 @@ vi.mock("@overlord/core/chat/images", async (importOriginal) => {
 let liveModel = { name: "Default", ref: "mimic/default" };
 /** Set to refuse the next thinking level the agent is asked to take. */
 let thinkingRefusal: string | null = null;
+/** What `GET /last-request` answers: the request Mimic logged last for the session; null before any. */
+let lastRequest: unknown = null;
+/** How many times the chip asked for it. */
+let lastRequestReads = 0;
 /** What the files route answers for the typed path: the entries, or a refusal to show. */
 let files: (q: string) => unknown = () => ({ files: ["package.json"] });
 /** The text the agent hands back when the session is rewound to a user message. */
@@ -63,6 +67,8 @@ beforeEach(() => {
   URL.createObjectURL = () => `blob:preview-${++previews}`;
   URL.revokeObjectURL = () => undefined;
   liveModel = { name: "Default", ref: "mimic/default" };
+  lastRequest = null;
+  lastRequestReads = 0;
   rewound = "first question";
   thinkingRefusal = null;
   files = () => ({ files: ["package.json"] });
@@ -89,6 +95,10 @@ beforeEach(() => {
       ],
     }),
     "GET /api/sessions/:id/files": ({ query }) => files(query.q ?? ""),
+    "GET /api/sessions/:id/last-request": () => {
+      lastRequestReads += 1;
+      return { request: lastRequest };
+    },
     "GET /api/sessions/:id/thinking": () => ({
       current: "low",
       levels: ["off", "low", "high"],
@@ -917,6 +927,29 @@ describe("Composer", () => {
     liveModel = { name: "Other", ref: "mimic/other" };
     setup({ busy: false });
     expect(await screen.findByRole("button", { name: /^Model: Other\./u })).toBeTruthy();
+  });
+
+  it("asks Mimic what served the last request only for an auto model, and shows it on the chip", async () => {
+    setup({ busy: false });
+    await screen.findByRole("button", { name: /^Model: Default\./u });
+    expect(lastRequestReads).toBe(0);
+    cleanup();
+    liveModel = { name: "auto", ref: "mimic/auto" };
+    lastRequest = {
+      at: "2026-12-13T16:40:00.000Z",
+      callerModel: "auto",
+      cohort: null,
+      provider: "Anthropic",
+      targetEffort: "medium",
+      targetModel: "claude-sonnet-5-5",
+    };
+    setup({ busy: false });
+    const chip = await screen.findByRole("button", {
+      name: /^Model: auto, Mimic auto routing\. Last request served on sonnet-5-5 at medium\./u,
+    });
+    expect(chip.textContent).toBe("sonnet-5-5·medium");
+    expect(chip.dataset.tone).toBe("auto");
+    expect(lastRequestReads).toBe(1);
   });
 
   it("keeps the conversation's actions in the … menu, and the model and thinking out of it", async () => {

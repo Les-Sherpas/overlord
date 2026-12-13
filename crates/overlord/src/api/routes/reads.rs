@@ -1,8 +1,8 @@
 //! The API's reads: the host's workspaces, a workspace's tickets and todos, the panel
 //! snapshot, the usage status, one session's status. The transcript read is `routes::events`'.
 
-use std::collections::BTreeSet;
-use std::sync::{Arc, OnceLock};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use overlord_core::Error;
 use overlord_core::http::encode_uri_component;
@@ -19,7 +19,9 @@ use crate::api::http::{ApiError, Call, Reply, Shared, ok};
 use crate::api::reads::{AgentCounts, SessionStatusView, agent_counts_json, session_status};
 use crate::api::schema::{self, MaybeProject, Project};
 use crate::api::{ApiDeps, dismissals};
+use crate::mimic::requests::{ServedRequest, last_request};
 use crate::mimic::state::MimicState;
+use crate::rpc::agent_commands::AgentCommand;
 use crate::store::workspaces::{WorkspaceListing, list_workspaces};
 use crate::swarm::alerts::current_alerts;
 use crate::swarm::panel_read::{PanelRead, panel_read};
@@ -35,6 +37,16 @@ pub struct ReadsSeams {
     /// What the usage status asks of Mimic; default Mimic's `/status` (`crate::mimic::Reads`).
     pub mimic: Option<Arc<dyn MimicRead>>,
     status: Arc<OnceLock<StatusReader>>,
+    conversations: Arc<Mutex<HashMap<String, Conversation>>>,
+}
+
+/// The omp conversation a session's child runs: its session file and the id omp sends Mimic for it (`get_state`'s
+/// `sessionId`). Kept per session so a read asks `get_state`, which carries the whole system prompt and tool list,
+/// only when the session file changed.
+#[derive(Debug, Clone)]
+struct Conversation {
+    file: String,
+    id: String,
 }
 
 impl std::fmt::Debug for ReadsSeams {
@@ -165,6 +177,33 @@ pub fn router() -> OpenApiRouter<Shared> {
         .routes(read().on(routes!(agent_counts)))
         .routes(read().on(routes!(mimic)))
         .routes(read().on(routes!(status)))
+        .routes(read().on(routes!(session_last_request)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/sessions/{id}/last-request",
+    tag = "reads",
+    params(("id" = String, Path), MaybeProject),
+    responses(
+        (status = 200, description = "The last request Mimic logged for the session's conversation: the model and effort that served it and the provider that answered (with `mimic/auto*`, Mimic's choice)", body = LastRequest),
+        (status = 400, description = "The query does not fit", body = schema::Error),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 404, description = "No such session", body = schema::Error),
+        (status = 409, description = "The session is not running, its agent did not say its conversation, or Mimic failed to answer", body = schema::Error)
+    )
+)]
+async fn session_last_request(
+    call: Call,
+    Query(MaybeProject { project }): Query<MaybeProject>,
+    Path(id): Path<String>,
+) -> Result<Reply, ApiError> {
+    let session = crate::api::actions::rpc_session(&call.deps, &id, project.as_deref())?;
+    let conversation = conversation_id(&call.deps, &session).await?;
+    let request = last_request(Reads::of(&call.deps.env), &conversation)
+        .await
+        .map_err(Error::from)?;
+    ok(LastRequest { request })
 }
 
 #[utoipa::path(
