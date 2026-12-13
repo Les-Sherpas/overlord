@@ -75,7 +75,10 @@ impl Probe for NodeProbe {
     fn hello(&self) -> HelloBody {
         HelloBody {
             majors: vec![MAJOR],
-            caps: NodeCaps { nodes: 1 },
+            caps: NodeCaps {
+                nodes: 1,
+                session_layer: 1,
+            },
             host: HostFacts {
                 os: "linux".to_owned(),
                 arch: "x86_64".to_owned(),
@@ -160,7 +163,9 @@ async fn a_node_linked_through_the_apis_uplink_route_is_online_in_the_session_ho
     )
     .await;
     rt.rpc.place("A", LAPTOP, "folders/a").await.unwrap();
-    rt.rpc.start(&SpawnSpec::blank("A")).await.unwrap();
+    let mut spec = SpawnSpec::blank("A");
+    spec.env = crate::bind::session_layer("A", None, false, "/test/w", "ovl_a_test");
+    rt.rpc.start(&spec).await.unwrap();
     assert_eq!(
         tokio::time::timeout(std::time::Duration::from_secs(5), spawns.recv())
             .await

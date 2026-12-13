@@ -1138,6 +1138,9 @@ END;",
     // study §6.1 and Q7): the rules the binary moved out of the role parts take the workspace's edits of them along
     // ([`shared_parts`]).
     &|c: &Connection| shared_parts(c),
+    // 90: `sessions.node`, the node a session runs on (distributed Overlord, `overlord node spawn`), NULL for one that
+    // runs on this machine: restore never starts a node's session here, and `node stop` retires it.
+    &|c: &Connection| c.execute_batch("ALTER TABLE sessions ADD COLUMN node TEXT;"),
 ];
 
 /// When Les-Sherpas/oh-my-pi (GitHub id 1488753519) was renamed oh-my-pi-archive and the public fork (id 1492117122)

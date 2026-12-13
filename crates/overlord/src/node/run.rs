@@ -69,6 +69,7 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     std::fs::create_dir_all(&home)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let config = UplinkConfig::new(identity.uplink_url()?);
+    let central = identity.central().to_owned();
     tracing::info!(
         "overlordd: node {} of {}, home {}",
         identity.node().0,
@@ -92,6 +93,7 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     let node = NodeSessions::new(
         Arc::clone(&hosting.rpc),
         home,
+        &central,
         Arc::new(uplink.sender()),
         Arc::clone(&clock),
     );

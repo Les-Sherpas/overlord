@@ -3,7 +3,10 @@
 //! happens in each session goes back to the central as `event` frames: its status when it changes, its agent's events
 //! as they come.
 //!
-//! - `spawn`: the session gets its home in its replica under the node's home, and starts there.
+//! - `spawn`: the session gets its home in its replica under the node's home, and starts there with its session
+//!   layer from the central (`bind::session_layer`: its name, workspace and own session token; a spawn without it is
+//!   refused before it is taken, `node::uplink`) and `OVERLORD_URL` bound to the central's URL as this node reaches
+//!   it: its Overlord extensions, its merge guard and its `overlord` MCP entry reach the central with its token.
 //! - `send`: a notice goes through the session host's `notify` (the local omp mesh, as `overlord`), a prompt, an
 //!   abort and a form's answer as the central's own do.
 //! - `stop`: `quiet` waits for the turn to end (the agent settled and holds no form), at most the frame's deadline,
@@ -64,6 +67,8 @@ pub struct NodeSessions {
     backend: Arc<dyn Backend>,
     /// The node's home: every replica is a path under it.
     home: PathBuf,
+    /// The central's URL as this node reaches it (its identity's): its sessions' `OVERLORD_URL`.
+    central: String,
     uplink: Arc<dyn Outgoing>,
     clock: Arc<dyn Clock>,
     state: Mutex<State>,
@@ -73,12 +78,14 @@ impl NodeSessions {
     pub fn new(
         backend: Arc<dyn Backend>,
         home: PathBuf,
+        central: &str,
         uplink: Arc<dyn Outgoing>,
         clock: Arc<dyn Clock>,
     ) -> Arc<NodeSessions> {
         Arc::new(NodeSessions {
             backend,
             home,
+            central: central.trim_end_matches('/').to_owned(),
             uplink,
             clock,
             state: Mutex::new(State::default()),
@@ -202,8 +209,11 @@ impl NodeSessions {
         }
         let started = match self.backend.home(&session, &cwd, &label).await {
             Ok(()) => {
+                let mut env = spawn.spec.env;
+                env.insert("OVERLORD_URL".to_owned(), self.central.clone());
                 let spec = SpawnSpec {
                     cwd: Some(cwd),
+                    env,
                     ..spawn.spec
                 };
                 self.backend.start(&spec).await

@@ -243,6 +243,19 @@ pub struct HelloBody {
 pub struct NodeCaps {
     /// The node feature's level: 1.
     pub nodes: u32,
+    /// The session layer's level: 1 when the node binds `OVERLORD_URL` to the central's URL for each session it
+    /// spawns (the central's `spawn` then carries the session's token: docs/design/distributed-overlord README §8);
+    /// 0, or absent, from a node older than it, which the central sends no session.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub session_layer: u32,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if hands a reference"
+)]
+fn is_zero(level: &u32) -> bool {
+    *level == 0
 }
 
 /// The node's machine, as placement reads it.
