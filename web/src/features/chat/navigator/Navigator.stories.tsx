@@ -305,7 +305,12 @@ export const MinimapPanel1600 = panelAt(1600);
  * rows, and the box is the share of the whole conversation the log shows, not of the rows it happens to hold.
  */
 export const MinimapOnlyTheEnd: Story = {
-  args: { entries: longEntries(30), held: { above: 120, lines: 150 }, mode: "minimap", width: 1100 },
+  args: {
+    entries: longEntries(30),
+    held: { above: 120, lines: 150 },
+    mode: "minimap",
+    width: 1100,
+  },
   parameters: { layout: "centered" },
   play: async ({ canvasElement }) => {
     const nav = await within(canvasElement).findByRole("navigation", {
