@@ -11,8 +11,8 @@ use crate::store::sessions::by_instance;
 use crate::store::sessions::{
     GONE_SECONDS, ListOptions, ListScope, NewSession, SCALE_IN_MINUTES, add_session, add_worker,
     find_session, list_sessions, live_session_file_of, main_name, pane_gone, read_session,
-    record_pane_read, retire_worker, session_file_of, session_load, set_session_file,
-    workspace_of_main,
+    record_pane_read, record_standing, retire_worker, session_file_of, session_load,
+    set_session_file, workspace_of_main,
 };
 use crate::store::stored::{
     forget_value, is_stored, store_value, stored_choice, stored_int, stored_text,
@@ -129,6 +129,7 @@ fn renaming_the_main_session_moves_tickets_and_live_slots_and_frees_a_worker_hol
             rusqlite::params![KEY, T0],
         )
         .unwrap();
+    let held_by_lead = mint_session_token(&db, KEY, "Lead", T0).unwrap();
     init_workspace(&db, KEY, "Bob", T0 + 10.0, &WorkspaceFields::default()).unwrap();
     let held: Vec<(String, Option<String>)> = db
         .conn()
@@ -165,8 +166,19 @@ fn renaming_the_main_session_moves_tickets_and_live_slots_and_frees_a_worker_hol
         .query_row("SELECT driver FROM merge_train", [], |r| r.get(0))
         .unwrap();
     assert_eq!(driver, "Bob", "a train it declared follows the name");
+    assert_eq!(
+        token_owner(&db, &held_by_lead).unwrap(),
+        Some(TokenOwner::Session {
+            workspace: KEY.to_owned(),
+            session: "Bob".to_owned()
+        }),
+        "the token proves the same agent, under the name it now has"
+    );
 }
 
+/// F3: the standing renamer moves what names the session before renaming it, as the lead's does. Without that the
+/// ticket's foreign key refuses the whole rename (`FOREIGN KEY constraint failed`), and the token would name a session
+/// no row holds, which [`token_owner`] resolves to nobody: the agent's next call is a 401.
 #[test]
 fn renaming_the_main_session_keeps_the_call_of_a_called_slot_for_the_new_name() {
     let db = base_db();

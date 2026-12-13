@@ -57,6 +57,7 @@ pub fn doctor(args: &DoctorArgs, now: f64, env: &Env, live: &Path) -> Result<Val
         replay = replay_check(&db)?;
     }
     let diff = shadow_diff(&db)?;
+    let orphaned = orphaned_tokens(&db)?;
     let shown = |len: usize| if args.json { len } else { len.min(SHOWN) };
     let replay_json = replay_report(&replay, shown(replay.diffs.len()));
     let cells: Vec<Value> = diff
@@ -74,6 +75,7 @@ pub fn doctor(args: &DoctorArgs, now: f64, env: &Env, live: &Path) -> Result<Val
         })
         .collect();
     Ok(json!({
+        "orphanedTokens": orphaned_tokens_json(&orphaned, shown(orphaned.len())),
         "repaired": repaired,
         "replay": replay_json,
         "seeded": seeded.map_or(Value::Null, seeded_json),

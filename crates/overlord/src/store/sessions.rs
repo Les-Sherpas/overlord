@@ -681,23 +681,15 @@ pub fn write_main(
         )
         .optional()?;
     // Tickets follow the name, not the row: those of the old main session, and of a worker giving the name up, become
-    // the main row's, with their live merge slots and the open trains it drives. The same agent goes on under the new
-    // name, so a call it was given stands. Their constraint settles once that row is renamed or inserted, so it waits
-    // for the commit.
+    // the main row's. The same agent goes on under the new name, so a call it was given stands, and their constraint
+    // settles once that row is renamed or inserted: it waits for the commit, as does the `DELETE` below of a worker
+    // holding the new name while its own tickets still name it.
     conn.pragma_update(None, "defer_foreign_keys", true)?;
     let mut ended = Vec::new();
     if let Some(old) = had.as_deref()
         && old != main
     {
-        conn.execute(
-            "UPDATE subjects SET session=?1 WHERE workspace=?2 AND session=?3",
-            rusqlite::params![main, key, old],
-        )?;
-        conn.execute(
-            "UPDATE merge_slot SET session=?1, updated_ts=?4 WHERE workspace=?2 AND session=?3
-               AND state IN ('ordered','preparing','ready','called','expired')",
-            rusqlite::params![main, key, old, now],
-        )?;
+        rename_session(conn, key, old, main, now)?;
         // One declared train per driver per base: where the new name already declares one, the old name's cannot
         // follow, and no session would drive it under the old name.
         ended = crate::merge::train::end_trains_shadowed_in(
@@ -740,6 +732,41 @@ pub fn write_main(
         }
     }
     Ok(ended)
+}
+
+/// Move every row that names the session `from` of `key` to the name `to`, before its own `sessions` row is renamed:
+/// the tickets that follow the name rather than the row, the live merge slots, and every token minted for it. Both
+/// renamers call this ([`write_main`], [`record_standing`]), so neither can leave a row behind — a name is a session's
+/// identity in `client_tokens`, where [`crate::store::tokens::token_owner`] resolves a bearer through it, so a token
+/// left on the old name proves nobody and its agent is locked out; and `retire_session_tokens`, which selects by the
+/// new name, could never revoke it.
+///
+/// The tokens move whatever their `revoked_ts` (a revoked row is history of the same session, renamed in place, as an
+/// old ticket's is), a `merged` slot keeps who merged it, and a token of another workspace is untouched. On a
+/// connection, inside the caller's transaction: the `subjects` foreign key only settles once the `sessions` row is
+/// renamed, so this turns `defer_foreign_keys` on (idempotent, reset at the commit) and the caller renames after.
+pub fn rename_session(
+    conn: &rusqlite::Connection,
+    key: &str,
+    from: &str,
+    to: &str,
+    now: f64,
+) -> rusqlite::Result<()> {
+    conn.pragma_update(None, "defer_foreign_keys", true)?;
+    conn.execute(
+        "UPDATE subjects SET session=?1 WHERE workspace=?2 AND session=?3",
+        rusqlite::params![to, key, from],
+    )?;
+    conn.execute(
+        "UPDATE merge_slot SET session=?1, updated_ts=?4 WHERE workspace=?2 AND session=?3
+           AND state IN ('ordered','preparing','ready','called','expired')",
+        rusqlite::params![to, key, from, now],
+    )?;
+    conn.execute(
+        "UPDATE client_tokens SET session=?1 WHERE workspace=?2 AND session=?3",
+        rusqlite::params![to, key, from],
+    )?;
+    Ok(())
 }
 
 /// Retire a worker: refused while it holds open tickets, unless `keep_subjects` (the workspace is stopping, so its
@@ -794,6 +821,21 @@ pub fn record_standing(
     s: &NewSession<'_>,
     now: f64,
 ) -> rusqlite::Result<()> {
+    // The names the `UPDATE` below renames, and what each held moves with it. The live rows of a standing profile's
+    // instance are one (`SESSIONS_INSTANCE`), so this is the one name there in practice, and the read takes them all:
+    // a profile that index does not cover must not be refused here where the `UPDATE` renamed each.
+    let held: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM sessions WHERE workspace=? AND profile=? AND instance IS ? AND retired_ts IS NULL",
+        )?
+        .query_map(
+            rusqlite::params![key, profile.name(), instance],
+            |r| r.get(0),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    for name in held.iter().filter(|held| held.as_str() != s.name) {
+        rename_session(conn, key, name, s.name, now)?;
+    }
     let renamed = conn.execute(
         "UPDATE sessions SET name=?, pane=?, home=?, brief=?, model=?, session_file=NULL, joined_ts=?,
            last_activity_ts=NULL, gone_ts=NULL
