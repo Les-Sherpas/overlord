@@ -1205,7 +1205,6 @@ END;",
                WHERE retired_ts IS NULL AND profile IN {SINGLETON_PROFILES};"
         ))
     },
-<<<<<<< HEAD
     // 98: `subjects.session` carries the FK to `sessions(workspace, name)` and no child index, so every `sessions`
     // row a statement touches by key makes SQLite's foreign-key check scan the workspace's subjects: a rename pays
     // that scan once per subject, and `owner_of`'s id lookup falls back to the same scan. `subjects_by_session`
