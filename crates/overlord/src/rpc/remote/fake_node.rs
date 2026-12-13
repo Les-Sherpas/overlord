@@ -246,7 +246,7 @@ pub async fn link_fake_node_with(
     session_layer: u32,
     session_move: u32,
 ) -> FakeNode {
-    link_fake_node_on(
+    link_fake_node_to(
         Links::on_testdb(Arc::new(FakeClock::new(1_000.0))),
         db,
         name,
@@ -258,6 +258,18 @@ pub async fn link_fake_node_with(
         },
     )
     .await
+}
+
+/// [`link_fake_node`] into `links`, the central's own (the one its API and its session host share), which another
+/// fake node may share; its `hello` says `caps`. Returns once it is online.
+pub async fn link_fake_node_to(
+    links: Arc<Links>,
+    db: Arc<Mutex<Db>>,
+    name: &str,
+    tools: &[&str],
+    caps: FakeCaps,
+) -> FakeNode {
+    link_fake_node_on(links, db, name, tools, caps).await
 }
 
 /// [`link_fake_node`] into `links`, the central's own (the one its API and its session host share), with the levels

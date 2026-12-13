@@ -63,6 +63,7 @@ async fn rig_with(session_layer: u32) -> Rig {
     rig_with_caps(FakeCaps {
         session_layer,
         ask_approval: 1,
+        session_move: 2,
     })
     .await
 }
@@ -551,6 +552,7 @@ async fn an_approval_ask_reaches_the_node_only_from_a_session_placed_on_it() {
     let old = rig_with_caps(FakeCaps {
         session_layer: 1,
         ask_approval: 0,
+        session_move: 0,
     })
     .await;
     old.routed.place("A", LAPTOP, "folders/a").await.unwrap();

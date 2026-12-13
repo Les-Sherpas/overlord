@@ -716,11 +716,11 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
             ("stop", keyed_verb("Stop a session on a node at its quiet point (its turn ended; killed after 60 s) and retire it: its session token stops proving it. Main session only. Prints {stopped, node}.", vec![
                 Opt::positional("session").help("the session's name, as `node sessions` lists it"),
             ])),
-            ("choose", db_verb("The user's choice for a session parked on a node: its node went silent (no load for 45 s) or was revoked. Main session only, on the user's word. Prints {session, node, choice, reason, waits_dropped}.\n\n`wait` (the default) keeps it parked until its node is back, where it resumes; refused for a revoked node. `move` is refused. `fail` gives it up: it is no longer placed, the waits of its tickets are dropped, and its child is stopped on its node once that node is back.", vec![
+            ("choose", db_verb("The user's choice for a session parked on a node: its node went silent (no load for 45 s) or was revoked. Main session only, on the user's word. Prints {session, node, choice, reason, waits_dropped}.\n\n`wait` (the default) keeps it parked until its node is back, where it resumes; refused for a revoked node. `fail` gives it up: it is no longer placed, the waits of its tickets are dropped, and its child is stopped on its node once that node is back.", vec![
                 Opt::positional("session").help("the session's name, as `node sessions` lists it (parked: non-null)"),
-                Opt::string("choice").required().help("wait, move or fail"),
+                Opt::string("choice").required().help("wait or fail"),
             ])),
-            ("move", keyed_verb("Move a session to another machine between turns: its transcript copied and checked by digest, started there; a failure restarts it where it was. Services follow on_move. Main session only. Prints {session, from, to, replica, digest, files, file, waited_s, services}.", vec![
+            ("move", keyed_verb("Move a session between holders between turns: transcript copied, started there. Main only.", vec![
                 Opt::positional("session").help("the session's name"),
                 Opt::string("to").required().help("a node's name, or central"),
             ])),

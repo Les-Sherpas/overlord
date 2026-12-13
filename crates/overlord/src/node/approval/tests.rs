@@ -1021,6 +1021,7 @@ async fn a_session_s_ask_reaches_a_card_and_the_user_s_approval_runs_it() {
         Arc::new(clock.clone()),
         Arc::<FakeExec>::clone(&exec),
         std::env::temp_dir().join("snapshots"),
+        std::env::temp_dir().join("sessions"),
         None,
     );
     let serving = {

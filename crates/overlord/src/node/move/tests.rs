@@ -35,7 +35,7 @@ use crate::profile::Profile;
 use crate::rpc::backend::Backend;
 use crate::rpc::fake::{FakeHost, FakeRpc};
 use crate::rpc::remote::Routed;
-use crate::rpc::remote::fake_node::{FakeNode, link_fake_node_to, until};
+use crate::rpc::remote::fake_node::{FakeCaps, FakeNode, link_fake_node_to, until};
 
 const LAPTOP: &str = "laptop-work-fpwffdbk";
 const DESK: &str = "desk-home-q2m7";
@@ -153,8 +153,11 @@ impl Rig {
             Arc::clone(&self.db),
             name,
             &[],
-            1,
-            session_move,
+            FakeCaps {
+                session_layer: 1,
+                ask_approval: 1,
+                session_move,
+            },
         )
         .await
     }
