@@ -61,7 +61,7 @@ id = "sessions-never-ask"
 text = '''
 ABSOLUTE RULE: {{ t_session_many }} never ask the user anything. A session's question reaches you as a message; answer
 it by `write`. What is {{ USER }}'s stays in Keep in mind; once they answer, write the answer to the session. The
-session's side is brief rule `ask`.
+session's side is the `ask` rule of its own prompt.
 '''
 
 [[rule]]

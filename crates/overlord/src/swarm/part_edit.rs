@@ -1288,13 +1288,13 @@ mod tests {
     #[test]
     fn a_rule_switched_off_that_another_part_cites_warns_of_a_dangling_reference() {
         let db = world();
-        let mut stack = role_stack(&db, KEY, Profile::Worker).unwrap();
+        let mut stack = role_stack(&db, KEY, Profile::Orchestrator).unwrap();
         let at = stack
             .iter()
             .position(|i| i.part == "delivery-basics")
             .unwrap();
-        stack[at].disabled_rules = vec!["gate".into()];
-        let blast = preview_stack(&db, KEY, Profile::Worker, Some(&stack), &BY).unwrap();
+        stack[at].disabled_rules = vec!["speed-over-history".into()];
+        let blast = preview_stack(&db, KEY, Profile::Orchestrator, Some(&stack), &BY).unwrap();
         let dangling: Vec<_> = blast
             .problems
             .iter()
@@ -1302,15 +1302,15 @@ mod tests {
             .collect();
         assert!(
             dangling.iter().any(|p| p.detail
-                == "part `merge` cites rule `gate`, which the worker stack does not read"),
+                == "part `orchestrator` cites rule `speed-over-history`, which the orchestrator stack does not read"),
             "{dangling:?}"
         );
-        let confirm = stack_confirm(&db, KEY, Profile::Worker).unwrap();
+        let confirm = stack_confirm(&db, KEY, Profile::Orchestrator).unwrap();
         assert_eq!(
-            run_stack_op(&db, KEY, Profile::Worker, Some(&stack), &confirm, &BY).unwrap(),
+            run_stack_op(&db, KEY, Profile::Orchestrator, Some(&stack), &confirm, &BY).unwrap(),
             1
         );
-        let moved = run_stack_op(&db, KEY, Profile::Worker, None, &confirm, &BY).unwrap_err();
+        let moved = run_stack_op(&db, KEY, Profile::Orchestrator, None, &confirm, &BY).unwrap_err();
         assert!(matches!(moved, EditError::Moved(_)), "{moved:?}");
     }
 
