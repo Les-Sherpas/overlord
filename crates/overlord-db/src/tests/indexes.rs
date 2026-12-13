@@ -66,6 +66,8 @@ fn world() -> Db {
                ('/w', 'Rev1', 'reviewer', '1', 0), ('/w', 'Rev2', 'reviewer', '2', 0),
                ('/w', 'Orch', 'orchestrator', NULL, 0), ('/w', 'Retired', 'reviewer', '3', 0);
              UPDATE sessions SET retired_ts=1 WHERE name='Retired';
+             -- A slot and a link are their ticket's work (`merge_slot`/`task_links` name its slug, step 102).
+             INSERT INTO subjects (workspace, slug, created_ts) VALUES ('/w', 't', 0);
              INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha, state, ordered_ts, updated_ts)
                VALUES ('/w', 1, 'acme/one', 'main', 't', 'Ann', 10, 'h', 'called', 0, 0);
              INSERT INTO merge_event (workspace, slot_no, ts, kind, detail) VALUES

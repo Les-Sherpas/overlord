@@ -121,6 +121,13 @@ fn emits_rows_written_after_the_first_cursor_at_their_recorded_times_and_never_t
     merge(&db, 1, T0 + 10.0, "merged", "");
     let cursor = cursor_now(&db).unwrap();
 
+    // A slot is a ticket's work (`merge_slot` names it): the ticket it carries here.
+    db.conn()
+        .execute(
+            "INSERT INTO subjects (workspace, slug, title, created_ts) VALUES (?, 'm1', '', ?)",
+            rusqlite::params![KEY, T0],
+        )
+        .unwrap();
     db.conn()
         .execute(
             "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts, updated_ts)

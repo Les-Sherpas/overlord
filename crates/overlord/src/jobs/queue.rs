@@ -111,7 +111,7 @@ fn bury(db: &Db, job: &JobRow, error: &str, now: f64) -> Result<(), Error> {
         conn.execute(
             "INSERT INTO jobs_dead (job_id, type, payload, enqueued, dead, error) VALUES (?, ?, ?, ?, ?, ?)",
             rusqlite::params![
-                job.id.to_string(),
+                job.id,
                 job.kind,
                 job.payload,
                 job.enqueued,
@@ -516,7 +516,9 @@ pub fn stats(db: &Db) -> Result<Value, Error> {
 #[derive(Debug)]
 struct DeadRow {
     id: i64,
-    job_id: String,
+    /// The id the job had when it died; `NULL` for a dead letter whose id no longer reads as one (a row the migration
+    /// found, a `jobs_dead.job_id` the type change repaired).
+    job_id: Option<i64>,
     kind: String,
     payload: String,
     enqueued: f64,
@@ -556,7 +558,7 @@ pub fn dead(db: &Db, limit: i64) -> Result<Vec<Value>, Error> {
         .map(|r| {
             json!({
                 "id": r.id.to_string(),
-                "job_id": r.job_id,
+                "job_id": r.job_id.map(|id| id.to_string()),
                 "type": r.kind,
                 "payload": r.payload,
                 "enqueued": number_text(r.enqueued),

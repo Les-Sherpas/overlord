@@ -1220,8 +1220,8 @@ async fn an_event_fires_the_supervisor_job_now_instead_of_at_its_next_minute() {
     let next_run: f64 = lock(&db)
         .conn()
         .query_row(
-            "SELECT next_run FROM cron_schedule WHERE job_id=?",
-            [crate::cron::scheduler::job_id(KEY, "supervisor-pass")],
+            "SELECT next_run FROM cron_schedule WHERE workspace=? AND name=?",
+            [KEY, "supervisor-pass"],
             |r| r.get(0),
         )
         .unwrap();

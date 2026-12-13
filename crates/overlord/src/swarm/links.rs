@@ -239,7 +239,10 @@ mod tests {
         let db = overlord_db::testdb();
         db.conn()
             .execute_batch(
-                "INSERT INTO task_links (workspace, slug, repo, base, branch, pr, state, how, seen_ts)
+               "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('w', 0, 0);
+                 INSERT INTO subjects (workspace, slug, title, created_ts)
+                   VALUES ('w', 't', '', 0), ('w', 'u', '', 0), ('w', 'v', '', 0);
+                 INSERT INTO task_links (workspace, slug, repo, base, branch, pr, state, how, seen_ts)
                    VALUES ('w', 't', 'o/r', 'main', 'feat/t', 3, 'merged', 'branch', 0),
                           ('w', 't', 'o/q', 'main', 'feat/t', 8, 'refused', 'branch', 0),
                           ('w', 't', 'o/s', 'main', 'feat/t', NULL, 'pending', 'merge-slot', 0),
@@ -281,7 +284,10 @@ mod tests {
         let db = overlord_db::testdb();
         db.conn()
             .execute_batch(
-                "INSERT INTO task_links (workspace, link_id, slug, repo, base, branch, pr, state, how, seen_ts)
+               "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('w', 0, 0), ('x', 0, 0);
+                 INSERT INTO subjects (workspace, slug, title, created_ts)
+                   VALUES ('w', 't', '', 0), ('w', 'u', '', 0), ('w', 'z', '', 0), ('x', 't', '', 0);
+                 INSERT INTO task_links (workspace, link_id, slug, repo, base, branch, pr, state, how, seen_ts)
                    VALUES ('w', 1, 't', 'o/r', 'main', 'feat/t', 3, 'open', 'branch', 0),
                           ('w', 2, 'u', 'o/r', 'main', 'feat/u', 4, 'open', 'branch', 0),
                           ('w', 3, 't', 'o/s', 'main', 'feat/t', 9, 'open', 'branch', 0),
@@ -340,6 +346,7 @@ mod tests {
             .execute_batch(
                 "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('w', 0, 0);
                  INSERT INTO sessions (profile, workspace, name, main, created_ts) VALUES ('lead', 'w', 'Lead', 1, 0);
+                 INSERT INTO subjects (workspace, slug, title, created_ts) VALUES ('w', 't', '', 0);
                  INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts,
                                          updated_ts)
                    VALUES ('w', 4, 'o/r', 'release', 3, 't', 'Ann', 'h', 'ready', 0, 0);

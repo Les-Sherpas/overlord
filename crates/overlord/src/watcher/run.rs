@@ -109,7 +109,7 @@ pub async fn tick(
         return skip(&db, key, slug, &row, None, None, interval, deps, now);
     };
     // A changed session is a new file: the stored cursor means nothing there, and a skip must not carry it on.
-    let resumed = row.session.as_deref() == session_file.as_deref();
+    let resumed = row.session_file.as_deref() == session_file.as_deref();
     let cursor = if resumed {
         row.cursor
             .as_deref()
@@ -396,7 +396,7 @@ fn skip(
         db,
         key,
         slug,
-        session.or(row.session.as_deref()),
+        session.or(row.session_file.as_deref()),
         cursor.or(row.cursor.as_deref()),
         next,
         now,

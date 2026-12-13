@@ -39,6 +39,13 @@ fn world() -> World {
         1.0,
     )
     .unwrap();
+    // A slot is a ticket's work (`merge_slot` names it): Ann's ticket `s`, the slug every slot row here carries.
+    db.conn()
+        .execute(
+            "INSERT INTO subjects (workspace, slug, title, session, created_ts) VALUES (?1, 's', '', 'Ann', ?2)",
+            rusqlite::params![KEY, NOW],
+        )
+        .unwrap();
     db.conn()
         .execute(
             "INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, head_sha, state, ordered_ts, called_ts, expires_ts, updated_ts)

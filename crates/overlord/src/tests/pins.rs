@@ -651,6 +651,8 @@ fn a_pr_condition_reads_the_queue_then_github_every_five_minutes() {
     let queued = Store::new(&db, KEY)
         .add(T0, &note("y", pr(), None))
         .unwrap();
+    // A slot is a ticket's work (`merge_slot` names it): the ticket the queued pull request belongs to.
+    subject(&db, "s", "");
     db.conn()
         .execute(
             // The column holds the slug as the code writes it (lowercased, step 95); the pin names it mixed case, so
@@ -1007,8 +1009,15 @@ fn open_ticket(db: &Db, slug: &str, worktree: Option<&str>) {
         .unwrap();
 }
 
-/// `repo#pr`, a pull request of ticket `slug` GitHub said is `state`.
+/// `repo#pr`, a pull request of ticket `slug` GitHub said is `state`. A link is a ticket's work (`task_links` names
+/// it), so the ticket is opened first when the fixture does not hold it already.
 fn ticket_pr(db: &Db, slug: &str, repo: &str, pr: i64, state: &str) {
+    db.conn()
+        .execute(
+            "INSERT OR IGNORE INTO subjects (workspace, slug, title, created_ts) VALUES (?, ?, '', ?)",
+            rusqlite::params![KEY, slug, T0],
+        )
+        .unwrap();
     db.conn()
         .execute(
             "INSERT INTO task_links (workspace, slug, repo, pr, state, branch, how, seen_ts)

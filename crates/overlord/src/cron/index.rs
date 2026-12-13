@@ -14,7 +14,7 @@ use overlord_db::Db;
 use serde_json::{Map, Value};
 
 use super::row::{ScheduleRow, assert_cron, format_row, get_row, rows_of, schedule_row};
-use super::scheduler::{FireDeps, fire, job_id};
+use super::scheduler::{FireDeps, fire};
 use super::trigger::{format_paris_iso, trigger};
 use crate::jobs::actions::JOB_ACTIONS;
 use crate::store::workspaces::assert_workspace;
@@ -36,11 +36,12 @@ pub(crate) fn known_actions() -> String {
     known.join(", ")
 }
 
-/// Tell the scheduler a row changed: appended to `cron_changes`.
+/// Tell the scheduler a row changed: appended to `cron_changes`, which names the cron by its own
+/// `(workspace, name)`.
 fn publish_change(db: &Db, key: &str, name: &str) -> Result<&'static str, Error> {
     db.conn().execute(
-        "INSERT INTO cron_changes (job_id) VALUES (?)",
-        [job_id(key, name)],
+        "INSERT INTO cron_changes (workspace, name) VALUES (?, ?)",
+        [key, name],
     )?;
     Ok("published")
 }
@@ -58,8 +59,8 @@ fn with_scheduler(
 }
 
 /// Create or replace a row, then publish its change. Refused in this order: unknown workspace, a name holding `#`
-/// (it would split its job id `<key>#<name>` at the wrong place), bad schedule, unknown action, args that are not a
-/// JSON object.
+/// (the in-memory job id is still `format!("{key}#{name}")`, so a `#` in the name can make two crons' ids collide),
+/// bad schedule, unknown action, args that are not a JSON object.
 pub fn add(
     db: &Db,
     key: &str,
@@ -145,19 +146,15 @@ pub fn rm(db: &Db, key: &str, name: &str) -> Result<Value, Error> {
 
 /// `{name: ISO next run}` from the scheduler's stored fire times; a schedule that names no fire has none.
 pub fn next_runs(db: &Db, key: &str) -> Result<BTreeMap<String, String>, Error> {
-    let prefix = format!("{key}#");
-    let mut stmt = db
-        .conn()
-        .prepare("SELECT job_id, next_run FROM cron_schedule WHERE next_run IS NOT NULL")?;
+    let mut stmt = db.conn().prepare(
+        "SELECT name, next_run FROM cron_schedule WHERE workspace = ? AND next_run IS NOT NULL",
+    )?;
     let stored = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))?
+        .query_map([key], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(stored
         .into_iter()
-        .filter_map(|(id, next)| {
-            id.strip_prefix(&prefix)
-                .map(|name| (name.to_owned(), format_paris_iso(next)))
-        })
+        .map(|(name, next)| (name, format_paris_iso(next)))
         .collect())
 }
 

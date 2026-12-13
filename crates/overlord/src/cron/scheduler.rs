@@ -147,11 +147,11 @@ pub struct CronScheduler {
     fire_deps: FireDeps,
 }
 
-fn store(db: &Db, id: &str, schedule: &str, next_run: f64) -> Result<(), Error> {
+fn store(db: &Db, key: &str, name: &str, schedule: &str, next_run: f64) -> Result<(), Error> {
     db.conn().execute(
-        "INSERT INTO cron_schedule (job_id, schedule, next_run) VALUES (?, ?, ?)
-         ON CONFLICT (job_id) DO UPDATE SET schedule=excluded.schedule, next_run=excluded.next_run",
-        rusqlite::params![id, schedule, next_run.is_finite().then_some(next_run)],
+        "INSERT INTO cron_schedule (workspace, name, schedule, next_run) VALUES (?, ?, ?, ?)
+         ON CONFLICT (workspace, name) DO UPDATE SET schedule=excluded.schedule, next_run=excluded.next_run",
+        rusqlite::params![key, name, schedule, next_run.is_finite().then_some(next_run)],
     )?;
     Ok(())
 }
@@ -171,8 +171,8 @@ fn upsert_in(
     let stored: Option<(String, Option<f64>)> = db
         .conn()
         .query_row(
-            "SELECT schedule, next_run FROM cron_schedule WHERE job_id=?",
-            [&id],
+            "SELECT schedule, next_run FROM cron_schedule WHERE workspace=? AND name=?",
+            [key, name],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
@@ -206,13 +206,17 @@ fn upsert_in(
             );
         }
     }
-    store(db, &id, schedule, next_run)
+    store(db, key, name, schedule, next_run)
 }
 
-fn remove_in(db: &Db, jobs: &mut Jobs, id: &str) -> Result<(), Error> {
-    jobs.by_id.remove(id);
-    db.conn()
-        .execute("DELETE FROM cron_schedule WHERE job_id=?", [id])?;
+/// Drop a cron's job, its stored fire time and its id in the map. The id is the in-memory
+/// [`job_id`]; the stored row is keyed by the cron's own `(workspace, name)`.
+fn remove_in(db: &Db, jobs: &mut Jobs, key: &str, name: &str) -> Result<(), Error> {
+    jobs.by_id.remove(&job_id(key, name));
+    db.conn().execute(
+        "DELETE FROM cron_schedule WHERE workspace=? AND name=?",
+        [key, name],
+    )?;
     Ok(())
 }
 
@@ -221,7 +225,7 @@ fn upsert_row(db: &Db, jobs: &mut Jobs, row: &CronDbRow, now: f64) -> Result<(),
     if row.enabled {
         upsert_in(db, jobs, &row.workspace, &row.name, &row.schedule, now)
     } else {
-        remove_in(db, jobs, &job_id(&row.workspace, &row.name))
+        remove_in(db, jobs, &row.workspace, &row.name)
     }
 }
 
@@ -314,7 +318,7 @@ impl CronScheduler {
                 .trigger
                 .next_epoch(now, Some(job.next_run))
                 .unwrap_or(f64::INFINITY);
-            if let Err(e) = store(&db, id, &job.schedule, job.next_run) {
+            if let Err(e) = store(&db, &job.key, &job.name, &job.schedule, job.next_run) {
                 // The slot fires all the same: memory holds the next one, and the next upsert or tick stores it.
                 tracing::info!("cron: {id} fire time not stored: {}", e.message());
             }
@@ -331,19 +335,20 @@ fn lock_jobs(state: &Mutex<Jobs>) -> MutexGuard<'_, Jobs> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Split a job id at its last `#`: TS's `lastIndexOf` (no `#`: an empty key).
-fn split_id(id: &str) -> (&str, &str) {
-    id.rsplit_once('#').unwrap_or(("", id))
-}
-
-/// Make one job match its row, whatever the change was (overlordd's listener).
-pub fn apply_change(db: &Db, s: &CronScheduler, job: &str, now: f64) -> Result<(), Error> {
-    let (key, name) = split_id(job);
+/// Make one job match its row, whatever the change was (overlordd's listener): the cron's own
+/// `(workspace, name)`, never a concatenated id.
+pub fn apply_change(
+    db: &Db,
+    s: &CronScheduler,
+    key: &str,
+    name: &str,
+    now: f64,
+) -> Result<(), Error> {
     let row = find_row(db, key, name)?;
     let mut jobs = lock_jobs(&s.state);
     match row {
         Some(row) => upsert_row(db, &mut jobs, &row, now),
-        None => remove_in(db, &mut jobs, job),
+        None => remove_in(db, &mut jobs, key, name),
     }
 }
 
@@ -356,23 +361,29 @@ pub fn reconcile(db: &Db, s: &CronScheduler, now: f64) -> Result<Vec<String>, Er
         .map(|r| (job_id(&r.workspace, &r.name), r))
         .collect();
     let mut jobs = lock_jobs(&s.state);
-    let orphans: Vec<String> = jobs
+    let orphans: Vec<(String, String)> = jobs
         .by_id
-        .keys()
-        .filter(|id| !enabled.contains_key(*id))
-        .cloned()
+        .iter()
+        .filter(|(id, _)| !enabled.contains_key(*id))
+        .map(|(_, job)| (job.key.clone(), job.name.clone()))
         .collect();
-    for id in &orphans {
-        remove_in(db, &mut jobs, id)?;
+    for (key, name) in &orphans {
+        remove_in(db, &mut jobs, key, name)?;
     }
-    let mut stmt = db.conn().prepare("SELECT job_id FROM cron_schedule")?;
+    let mut stmt = db
+        .conn()
+        .prepare("SELECT workspace, name FROM cron_schedule")?;
     let stored = stmt
-        .query_map([], |r| r.get::<_, String>(0))?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(stmt);
-    for id in stored.iter().filter(|id| !enabled.contains_key(*id)) {
-        db.conn()
-            .execute("DELETE FROM cron_schedule WHERE job_id=?", [id])?;
+    for (key, name) in &stored {
+        if !enabled.contains_key(&job_id(key, name)) {
+            db.conn().execute(
+                "DELETE FROM cron_schedule WHERE workspace=? AND name=?",
+                [key, name],
+            )?;
+        }
     }
     for row in enabled.values() {
         upsert_row(db, &mut jobs, row, now)?;
@@ -385,15 +396,21 @@ pub fn reconcile(db: &Db, s: &CronScheduler, now: f64) -> Result<Vec<String>, Er
 pub fn apply_changes(db: &Db, s: &CronScheduler, now: f64) -> Result<usize, Error> {
     let mut stmt = db
         .conn()
-        .prepare("SELECT id, job_id FROM cron_changes ORDER BY id")?;
+        .prepare("SELECT id, workspace, name FROM cron_changes ORDER BY id")?;
     let changes = stmt
-        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(stmt);
-    for (_, job) in &changes {
-        apply_change(db, s, job, now)?;
+    for (_, key, name) in &changes {
+        apply_change(db, s, key, name, now)?;
     }
-    if let Some((last, _)) = changes.last() {
+    if let Some((last, _, _)) = changes.last() {
         db.conn()
             .execute("DELETE FROM cron_changes WHERE id <= ?", [last])?;
     }

@@ -106,7 +106,7 @@ fn session_add_reserves_the_name_and_refuses_another_workspaces_session() {
     let conn = rusqlite::Connection::open(overlord_db::path_in(&s.world.state_dir())).unwrap();
     let reserved: i64 = conn
         .query_row(
-            "SELECT count(*) FROM session_names WHERE name = 'ANN'",
+            "SELECT count(*) FROM session_names WHERE name = 'Ann'",
             [],
             |r| r.get(0),
         )
