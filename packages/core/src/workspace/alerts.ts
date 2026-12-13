@@ -29,6 +29,25 @@ export type Alert = {
   readonly remedy: Remedy | null;
 };
 
+/**
+ * The sessions the session host runs that the workspace has no live row for (`status.unrecorded`, a row deleted or
+ * renamed in place while its child kept running): they are in no list of the workspace, so this is the only place the
+ * owner sees one. Nothing to ask for: overlordd stops its child by itself, and starting it again would need its row
+ * back.
+ */
+function unrecordedAlerts(snapshot: Snapshot): Omit<Alert, "tasks">[] {
+  return (snapshot.status?.unrecorded ?? []).map((ghost) => ({
+    // No session name: no list of the workspace names it, so a link to its chat would open nothing.
+    sessions: [],
+    detail: null,
+    keys: [`unrecorded:${ghost.name}`],
+    remedy: null,
+    short: `${ghost.name} has no record`,
+    what: `${ghost.name} runs with no session record`,
+    why: `${ghost.reason === "retired" ? "its sessions row is retired" : "its sessions row was deleted"}, so it can do nothing: every call it makes is refused`,
+  }));
+}
+
 /** The sessions whose session is not running on the session host: their tickets say so on the row too. */
 export function downSessions(snapshot: Snapshot): ReadonlySet<string> {
   return new Set(
@@ -69,15 +88,17 @@ export function stoppedRemedy(
 
 /**
  * The banner's alerts, as `crates/overlord/src/swarm/alerts.rs` reads them from the snapshot's facts, one per kind
- * rather than one per session: the sessions whose session stopped, the supervisor's provider incidents (each its own
- * model and error), and the host alerts a process outside overlordd raised through the API
+ * rather than one per session: the sessions the session host runs with no session record of this workspace, the
+ * sessions whose session stopped, the supervisor's provider incidents (each its own model and error), and the host
+ * alerts a process outside overlordd raised through the API
  * (`PUT /api/host-alerts/{key}`). A ticket's own alerts (a stall) are drawn on its row. Dismissed episodes are left out.
- * Most severe first, as the Tasks table orders its rows: a stop (the session takes no work at all) before a stuck model,
- * a host alert last; a phone folds all but the first, so the first must be the one that costs most to miss.
+ * Most severe first, as the Tasks table orders its rows: a session with no record (it can do nothing at all and no row
+ * of the workspace names it) before a stop (the session takes no work at all), before a stuck model, a host alert last;
+ * a phone folds all but the first, so the first must be the one that costs most to miss.
  */
 export function readAlerts(snapshot: Snapshot, v: Vocab): Alert[] {
   const dismissed = new Set(snapshot.dismissed);
-  const found: Omit<Alert, "tasks">[] = [];
+  const found: Omit<Alert, "tasks">[] = unrecordedAlerts(snapshot);
   const sessions = workSessions(snapshot.status);
   const gone = sessions.filter((a) => a.pane_gone && !dismissed.has(`pane:${a.name}`));
   if (gone.length > 0) {

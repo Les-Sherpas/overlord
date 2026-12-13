@@ -38,6 +38,18 @@ const STOPPED: Alert = {
   why: "its session ended",
 };
 
+/** A session the host runs with no row of the workspace: no session link (nothing lists it), no remedy. */
+const GHOST: Alert = {
+  detail: null,
+  keys: ["unrecorded:Ghost"],
+  remedy: null,
+  sessions: [],
+  short: "Ghost has no record",
+  tasks: {},
+  what: "Ghost runs with no session record",
+  why: "its sessions row was deleted, so it can do nothing: every call it makes is refused",
+};
+
 function draw(alerts: readonly Alert[]) {
   render(
     <Ctx value={CTX}>
@@ -60,6 +72,14 @@ describe("Alerts", () => {
     expect(within(band).getByText(/its session ended/u).textContent).toBe(
       "Fay stopped: its session ended",
     );
+  });
+
+  it("draws a session with no record by its name, with no session link and no remedy", () => {
+    stubMatchMedia(false);
+    const band = draw([GHOST]);
+    expect(within(band).getByText(/Ghost runs with no session record/u)).toBeTruthy();
+    expect(within(band).queryByRole("link", { name: "Ghost" })).toBeNull();
+    expect(within(band).queryByRole("button", { name: /^Ask/u })).toBeNull();
   });
 
   it("on a phone shows the first alert's actions on one line, what it means behind Details, and folds the rest", async () => {

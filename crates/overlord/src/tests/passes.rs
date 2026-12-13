@@ -147,7 +147,14 @@ impl SessionHost for Host {
         Box::pin(async { Ok(false) })
     }
     fn homes(&self) -> BoxFuture<'_, BTreeMap<String, String>> {
-        unused()
+        let homes = self
+            .panes
+            .lock()
+            .unwrap()
+            .keys()
+            .map(|name| (name.clone(), name.clone()))
+            .collect();
+        Box::pin(async move { Ok(homes) })
     }
     fn switch_model<'a>(&'a self, _pane: &'a str, _want: &'a SessionModel) -> BoxFuture<'a, ()> {
         unused()
