@@ -97,10 +97,30 @@ pub trait Backend: Send + Sync + fmt::Debug {
             )))
         })
     }
-    /// The node `node` was revoked: cut its uplink now, with the sessions placed on it. Nothing to do for a backend
-    /// that knows no node.
+    /// The node `node` was revoked: cut its uplink now, and park the sessions placed on it for good. Nothing to do for
+    /// a backend that knows no node.
     fn unlink(&self, node: &overlord_node_proto::NodeId) {
         let _ = node;
+    }
+    /// Why `session` is parked, when its node went silent or was revoked; `None` for a session that is not, and from a
+    /// backend that knows no node.
+    fn parked(&self, session: &str) -> Option<crate::node::offline::Parked> {
+        let _ = session;
+        None
+    }
+    /// The user's choice for the parked `session` (wait, move or fail): its placement after it. Refused for a session
+    /// that is not parked, and by a backend that knows no node.
+    fn choose_offline<'a>(
+        &'a self,
+        session: &'a str,
+        choice: crate::node::offline::OfflineChoice,
+    ) -> BoxFuture<'a, crate::node::placed::PlacedView> {
+        let _ = choice;
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "rpc {session}: this session host runs sessions on this machine only"
+            )))
+        })
     }
     /// An upgrade's restart: wait for the quiet point (no tool call running), at most `bound`, then stop every child,
     /// keeping it for the next start; no child starts after it. Refused by a backend that hosts no child.

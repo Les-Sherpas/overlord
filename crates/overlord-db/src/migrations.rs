@@ -1141,6 +1141,16 @@ END;",
     // 90: `sessions.node`, the node a session runs on (distributed Overlord, `overlord node spawn`), NULL for one that
     // runs on this machine: restore never starts a node's session here, and `node stop` retires it.
     &|c: &Connection| c.execute_batch("ALTER TABLE sessions ADD COLUMN node TEXT;"),
+    // 91: a ticket may wait on a node of distributed Overlord coming back (`node:<name>`, docs/design/
+    // distributed-overlord plan T10): `waits.kind` admits `node` beside `merged`, `live` and `main`. Every row stays.
+    &|c: &Connection| {
+        rebuild(
+            c,
+            "waits",
+            WAITS_NODE,
+            "workspace, slug, session, kind, target, declared_ts, checked_ts, held_ts, evidence, released_ts, woken_ts",
+        )
+    },
 ];
 
 /// When Les-Sherpas/oh-my-pi (GitHub id 1488753519) was renamed oh-my-pi-archive and the public fork (id 1492117122)
@@ -2201,6 +2211,22 @@ const CLIENT_TOKENS_USER: &str = "(
         last_used_ts REAL,
         revoked_ts REAL
     ) WITHOUT ROWID";
+
+/// Step 90's `waits`: a fact is a pull request merged or live, a sha live, the main session's answer, or a node back.
+const WAITS_NODE: &str = "(
+        workspace TEXT NOT NULL REFERENCES \"workspaces\"(key),
+        slug TEXT NOT NULL,
+        session TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('merged','live','main','node')),
+        target TEXT NOT NULL DEFAULT '',
+        declared_ts REAL NOT NULL,
+        checked_ts REAL,
+        held_ts REAL,
+        evidence TEXT,
+        released_ts REAL,
+        woken_ts REAL,
+        PRIMARY KEY (workspace, slug, kind, target)
+    )";
 
 /// Step 14's table, and the commitment flag.
 const FOLLOWUPS: &str = "CREATE TABLE todo_followups (

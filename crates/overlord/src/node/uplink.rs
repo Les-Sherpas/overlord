@@ -15,6 +15,11 @@
 //!
 //! The central does not replay its own frames across connections (it refuses a call while the node is away), so the
 //! node drops a duplicate of the central's frames within one connection only.
+//!
+//! A connection that ends before the central accepts the node (a network drop, no challenge, no answer) is tried
+//! again after a backoff that doubles up to its cap. An `unauthenticated` refusal of the node's answer is final: the
+//! central knows no key of this node's (it was revoked, or enrolled again under another key), and asking again changes
+//! nothing. The uplink stops, [`Uplink::recv`] returns `None`, and [`UplinkSender::refused`] says why.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -269,6 +274,8 @@ struct Shared {
     /// A frame was pushed: the driver sends it.
     pushed: Notify,
     clock: Arc<dyn Clock>,
+    /// The central's final refusal of the node, once it came: the uplink stopped.
+    refused: std::sync::OnceLock<String>,
 }
 
 impl Shared {
@@ -299,6 +306,11 @@ impl UplinkSender {
     /// Queue `body` for the central: its `seq`, or [`OutboxFull`].
     pub fn send(&self, body: Body) -> Result<u64, OutboxFull> {
         self.0.push(body)
+    }
+
+    /// The central's final refusal of this node (`unauthenticated`), once it came: the uplink stopped for good.
+    pub fn refused(&self) -> Option<String> {
+        self.0.refused.get().cloned()
     }
 }
 
@@ -332,6 +344,7 @@ impl Uplink {
             )),
             pushed: Notify::new(),
             clock,
+            refused: std::sync::OnceLock::new(),
         });
         let (inbound_tx, inbound) = unbounded_channel();
         let driver = tokio::spawn(drive(
@@ -377,6 +390,8 @@ enum Ended {
     Linked,
     /// It ended before the central accepted the node: why.
     Failed(String),
+    /// The central refused the node's answer as unauthenticated: why. Final.
+    Refused(String),
 }
 
 async fn drive(
@@ -411,6 +426,14 @@ async fn drive(
                     config.url,
                     backoff.as_secs()
                 );
+            }
+            Ended::Refused(why) => {
+                tracing::error!(
+                    "node uplink: {} refused this node for good: {why}. It was revoked or knows another key: the node stops; `overlord node join` enrolls it again",
+                    config.url
+                );
+                let _ = shared.refused.set(why);
+                return;
             }
         }
         shared.clock.sleep(backoff).await;
@@ -462,11 +485,16 @@ async fn connection(
     let through = match decode(&text).map(|frame| frame.body) {
         Ok(Body::Ack(AckBody { through })) => through,
         Ok(Body::Error(error)) => {
-            return Ended::Failed(format!(
+            let why = format!(
                 "the central refused the node: {}: {}",
                 error.code.as_str(),
                 error.detail
-            ));
+            );
+            return if error.code == ErrorCode::Unauthenticated {
+                Ended::Refused(why)
+            } else {
+                Ended::Failed(why)
+            };
         }
         Ok(other) => {
             return Ended::Failed(format!(

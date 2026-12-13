@@ -29,6 +29,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use tokio::sync::{Notify, Semaphore};
 
+use super::offline::ParkReason;
 use super::placed::PlacedSessions;
 use super::wire::Wire;
 use super::{enroll, registry};
@@ -261,15 +262,17 @@ impl Links {
         self.live().into_iter().find(|node| node.name == name)
     }
 
-    /// Forget `node` and cut its connection now, with every session placed on it: it was revoked. Its calls waiting
-    /// for an answer fail `node_unavailable`; its next connection is refused at the challenge, its keys being gone.
+    /// Forget `node` and cut its connection now: it was revoked. Every session placed on it is parked for good
+    /// ([`super::offline`]); its calls waiting for an answer fail `node_unavailable`; its next connection is refused at
+    /// the challenge, its keys being gone.
     pub fn unlink(&self, node: &NodeId) {
         let link = self.nodes().remove(node);
         if let Some(conn) = link.as_ref().and_then(|link| link.conn.as_ref()) {
             conn.closed.notify_one();
         }
         if link.is_some() {
-            self.placed.forget_node(node);
+            self.placed
+                .park_node(node, ParkReason::Revoked, self.clock.now());
             tracing::info!("node {} unlinked: revoked", node.0);
         }
     }

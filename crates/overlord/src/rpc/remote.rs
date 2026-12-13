@@ -29,7 +29,8 @@ use super::protocol::{Foreground, StatusReply};
 use super::supervisor::Quiet;
 use super::watch::WatchCursor;
 use crate::node::link::{Links, LiveNode};
-use crate::node::placed::{AfterStop, PlacedView};
+use crate::node::offline::{OfflineChoice, Parked};
+use crate::node::placed::{AfterStop, PlacedView, asleep_or_revoked};
 
 /// How long a `stop` lets the node wait for the session's turn to end before it kills the child.
 pub const STOP_DEADLINE_SECS: u32 = 60;
@@ -62,8 +63,21 @@ impl RemoteBackend {
             .ok_or_else(|| not_placed(session))
     }
 
-    async fn send(&self, session: &str, message: SendMessage) -> Result<(), Error> {
+    /// `session`'s placement, refused while it is parked: its node takes no frame until it is back.
+    fn awake(&self, session: &str) -> Result<PlacedView, Error> {
         let placed = self.placed(session)?;
+        if let Some(parked) = placed.parked {
+            return Err(Error::Unavailable(format!(
+                "node_unavailable: rpc {session} is parked: node {} is {}; the user chooses wait, move or fail (`overlord node choose {session} --choice …`)",
+                placed.node_name,
+                asleep_or_revoked(parked.reason)
+            )));
+        }
+        Ok(placed)
+    }
+
+    async fn send(&self, session: &str, message: SendMessage) -> Result<(), Error> {
+        let placed = self.awake(session)?;
         self.links
             .call(
                 &placed.node,
@@ -116,7 +130,7 @@ impl RemoteBackend {
     /// reports the child not running. Marked stopping before the frame leaves: the node's last status may come
     /// before its ack is read.
     async fn stop_child(&self, session: &str, after: AfterStop) -> Result<(), Error> {
-        let placed = self.placed(session)?;
+        let placed = self.awake(session)?;
         self.links.placed.stopping(session, after);
         let sent = self
             .links
@@ -172,7 +186,7 @@ impl Backend for RemoteBackend {
     fn start<'a>(&'a self, spec: &'a SpawnSpec) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let session = &spec.session;
-            let placed = self.placed(session)?;
+            let placed = self.awake(session)?;
             if placed.stopping.is_some() {
                 return Err(Error::refused(format!(
                     "rpc {session} is stopping on node {}: start it again once its node reports it stopped",
@@ -387,6 +401,18 @@ impl Backend for RemoteBackend {
     fn unlink(&self, node: &NodeId) {
         self.links.unlink(node);
     }
+
+    fn parked(&self, session: &str) -> Option<Parked> {
+        self.links.placed.get(session).and_then(|p| p.parked)
+    }
+
+    fn choose_offline<'a>(
+        &'a self,
+        session: &'a str,
+        choice: OfflineChoice,
+    ) -> BoxFuture<'a, PlacedView> {
+        Box::pin(async move { self.links.placed.choose(session, choice) })
+    }
 }
 
 /// overlordd's session host: a session placed on a node goes to its node, every other to `local`. A session has one
@@ -590,6 +616,18 @@ impl Backend for Routed {
 
     fn unlink(&self, node: &NodeId) {
         self.remote.unlink(node);
+    }
+
+    fn parked(&self, session: &str) -> Option<Parked> {
+        self.remote.parked(session)
+    }
+
+    fn choose_offline<'a>(
+        &'a self,
+        session: &'a str,
+        choice: OfflineChoice,
+    ) -> BoxFuture<'a, PlacedView> {
+        self.remote.choose_offline(session, choice)
     }
 }
 

@@ -1,7 +1,7 @@
 //! `overlord node enroll|list|revoke`: the central's node registry ([`crate::node`]) and each node's Mimic hub key
-//! ([`crate::mimic::node_keys`]), for the main session and the user; `overlord node spawn|send|stop|sessions`: a session
-//! on a node, through overlordd's session host ([`crate::rpc::remote`]), recorded as a worker of the workspace and
-//! started with its own session token so it runs under the Overlord extensions and the merge guard and has the
+//! ([`crate::mimic::node_keys`]), for the main session and the user; `overlord node spawn|send|stop|choose|sessions`: a
+//! session on a node, through overlordd's session host ([`crate::rpc::remote`]), recorded as a worker of the workspace
+//! and started with its own session token so it runs under the Overlord extensions and the merge guard and has the
 //! `overlord` MCP tools; `overlord node join`: this machine enrolls as a node of a central.
 
 use std::sync::Mutex;
@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::{Ctx, Handler, Output, Registry};
 use crate::mimic::{node_keys, sync};
 use crate::node::identity::join;
+use crate::node::offline::{OfflineChoice, drop_waits};
 use crate::node::run::mimic_config;
 use crate::node::{enroll, registry};
 use crate::profile::Profile;
@@ -35,6 +36,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("node spawn", Handler::async_fn(spawn_verb))?;
     registry.set("node send", Handler::async_fn(send_verb))?;
     registry.set("node stop", Handler::async_fn(stop_verb))?;
+    registry.set("node choose", Handler::async_fn(choose_verb))?;
     registry.set("node sessions", Handler::async_fn(sessions_verb))?;
     registry.set("node join", Handler::async_fn(join_verb))
 }
@@ -171,6 +173,25 @@ async fn stop_verb(ctx: Ctx) -> Result<Output, Error> {
     Ok(Output::Json(json!({ "stopped": session, "node": node })))
 }
 
+/// The user's choice for a session parked by its node's silence or revocation; a failed one's tickets wait no more.
+async fn choose_verb(ctx: Ctx) -> Result<Output, Error> {
+    let session = ctx.required("session")?;
+    let choice = OfflineChoice::parse(ctx.required("choice")?)?;
+    let view = ctx.rpc()?.choose_offline(session, choice).await?;
+    let waits_dropped = if choice == OfflineChoice::Fail {
+        drop_waits(ctx.db()?, session, &view.node_name, ctx.now)?
+    } else {
+        0
+    };
+    Ok(Output::Json(json!({
+        "session": session,
+        "node": view.node_name,
+        "choice": choice,
+        "reason": view.parked.map(|p| p.reason),
+        "waits_dropped": waits_dropped,
+    })))
+}
+
 /// Every session placed on a node: its node, its status word, its pid and its session file.
 async fn sessions_verb(ctx: Ctx) -> Result<Output, Error> {
     let rpc = ctx.rpc()?;
@@ -188,6 +209,7 @@ async fn sessions_verb(ctx: Ctx) -> Result<Output, Error> {
             "pid": status.as_ref().and_then(|s| s.pid),
             "file": status.as_ref().and_then(|s| s.session.clone()),
             "cwd": status.as_ref().and_then(|s| s.cwd.clone()),
+            "parked": rpc.parked(&session),
         }));
     }
     Ok(Output::Json(Value::Array(rows)))

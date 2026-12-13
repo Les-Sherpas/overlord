@@ -113,7 +113,8 @@ impl FrameSource for Uplink {
 }
 
 /// Run the node until SIGTERM or SIGINT: its session host (its own children, in its own state dir, resumed at its
-/// start and stopped, kept, at its end) runs the central's frames ([`NodeSessions`]).
+/// start and stopped, kept, at its end) runs the central's frames ([`NodeSessions`]). Ends too, with an error, once the
+/// central refuses the node for good ([`stopped`]).
 pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     // Two TLS providers are built in; the uplink's client takes this one.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -148,11 +149,12 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         Arc::new(probe),
         Arc::clone(&clock),
     );
+    let sender = uplink.sender();
     let node = NodeSessions::new(
         Arc::clone(&hosting.rpc),
         home,
         &central,
-        Arc::new(uplink.sender()),
+        Arc::new(sender.clone()),
         Arc::clone(&clock),
         Arc::new(RealExec::new(env.clone())),
         StateDir::resolve(&env)?.node_snapshots_dir(),
@@ -163,7 +165,18 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     hosting.close().await;
     models.abort();
     tracing::info!("overlordd: node stopped");
-    Ok(())
+    stopped(sender.refused())
+}
+
+/// How the node daemon ends: `Ok` on a signal; an error, so its exit status is non-zero, once its uplink stopped on the
+/// central's final refusal `refused`: a supervisor restarting it would be refused again.
+pub fn stopped(refused: Option<String>) -> Result<(), Error> {
+    match refused {
+        None => Ok(()),
+        Some(why) => Err(Error::refused(format!(
+            "the central refused this node for good ({why}): it was revoked; `overlord node join <central> <code>` enrolls it again"
+        ))),
+    }
 }
 
 /// Run `node` until `stop`: the central's frames from `frames`, one after the other in their order, in a task of their
