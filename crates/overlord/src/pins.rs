@@ -19,6 +19,11 @@ use overlord_core::levels::{Level, level_rank_sql, parse_level};
 use overlord_core::state::iso;
 use overlord_db::Db;
 use overlord_db::ids::next_id;
+
+use crate::config::stored::{
+    DOC_TTL_DAYS, DOC_TTL_SETTING, NOTE_TTL_DAYS, NOTE_TTL_SETTING, PR_TTL_DAYS, PR_TTL_SETTING,
+};
+use crate::store::stored::stored_int;
 use rusqlite::{OptionalExtension as _, Row};
 use serde::Serialize;
 use serde_json::Value;
@@ -30,13 +35,35 @@ use crate::store::tickets::record_of;
 pub const NOTE_MAX: usize = 1200;
 /// The longest pin title (one line of plain text), in UTF-16 units.
 pub const TITLE_MAX: usize = 80;
-/// How long a note that names no condition lives.
-pub const NOTE_TTL_SECONDS: i64 = 86_400;
-/// How long a document pin lives unless `--expires` says otherwise.
-pub const DOC_TTL_SECONDS: i64 = 604_800;
-/// How long a note ending on a pull request lives unless `--expires` says otherwise: GitHub may never answer for a
-/// mistyped or unreachable one.
-pub const PR_TTL_SECONDS: i64 = SPAN_MAX;
+/// The three lifetimes a pin with no `--expires` of its own falls back to (`pins.note-ttl-days`, `pins.doc-ttl-days`,
+/// `pins.pr-ttl-days`), in seconds, as one workspace stores them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Lifetimes {
+    /// How long a note that names no condition lives.
+    pub(crate) note: i64,
+    /// How long a document pin lives.
+    pub(crate) doc: i64,
+    /// How long a note ending on a pull request lives: GitHub may never answer for a mistyped or unreachable one.
+    pub(crate) pr: i64,
+}
+
+impl Lifetimes {
+    /// The workspace's three, each falling back to its code default.
+    pub(crate) fn read(db: &Db, key: &str) -> Result<Lifetimes, Error> {
+        Ok(Lifetimes {
+            note: days(db, key, NOTE_TTL_SETTING, NOTE_TTL_DAYS)?,
+            doc: days(db, key, DOC_TTL_SETTING, DOC_TTL_DAYS)?,
+            pr: days(db, key, PR_TTL_SETTING, PR_TTL_DAYS)?,
+        })
+    }
+}
+
+/// A whole number of days setting, in seconds.
+fn days(db: &Db, key: &str, id: &str, fallback: i64) -> Result<i64, Error> {
+    stored_int(db, key, id, fallback)?
+        .checked_mul(86_400)
+        .ok_or_else(|| Error::refused(format!("{id} is too many days")))
+}
 /// The least time between two GitHub reads of one pin's pull request.
 pub const PR_RECHECK_SECONDS: f64 = 300.0;
 /// The most pull requests read from GitHub per workspace and round.
@@ -584,13 +611,14 @@ fn after(now: f64, seconds: i64) -> f64 {
     now + seconds as f64
 }
 
-/// When a pin with no `expires_in` of its own expires: a document after 7 days, a note with no condition after a day, a
-/// pull request's after 30 days at most; a note on a ticket or a todo not at all.
-fn default_expiry(now: f64, doc: bool, until: Option<&Until>) -> Option<f64> {
+/// When a pin with no `expires_in` of its own expires, by [`Lifetimes`]: a document after its workspace's document
+/// lifetime, a note with no condition after its note lifetime, a pull request's after its pull-request lifetime at
+/// most; a note on a ticket or a todo not at all.
+fn default_expiry(now: f64, doc: bool, until: Option<&Until>, ttl: Lifetimes) -> Option<f64> {
     match (doc, until) {
-        (true, _) => Some(after(now, DOC_TTL_SECONDS)),
-        (false, None) => Some(after(now, NOTE_TTL_SECONDS)),
-        (false, Some(Until::Pr { .. })) => Some(after(now, PR_TTL_SECONDS)),
+        (true, _) => Some(after(now, ttl.doc)),
+        (false, None) => Some(after(now, ttl.note)),
+        (false, Some(Until::Pr { .. })) => Some(after(now, ttl.pr)),
         (false, Some(_)) => None,
     }
 }
@@ -602,12 +630,12 @@ fn pr_settled(db: &Db, key: &str, repo: &str, number: i64) -> Result<bool, Error
         .conn()
         .query_row(
             "SELECT 1 WHERE EXISTS (
-               SELECT 1 FROM merge_slot q WHERE q.workspace=?1 AND lower(q.repo)=lower(?2) AND q.pr=?3
+               SELECT 1 FROM merge_slot q WHERE q.workspace=?1 AND q.repo=lower(?2) AND q.pr=?3
                  AND (q.state='merged' OR (q.state='cancelled' AND EXISTS (
                    SELECT 1 FROM merge_event e WHERE e.workspace=q.workspace AND e.slot_no=q.slot_no
                       AND e.kind='closed-outside'))))
              OR EXISTS (
-               SELECT 1 FROM task_links p WHERE p.workspace=?1 AND lower(p.repo)=lower(?2) AND p.pr=?3
+               SELECT 1 FROM task_links p WHERE p.workspace=?1 AND p.repo=lower(?2) AND p.pr=?3
                  AND p.state IN ('merged','closed'))",
             rusqlite::params![key, repo, number],
             |_| Ok(()),
@@ -764,6 +792,11 @@ pub struct Store<'a> {
 impl<'a> Store<'a> {
     pub fn new(db: &'a Db, key: &'a str) -> Store<'a> {
         Store { db, key }
+    }
+
+    /// The workspace's three pin lifetimes, read where a pin is added or re-expired.
+    fn lifetimes(&self) -> Result<Lifetimes, Error> {
+        Lifetimes::read(self.db, self.key)
     }
 
     fn row_where(&self, filter: &str, param: &str) -> Result<Option<PinRow>, Error> {
@@ -965,7 +998,7 @@ impl<'a> Store<'a> {
             };
             let expires_ts = match p.expires_in {
                 Some(span) => Some(after(now, span)),
-                None => default_expiry(now, p.doc.is_some(), p.until.as_ref()),
+                None => default_expiry(now, p.doc.is_some(), p.until.as_ref(), self.lifetimes()?),
             };
             if let Some(doc) = &p.doc {
                 self.db.conn().execute(
@@ -1151,7 +1184,7 @@ impl<'a> Store<'a> {
             };
             let expires_ts = match (change.expires_in, &change.until, old_expires) {
                 (Some(span), _, _) => Some(after(now, span)),
-                (None, Some(set), None) => default_expiry(now, false, set.as_ref()),
+                (None, Some(set), None) => default_expiry(now, false, set.as_ref(), self.lifetimes()?),
                 (None, _, _) => old_expires,
             };
             self.rewrite(id, now, &p)?;

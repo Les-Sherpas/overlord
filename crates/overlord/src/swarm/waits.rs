@@ -201,6 +201,22 @@ pub fn declare_wait(
     now: f64,
     sha: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<WaitRow>, Error> {
+    let declared = declare_wait_here(db, key, slug, session, facts, now, sha)?;
+    // The declared wait is a fact the `waits` and `reconcile` passes weigh: they run now, not at the round's own
+    // wait, so a wait released by a merge a moment later is seen a minute earlier (`daemon::events`).
+    crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::WaitMoved);
+    Ok(declared)
+}
+
+fn declare_wait_here(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    session: &str,
+    facts: &[Fact],
+    now: f64,
+    sha: &dyn Fn(&str) -> bool,
+) -> Result<Vec<WaitRow>, Error> {
     if facts.is_empty() {
         return Err(Error::refused(format!(
             "a wait needs at least one --on fact: {FORMS}"
@@ -357,6 +373,7 @@ pub fn clear_wait(db: &Db, key: &str, slug: &str, session: &str, now: f64) -> Re
         }
         Ok(())
     })?;
+    crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::WaitMoved);
     Ok(before)
 }
 

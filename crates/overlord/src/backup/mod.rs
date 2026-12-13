@@ -1,7 +1,7 @@
 //! `overlord backup` and the run the `backup.run` job does, overlord's state and its agent dir, encrypted, to the user's
 //! NAS every hour.
 //!
-//! Retention: the newest `KEEP_HOURLY` archives, plus the newest of each of `KEEP_DAILY` UTC days. The target's copy
+//! Retention: the newest hourlies and the newest of each daily UTC day `backup.keep` covers. The target's copy
 //! must match the local SHA-256 before it is kept, and a run is a row in `backups`: a failed job stays pending and the
 //! queue retries it. All of it is sync I/O; the job handler runs it on the blocking pool.
 
@@ -106,6 +106,17 @@ impl RunResult {
     }
 }
 
+/// How many archives the target keeps (`backup.keep`, `overlordd.json`, a whole number of seconds).
+pub(crate) fn retention(env: &Env) -> naming::Retention {
+    let seconds = crate::config::daemon::daemon_number(
+        env,
+        crate::config::daemon::BACKUP_KEEP,
+        crate::config::daemon::BACKUP_KEEP_DEFAULT,
+    )
+    .unwrap_or(crate::config::daemon::BACKUP_KEEP_DEFAULT);
+    naming::Retention::of(seconds)
+}
+
 /// Snapshot, encrypt, upload, verify, prune; the archive stamped with `now`.
 pub fn run_backup(
     env: &Env,
@@ -122,7 +133,7 @@ pub fn run_backup(
         .map_err(|e| io_at(&snap.path, &e))?
         .len();
     transport::upload(exec, &snap.path, target)?;
-    let pruned = naming::to_prune(&transport::list(exec, target)?);
+    let pruned = naming::to_prune(&transport::list(exec, target)?, retention(env));
     transport::remove(exec, target, &pruned)?;
     let name = snap
         .path

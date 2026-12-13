@@ -10,8 +10,9 @@
 //! round, and a head that moves starts them over:
 //! - [`TOLD`]: the orchestrator hears "slot N is ready to call" the first round the slot is callable on that head,
 //!   whether it was ready first and its review or checks caught up, or the other way round;
-//! - [`NUDGED`]: still uncalled [`NUDGE_AFTER_SECONDS`] later while its base holds no call, the orchestrator is nudged;
-//! - [`PINNED`]: still uncalled [`PIN_AFTER_SECONDS`] later, a Keep in mind pin (source [`PIN_SOURCE_PREFIX`]`<slot>`)
+//! - [`NUDGED`]: still uncalled `merge.callable-nudge-seconds` later while its base holds no call, the orchestrator is
+//!   nudged;
+//! - [`PINNED`]: still uncalled `merge.callable-pin-seconds` later, a Keep in mind pin (source [`PIN_SOURCE_PREFIX`]`<slot>`)
 //!   tells the main session; it is marked done once the slot is no longer a callable one left uncalled.
 //!
 //! The idle time counts from the later of the slot's [`TOLD`] and the last call of its base that ended: time spent
@@ -30,9 +31,23 @@ use super::slots::{
     ReviewState, Slot, approved, deploy_effect, event, event_logged, low_risk_head, minutes,
     orchestrator_name, plan, review_gate, review_state, slot_of_no, tell_orchestrator,
 };
+use crate::config::stored::{
+    CALLABLE_NUDGE_SECONDS, CALLABLE_NUDGE_SETTING, CALLABLE_PIN_SECONDS, CALLABLE_PIN_SETTING,
+};
 use crate::pins::{PinInput, Store as Pins, fit_title};
 use crate::sha::short;
+use crate::store::stored::stored_int;
 use crate::swarm::Swarm;
+
+/// A whole number of seconds setting as `f64`: every clock here is seconds, far below `2^53`.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "ages in seconds, far below f64's exact range"
+)]
+fn seconds(db: &Db, key: &str, id: &str, fallback: i64) -> Result<f64, Error> {
+    Ok(stored_int(db, key, id, fallback)? as f64)
+}
 
 /// The orchestrator was told the slot is callable on the head the event names.
 pub const TOLD: &str = "callable-told";
@@ -43,10 +58,24 @@ pub const PINNED: &str = "callable-pinned";
 /// `merge.auto-merge` is `ask`: the user was asked, by a HIGH pin, whether the slot may be called on that head.
 pub const ASKED: &str = "callable-asked";
 
-/// Idle time after which a callable slot's orchestrator is nudged.
-pub const NUDGE_AFTER_SECONDS: f64 = 10.0 * 60.0;
-/// Idle time after which the main session gets a Keep in mind pin.
-pub const PIN_AFTER_SECONDS: f64 = 15.0 * 60.0;
+/// A callable slot's two idle windows (`merge.callable-nudge-seconds`, `merge.callable-pin-seconds`), read once
+/// per pass.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CallableClocks {
+    /// Idle time after which a callable slot's orchestrator is nudged.
+    pub(crate) nudge: f64,
+    /// Idle time after which the main session gets a Keep in mind pin.
+    pub(crate) pin: f64,
+}
+
+impl CallableClocks {
+    pub(crate) fn read(db: &Db, key: &str) -> Result<CallableClocks, Error> {
+        Ok(CallableClocks {
+            nudge: seconds(db, key, CALLABLE_NUDGE_SETTING, CALLABLE_NUDGE_SECONDS)?,
+            pin: seconds(db, key, CALLABLE_PIN_SETTING, CALLABLE_PIN_SECONDS)?,
+        })
+    }
+}
 
 /// The source of a slot's Keep in mind pin, followed by its number.
 pub const PIN_SOURCE_PREFIX: &str = "merge-uncalled:";
@@ -71,6 +100,13 @@ pub struct HeadRead {
 /// session's pin past that, and mark done the pins of slots no longer waiting. `read` holds this round's read of each
 /// slot's pull request: a slot GitHub could not be read for is left for the next round. Every failure is logged.
 pub async fn tell_callable(s: &Swarm, key: &str, read: &BTreeMap<i64, HeadRead>, now: f64) {
+    let clocks = match CallableClocks::read(&s.db(), key) {
+        Ok(clocks) => clocks,
+        Err(e) => {
+            tracing::info!("overlordd: slots {key}: callable clocks: {}", e.message());
+            return;
+        }
+    };
     let planned = plan(&s.db(), key, now);
     let callable = match planned {
         Ok(plan) => plan.callable,
@@ -81,7 +117,7 @@ pub async fn tell_callable(s: &Swarm, key: &str, read: &BTreeMap<i64, HeadRead>,
     };
     let mut waiting_pins = BTreeSet::new();
     for slot_no in callable {
-        match tell_one(s, key, slot_no, read.get(&slot_no), now).await {
+        match tell_one(s, key, slot_no, read.get(&slot_no), now, clocks).await {
             Ok(true) => {
                 waiting_pins.insert(pin_source(slot_no));
             }
@@ -105,6 +141,7 @@ async fn tell_one(
     slot_no: i64,
     read: Option<&HeadRead>,
     now: f64,
+    clocks: CallableClocks,
 ) -> Result<bool, Error> {
     let Some(t) = slot_of_no(&s.db(), key, slot_no)? else {
         return Ok(false);
@@ -145,7 +182,7 @@ async fn tell_one(
     }
     let since = base_freed_ts(&s.db(), key, &t)?.map_or(told_ts, |freed| freed.max(told_ts));
     let idle = now - since;
-    if idle >= NUDGE_AFTER_SECONDS && !event_logged(&s.db(), key, slot_no, NUDGED, &t.head_sha)? {
+    if idle >= clocks.nudge && !event_logged(&s.db(), key, slot_no, NUDGED, &t.head_sha)? {
         let body = format!(
             "slot {} ({}) has been ready to call for {} minutes and its base holds no call: {why}. Call it now \
              (`merge_call` with `slot`: {slot_no}).",
@@ -157,7 +194,7 @@ async fn tell_one(
             event(&s.db(), key, slot_no, now, NUDGED, &t.head_sha)?;
         }
     }
-    if idle >= PIN_AFTER_SECONDS && !pinned {
+    if idle >= clocks.pin && !pinned {
         event(&s.db(), key, slot_no, now, PINNED, &t.head_sha)?;
         let orchestrator = orchestrator_name(&s.db(), key)?;
         let pin = uncalled_pin(&t, &why, orchestrator.as_deref(), idle);
@@ -316,7 +353,7 @@ fn base_has_call(db: &Db, key: &str, t: &Slot) -> Result<bool, Error> {
     Ok(db
         .conn()
         .query_row(
-            "SELECT 1 FROM merge_slot WHERE workspace=?1 AND lower(repo)=lower(?2) AND base=?3 AND state='called'
+            "SELECT 1 FROM merge_slot WHERE workspace=?1 AND repo=lower(?2) AND base=?3 AND state='called'
              AND slot_no<>?4 LIMIT 1",
             params![key, t.repo, t.base, t.slot_no],
             |_| Ok(()),
@@ -335,7 +372,7 @@ fn base_freed_ts(db: &Db, key: &str, t: &Slot) -> Result<Option<f64>, Error> {
     Ok(db.conn().query_row(
         &format!(
             "SELECT MAX(e.ts) FROM merge_event e JOIN merge_slot s ON s.workspace=e.workspace AND s.slot_no=e.slot_no
-             WHERE e.workspace=?1 AND lower(s.repo)=lower(?2) AND s.base=?3 AND s.called_ts IS NOT NULL
+             WHERE e.workspace=?1 AND s.repo=lower(?2) AND s.base=?3 AND s.called_ts IS NOT NULL
              AND e.kind IN ({kinds})"
         ),
         params![key, t.repo, t.base],

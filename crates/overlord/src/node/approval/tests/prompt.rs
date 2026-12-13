@@ -5,6 +5,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use overlord_core::Env;
 use overlord_core::clock::FakeClock;
 use overlord_core::exec::{Call, CallEnv, Exec, Ran};
 use overlord_db::testdb;
@@ -126,6 +127,7 @@ fn prompted(user: AtTheDialog) -> Prompted {
             runs_dir: runs.path().join("approval-runs"),
             path: NODE_PATH.to_owned(),
         }),
+        &Env::empty(),
     );
     Prompted {
         approvals,
@@ -379,10 +381,12 @@ async fn a_cancelled_prompt_reaches_the_card_and_no_frame_carries_the_password()
         Arc::new(clock.clone()),
         Arc::<FakeSudo>::clone(&sudo),
         runs.path().join("snapshots"),
+        runs.path().join("sessions"),
         Some(PasswordPrompt {
             runs_dir: runs.path().join("approval-runs"),
             path: NODE_PATH.to_owned(),
         }),
+        &Env::empty(),
     );
     let serving = {
         let (sessions, clock) = (Arc::clone(&sessions), clock.clone());

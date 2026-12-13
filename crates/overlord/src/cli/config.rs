@@ -4,11 +4,15 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use overlord_core::Error;
+use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_db::Db;
 
 use super::{Ctx, Handler, Output, Registry, json};
+use crate::api::auth::audit::{AuditEntry, audit};
 use crate::caller::{Caller, Gate, proven_spawned, require_main};
-use crate::config::{Writer, set_setting, setting, settings, unset_setting};
+use crate::config::{
+    Writer, control_kind, set_setting, setting, settings, unset_setting, written_detail,
+};
 use crate::secrets::Scope;
 use crate::secrets::self_service::{self, Asker, secret_row_id};
 use crate::swarm::models::{enabled_models, fetch_catalog};
@@ -120,14 +124,68 @@ fn set(mut ctx: Ctx) -> Result<Output, Error> {
     if let Some(target) = secret_target(&id, &ctx.caller()) {
         return set_secret(&ctx, &db, &key, &id, target);
     }
-    let value = value_to_set(&ctx, &db, &key, &id)?;
-    let caller = main_gate(&db, &key, &id, &ctx.caller())?;
-    let writer = Writer {
-        caller: caller.as_deref(),
-        ..Writer::default()
-    };
-    let row = set_setting(&lock(&db), &ctx.env, &key, &id, &value, ctx.now, &writer)?;
+    let written = value_to_set(&ctx, &db, &key, &id).and_then(|value| {
+        let caller = main_gate(&db, &key, &id, &ctx.caller())?;
+        let writer = Writer {
+            caller: caller.as_deref(),
+            ..Writer::default()
+        };
+        let row = set_setting(&lock(&db), &ctx.env, &key, &id, &value, ctx.now, &writer)?;
+        Ok((row, value))
+    });
+    record_setting_write(
+        &db,
+        &ctx,
+        "setting.set",
+        &id,
+        written.as_ref().map_or_else(
+            |e| (outcome_of(e), e.to_string()),
+            |(row, value)| {
+                (
+                    "ok",
+                    written_detail(row.secret, control_kind(&row.control), value),
+                )
+            },
+        ),
+    );
+    let (row, _) = written?;
     json(&row)
+}
+
+/// The `web_audit` row one CLI `config set|unset` leaves, as the web path records the same write: `setting.set` or
+/// `setting.unset` on the setting's id, so a later "who changed this, and when" has an answer. Nothing without an id:
+/// the row names a setting. A secret row is not one (its own journal records it, `secrets::self_service`).
+fn record_setting_write(
+    db: &Mutex<Db>,
+    ctx: &Ctx,
+    verb: &str,
+    id: &str,
+    (outcome, detail): (&'static str, String),
+) {
+    if id.is_empty() {
+        return;
+    }
+    let subject = ctx
+        .caller()
+        .claimed_session()
+        .map_or_else(|| USER_PRINCIPAL.to_owned(), |s| format!("session:{s}"));
+    audit(
+        &lock(db),
+        &AuditEntry {
+            subject: Some(subject),
+            verb: verb.to_owned(),
+            target: Some(id.to_owned()),
+            ip: None,
+            outcome,
+            detail: Some(detail),
+        },
+        ctx.now,
+    );
+}
+
+/// A write's outcome as the audit reads it: `ok`, `refused` for a refusal, `error` for a crash.
+fn outcome_of(e: &Error) -> &'static str {
+    if e.is_refusal() { "refused" } else { "error" }
 }
 
 /// `--value`'s text, or none when `--stdin` is the source; exactly one of the two is given.
@@ -167,12 +225,24 @@ fn unset(mut ctx: Ctx) -> Result<Output, Error> {
         self_service::clear(&lock(&db), &ctx.env, scope, name, asker)?;
         return secret_row(&db, &ctx, &key, &id);
     }
-    let caller = main_gate(&db, &key, &id, &ctx.caller())?;
-    let writer = Writer {
-        caller: caller.as_deref(),
-        ..Writer::default()
-    };
-    let row = unset_setting(&lock(&db), &ctx.env, &key, &id, ctx.now, &writer)?;
+    let written = main_gate(&db, &key, &id, &ctx.caller()).and_then(|caller| {
+        let writer = Writer {
+            caller: caller.as_deref(),
+            ..Writer::default()
+        };
+        unset_setting(&lock(&db), &ctx.env, &key, &id, ctx.now, &writer)
+    });
+    record_setting_write(
+        &db,
+        &ctx,
+        "setting.unset",
+        &id,
+        written.as_ref().map_or_else(
+            |e| (outcome_of(e), e.to_string()),
+            |_| ("ok", String::new()),
+        ),
+    );
+    let row = written?;
     json(&row)
 }
 

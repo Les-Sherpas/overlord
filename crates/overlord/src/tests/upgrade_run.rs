@@ -53,7 +53,7 @@ fn db_of(env: &Env) -> Db {
 fn cancel_lands_a_row_whose_target_is_already_installed() {
     let db = testdb();
     request_now(&db, NEW, "user", T0, Some(OLD)).unwrap();
-    let out = cancel_on(&db, "user", Some(NEW), &no_last(), T0 + 10.0).unwrap();
+    let out = cancel_on(&db, &Env::empty(), "user", Some(NEW), &no_last(), T0 + 10.0).unwrap();
     assert_eq!(out, json!({ "landed": NEW }));
     assert_eq!(open_upgrade(&db).unwrap(), None);
     assert_eq!(
@@ -73,7 +73,7 @@ fn cancel_settles_a_row_the_job_failed_and_names_the_outcome() {
             code: 1,
         })
     });
-    let out = cancel_on(&db, "user", Some(OLD), &failed, T0 + 10.0).unwrap();
+    let out = cancel_on(&db, &Env::empty(), "user", Some(OLD), &failed, T0 + 10.0).unwrap();
     assert_eq!(out, json!({ "settled": NEW, "outcome": "failed: exit 1" }));
     assert_eq!(open_upgrade(&db).unwrap(), None);
 }
@@ -81,16 +81,16 @@ fn cancel_settles_a_row_the_job_failed_and_names_the_outcome() {
 #[test]
 fn cancel_stops_an_armed_countdown_and_refuses_one_the_job_holds_or_none() {
     let db = testdb();
-    let err = cancel_on(&db, "user", Some(OLD), &no_last(), T0).unwrap_err();
+    let err = cancel_on(&db, &Env::empty(), "user", Some(OLD), &no_last(), T0).unwrap_err();
     assert!(err.message().contains("nothing to cancel"), "{err}");
 
-    arm(&db, NEW, T0, Some(OLD)).unwrap();
-    let out = cancel_on(&db, "user", Some(OLD), &no_last(), T0 + 1.0).unwrap();
+    arm(&db, &Env::empty(), NEW, T0, Some(OLD)).unwrap();
+    let out = cancel_on(&db, &Env::empty(), "user", Some(OLD), &no_last(), T0 + 1.0).unwrap();
     assert_eq!(out, json!({ "cancelled": NEW }));
     assert_eq!(open_upgrade(&db).unwrap(), None);
 
     request_now(&db, NEW, "user", T0 + 2.0, Some(OLD)).unwrap();
-    let err = cancel_on(&db, "user", Some(OLD), &no_last(), T0 + 3.0).unwrap_err();
+    let err = cancel_on(&db, &Env::empty(), "user", Some(OLD), &no_last(), T0 + 3.0).unwrap_err();
     assert!(err.message().contains("overlord cannot stop it"), "{err}");
     assert_eq!(open_upgrade(&db).unwrap().unwrap().target, NEW);
 }
@@ -156,7 +156,7 @@ async fn cancel_run_cancels_the_countdown_for_the_caller_and_keeps_it_when_the_c
     let world = World::new();
     let env = world_env(&world);
     install_pin(&world, OLD);
-    arm(&db_of(&env), NEW, T0, Some(OLD)).unwrap();
+    arm(&db_of(&env), &Env::empty(), NEW, T0, Some(OLD)).unwrap();
 
     let (unproven, _) = deps(
         &env,

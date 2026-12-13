@@ -18,7 +18,7 @@ use axum::Router;
 use axum::http::{Method, StatusCode};
 use overlord_core::exec::{FakeExec, Ran};
 use overlord_core::version::Pin;
-use overlord_core::{Error, FixedClock};
+use overlord_core::{Env, Error, FixedClock};
 use serde_json::{Value, json};
 
 struct Upgrade {
@@ -351,7 +351,14 @@ async fn post_refuses_the_bearer_a_stale_target_and_a_malformed_one() {
 #[tokio::test]
 async fn cancel_stops_an_armed_countdown_for_the_users_session_and_refuses_the_bearer() {
     let u = upgrade();
-    arm(&u.f.open_db(), &u.tip, T0, Some(&u.installed)).unwrap();
+    arm(
+        &u.f.open_db(),
+        &Env::empty(),
+        &u.tip,
+        T0,
+        Some(&u.installed),
+    )
+    .unwrap();
     let bearer = u.call(Method::POST, "/upgrade/cancel", false, None).await;
     assert_eq!(bearer.status, StatusCode::CONFLICT);
     let res = u.call(Method::POST, "/upgrade/cancel", true, None).await;

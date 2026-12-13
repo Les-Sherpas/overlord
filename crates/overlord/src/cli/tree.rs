@@ -716,9 +716,13 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
             ("stop", keyed_verb("Stop a session on a node at its quiet point (its turn ended; killed after 60 s) and retire it: its session token stops proving it. Main session only. Prints {stopped, node}.", vec![
                 Opt::positional("session").help("the session's name, as `node sessions` lists it"),
             ])),
-            ("choose", db_verb("The user's choice for a session parked on a node: its node went silent (no load for 45 s) or was revoked. Main session only, on the user's word. Prints {session, node, choice, reason, waits_dropped}.\n\n`wait` (the default) keeps it parked until its node is back, where it resumes; refused for a revoked node, which never comes back. `move` is refused: moving a session to another machine is not built yet. `fail` gives it up: it is no longer placed, the waits of its tickets are dropped, and its child is stopped on its node once that node is back.", vec![
+            ("choose", db_verb("The user's choice for a session parked on a node: its node went silent (no load for 45 s) or was revoked. Main session only, on the user's word. Prints {session, node, choice, reason, waits_dropped}.\n\n`wait` (the default) keeps it parked until its node is back, where it resumes; refused for a revoked node. `fail` gives it up: it is no longer placed, the waits of its tickets are dropped, and its child is stopped on its node once that node is back.", vec![
                 Opt::positional("session").help("the session's name, as `node sessions` lists it (parked: non-null)"),
-                Opt::string("choice").required().help("wait, move or fail"),
+                Opt::string("choice").required().help("wait or fail"),
+            ])),
+            ("move", keyed_verb("Move a session between holders between turns: transcript copied, started there. Main only.", vec![
+                Opt::positional("session").help("the session's name"),
+                Opt::string("to").required().help("a node's name, or central"),
             ])),
             ("sessions", db_verb("List the sessions placed on nodes: [{session, node, running, status (working, idle, blocked), pid, file, cwd, parked}], as their nodes report them; `parked` is null, or {since, reason (silent, revoked), choice (wait, fail), events_through} once the node went silent or was revoked. Main session only.", vec![])),
             ("ask-approval", keyed_verb("Ask the user to let this session change the machine it runs on: install something, run a `sudo`, anything outside the replica. The session must run on a node; its request becomes a card in the user's chat on the central, showing the exact command and the why, and nothing runs before they approve it.\n\nApproved, the command runs on the node in the session's directory, once, with no stdin; a `sudo` in it asks for the password in the node's own dialog, and a cancelled dialog runs nothing. The result (its exit code and the end of its output) reaches the session as a notice, as does a denial. Prints {node, command_sha256}.", vec![
@@ -726,6 +730,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::string("why").required().help("why it is needed, in one sentence the card shows, e.g. the task's build needs jq and brew has no formula for it"),
                 Opt::string("scriptSha256").help("the digest of a script the command fetches and runs (64 lowercase hex digits), when it does; the user sees it as the session's own claim"),
             ])),
+
             ("join", bare_verb("On the machine that becomes a node: enroll it with a central, from the one-time code `node enroll` printed there. Generates the node's Ed25519 key pair, redeems the code with its public key at <central>/node/v1/enroll, and writes the node's identity (its id, the central, the key, the central's Mimic hub) to the state dir, 0600, and the node's Mimic hub key to <state>/mimic-key, 0600; the private key never leaves it. Then writes the node's models.yml from that hub, so its omp calls models there alone, and `overlord daemon --node <central>` runs the node. Prints {node, central, identity, mimic, models, run}.", vec![
                 Opt::positional("central").help("the central's URL, as this machine reaches it: https://… (http://… only for a central on this machine's loopback)"),
                 Opt::positional("code").help("the one-time code `overlord node enroll <name>` printed on the central (15 minutes, single use)"),

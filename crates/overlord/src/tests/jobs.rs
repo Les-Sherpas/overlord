@@ -933,7 +933,7 @@ fn job_dead_lists_a_dead_job_and_requeue_puts_it_back_once() {
         let db = Db::open(&overlord_db::path_in(&world.state_dir()), &world.env).unwrap();
         db.conn()
             .execute(
-                "INSERT INTO jobs_dead (job_id, type, payload, enqueued, dead, error) VALUES ('7', ?, '{\"key\":\"/k\"}', 1, 2, 'boom')",
+                "INSERT INTO jobs_dead (job_id, type, payload, enqueued, dead, error) VALUES (7, ?, '{\"key\":\"/k\"}', 1, 2, 'boom')",
                 [OK],
             )
             .unwrap();
@@ -941,6 +941,9 @@ fn job_dead_lists_a_dead_job_and_requeue_puts_it_back_once() {
     let (code, out) = job_verb(&world, "", &["dead", "--limit", "5"]);
     assert_eq!(code, 0, "{out}");
     assert_eq!(out.as_array().unwrap().len(), 1, "{out}");
+    // The id reads as the number its job had, as the string the verb prints (a dead letter outlives its job, so
+    // nothing joins the two).
+    assert_eq!(out[0]["job_id"], json!("7"));
     let dead_id = out[0]["id"]
         .as_str()
         .map_or_else(|| out[0]["id"].to_string(), str::to_owned);

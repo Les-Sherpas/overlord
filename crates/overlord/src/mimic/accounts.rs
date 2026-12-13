@@ -1,7 +1,8 @@
 //! Mimic's accounts, changed from overlordd: a sign-in started (`POST /oauth/start`, which answers Anthropic's
 //! authorization URL) and finished with the code that page shows (`POST /oauth/finish {code, label?}`, which adds the
-//! account), an account switched on or off (`PATCH /accounts/{id} {enabled}`) or removed with its credential (`DELETE
-//! /accounts/{id}`). These are the pool's control routes (proxyd's `hub_routes`): on Mimic's control API at its root when
+//! account), an account switched on or off or renamed (`PATCH /accounts/{id} {enabled?, label?}`), removed with its
+//! credential (`DELETE /accounts/{id}`), the accounts put in a new order (`PUT /accounts/order {ids}`, every account
+//! once: round-robin rotates in it). These are the pool's control routes (proxyd's `hub_routes`): on Mimic's control API at its root when
 //! `control.json` is on this host, else on a hub's network router under `/control` with overlordd's instance key
 //! ([`Reads`]). A Mimic at `mimic.url` that is no hub, or a hub older than these routes, answers them 404 or 405.
 
@@ -10,6 +11,7 @@ use std::time::Duration;
 
 use overlord_core::Env;
 use overlord_core::http::{Reply, encode_uri_component};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::error::MimicError;
@@ -52,6 +54,17 @@ impl From<MimicError> for AccountsError {
     fn from(e: MimicError) -> AccountsError {
         AccountsError::Mimic(e)
     }
+}
+
+/// A change to one account, proxyd's `AccountChange`: each field present changes, each absent one stays.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct AccountChange {
+    /// Off: it stays listed with its credential, and Mimic routes nothing to it nor reads its usage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Its name; Mimic refuses an empty one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// Mimic's account routes on the API [`Reads`] chooses.
@@ -101,11 +114,18 @@ impl Accounts {
             .map(drop)
     }
 
-    /// Switches the account `id` on or off: off, it stays listed with its credential, and Mimic routes nothing to it
-    /// nor reads its usage.
-    pub async fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), AccountsError> {
-        let body = json!({ "enabled": enabled });
+    /// Applies `change` to the account `id`.
+    pub async fn change(&self, id: &str, change: &AccountChange) -> Result<(), AccountsError> {
+        let body = json!(change);
         self.call("PATCH", &account_path(id), Some(&body), CHANGE_TIMEOUT)
+            .await
+            .map(drop)
+    }
+
+    /// Puts the accounts in the order of `ids`, which must name every account once (Mimic refuses another list).
+    pub async fn reorder(&self, ids: &[String]) -> Result<(), AccountsError> {
+        let body = json!({ "ids": ids });
+        self.call("PUT", "/accounts/order", Some(&body), CHANGE_TIMEOUT)
             .await
             .map(drop)
     }

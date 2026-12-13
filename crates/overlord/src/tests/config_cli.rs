@@ -10,6 +10,7 @@
 //! child" (translated on `pin add`, the same gate, in `tests/it/workspace_verbs.rs`).
 
 use crate::tests::verb_support;
+use overlord_core::Env;
 
 use std::sync::{Arc, Mutex};
 
@@ -134,6 +135,105 @@ impl Suite {
     fn run(&self, session: &str, verb: &str, args: &[&str]) -> Ran {
         self.run_with(session, &[], None, verb, args)
     }
+
+    /// Every `web_audit` row, newest first: `(subject, verb, target, outcome, detail)`.
+    fn audit(&self) -> Vec<crate::tests::api_support::AuditRow> {
+        crate::tests::api_support::audit_rows(&self.db())
+    }
+}
+
+/// The gap this ticket closes: a `config set|unset` over the CLI changed a setting and left no record of *which*
+/// one. `POST /api/verb` writes its `verb.run` row, whose target is the verb (`config set`) and never the id, while
+/// the web path writes `setting.set`/`setting.unset` on the id. A CLI write now writes the same row.
+///
+/// Run against the code before the fix, the `setting.set`/`setting.unset` assertions below find no row at all.
+#[test]
+fn a_cli_set_and_unset_record_the_setting_the_actor_and_the_outcome() {
+    let s = Suite::new();
+    let stored = "capacity.scale-in";
+    let set = s.run(MAIN, "set", &["--id", stored, "--value", "7"]);
+    assert_eq!(set.code, 0, "{} {}", set.out, set.err);
+    let row = |verb: &str| {
+        s.audit()
+            .into_iter()
+            .find(|r| r.1 == verb)
+            .unwrap_or_else(|| panic!("no `{verb}` row: {:?}", s.audit()))
+    };
+    let (subject, verb, target, outcome, detail) = row("setting.set");
+    assert_eq!(
+        (
+            subject.as_deref(),
+            verb.as_str(),
+            target.as_deref(),
+            outcome.as_str(),
+            detail.as_deref(),
+        ),
+        (
+            Some("session:Q"),
+            "setting.set",
+            Some(stored),
+            "ok",
+            Some("7")
+        )
+    );
+    // The daemon settings are the ones this ticket was filed for: a file-only write an operator later asks about.
+    let daemon = "backup.target";
+    let set = s.run(
+        MAIN,
+        "set",
+        &["--id", daemon, "--value", "host:/srv/backups"],
+    );
+    assert_eq!(set.code, 0, "{} {}", set.out, set.err);
+    assert_eq!(
+        s.audit()
+            .into_iter()
+            .find(|r| r.1 == "setting.set" && r.2.as_deref() == Some(daemon))
+            .map(|r| (r.3, r.4)),
+        Some(("ok".to_owned(), Some("host:/srv/backups".to_owned())))
+    );
+    let unset = s.run(MAIN, "unset", &["--id", stored]);
+    assert_eq!(unset.code, 0, "{} {}", unset.out, unset.err);
+    let (subject, verb, target, outcome, _) = row("setting.unset");
+    assert_eq!(
+        (
+            subject.as_deref(),
+            verb.as_str(),
+            target.as_deref(),
+            outcome.as_str(),
+        ),
+        (Some("session:Q"), "setting.unset", Some(stored), "ok")
+    );
+}
+
+/// A refused write is recorded too, naming the setting and the actor, as the web path records it.
+#[test]
+fn a_refused_cli_set_is_recorded_as_refused_on_the_id() {
+    let s = Suite::new();
+    let refused = s.run(MAIN, "set", &["--id", "upgrade.auto", "--value", "maybe"]);
+    assert_ne!(refused.code, 0, "{} {}", refused.out, refused.err);
+    let (subject, verb, target, outcome, detail) = s
+        .audit()
+        .into_iter()
+        .find(|r| r.1 == "setting.set")
+        .unwrap_or_else(|| panic!("no `setting.set` row: {:?}", s.audit()));
+    assert_eq!(
+        (
+            subject.as_deref(),
+            verb.as_str(),
+            target.as_deref(),
+            outcome.as_str(),
+        ),
+        (
+            Some("session:Q"),
+            "setting.set",
+            Some("upgrade.auto"),
+            "refused"
+        )
+    );
+    assert!(
+        detail.as_deref().is_some_and(|d| d.contains("on or off")),
+        "{detail:?}"
+    );
 }
 
 #[test]
@@ -262,7 +362,16 @@ fn authorize(s: &Suite, name: &str, action: Action) {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs_f64();
-    self_service::authorize(&s.db(), Scope::Perso, name, action, "the user", now).unwrap();
+    self_service::authorize(
+        &s.db(),
+        &Env::empty(),
+        Scope::Perso,
+        name,
+        action,
+        "the user",
+        now,
+    )
+    .unwrap();
 }
 
 fn stored(s: &Suite, name: &str) -> bool {
@@ -490,4 +599,65 @@ fn a_worker_is_refused_vigie_url_and_enabled_and_the_main_session_sets_them() {
     let backend = s.run(MAIN, "set", &["--id", "todos.backend", "--value", "vigie"]);
     assert_ne!(backend.code, 0);
     assert!(backend.error().contains("no setting"), "{}", backend.out);
+}
+
+// ── the timeout policy, through the CLI the ticket names ────────────────────────────────────────────────────────────
+
+/// `overlord config get --id <id>` as the main session, which may write every one of them.
+fn timeout_ids() -> Vec<&'static str> {
+    crate::tests::config_settings::TIMEOUT_STORED
+        .iter()
+        .chain(crate::tests::config_settings::TIMEOUT_DAEMON.iter())
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+#[test]
+fn every_timeout_row_is_readable_and_writable_through_the_config_verb() {
+    let s = Suite::new();
+    let ids = timeout_ids();
+    assert_eq!(ids.len(), 44, "{ids:?}");
+    // `config get` lists every row; each of the 44 must be one of them, with the default it documents.
+    let all = s.run(MAIN, "get", &[]);
+    assert_eq!(all.code, 0, "config get: {}", all.err);
+    let listed: Vec<(String, Option<String>)> = all
+        .json()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["id"].as_str().unwrap().to_owned(),
+                r["default"].as_str().map(str::to_owned),
+            )
+        })
+        .collect();
+    for id in &ids {
+        assert!(
+            listed.iter().any(|(i, _)| i == id),
+            "config get does not list {id}"
+        );
+        let default = listed
+            .iter()
+            .find(|(i, _)| i == id)
+            .unwrap()
+            .1
+            .clone()
+            .unwrap_or_else(|| panic!("{id} lists no default"));
+        let set = s.run(MAIN, "set", &["--id", id, "--value", &default]);
+        assert_eq!(set.code, 0, "config set --id {id}: {}", set.err);
+        assert_eq!(
+            set.json()["value"].as_str(),
+            Some(default.as_str()),
+            "{id} after config set"
+        );
+        let cleared = s.run(MAIN, "unset", &["--id", id]);
+        assert_eq!(cleared.code, 0, "config unset --id {id}: {}", cleared.err);
+        // Unset, the row reads its code default again, not null: the store holds no value for it.
+        assert_eq!(
+            cleared.json()["value"].as_str(),
+            Some(default.as_str()),
+            "{id} after unset"
+        );
+    }
 }

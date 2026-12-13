@@ -22,7 +22,9 @@ use crate::daemon::boot::{
     RESTORE_RETRY, Restore, RestoreOutcome, SNAPSHOT_SECONDS, ScheduleSlot, Startup,
 };
 use crate::daemon::compose::{Runtime, early, parts};
-use crate::daemon::loops::{Consumer, CronListener, CronTick, consumer_name};
+use crate::daemon::events::DaemonEvents;
+use crate::daemon::events::{DaemonEvent, EVENTS_POLL_SECONDS, drain, in_round, publish};
+use crate::daemon::loops::{Consumer, CronListener, CronTick, EventsLoop, consumer_name};
 use crate::daemon::{Daemon, Loop};
 use crate::jobs::queue::ClaimFilter;
 use crate::jobs::{JobDeps, JobTables, handler};
@@ -372,7 +374,7 @@ async fn passes_run_only_once_restored_in_order_and_a_failing_pass_waits_the_ret
         answers: VecDeque::from([Ok(busy())]),
         calls: Arc::clone(&calls),
     }));
-    let boot = BootLoop::new(passes, open_swarm(&world, &clock));
+    let boot = BootLoop::new(passes, open_swarm(&world, &clock), Arc::new(clock.clone()));
     assert_eq!(boot.name(), "restore");
     let (shutdown, running) = run(&clock, vec![Box::new(boot)]);
     let sleeping = || clock.sleepers() == 1;
@@ -440,7 +442,7 @@ async fn a_workspace_that_failed_to_restore_keeps_the_loop_restoring() {
         ]),
         calls: Arc::clone(&calls),
     }));
-    let mut boot = BootLoop::new(passes, open_swarm(&world, &clock));
+    let mut boot = BootLoop::new(passes, open_swarm(&world, &clock), Arc::new(clock.clone()));
     // A failed workspace: restored stays false, so the next round restores again, after the snapshot wait.
     boot.pass().await;
     assert_eq!(boot.interval(), SNAPSHOT_SECONDS);
@@ -461,7 +463,7 @@ async fn a_swarm_that_does_not_open_ends_the_round_and_waits_the_retry() {
     let clock = FakeClock::new(T0);
     let seen = Arc::new(Mutex::new(Vec::new()));
     let open: OpenSwarm = Arc::new(|| Err(Error::internal("the db is locked")));
-    let mut boot = BootLoop::new(recording(&seen, &[]), open);
+    let mut boot = BootLoop::new(recording(&seen, &[]), open, Arc::new(clock.clone()));
     boot.pass().await;
     assert_eq!(boot.interval(), RESTORE_RETRY);
     assert_eq!(*seen.lock().unwrap(), Vec::<PassName>::new());
@@ -725,6 +727,7 @@ fn runtime(world: &World, clock: &FakeClock) -> Runtime {
         env: world.env.clone(),
         nodes: crate::node::link::Links::on_testdb(Arc::clone(&clock_arc)),
         clock: clock_arc,
+        events: DaemonEvents::new(),
         rpc: rpc(),
         open_db: Arc::new(|| Ok(testdb())),
         open_swarm: open_swarm(world, clock),
@@ -862,4 +865,368 @@ async fn the_reviewers_pass_carries_on_past_a_pool_it_cannot_keep_and_hands_the_
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, "Rex");
     assert_eq!(head(&sent[0]), "[s1] review");
+}
+
+// ── (h) the event bus: what a producer published runs the passes that weigh it, before the round's own wait ─────────
+
+/// A boot loop restored on its first round, over `passes`, with `events` wired: what an event-driven round runs.
+async fn restored_boot(
+    clock: &FakeClock,
+    world: &World,
+    passes: BootPasses,
+    events: &Arc<DaemonEvents>,
+) -> BootLoop {
+    let mut boot = BootLoop::new(passes, open_swarm(world, clock), Arc::new(clock.clone()))
+        .with_events(Arc::clone(events));
+    // The first round restores (the default restore is instant); the next is a full one.
+    boot.pass().await;
+    assert_eq!(boot.interval(), SNAPSHOT_SECONDS);
+    boot
+}
+
+/// Run `boot` and wait for its first full round to finish, then clear what it ran: the events under test are the
+/// only thing the passes then see.
+async fn started_clear(
+    clock: &FakeClock,
+    boot: BootLoop,
+    seen: &Arc<Mutex<Vec<PassName>>>,
+) -> (
+    oneshot::Sender<()>,
+    tokio::task::JoinHandle<Result<(), Error>>,
+) {
+    let (shutdown, running) = run(clock, vec![Box::new(boot)]);
+    until(|| *seen.lock().unwrap() == PASS_ORDER).await;
+    seen.lock().unwrap().clear();
+    (shutdown, running)
+}
+
+/// The event an event-driven round runs its passes without the clock moving: a published event wakes the loop, and
+/// the round it runs touches only the passes that event named.
+#[tokio::test]
+async fn a_published_event_runs_the_passes_it_made_due_without_the_clock_moving() {
+    let world = World::new();
+    let clock = FakeClock::new(T0);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let events = DaemonEvents::new();
+    let boot = restored_boot(&clock, &world, recording(&seen, &[]), &events).await;
+    let (shutdown, running) = started_clear(&clock, boot, &seen).await;
+    let ran = |names: &[PassName]| *seen.lock().unwrap() == names;
+
+    events.publish(DaemonEvent::SlotMoved);
+    let slot_passes = [
+        PassName::Prs,
+        PassName::Reviewers,
+        PassName::Orchestrator,
+        PassName::Sweeper,
+        PassName::Tickets,
+    ];
+    until(|| ran(&slot_passes)).await;
+    // Nothing advanced the clock: the loop woke on the bus, not on its interval.
+    assert_eq!(clock.monotonic(), Duration::ZERO);
+    shutdown.send(()).unwrap();
+    running.await.unwrap().unwrap();
+}
+
+/// The timer stays the backstop: a full round runs every pass whatever the events said, and the passes a partial
+/// round ran are not run a second time by it.
+#[tokio::test]
+async fn the_full_round_still_runs_every_pass_after_a_partial_one() {
+    let world = World::new();
+    let clock = FakeClock::new(T0);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let events = DaemonEvents::new();
+    let boot = restored_boot(&clock, &world, recording(&seen, &[]), &events).await;
+    let (shutdown, running) = started_clear(&clock, boot, &seen).await;
+
+    events.publish(DaemonEvent::ToolResult);
+    until(|| *seen.lock().unwrap() == [PassName::Hung]).await;
+    // The partial round leaves the full one where it was: SNAPSHOT_SECONDS after the restore, not after the event.
+    assert_eq!(clock.monotonic(), Duration::ZERO);
+
+    seen.lock().unwrap().clear();
+    clock.advance(SNAPSHOT_SECONDS);
+    until(|| *seen.lock().unwrap() == PASS_ORDER).await;
+    shutdown.send(()).unwrap();
+    running.await.unwrap().unwrap();
+}
+
+/// A burst inside `PARTIAL_GAP` is one round, not one per event: what the gap is for.
+#[tokio::test]
+async fn a_burst_inside_the_gap_is_one_partial_round() {
+    let world = World::new();
+    let clock = FakeClock::new(T0);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let events = DaemonEvents::new();
+    let boot = restored_boot(&clock, &world, recording(&seen, &[]), &events).await;
+    let (shutdown, running) = started_clear(&clock, boot, &seen).await;
+
+    events.publish(DaemonEvent::ToolResult);
+    until(|| *seen.lock().unwrap() == [PassName::Hung]).await;
+    // A second event a moment later (no clock movement, so inside PARTIAL_GAP): kept due, not run yet.
+    events.publish(DaemonEvent::ToolResult);
+    settle().await;
+    assert_eq!(*seen.lock().unwrap(), [PassName::Hung]);
+    // Past the gap, the kept event runs its pass once.
+    clock.advance(crate::daemon::boot::PARTIAL_GAP);
+    until(|| seen.lock().unwrap().len() == 2).await;
+    assert_eq!(*seen.lock().unwrap(), [PassName::Hung, PassName::Hung]);
+    shutdown.send(()).unwrap();
+    running.await.unwrap().unwrap();
+}
+
+/// A round's own writes publish nothing: without that, a pass that writes a fact it weighs re-schedules itself
+/// forever, and the loop spins at `PARTIAL_GAP`.
+#[tokio::test]
+async fn a_publish_inside_a_round_is_dropped() {
+    let world = World::new();
+    let clock = FakeClock::new(T0);
+    let db = testdb();
+    // Outside a round, the row lands; inside one, nothing is written at all.
+    publish(&db, DaemonEvent::TurnEnded);
+    let drained = drain(&db).unwrap();
+    assert_eq!(drained, vec![DaemonEvent::TurnEnded]);
+    assert!(drain(&db).unwrap().is_empty(), "a drained row is gone");
+    in_round(async {
+        publish(&db, DaemonEvent::TurnEnded);
+    })
+    .await;
+    assert_eq!(
+        drain(&db).unwrap(),
+        Vec::<DaemonEvent>::new(),
+        "a round's own write must not reach the next round"
+    );
+    // The guard is scoped to the round: the next publish outside one lands again.
+    publish(&db, DaemonEvent::Progress);
+    assert_eq!(drain(&db).unwrap(), vec![DaemonEvent::Progress]);
+    drop(clock);
+    drop(world);
+}
+
+/// The cross-process half: a row a producer in another process appended is drained by the events loop and wakes the
+/// passes exactly as an in-process publish does.
+#[tokio::test]
+async fn the_events_loop_drains_a_row_another_process_wrote_and_wakes_the_passes() {
+    let world = World::new();
+    let clock = FakeClock::new(T0);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let events = DaemonEvents::new();
+    let db = shared(testdb());
+    let boot = restored_boot(&clock, &world, recording(&seen, &[]), &events).await;
+    let scheduler = CronScheduler::new(
+        Arc::clone(&db),
+        FireDeps {
+            clock: Arc::new(clock.clone()),
+        },
+    );
+    let (shutdown, running) = run(
+        &clock,
+        vec![
+            Box::new(boot),
+            Box::new(EventsLoop::new(
+                Arc::clone(&db),
+                scheduler,
+                Arc::clone(&events),
+                Arc::new(clock.clone()),
+            )),
+        ],
+    );
+    until(|| *seen.lock().unwrap() == PASS_ORDER).await;
+    seen.lock().unwrap().clear();
+
+    // As a verb in a session's own process writes it, with no bus of its own. A db row wakes nothing in this process
+    // (no `Notify` carries it): the loop's own poll is what finds it, so the clock moves one interval.
+    publish(&lock(&db), DaemonEvent::ToolResult);
+    clock.advance(Duration::from_secs(EVENTS_POLL_SECONDS));
+    until(|| *seen.lock().unwrap() == [PassName::Hung]).await;
+    // The passes ran on the poll alone: the boot loop never woke on the bus, and the event round touched one pass.
+    assert_eq!(*seen.lock().unwrap(), [PassName::Hung]);
+    // Drained once: the row is gone, so the next poll wakes nothing.
+    assert_eq!(drain(&lock(&db)).unwrap(), Vec::<DaemonEvent>::new());
+    assert_eq!(EVENTS_POLL_SECONDS, 1);
+    shutdown.send(()).unwrap();
+    running.await.unwrap().unwrap();
+}
+
+/// The full round is never starved by events: a bus that always has something due (a tool result every few seconds)
+/// still lets every pass no event names run at `SNAPSHOT_SECONDS`.
+#[tokio::test]
+async fn a_bus_that_always_has_work_still_runs_the_full_round_on_time() {
+    let world = World::new();
+    let clock = FakeClock::new(T0);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let events = DaemonEvents::new();
+    let boot = restored_boot(&clock, &world, recording(&seen, &[]), &events).await;
+    let (shutdown, running) = started_clear(&clock, boot, &seen).await;
+
+    // `Snapshot` weighs no event: only the full round runs it.
+    let gap = crate::daemon::boot::PARTIAL_GAP;
+    let steps = SNAPSHOT_SECONDS.as_secs() / gap.as_secs() + 2;
+    for _ in 0..steps {
+        events.publish(DaemonEvent::ToolResult);
+        settle().await;
+        clock.advance(gap);
+        settle().await;
+    }
+    until(|| seen.lock().unwrap().contains(&PassName::Snapshot)).await;
+    assert!(
+        seen.lock().unwrap().contains(&PassName::Hung),
+        "the events still ran their pass between full rounds"
+    );
+    shutdown.send(()).unwrap();
+    running.await.unwrap().unwrap();
+}
+
+/// A `* * * * *` supervisor row of `KEY`, loaded into a scheduler at `now`.
+fn supervisor_row(clock: &FakeClock, now: f64) -> (Arc<Mutex<Db>>, CronScheduler) {
+    let db = shared(testdb());
+    workspace(&lock(&db), KEY);
+    add(
+        &lock(&db),
+        KEY,
+        &CronRowInput {
+            name: "supervisor-pass",
+            schedule: "* * * * *",
+            action: "supervisor.pass",
+            args: &json!({}),
+        },
+        now,
+    )
+    .unwrap();
+    let scheduler = CronScheduler::new(
+        Arc::clone(&db),
+        FireDeps {
+            clock: Arc::new(clock.clone()),
+        },
+    );
+    crate::cron::scheduler::reconcile(&lock(&db), &scheduler, now).unwrap();
+    (db, scheduler)
+}
+
+/// The jobs in the queue, queued or claimed.
+fn queued_jobs(db: &Arc<Mutex<Db>>) -> i64 {
+    lock(db)
+        .conn()
+        .query_row("SELECT COUNT(*) FROM jobs", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Two passes of one row never run at once: an event firing, a second event, or the row's own slot finds the last
+/// job still in the queue and queues nothing. Once it is done, the slot fires again.
+#[tokio::test]
+async fn a_row_whose_job_is_still_queued_fires_no_second_job() {
+    let clock = FakeClock::new(T0 + 1.0);
+    let (db, scheduler) = supervisor_row(&clock, T0 + 1.0);
+
+    assert_eq!(scheduler.fire_now("supervisor-pass").await, 1);
+    assert_eq!(scheduler.fire_now("supervisor-pass").await, 0);
+    scheduler.tick(T0 + 60.0).await;
+    assert_eq!(queued_jobs(&db), 1, "the slot fired beside a queued job");
+
+    // A consumer finished it: the row's next slot fires again.
+    lock(&db).conn().execute("DELETE FROM jobs", []).unwrap();
+    scheduler.tick(T0 + 120.0).await;
+    assert_eq!(queued_jobs(&db), 1);
+}
+
+/// A burst of events fires a job pass once per `JOB_FIRE_GAP`, and the event inside the gap is held, not dropped.
+#[tokio::test]
+async fn the_events_loop_fires_a_job_at_most_once_per_gap() {
+    let clock = FakeClock::new(T0 + 1.0);
+    let (db, scheduler) = supervisor_row(&clock, T0 + 1.0);
+    let events = DaemonEvents::new();
+    let (shutdown, running) = run(
+        &clock,
+        vec![Box::new(EventsLoop::new(
+            Arc::clone(&db),
+            scheduler,
+            Arc::clone(&events),
+            Arc::new(clock.clone()),
+        ))],
+    );
+    settle().await;
+    events.publish(DaemonEvent::TurnEnded);
+    until(|| queued_jobs(&db) == 1).await;
+    // Done at once, so only the gap can hold the next firing back.
+    lock(&db).conn().execute("DELETE FROM jobs", []).unwrap();
+
+    events.publish(DaemonEvent::TurnEnded);
+    settle().await;
+    clock.advance(Duration::from_secs(EVENTS_POLL_SECONDS));
+    settle().await;
+    assert_eq!(queued_jobs(&db), 0, "a second firing inside the gap");
+
+    clock.advance(crate::daemon::loops::JOB_FIRE_GAP);
+    until(|| queued_jobs(&db) == 1).await;
+    shutdown.send(()).unwrap();
+    running.await.unwrap().unwrap();
+}
+
+/// An event that makes a job pass due fires its cron row now, without waiting for the row's next slot.
+#[tokio::test]
+async fn an_event_fires_the_supervisor_job_now_instead_of_at_its_next_minute() {
+    let world = World::new();
+    // One second into a minute: the row's own slot would fire at the minute's end.
+    let clock = FakeClock::new(T0 + 1.0);
+    let (db, scheduler) = supervisor_row(&clock, T0 + 1.0);
+    let ran = Arc::new(AtomicUsize::new(0));
+    let tables = JobTables::unchecked(vec![(
+        "supervisor.pass",
+        handler({
+            let ran = Arc::clone(&ran);
+            move |_payload, _deps| {
+                let ran = Arc::clone(&ran);
+                async move {
+                    ran.fetch_add(1, Ordering::SeqCst);
+                    Ok(json!({"summary": "supervised"}))
+                }
+            }
+        }),
+    )]);
+    let events = DaemonEvents::new();
+    let (shutdown, running) = run(
+        &clock,
+        vec![
+            Box::new(EventsLoop::new(
+                Arc::clone(&db),
+                scheduler.clone(),
+                Arc::clone(&events),
+                Arc::new(clock.clone()),
+            )),
+            Box::new(Consumer::new(
+                "host-0".to_owned(),
+                job_deps(&db, &world.env, &clock),
+                Arc::new(tables),
+                ClaimFilter::default(),
+            )),
+        ],
+    );
+    settle().await;
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        0,
+        "its own slot is a minute away"
+    );
+
+    // A turn ended: the supervisor's pass is due, and its row fires on the spot — no minute elapsed. The consumer's
+    // own claim poll waits on the clock, so the job it queued is taken over the beats that follow.
+    events.publish(DaemonEvent::TurnEnded);
+    for _ in 0..8 {
+        settle().await;
+        clock.advance(Duration::from_millis(250));
+    }
+    settle().await;
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+    // The row's own slot is left where it was: a firing at age zero does not do the age-based work the slot does.
+    let next_run: f64 = lock(&db)
+        .conn()
+        .query_row(
+            // Step 102 keys a fire time by its cron's `(workspace, name)`, not the old `job_id` text.
+            "SELECT next_run FROM cron_schedule WHERE workspace=? AND name=?",
+            [KEY, "supervisor-pass"],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(next_run, T0 + 60.0);
+    shutdown.send(()).unwrap();
+    running.await.unwrap().unwrap();
 }

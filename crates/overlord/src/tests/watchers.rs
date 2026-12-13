@@ -19,7 +19,7 @@ use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::watcher::call::Transport;
 use crate::watcher::loop_::{OpenDb, WatcherLoop};
 use crate::watcher::run::{self, WatcherDeps};
-use crate::watcher::store::{self, FIRST_DELAY, HISTORY_DAYS};
+use crate::watcher::store::{self, FIRST_DELAY};
 use overlord_core::http::Reply;
 use overlord_core::{Env, FakeClock};
 use overlord_db::Db;
@@ -945,9 +945,19 @@ impl World {
             .conn()
             .execute(
                 "INSERT INTO watcher_history (workspace, slug, ts, state) VALUES (?, ?, ?, '{}')",
-                rusqlite::params![KEY, SLUG, now - (HISTORY_DAYS + 1.0) * 86_400.0],
+                rusqlite::params![KEY, SLUG, now - (Self::history_days() + 1.0) * 86_400.0],
             )
             .unwrap();
+    }
+
+    /// `watchers.history-days` at its code default, in days: the point this fixture writes sits one day past it.
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a whole number of days"
+    )]
+    fn history_days() -> f64 {
+        crate::config::stored::WATCHER_HISTORY_DAYS as f64
     }
 
     fn history_points(&self) -> i64 {

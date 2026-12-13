@@ -3,11 +3,11 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use overlord_core::Error;
 use overlord_core::exec::Exec;
 use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_core::state::StateDir;
 use overlord_core::version::{overlord_root, read_pin, version_file};
+use overlord_core::{Env, Error};
 use overlord_db::Db;
 use serde_json::{Value, json};
 
@@ -179,6 +179,8 @@ struct InstallRequest {
     root: PathBuf,
     activate: bool,
     exec: Arc<dyn Exec>,
+    /// The bare CLI's environment: `upgrade.step-timeout-seconds` lives in `overlordd.json`.
+    env: Env,
 }
 
 /// `--install`'s arguments: refused under a session; paths made absolute, `--sums` defaulting beside the tarball.
@@ -205,6 +207,7 @@ fn install_request(ctx: &Ctx, tarball: &str) -> Result<InstallRequest, Error> {
         root,
         activate: ctx.args.flag("activate"),
         exec: Arc::clone(&ctx.exec),
+        env: ctx.env.clone(),
     })
 }
 
@@ -213,6 +216,7 @@ fn install_request(ctx: &Ctx, tarball: &str) -> Result<InstallRequest, Error> {
 /// on `--activate`. Nothing restarts: `packaging/macos/install` loads the jobs after.
 async fn install(request: InstallRequest) -> Result<Value, Error> {
     let done = install_release(InstallOptions {
+        env: &request.env,
         root: &request.root,
         tarball: &request.tarball,
         sums: &request.sums,

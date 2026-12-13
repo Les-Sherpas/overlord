@@ -2,10 +2,10 @@
 //! spawned; a slot whose pane is gone on two ticks in a row (one session host hiccup never respawns the pool) has its
 //! review taken back to the head of the queue and is spawned again; an idle slot above the size is retired (a busy
 //! one once its review closes). A reviewer starts on the reviewer role's model (`role_models`); a change of it reaches
-//! the reviewers spawned after, never a live one. A spawn that fails waits [`SPAWN_BACKOFF_SECONDS`] before the next try: each try picks a session name. A
+//! the reviewers spawned after, never a live one. A spawn that fails waits `reviewers.spawn-backoff-seconds` before the next try: each try picks a session name. A
 //! stopped workspace is left alone. The daemon's `reviewers` pass ([`ReviewersPass`]) keeps every pool, then hands the
-//! waiting requests out (`dispatch_all`); between the two, a reviewer idle on a review with no verdict is nudged, then
-//! replaced (`held`).
+//! waiting requests out (`dispatch_all`); between the two, a reviewer idle on a review with no verdict — or one still
+//! at work on it past `reviewers.working-held-minutes` — is nudged, then replaced (`held`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -17,7 +17,10 @@ use rusqlite::params;
 use super::dispatch::dispatch_all;
 use super::held::watch_held;
 use super::requests::{held_by, queue_is_starved, take_back_from};
-use crate::config::stored::{POOL_SIZE, POOL_SIZE_DEFAULT, QUEUE_MINUTES, QUEUE_SETTING};
+use crate::config::stored::{
+    POOL_SIZE, POOL_SIZE_DEFAULT, QUEUE_MINUTES, QUEUE_SETTING, SPAWN_BACKOFF_SECONDS,
+    SPAWN_BACKOFF_SETTING, STARVED_BACKOFF_SECONDS, STARVED_BACKOFF_SETTING,
+};
 use crate::daemon::boot::Pass;
 use crate::profile::Profile;
 use crate::rpc::backend::BoxFuture;
@@ -29,10 +32,15 @@ use crate::swarm::Swarm;
 use crate::swarm::sessions_life::retire_home;
 use crate::swarm::spawn::{SpawnedRows, SpecialSpawn, spawn_special};
 
-/// How long a slot whose spawn failed waits before the next try.
-pub const SPAWN_BACKOFF_SECONDS: f64 = 600.0;
-/// The wait after a failed spawn while a review waits past `reviewers.queue-minutes` for a reviewer.
-pub const STARVED_BACKOFF_SECONDS: f64 = 60.0;
+/// A whole number of seconds setting as `f64`: every backoff here is seconds, far below `2^53`.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a stored number of seconds, far below f64's exact range"
+)]
+fn seconds(db: &Db, key: &str, id: &str, fallback: i64) -> Result<f64, Error> {
+    Ok(stored_int(db, key, id, fallback)? as f64)
+}
 
 /// What the keeper remembers between ticks, for the daemon's life; keyed `<workspace>:<slot>`.
 #[derive(Debug, Default, Clone)]
@@ -41,8 +49,13 @@ pub struct PoolMemory {
     pub suspect: HashSet<String>,
     /// When each slot's last spawn failed.
     pub failed: HashMap<String, f64>,
-    /// Since when each assigned request's reviewer has read idle without a verdict, by request id ([`super::held`]).
-    pub idle_since: HashMap<i64, f64>,
+    /// Since when each assigned request's reviewer has read idle without a verdict, by `(workspace key, request id)`
+    /// ([`super::held`]): one `PoolMemory` is shared by every workspace's pass, so the key is what tells two
+    /// workspaces' clocks apart, and each pass retires only its own.
+    pub idle_since: HashMap<(String, i64), f64>,
+    /// Since when each assigned request's reviewer has read *working* on it, by `(workspace key, request id)`
+    /// ([`super::held`]): a reviewer stuck mid-turn never reads idle, so this is the only clock that catches it.
+    pub working_since: HashMap<(String, i64), f64>,
     /// Take-backs whose notice to the main session has not been delivered yet, retried each pass until it is.
     pub untold: Vec<super::held::UntoldTakeBack>,
 }
@@ -68,6 +81,10 @@ struct PoolRun<'a> {
     now: f64,
     /// A request has waited past `reviewers.queue-minutes`: a slot whose start failed is retried at once.
     starved: bool,
+    /// `reviewers.spawn-backoff-seconds`: how long a slot whose spawn failed waits before the next try.
+    backoff: f64,
+    /// `reviewers.starved-backoff-seconds`: the wait instead, while a review waits past `reviewers.queue-minutes`.
+    starved_backoff: f64,
     out: Vec<String>,
 }
 
@@ -79,25 +96,29 @@ pub async fn keep_pool(
     ops: &dyn PoolOps,
     memory: &mut PoolMemory,
 ) -> Result<Vec<String>, Error> {
-    let (size, rows, starved) = {
+    let (size, rows, starved, backoff, starved_backoff) = {
         let db = locked(db);
         if is_stopped(&db, key)? {
             return Ok(Vec::new());
         }
         let size = stored_int(&db, key, POOL_SIZE, POOL_SIZE_DEFAULT)?.max(1);
+        let backoff = seconds(&db, key, SPAWN_BACKOFF_SETTING, SPAWN_BACKOFF_SECONDS)?;
+        let starved_backoff = seconds(&db, key, STARVED_BACKOFF_SETTING, STARVED_BACKOFF_SECONDS)?;
         let rows: Vec<Session> = standing_sessions(&db, key)?
             .into_iter()
             .filter(|a| a.profile == Some(Profile::Reviewer))
             .collect();
         let queue_minutes = stored_int(&db, key, QUEUE_SETTING, QUEUE_MINUTES)?.max(1);
         let starved = queue_is_starved(&db, key, queue_minutes, now)?;
-        (size, rows, starved)
+        (size, rows, starved, backoff, starved_backoff)
     };
     let mut run = PoolRun {
         db,
         key,
         now,
         starved,
+        backoff,
+        starved_backoff,
         out: Vec::new(),
     };
     for n in 1..=size {
@@ -164,9 +185,9 @@ async fn keep_slot(
             .push(format!("{slot} {}: pane gone{tail}", row.name));
     }
     let backoff = if run.starved {
-        STARVED_BACKOFF_SECONDS
+        run.starved_backoff
     } else {
-        SPAWN_BACKOFF_SECONDS
+        run.backoff
     };
     if let Some(failed_at) = memory.failed.get(&id)
         && run.now - failed_at < backoff

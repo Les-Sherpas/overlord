@@ -2257,7 +2257,9 @@ fn merge_slot(fx: &Fx, state: &str) {
         "NULL".to_owned()
     };
     fx.sql(&format!(
-        "INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, head_sha, state, ordered_ts, called_ts,
+        "INSERT INTO subjects (workspace, slug, title, session, created_ts)
+         VALUES ('{KEY}', 'fix', '', 'Ann', {T0});
+         INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, head_sha, state, ordered_ts, called_ts,
                                  expires_ts, phase_ts, updated_ts)
          VALUES ('{KEY}', 1, '{MERGE_REPO}', 5, 'main', 'fix', 'Ann', '{HEAD_A}', '{state}', {T0}, {T0}, {expires}, {T0}, {T0});
          INSERT INTO task_links (workspace, slug, repo, base, branch, pr, state, how, slot_no, seen_ts)
@@ -2406,7 +2408,6 @@ async fn a_merge_notice_its_holder_refused_is_sent_again_next_round_and_then_nev
 /// open, and main's history shows `main / rust` red on that merge commit.
 fn merged_with_red_push_at(fx: &Fx, merged_at: f64) {
     merge_slot(fx, "merged");
-    fx.ticket("fix", "Ann", T0, None);
     fx.sql(&format!(
         "UPDATE task_links SET state='merged', merge_sha='{HEAD_B}', seen_ts={T0} WHERE workspace='{KEY}' AND slot_no=1;
          INSERT INTO merge_event (workspace, slot_no, ts, kind, detail) VALUES ('{KEY}', 1, {merged_at}, 'merged', '{HEAD_A}');
@@ -3082,7 +3083,6 @@ fn merged_before_review(fx: &Fx, severe: bool) {
     merge_slot(fx, "merged");
     fx.sql(&format!(
         "UPDATE merge_slot SET async_review=1, reviewer='Rev' WHERE pr=5;
-         INSERT INTO subjects (workspace, slug, title, body, session, created_ts) VALUES ('{KEY}', 'fix', 'fix', '', 'Ann', {T0});
          INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, note, ts, severe)
            VALUES ('{KEY}', '{MERGE_REPO}', 5, '{HEAD_A}', 'Rev', 'changes', 'drops a row at a.rs:3', {T0}, {});",
         i32::from(severe)
@@ -3163,7 +3163,9 @@ fn train_of_two(fx: &Fx, train_state: &str) {
     fx.session("Bob");
     orchestrator(fx);
     fx.sql(&format!(
-        "INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, head_sha, state, ordered_ts, called_ts,
+        "INSERT INTO subjects (workspace, slug, title, session, created_ts)
+           VALUES ('{KEY}', 'fix', '', 'Ann', {T0}), ('{KEY}', 'one', '', 'Bob', {T0});
+         INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, head_sha, state, ordered_ts, called_ts,
                                  expires_ts, phase_ts, updated_ts)
            VALUES ('{KEY}', 1, '{MERGE_REPO}', 30, 'main', 'fix', 'Ann', '{HEAD_A}', '{train_state}', {T0}, {T0}, {},
                    {T0}, {T0});

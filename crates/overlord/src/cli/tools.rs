@@ -304,6 +304,7 @@ const TABLE: &[Entry] = &[
     entry("node send", MAIN),
     entry("node stop", MAIN),
     entry("node choose", MAIN),
+    entry("node move", MAIN),
     entry("node sessions", MAIN),
     // A node session's own ask: every role holds it, and only a session placed on a node does.
     node_tool("node ask-approval", ALL),

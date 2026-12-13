@@ -14,7 +14,7 @@
 //!   session's to close, and once every pull request of it merged the nudge says so and names `subject_close`.
 //! - Dropped with their columns: the ETA nudge (`nudge-ready`), the done ask (`nudge-done`), the ship wait (`ship`),
 //!   the blocked set, and the progress note a nudge quoted. `blocked` names the one reminder to the main session of a
-//!   wait on its answer held past [`MAIN_WAIT_REMIND`].
+//!   wait on its answer held past `supervisor.main-wait-remind-minutes`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,7 +25,12 @@ use overlord_db::Db;
 use serde::Serialize;
 
 use crate::config::stored::{CI_RED_MINUTES, CI_RED_SETTING, STUCK_MINUTES, STUCK_SETTING};
+use crate::config::stored::{
+    IDLE_NUDGE_MINUTES, IDLE_NUDGE_SETTING, MAIN_WAIT_REMIND_MINUTES, MAIN_WAIT_REMIND_SETTING,
+    NUDGE_WINDOW_MINUTES, NUDGE_WINDOW_SETTING,
+};
 use crate::merge::ci::slot_ci;
+use crate::merge::slots::ready_held_by_policy;
 use crate::rpc::Backend;
 use crate::rpc::busy::{SessionState, session_state};
 use crate::rpc::live::live_sessions;
@@ -36,15 +41,31 @@ use crate::store::stored::stored_int;
 use crate::store::task_links::HAS_OPEN_PR_SQL;
 use crate::store::tickets::MERGED_TS_SQL;
 
-/// An idle session is nudged once its last turn or claim is this old.
-pub const IDLE_NUDGE: f64 = 600.0;
-/// At most one nudge per session in this window, whatever the ticket.
-pub const NUDGE_WINDOW: f64 = 900.0;
 /// Nudges a session ignored (no turn since) before the main session is told instead.
 pub const IGNORED_MAX: usize = 2;
-/// A wait on the main session's answer held this long: the main session is reminded of it, once per wait. Every such
-/// wait carries a question the main session has not answered (`swarm::waits::require_main_question`).
-pub const MAIN_WAIT_REMIND: f64 = 15.0 * 60.0;
+/// `supervisor.idle-nudge-minutes`'s code default in seconds: what a workspace that stored nothing reads, and what a
+/// test weighs its clock against.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of minutes, far below f64's exact range"
+)]
+pub const IDLE_NUDGE: f64 = IDLE_NUDGE_MINUTES as f64 * 60.0;
+/// `supervisor.nudge-window-minutes`'s code default in seconds.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of minutes, far below f64's exact range"
+)]
+pub const NUDGE_WINDOW: f64 = NUDGE_WINDOW_MINUTES as f64 * 60.0;
+/// `supervisor.main-wait-remind-minutes`'s code default in seconds. Every wait on the main session carries a question
+/// the main session has not answered (`swarm::waits::require_main_question`).
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of minutes, far below f64's exact range"
+)]
+pub const MAIN_WAIT_REMIND: f64 = MAIN_WAIT_REMIND_MINUTES as f64 * 60.0;
 /// How far back the supervisor's pushes count: older ones throttle nothing.
 const PUSH_MEMORY: f64 = 7.0 * 86_400.0;
 
@@ -123,7 +144,7 @@ pub enum DueKind {
     Escalate,
     #[serde(rename = "stuck")]
     Stuck,
-    /// Its session has waited on the main session's answer past [`MAIN_WAIT_REMIND`].
+    /// Its session has waited on the main session's answer past `supervisor.main-wait-remind-minutes`.
     #[serde(rename = "blocked")]
     Blocked,
     /// Its pull request's head has been red past `supervisor.ci-red-minutes` with its session idle or waiting: the
@@ -263,6 +284,8 @@ struct Row {
     main_wait_ts: Option<f64>,
     m_state: Option<String>,
     m_note: Option<String>,
+    /// The newest live slot's number (`ready` or `called`), the one [`crate::merge::slots::ready_held_by_policy`] reads.
+    m_slot_no: Option<i64>,
     ready_sha: Option<String>,
     ready_ts: Option<f64>,
     merged: Merged,
@@ -297,9 +320,18 @@ struct Reading<'a> {
     stuck: f64,
     /// `supervisor.ci-red-minutes`, in seconds.
     ci_red: f64,
+    /// `supervisor.idle-nudge-minutes`, in seconds.
+    idle_nudge: f64,
+    /// `supervisor.nudge-window-minutes`, in seconds.
+    nudge_window: f64,
+    /// `supervisor.main-wait-remind-minutes`, in seconds.
+    main_wait_remind: f64,
     live: Option<LiveState>,
     activity: Option<f64>,
     pushes: &'a [PushRow],
+    /// The workspace's ready slots whose call `merge.auto-merge` holds by policy: held by design, never a stall. Read
+    /// once per pass from the same place a call reads it (`merge::slots::ready_held_by_policy`).
+    held: &'a BTreeSet<i64>,
 }
 
 /// The facts both the due rules and the view derive from a row.
@@ -308,6 +340,8 @@ struct Derived {
     last_nudge: Option<f64>,
     ignored: usize,
     ready: Option<Ready>,
+    /// The ready slot's call is held by `merge.auto-merge` (the policy, not a stall): the stuck rule leaves it be.
+    ready_held_by_policy: bool,
 }
 
 fn latest(ts: &[Option<f64>]) -> Option<f64> {
@@ -349,11 +383,12 @@ fn derive(r: &Row, g: &Reading<'_>) -> Derived {
             }),
             _ => None,
         },
+        ready_held_by_policy: r.m_slot_no.is_some_and(|no| g.held.contains(&no)),
     }
 }
 
-fn nudge_window_open(d: &Derived, now: f64) -> bool {
-    d.last_nudge.is_none_or(|t| now - t >= NUDGE_WINDOW)
+fn nudge_window_open(d: &Derived, g: &Reading<'_>) -> bool {
+    d.last_nudge.is_none_or(|t| g.now - t >= g.nudge_window)
 }
 
 /// The idle nudge due on a ticket, if any: an open wait or a waiting READY silences it; a merged pull request does not,
@@ -363,7 +398,7 @@ fn nudge_wanted(r: &Row, d: &Derived, g: &Reading<'_>) -> bool {
     !r.documentalist
         && !r.waiting
         && g.live == Some(LiveState::Idle)
-        && d.idle.is_some_and(|i| i >= js_round(IDLE_NUDGE))
+        && d.idle.is_some_and(|i| i >= js_round(g.idle_nudge))
         && r.ready_ts.is_none()
 }
 
@@ -383,7 +418,7 @@ fn nudge_due(r: &Row, d: &Derived, g: &Reading<'_>) -> Option<Due> {
             mark,
         });
     }
-    nudge_window_open(d, g.now).then(|| Due {
+    nudge_window_open(d, g).then(|| Due {
         kind: DueKind::NudgeIdle,
         mark: r.session.clone(),
     })
@@ -392,6 +427,12 @@ fn nudge_due(r: &Row, d: &Derived, g: &Reading<'_>) -> Option<Due> {
 fn stuck_due(r: &Row, d: &Derived, g: &Reading<'_>) -> Option<Due> {
     // A review takes as long as it takes (reviews are exempt from the supervisor's waits); its verdict is progress.
     if r.reviewing {
+        return None;
+    }
+    // A ready slot `merge.auto-merge` holds by policy (`no`, or `ask` without the user's approval) is blocked by
+    // design: nothing the orchestrator, the session or the user could do now would move it, so it is no stall. The
+    // same rule the call reads decides it, so a stall is reported exactly when a call would be allowed.
+    if d.ready_held_by_policy {
         return None;
     }
     // `ready_ts` is the merge slot's last progress (an event, its order, or a review's verdict): a ticket that moves is
@@ -409,7 +450,8 @@ fn stuck_due(r: &Row, d: &Derived, g: &Reading<'_>) -> Option<Due> {
     })
 }
 
-/// One reminder to the main session of a wait on its answer held past [`MAIN_WAIT_REMIND`], once per declared wait.
+/// One reminder to the main session of a wait on its answer held past `supervisor.main-wait-remind-minutes`, once per
+/// declared wait.
 fn blocked_due(r: &Row, g: &Reading<'_>) -> Option<Due> {
     let since = r.main_wait_ts?;
     let mark = format!(
@@ -417,7 +459,7 @@ fn blocked_due(r: &Row, g: &Reading<'_>) -> Option<Due> {
         r.slug,
         iso(Some(since)).unwrap_or_else(|| "?".to_owned())
     );
-    (g.now - since >= MAIN_WAIT_REMIND && !told(g.pushes, "blocked", &mark)).then_some(Due {
+    (g.now - since >= g.main_wait_remind && !told(g.pushes, "blocked", &mark)).then_some(Due {
         kind: DueKind::Blocked,
         mark,
     })
@@ -500,7 +542,7 @@ fn ticket(r: Row, g: &Reading<'_>) -> Ticket {
 fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
     let mut stmt = db.conn().prepare(&format!(
         "WITH q AS (
-           SELECT m.slug, MAX(m.updated_ts) AS updated_ts, m.head_sha, m.state, m.note,
+           SELECT m.slug, MAX(m.updated_ts) AS updated_ts, m.head_sha, m.state, m.note, m.slot_no,
                   MAX(m.ordered_ts, COALESCE((SELECT MAX(e.ts) FROM merge_event e
                     WHERE e.workspace=m.workspace AND e.slot_no=m.slot_no), 0),
                     COALESCE((SELECT MAX(v.closed_ts) FROM review_requests v
@@ -519,7 +561,7 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                         AND w.session=s.session AND w.kind='main' AND w.held_ts IS NULL),
                 q.state, q.note, q.head_sha, q.progress_ts,
                 EXISTS (SELECT 1 FROM task_links p JOIN merge_slot d ON d.workspace=p.workspace AND d.slug=p.slug
-                          AND d.pr=p.pr AND lower(d.repo)=p.repo AND d.state='merged'
+                          AND d.pr=p.pr AND d.repo=p.repo AND d.state='merged'
                         WHERE p.link_id=(SELECT MAX(l.link_id) FROM task_links l WHERE l.workspace=s.workspace
                           AND l.slug=s.slug AND l.pr IS NOT NULL)),
                 EXISTS (SELECT 1 FROM sessions a WHERE a.workspace=s.workspace AND a.name=s.session
@@ -528,7 +570,8 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                         WHERE o.workspace=s.workspace AND o.slug=s.slug
                           AND o.state IN ('ordered','preparing','ready','called','expired')),
                 EXISTS (SELECT 1 FROM review_requests v WHERE v.workspace=s.workspace AND v.slug=s.slug
-                        AND v.state IN ('waiting','assigned'))
+                        AND v.state IN ('waiting','assigned')),
+                q.slot_no
            FROM subjects s LEFT JOIN q ON q.slug = s.slug
           WHERE s.workspace=?1 AND s.session IS NOT NULL AND s.closed_ts IS NULL
           ORDER BY s.created_ts, s.slug"
@@ -549,6 +592,7 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                 m_note: r.get(10)?,
                 ready_sha: r.get(11)?,
                 ready_ts: r.get(12)?,
+                m_slot_no: r.get(17)?,
                 merged: match (r.get::<_, bool>(15)?, r.get::<_, bool>(13)?) {
                     (true, _) => Merged::Every,
                     (false, true) => Merged::Pr,
@@ -646,12 +690,41 @@ pub fn tickets(db: &Db, key: &str, now: f64, observed: &Observed) -> Result<Tick
         reason = "a stored number of minutes, far below f64's exact range"
     )]
     let ci_red = stored_int(db, key, CI_RED_SETTING, CI_RED_MINUTES)?.max(1) as f64 * 60.0;
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a stored number of minutes, far below f64's exact range"
+    )]
+    let idle_nudge = stored_int(db, key, IDLE_NUDGE_SETTING, IDLE_NUDGE_MINUTES)? as f64 * 60.0;
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a stored number of minutes, far below f64's exact range"
+    )]
+    let nudge_window =
+        stored_int(db, key, NUDGE_WINDOW_SETTING, NUDGE_WINDOW_MINUTES)? as f64 * 60.0;
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a stored number of minutes, far below f64's exact range"
+    )]
+    let main_wait_remind =
+        stored_int(db, key, MAIN_WAIT_REMIND_SETTING, MAIN_WAIT_REMIND_MINUTES)? as f64 * 60.0;
     let mut ci_reds = ci_red_rows(db, key)?;
     let mut rows = rows(db, key)?;
     for r in &mut rows {
         r.ci_red = ci_reds.remove(&r.slug);
     }
     let pushes = pushes(db, key, now)?;
+    // The ready slots `merge.auto-merge` holds by policy, read once: the same rule a call refuses on.
+    let mut held: BTreeSet<i64> = BTreeSet::new();
+    for r in &rows {
+        if let Some(no) = r.m_slot_no
+            && ready_held_by_policy(db, key, no)?
+        {
+            held.insert(no);
+        }
+    }
     let mut activity: BTreeMap<String, Option<f64>> = BTreeMap::new();
     let sessions: BTreeSet<&str> = rows.iter().map(|r| r.session.as_str()).collect();
     for session in sessions {
@@ -667,9 +740,13 @@ pub fn tickets(db: &Db, key: &str, now: f64, observed: &Observed) -> Result<Tick
                 now,
                 stuck,
                 ci_red,
+                idle_nudge,
+                nudge_window,
+                main_wait_remind,
                 live: observed.states.get(&r.session).copied(),
                 activity: activity.get(&r.session).copied().flatten(),
                 pushes: &pushes,
+                held: &held,
             };
             ticket(r, &g)
         })

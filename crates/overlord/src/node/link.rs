@@ -25,9 +25,10 @@ use overlord_core::{Clock, Error};
 use overlord_db::Db;
 use overlord_node_proto::enroll::{Challenge, ChallengeAnswer, ChallengeOffer};
 use overlord_node_proto::{
-    AckBody, Body, ErrorBody, ErrorCode, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId, decode,
+    AckBody, Body, ErrorBody, ErrorCode, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId,
+    SessionBody, decode,
 };
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use tokio::sync::{Notify, Semaphore};
 
@@ -167,6 +168,13 @@ pub struct Links {
     pub placed: PlacedSessions,
     /// The machine changes the nodes' sessions asked for, as cards for the user.
     pub approvals: Approvals,
+    /// The sessions a move is under way for: one move of a session at a time, so two callers cannot both stop it and
+    /// both start it again on different holders.
+    moves: Mutex<BTreeSet<String>>,
+    /// The transcript transfers the central runs now, by session: a node's `session` frames go to the sender its own
+    /// transfer registered, with the node it runs against. A move is the only caller, one transfer per session at a
+    /// time.
+    transfers: Mutex<BTreeMap<String, (NodeId, UnboundedSender<SessionBody>)>>,
     /// The connections that have not answered their challenge yet.
     handshakes: Semaphore,
     /// Where the placements and the frames taken are kept.
@@ -180,6 +188,19 @@ pub struct Links {
 impl fmt::Debug for Links {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Links").finish_non_exhaustive()
+    }
+}
+
+/// A move under way, as [`Links::begin_move`] claims it: dropping it lets the next one start.
+#[derive(Debug)]
+pub struct Moving<'a> {
+    links: &'a Links,
+    session: String,
+}
+
+impl Drop for Moving<'_> {
+    fn drop(&mut self) {
+        self.links.end_move(&self.session);
     }
 }
 
@@ -220,6 +241,8 @@ impl Links {
             generations: Mutex::new(0),
             placed,
             approvals: Approvals::default(),
+            moves: Mutex::new(BTreeSet::new()),
+            transfers: Mutex::new(BTreeMap::new()),
             handshakes: Semaphore::new(HANDSHAKES_MAX),
             db,
             restored: Mutex::new(restored),
@@ -244,6 +267,11 @@ impl Links {
     /// When the central started (epoch seconds).
     pub fn started(&self) -> f64 {
         self.started
+    }
+
+    /// The db the placements are kept in: overlordd's, which holds the node registry and the replicas' leases too.
+    pub fn db(&self) -> Arc<Mutex<Db>> {
+        Arc::clone(&self.db)
     }
 
     /// Save what the db does not hold yet: each node's highest `seq` taken in order, and each placed session's last
@@ -376,6 +404,12 @@ impl Links {
         if link.is_some() || !parked.is_empty() {
             tracing::info!("node {} unlinked: revoked", node.0);
         }
+        // A node that left is a fact the `nodes` and `waits` passes weigh (a wait on `node:<name>` is released, its
+        // sessions parked): they run now instead of at the round's own wait.
+        crate::daemon::events::publish(
+            &self.db.lock().unwrap_or_else(PoisonError::into_inner),
+            crate::daemon::events::DaemonEvent::NodeMoved,
+        );
     }
 
     /// Send `body` to `node` and wait for the node to take it: `Ok` once it acknowledged the frame (it took it; what
@@ -435,6 +469,70 @@ impl Links {
                 )))
             }
         }
+    }
+
+    /// Run a node's end of a transcript transfer: every `session` frame of `session`'s first. The inbox is taken
+    /// before the first frame leaves, so no answer of the node's can arrive before anyone listens for it; it ends when
+    /// the node's connection does, so a transfer never waits on a node that went away.
+    /// Refused while an earlier transfer of the same session is still running: a second one would take the frames
+    /// the first waits on, and both would drive the same session's move at once.
+    pub fn transfer_inbox(
+        &self,
+        session: &str,
+        node: &NodeId,
+    ) -> Result<UnboundedReceiver<SessionBody>, Error> {
+        let mut transfers = self
+            .transfers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if transfers.contains_key(session) {
+            return Err(Error::refused(format!(
+                "{session} is already moving: a transfer of its transcript is under way"
+            )));
+        }
+        let (tx, rx) = unbounded_channel();
+        transfers.insert(session.to_owned(), (node.clone(), tx));
+        Ok(rx)
+    }
+
+    /// The move of `session` is over, however it ended: the guard that says so is [`Moving`], dropped by its caller.
+    fn end_move(&self, session: &str) {
+        self.moves
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session);
+    }
+
+    /// Claim the move of `session`: refused while one is under way, since a second would stop a session the first is
+    /// carrying and then start it again somewhere else. The claim is dropped when the returned guard is, so every
+    /// failing path of a move gives it back.
+    pub fn begin_move(&self, session: &str) -> Result<Moving<'_>, Error> {
+        let mut moves = self.moves.lock().unwrap_or_else(PoisonError::into_inner);
+        if !moves.insert(session.to_owned()) {
+            return Err(Error::refused(format!(
+                "{session} is already moving: one move of a session runs at a time"
+            )));
+        }
+        Ok(Moving {
+            links: self,
+            session: session.to_owned(),
+        })
+    }
+
+    /// `session`'s transfer is over: its inbox is dropped, so a late frame of the node's is logged and dropped.
+    pub fn transfer_done(&self, session: &str) {
+        self.transfers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session);
+    }
+
+    /// The node's connection ended: every transfer waiting on it is closed, so a move fails rather than hanging.
+    fn transfer_ended(&self, node: &NodeId) {
+        self.transfers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|_, (of, _)| of != node);
     }
 
     /// Run one node's connection `wire` to its end: the challenge, then every frame. `db` checks the node's answer.
@@ -548,6 +646,7 @@ impl Links {
             link.waiting.clear();
             tracing::info!("node {name} ({}) unlinked", node.0);
         }
+        self.transfer_ended(&node);
     }
 
     /// The node `text` answers as, with its name, when its signature over `challenge` is one of its enrolled keys';
@@ -658,6 +757,8 @@ impl Links {
 
     /// One message of `node`'s connection `generation`.
     fn take(&self, node: &NodeId, generation: u64, text: &str) -> Next {
+        // Set by a frame that moved a fact the passes weigh; published once the nodes lock is released, below.
+        let mut moved = false;
         let mut nodes = self.nodes();
         let Some(link) = nodes.get_mut(node) else {
             return Next::Close;
@@ -754,7 +855,12 @@ impl Links {
                     next = Next::Close;
                 }
             }
-            Body::Load(load) => link.load = Some((load, self.clock.now())),
+            Body::Load(load) => {
+                link.load = Some((load, self.clock.now()));
+                // The node is alive and says so: a wait on `node:<name>`, an approval TTL and the offline sweep all
+                // weigh that, so they run now instead of at the round's own wait. Published below, under no lock.
+                moved = true;
+            }
             Body::Ack(AckBody { through }) => {
                 let kept = link.waiting.split_off(&through.saturating_add(1));
                 for (_, (_, answered)) in std::mem::replace(&mut link.waiting, kept) {
@@ -808,6 +914,21 @@ impl Links {
                     );
                 }
             }
+            Body::Session(session) => {
+                let name = session.session.clone();
+                let sent = self
+                    .transfers
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&name)
+                    .is_some_and(|(of, inbox)| of == node && inbox.send(session).is_ok());
+                if !sent {
+                    tracing::warn!(
+                        "node {}: a `session` frame of {name} arrived with no transfer waiting for it: dropped",
+                        link.name,
+                    );
+                }
+            }
             Body::Artifact(_) | Body::Ask(_) => {
                 tracing::info!(
                     "node {}: its {} frame is not one this central handles yet",
@@ -838,6 +959,15 @@ impl Links {
         }
         let through = link.taken.through;
         self.send_on(link, node, Body::Ack(AckBody { through }));
+        // The nodes lock is released before the db's: every other path takes them in that order (`serve` drops the db
+        // guard before `unlink`).
+        drop(nodes);
+        if moved {
+            crate::daemon::events::publish(
+                &self.db.lock().unwrap_or_else(PoisonError::into_inner),
+                crate::daemon::events::DaemonEvent::NodeMoved,
+            );
+        }
         next
     }
 }

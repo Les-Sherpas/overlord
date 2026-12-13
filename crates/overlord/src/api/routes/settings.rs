@@ -25,10 +25,13 @@ use crate::api::schema::{self, Project};
 use crate::api::setup::{CatalogFn, model_keys, no_tool_choice, read_catalog};
 use crate::api::{ApiError, BODY_MAX, Call, Principal, Reply, Shared, Target, Verbs, ok};
 use crate::config::row::{
-    AllowlistSource, Control, Section, SettingRow, TAB_META, is_changed, tab_of, visible_rows,
+    AllowlistSource, Section, SettingRow, TAB_META, is_changed, tab_of, visible_rows,
 };
 use crate::config::stored::UPGRADE_AUTO;
-use crate::config::{OwnVerb, Planned, Setting, Writer, plan_set, plan_unset, reread, settings};
+use crate::config::{
+    OwnVerb, Planned, Setting, Writer, control_kind, plan_set, plan_unset, reread, settings,
+    written_detail,
+};
 use crate::secrets::store::valid_name;
 use crate::secrets::{PutKind, Scope, SecretStore};
 use crate::store::sessions::main_name;
@@ -80,15 +83,6 @@ fn api_row(row: &Setting, shown: &HashSet<String>) -> Result<SettingRow, Error> 
         tab,
         visible: shown.contains(&row.id),
     })
-}
-
-/// The kind of editor a row has, when its audit detail says something of it.
-fn control_kind(control: &Control) -> Option<&'static str> {
-    match control {
-        Control::Allowlist { .. } => Some("allowlist"),
-        Control::Prompt => Some("prompt"),
-        _ => None,
-    }
 }
 
 /// The ids `when` keeps among `rows`: the API holds no edit in flight.
@@ -427,18 +421,6 @@ async fn setting_set(
         control_kind(&row.control),
         &value,
     )))
-}
-
-/// What a write's audit row says of its value: nothing of a secret, added or removed of an allowlist's contact, the
-/// length of a prompt (the user's own writing), else the value.
-fn written_detail(secret: bool, control: Option<&str>, value: &str) -> String {
-    match control {
-        _ if secret => String::new(),
-        Some("allowlist") if value.trim().starts_with('-') => "removed one".to_owned(),
-        Some("allowlist") => "added one".to_owned(),
-        Some("prompt") => format!("{} bytes", value.len()),
-        _ => value.to_owned(),
-    }
 }
 
 #[utoipa::path(

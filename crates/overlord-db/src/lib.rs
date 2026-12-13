@@ -375,7 +375,8 @@ impl Db {
     }
 
     /// Open an existing db read-only: no pragma that writes, no migration, exactly `SCHEMA_VERSION`. A missing file
-    /// is an error naming it.
+    /// is an error naming it. Foreign keys are enforced here as on a writable handle (the pragma is a connection
+    /// setting, not a write), so a read joined through one of the schema's references sees the same rows either way.
     pub fn open_read_only(path: &Path, env: &Env) -> Result<Db, Error> {
         refuse_live(path, env)?;
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -383,6 +384,7 @@ impl Db {
             | OpenFlags::SQLITE_OPEN_URI;
         let mut conn =
             Connection::open_with_flags(path, flags).map_err(|e| open_error(path, &e))?;
+        conn.pragma_update(None, "foreign_keys", true)?;
         wait_while_busy(&mut conn, None)?;
         require_schema(&conn, path, SCHEMA_VERSION, env)?;
         Ok(Db {

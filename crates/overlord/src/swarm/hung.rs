@@ -20,6 +20,10 @@ use serde_json::Value;
 use super::Swarm;
 use super::set_model::{SetModelOptions, set_model};
 use super::snapshot::pane_own;
+use crate::config::stored::{
+    STALL_HUNG_SESSION_SECONDS, STALL_HUNG_SESSION_SETTING, TOOL_CALL_GRACE_SECONDS,
+    TOOL_CALL_GRACE_SETTING,
+};
 use crate::daemon::boot::Pass;
 use crate::notice::{Notice, OVERLORD};
 use crate::profile::Profile;
@@ -30,12 +34,65 @@ use crate::session_host::{PROGRAM, SessionPane, pane_session};
 use crate::store::sessions::session_file_of;
 use crate::store::sessions::standing_sessions;
 use crate::store::sessions::{ListOptions, list_sessions};
+use crate::store::stored::stored_int;
 use crate::store::workspaces::workspace_keys;
 
-/// Grace added to a tool call's own timeout, seconds.
-pub const TOOL_CALL_GRACE: f64 = 300.0;
-/// A session that has not grown this many seconds, no call in flight, while the pane is working, is stuck.
-pub const STALL_SECONDS: f64 = 900.0;
+/// The two clocks a session's tail is read against (`supervisor.tool-call-grace-seconds`,
+/// `supervisor.stall.hung-session-seconds`): the grace past a call's own timeout, and how long a session may go
+/// without growing before it is stuck.
+#[derive(Debug, Clone, Copy)]
+pub struct HungClocks {
+    pub tool_call_grace: f64,
+    pub stall: f64,
+}
+
+impl HungClocks {
+    /// The workspace's two, each falling back to its code default.
+    pub fn read(db: &Db, key: &str) -> Result<HungClocks, Error> {
+        Ok(HungClocks {
+            tool_call_grace: seconds(db, key, TOOL_CALL_GRACE_SETTING, TOOL_CALL_GRACE_SECONDS)?,
+            stall: seconds(
+                db,
+                key,
+                STALL_HUNG_SESSION_SETTING,
+                STALL_HUNG_SESSION_SECONDS,
+            )?,
+        })
+    }
+
+    /// The code defaults, for a reader that holds no workspace (a test's fixture).
+    pub fn defaults() -> HungClocks {
+        HungClocks {
+            tool_call_grace: TOOL_CALL_GRACE,
+            stall: STALL_SECONDS,
+        }
+    }
+}
+
+/// A whole number of seconds setting as `f64`.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a stored number of seconds, far below f64's exact range"
+)]
+fn seconds(db: &Db, key: &str, id: &str, fallback: i64) -> Result<f64, Error> {
+    Ok(stored_int(db, key, id, fallback)? as f64)
+}
+
+/// `supervisor.tool-call-grace-seconds` and `supervisor.stall.hung-session-seconds` at their code defaults, in
+/// seconds: what a reader with no workspace reads, and what a test weighs its fixture against.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of seconds, far below f64's exact range"
+)]
+pub const TOOL_CALL_GRACE: f64 = crate::config::stored::TOOL_CALL_GRACE_SECONDS as f64;
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of seconds, far below f64's exact range"
+)]
+pub const STALL_SECONDS: f64 = crate::config::stored::STALL_HUNG_SESSION_SECONDS as f64;
 
 /// The bound of a call that names no timeout. `bash`'s default comes from omp's settings, which overlord cannot read:
 /// its 3600 s ceiling is the bound that never cuts a call short. `eval`'s is fixed at 30 s. A tool absent here (or a
@@ -118,11 +175,11 @@ fn answered(entries: &[Entry], from: usize, id: &str) -> bool {
     })
 }
 
-/// Read a session's tail: its newest entry's time and its hang. Only the current turn counts: the last assistant
+/// Read a session's tail against `clocks`: its newest entry's time and its hang. Only the current turn counts: the last assistant
 /// message's calls without a result. A call in flight decides alone (hung past its bound plus grace, otherwise not
 /// hung, since a long call is not a stalled session). Trailing entries without a role (session reminders) are
 /// stepped over.
-pub fn session_state(path: &Path, now: f64) -> SessionState {
+pub fn session_state(path: &Path, now: f64, clocks: HungClocks) -> SessionState {
     let entries: Vec<Entry> = tail_lines(path)
         .iter()
         .filter_map(|l| as_entry(l))
@@ -152,7 +209,7 @@ pub fn session_state(path: &Path, now: f64) -> SessionState {
         let hung = open
             .iter()
             .filter_map(|c| c.timeout)
-            .find(|t| now - since > t + TOOL_CALL_GRACE)
+            .find(|t| now - since > t + clocks.tool_call_grace)
             .map(|t| Hung {
                 kind: HungKind::ToolCall,
                 since,
@@ -161,7 +218,7 @@ pub fn session_state(path: &Path, now: f64) -> SessionState {
         return SessionState { hung, newest };
     }
     if let Some(n) = newest
-        && now - n > STALL_SECONDS
+        && now - n > clocks.stall
     {
         return SessionState {
             hung: Some(Hung {
@@ -286,6 +343,7 @@ pub async fn hung_idle(
 ) -> Result<HungOutcome, Error> {
     let run = HungRun { key };
     let mut out = HungOutcome::default();
+    let clocks = HungClocks::read(&locked(db), key)?;
     let watched: Vec<Watched> = {
         let db = locked(db);
         let sessions = list_sessions(&db, key, now, ListOptions::default())?
@@ -321,7 +379,9 @@ pub async fn hung_idle(
             continue;
         };
         let path = pane_session(Some(&pane)).or_else(|| ops.recorded(&locked(db), key, &w.name));
-        let state = path.map_or_else(SessionState::default, |p| session_state(Path::new(&p), now));
+        let state = path.map_or_else(SessionState::default, |p| {
+            session_state(Path::new(&p), now, clocks)
+        });
         let status = pane.status.as_deref();
         let hung = if status == Some("working") {
             state.hung
@@ -331,7 +391,7 @@ pub async fn hung_idle(
         let Some(hung) = hung else {
             let newest = state.newest.unwrap_or(0.0);
             let healthy = episode.as_ref().is_some_and(|ep| {
-                newest > ep.restarted_at + STALL_SECONDS
+                newest > ep.restarted_at + clocks.stall
                     || (status == Some("idle") && newest > ep.restarted_at)
             });
             if healthy {
@@ -368,7 +428,7 @@ pub async fn hung_idle(
         };
         let again = episode.failure.is_some()
             || hung.since >= episode.restarted_at
-            || now - episode.restarted_at >= STALL_SECONDS;
+            || now - episode.restarted_at >= clocks.stall;
         if !episode.told && again {
             run.notify(&w.name, &pane_id, &hung, episode, episodes, &mut out.told)?;
         }

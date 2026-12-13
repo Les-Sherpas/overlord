@@ -147,8 +147,8 @@ pub fn upsert(db: &Db, key: &str, row: &Row<'_>, now: f64) -> Result<(), Error> 
     let known: bool = db
         .conn()
         .query_row(
-            "SELECT 1 FROM task_links WHERE workspace=?1 AND repo=?2 AND pr=?3",
-            params![key, row.repo.to_lowercase(), row.pr],
+            "SELECT 1 FROM task_links WHERE workspace=?1 AND repo=lower(?2) AND pr=?3",
+            params![key, row.repo, row.pr],
             |_| Ok(true),
         )
         .optional()?
@@ -156,7 +156,7 @@ pub fn upsert(db: &Db, key: &str, row: &Row<'_>, now: f64) -> Result<(), Error> 
     db.atomically(|| -> Result<(), Error> {
         db.conn().execute(
             "INSERT INTO task_links (workspace, slug, repo, pr, state, branch, how, slot_no, seen_ts, repo_id)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+             VALUES (?1,?2,lower(?3),?4,?5,?6,?7,?8,?9,?10)
              ON CONFLICT (workspace, repo, pr) WHERE pr IS NOT NULL DO UPDATE SET
                state=excluded.state, seen_ts=excluded.seen_ts,
                branch=CASE WHEN excluded.branch <> '' THEN excluded.branch ELSE task_links.branch END,
@@ -167,7 +167,7 @@ pub fn upsert(db: &Db, key: &str, row: &Row<'_>, now: f64) -> Result<(), Error> 
             params![
                 key,
                 row.slug,
-                row.repo.to_lowercase(),
+                row.repo,
                 row.pr,
                 state_word(row.state),
                 row.head,
@@ -246,7 +246,7 @@ pub fn recorded(db: &Db, key: &str, slug: &str) -> Result<Vec<Recorded>, Error> 
 /// The pull requests `slug`'s merge slots hold, as `(repo lowercased, number)`.
 pub fn merge_slot_prs(db: &Db, key: &str, slug: &str) -> Result<Vec<(String, i64)>, Error> {
     let mut stmt = db.conn().prepare(
-        "SELECT lower(repo), pr FROM merge_slot WHERE workspace=?1 AND slug=?2 AND pr IS NOT NULL ORDER BY repo, pr",
+        "SELECT repo, pr FROM merge_slot WHERE workspace=?1 AND slug=?2 AND pr IS NOT NULL ORDER BY repo, pr",
     )?;
     let rows = stmt
         .query_map(params![key, slug], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -259,8 +259,8 @@ pub fn owner(db: &Db, key: &str, repo: &str, pr: i64) -> Result<Option<String>, 
     Ok(db
         .conn()
         .query_row(
-            "SELECT slug FROM task_links WHERE workspace=?1 AND repo=?2 AND pr=?3",
-            params![key, repo.to_lowercase(), pr],
+            "SELECT slug FROM task_links WHERE workspace=?1 AND repo=lower(?2) AND pr=?3",
+            params![key, repo, pr],
             |r| r.get(0),
         )
         .optional()?)
@@ -305,7 +305,7 @@ pub fn adopt_repo(
     moved: &[Moved],
 ) -> Result<Vec<Stranded>, Error> {
     const MOVED_PRS: &str = "(SELECT l.pr FROM task_links l WHERE l.workspace=?1 AND l.repo=lower(?2) AND l.repo_id=?3)";
-    const CARRIED: &str = "workspace=?1 AND lower(repo)=lower(?2)
+    const CARRIED: &str = "workspace=?1 AND repo=lower(?2)
         AND EXISTS (SELECT 1 FROM task_links l WHERE l.workspace=merge_slot.workspace AND l.repo=lower(?2) AND l.repo_id=?3
                       AND (l.slot_no=merge_slot.slot_no OR (l.pr=merge_slot.pr AND l.slug=merge_slot.slug)))";
     db.atomically(|| -> Result<Vec<Stranded>, Error> {
@@ -320,10 +320,10 @@ pub fn adopt_repo(
                 ))?
                 .query_map(params![key, repo, m.repo_id], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
-            c.execute(&format!("UPDATE OR IGNORE merge_slot SET repo=?4 WHERE {CARRIED}"), p)?;
+            c.execute(&format!("UPDATE OR IGNORE merge_slot SET repo=lower(?4) WHERE {CARRIED}"), p)?;
             for slot_no in live {
                 let left: bool = c.query_row(
-                    "SELECT lower(repo)=lower(?3) FROM merge_slot WHERE workspace=?1 AND slot_no=?2",
+                    "SELECT repo=lower(?3) FROM merge_slot WHERE workspace=?1 AND slot_no=?2",
                     params![key, slot_no, repo],
                     |r| r.get(0),
                 )?;
@@ -337,8 +337,8 @@ pub fn adopt_repo(
             for table in ["merge_train", "merge_train_member"] {
                 c.execute(
                     &format!(
-                        "UPDATE OR IGNORE {table} SET repo=?3 WHERE workspace=?1 AND lower(repo)=lower(?2)
-                           AND slot_no IN (SELECT slot_no FROM merge_slot WHERE workspace=?1 AND repo=?3)"
+                        "UPDATE OR IGNORE {table} SET repo=lower(?3) WHERE workspace=?1 AND repo=lower(?2)
+                           AND slot_no IN (SELECT slot_no FROM merge_slot WHERE workspace=?1 AND repo=lower(?3))"
                     ),
                     params![key, repo, m.to],
                 )?;
@@ -352,15 +352,15 @@ pub fn adopt_repo(
             ] {
                 c.execute(
                     &format!(
-                        "UPDATE OR IGNORE {table} SET repo=?4
-                          WHERE workspace=?1 AND lower(repo)=lower(?2) AND pr IN {MOVED_PRS}"
+                        "UPDATE OR IGNORE {table} SET repo=lower(?4)
+                          WHERE workspace=?1 AND repo=lower(?2) AND pr IN {MOVED_PRS}"
                     ),
                     p,
                 )?;
             }
             c.execute(
                 &format!(
-                    "DELETE FROM admin_merge_grant WHERE workspace=?1 AND lower(repo)=lower(?2) AND pr IN {MOVED_PRS}"
+                    "DELETE FROM admin_merge_grant WHERE workspace=?1 AND repo=lower(?2) AND pr IN {MOVED_PRS}"
                 ),
                 params![key, repo, m.repo_id],
             )?;
@@ -391,12 +391,14 @@ pub fn adopt_repo(
 pub fn move_slot(db: &Db, key: &str, slot_no: i64, to: &str) -> Result<(), Error> {
     let c = db.conn();
     c.execute(
-        "UPDATE merge_slot SET repo=?3 WHERE workspace=?1 AND slot_no=?2",
+        "UPDATE merge_slot SET repo=lower(?3) WHERE workspace=?1 AND slot_no=?2",
         params![key, slot_no, to],
     )?;
     for table in ["merge_train", "merge_train_member"] {
         c.execute(
-            &format!("UPDATE OR IGNORE {table} SET repo=?3 WHERE workspace=?1 AND slot_no=?2"),
+            &format!(
+                "UPDATE OR IGNORE {table} SET repo=lower(?3) WHERE workspace=?1 AND slot_no=?2"
+            ),
             params![key, slot_no, to],
         )?;
     }
@@ -446,8 +448,8 @@ pub fn insert_pending(
 ) -> Result<(), Error> {
     db.conn().execute(
         "INSERT INTO task_links (workspace, slug, repo, base, branch, pr, state, how, slot_no, seen_ts)
-         VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'pending', 'merge-slot', ?6, ?7)",
-        params![key, slug, repo.to_lowercase(), base, branch, slot_no, now],
+         VALUES (?1, ?2, lower(?3), ?4, ?5, NULL, 'pending', 'merge-slot', ?6, ?7)",
+        params![key, slug, repo, base, branch, slot_no, now],
     )?;
     Ok(())
 }
@@ -501,7 +503,7 @@ pub fn attach_link(db: &Db, key: &str, slot_no: i64, row: &Row<'_>, now: f64) ->
 macro_rules! open_link_sql {
     () => {
         "p.state='open'
-       AND NOT EXISTS (SELECT 1 FROM merge_slot q WHERE q.workspace=p.workspace AND lower(q.repo)=p.repo
+       AND NOT EXISTS (SELECT 1 FROM merge_slot q WHERE q.workspace=p.workspace AND q.repo=p.repo
                          AND q.pr=p.pr AND (q.state='merged' OR (q.state='cancelled' AND EXISTS (
                            SELECT 1 FROM merge_event e WHERE e.workspace=q.workspace AND e.slot_no=q.slot_no
                               AND e.kind='closed-outside'))))"
@@ -727,7 +729,7 @@ macro_rules! link_row_sql {
             ", p.branch, p.pr,
                 CASE WHEN p.state='open' AND NOT (",
             open_link_sql!(),
-            ") THEN (CASE WHEN EXISTS (SELECT 1 FROM merge_slot q WHERE q.workspace=p.workspace AND lower(q.repo)=p.repo
+            ") THEN (CASE WHEN EXISTS (SELECT 1 FROM merge_slot q WHERE q.workspace=p.workspace AND q.repo=p.repo
                                      AND q.pr=p.pr AND q.state='merged') THEN 'merged' ELSE 'closed' END)
                      ELSE p.state END,
                 p.slot_no, p.merge_sha
@@ -781,7 +783,7 @@ pub fn merged_links(db: &Db, key: &str, slug: &str) -> Result<Vec<(String, i64)>
     let mut stmt = db.conn().prepare(
         "SELECT p.repo, p.pr FROM task_links p WHERE p.workspace=?1 AND p.slug=?2 AND p.pr IS NOT NULL
            AND (p.state='merged' OR EXISTS (SELECT 1 FROM merge_slot q WHERE q.workspace=p.workspace
-                 AND lower(q.repo)=p.repo AND q.pr=p.pr AND q.state='merged'))
+                 AND q.repo=p.repo AND q.pr=p.pr AND q.state='merged'))
          ORDER BY p.link_id",
     )?;
     let rows = stmt
@@ -803,7 +805,7 @@ pub(crate) fn link_slot(db: &Db, key: &str, slot_no: i64) {
     db.conn()
         .execute(
             "INSERT OR IGNORE INTO task_links (workspace, slug, repo, base, branch, pr, state, how, slot_no, seen_ts)
-             SELECT workspace, slug, lower(repo), base, '', pr, 'open', 'merge-slot', slot_no, 0
+             SELECT workspace, slug, repo, base, '', pr, 'open', 'merge-slot', slot_no, 0
                FROM merge_slot WHERE workspace=?1 AND slot_no=?2 AND pr IS NOT NULL",
             params![key, slot_no],
         )
@@ -903,6 +905,7 @@ mod tests {
             .execute_batch(
                 "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('w', 0, 0);
                  INSERT INTO sessions (profile, workspace, name, main, created_ts) VALUES ('lead', 'w', 'Lead', 1, 0);
+                 INSERT INTO subjects (workspace, slug, title, created_ts) VALUES ('w', 't', '', 0);
                  INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts,
                                          updated_ts)
                    VALUES ('w', 1, 'o/r', 'main', 2, 't', 'Ann', 'h', 'merged', 0, 0),

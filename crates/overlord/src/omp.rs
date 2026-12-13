@@ -66,7 +66,13 @@ const EXTENSIONS: [(&str, &str); 6] = [
 /// mid-turn included), discoverable tools (MCP included) as bash commands rather than schemas on every request, and MCP
 /// servers inside the session rather than in omp's per-user daemon, which nothing would stop. Skills are omp's own
 /// loading, `~/.agents/skills` (where `npx skills add` installs) included; omp lists a name given twice once.
-pub const OVERLAY: &str = "compaction:\n  enabled: true\n  autoContinue: true\n  midTurnEnabled: true\ntools:\n  commands: true\nmcp:\n  shared: false\n";
+///
+/// A subagent is bounded too (`task`): one overrunning its wall clock is aborted with omp's own `Subagent runtime
+/// limit exceeded (task.maxRuntimeMs=…)` — a failing `task` call rather than a session that never yields — and a
+/// `reviewer` subagent hands back what it has at 120 requests (omp wraps it up, then force-stops it at 1.5×). A review
+/// child of a wedged reviewer ran 372 requests and 70 min and ignored omp's 200-request wrap-up notice; 45 min of wall
+/// clock covers a thorough review (ordinary ones run 9 to 20 min) and still ends a hang.
+pub const OVERLAY: &str = "compaction:\n  enabled: true\n  autoContinue: true\n  midTurnEnabled: true\ntools:\n  commands: true\nmcp:\n  shared: false\ntask:\n  maxRuntimeMs: 2700000\n  agentSoftRequestBudget:\n    reviewer: 120\n";
 
 /// Variables a named omp profile reads; a profile ignores `PI_CODING_AGENT_DIR`.
 const PROFILE_VARS: [&str; 3] = ["OMPCODE", "OMP_PROFILE", "PI_PROFILE"];
@@ -675,6 +681,41 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.path().join("agent/config.yml")).unwrap(),
             "theme: dark # mine\n"
+        );
+    }
+
+    /// A `task` block with no keys omp does not read is one omp refuses, so the whole overlay: the values, and no
+    /// unknown key beside them.
+    #[test]
+    fn the_overlay_bounds_a_subagent_and_names_no_key_omp_does_not_read() {
+        use yaml_rust2::YamlLoader;
+        let docs = YamlLoader::load_from_str(OVERLAY).unwrap();
+        let root = &docs[0];
+        let keys = |y: &yaml_rust2::Yaml| -> Vec<String> {
+            let mut keys: Vec<String> = y
+                .as_hash()
+                .unwrap()
+                .keys()
+                .map(|k| k.as_str().unwrap().to_owned())
+                .collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(
+            keys(root),
+            ["compaction", "mcp", "task", "tools"],
+            "the overlay's top-level keys"
+        );
+        let task = &root["task"];
+        assert_eq!(
+            keys(task),
+            ["agentSoftRequestBudget", "maxRuntimeMs"],
+            "a subagent's wall clock and its request budget"
+        );
+        assert_eq!(task["maxRuntimeMs"].as_i64(), Some(2_700_000));
+        assert_eq!(
+            task["agentSoftRequestBudget"]["reviewer"].as_i64(),
+            Some(120)
         );
     }
 

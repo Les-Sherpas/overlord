@@ -100,7 +100,8 @@ pub const QUEUE_MINUTES: i64 = 5;
 /// taken back and handed to another reviewer.
 pub const IDLE_HELD_SETTING: &str = "reviewers.idle-held-minutes";
 pub const IDLE_HELD_MINUTES: i64 = 3;
-/// Minutes a reviewer may keep working on one review before the main session is told.
+/// Minutes a reviewer may keep working on one review before the pool nudges it to record its verdict (and the main
+/// session is told), and again before the review is taken back and handed to another reviewer.
 pub const WORKING_HELD_SETTING: &str = "reviewers.working-held-minutes";
 pub const WORKING_HELD_MINUTES: i64 = 30;
 /// The sweeper (`crate::sweeper`): on by default, the minutes before an unchanged
@@ -166,7 +167,7 @@ pub const TICKET_TTL_SETTING: &str = "merge.ticket-ttl-minutes";
 /// Minutes a documentalist's ticket, which has no pull request, stays open while its session is idle, before overlord
 /// closes it.
 pub const DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING: &str = "tickets.documentalist_close_after_idle";
-pub const DOCUMENTALIST_CLOSE_AFTER_IDLE_MINUTES: i64 = 240;
+pub const DOCUMENTALIST_CLOSE_AFTER_IDLE_MINUTES: i64 = 60;
 /// Who may merge with `gh pr merge --admin`, the user's ladder (`crate::merge::admin_grants`): `on` refuses it always,
 /// `ask-every-time` waits for a go on each pull request, `ask-until-revoked` and `ask-once` for one on the repository
 /// (the first lapsing after [`ADMIN_MERGE_WINDOW`] minutes), `off` lets every merge through. Main only, so a session
@@ -288,7 +289,7 @@ pub const FOOTPRINT_DEFAULT: &str = "mimic/claude-haiku-5-5";
 /// Minutes a change may wait to merge with no progress before the main session hears (12).
 pub const STUCK_MINUTES: i64 = 15;
 /// Minutes a merge call lasts when the workspace stores none, and the least and most a call may last.
-pub const TICKET_TTL_MINUTES: i64 = 45;
+pub const TICKET_TTL_MINUTES: i64 = 20;
 pub const TICKET_TTL_MIN: i64 = 5;
 pub const TICKET_TTL_MAX: i64 = 24 * 60;
 /// The model a session falls back to on a provider refusal (11), and the value that turns the fallback off.
@@ -297,6 +298,86 @@ pub const FALLBACK_OFF: &str = "off";
 /// Auto-upgrade is opt-in (15): an install that never stored `upgrade.auto` only advises.
 pub const AUTO_CHOICES: [&str; 2] = ["on", "off"];
 pub const AUTO_DEFAULT: &str = "off";
+
+// ── The timeout policy ──────────────────────────────────────────────────────────────────────────────
+//
+// The timeouts page's 44 rows, each a real setting: the code default is what the page would set, the row's note is
+// the reason it gives, and the constant below is what a reader falls back to. A reader holding the workspace's `Db`
+// and key takes its own with `stored_int(&db, key, <ID>, <DEFAULT>)`; one holding neither (the node daemon, the bare
+// CLI, `doctor`, the guard's runner, the secrets self-service, the Vigie inbox, the backup pruner, a lavish
+// capability, the RPC compaction) reads the host-wide daemon row of the same name (`config/daemon.rs`).
+/// A declared wait (`subject_wait`) may stay open this long before the ticket reads stalled again.
+pub const WAIT_STALL_SETTING: &str = "supervisor.wait-stall-seconds";
+pub const WAIT_STALL_SECONDS: i64 = 7200;
+/// A held ticket with no activity (session write, commit, working session) this long is a stall.
+pub const STALL_HELD_SETTING: &str = "supervisor.stall.held-ticket-seconds";
+pub const STALL_HELD_SECONDS: i64 = 900;
+/// A session idle this long on a held ticket is mailed its thread once, before any alert.
+pub const TICKET_NUDGE_SETTING: &str = "supervisor.ticket-nudge-seconds";
+pub const TICKET_NUDGE_SECONDS: i64 = 180;
+/// A ticket opened this long with nothing from its session reads assigned-no-turn.
+pub const NO_TURN_SETTING: &str = "supervisor.no-turn-seconds";
+pub const NO_TURN_SECONDS: i64 = 600;
+/// The same no-turn ticket turns red, and the main session is told, at this age.
+pub const NO_TURN_RED_SETTING: &str = "supervisor.no-turn-red-seconds";
+pub const NO_TURN_RED_SECONDS: i64 = 900;
+/// An idle session on an open ticket is nudged once its last turn or claim is this old.
+pub const IDLE_NUDGE_SETTING: &str = "supervisor.idle-nudge-minutes";
+pub const IDLE_NUDGE_MINUTES: i64 = 10;
+/// At most one idle nudge per session within this window, whatever the ticket.
+pub const NUDGE_WINDOW_SETTING: &str = "supervisor.nudge-window-minutes";
+pub const NUDGE_WINDOW_MINUTES: i64 = 15;
+/// A ticket waiting on the main session's answer reminds the main session after this long, once per wait.
+pub const MAIN_WAIT_REMIND_SETTING: &str = "supervisor.main-wait-remind-minutes";
+pub const MAIN_WAIT_REMIND_MINUTES: i64 = 15;
+/// A provider error older than this no longer counts as live for its session.
+pub const INCIDENT_WINDOW_SETTING: &str = "supervisor.incident-window-seconds";
+pub const INCIDENT_WINDOW_SECONDS: i64 = 900;
+/// A session whose file has not grown this long, no tool call in flight, pane working, reads hung.
+pub const STALL_HUNG_SESSION_SETTING: &str = "supervisor.stall.hung-session-seconds";
+pub const STALL_HUNG_SESSION_SECONDS: i64 = 900;
+/// Grace added on top of a tool call's own timeout before the call reads hung.
+pub const TOOL_CALL_GRACE_SETTING: &str = "supervisor.tool-call-grace-seconds";
+pub const TOOL_CALL_GRACE_SECONDS: i64 = 300;
+/// The longest a main-session resume waits for its running turn to end before giving up.
+pub const RESUME_SETTLE_SETTING: &str = "supervisor.resume-settle-seconds";
+pub const RESUME_SETTLE_SECONDS: i64 = 600;
+/// How often resuming the main session checks whether its turn has ended.
+pub const RESUME_SETTLE_POLL_SETTING: &str = "supervisor.resume-settle-poll-ms";
+pub const RESUME_SETTLE_POLL_MS: i64 = 250;
+/// At most one 'sweeper failed' pin per this window.
+pub const FAILURE_PIN_EVERY_SETTING: &str = "sweeper.failure-pin-seconds";
+pub const FAILURE_PIN_EVERY_SECONDS: i64 = 900;
+/// A reviewer slot whose spawn failed waits this long before the next try.
+pub const SPAWN_BACKOFF_SETTING: &str = "reviewers.spawn-backoff-seconds";
+pub const SPAWN_BACKOFF_SECONDS: i64 = 600;
+/// Retry spacing after a failed spawn while a review is already waiting past queue-minutes.
+pub const STARVED_BACKOFF_SETTING: &str = "reviewers.starved-backoff-seconds";
+pub const STARVED_BACKOFF_SECONDS: i64 = 60;
+/// Watcher history older than this is pruned.
+pub const WATCHER_HISTORY_SETTING: &str = "watchers.history-days";
+pub const WATCHER_HISTORY_DAYS: i64 = 30;
+/// A callable merge slot's orchestrator idle this long is nudged.
+pub const CALLABLE_NUDGE_SETTING: &str = "merge.callable-nudge-seconds";
+pub const CALLABLE_NUDGE_SECONDS: i64 = 600;
+/// Same slot idle this long: the main session gets a Keep in mind pin.
+pub const CALLABLE_PIN_SETTING: &str = "merge.callable-pin-seconds";
+pub const CALLABLE_PIN_SECONDS: i64 = 900;
+/// A pushed main commit with no Woodpecker status after this long counts as having no pipeline.
+pub const CI_STALE_AFTER_SETTING: &str = "ci-main.stale-after-seconds";
+pub const CI_STALE_AFTER_SECONDS: i64 = 900;
+/// A Keep in mind note with no end condition lives this long.
+pub const NOTE_TTL_SETTING: &str = "pins.note-ttl-days";
+pub const NOTE_TTL_DAYS: i64 = 1;
+/// A document pin lives this long unless --expires says otherwise.
+pub const DOC_TTL_SETTING: &str = "pins.doc-ttl-days";
+pub const DOC_TTL_DAYS: i64 = 7;
+/// A note ending on a pull request lives this long unless --expires says otherwise.
+pub const PR_TTL_SETTING: &str = "pins.pr-ttl-days";
+pub const PR_TTL_DAYS: i64 = 30;
+/// Lavish artifacts are kept this long.
+pub const LAVISH_KEEP_SETTING: &str = "lavish.keep-seconds";
+pub const LAVISH_KEEP_SECONDS: i64 = 2_592_000;
 
 const ON_OFF: &[&str] = &["on", "off"];
 
@@ -619,14 +700,15 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |v| {
             format!(
-                "{} working on one review: minutes before the report",
+                "{} working on one review: minutes before the nudge",
                 word(v, TermId::Reviewer, Say::case(WordCase::Title))
             )
         },
         note: |v| {
             format!(
-                "{} still on one review this long is reported to the {} once, and again after the delay of \"Stalled: minutes before the one reminder\".",
+                "{} still on one review this long is told to record its verdict, and reported to the {} once, and again after the delay of \"Stalled: minutes before the one reminder\". After the same time again with still no verdict, the review returns to the queue and the {} is told once.",
                 a_word(v, TermId::Reviewer, true),
+                word(v, TermId::MainSession, Say::ONE),
                 word(v, TermId::MainSession, Say::ONE)
             )
         },
@@ -1289,6 +1371,262 @@ pub const STORED: &[StoredSpec] = &[
             UPGRADE_CHANNEL,
             Section::Upgrade,
             choice(Channel::Repository.value(), &Channel::VALUES),
+        )
+    },
+    // The timeout policy's rows: their section draws each among the rows of its tab.
+    StoredSpec {
+        label: |_| "Stalled wait: seconds a declared wait may stay open".to_owned(),
+        note: |_| {
+            "A declared wait (subject_wait) may stay open this long before the ticket reads stalled again. 2 h: a declared wait can honestly take hours".to_owned()
+        },
+        ..plain(
+            WAIT_STALL_SETTING,
+            Section::Capacity,
+            int(WAIT_STALL_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Stalled ticket: seconds with no activity before it is a stall".to_owned(),
+        note: |_| {
+            "A held ticket with no activity (session write, commit, working session) this long is a stall. 10 min: the shortest that does not fire on slow network reads".to_owned()
+        },
+        ..plain(
+            STALL_HELD_SETTING,
+            Section::Capacity,
+            int(STALL_HELD_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Nudged ticket: seconds idle before its session is mailed once".to_owned(),
+        note: |_| {
+            "A session idle this long on a held ticket is mailed its thread once, before any alert. 3 min (keep): the cheap first rung".to_owned()
+        },
+        ..plain(
+            TICKET_NUDGE_SETTING,
+            Section::Capacity,
+            int(TICKET_NUDGE_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "No turn: seconds before a ticket reads assigned-no-turn".to_owned(),
+        note: |_| {
+            "A ticket opened this long with nothing from its session reads assigned-no-turn. 10 min. The timeouts review recommends 5 min: past any dispatch latency".to_owned()
+        },
+        ..plain(NO_TURN_SETTING, Section::Capacity, int(NO_TURN_SECONDS, 1))
+    },
+    StoredSpec {
+        label: |_| "No turn red: seconds before the main session is told".to_owned(),
+        note: |_| {
+            "The same no-turn ticket turns red, and the main session is told, at this age. 10 min: red after twice the warning".to_owned()
+        },
+        ..plain(
+            NO_TURN_RED_SETTING,
+            Section::Capacity,
+            int(NO_TURN_RED_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Idle nudge: minutes before an idle session is nudged".to_owned(),
+        note: |_| {
+            "An idle session on an open ticket is nudged once its last turn or claim is this old. 10 min. The timeouts review recommends 5 min: worth one nudge; 10 wastes it on a lunch break".to_owned()
+        },
+        ..plain(
+            IDLE_NUDGE_SETTING,
+            Section::Capacity,
+            int(IDLE_NUDGE_MINUTES, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Nudge window: minutes between two nudges of one session".to_owned(),
+        note: |_| {
+            "At most one idle nudge per session within this window, whatever the ticket. 10 min: at most one nudge per session per 10 min".to_owned()
+        },
+        ..plain(
+            NUDGE_WINDOW_SETTING,
+            Section::Capacity,
+            int(NUDGE_WINDOW_MINUTES, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| {
+            "Wait reminder: minutes before the main session hears of a wait on its answer"
+                .to_owned()
+        },
+        note: |_| {
+            "A ticket waiting on the main session's answer reminds the main session after this long, once per wait. 1 h: one reminder per wait; an hour of main being busy is worth a nudge".to_owned()
+        },
+        ..plain(
+            MAIN_WAIT_REMIND_SETTING,
+            Section::Capacity,
+            int(MAIN_WAIT_REMIND_MINUTES, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Incident window: seconds a provider error counts as live".to_owned(),
+        note: |_| {
+            "A provider error older than this no longer counts as live for its session.".to_owned()
+        },
+        ..plain(
+            INCIDENT_WINDOW_SETTING,
+            Section::Capacity,
+            int(INCIDENT_WINDOW_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Hung session: seconds without growth before a session reads hung".to_owned(),
+        note: |_| {
+            "A session whose file has not grown this long, no tool call in flight, pane working, reads hung. 10 min: covers a long thinking turn".to_owned()
+        },
+        ..plain(
+            STALL_HUNG_SESSION_SETTING,
+            Section::Capacity,
+            int(STALL_HUNG_SESSION_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| {
+            "Tool call grace: seconds after a call's own timeout before it reads hung".to_owned()
+        },
+        note: |_| {
+            "Grace added on top of a tool call's own timeout before the call reads hung. 5 min. The timeouts review recommends 2 min: only the gap between a call's timeout and its result".to_owned()
+        },
+        ..plain(
+            TOOL_CALL_GRACE_SETTING,
+            Section::Capacity,
+            int(TOOL_CALL_GRACE_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Resume settle: seconds a resume waits for the running turn to end".to_owned(),
+        note: |_| {
+            "The longest a main-session resume waits for its running turn to end before giving up. 10 min: past that the turn is the problem".to_owned()
+        },
+        ..plain(
+            RESUME_SETTLE_SETTING,
+            Section::Capacity,
+            int(RESUME_SETTLE_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Resume settle poll: milliseconds between two looks at the turn".to_owned(),
+        note: |_| {
+            "How often resuming the main session checks whether its turn has ended. 250 ms (keep)"
+                .to_owned()
+        },
+        ..plain(
+            RESUME_SETTLE_POLL_SETTING,
+            Section::Capacity,
+            int(RESUME_SETTLE_POLL_MS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Failure pin window: seconds between two 'sweeper failed' pins".to_owned(),
+        note: |_| {
+            "At most one 'sweeper failed' pin per this window. 15 min: enough to notice without nagging".to_owned()
+        },
+        ..plain(
+            FAILURE_PIN_EVERY_SETTING,
+            Section::Sessions,
+            int(FAILURE_PIN_EVERY_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Spawn backoff: seconds a reviewer slot waits after a failed spawn".to_owned(),
+        note: |_| {
+            "A reviewer slot whose spawn failed waits this long before the next try. 10 min (keep)"
+                .to_owned()
+        },
+        ..plain(
+            SPAWN_BACKOFF_SETTING,
+            Section::Sessions,
+            int(SPAWN_BACKOFF_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Starved backoff: seconds between retries while a review waits".to_owned(),
+        note: |_| {
+            "Retry spacing after a failed spawn while a review is already waiting past queue-minutes. 60 s (keep)".to_owned()
+        },
+        ..plain(
+            STARVED_BACKOFF_SETTING,
+            Section::Sessions,
+            int(STARVED_BACKOFF_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Watcher history: days of history kept".to_owned(),
+        note: |_| "Watcher history older than this is pruned.".to_owned(),
+        ..plain(
+            WATCHER_HISTORY_SETTING,
+            Section::Sessions,
+            int(WATCHER_HISTORY_DAYS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| {
+            "Callable nudge: seconds an uncalled slot waits before its orchestrator is nudged"
+                .to_owned()
+        },
+        note: |_| {
+            "A callable merge slot's orchestrator idle this long is nudged. 10 min. The timeouts review recommends 5 min: 10 wastes half the slot's life".to_owned()
+        },
+        ..plain(
+            CALLABLE_NUDGE_SETTING,
+            Section::Merge,
+            int(CALLABLE_NUDGE_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Callable pin: seconds before the main session gets a pin".to_owned(),
+        note: |_| {
+            "Same slot idle this long: the main session gets a Keep in mind pin. 15 min: past the nudge, the pin is your escalation".to_owned()
+        },
+        ..plain(
+            CALLABLE_PIN_SETTING,
+            Section::Merge,
+            int(CALLABLE_PIN_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| {
+            "Stale main CI: seconds before a commit with no status counts as no pipeline".to_owned()
+        },
+        note: |_| {
+            "A pushed main commit with no Woodpecker status after this long counts as having no pipeline. 8 min = 6 (the measured pipeline: rust 259 s, web 135 s) + 2 slack".to_owned()
+        },
+        ..plain(
+            CI_STALE_AFTER_SETTING,
+            Section::Merge,
+            int(CI_STALE_AFTER_SECONDS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Note lifetime: days a Keep in mind note with no condition lives".to_owned(),
+        note: |_| "A Keep in mind note with no end condition lives this long.".to_owned(),
+        ..plain(NOTE_TTL_SETTING, Section::Panel, int(NOTE_TTL_DAYS, 1))
+    },
+    StoredSpec {
+        label: |_| "Document pin lifetime: days a document pin lives".to_owned(),
+        note: |_| "A document pin lives this long unless --expires says otherwise.".to_owned(),
+        ..plain(DOC_TTL_SETTING, Section::Panel, int(DOC_TTL_DAYS, 1))
+    },
+    StoredSpec {
+        label: |_| {
+            "Pull request note lifetime: days a note ending on a pull request lives".to_owned()
+        },
+        note: |_| {
+            "A note ending on a pull request lives this long unless --expires says otherwise."
+                .to_owned()
+        },
+        ..plain(PR_TTL_SETTING, Section::Panel, int(PR_TTL_DAYS, 1))
+    },
+    StoredSpec {
+        label: |_| "Artifact retention: seconds an ended artifact is kept".to_owned(),
+        note: |_| "Lavish artifacts are kept this long.".to_owned(),
+        ..plain(
+            LAVISH_KEEP_SETTING,
+            Section::Panel,
+            int(LAVISH_KEEP_SECONDS, 1),
         )
     },
     flag_spec!(PanelFlag::Roles),

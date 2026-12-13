@@ -26,7 +26,8 @@ fn base_db() -> Db {
         .unwrap();
     db.conn()
         .execute(
-            "INSERT INTO sessions (workspace, name, created_ts, main) VALUES (?, 'Lead', 0, 1)",
+            "INSERT INTO sessions (workspace, name, created_ts, main, profile)
+             VALUES (?, 'Lead', 0, 1, 'lead')",
             [KEY],
         )
         .unwrap();

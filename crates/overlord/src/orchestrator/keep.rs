@@ -1,7 +1,7 @@
 //! overlordd keeps one orchestrator (and one sweeper) per running workspace, the way it keeps the reviewer pool (`reviewer::pool`) at a
 //! size of one. A missing orchestrator is spawned; one whose pane is gone on two ticks in a row (one session host
 //! hiccup never respawns it) is spawned again, on the role's model (`role_models`); a live one keeps the model it runs.
-//! A spawn that fails waits [`SPAWN_BACKOFF_SECONDS`] before the next try. A stopped workspace is
+//! A spawn that fails waits `reviewers.spawn-backoff-seconds` before the next try. A stopped workspace is
 //! left alone. The daemon's `orchestrator` pass ([`OrchestratorPass`]) keeps every
 //! workspace's.
 
@@ -11,13 +11,15 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use overlord_core::Error;
 use overlord_db::Db;
 
-use crate::config::stored::{SWEEPER_ENABLED, stored_value};
+use crate::config::stored::{
+    SPAWN_BACKOFF_SECONDS, SPAWN_BACKOFF_SETTING, SWEEPER_ENABLED, stored_value,
+};
 use crate::daemon::boot::Pass;
 use crate::profile::Profile;
-use crate::reviewer::pool::SPAWN_BACKOFF_SECONDS;
 use crate::rpc::backend::BoxFuture;
 use crate::session_host::SessionPane;
 use crate::store::sessions::{Session, standing_sessions};
+use crate::store::stored::stored_int;
 use crate::store::workspaces::{is_stopped, list_workspaces};
 use crate::swarm::Swarm;
 use crate::swarm::spawn::{SpecialSpawn, spawn_special};
@@ -82,7 +84,12 @@ pub async fn keep_standing(
     ops: &dyn KeepOps,
     memory: &mut KeepMemory,
 ) -> Result<Vec<String>, Error> {
-    let (row, wanted) = {
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a stored number of seconds, far below f64's exact range"
+    )]
+    let (row, wanted, backoff) = {
         let db = locked(db);
         if is_stopped(&db, key)? {
             return Ok(Vec::new());
@@ -90,7 +97,8 @@ pub async fn keep_standing(
         let row: Option<Session> = standing_sessions(&db, key)?
             .into_iter()
             .find(|a| a.profile == Some(standing.profile));
-        (row, (standing.wanted)(&db, key)?)
+        let backoff = stored_int(&db, key, SPAWN_BACKOFF_SETTING, SPAWN_BACKOFF_SECONDS)? as f64;
+        (row, (standing.wanted)(&db, key)?, backoff)
     };
     let mut out = Vec::new();
     if let Some(row) = &row {
@@ -123,7 +131,7 @@ pub async fn keep_standing(
         return Ok(out);
     }
     if let Some(failed_at) = memory.failed.get(key)
-        && now - failed_at < SPAWN_BACKOFF_SECONDS
+        && now - failed_at < backoff
     {
         return Ok(out);
     }
@@ -231,7 +239,8 @@ mod tests {
     use overlord_core::Error;
     use overlord_db::{Db, testdb};
 
-    use super::{KeepMemory, KeepOps, ORCHESTRATOR, SPAWN_BACKOFF_SECONDS, keep_standing};
+    use super::{KeepMemory, KeepOps, ORCHESTRATOR, keep_standing};
+    use crate::config::stored::SPAWN_BACKOFF_SECONDS;
     use crate::rpc::backend::BoxFuture;
     use crate::session_host::SessionPane;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
@@ -404,6 +413,11 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a whole number of seconds"
+    )]
     async fn a_failed_spawn_waits_out_its_backoff_before_the_next_try() {
         let db = keeper_db();
         let fake = Fake::new(&db);
@@ -416,7 +430,8 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(
-            fake.tick(&mut memory, T0 + SPAWN_BACKOFF_SECONDS).await,
+            fake.tick(&mut memory, T0 + SPAWN_BACKOFF_SECONDS as f64)
+                .await,
             ["spawned O0"]
         );
     }

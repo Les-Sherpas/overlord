@@ -7,8 +7,9 @@
 //! other to the local one, so a node's session is addressed by name like any other. Only `place` puts a session on a
 //! node: what a node reports never does ([`crate::node::placed`]).
 //!
-//! What `overlord-node/1` carries no frame for (switching the model, a fresh session, an agent command, a move) is
-//! refused for a node's session. A node session starts with its session layer (`bind::node_session_env`: who it is,
+//! What `overlord-node/1` carries no frame for (switching the model, a fresh session, an agent command, the agent's
+//! own `/move` of its cwd) is refused for a node's session; a move between holders is `node::r#move`'s. A node
+//! session starts with its session layer (`bind::node_session_env`: who it is,
 //! its workspace and its own session token, so its Overlord extensions and merge guard run and its `overlord` MCP
 //! entry reaches this central through the URL the node binds), and nothing else of the central's: no other variable
 //! and no central-side file (the spec's system prompt file, config overlays and plugin dirs are paths on the
@@ -397,6 +398,10 @@ impl Backend for RemoteBackend {
         self.links.live()
     }
 
+    fn links(&self) -> Option<Arc<Links>> {
+        Some(Arc::clone(&self.links))
+    }
+
     fn place<'a>(&'a self, session: &'a str, node: &'a str, replica: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move { self.place_now(session, node, replica) })
     }
@@ -637,6 +642,10 @@ impl Backend for Routed {
 
     fn nodes(&self) -> Vec<LiveNode> {
         self.remote.nodes()
+    }
+
+    fn links(&self) -> Option<Arc<Links>> {
+        self.remote.links()
     }
 
     /// Refused for a session this machine hosts already, and when the local host cannot say whether it does.

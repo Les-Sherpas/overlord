@@ -240,7 +240,7 @@ use it for versions; `update-cask.sh` does today.
 | A beta never becomes GitHub's "Latest" | release-please creates prereleases (A.1: `v10.0.0` stays Latest after `v10.1.0-beta.1`); the tap release is `--latest=false`. |
 | A stable release PR never carries a beta version | The stable config has no `prerelease`; `release-please-pr.js beta` only ever passes `^\d+\.\d+\.\d+-beta\.[1-9]\d*$` as `release-as`. |
 | The shared release branch is never half one, half the other | D8 (A.3). |
-| Tokens and secrets | Unchanged: the same `gh_app_id`/`gh_app_pem` secrets, the same GitHub App token minted by `gh-app-token.sh` in each step, the same events. `release-please-pr.js` takes `GH_TOKEN` from the environment as the CLI does. |
+| Tokens and secrets | Unchanged: the same `sesame_client` secret, the same GitHub App token minted with `sesame mint` in each mint step, the same events. `release-please-pr.js` takes `GH_TOKEN` from the environment as the CLI does. |
 
 ## 6. Contract and versioning rules (question 6)
 

@@ -319,7 +319,10 @@ describe("where the reader is", () => {
     expect(fitOf("minimap", MINIMAP_GUTTER)).toBe("column");
     expect(columnWidth("minimap", MINIMAP_GUTTER)).toBe(MINIMAP_MIN);
     expect(columnWidth("minimap", 50)).toBe(34);
-    expect(columnWidth("minimap", 64)).toBe(MINIMAP_MAX);
+    expect(columnWidth("minimap", MINIMAP_MAX + PAGE_MARGIN - 1)).toBe(MINIMAP_MAX - 1);
+    expect(columnWidth("minimap", MINIMAP_MAX + PAGE_MARGIN)).toBe(MINIMAP_MAX);
+    // The gutter a 900 px pane leaves (193 px at the default measure) holds the map at its widest.
+    expect(columnWidth("minimap", 193)).toBe(MINIMAP_MAX);
     expect(columnWidth("minimap", 500)).toBe(MINIMAP_MAX);
   });
 

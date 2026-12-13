@@ -2,9 +2,23 @@
 //! a nudge after ten minutes, a Keep in mind pin for the main session after thirty.
 
 use super::*;
-use crate::merge::callable::{NUDGE_AFTER_SECONDS, PIN_AFTER_SECONDS};
 use crate::pins::Store as Pins;
 use crate::sha::short;
+
+/// The callable windows as the pass reads them, in seconds: the settings' defaults, which this fixture stores nothing
+/// for.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of seconds"
+)]
+const NUDGE_AFTER_SECONDS: f64 = crate::config::stored::CALLABLE_NUDGE_SECONDS as f64;
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of seconds"
+)]
+const PIN_AFTER_SECONDS: f64 = crate::config::stored::CALLABLE_PIN_SECONDS as f64;
 
 /// `#5` open on `head`, its non-macOS checks in `linux` (`SUCCESS`, `PENDING`…) and a macOS check that failed.
 fn open_with_checks(fx: &Fx, head: &str, linux: &str) {
@@ -266,12 +280,15 @@ async fn a_slot_left_uncalled_is_nudged_once_then_pinned_and_the_pin_ends_with_i
 async fn a_slot_beside_a_call_on_its_base_is_not_nudged_and_counts_idle_from_when_the_base_freed() {
     let fx = Fx::new();
     merge_slot(&fx, "ready");
+    fx.session("Bob");
     orchestrator(&fx);
     approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     // Slot #2 of the same base is called, on files of its own: #1 stays callable beside it.
     fx.sql(&format!(
-        "INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, head_sha, state, ordered_ts, called_ts,
+        "INSERT INTO subjects (workspace, slug, title, session, created_ts)
+         VALUES ('{KEY}', 'other', '', 'Bob', {T0});
+         INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, head_sha, state, ordered_ts, called_ts,
                                  expires_ts, phase_ts, updated_ts)
          VALUES ('{KEY}', 2, '{MERGE_REPO}', NULL, 'main', 'other', 'Bob', '{HEAD_B}', 'called', {T0}, {T0},
                  {T0} + 7200, {T0}, {T0})"

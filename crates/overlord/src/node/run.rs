@@ -160,7 +160,9 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         Arc::clone(&clock),
         Arc::new(RealExec::new(env.clone())),
         state.node_snapshots_dir(),
+        overlord_core::version::agent_dir(&env).join("sessions"),
         PasswordPrompt::for_node(&env, state.node_approval_runs_dir()),
+        &env,
     );
     let _ = sessions.set(Arc::clone(&node));
     hosting.resume();

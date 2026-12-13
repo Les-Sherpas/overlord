@@ -39,6 +39,7 @@ fn hello(majors: Vec<u32>) -> HelloBody {
             nodes: 1,
             session_layer: 1,
             ask_approval: 1,
+            session_move: 2,
         },
         host: HostFacts {
             os: "macos".to_owned(),

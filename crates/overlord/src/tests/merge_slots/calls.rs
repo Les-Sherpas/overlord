@@ -40,8 +40,8 @@ fn a_pull_request_whose_title_is_no_conventional_commit_is_neither_attached_nor_
     let error = refused.error();
     assert!(
         error.starts_with(&format!(
-            "{REPO}#10's title \"Merge slots: order early\" is no Conventional Commit subject"
-        )) && error.contains(&format!("`gh pr edit 10 --repo {REPO} --title")),
+            "{STORED}#10's title \"Merge slots: order early\" is no Conventional Commit subject"
+        )) && error.contains(&format!("`gh pr edit 10 --repo {STORED} --title")),
         "{error}"
     );
     assert_eq!(s.slot(slot).state.as_str(), "ordered");
@@ -56,7 +56,7 @@ fn a_pull_request_whose_title_is_no_conventional_commit_is_neither_attached_nor_
     assert_eq!(refused.code, 1, "{}", refused.out);
     assert!(
         refused.error().starts_with(&format!(
-            "slot #1: {REPO}#10's title \"Order early\" is no Conventional Commit subject"
+            "slot #1: {STORED}#10's title \"Order early\" is no Conventional Commit subject"
         )),
         "{}",
         refused.error()
@@ -69,7 +69,7 @@ fn a_pull_request_whose_title_is_no_conventional_commit_is_neither_attached_nor_
     let told = s.told(&format!("prompt {ANN} [fix-one] merge slot: "));
     assert!(
         told[0].contains(&format!(
-            "gh pr merge 10 --repo {REPO} --squash --subject 'feat(merge)!: order early (#10)' \
+            "gh pr merge 10 --repo {STORED} --squash --subject 'feat(merge)!: order early (#10)' \
              --match-head-commit <the head you pushed>"
         )),
         "{}",
@@ -243,7 +243,7 @@ fn a_cancelled_slot_leaves_the_board_whatever_it_held_and_its_ticket_keeps_its_o
         (&json!("cancelled"), &json!("no pull request after all"))
     );
     assert_eq!(s.states(), [(ready, "ready".to_owned())]);
-    let told = s.told(&format!("prompt {ORCH} [merge] #1 {REPO} (ordered)"));
+    let told = s.told(&format!("prompt {ORCH} [merge] #1 {STORED} (ordered)"));
     assert!(
         told.iter().any(|t| t.contains("Ann cancelled slot #1")),
         "{told:?}"
@@ -270,6 +270,23 @@ fn slot_numbers_are_per_workspace_monotonic_and_never_reused() {
         "Boss",
         T0,
         &WorkspaceFields::default(),
+    )
+    .unwrap();
+    // A slot is a ticket's work: `Suite::new` holds `KEY`'s `fix-one`, and the other workspace needs its own.
+    add(
+        &db,
+        "/test/elsewhere",
+        &NewTicket {
+            slug: "fix-one",
+            title: "Fix one",
+            body: "",
+            session: None,
+            repo: None,
+            worktree: None,
+            branch: None,
+            opened_by: None,
+        },
+        T0,
     )
     .unwrap();
     let new = |key: &str| {
@@ -348,7 +365,7 @@ fn only_the_orchestrator_calls_a_ready_slot_on_an_approved_current_head_once() {
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(
         told[0].starts_with(&format!(
-            "prompt {ANN} [fix-one] merge slot: #1 {REPO}#10\nfrom {ORCH}\n\nSlot #1 is called: merge `{REPO}#10` now, within 30 minutes."
+            "prompt {ANN} [fix-one] merge slot: #1 {STORED}#10\nfrom {ORCH}\n\nSlot #1 is called: merge `{STORED}#10` now, within 30 minutes."
         )),
         "{}",
         told[0]
@@ -481,7 +498,7 @@ fn a_head_that_is_no_sha_or_not_the_pull_requests_is_refused() {
     assert_eq!(elsewhere.code, 1, "{}", elsewhere.out);
     assert!(
         elsewhere.error().contains(&format!(
-            "{REPO}#10's head on GitHub is \"{SHA}\", not 2222222"
+            "{STORED}#10's head on GitHub is \"{SHA}\", not 2222222"
         )),
         "{}",
         elsewhere.out
@@ -819,8 +836,9 @@ fn auto_merge_ask_calls_a_slot_only_once_the_user_approved_it_and_asks_again_aft
     assert_eq!(asked.code, 1, "{}", asked.err);
     assert!(
         asked.error().starts_with(&format!(
-            "merge.auto-merge is ask: slot #1 is called once the user approved it; message the main session a \
-             `QUESTION:` naming {REPO}#5, its base main and no deploy listed for it"
+             "merge.auto-merge is ask: slot #1 is called once the user approved it; message the main session a \
+             `QUESTION:` naming {STORED}#5, its base main and no deploy listed for it"
+
         )),
         "{}",
         asked.out

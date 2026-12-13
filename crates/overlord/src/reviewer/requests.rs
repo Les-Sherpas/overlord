@@ -146,8 +146,8 @@ pub fn open_merge_request(
 ) -> Result<Option<ReviewRequest>, Error> {
     let sql = format!(
         "SELECT {COLUMNS} FROM review_requests
-         WHERE workspace=?1 AND kind='merge' AND repo=?2 AND pr=?3 AND sha=?4 AND state != 'closed'
-         ORDER BY id LIMIT 1"
+        WHERE workspace=?1 AND kind='merge' AND repo=lower(?2) AND pr=?3 AND sha=?4 AND state != 'closed'
+        ORDER BY id LIMIT 1"
     );
     Ok(db
         .conn()
@@ -211,7 +211,7 @@ fn owner_of(
     let verdicted: Option<i64> = db
         .conn()
         .query_row(
-            "SELECT id FROM merge_reviews WHERE workspace=?1 AND lower(repo)=lower(?2) AND pr=?3 AND reviewer=?4 AND ts >= ?5 LIMIT 1",
+            "SELECT id FROM merge_reviews WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND reviewer=?4 AND ts >= ?5 LIMIT 1",
             params![key, repo, pr, reviewer, taken],
             |r| r.get(0),
         )
@@ -232,7 +232,7 @@ pub fn pin_for(
         .conn()
         .query_row(
             "SELECT reviewer, pinned, assigned_ts FROM review_requests
-             WHERE workspace=?1 AND kind='merge' AND repo=?2 AND pr=?3
+             WHERE workspace=?1 AND kind='merge' AND repo=lower(?2) AND pr=?3
              ORDER BY id DESC LIMIT 1",
             params![key, repo, pr],
             |r| {
@@ -304,7 +304,7 @@ pub fn request_merge(
         db.conn().execute(
             "INSERT INTO review_requests
              (workspace, kind, slug, repo, pr, sha, author, pinned, seq, subject, body, created_ts)
-             VALUES (?1, 'merge', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             VALUES (?1, 'merge', ?2, lower(?3), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 key,
                 r.slug,
@@ -337,7 +337,7 @@ fn open_requests_of_pr(
 ) -> Result<Vec<ReviewRequest>, Error> {
     let sql = format!(
         "SELECT {COLUMNS} FROM review_requests
-         WHERE workspace=?1 AND kind='merge' AND repo=?2 AND pr=?3 AND state != 'closed'
+         WHERE workspace=?1 AND kind='merge' AND repo=lower(?2) AND pr=?3 AND state != 'closed'
          ORDER BY seq, id"
     );
     let mut stmt = db.conn().prepare(&sql)?;
@@ -509,7 +509,7 @@ fn settled(db: &Db, key: &str, r: &ReviewRequest) -> Result<Option<String>, Erro
 
 /// Close every open request whose facts ended. Returns `<what>: <why>` per request closed.
 pub fn settle(db: &Db, key: &str, now: f64) -> Result<Vec<String>, Error> {
-    db.atomically(|| -> Result<_, Error> {
+    let out = db.atomically(|| -> Result<_, Error> {
         let mut out = Vec::new();
         for r in open_requests(db, key)? {
             if let Some(why) = settled(db, key, &r)? {
@@ -518,7 +518,13 @@ pub fn settle(db: &Db, key: &str, now: f64) -> Result<Vec<String>, Error> {
             }
         }
         Ok(out)
-    })
+    })?;
+    if !out.is_empty() {
+        // A closed request frees its reviewer: the pool's own pass hands the next one out, so it runs now instead of
+        // at the round's own wait. Published only when something closed: a no-op settle wakes nothing.
+        crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::ReviewMoved);
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -564,7 +570,7 @@ pub struct Assignment {
 /// rest, so they never take the idle reviewer an unpinned one would have). Every other request goes, in FIFO order, to
 /// the longest-idle reviewer that is not its author.
 pub fn assign(db: &Db, key: &str, now: f64) -> Result<Vec<Assignment>, Error> {
-    db.atomically(|| -> Result<_, Error> {
+    let made = db.atomically(|| -> Result<_, Error> {
         let mut idle = idle_reviewers(db, key)?;
         let mut made = Vec::new();
         let mut waiting: Vec<(ReviewRequest, Option<String>)> = Vec::new();
@@ -633,7 +639,13 @@ pub fn assign(db: &Db, key: &str, now: f64) -> Result<Vec<Assignment>, Error> {
             });
         }
         Ok(made)
-    })
+    })?;
+    if !made.is_empty() {
+        // A request handed out holds a reviewer: the queue's own wait (`QUEUE_MINUTES`) now starts from this, so the
+        // passes that weigh a held review run now instead of at the round's own wait.
+        crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::ReviewMoved);
+    }
+    Ok(made)
 }
 
 /// Take an assigned request back to the head of the queue.

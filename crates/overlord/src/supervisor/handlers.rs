@@ -10,7 +10,7 @@ use overlord_core::state::StateDir;
 use overlord_db::Db;
 use serde_json::{Map, Value};
 
-use super::pass::{INCIDENT_WINDOW, PassDeps, StagnationSeams, pass_workspace};
+use super::pass::{PassDeps, StagnationSeams, pass_workspace};
 use crate::cron::seed::{CronSeed, ensure_live_cron};
 use crate::jobs::{JobDeps, JobHandler, JobPayload, handler, payload_key};
 use crate::processes::files::processes_dir;
@@ -31,12 +31,29 @@ pub async fn supervisor_pass(
     let state = StateDir::resolve(&deps.env);
     let processes = state.as_ref().ok().map(|s| processes_dir(s.path()));
     let exec = RealExec::new(deps.env.clone());
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a stored number of seconds, far below f64's exact range"
+    )]
+    let window = {
+        let db = deps
+            .db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::store::stored::stored_int(
+            &db,
+            &key,
+            crate::config::stored::INCIDENT_WINDOW_SETTING,
+            crate::config::stored::INCIDENT_WINDOW_SECONDS,
+        )? as f64
+    };
     let out = pass_workspace(&PassDeps {
         db: &deps.db,
         key: &key,
         now: deps.clock.now(),
         notify: deps.notify.as_ref(),
-        window: INCIDENT_WINDOW,
+        window,
         rpc: rpc.as_ref(),
         stagnation: StagnationSeams {
             processes: processes.as_deref(),

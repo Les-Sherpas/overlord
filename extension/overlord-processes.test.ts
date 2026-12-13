@@ -49,6 +49,7 @@ afterEach(() => {
 function fakePi(loaded: Loaded): unknown {
   const z = {
     boolean: () => z,
+    enum: () => z,
     number: () => z,
     object: () => z,
     optional: () => z,

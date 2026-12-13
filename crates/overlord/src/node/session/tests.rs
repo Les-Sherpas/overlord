@@ -116,7 +116,9 @@ fn node_with(exec: FakeExec) -> Node {
         Arc::new(clock.clone()),
         Arc::<FakeExec>::clone(&exec),
         home.path().join(".snapshots"),
+        home.path().join(".sessions"),
         None,
+        &Env::empty(),
     );
     Node {
         sessions,

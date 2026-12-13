@@ -18,7 +18,9 @@ use utoipa_axum::routes;
 use crate::api::extract::Json;
 use crate::api::gate::{audited, read};
 use crate::api::{ApiError, Call, Reply, Shared, Target, ok, schema};
-use crate::mcp_auth::{HttpServer, RelayRefusal, http_servers, mcp_config_file, reload_sessions};
+use crate::mcp_auth::{
+    HttpServer, RelayRefusal, http_servers, mcp_config_file, reload_limit, reload_sessions,
+};
 
 pub fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
@@ -80,6 +82,7 @@ async fn mcp_login(call: Call, Json(body): Json<schema::McpLoginBody>) -> Result
         std::sync::Arc::clone(&call.deps.mcp_probes),
         server.name.clone(),
     );
+    let limit = call.deps.env.clone();
     let url = call
         .deps
         .mcp_logins
@@ -87,7 +90,12 @@ async fn mcp_login(call: Call, Json(body): Json<schema::McpLoginBody>) -> Result
             tracing::info!("overlordd: omp logged in to {name}");
             probes.logged_in(&name, connected);
             tokio::spawn(async move {
-                reload_sessions(host, &format!("the {name} login")).await;
+                match reload_limit(&limit) {
+                    Ok(limit) => {
+                        reload_sessions(host, &format!("the {name} login"), limit).await;
+                    }
+                    Err(e) => tracing::info!("overlordd: mcp reload after {name}: {}", e.message()),
+                }
             });
         })
         .await

@@ -44,8 +44,14 @@ use crate::store::sessions::{
 use crate::swarm::waits::release_main_waits;
 use crate::vocab::{Say, TermId, Vocabulary, vocabulary, word};
 
-/// How long a provider error stays live: a session whose last error is older than this has moved on.
-pub const INCIDENT_WINDOW: f64 = 900.0;
+/// `supervisor.incident-window-seconds`'s code default in seconds: how long a provider error stays live with a
+/// workspace that stored nothing.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of seconds"
+)]
+pub const INCIDENT_WINDOW: f64 = crate::config::stored::INCIDENT_WINDOW_SECONDS as f64;
 
 /// What one pass runs on.
 #[derive(Clone, Copy)]
@@ -54,7 +60,7 @@ pub struct PassDeps<'a> {
     pub key: &'a str,
     pub now: f64,
     pub notify: &'a dyn Notify,
-    /// [`INCIDENT_WINDOW`] unless a test shortens it.
+    /// `supervisor.incident-window-seconds` unless a test shortens it.
     pub window: f64,
     /// The session host seam: the live children's sessions and states.
     pub rpc: &'a dyn Backend,

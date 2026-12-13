@@ -202,11 +202,11 @@ fn a_train_is_changed_only_while_github_shows_it_open_and_carries_only_open_pull
     );
     assert_eq!(
         closed.error(),
-        format!("{REPO}#13 is closed: only an open pull request is carried")
+        format!("{STORED}#13 is closed: only an open pull request is carried")
     );
     s.pr_body(REPO, 20, "MERGED", "main", HEAD20, "Carries #10, #11, #12");
     let merged = format!(
-        "{REPO}#20 is already merged on GitHub: what it carried settles on overlord's next pass"
+        "{STORED}#20 is already merged on GitHub: what it carried settles on overlord's next pass"
     );
     let add = s.train(
         Some(ORCH),

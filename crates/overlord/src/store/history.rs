@@ -55,6 +55,21 @@ pub struct HistoryPage {
     pub head: Option<i64>,
 }
 
+/// Drop every **routine** entry past the newest `per_ticket` of its ticket, returning how many went. Milestone entries
+/// are never touched, so a ticket's story keeps its start, its notes, its merges and its close; a routine run (a
+/// watcher summary revision, a merge-queue event, a wait released) is the churn a long ticket accumulates. The
+/// append-only trigger refuses `UPDATE`, so this deletes and nothing else.
+pub fn prune_routine(db: &Db, per_ticket: i64) -> Result<usize, Error> {
+    Ok(db.conn().execute(
+        "DELETE FROM ticket_history WHERE tier='routine' AND id IN (
+            SELECT id FROM (
+                SELECT id, ROW_NUMBER() OVER (PARTITION BY workspace, slug ORDER BY ts DESC, id DESC) AS rank
+                  FROM ticket_history WHERE tier='routine')
+             WHERE rank > ?)",
+        [per_ticket],
+    )?)
+}
+
 fn cursor(ts: f64, id: i64) -> String {
     format!("{ts}:{id}")
 }
@@ -152,9 +167,9 @@ pub fn slug_of_pr(
     Ok(conn
         .query_row(
             "SELECT COALESCE(
-                (SELECT q.slug FROM merge_slot q WHERE q.workspace=?1 AND lower(q.repo)=lower(?2) AND q.pr=?3
+                (SELECT q.slug FROM merge_slot q WHERE q.workspace=?1 AND q.repo=lower(?2) AND q.pr=?3
                   ORDER BY q.slot_no DESC LIMIT 1),
-                (SELECT p.slug FROM task_links p WHERE p.workspace=?1 AND lower(p.repo)=lower(?2) AND p.pr=?3))",
+                (SELECT p.slug FROM task_links p WHERE p.workspace=?1 AND p.repo=lower(?2) AND p.pr=?3))",
             rusqlite::params![key, repo, pr],
             |r| r.get::<_, Option<String>>(0),
         )

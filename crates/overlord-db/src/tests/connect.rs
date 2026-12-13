@@ -729,6 +729,29 @@ fn open_read_only_never_changes_the_file() {
     assert_eq!(after.modified().unwrap(), before.modified().unwrap());
 }
 
+/// A read-only handle enforces the schema's foreign keys as a writable one does. `PRAGMA foreign_keys` is a
+/// connection setting, not a write to the file (so `open_read_only_never_changes_the_file` still holds), and a handle
+/// that leaves it off is a different connection from the one `Db::open` hands out: the same statement can plan and
+/// check differently on it.
+#[test]
+fn open_read_only_enforces_foreign_keys() {
+    let w = world();
+    let db = Db::open(&w.path, &w.env).unwrap();
+    add_workspace(&db, KEY);
+    drop(db);
+    let ro = Db::open_read_only(&w.path, &w.env).unwrap();
+    let on: bool = ro
+        .conn()
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .unwrap();
+    assert!(on, "the read-only handle does not enforce foreign keys");
+    // Enforced, and the db it reads holds no dangling reference.
+    assert_eq!(
+        count(&ro, "SELECT COUNT(*) FROM pragma_foreign_key_check"),
+        0
+    );
+}
+
 #[test]
 fn open_read_only_of_a_missing_file_names_it() {
     let w = world();

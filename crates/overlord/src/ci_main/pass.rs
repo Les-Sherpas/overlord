@@ -2,8 +2,9 @@
 //! calls for. A red head has its run restarted once; a head green on the restart is noted flaky and opens nothing; a
 //! head still red after the restart opens a fix ticket with the failing checks, a log excerpt, the merges since the
 //! last green run and the flaky commits. While an earlier fix ticket is open, the next failure is told to its session
-//! instead of a second ticket. When no ticket can be dispatched, the main session is told. A head that has no check
-//! fifteen minutes after its push is told to the main session once ([`head_is_stale`]). Each commit is acted on once
+//! instead of a second ticket. When no ticket can be dispatched, the main session is told. A head that spends its
+//! stale-after window (`ci-main.stale-after-seconds`) without a check is told to the main session once
+//! ([`head_is_stale`]). Each commit is acted on once
 //! ([`State`]). A red head acted on, and a failed release job, also tell the orchestrator `[merge] CI red …`
 //! ([`crate::merge::ci_red`]) when the watched repository has a live merge slot: a red base holds its calls.
 
@@ -18,7 +19,7 @@ use rusqlite::OptionalExtension as _;
 
 use super::actions;
 use super::body::{EXCERPT_LINES, FailedJob, Failure, MAX_JOBS, Since, body, slug, title};
-use super::decide::{Decision, STALE_AFTER_SECS, decide, head_is_stale};
+use super::decide::{Decision, decide, head_is_stale};
 use super::github::{
     Check, Commit, RELEASE_WORKFLOW, Run, Verdict, main_history, release_exists, release_tag,
 };
@@ -30,7 +31,7 @@ use crate::merge::policy::gh_account;
 use crate::merge::slots::{live_slots, tell_orchestrator_on};
 use crate::notice::{Notice, Notify, OVERLORD, tell, tell_main};
 use crate::rpc::backend::BoxFuture;
-use crate::store::stored::stored_text;
+use crate::store::stored::{stored_int, stored_text};
 use crate::store::workspaces::list_workspaces;
 use crate::swarm::Swarm;
 use crate::swarm::dispatch::{Dispatch, dispatch};
@@ -50,6 +51,9 @@ pub struct CiConfig {
     pub workspace: String,
     /// The repository (`owner/name`) whose main's checks are read.
     pub repo: String,
+    /// `ci-main.stale-after-seconds`: how long a commit on main may have no check at all before it counts as having
+    /// no run at all.
+    pub stale_after_secs: i64,
 }
 
 impl CiConfig {
@@ -63,6 +67,12 @@ impl CiConfig {
         Ok(Some(CiConfig {
             workspace: key.to_owned(),
             repo: repo.to_owned(),
+            stale_after_secs: stored_int(
+                db,
+                key,
+                crate::config::stored::CI_STALE_AFTER_SETTING,
+                crate::config::stored::CI_STALE_AFTER_SECONDS,
+            )?,
         }))
     }
 }
@@ -138,7 +148,7 @@ pub enum CiOutcome {
     Appended(String),
     /// No ticket could be dispatched: the main session was told.
     MainTold,
-    /// Main's head `sha` has had no check for [`STALE_AFTER_SECS`]: the main session was told.
+    /// Main's head `sha` has had no check for the workspace's stale-after window: the main session was told.
     Stale(String),
     /// Main's head failed only in the release workflow, and the release `tag` it cuts already exists: no ticket.
     ReleaseCut(String),
@@ -459,9 +469,15 @@ pub async fn ci_main(deps: &CiDeps<'_>) -> Result<CiOutcome, Error> {
     let head = history.first().and_then(|c| Run::of(c, &deps.config.repo));
     let mut state = State::load(deps.state_file)?;
     if let Some(commit) = history.first()
-        && head_is_stale(commit, head.as_ref(), &state, deps.now)
+        && head_is_stale(
+            commit,
+            head.as_ref(),
+            &state,
+            deps.now,
+            deps.config.stale_after_secs,
+        )
     {
-        let minutes = STALE_AFTER_SECS / 60;
+        let minutes = deps.config.stale_after_secs / 60;
         let text = format!(
             "Main's head {} ({}) was pushed over {minutes} minutes ago and GitHub Actions has posted no check on \
              it: no run ran for it, so nothing watches main until the next push. Look at the repository's Actions \

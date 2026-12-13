@@ -87,6 +87,11 @@ pub trait Backend: Send + Sync + fmt::Debug {
     fn nodes(&self) -> Vec<crate::node::link::LiveNode> {
         Vec::new()
     }
+    /// The nodes' uplinks, which a session's move between holders runs over (`node::r#move`); `None` from a backend
+    /// that knows no node.
+    fn links(&self) -> Option<std::sync::Arc<crate::node::link::Links>> {
+        None
+    }
     /// Run `session` on the node named `node` from its first start, in `replica` (a path relative to the node's
     /// home): before its `home`. Refused for a node that is not online, and by a backend that knows no node.
     fn place<'a>(&'a self, session: &'a str, node: &'a str, replica: &'a str) -> BoxFuture<'a, ()> {

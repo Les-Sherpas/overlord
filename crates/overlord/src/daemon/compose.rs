@@ -20,6 +20,7 @@ use serde_json::Value;
 
 use super::Loop;
 use super::boot::{BootPasses, NewWorkspaceSeeds, OpenSwarm, ScheduleSlot, Startup};
+use super::events::DaemonEvents;
 use crate::backup::schedule::ensure_backup_schedule;
 use crate::jobs::JobHandler;
 use crate::rpc::backend::Backend;
@@ -33,6 +34,9 @@ use crate::swarm::hooks::Hooks;
 pub struct Runtime {
     pub env: Env,
     pub clock: Arc<dyn Clock>,
+    /// The daemon's typed event bus: what a part of overlordd saw, published so the passes that weigh it run before
+    /// their round's own wait (`daemon::events`). The timer stays the backstop.
+    pub events: Arc<DaemonEvents>,
     pub rpc: Arc<dyn Backend>,
     /// The [`Links`](crate::node::link::Links) `rpc` routes through: the API's uplink route registers each node here.
     pub nodes: Arc<crate::node::link::Links>,
@@ -45,6 +49,7 @@ impl std::fmt::Debug for Runtime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Runtime")
             .field("clock", &self.clock)
+            .field("events", &self.events)
             .field("rpc", &self.rpc)
             .field("hooks", &self.hooks)
             .finish_non_exhaustive()

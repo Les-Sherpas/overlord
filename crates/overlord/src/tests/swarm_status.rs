@@ -247,6 +247,9 @@ async fn the_watchers_say_the_model_switch_and_interval_the_workspace_stored() {
 async fn the_live_merge_slots_are_listed_and_a_settled_one_is_not() {
     let f = Fixture::new(|db| {
         crate::store::stored::store_value(db, KEY, "merge.auto-merge", "yes", T0).unwrap();
+        // A slot is a ticket's work (`merge_slot` names it): each slug the loop below slots, unassigned.
+        let ticket =
+            "INSERT INTO subjects (workspace, slug, title, created_ts) VALUES (?1, ?2, '', ?3)";
         let slot = "INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, head_sha, state, ordered_ts, expires_ts, updated_ts)
                     VALUES (?1, ?2, 'o/r', ?3, 'main', ?4, 'Ann', ?5, ?6, ?7, ?8, ?7)";
         for (no, pr, slug, head, state, expires) in [
@@ -256,6 +259,9 @@ async fn the_live_merge_slots_are_listed_and_a_settled_one_is_not() {
             (4, None, "d", "", "ordered", None),
             (5, Some(5), "e", "abc", "cancelled", None),
         ] {
+            db.conn()
+                .execute(ticket, rusqlite::params![KEY, slug, T0])
+                .unwrap();
             db.conn()
                 .execute(
                     slot,
@@ -318,9 +324,15 @@ async fn the_live_merge_slots_are_listed_and_a_settled_one_is_not() {
 fn declared_train(retired: bool) -> Fixture {
     Fixture::new(move |db| {
         session(db, "Ann", Some("Ann"));
+        // A slot is a ticket's work (`merge_slot` names it): each slug the train below carries.
+        let ticket =
+            "INSERT INTO subjects (workspace, slug, title, created_ts) VALUES (?1, ?2, '', ?3)";
         let slot = "INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, head_sha, state, ordered_ts, updated_ts)
                     VALUES (?1, ?2, 'o/r', ?2, 'main', ?3, 'Bob', 'abc', 'ready', ?4, ?4)";
         for (no, slug) in [(1, "a"), (2, "b")] {
+            db.conn()
+                .execute(ticket, rusqlite::params![KEY, slug, T0])
+                .unwrap();
             db.conn()
                 .execute(slot, rusqlite::params![KEY, no, slug, T0])
                 .unwrap();

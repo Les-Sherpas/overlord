@@ -6,8 +6,9 @@
 //! [`settle`] parks every session placed on it ([`PlacedSessions::park_node`]) and sets each open ticket those sessions
 //! hold to wait on `node:<name>`, one more fact of the ticket's wait set (`swarm::waits`, the set `subject wait`
 //! declares): the Tasks page says it, and the waits pass tells the session once every fact of its set holds. Nothing
-//! moves on its own: the user chooses ([`OfflineChoice`], `overlord node choose`) wait (the default), move (session
-//! move, plan T9, not built yet: refused) or fail.
+//! moves on its own: the user chooses ([`OfflineChoice`], `overlord node choose`) wait (the default), move (refused
+//! while the node is away: a move reads the transcript off its holder, so the session moves with `overlord node move`
+//! once its node is back) or fail.
 //!
 //! Once the node is online again (linked, with a fresh `load`), its parked sessions resume where they stood: its
 //! outbox replays its frames after the central's last ack, and a session's events after the last `seq` the central took
@@ -58,7 +59,8 @@ impl ParkReason {
 pub enum OfflineChoice {
     /// Wait for its node to come back: the default.
     Wait,
-    /// Move it to another machine: session move (plan T9), not built yet, so refused.
+    /// Move it to another machine: refused while its node is away, as a move reads the transcript off the node
+    /// ([`super::r#move`]); `overlord node move` once it is back.
     Move,
     /// Give it up: it is no longer placed, its tickets' waits are dropped, and its child is stopped once its node is
     /// back.

@@ -315,7 +315,7 @@ pub fn slot_of_pr(db: &Db, key: &str, repo: &str, pr: i64) -> Result<Option<Slot
         .query_row(
             &format!(
                 "SELECT {COLUMNS} FROM merge_slot
-                 WHERE workspace=?1 AND lower(repo)=lower(?2) AND pr=?3
+                 WHERE workspace=?1 AND repo=lower(?2) AND pr=?3
                    AND state IN ('preparing','ready','called','expired')
                  ORDER BY slot_no LIMIT 1"
             ),
@@ -332,7 +332,7 @@ pub fn newest_slot_of_pr(db: &Db, key: &str, repo: &str, pr: i64) -> Result<Opti
         .query_row(
             &format!(
                 "SELECT {COLUMNS} FROM merge_slot
-                 WHERE workspace=?1 AND lower(repo)=lower(?2) AND pr=?3 ORDER BY slot_no DESC LIMIT 1"
+                 WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 ORDER BY slot_no DESC LIMIT 1"
             ),
             params![key, repo, pr],
             slot_row,
@@ -511,7 +511,12 @@ pub fn event(
             crate::store::history::append(db.conn(), key, &s.slug, &entry)?;
         }
         Ok(())
-    })
+    })?;
+    // A merge, a push, a call, a close, a ready: each moves what the `prs`, `reviewers`, `orchestrator`, `sweeper`
+    // and `tickets` passes compute, so they run now instead of at the round's own wait. The event a round writes
+    // while it runs is dropped there, not here (`daemon::events::publish`).
+    crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::SlotMoved);
+    Ok(())
 }
 
 /// How many events `kind` the slot's log holds.
@@ -703,7 +708,7 @@ pub struct NewVerdict<'a> {
 pub fn record_verdict(db: &Db, key: &str, v: &NewVerdict<'_>, now: f64) -> Result<Review, Error> {
     db.atomically(|| -> Result<(), Error> {
         db.conn().execute(
-            "INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, note, ts, severe) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            "INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, note, ts, severe) VALUES (?1,lower(?2),?3,?4,?5,?6,?7,?8,?9)",
             params![key, v.repo, v.pr, v.sha, v.reviewer, v.verdict.as_str(), v.note, now, v.severe],
         )?;
         let id = db.conn().last_insert_rowid();
@@ -746,7 +751,7 @@ pub fn verdict_on(
         .conn()
         .query_row(
             "SELECT sha, reviewer, verdict, note, ts, severe FROM merge_reviews
-             WHERE workspace=?1 AND lower(repo)=lower(?2) AND pr=?3 AND sha=?4
+             WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND sha=?4
              ORDER BY ts DESC, id DESC LIMIT 1",
             params![key, repo, pr, sha],
             |row| {
@@ -1049,9 +1054,9 @@ pub fn order(db: &Db, key: &str, o: &NewOrder<'_>, now: f64) -> Result<Slot, Err
             |r| r.get(0),
         )?;
         db.conn().execute(
-            "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha, state, areas, size,
+             "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha, state, areas, size,
                                      eta_minutes, depends, note, ordered_ts, updated_ts, phase_ts, default_base)
-             VALUES (?1,?2,?3,?4,?5,?6,NULL,'','ordered',?7,?8,?9,?10,?11,?12,?12,?12,?13)",
+             VALUES (?1,?2,lower(?3),?4,?5,?6,NULL,'','ordered',?7,?8,?9,?10,?11,?12,?12,?12,?13)",
             params![
                 key,
                 next,
@@ -1573,17 +1578,49 @@ pub fn approve(db: &Db, key: &str, slot_no: i64, now: f64) -> Result<Slot, Error
     })
 }
 
+/// What holds a ready slot's call by policy rather than by stall: the states the supervisor's stuck rule must not
+/// count. `no` holds every slot, `ask` holds one until the user approved its head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallHeld {
+    /// `merge.auto-merge` is `no`: no slot is called until the user sets it to `yes` or `ask`.
+    AutoMergeOff,
+    /// `merge.auto-merge` is `ask` and the user has not approved this head's call.
+    AwaitingApproval,
+}
+
+/// What `merge.auto-merge` holds of a call of `s`, if anything: `no` for any slot, `ask` until the user approved this
+/// head. The one place the policy is decided: [`auto_merge_allows`] refuses on it, and the supervisor's stuck rule
+/// reads it (`ready_held_by_policy`), so the two can never disagree.
+pub fn call_held_by_policy(db: &Db, key: &str, s: &Slot) -> Result<Option<CallHeld>, Error> {
+    Ok(match auto_merge(db, key)? {
+        AutoMerge::Yes => None,
+        AutoMerge::No => Some(CallHeld::AutoMergeOff),
+        AutoMerge::Ask if approved(db, key, s)? => None,
+        AutoMerge::Ask => Some(CallHeld::AwaitingApproval),
+    })
+}
+
+/// Whether the ready slot `slot_no` cannot be called by policy, so it is held by design and never a stall: `no` holds
+/// any ready slot, `ask` holds one until the user approved its head. False for a slot that is not ready (a call is
+/// made or gone: [`call`] decides) or one this workspace no longer holds. The supervisor's stuck rule reads this, and
+/// [`call_in`] refuses on the same [`call_held_by_policy`].
+pub fn ready_held_by_policy(db: &Db, key: &str, slot_no: i64) -> Result<bool, Error> {
+    let Some(s) = slot_of_no(db, key, slot_no)? else {
+        return Ok(false);
+    };
+    Ok(s.state == SlotState::Ready && call_held_by_policy(db, key, &s)?.is_some())
+}
+
 /// `merge.auto-merge` lets the orchestrator call this slot: `yes` always, `ask` once the user approved it; `no` never.
 /// The refusal names the option and what the user does.
 fn auto_merge_allows(db: &Db, key: &str, s: &Slot) -> Result<(), Error> {
-    match auto_merge(db, key)? {
-        AutoMerge::Yes => Ok(()),
-        AutoMerge::No => Err(Error::refused(format!(
+    match call_held_by_policy(db, key, s)? {
+        None => Ok(()),
+        Some(CallHeld::AutoMergeOff) => Err(Error::refused(format!(
             "merge.auto-merge is no: slot {} waits for the user, who sets it to yes or ask",
             s.label()
         ))),
-        AutoMerge::Ask if approved(db, key, s)? => Ok(()),
-        AutoMerge::Ask => Err(Error::refused(format!(
+        Some(CallHeld::AwaitingApproval) => Err(Error::refused(format!(
             "merge.auto-merge is ask: slot {} is called once the user approved it; message the main session a \
              `QUESTION:` naming {}, its base {} and {}, and call it when told it was approved",
             s.label(),
@@ -1642,7 +1679,7 @@ pub fn low_risk_head(db: &Db, key: &str, s: &Slot) -> Result<bool, Error> {
 fn base_disjoint(db: &Db, key: &str, s: &Slot, depends: bool) -> Result<(), Error> {
     let others = slots_where(
         db,
-        "workspace=?1 AND lower(repo)=lower(?2) AND base=?3 AND state='called' AND slot_no<>?4",
+        "workspace=?1 AND repo=lower(?2) AND base=?3 AND state='called' AND slot_no<>?4",
         &[&key, &s.repo, &s.base, &s.slot_no],
     )?;
     let Some(first) = others.first() else {

@@ -5,6 +5,7 @@
 //! frames. No socket, no process.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use overlord_core::Error;
@@ -19,6 +20,7 @@ use overlord_node_proto::{
 use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
 use crate::node::link::Links;
+use crate::node::transfer::{Sends, Transfers};
 use crate::node::uplink::{Dial, Probe, Uplink, UplinkConfig, UplinkSender};
 use crate::node::wire::Wire;
 use crate::rpc::backend::{Backend, BoxFuture};
@@ -42,19 +44,21 @@ impl Dial for ToCentral {
     }
 }
 
-/// What a fake node says of itself in its `hello`: the levels the central reads before it sends it a session or an
-/// approval ask.
+/// What a fake node says of itself in its `hello`: the levels the central reads before it sends it a session, an
+/// approval ask, or a transcript.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FakeCaps {
     pub session_layer: u32,
     pub ask_approval: u32,
+    pub session_move: u32,
 }
 
 impl FakeCaps {
-    /// A node of this release: it takes a session's layer and a session's approval ask.
+    /// A node of this release: it takes a session's layer, a session's approval ask, and a transcript.
     pub const FULL: FakeCaps = FakeCaps {
         session_layer: 1,
         ask_approval: 1,
+        session_move: 2,
     };
 }
 
@@ -73,6 +77,7 @@ impl Probe for NodeProbe {
                 nodes: 1,
                 session_layer: self.caps.session_layer,
                 ask_approval: self.caps.ask_approval,
+                session_move: self.caps.session_move,
             },
             host: HostFacts {
                 os: "macos".to_owned(),
@@ -117,16 +122,39 @@ async fn report(
         .unwrap();
 }
 
-/// The fake node: each frame of the central's played on `host`, the node's home `/node/home`. An `ask_approval` is
-/// recorded in `asks` and answers nothing: a real node mints a request and sends its own `approval` frame, which is
-/// `node::approval`'s own business.
-async fn play(mut uplink: Uplink, host: FakeHost, asks: Arc<Mutex<Vec<AskApprovalBody>>>) {
+/// The fake node's transfer answers, sent up its uplink.
+#[derive(Debug)]
+struct UplinkSends(UplinkSender);
+
+impl Sends for UplinkSends {
+    fn send(&self, body: Body) -> Result<(), Error> {
+        self.0
+            .send(body)
+            .map(|_| ())
+            .map_err(|full| Error::internal(full.to_string()))
+    }
+}
+
+/// The fake node: each frame of the central's played on `host`, the node's home `/node/home`, its sessions root
+/// `sessions`. An `ask_approval` is recorded in `asks` and answers nothing: a real node mints a request and sends its
+/// own `approval` frame, which is `node::approval`'s own business.
+async fn play(
+    mut uplink: Uplink,
+    host: FakeHost,
+    asks: Arc<Mutex<Vec<AskApprovalBody>>>,
+    sessions: PathBuf,
+) {
+    let sends = UplinkSends(uplink.sender());
+    let transfers = Transfers::new();
     let sender = uplink.sender();
     let mut seqs = BTreeMap::new();
     while let Some(frame) = uplink.recv().await {
         match frame.body {
             Body::AskApproval(ask) => {
                 asks.lock().unwrap().push(ask);
+            }
+            Body::Session(body) => {
+                transfers.take(&sessions, &sends, body);
             }
             Body::Spawn(spawn) => {
                 let session = spawn.spec.session.clone();
@@ -187,6 +215,8 @@ pub struct FakeNode {
     pub sender: UplinkSender,
     /// Every approval ask the central sent it, in order.
     pub asks: Arc<Mutex<Vec<AskApprovalBody>>>,
+    /// The node's omp sessions root, where a transcript moved to it lands.
+    pub sessions: tempfile::TempDir,
     pub task: tokio::task::JoinHandle<()>,
 }
 
@@ -205,7 +235,7 @@ pub async fn until(mut ready: impl FnMut() -> bool) {
 /// Enroll `name` in the central's registry `db` and link it to a [`Links`] of its own, reporting `tools` and
 /// [`FakeCaps::FULL`]; returns once it is online.
 pub async fn link_fake_node(db: Arc<Mutex<Db>>, name: &str, tools: &[&str]) -> FakeNode {
-    link_fake_node_with(db, name, tools, 1).await
+    link_fake_node_with(db, name, tools, 1, 2).await
 }
 
 /// [`link_fake_node`] for a node whose `hello` says `session_layer` and takes an approval ask.
@@ -214,8 +244,9 @@ pub async fn link_fake_node_with(
     name: &str,
     tools: &[&str],
     session_layer: u32,
+    session_move: u32,
 ) -> FakeNode {
-    link_fake_node_on(
+    link_fake_node_to(
         Links::on_testdb(Arc::new(FakeClock::new(1_000.0))),
         db,
         name,
@@ -223,9 +254,22 @@ pub async fn link_fake_node_with(
         FakeCaps {
             session_layer,
             ask_approval: 1,
+            session_move,
         },
     )
     .await
+}
+
+/// [`link_fake_node`] into `links`, the central's own (the one its API and its session host share), which another
+/// fake node may share; its `hello` says `caps`. Returns once it is online.
+pub async fn link_fake_node_to(
+    links: Arc<Links>,
+    db: Arc<Mutex<Db>>,
+    name: &str,
+    tools: &[&str],
+    caps: FakeCaps,
+) -> FakeNode {
+    link_fake_node_on(links, db, name, tools, caps).await
 }
 
 /// [`link_fake_node`] into `links`, the central's own (the one its API and its session host share), with the levels
@@ -268,10 +312,12 @@ pub async fn link_fake_node_on(
     let rpc = Arc::new(Mutex::new(FakeRpc::new()));
     let sender = uplink.sender();
     let asks = Arc::new(Mutex::new(Vec::new()));
+    let sessions = tempfile::tempdir().unwrap();
     let task = tokio::spawn(play(
         uplink,
         FakeHost::of(Arc::clone(&rpc)),
         Arc::clone(&asks),
+        sessions.path().to_owned(),
     ));
     let online = Arc::clone(&links);
     until(|| online.node_named(name).is_some_and(|n| n.online)).await;
@@ -280,6 +326,7 @@ pub async fn link_fake_node_on(
         rpc,
         sender,
         asks,
+        sessions,
         task,
     }
 }

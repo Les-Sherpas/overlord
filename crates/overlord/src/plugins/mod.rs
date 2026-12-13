@@ -23,6 +23,7 @@ pub mod storage;
 pub mod transcript;
 
 use frame::PluginGrant;
+use overlord_core::Env;
 
 use crate::lavish::capability::Capabilities;
 
@@ -42,4 +43,15 @@ pub struct Plugins {
     pub listed: api::ListCache,
     /// `github.graphql`'s per-plugin rate bucket and HTTP client.
     pub github: github::GithubReads,
+}
+
+impl Plugins {
+    /// The capabilities of a daemon started with `env`: both the lavish and the plugin-frame links open for
+    /// `lavish.capability-ttl-seconds` (`overlordd.json`), so the two agree.
+    pub fn of_env(env: &Env) -> Plugins {
+        Plugins {
+            capabilities: Capabilities::of_env(env),
+            ..Plugins::default()
+        }
+    }
 }

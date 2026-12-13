@@ -34,8 +34,21 @@ pub const CLI_PROTOCOL: u32 = 1;
 /// The header carrying [`CLI_PROTOCOL`].
 pub const CLI_HEADER: &str = "x-overlord-cli";
 
-/// How long a verb may run on overlordd (`dispatch`, `wait-joined` hold the request).
-const VERB_TIMEOUT: Duration = Duration::from_secs(3600);
+/// How long a verb may run on overlordd (`dispatch`, `wait-joined` hold the request), from
+/// `client.verb-timeout-seconds` (`overlordd.json`): a verb has to read one setting, and the bare CLI holds no
+/// workspace to read a stored one from.
+pub(crate) fn verb_timeout(env: &Env) -> Duration {
+    let default = crate::config::daemon::VERB_TIMEOUT_DEFAULT;
+    let seconds =
+        crate::config::daemon::daemon_number(env, crate::config::daemon::VERB_TIMEOUT, default)
+            .unwrap_or(default);
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_sign_loss,
+        reason = "a whole number of seconds, refused below 1 when it is set"
+    )]
+    Duration::from_secs(seconds.max(1) as u64)
+}
 
 /// Where the client reaches overlordd, and the token it proves itself with.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,7 +166,7 @@ pub fn run(
     let ran = endpoint(env).and_then(|endpoint| {
         let cwd = std::env::current_dir()?;
         let body = request(&shown, &parsed, argv, exec.as_ref(), &cwd, stdin)?;
-        call(&endpoint, &body, env, VERB_TIMEOUT)
+        call(&endpoint, &body, env, verb_timeout(env))
     });
     match ran {
         Ok(ran) => {

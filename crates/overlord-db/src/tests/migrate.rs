@@ -1352,7 +1352,7 @@ fn step_29_turns_the_queue_rows_in_flight_into_requested_tickets() {
     c.execute_batch(
         "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
          INSERT INTO sessions (workspace, name, profile, created_ts) VALUES ('/w', 'Ann', 'worker', 0);
-         INSERT INTO subjects (workspace, slug, session, created_ts) VALUES ('/w', 'tickets', 'Ann', 0);
+         INSERT INTO subjects (workspace, slug, session, created_ts) VALUES ('/w', 'tickets', 'Ann', 0), ('/w', 'orphan', NULL, 0);
          INSERT INTO merge_queue (workspace, repo, base, pr, slug, head_sha, pos, phase, enqueued_ts, updated_ts, reviewer)
            VALUES ('/w', 'o/r', 'main', 1, 'tickets', 'aaa', 0, 'ci', 10, 20, 'Rev'),
                   ('/w', 'o/r', 'main', 2, 'orphan', 'bbb', 1, 'queued', 11, 21, NULL),
@@ -1659,9 +1659,14 @@ fn step_32_reserves_the_names_mail_and_sessions_already_hold() {
         .unwrap();
     assert_eq!(names.len(), 3);
     assert!(names.contains(&"Bea".to_owned()) && names.contains(&"Cid".to_owned()));
+    // `session_names` is BINARY (step 102): the row is `Ann` as the session wrote it, and `ANN` is not a row.
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM session_names WHERE name = 'Ann'"),
+        1
+    );
     assert_eq!(
         count(&c, "SELECT count(*) FROM session_names WHERE name = 'ANN'"),
-        1
+        0
     );
 }
 
@@ -1931,6 +1936,47 @@ fn step_39_cuts_leaked_call_markup_from_stored_states() {
     MIGRATIONS[38](&c).unwrap();
     assert_eq!(stored(history, "dirty"), before);
     assert_eq!(stored(watchers, "clean").len(), 1);
+}
+
+/// Step 101: the daily retention pass's three indexes (`overlord::retention`) are added to a db at the schema just
+/// before it, and every table, index and row it held is left as it was.
+#[test]
+fn step_101_adds_the_retention_indexes_and_leaves_the_rest_of_the_schema_and_its_rows() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..100]).unwrap();
+    assert_eq!(version(&c), 100);
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO web_audit (ts, verb, outcome) VALUES (1, 'read', 'ok');",
+    )
+    .unwrap();
+    let before = master(&c);
+    let rows = count(&c, "SELECT count(*) FROM web_audit");
+    migrate(&c, &MIGRATIONS[..101]).unwrap();
+    assert_eq!(version(&c), 101);
+    let after = master(&c);
+    let mut added: Vec<&str> = after
+        .iter()
+        .filter(|row| !before.contains(row))
+        .map(|(_, name, _)| name.as_str())
+        .collect();
+    added.sort_unstable();
+    assert_eq!(
+        added,
+        [
+            "memory_docs_by_source_ts",
+            "watcher_history_ts",
+            "web_audit_ts"
+        ]
+    );
+    assert!(
+        before.iter().all(|row| after.contains(row)),
+        "an existing table or index changed"
+    );
+    assert_eq!(count(&c, "SELECT count(*) FROM web_audit"), rows);
+    // A second run on the db it built is a no-op and inserts nothing.
+    migrate(&c, &MIGRATIONS[..101]).unwrap();
+    assert_eq!(count(&c, "SELECT count(*) FROM web_audit"), 1);
 }
 
 /// Step 44: the contract with Vigie adds `vigie_inbox`, `vigie_outbox` and the outbox's index to a db at the schema
@@ -2259,7 +2305,9 @@ fn step_55_turns_every_merge_ticket_into_a_slot_numbered_per_workspace_by_age() 
            ('/w', 'o/r', 1, 7, 1, 'h7', 25, NULL, NULL, NULL, NULL),
            ('/w', 'o/r', 1, 9, 2, 'h9', 25, NULL, NULL, NULL, NULL),
            ('/w', 'o/r', 1, 2, 3, 'h2', 25, 41, 'merged', 'landed2', 41);
-         INSERT INTO subjects (workspace, slug, created_ts) VALUES ('/w', 'nine', 0), ('/w', 'four', 0);
+         INSERT INTO subjects (workspace, slug, created_ts) VALUES
+           ('/w', 'nine', 0), ('/w', 'four', 0), ('/w', 'seven', 0), ('/w', 'two', 0), ('/w', 'eight', 0),
+           ('/w', 'five', 0), ('/w', 'six', 0), ('/w', 'three', 0), ('/v', 'one', 0);
          INSERT INTO ticket_prs (workspace, slug, repo, pr, state, head_ref, how, seen_ts) VALUES
            ('/w', 'nine', 'o/r', 9, 'open', 'nine', 'merge-ticket', 1),
            ('/w', 'four', 'o/r', 4, 'open', 'four', 'branch', 1);",
@@ -3357,20 +3405,22 @@ fn step_84_moves_the_omp_archive_off_the_reused_name_merges_casing_duplicates_an
         ),
         ["2 h1 pass", "6 h5 fail"]
     );
+    // Step 100 lowercases every slug after this one (step 84 lowercases `task_links` alone), so the `merge_slot` and
+    // `merge_reviews` spellings step 84 wrote read lowercased here.
     assert_eq!(
         rows("SELECT slot_no || ' ' || repo FROM merge_slot ORDER BY slot_no"),
         [
-            "1 Les-Sherpas/oh-my-pi-archive",
-            "2 Les-Sherpas/oh-my-pi-archive",
-            "3 Les-Sherpas/oh-my-pi",
-            "4 O/R",
-            "5 Les-Sherpas/oh-my-pi-archive",
-            "6 Les-Sherpas/oh-my-pi"
+            "1 les-sherpas/oh-my-pi-archive",
+            "2 les-sherpas/oh-my-pi-archive",
+            "3 les-sherpas/oh-my-pi",
+            "4 o/r",
+            "5 les-sherpas/oh-my-pi-archive",
+            "6 les-sherpas/oh-my-pi"
         ]
     );
     assert_eq!(
         rows("SELECT repo || '#' || pr FROM merge_reviews ORDER BY pr"),
-        ["Les-Sherpas/oh-my-pi#3", "Les-Sherpas/oh-my-pi-archive#40"]
+        ["les-sherpas/oh-my-pi#3", "les-sherpas/oh-my-pi-archive#40"]
     );
     assert_eq!(
         count(
@@ -3499,7 +3549,8 @@ fn step_86_renames_the_loup_principal_to_user_and_keeps_a_renamed_passkey_s_user
         rows("SELECT by || ' ' || body FROM facts ORDER BY key"),
         [
             "user {\"id\":1,\"by\":\"user\"}",
-            "overlordd not json",
+            // A body that is not JSON reads as no body at all: step 102's `CHECK (json_valid(body))` repairs it.
+            "overlordd {}",
             "overlordd {\"id\":1,\"row\":{\"id\":1,\"by\":\"user\"}}"
         ]
     );
@@ -4204,5 +4255,452 @@ fn step_98_indexes_the_subject_fk_and_clears_incidents_of_gone_sessions() {
         )
         .unwrap(),
         0
+    );
+}
+
+/// Step 100: `repo` is stored lowercased in every table that keys a GitHub repository; every table whose UNIQUE or
+/// PRIMARY KEY names `repo` keeps one row per lowercased key first, so two spellings of one repository — which no
+/// constraint forbids until both are lowercased — do not fail the step. `subjects.repo` and `footprint_repos.repo`
+/// hold directories on disk, not slugs, and keep their case.
+#[test]
+fn step_100_lowercases_every_repository_slug_and_merges_the_two_spellings_each_key_forbids() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..98]).unwrap();
+    // Two spellings of one repository under each UNIQUE/PRIMARY KEY that names `repo`, and two under the tables with
+    // no such key: the first must come out as one row, the second as two (lowercased).
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         -- Directories, not slugs: their case is the filesystem's.
+         INSERT INTO subjects (workspace, slug, repo, created_ts) VALUES ('/w', 't', '/Perso/Overlord', 0);
+         INSERT INTO footprint_repos (repo) VALUES ('/Perso/Overlord');
+         -- `merge_slot_pr` UNIQUE (workspace, repo, pr) over the covered states.
+         INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, state, ordered_ts, updated_ts)
+           VALUES ('/w', 1, 'Acme/One', 'main', 't', 'Ann', 1, 'ready', 0, 0),
+                  ('/w', 2, 'acme/one', 'main', 't', 'Ann', 1, 'ready', 5, 5),
+                  ('/w', 3, 'Acme/Two', 'main', 't', 'Ann', 2, 'ready', 0, 0);
+         -- `merge_train_pr` UNIQUE (workspace, repo, train_pr) ...
+         INSERT INTO merge_train (workspace, repo, base, driver, state, train_pr, created_ts, updated_ts)
+           VALUES ('/w', 'Acme/Three', 'main', '', 'live', 7, 0, 0),
+                  ('/w', 'acme/three', 'main', '', 'live', 7, 5, 5);
+         -- ... and `merge_train_driver` UNIQUE (workspace, repo, base, driver) while assembling.
+         INSERT INTO merge_train (workspace, repo, base, driver, state, created_ts, updated_ts)
+           VALUES ('/w', 'Acme/Four', 'main', 'Bob', 'assembling', 0, 0),
+                  ('/w', 'acme/four', 'main', 'Bob', 'assembling', 5, 5);
+         -- `task_links_pr` UNIQUE (workspace, repo, pr).
+         INSERT INTO task_links (workspace, slug, repo, base, branch, pr, state, how, seen_ts)
+           VALUES ('/w', 't', 'Acme/Five', 'main', 'b', 3, 'open', 'branch', 0),
+                  ('/w', 't', 'acme/five', 'main', 'b', 3, 'open', 'branch', 5);
+         -- `admin_merge_grant` PRIMARY KEY (workspace, repo, pr, session), a `WITHOUT ROWID` table.
+         INSERT INTO admin_merge_grant (workspace, repo, pr, session, level, granted_by, granted_ts)
+           VALUES ('/w', 'Acme/Six', 1, 'Ann', 'ask-once', 'Lead', 10),
+                  ('/w', 'acme/six', 1, 'Ann', 'ask-once', 'Lead', 20);
+         -- `protected_push_grant` PRIMARY KEY (workspace, repo, branch, session).
+         INSERT INTO protected_push_grant (workspace, repo, branch, session, level, granted_by, granted_ts)
+           VALUES ('/w', 'Acme/Seven', 'main', 'Ann', 'ask-once', 'Lead', 10),
+                  ('/w', 'acme/seven', 'main', 'Ann', 'ask-once', 'Lead', 20);
+         -- `merge_head_facts` PRIMARY KEY (workspace, repo, pr, sha).
+         INSERT INTO merge_head_facts (workspace, repo, pr, sha, patch_id, files, changed_lines, ts) VALUES
+           ('/w', 'Acme/Eight', 1, 'h', 'old', '[]', 1, 10),
+           ('/w', 'acme/eight', 1, 'h', 'new', '[]', 2, 20);
+         -- No key names `repo`: both spellings stay as two rows, only lowercased.
+         INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, ts)
+           VALUES ('/w', 'Acme/Nine', 1, 'h', 'Rev', 'approved', 0),
+                  ('/w', 'acme/nine', 2, 'h', 'Rev', 'approved', 0);
+         INSERT INTO review_requests
+           (workspace, kind, slug, repo, pr, sha, author, pinned, seq, state, subject, body, created_ts)
+           VALUES ('/w', 'merge', 't', 'Acme/Ten', 1, 'h', 'Ann', '', 1, 'waiting', 's', 'b', 0),
+                  ('/w', 'merge', 't', 'acme/ten', 2, 'h', 'Ann', '', 2, 'waiting', 's', 'b', 0);
+         INSERT INTO merge_train_member (workspace, repo, train_id, slot_no, pos, head_sha, added_ts)
+           VALUES ('/w', 'Acme/Eleven', 1, 1, 1, 'h', 0), ('/w', 'acme/eleven', 1, 2, 2, 'h', 0);
+         INSERT INTO admin_merge_event (workspace, repo, pr, session, kind, detail, ts)
+           VALUES ('/w', 'Acme/Twelve', 1, 'Ann', 'granted', '', 0),
+                  ('/w', 'acme/twelve', 2, 'Ann', 'granted', '', 0);
+         INSERT INTO protected_push_event (workspace, repo, branch, session, kind, detail, ts)
+           VALUES ('/w', 'Acme/Thirteen', 'main', 'Ann', 'granted', '', 0),
+                  ('/w', 'acme/thirteen', 'main', 'Ann', 'granted', '', 0);",
+    )
+    .unwrap();
+    // The step does not fail on the pre-existing collisions; it merges each pair and lowercases the rest.
+    migrate(&c, MIGRATIONS).unwrap();
+
+    // The tables a repo-keyed key forbids a second row in: two spellings came out as one, under the lowercase spelling.
+    for (table, rows) in [
+        ("merge_slot", 2),
+        ("merge_train", 2),
+        ("task_links", 1),
+        ("admin_merge_grant", 1),
+        ("protected_push_grant", 1),
+        ("merge_head_facts", 1),
+        ("merge_reviews", 2),
+        ("review_requests", 2),
+        ("merge_train_member", 2),
+        ("admin_merge_event", 2),
+        ("protected_push_event", 2),
+    ] {
+        assert_eq!(
+            count(
+                &c,
+                &format!("SELECT COUNT(*) FROM {table} WHERE repo <> lower(repo)")
+            ),
+            0,
+            "{table} still holds a mixed-case slug"
+        );
+        assert_eq!(
+            count(&c, &format!("SELECT COUNT(*) FROM {table}")),
+            rows,
+            "{table}: the step kept the wrong number of rows"
+        );
+    }
+
+    // The kept row of each merged pair is the newer one, deterministically.
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM merge_slot WHERE repo = 'acme/one' AND pr = 1"
+        ),
+        1,
+        "merge_slot_pr's pair is one row"
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM merge_train WHERE repo = 'acme/three' AND train_pr = 7"
+        ),
+        1,
+        "merge_train_pr's pair is one row"
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM merge_train WHERE repo = 'acme/four' AND driver = 'Bob' AND state = 'assembling'"
+        ),
+        1,
+        "merge_train_driver's pair is one row"
+    );
+    // The `WITHOUT ROWID` grants have no rowid: the newest `granted_ts` is the row kept.
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM admin_merge_grant WHERE repo = 'acme/six'"
+        ),
+        1,
+        "admin_merge_grant keeps its newest row"
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM protected_push_grant WHERE repo = 'acme/seven'"
+        ),
+        1,
+        "protected_push_grant keeps its newest row"
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM merge_head_facts WHERE repo = 'acme/eight' AND patch_id = 'new'"
+        ),
+        1,
+        "merge_head_facts keeps its newest row"
+    );
+
+    // A directory is not a slug: its case is the filesystem's.
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM subjects WHERE repo = '/Perso/Overlord'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM footprint_repos WHERE repo = '/Perso/Overlord'"
+        ),
+        1
+    );
+
+    // The two indexes the reads needed.
+    for index in ["merge_event_slot", "sessions_live_instance"] {
+        assert_eq!(
+            count(
+                &c,
+                &format!(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='{index}'"
+                )
+            ),
+            1,
+            "{index} is missing"
+        );
+    }
+}
+
+/// Step 102 (`overlord-db-deep-review`): the constraints the code relied on and the schema did not state, each one
+/// with the row it would have let through repaired by the step itself.
+#[test]
+fn step_102_states_the_constraints_the_code_relies_on_and_repairs_the_rows_that_violated_them() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..94]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         -- F23: a main row with no profile, which the old CHECK accepted (it evaluated to NULL).
+         INSERT INTO sessions (workspace, name, main, profile, created_ts) VALUES ('/w', 'Lead', 1, NULL, 0);
+         INSERT INTO sessions (workspace, name, profile, created_ts) VALUES ('/w', 'Ann', 'worker', 0);
+         INSERT INTO subjects (workspace, slug, session, created_ts) VALUES ('/w', 'kept', 'Ann', 0);
+         -- F24: a child of a ticket no longer held (a deleted ticket's slug is free again).
+         INSERT INTO subject_notes (workspace, slug, session, text, ts) VALUES ('/w', 'gone', 'Ann', 'x', 1);
+         INSERT INTO subject_notes (workspace, slug, session, text, ts) VALUES ('/w', 'kept', 'Ann', 'kept note', 1);
+         INSERT INTO subject_alerts (workspace, slug, kind, since_ts, detail, opened_ts) VALUES ('/w', 'gone', 'stall', 1, '', 1);
+         INSERT INTO idle_watches (workspace, session, slug) VALUES ('/w', 'Ann', 'gone');
+         INSERT INTO waits (workspace, slug, session, kind, declared_ts) VALUES ('/w', 'gone', 'Ann', 'main', 1);
+         INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts) VALUES ('/w', 'gone', 'o/r', 1, 'open', 'branch', 1);
+         INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, state, ordered_ts, updated_ts)
+           VALUES ('/w', 1, 'o/r', 'main', 'gone', 'Ann', 'merged', 1, 1);
+         INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, state, ordered_ts, updated_ts)
+           VALUES ('/w', 2, 'o/r', 'main', 'kept', 'Ann', 'ordered', 1, 1);
+         -- F25: a fact whose body is not JSON, which failed the whole fold and replay.
+         INSERT INTO facts (workspace, subject, kind, key, observed_ts, by, body)
+           VALUES ('', '', 'upgrade.requested', 'a', 1, 'user', 'not json');
+         -- F26: a dead letter whose job id is the text of one.
+         INSERT INTO jobs_dead (job_id, type, payload, enqueued, dead, error)
+           VALUES ('4459', 'x', '{}', 1, 2, 'boom'), ('abc', 'y', '{}', 1, 2, 'boom');
+         -- F27: a reserved name in another case than the session that carries it.
+         INSERT INTO session_names (name) VALUES ('ANN');
+         -- F28: a stored fire time for a cron that is gone, and one for a cron that exists.
+         INSERT INTO crons (workspace, name, schedule, action, created_ts, updated_ts)
+           VALUES ('/w', 'scan', '0 * * * *', 'backup.run', 0, 0);
+         INSERT INTO cron_schedule (job_id, schedule, next_run) VALUES ('/w#scan', '0 * * * *', 100), ('/w#gone', '0 * * * *', 100);
+         INSERT INTO cron_changes (job_id) VALUES ('/w#scan');
+         -- F13: a watcher's session column holds a session file path.
+         INSERT INTO watchers (workspace, slug, session, updated_ts) VALUES ('/w', 'kept', '/state/ann.jsonl', 1);",
+    )
+    .unwrap();
+    assert_eq!(count(&c, "SELECT count(*) FROM merge_slot"), 2);
+
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(version(&c), SCHEMA_VERSION);
+
+    // F23: the row was repaired, not deleted, and the hole is closed.
+    assert!(
+        master(&c)
+            .into_iter()
+            .find(|(_, name, _)| name == "sessions")
+            .and_then(|(_, _, sql)| sql)
+            .is_some_and(|sql| sql.contains("CHECK (main = 0 OR profile IS 'lead')")),
+        "the sessions CHECK is not null-safe"
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM sessions WHERE name = 'Lead' AND main = 1 AND profile = 'lead'"
+        ),
+        1
+    );
+    assert!(
+        c.execute(
+            "INSERT INTO sessions (workspace, name, main, created_ts) VALUES ('/w', 'Other', 1, 0)",
+            [],
+        )
+        .is_err(),
+        "a main session with no profile"
+    );
+
+    // F24: the rows of the deleted ticket went, the kept one's stayed, and the constraint holds.
+    for table in [
+        "subject_notes",
+        "subject_alerts",
+        "idle_watches",
+        "waits",
+        "task_links",
+        "merge_slot",
+    ] {
+        assert_eq!(
+            count(
+                &c,
+                &format!("SELECT count(*) FROM {table} WHERE slug = 'gone'")
+            ),
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM subject_notes WHERE slug = 'kept'"),
+        1
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM merge_slot WHERE slug = 'kept'"),
+        1
+    );
+    for refused in [
+        "INSERT INTO subject_notes (workspace, slug, session, text, ts) VALUES ('/w', 'gone', 'Ann', 'x', 1)",
+        "INSERT INTO subject_alerts (workspace, slug, kind, since_ts, detail, opened_ts) VALUES ('/w', 'gone', 'stall', 1, '', 1)",
+        "INSERT INTO idle_watches (workspace, session, slug) VALUES ('/w', 'Ann', 'gone')",
+        "INSERT INTO waits (workspace, slug, session, kind, declared_ts) VALUES ('/w', 'gone', 'Ann', 'main', 1)",
+        "INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts) VALUES ('/w', 'gone', 'o/r', 1, 'open', 'branch', 1)",
+        "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, state, ordered_ts, updated_ts)
+           VALUES ('/w', 3, 'o/r', 'main', 'gone', 'Ann', 'ordered', 1, 1)",
+    ] {
+        assert!(c.execute(refused, []).is_err(), "{refused}");
+    }
+    // A deleted ticket takes them with it, when the pragma is on.
+    c.execute(
+        "DELETE FROM subjects WHERE workspace = '/w' AND slug = 'kept'",
+        [],
+    )
+    .unwrap();
+    for table in [
+        "subject_notes",
+        "subject_alerts",
+        "idle_watches",
+        "waits",
+        "task_links",
+        "merge_slot",
+    ] {
+        assert_eq!(
+            count(&c, &format!("SELECT count(*) FROM {table}")),
+            0,
+            "{table} after its ticket went"
+        );
+    }
+
+    // F25: the unreadable body was replaced by an empty one, and a body that is not JSON is refused.
+    assert_eq!(rows_of(&c, "SELECT body FROM facts"), ["{}"]);
+    assert!(
+        c.execute(
+            "INSERT INTO facts (workspace, subject, kind, key, observed_ts, by, body)
+             VALUES ('', '', 'upgrade.requested', 'b', 1, 'user', 'not json')",
+            [],
+        )
+        .is_err(),
+        "a fact body that is not JSON"
+    );
+
+    // F26: the integer-shaped id kept its number as an integer, the other one is no id at all, and a text id is refused.
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT COALESCE(CAST(job_id AS TEXT), '-') FROM jobs_dead ORDER BY id"
+        ),
+        ["4459", "-"]
+    );
+    assert!(
+        c.execute(
+            "INSERT INTO jobs_dead (job_id, type, payload, enqueued, dead, error) VALUES ('abc', 'z', '{}', 1, 2, 'boom')",
+            [],
+        )
+        .is_err(),
+        "a dead letter's job id that is not an integer"
+    );
+
+    // F27: the reserved name is stored as it is written, and one name is one row.
+    assert_eq!(rows_of(&c, "SELECT name FROM session_names"), ["ANN"]);
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM session_names WHERE name = 'ann'"),
+        0
+    );
+    assert!(
+        c.execute("INSERT INTO session_names (name) VALUES ('ANN')", [])
+            .is_err(),
+        "a name reserved twice"
+    );
+
+    // F28: the fire time is keyed by the cron's own parts, and one for a cron that is gone is refused.
+    assert_eq!(
+        rows_of(&c, "SELECT workspace || '#' || name FROM cron_schedule"),
+        ["/w#scan"]
+    );
+    assert_eq!(
+        rows_of(&c, "SELECT workspace || '#' || name FROM cron_changes"),
+        ["/w#scan"]
+    );
+    assert!(
+        c.execute(
+            "INSERT INTO cron_schedule (workspace, name, schedule) VALUES ('/w', 'gone', '0 * * * *')",
+            [],
+        )
+        .is_err(),
+        "a fire time for a cron that does not exist"
+    );
+
+    // F13: the watcher's column is the session file it holds.
+    assert_eq!(
+        rows_of(&c, "SELECT session_file FROM watchers"),
+        ["/state/ann.jsonl"]
+    );
+    assert!(
+        c.execute("SELECT session FROM watchers", []).is_err(),
+        "the old column name"
+    );
+
+    // Every constraint the step added holds on the db it built.
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM pragma_foreign_key_check"),
+        0
+    );
+}
+
+/// One column of every row of `sql`, as text.
+fn rows_of(conn: &Connection, sql: &str) -> Vec<String> {
+    conn.prepare(sql)
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// Step 102 on a db that held nothing: every table the step rebuilds exists, with the same columns in the same order
+/// as on a db that held rows (`testdb` is that db, and `a_db_open_builds_on_disk_what_testdb_copies` compares the two
+/// schemas), and the step runs twice without changing anything.
+#[test]
+fn step_102_rebuilds_every_table_on_an_empty_db_too_and_a_second_run_changes_nothing() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..94]).unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(version(&c), SCHEMA_VERSION);
+    let once = master(&c);
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(master(&c), once);
+    for (table, columns) in [
+        (
+            "sessions",
+            "workspace name profile main instance pane home brief model session_file created_ts joined_ts \
+             last_activity_ts retired_ts gone_ts idle_ts scan_start_ts scan_end_ts node",
+        ),
+        ("jobs_dead", "id job_id type payload enqueued dead error"),
+        ("session_names", "name"),
+        ("cron_schedule", "workspace name schedule next_run"),
+        ("cron_changes", "id workspace name"),
+    ] {
+        assert_eq!(
+            rows_of(
+                &c,
+                &format!(
+                    "SELECT group_concat(name, ' ') FROM pragma_table_info('{table}') ORDER BY cid"
+                )
+            ),
+            [columns],
+            "{table}"
+        );
+    }
+    // The indexes the rebuilds dropped are back, under their own names.
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN
+               ('sessions_main','sessions_instance','subject_alerts_open','subject_notes_by_subject',
+                'merge_slot_pr','merge_slot_state','task_links_pr','task_links_slot','task_links_slug')
+             ORDER BY name"
+        ),
+        [
+            "merge_slot_pr",
+            "merge_slot_state",
+            "sessions_instance",
+            "sessions_main",
+            "subject_alerts_open",
+            "subject_notes_by_subject",
+            "task_links_pr",
+            "task_links_slot",
+            "task_links_slug"
+        ]
     );
 }

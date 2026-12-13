@@ -191,6 +191,7 @@ fn world() -> World {
         config: CiConfig {
             workspace: KEY.to_owned(),
             repo: REPO.to_owned(),
+            stale_after_secs: crate::config::stored::CI_STALE_AFTER_SECONDS,
         },
         now: Mutex::new(T0 + 60.0),
     }
@@ -693,6 +694,7 @@ fn the_config_reads_the_workspaces_repository_and_is_none_while_it_is_empty() {
         Some(CiConfig {
             workspace: KEY.to_owned(),
             repo: "a/b".to_owned(),
+            stale_after_secs: crate::config::stored::CI_STALE_AFTER_SECONDS,
         })
     );
 }
@@ -944,7 +946,8 @@ fn orchestrator(w: &World, slot: bool) {
     if slot {
         db.conn()
             .execute_batch(&format!(
-                "INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, head_sha, state, ordered_ts,
+                "INSERT INTO subjects (workspace, slug, title, created_ts) VALUES ('{KEY}', 'fix', '', {T0});
+                 INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, head_sha, state, ordered_ts,
                                          phase_ts, updated_ts)
                  VALUES ('{KEY}', 1, 'O/R', 5, 'main', 'fix', 'Ann', '{}', 'preparing', {T0}, {T0}, {T0})",
                 sha(1)

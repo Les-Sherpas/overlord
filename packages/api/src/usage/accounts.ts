@@ -4,6 +4,7 @@ import {
   patchApiMimicAccountsById,
   postApiMimicAccountsSignIn,
   postApiMimicAccountsSignInFinish,
+  putApiMimicAccountsOrder,
 } from "../client/sdk.gen";
 import type { MimicSignIn, UsageStatus } from "../client/types.gen";
 import { usageStatusQuery } from "./query";
@@ -11,6 +12,11 @@ import { usageStatusQuery } from "./query";
 /** Every change answers the usage status read afresh: the bar and the list show it without waiting for the stream. */
 function showFresh(queryClient: QueryClient, project: string, fresh: UsageStatus) {
   queryClient.setQueryData(usageStatusQuery(project).queryKey, fresh);
+}
+
+/** A read already under way predates the change: dropped, so it cannot land after the change's answer and undo it. */
+function dropReadsUnderWay(queryClient: QueryClient, project: string) {
+  return queryClient.cancelQueries({ queryKey: usageStatusQuery(project).queryKey });
 }
 
 /**
@@ -46,6 +52,28 @@ export function useSetMimicAccountEnabled(project: string) {
     mutationFn: async ({ id, enabled }: { readonly id: string; readonly enabled: boolean }) =>
       (await patchApiMimicAccountsById({ body: { enabled }, path: { id }, throwOnError: true }))
         .data,
+    onSuccess: (fresh) => showFresh(queryClient, project, fresh),
+  });
+}
+
+/** Renames a Mimic account. */
+export function useRenameMimicAccount(project: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, label }: { readonly id: string; readonly label: string }) =>
+      (await patchApiMimicAccountsById({ body: { label }, path: { id }, throwOnError: true })).data,
+    onMutate: () => dropReadsUnderWay(queryClient, project),
+    onSuccess: (fresh) => showFresh(queryClient, project, fresh),
+  });
+}
+
+/** Puts Mimic's accounts in a new order: every account's id once, as Mimic requires. */
+export function useReorderMimicAccounts(project: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (ids: readonly string[]) =>
+      (await putApiMimicAccountsOrder({ body: { ids: [...ids] }, throwOnError: true })).data,
+    onMutate: () => dropReadsUnderWay(queryClient, project),
     onSuccess: (fresh) => showFresh(queryClient, project, fresh),
   });
 }

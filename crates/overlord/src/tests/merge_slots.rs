@@ -37,6 +37,9 @@ const ANN: &str = "Ann";
 const REV: &str = "Rev";
 const ORCH: &str = "Orch";
 const REPO: &str = "Alice-Dev/minutier";
+/// The slug as the db stores it: every table that keys a repository keeps `repo` lowercased (migration step 95), and
+/// every notice quoting a stored slot, train or link names it that way. `REPO` stays the spelling a caller passes.
+const STORED: &str = "alice-dev/minutier";
 const SHA: &str = "1111111111111111111111111111111111111111";
 const HEAD2: &str = "2222222222222222222222222222222222222222";
 const HEAD3: &str = "3333333333333333333333333333333333333333";
@@ -651,7 +654,7 @@ fn an_order_is_its_tickets_session_s_or_the_main_session_s_and_prints_the_next_n
         (
             &json!(1),
             &json!("#1"),
-            &json!(REPO),
+            &json!(STORED),
             &json!("main"),
             &json!("fix-one"),
             &json!(ANN),
@@ -680,7 +683,7 @@ fn an_order_is_its_tickets_session_s_or_the_main_session_s_and_prints_the_next_n
     );
     // The orchestrator reads the order the moment it is placed.
     let told = s.told(&format!(
-        "prompt {ORCH} [merge] #1 {REPO} (ordered)\nfrom {ANN}\n\n"
+        "prompt {ORCH} [merge] #1 {STORED} (ordered)\nfrom {ANN}\n\n"
     ));
     assert_eq!(told.len(), 1, "{:?}", s.told_to(ORCH));
     assert!(
@@ -776,7 +779,7 @@ fn an_order_reads_the_repo_default_branch_from_github_each_time() {
             &ordered.json()["off_default"]
         ),
         (
-            &json!("Widgets/api"),
+            &json!("widgets/api"),
             &json!("dev"),
             &json!("dev"),
             &json!(false)
@@ -844,7 +847,7 @@ fn an_attach_reads_the_pull_request_asks_its_review_and_a_new_head_refreshes_it(
             &attached["session"]
         ),
         (
-            &Value::from(REPO),
+            &Value::from(STORED),
             &Value::from(10),
             &Value::from("fix-one"),
             &Value::from("main"),
@@ -878,7 +881,7 @@ fn an_attach_reads_the_pull_request_asks_its_review_and_a_new_head_refreshes_it(
     assert!(
         status
             .out
-            .starts_with(&format!("{REPO}#main\n  [1] #1 {REPO}#10 ")),
+            .starts_with(&format!("{STORED}#main\n  [1] #1 {STORED}#10 ")),
         "{}",
         status.out
     );
@@ -952,7 +955,7 @@ fn a_slot_holds_one_pull_request_and_a_pull_request_rides_one_slot() {
     assert!(
         other_pr
             .error()
-            .starts_with(&format!("slot #1 already holds {REPO}#10")),
+            .starts_with(&format!("slot #1 already holds {STORED}#10")),
         "{}",
         other_pr.out
     );
@@ -961,7 +964,7 @@ fn a_slot_holds_one_pull_request_and_a_pull_request_rides_one_slot() {
     assert!(
         taken
             .error()
-            .starts_with(&format!("{REPO}#10 already rides slot #1")),
+            .starts_with(&format!("{STORED}#10 already rides slot #1")),
         "{}",
         taken.out
     );
@@ -1066,7 +1069,7 @@ fn an_order_without_repo_reads_the_checkouts_github_origin_and_refuses_one_witho
         Some("https://github.com/Alice-Dev/minutier.git"),
     );
     assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
-    assert_eq!(ran.json()["repo"], REPO);
+    assert_eq!(ran.json()["repo"], STORED);
 }
 
 #[test]
@@ -1181,7 +1184,7 @@ fn an_attach_names_its_own_tickets_pull_request_and_never_takes_over_another_liv
     assert!(
         other_pr
             .error()
-            .contains("closes alice-dev/minutier#10, not Alice-Dev/minutier#11"),
+            .contains(&format!("closes {STORED}#10, not {STORED}#11")),
         "{}",
         other_pr.out
     );
@@ -1209,7 +1212,7 @@ fn an_attach_names_its_own_tickets_pull_request_and_never_takes_over_another_liv
     assert!(
         takeover
             .error()
-            .starts_with(&format!("{REPO}#10 already rides slot #{slot}")),
+            .starts_with(&format!("{STORED}#10 already rides slot #{slot}")),
         "{}",
         takeover.out
     );
@@ -1254,14 +1257,14 @@ fn a_reused_repo_name_lets_its_new_pull_requests_attach_past_the_old_repositorys
                ('{KEY}', 'fix-two', '{repo}', 14, 'open', 'old-14', 'branch', 0, 555, 91),
                ('{KEY}', 'fix-two', '{repo}', 15, 'open', 'old-15', 'branch', 0, NULL, NULL);
              INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha, state, ordered_ts, updated_ts)
-               VALUES ('{KEY}', 90, '{REPO}', 'main', 'fix-two', '{ANN}', 13, 'h', 'merged', 0, 0),
-                      ('{KEY}', 91, '{REPO}', 'main', 'fix-two', '{ANN}', 14, 'h', 'ready', 0, 0);
+               VALUES ('{KEY}', 90, '{repo}', 'main', 'fix-two', '{ANN}', 13, 'h', 'merged', 0, 0),
+                      ('{KEY}', 91, '{repo}', 'main', 'fix-two', '{ANN}', 14, 'h', 'ready', 0, 0);
              INSERT INTO admin_merge_grant (workspace, repo, pr, session, level, granted_by, granted_ts)
-               VALUES ('{KEY}', '{REPO}', 13, '{ANN}', 'ask-once', 'user', 0);
+               VALUES ('{KEY}', '{repo}', 13, '{ANN}', 'ask-once', 'user', 0);
              INSERT INTO merge_train (id, workspace, repo, base, driver, state, train_pr, created_ts, updated_ts, slot_no)
-               VALUES (7, '{KEY}', '{REPO}', 'main', '{ANN}', 'merged', 13, 0, 0, 90);
+               VALUES (7, '{KEY}', '{repo}', 'main', '{ANN}', 'merged', 13, 0, 0, 90);
              INSERT INTO merge_train_member (workspace, repo, train_id, slot_no, pos, head_sha, added_ts)
-               VALUES ('{KEY}', '{REPO}', 7, 90, 0, 'h', 0);",
+               VALUES ('{KEY}', '{repo}', 7, 90, 0, 'h', 0);",
             repo = REPO.to_lowercase()
         ))
         .unwrap();
@@ -1411,7 +1414,7 @@ fn a_verdict_by_ticket_id_with_no_live_slot_is_main_s_on_the_pull_request_the_ti
     let other_pr = s.verdict(MAIN, &at("11", "Ab"));
     assert_eq!(
         other_pr.error(),
-        format!("ticket Ab closes {}#10, not {REPO}#11", REPO.to_lowercase())
+        format!("ticket Ab closes {STORED}#10, not {REPO}#11")
     );
     let no_pr = s.verdict(MAIN, &at("10", "Cd"));
     assert_eq!(
@@ -1451,17 +1454,17 @@ fn a_changes_verdict_on_the_attached_head_is_told_to_the_orchestrator_and_the_sl
         ],
     );
     assert_eq!(ran.code, 0, "{} {}", ran.out, ran.err);
-    let body = format!("Rev's verdict on `{REPO}#10` 1111111: **changes**.\n\nfix the test");
+    let body = format!("Rev's verdict on `{STORED}#10` 1111111: **changes**.\n\nfix the test");
     assert_eq!(
         s.told_to(ORCH),
         [format!(
-            "prompt {ORCH} [merge] #1 {REPO}#10\nfrom {REV}\n\n{body}"
+            "prompt {ORCH} [merge] #1 {STORED}#10\nfrom {REV}\n\n{body}"
         )]
     );
     assert_eq!(
         s.told_to(ANN),
         [format!(
-            "prompt {ANN} [fix-one] merge slot: #1 {REPO}#10\nfrom {REV}\n\n{body}\n\nFix them, push, `merge_update` the \
+            "prompt {ANN} [fix-one] merge slot: #1 {STORED}#10\nfrom {REV}\n\n{body}\n\nFix them, push, `merge_update` the \
              slot with its new `head`, get your gate green, then `merge_update` it with `ready: true`."
         )]
     );

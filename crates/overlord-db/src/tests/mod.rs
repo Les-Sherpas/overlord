@@ -6,6 +6,7 @@
 )]
 mod connect;
 mod ids;
+mod indexes;
 mod migrate;
 mod schema;
 mod state;

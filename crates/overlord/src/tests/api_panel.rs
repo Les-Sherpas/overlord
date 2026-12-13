@@ -968,6 +968,7 @@ mod processes {
                 service: false,
                 ticket: None,
                 workspace: KEY.into(),
+                on_move: None,
             },
         )
         .unwrap();

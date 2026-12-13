@@ -100,7 +100,7 @@ fn named_branch(branch: &str) -> Result<(), Error> {
 fn read_grants(db: &Db, key: &str, repo: Option<&str>) -> Result<Vec<PushGrant>, Error> {
     let mut stmt = db.conn().prepare(
         "SELECT repo, branch, session, level, granted_by, granted_ts, expires_ts FROM protected_push_grant
-          WHERE workspace=?1 AND (?2 IS NULL OR lower(repo)=lower(?2)) ORDER BY repo, branch, session",
+          WHERE workspace=?1 AND (?2 IS NULL OR repo=lower(?2)) ORDER BY repo, branch, session",
     )?;
     let rows = stmt
         .query_map(params![key, repo], |r| {
@@ -208,7 +208,7 @@ pub fn grant(
     db.atomically(|| -> Result<(), Error> {
         db.conn().execute(
             "INSERT INTO protected_push_grant (workspace, repo, branch, session, level, granted_by, granted_ts, expires_ts)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+             VALUES (?1,lower(?2),?3,?4,?5,?6,?7,?8)
              ON CONFLICT(workspace, repo, branch, session) DO UPDATE SET
                level=excluded.level, granted_by=excluded.granted_by, granted_ts=excluded.granted_ts,
                expires_ts=excluded.expires_ts",
@@ -344,7 +344,7 @@ pub fn record_push(
 fn delete_grant(db: &Db, key: &str, repo: &str, branch: &str, session: &str) -> Result<(), Error> {
     db.conn().execute(
         "DELETE FROM protected_push_grant
-          WHERE workspace=?1 AND lower(repo)=lower(?2) AND branch=?3 AND session=?4",
+          WHERE workspace=?1 AND repo=lower(?2) AND branch=?3 AND session=?4",
         params![key, repo, branch, session],
     )?;
     Ok(())
@@ -370,7 +370,7 @@ fn event(
 ) -> Result<i64, Error> {
     db.conn().execute(
         "INSERT INTO protected_push_event (workspace, repo, branch, session, kind, detail, ts)
-         VALUES (?1,?2,?3,?4,?5,?6,?7)",
+         VALUES (?1,lower(?2),?3,?4,?5,?6,?7)",
         params![key, at.repo, at.branch, by, kind, detail, then],
     )?;
     Ok(db.conn().last_insert_rowid())

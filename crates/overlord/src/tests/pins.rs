@@ -651,10 +651,14 @@ fn a_pr_condition_reads_the_queue_then_github_every_five_minutes() {
     let queued = Store::new(&db, KEY)
         .add(T0, &note("y", pr(), None))
         .unwrap();
+    // A slot is a ticket's work (`merge_slot` names it): the ticket the queued pull request belongs to.
+    subject(&db, "s", "");
     db.conn()
         .execute(
+            // The column holds the slug as the code writes it (lowercased, step 95); the pin names it mixed case, so
+            // this still proves the read matches case-insensitively.
             "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts, updated_ts)
-             VALUES (?, 1, 'LES-Sherpas/Overlord', 'main', 687, 's', 'Ann', 'h', 'merged', ?, ?)",
+             VALUES (?, 1, 'les-sherpas/overlord', 'main', 687, 's', 'Ann', 'h', 'merged', ?, ?)",
             rusqlite::params![KEY, T0, T0],
         )
         .unwrap();
@@ -1005,8 +1009,15 @@ fn open_ticket(db: &Db, slug: &str, worktree: Option<&str>) {
         .unwrap();
 }
 
-/// `repo#pr`, a pull request of ticket `slug` GitHub said is `state`.
+/// `repo#pr`, a pull request of ticket `slug` GitHub said is `state`. A link is a ticket's work (`task_links` names
+/// it), so the ticket is opened first when the fixture does not hold it already.
 fn ticket_pr(db: &Db, slug: &str, repo: &str, pr: i64, state: &str) {
+    db.conn()
+        .execute(
+            "INSERT OR IGNORE INTO subjects (workspace, slug, title, created_ts) VALUES (?, ?, '', ?)",
+            rusqlite::params![KEY, slug, T0],
+        )
+        .unwrap();
     db.conn()
         .execute(
             "INSERT INTO task_links (workspace, slug, repo, pr, state, branch, how, seen_ts)
@@ -1201,7 +1212,8 @@ fn the_open_list_leaves_out_at_once_a_pin_whose_end_holds_and_the_pass_then_mark
             [T0 + 2.0],
         )
         .unwrap();
-    ticket_pr(&db, "t-one", "les-sherpas/OVERLORD", 50, "merged");
+    ticket_pr(&db, "t-one", "les-sherpas/overlord", 50, "merged");
+
     assert_eq!(open(T0 + 60.0), ["job", "kept"]);
     assert_eq!(
         pins.list(false).unwrap().len(),
