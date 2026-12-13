@@ -1,4 +1,4 @@
-//! The footprint analysis's two tables (migration 99): `footprint_repos`, one row per
+//! The footprint analysis's two tables (step 1, `overlord-db/schema.sql`): `footprint_repos`, one row per
 //! repository (the main checkout's root), and `footprint_commands`, its ranked commands. A repository's ranks are
 //! replaced whole by a successful analysis and kept through later failures. Timestamps are epoch seconds.
 

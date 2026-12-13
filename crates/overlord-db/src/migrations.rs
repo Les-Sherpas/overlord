@@ -12,8 +12,6 @@
 //!   inside a step: delete or update child rows explicitly. Rebuild a table as SQLite's 12-step `ALTER TABLE`
 //!   procedure does: create `new_x`, copy the rows, `DROP TABLE x`, `ALTER TABLE new_x RENAME TO x`. Never rename `x`
 //!   away first: since SQLite 3.26 a rename rewrites other tables' `REFERENCES` even with foreign keys off.
-//! - A step that changes the schema adds its row to `DEVIATIONS` in `tests/schema.rs`, which compares a fresh db,
-//!   every step run, with the TS baseline's schema.
 
 use std::collections::BTreeMap;
 
@@ -1206,6 +1204,25 @@ END;",
              CREATE UNIQUE INDEX sessions_instance ON sessions(workspace, profile, COALESCE(instance, ''))
                WHERE retired_ts IS NULL AND profile IN {SINGLETON_PROFILES};"
         ))
+    },
+    // 98: `subjects.session` carries the FK to `sessions(workspace, name)` and no child index, so every `sessions`
+    // row a statement touches by key makes SQLite's foreign-key check scan the workspace's subjects: a rename pays
+    // that scan once per subject, and `owner_of`'s id lookup falls back to the same scan. `subjects_by_session`
+    // covers both (`EXPLAIN QUERY PLAN` in the PR). `subjects_by_id` stays: it is the terminal plan of `owner_of`'s
+    // id lookup (`overlord::guard::facts`), which the foreign key's plan does not serve.
+    // `supervisor_incidents` carries no FK and nothing ever deletes
+    // from it, so a session removed while one of its incidents was open leaves its row forever: the rows naming no
+    // session go. No FK is added there: three production paths delete a `sessions` row (`reviewer/pool.rs`,
+    // `store/sessions.rs`, `swarm/legacy.rs`) and an FK without `ON DELETE` would refuse them, while no notifier
+    // would fire for a row whose incident is already cleared and no reader looks at one.
+    &|c: &Connection| {
+        c.execute_batch(
+            "CREATE INDEX subjects_by_session ON subjects(workspace, session);
+             DELETE FROM supervisor_incidents
+              WHERE NOT EXISTS (SELECT 1 FROM sessions s
+                                 WHERE s.workspace = supervisor_incidents.workspace
+                                   AND s.name = supervisor_incidents.session);",
+        )
     },
 ];
 

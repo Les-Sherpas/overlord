@@ -1,14 +1,17 @@
 -- overlord's schema: the TS baseline's final schema at 798de05a (test/core/schema-v103.json, 103 migrations replayed
 -- by `connect`), its `sqlite_master` sql verbatim: tables, then indexes, then triggers. `sqlite_sequence` and the
--- autoindexes are left out: SQLite creates them. Executed on an empty db it reproduces every golden row
--- (crates/overlord-db/tests/schema.rs), but for the deviations that test lists.
+-- autoindexes are left out: SQLite creates them. Executed on an empty db it is step 1 exactly: the forward steps of
+-- `overlord_db::MIGRATIONS` build every table, index and trigger added since, and the golden it was copied from is
+-- no longer in the tree to compare against.
 --
--- `PRAGMA user_version` counts schema steps: this file is step 1 (`overlord_db::SCHEMA_VERSION`). Until the cutover
--- (layer 25) layers edit this file in place, since only scratch installs hold a `state.db`; after it, forward
--- migrations are steps 2, 3, ….
+-- `PRAGMA user_version` counts schema steps: this file is step 1 (`overlord_db::SCHEMA_VERSION`), and forward
+-- migrations are steps 2, 3, …. Like them it is append-only: a shipped step never changes, so an edit here reaches
+-- fresh dbs and no live one. A change to the shape is a new step in `src/migrations.rs`.
 --
--- The 6 triggers are `src/state`'s `queue_view_shadow` and `upgrade_view_shadow` guards (layer 10 dropped
--- `ticket_view_shadow`'s three).
+-- The 6 triggers here are `src/state`'s `queue_view_shadow` and `upgrade_view_shadow` guards (layer 10 dropped
+-- `ticket_view_shadow`'s three). Of those, step 29 drops `queue_view_shadow` and with it its three guards; live's
+-- 7 triggers are the three `upgrade_view_shadow` guards, step 50's three `memory_fts` triggers on `memory_docs`
+-- and step 54's `ticket_history_is_append_only`.
 
 -- tables
 
@@ -758,7 +761,7 @@ CREATE TABLE "workspaces" (
         updated_ts REAL NOT NULL
     , model TEXT, home TEXT, cwd TEXT, name TEXT, lead_session TEXT, brief_version INTEGER NOT NULL DEFAULT 1, stopped_ts REAL);
 
--- indexs
+-- indexes
 
 CREATE INDEX anthropic_429_by_key ON anthropic_429_episodes(workspace, episode_key, last_ts);
 

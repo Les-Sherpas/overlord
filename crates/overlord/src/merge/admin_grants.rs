@@ -7,7 +7,7 @@
 //!
 //! A session never authorises itself. It can only *request* (`merge admin request`: a notice to the main session and a
 //! line on the ticket); the main session gives the yes (`merge admin ask`) on the user's word, and the user may give or end one
-//! from his own shell. A session may drop a yes given to it. Both tables are migration 58's: `admin_merge_grant` (one
+//! from his own shell. A session may drop a yes given to it. Both tables are step 63's: `admin_merge_grant` (one
 //! row per `(repo, pull request, session)`; `pr` 0 is the whole repository, since a key column holds no NULL) and the
 //! append-only `admin_merge_event`.
 //!

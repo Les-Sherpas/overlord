@@ -1,4 +1,10 @@
 //! The db `Db::open` builds on disk is the one `testdb` copies, at `SCHEMA_VERSION`.
+//!
+//! What this proves: `Db::open` and `testdb` run the same steps to the same shape, and both end at `SCHEMA_VERSION`.
+//! What it cannot: drift against the TS baseline. `schema.sql` is step 1 of both, so a shape this test agrees on may
+//! still be the wrong shape. The baseline that would catch that was `test/core/schema-v103.json` (44 KB,
+//! `{"sqlite_master": […160 rows…], "user_version": 103}`), deleted with the TS backend in 1097558d; nothing in the
+//! tree reads a committed `sqlite_master` any more, so there is no golden to compare against.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
