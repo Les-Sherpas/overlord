@@ -89,13 +89,31 @@ describe("a folded group of thinking and tool calls", () => {
   it("names the agent it messaged, by the session its pid is, not a `write` call", () => {
     const { container } = render(
       <IrcNamesContext.Provider value={{ pids: new Map([[75372, "Lead"]]), self: "Ann" }}>
-        <Group group={{ ...GROUP, calls: 1, messaged: [{ count: 1, pid: 75372 }], thoughts: 0 }} />
+        <Group
+          group={{ ...GROUP, calls: 1, messaged: [{ count: 1, to: { pid: 75372 } }], thoughts: 0 }}
+        />
       </IrcNamesContext.Provider>,
     );
     expect(within(container).getByRole("button").textContent).toMatch(
       /Worked for 2s.*Messaged Lead/u,
     );
     expect(container.textContent).not.toMatch(/write/u);
+  });
+
+  it("names an agent it messaged by name with that name", () => {
+    const { container } = render(
+      <Group
+        group={{
+          ...GROUP,
+          calls: 1,
+          messaged: [{ count: 2, to: { name: "ReviewOverlord52" } }],
+          thoughts: 0,
+        }}
+      />,
+    );
+    expect(within(container).getByRole("button").textContent).toMatch(
+      /Messaged ReviewOverlord52 ×2/u,
+    );
   });
 
   it("draws its rows only while open, and opens and folds on a click under its own key", async () => {

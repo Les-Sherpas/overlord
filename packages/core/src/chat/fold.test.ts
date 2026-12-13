@@ -574,12 +574,50 @@ describe("groupRows", () => {
       ),
     );
     expect(group).toMatchObject({
-      messaged: [{ count: 1, pid: 75372 }],
+      messaged: [{ count: 1, to: { pid: 75372 } }],
       tools: [{ count: 2, name: "write" }],
     });
     expect(
-      group === undefined ? null : groupLabel(group, (pid) => (pid === 75372 ? "Lead" : "?")),
+      group === undefined
+        ? null
+        : groupLabel(group, (to) => ("pid" in to && to.pid === 75372 ? "Lead" : "?")),
     ).toBe("Messaged Lead · 2 tool calls (write ×2)");
+  });
+
+  it("names a message sent by name as that name, and counts one session messaged by pid and name once", () => {
+    const sent = (id: string, to: { pid: number } | { name: string }) =>
+      entry({
+        call: { id, name: "write" },
+        key: KEY,
+        role: "tool",
+        sent: { ...to, text: "Done." },
+        text: "write: agent://x",
+      });
+    const [group] = groups(
+      groupRows(
+        drawnRows(
+          initial([
+            sent("c1", { name: "Lead" }),
+            sent("c2", { pid: 75372 }),
+            sent("c3", { name: "ReviewOverlord52" }),
+          ]),
+        ),
+        false,
+      ),
+    );
+    expect(group).toMatchObject({
+      messaged: [
+        { count: 1, to: { name: "Lead" } },
+        { count: 1, to: { pid: 75372 } },
+        { count: 1, to: { name: "ReviewOverlord52" } },
+      ],
+      tools: [],
+    });
+    const peer = (to: { pid: number } | { name: string }) =>
+      "pid" in to ? (to.pid === 75372 ? "Lead" : "?") : to.name;
+    expect(group === undefined ? null : groupLabel(group, peer)).toBe(
+      "Messaged Lead ×2, ReviewOverlord52",
+    );
   });
 
   it("marks live only the tail group of a busy turn", () => {

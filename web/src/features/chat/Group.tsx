@@ -1,5 +1,5 @@
 import { groupLabel, groupTitle, type ToolGroup } from "@overlord/core/chat/fold";
-import { IrcNamesContext, peerOf } from "@overlord/core/chat/ircNames";
+import { IrcNamesContext, recipientOf } from "@overlord/core/chat/ircNames";
 import { useNow } from "@overlord/core/now";
 import { CircleXIcon, ListTreeIcon } from "lucide-react";
 import { memo, use } from "react";
@@ -69,7 +69,7 @@ export const Group = memo(function Group({ group, opens = false }: Props) {
           </div>
         )
       }
-      detail={groupLabel(group, (pid) => peerOf(pid, names))}
+      detail={groupLabel(group, (to) => recipientOf(to, names))}
       icon={group.live ? <Spinner /> : <ListTreeIcon />}
       // A finished run with no time to give leads with what it did ("Thought · 1 tool call"): a bare "Worked" before it
       // read as one phrase, "Worked Thought".

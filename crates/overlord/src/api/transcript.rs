@@ -99,12 +99,21 @@ pub struct ToolCall {
     pub name: String,
 }
 
-/// A message a session sent another agent over omp's IRC: a `write` to `agent://<pid>`, with the words it sent.
+/// A message a session sent another agent over omp's IRC, with the words it sent: a `write` to `agent://<pid>`
+/// carries the pid, one to `agent://<name>` the name as written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct IrcSent {
-    /// The omp child the message went to; a session holds it while it runs (`pid` of its summary).
-    pub pid: u32,
-    pub text: String,
+#[serde(untagged)]
+pub enum IrcSent {
+    Pid {
+        /// The omp child the message went to; a session holds it while it runs (`pid` of its summary).
+        pid: u32,
+        text: String,
+    },
+    Name {
+        /// The agent the message went to by name: a session's name, or a subagent's id.
+        name: String,
+        text: String,
+    },
 }
 
 /// One entry of the conversation. Its fields are declared in the order the web reads them in, so the JSON keys come
@@ -349,25 +358,42 @@ pub fn decode_cursor(text: &str) -> Option<EntryCursor> {
     })
 }
 
-/// The message of a `write` to `agent://<pid>`, omp's IRC: the pid its `path` addresses and the words of its `content`;
-/// `None` for any other call, a subagent's address (`agent://<pid>/<id>`) or an empty message.
+/// The message of a `write` to `agent://<pid>` or `agent://<name>`, omp's IRC: the recipient its `path` addresses and
+/// the words of its `content`; `None` for any other call, a subagent of another omp (`agent://<pid>/<id>`), an agent's
+/// controls (`agent://<id>/model`), the peer list or an empty message.
 fn irc_sent(name: &str, args: Option<&Map<String, Value>>) -> Option<IrcSent> {
     if name != "write" {
         return None;
     }
     let args = args?;
-    let pid = args.get("path")?.as_str()?.strip_prefix("agent://")?;
-    if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
+    let to = args.get("path")?.as_str()?.strip_prefix("agent://")?;
     let text = args.get("content")?.as_str()?;
     if js_trim(text).is_empty() {
         return None;
     }
-    Some(IrcSent {
-        pid: pid.parse().ok()?,
-        text: text.to_owned(),
-    })
+    let text = text.to_owned();
+    if digits(to) {
+        Some(IrcSent::Pid {
+            pid: to.parse().ok()?,
+            text,
+        })
+    } else if agent_name(to) {
+        Some(IrcSent::Name {
+            name: to.to_owned(),
+            text,
+        })
+    } else {
+        None
+    }
+}
+
+/// An agent's name as an `agent://` address writes it: a letter, then letters, digits, `_`, `-` or `.` (a nested
+/// subagent's id is dot-qualified); `peers` is the peer list, which takes no message.
+fn agent_name(to: &str) -> bool {
+    let mut bytes = to.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && to != "peers"
 }
 
 /// `bash: bun test`, `read: src/a.ts`: the tool `name` and the first line of what it was given (`args`).
@@ -1108,13 +1134,31 @@ mod tests {
         );
     }
 
+    /// omp's `write` also takes `agent://<name>`: the same message, its recipient named as the sender wrote it.
     #[test]
-    fn only_a_write_to_a_running_agents_own_address_with_words_is_a_message() {
+    fn a_write_to_an_agent_by_name_carries_its_words_and_recipients_name() {
+        let entries = write_call("agent://ReviewOverlord52", &json!("Review #58, please."));
+        assert_eq!(entries[0]["text"], "write: agent://ReviewOverlord52");
+        assert_eq!(
+            entries[0]["sent"],
+            json!({ "name": "ReviewOverlord52", "text": "Review #58, please." })
+        );
+        let nested = write_call("agent://Lead.Scout-2_b", &json!("hi"));
+        assert_eq!(nested[0]["sent"]["name"], "Lead.Scout-2_b");
+    }
+
+    #[test]
+    fn only_a_write_to_an_agents_own_address_with_words_is_a_message() {
         for (path, content) in [
             ("agent://4242/sub", json!("hi")),
-            ("agent://x", json!("hi")),
+            ("agent://Lead/model", json!("opus")),
+            ("agent://peers", json!("hi")),
+            ("agent://Lead?progress", json!("hi")),
+            ("agent://9a", json!("hi")),
+            ("agent://", json!("hi")),
             ("src/a.ts", json!("hi")),
             ("agent://4242", json!("  \n")),
+            ("agent://Lead", json!("  \n")),
             ("agent://4242", json!(null)),
         ] {
             let entries = write_call(path, &content);
