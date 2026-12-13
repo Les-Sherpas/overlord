@@ -2669,7 +2669,7 @@ pub const SESSIONS_INSTANCE: &str =
     "CREATE UNIQUE INDEX sessions_instance ON sessions(workspace, profile, COALESCE(instance, ''))
     WHERE retired_ts IS NULL AND profile IN ('scout','triager','reviewer')";
 
-/// The profiles overlord keeps at most one live session of per workspace (step 95), `sessions_instance` widened over
+/// The profiles overlord keeps at most one live session of per workspace (step 97), `sessions_instance` widened over
 /// step 24's three: the orchestrator and the sweeper run one per workspace (`overlord::orchestrator::keep`), and a
 /// second live row of either is what let two children host one workspace's orchestrator at once. Step 24's own list
 /// stands: it is the index a shipped release installs.

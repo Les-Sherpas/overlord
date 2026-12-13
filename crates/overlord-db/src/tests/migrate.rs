@@ -4040,7 +4040,9 @@ fn step_95_revokes_the_live_session_tokens_a_missing_session_left_and_step_96_in
         "the step stamps the clock it ran on ({}), not the test's",
         revoked("gone")
     );
-/// Step 95: `sessions_instance` widened over the singleton profiles. Two live orchestrators, sweepers, triagers or
+}
+
+/// Step 97: `sessions_instance` widened over the singleton profiles. Two live orchestrators, sweepers, triagers or
 /// scouts of one source are impossible from here on; rows already sharing an instance are retired to the newest
 /// (`created_ts`, then `name`); and many live workers stay allowed, which is why the index covers no `worker`.
 #[test]
