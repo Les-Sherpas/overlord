@@ -207,6 +207,13 @@ Invariants:
 - **Merge slots stay on the central.** A session on a node orders its slot, attaches its PR, marks `ready` and is
   called through the central exactly as today (the merge procedure in AGENTS.md is unchanged). The node's `gh` account
   is not used to merge.
+- **Session layer.** A node session starts with its session layer, carried in the `spawn` frame's `SpawnSpec.env`:
+  `OVERLORD_SESSION`, `OVERLORD_PROFILE`, `OVERLORD_KEY`, `OVERLORD_MAIN` and a session token the central minted for
+  that start (`ovl_a_…`, proving that one session while it is a member of its workspace, retired by its next start;
+  never the central's API token). The node binds `OVERLORD_URL` to the central's URL as the node reaches it. So the
+  Overlord extensions load, the merge guard (`overlord guard check` on the node) reads the central's merge facts with
+  the session's token, and the `overlord` MCP entry reaches the central's `/api/mcp`. A spawn without the layer is
+  refused: by the central before the frame leaves, and by the node as `malformed` before it takes the frame.
 - **The guard runs on the node** (`crates/overlord/src/guard/`): the node's overlordd holds the same guard rules,
   pushed as typed `policy` data in `spawn`, so a session on a node cannot do what a session on the central cannot.
   The central's access overlays (`session_access.rs`) are sent as typed data, not rebuilt on the node.

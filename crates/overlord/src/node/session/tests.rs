@@ -8,21 +8,29 @@
 //! A node's sessions on the fake session host (`rpc::fake`, its children scripted in memory), the central's frames
 //! handed in and the node's frames to the central read back in order.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use overlord_core::Env;
 use overlord_core::clock::FakeClock;
+use overlord_core::exec::{FakeExec, Ran};
+use overlord_core::http::HttpRoute;
 use overlord_node_proto::session::SpawnSpec;
 use overlord_node_proto::{
     Body, EventBody, Frame, FrameId, NodeId, SendBody, SendMessage, SessionEvent, SpawnBody,
     StopBody, StopMode,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{NodeSessions, Outgoing};
 use crate::node::uplink::OutboxFull;
+use crate::profile::Profile;
 use crate::rpc::fake::{FakeHost, FakeRpc};
 use crate::rpc::watch::WatchFrame;
+
+/// The central's URL as the test node reaches it.
+const CENTRAL: &str = "https://central.test";
 
 /// What the node sent the central, in order.
 #[derive(Debug, Default)]
@@ -95,6 +103,7 @@ fn node() -> Node {
     let sessions = NodeSessions::new(
         Arc::new(FakeHost::of(Arc::clone(&rpc))),
         home.path().to_owned(),
+        &format!("{CENTRAL}/"),
         Arc::<Sent>::clone(&sent),
         Arc::new(clock.clone()),
     );

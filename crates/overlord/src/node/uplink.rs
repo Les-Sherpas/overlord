@@ -535,7 +535,9 @@ async fn connection(
     }
 }
 
-/// One message of the central's: acknowledged and handed on, an ack applied, or refused with an `error` frame.
+/// One message of the central's: acknowledged and handed on, an ack applied, or refused with an `error` frame. A
+/// `spawn` whose spec lacks its session's layer (`bind::missing_layer`) is refused `malformed` before it is taken: the
+/// session would run with no Overlord extension and no `overlord` MCP tool, and the central hears why.
 fn take(shared: &Shared, text: &str, taken_in: &mut u64, inbound: &UnboundedSender<Frame>) {
     let frame = match decode(text) {
         Ok(frame) => frame,
@@ -548,6 +550,18 @@ fn take(shared: &Shared, text: &str, taken_in: &mut u64, inbound: &UnboundedSend
         return;
     }
     *taken_in = frame.seq;
+    if let Body::Spawn(spawn) = &frame.body {
+        let missing = crate::bind::missing_layer(&spawn.spec.env);
+        if !missing.is_empty() {
+            shared.push_control(Body::Error(overlord_node_proto::ErrorBody {
+                code: ErrorCode::Malformed,
+                of: Some(frame.id),
+                majors: Vec::new(),
+                detail: crate::bind::missing_layer_refusal(&spawn.spec.session, &missing),
+            }));
+            return;
+        }
+    }
     match frame.body {
         Body::Ack(AckBody { through }) => shared.outbox().ack_through(through),
         Body::Error(error) => tracing::warn!(

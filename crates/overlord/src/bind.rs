@@ -22,16 +22,30 @@ pub fn session_identity(env: &Env) -> Option<SessionIdentity> {
     })
 }
 
-/// The environment every session starts with: who it is (`OVERLORD_SESSION`), its profile (`OVERLORD_PROFILE`, empty
-/// for a bare session), `OVERLORD_MAIN=1` on the main session only, its workspace, how it reaches overlordd
-/// (`OVERLORD_URL`) and the token that proves it there (`OVERLORD_TOKEN`, minted for this spawn: `store::tokens`). No
-/// other secret: a child's environment is readable by whatever it runs.
+/// The environment every session starts with: its [`session_layer`], and how it reaches overlordd (`OVERLORD_URL`).
 pub fn session_env(
     name: &str,
     profile: Option<Profile>,
     main: bool,
     key: &str,
     env: &Env,
+    token: &str,
+) -> BTreeMap<String, String> {
+    let mut out = session_layer(name, profile, main, key, token);
+    out.insert("OVERLORD_URL".to_owned(), overlord_url(env));
+    out
+}
+
+/// Who a session is (`OVERLORD_SESSION`), its profile (`OVERLORD_PROFILE`, empty for a bare session),
+/// `OVERLORD_MAIN=1` on the main session only, its workspace (`OVERLORD_KEY`) and the token that proves it to
+/// overlordd (`OVERLORD_TOKEN`, minted for this spawn: `store::tokens`): what the Overlord extensions, the merge guard
+/// and the `overlord` MCP entry read, without where overlordd is. No other secret: a child's environment is readable
+/// by whatever it runs.
+pub fn session_layer(
+    name: &str,
+    profile: Option<Profile>,
+    main: bool,
+    key: &str,
     token: &str,
 ) -> BTreeMap<String, String> {
     let mut out = BTreeMap::from([
@@ -41,7 +55,6 @@ pub fn session_env(
             profile.map_or("", Profile::name).to_owned(),
         ),
         ("OVERLORD_KEY".to_owned(), key.to_owned()),
-        ("OVERLORD_URL".to_owned(), overlord_url(env)),
         ("OVERLORD_TOKEN".to_owned(), token.to_owned()),
     ]);
     if main {
@@ -60,8 +73,10 @@ pub fn overlord_url(env: &Env) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
-    use super::overlord_url;
+    use super::{missing_layer, node_session_env, overlord_url, session_env, session_layer};
+    use crate::profile::Profile;
     use overlord_core::Env;
 
     #[test]

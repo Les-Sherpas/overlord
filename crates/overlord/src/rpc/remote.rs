@@ -8,10 +8,11 @@
 //! node: what a node reports never does ([`crate::node::placed`]).
 //!
 //! What `overlord-node/1` carries no frame for (switching the model, a fresh session, an agent command, a move) is
-//! refused for a node's session. A node session starts with nothing of the central's: no environment (the central's
-//! token and keys never reach a node; a node session gets its own scoped credentials in a later layer, README section
-//! 3), and no central-side file (the spec's system prompt file, config overlays and plugin dirs are paths on the
-//! central); its cwd is the node's replica.
+//! refused for a node's session. A node session starts with its session layer (`bind::node_session_env`: who it is,
+//! its workspace and its own session token, so its Overlord extensions and merge guard run and its `overlord` MCP
+//! entry reaches this central through the URL the node binds), and nothing else of the central's: no other variable
+//! and no central-side file (the spec's system prompt file, config overlays and plugin dirs are paths on the
+//! central); its cwd is the node's replica. A start without the layer is refused before any frame leaves.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -187,7 +188,7 @@ impl Backend for RemoteBackend {
             }
             let spec = SpawnSpec {
                 cwd: None,
-                env: BTreeMap::new(),
+                env: crate::bind::node_session_env(session, &spec.env)?,
                 label: spec.label.clone().or_else(|| Some(placed.label.clone())),
                 append_system_prompt: Vec::new(),
                 config: Vec::new(),

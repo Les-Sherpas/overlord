@@ -94,6 +94,7 @@ async fn a_stop_during_a_spawn_that_never_starts_ends_the_node_at_once_and_the_p
     let node = NodeSessions::new(
         Arc::new(FakeHost::of(Arc::clone(&rpc))),
         home.path().to_owned(),
+        "https://central.test",
         Arc::<Sent>::clone(&sent),
         Arc::new(clock.clone()),
     );

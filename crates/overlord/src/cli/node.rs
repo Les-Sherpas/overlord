@@ -1,18 +1,24 @@
 //! `overlord node enroll|list|revoke`: the central's node registry ([`crate::node`]), for the main session and the
 //! user; `overlord node spawn|send|stop|sessions`: a session on a node, through overlordd's session host
-//! ([`crate::rpc::remote`]); `overlord node join`: this machine enrolls as a node of a central.
+//! ([`crate::rpc::remote`]), recorded as a worker of the workspace and started with its own session token so it runs
+//! under the Overlord extensions and the merge guard and has the `overlord` MCP tools; `overlord node join`: this
+//! machine enrolls as a node of a central.
 
 use std::time::Duration;
 
 use overlord_core::Error;
 use overlord_core::state::StateDir;
+use overlord_db::Db;
 use overlord_node_proto::session::{SpawnSpec, StreamingBehavior};
 use serde_json::{Value, json};
 
 use super::{Ctx, Handler, Output, Registry};
 use crate::node::identity::join;
 use crate::node::{enroll, registry};
+use crate::profile::Profile;
 use crate::session_host::status_word;
+use crate::store::sessions::{NewSession, add_session};
+use crate::store::tokens::{issue_session_token, retire_session_tokens};
 
 /// How long `node spawn --prompt` waits for the session's agent to be ready before it sends the prompt.
 pub const READY_WITHIN: Duration = Duration::from_secs(120);
@@ -29,11 +35,12 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("node join", Handler::async_fn(join_verb))
 }
 
-/// Place `session` on `node`, give it its home in its replica, start it, and with `--prompt` send it its first
-/// message once its agent is ready.
+/// Place `session` on `node`, give it its home in its replica, record it as a worker of the workspace, start it with
+/// its session layer, and with `--prompt` send it its first message once its agent is ready.
 async fn spawn_verb(ctx: Ctx) -> Result<Output, Error> {
     let node = ctx.required("node")?;
     let session = ctx.required("session")?;
+    let key = ctx.key()?;
     let replica = ctx
         .args
         .str("replica")
@@ -45,6 +52,7 @@ async fn spawn_verb(ctx: Ctx) -> Result<Output, Error> {
     spec.label = Some(session.to_owned());
     spec.model = ctx.args.str("model").map(str::to_owned);
     rpc.start(&spec).await?;
+    retire_session_tokens(ctx.db()?, key, session, &token, ctx.now)?;
     let prompted = match ctx.args.str("prompt") {
         Some(text) => {
             let deadline = ctx.clock.monotonic() + READY_WITHIN;
@@ -73,6 +81,37 @@ async fn spawn_verb(ctx: Ctx) -> Result<Output, Error> {
         "replica": replica,
         "prompted": prompted,
     })))
+}
+
+/// Record `session` as a worker of `key` and the spec its start on a node sends, with the token issued for that start
+/// (the session's earlier tokens stop proving it once it started on this one, as a local session's do): its label, its
+/// model and its session layer (`bind::session_layer`), which the node completes with the central's URL. The token
+/// proves the session only while it is a member of its workspace (`store::tokens::token_owner`), hence the row.
+fn node_session_spec(
+    db: &Db,
+    key: &str,
+    session: &str,
+    model: Option<&str>,
+    now: f64,
+) -> Result<(SpawnSpec, String), Error> {
+    add_session(
+        db,
+        key,
+        NewSession {
+            name: session,
+            profile: Some(Profile::Worker),
+            pane: Some(session),
+            model,
+            ..NewSession::default()
+        },
+        now,
+    )?;
+    let token = issue_session_token(db, key, session, now)?;
+    let mut spec = SpawnSpec::blank(session);
+    spec.label = Some(session.to_owned());
+    spec.model = model.map(str::to_owned);
+    spec.env = crate::bind::session_layer(session, Some(Profile::Worker), false, key, &token);
+    Ok((spec, token))
 }
 
 /// A message to a node's session: a prompt queued after its turn, or with `--notice` one of overlordd's notices.
@@ -187,4 +226,47 @@ fn revoke_verb(ctx: &Ctx) -> Result<Output, Error> {
         rpc.unlink(&id);
     }
     Ok(Output::Json(json!({ "revoked": name, "id": id })))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use overlord_db::testdb;
+
+    use super::node_session_spec;
+    use crate::store::tokens::{TokenOwner, retire_session_tokens, token_owner};
+    use crate::store::workspaces::{WorkspaceFields, init_workspace};
+
+    const KEY: &str = "/test/w";
+
+    #[test]
+    fn a_node_session_is_a_worker_of_the_workspace_and_starts_on_a_token_that_proves_it() {
+        let db = testdb();
+        init_workspace(&db, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
+        let (spec, token) = node_session_spec(&db, KEY, "Remote", Some("p/m"), 1.0).unwrap();
+        assert_eq!(spec.model.as_deref(), Some("p/m"));
+        assert_eq!(
+            spec.env,
+            crate::bind::session_layer(
+                "Remote",
+                Some(crate::profile::Profile::Worker),
+                false,
+                KEY,
+                &token
+            )
+        );
+        assert_eq!(
+            token_owner(&db, &token).unwrap(),
+            Some(TokenOwner::Session {
+                workspace: KEY.to_owned(),
+                session: "Remote".to_owned()
+            }),
+            "the token proves the session to the central's API and its MCP"
+        );
+        // Its next start's token: the earlier one stops proving it once the session started on the new one.
+        let (_, next) = node_session_spec(&db, KEY, "Remote", None, 2.0).unwrap();
+        retire_session_tokens(&db, KEY, "Remote", &next, 2.0).unwrap();
+        assert_eq!(token_owner(&db, &token).unwrap(), None);
+        assert!(token_owner(&db, &next).unwrap().is_some());
+    }
 }

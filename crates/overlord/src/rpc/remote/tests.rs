@@ -18,6 +18,7 @@ use overlord_db::{Db, testdb};
 use overlord_node_proto::session::{SessionStatus, SpawnSpec, StreamingBehavior};
 use overlord_node_proto::{
     Body, EventBody, HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps, SendMessage, SessionEvent,
+    SpawnBody,
 };
 
 use super::{RemoteBackend, Routed};
@@ -176,6 +177,19 @@ async fn until(mut ready: impl FnMut() -> bool) {
     panic!("never ready");
 }
 
+/// A start of `session` with its session layer, as a session's start on this central gives it.
+fn layered(session: &str) -> SpawnSpec {
+    let mut spec = SpawnSpec::blank(session);
+    spec.env = crate::bind::session_layer(
+        session,
+        Some(Profile::Worker),
+        false,
+        "/test/w",
+        &format!("ovl_a_{session}"),
+    );
+    spec
+}
+
 async fn rig() -> Rig {
     let db = testdb();
     let code = issue(&db, LAPTOP, None, 100.0).unwrap();
@@ -220,13 +234,14 @@ async fn a_node_s_session_starts_reports_takes_messages_and_stops_as_a_local_one
     let backend = &rig.routed;
     backend.place("A", LAPTOP, "folders/a").await.unwrap();
     backend.home("A", "/central/w", "a home").await.unwrap();
-    let mut start = SpawnSpec::blank("A");
+    let mut start = layered("A");
     start.model = Some("m".to_owned());
     start.cwd = Some("/central/w".to_owned());
     start.append_system_prompt = vec!["/central/brief.md".to_owned()];
+    let layer = start.env.clone();
     start
         .env
-        .insert("OVERLORD_TOKEN".to_owned(), "central-secret".to_owned());
+        .insert("OMP_CENTRAL_ONLY".to_owned(), "central-secret".to_owned());
     backend.start(&start).await.unwrap();
     let links = Arc::clone(&rig.links);
     until(|| links.placed.get("A").and_then(|p| p.status).is_some()).await;
@@ -252,8 +267,8 @@ async fn a_node_s_session_starts_reports_takes_messages_and_stops_as_a_local_one
     assert_eq!(rig.node_rpc.lock().unwrap().specs[0]["label"], "a home");
     assert_eq!(
         rig.node_rpc.lock().unwrap().specs[0]["env"],
-        serde_json::json!({}),
-        "the central's environment never reaches a node"
+        serde_json::to_value(&layer).unwrap(),
+        "the session's layer reaches the node, nothing else of the central's environment (its URL included)"
     );
     assert_eq!(backend.foreground("A").await.unwrap().unwrap().pid, 501);
     assert_eq!(backend.homes().await.unwrap()["A"], "a home");
@@ -343,7 +358,7 @@ async fn a_stop_for_relaunch_keeps_the_placement_and_the_next_start_spawns_on_th
     let rig = rig().await;
     rig.routed.place("A", LAPTOP, "folders/a").await.unwrap();
     rig.routed.home("A", "/w", "a").await.unwrap();
-    rig.routed.start(&SpawnSpec::blank("A")).await.unwrap();
+    rig.routed.start(&layered("A")).await.unwrap();
     let links = Arc::clone(&rig.links);
     until(|| links.placed.get("A").and_then(|p| p.status).is_some()).await;
     assert_eq!(rig.routed.stop_for_relaunch("A").await.unwrap(), None);
@@ -351,7 +366,7 @@ async fn a_stop_for_relaunch_keeps_the_placement_and_the_next_start_spawns_on_th
     let placed = rig.links.placed.get("A").unwrap();
     assert_eq!(placed.node_name, LAPTOP);
     assert!(!placed.status.unwrap().running);
-    rig.routed.start(&SpawnSpec::blank("A")).await.unwrap();
+    rig.routed.start(&layered("A")).await.unwrap();
     let node_rpc = Arc::clone(&rig.node_rpc);
     until(|| node_rpc.lock().unwrap().calls.len() == 5).await;
     assert_eq!(
@@ -366,7 +381,7 @@ async fn a_start_inside_the_stop_window_is_refused_until_the_node_reports_the_ch
     let rig = rig().await;
     rig.routed.place("A", LAPTOP, "folders/a").await.unwrap();
     rig.routed.home("A", "/w", "a").await.unwrap();
-    rig.routed.start(&SpawnSpec::blank("A")).await.unwrap();
+    rig.routed.start(&layered("A")).await.unwrap();
     let links = Arc::clone(&rig.links);
     until(|| links.placed.get("A").and_then(|p| p.status).is_some()).await;
     // The node took the stop and waits for the turn to end: its child still runs.
@@ -389,7 +404,7 @@ async fn a_start_inside_the_stop_window_is_refused_until_the_node_reports_the_ch
         }))
         .unwrap();
     until(|| links.placed.get("A").is_some_and(|p| p.stopping.is_none())).await;
-    rig.routed.start(&SpawnSpec::blank("A")).await.unwrap();
+    rig.routed.start(&layered("A")).await.unwrap();
     let node_rpc = Arc::clone(&rig.node_rpc);
     until(|| node_rpc.lock().unwrap().calls.len() == 4).await;
     assert_eq!(
