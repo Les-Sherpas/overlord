@@ -116,12 +116,23 @@ fn a_session_host_that_knows_no_node_refuses_every_node_session_verb_and_lists_n
     assert_eq!(nodes[0]["load"], json!(null));
     let (code, sessions) = s.as_session("Lead", &["node", "sessions"]);
     assert_eq!((code, sessions), (0, json!([])));
-    let (code, refused) = s.as_session("Lead", &["node", "spawn", LAPTOP, "Remote"]);
+    // Twice: the first failed start retired the row it recorded, so the name is free again.
+    for _ in 0..2 {
+        let (code, refused) = s.as_session("Lead", &["node", "spawn", LAPTOP, "Remote"]);
+        assert_ne!(code, 0);
+        assert!(
+            refused
+                .to_string()
+                .contains("runs sessions on this machine only"),
+            "{refused}"
+        );
+    }
+    let (code, refused) = s.as_session("Lead", &["node", "spawn", LAPTOP, "Ann"]);
     assert_ne!(code, 0);
     assert!(
         refused
             .to_string()
-            .contains("runs sessions on this machine only"),
+            .contains("Ann is already a live session of /test/workspace"),
         "{refused}"
     );
     for args in [

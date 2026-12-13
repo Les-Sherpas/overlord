@@ -710,7 +710,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::positional("text").help("the message to send, as the user would type it"),
                 Opt::flag("notice").help("as a notice from overlord, not a user's prompt"),
             ])),
-            ("stop", db_verb("Stop a session on a node at its quiet point (its turn ended; killed after 60 s). Main session only. Prints {stopped, node}.", vec![
+            ("stop", keyed_verb("Stop a session on a node at its quiet point (its turn ended; killed after 60 s) and retire it: its session token stops proving it. Main session only. Prints {stopped, node}.", vec![
                 Opt::positional("session").help("the session's name, as `node sessions` lists it"),
             ])),
             ("sessions", db_verb("List the sessions placed on nodes: [{session, node, running, status (working, idle, blocked), pid, file, cwd}], as their nodes report them. Main session only.", vec![])),

@@ -17,7 +17,9 @@ use crate::node::identity::join;
 use crate::node::{enroll, registry};
 use crate::profile::Profile;
 use crate::session_host::status_word;
-use crate::store::sessions::{NewSession, add_session};
+use crate::store::sessions::{
+    NewSession, add_session, find_session, retire_node_session, set_session_node,
+};
 use crate::store::tokens::{issue_session_token, retire_session_tokens};
 
 /// How long `node spawn --prompt` waits for the session's agent to be ready before it sends the prompt.
@@ -35,8 +37,9 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("node join", Handler::async_fn(join_verb))
 }
 
-/// Place `session` on `node`, give it its home in its replica, record it as a worker of the workspace, start it with
-/// its session layer, and with `--prompt` send it its first message once its agent is ready.
+/// Record `session` as a worker of the workspace running on `node`, place it there, give it its home in its replica,
+/// start it with its session layer, and with `--prompt` send it its first message once its agent is ready. A start
+/// that fails retires the row it recorded: nothing is left for restore or its token to name.
 async fn spawn_verb(ctx: Ctx) -> Result<Output, Error> {
     let node = ctx.required("node")?;
     let session = ctx.required("session")?;
@@ -46,10 +49,24 @@ async fn spawn_verb(ctx: Ctx) -> Result<Output, Error> {
         .str("replica")
         .map_or_else(|| format!("folders/{session}"), str::to_owned);
     let rpc = ctx.rpc()?;
-    rpc.place(session, node, &replica).await?;
-    rpc.home(session, &replica, session).await?;
-    let (spec, token) = node_session_spec(ctx.db()?, key, session, ctx.args.str("model"), ctx.now)?;
-    rpc.start(&spec).await?;
+    let (spec, token) = node_session_spec(
+        ctx.db()?,
+        key,
+        node,
+        session,
+        ctx.args.str("model"),
+        ctx.now,
+    )?;
+    let started = async {
+        rpc.place(session, node, &replica).await?;
+        rpc.home(session, &replica, session).await?;
+        rpc.start(&spec).await
+    }
+    .await;
+    if let Err(e) = started {
+        retire_node_session(ctx.db()?, key, session, ctx.now)?;
+        return Err(e);
+    }
     retire_session_tokens(ctx.db()?, key, session, &token, ctx.now)?;
     let prompted = match ctx.args.str("prompt") {
         Some(text) => {
@@ -81,17 +98,26 @@ async fn spawn_verb(ctx: Ctx) -> Result<Output, Error> {
     })))
 }
 
-/// Record `session` as a worker of `key` and the spec its start on a node sends, with the token issued for that start
-/// (the session's earlier tokens stop proving it once it started on this one, as a local session's do): its label, its
-/// model and its session layer (`bind::session_layer`), which the node completes with the central's URL. The token
-/// proves the session only while it is a member of its workspace (`store::tokens::token_owner`), hence the row.
+/// Record `session` as a worker of `key` running on `node` and the spec its start sends, with the token issued for
+/// that start (the session's earlier tokens stop proving it once it started on this one, as a local session's do): its
+/// label, its model and its session layer (`bind::session_layer`), which the node completes with the central's URL.
+/// The token proves the session only while it is a member of its workspace (`store::tokens::token_owner`), hence the
+/// row; its `node` keeps restore from starting it on this machine. Refused, before anything is placed, for a name a
+/// live session holds in any workspace: the main session, a standing role, a local worker.
 fn node_session_spec(
     db: &Db,
     key: &str,
+    node: &str,
     session: &str,
     model: Option<&str>,
     now: f64,
 ) -> Result<(SpawnSpec, String), Error> {
+    if let Some(live) = find_session(db, session, None)?.filter(|s| s.retired_ts.is_none()) {
+        return Err(Error::refused(format!(
+            "{session} is already a live session of {}: a node session takes a name no live session holds",
+            live.workspace
+        )));
+    }
     add_session(
         db,
         key,
@@ -104,6 +130,7 @@ fn node_session_spec(
         },
         now,
     )?;
+    set_session_node(db, key, session, node)?;
     let token = issue_session_token(db, key, session, now)?;
     let mut spec = SpawnSpec::blank(session);
     spec.label = Some(session.to_owned());
@@ -131,9 +158,10 @@ async fn send_verb(ctx: Ctx) -> Result<Output, Error> {
     Ok(Output::Json(json!({ "sent": session, "node": node })))
 }
 
-/// Stop a node's session at its quiet point.
+/// Stop a node's session at its quiet point, and retire its row: its token stops proving it.
 async fn stop_verb(ctx: Ctx) -> Result<Output, Error> {
     let session = ctx.required("session")?;
+    let key = ctx.key()?;
     let rpc = ctx.rpc()?;
     let Some(node) = rpc.node_of(session) else {
         return Err(Error::refused(format!(
@@ -141,6 +169,7 @@ async fn stop_verb(ctx: Ctx) -> Result<Output, Error> {
         )));
     };
     rpc.stop(session).await?;
+    retire_node_session(ctx.db()?, key, session, ctx.now)?;
     Ok(Output::Json(json!({ "stopped": session, "node": node })))
 }
 
@@ -232,16 +261,20 @@ mod tests {
     use overlord_db::testdb;
 
     use super::node_session_spec;
+    use crate::store::sessions::{node_sessions, retire_node_session};
     use crate::store::tokens::{TokenOwner, retire_session_tokens, token_owner};
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
 
     const KEY: &str = "/test/w";
+    const LAPTOP: &str = "laptop-work-fpwffdbk";
 
     #[test]
-    fn a_node_session_is_a_worker_of_the_workspace_and_starts_on_a_token_that_proves_it() {
+    fn a_node_session_is_a_worker_of_the_workspace_on_its_node_and_starts_on_a_token_that_proves_it()
+     {
         let db = testdb();
         init_workspace(&db, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
-        let (spec, token) = node_session_spec(&db, KEY, "Remote", Some("p/m"), 1.0).unwrap();
+        let (spec, token) =
+            node_session_spec(&db, KEY, LAPTOP, "Remote", Some("p/m"), 1.0).unwrap();
         assert_eq!(spec.model.as_deref(), Some("p/m"));
         assert_eq!(
             spec.env,
@@ -261,9 +294,33 @@ mod tests {
             }),
             "the token proves the session to the central's API and its MCP"
         );
-        // Its next start's token: the earlier one stops proving it once the session started on the new one.
-        let (_, next) = node_session_spec(&db, KEY, "Remote", None, 2.0).unwrap();
-        retire_session_tokens(&db, KEY, "Remote", &next, 2.0).unwrap();
+        assert_eq!(
+            node_sessions(&db, KEY).unwrap(),
+            [("Remote".to_owned(), LAPTOP.to_owned())].into()
+        );
+
+        // A live name is never taken: not the main session's, not a running node session's.
+        for live in ["Lead", "Remote"] {
+            let refused = node_session_spec(&db, KEY, LAPTOP, live, None, 2.0).unwrap_err();
+            assert!(
+                refused
+                    .message()
+                    .starts_with(&format!("{live} is already a live session of {KEY}")),
+                "{refused}"
+            );
+        }
+
+        // Its node stopped it: the row retires and its token stops proving it.
+        retire_node_session(&db, KEY, "Remote", 3.0).unwrap();
+        assert_eq!(token_owner(&db, &token).unwrap(), None);
+        assert!(node_sessions(&db, KEY).unwrap().is_empty());
+        // A local session's row is never retired by it.
+        retire_node_session(&db, KEY, "Lead", 3.0).unwrap();
+        assert!(crate::store::sessions::is_member(&db, KEY, "Lead").unwrap());
+
+        // Spawned again: a new token proves it, the earlier stays dead.
+        let (_, next) = node_session_spec(&db, KEY, LAPTOP, "Remote", None, 4.0).unwrap();
+        retire_session_tokens(&db, KEY, "Remote", &next, 4.0).unwrap();
         assert_eq!(token_owner(&db, &token).unwrap(), None);
         assert!(token_owner(&db, &next).unwrap().is_some());
     }
