@@ -337,6 +337,11 @@ fn a_name_must_be_a_host_name() {
         let refused = refusal(issue(&db, bad, 1.0));
         assert!(refused.contains("node name"), "{bad:?}: {refused}");
     }
+    let central = refusal(issue(&db, "central", 1.0));
+    assert!(
+        central.contains("the word that names the central"),
+        "{central}"
+    );
     assert_eq!(list(&db).unwrap(), []);
 }
 

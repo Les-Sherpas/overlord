@@ -95,6 +95,7 @@ impl ApiError {
             ApiError::Invalid(_) => StatusCode::BAD_REQUEST,
             ApiError::Core(Error::NotFound(_)) => StatusCode::NOT_FOUND,
             ApiError::Core(Error::Unavailable(_)) => StatusCode::SERVICE_UNAVAILABLE,
+            ApiError::Core(Error::Unanswered(_)) => StatusCode::GATEWAY_TIMEOUT,
             ApiError::Core(Error::Internal(_)) => StatusCode::INTERNAL_SERVER_ERROR,
             ApiError::Core(_) => StatusCode::CONFLICT,
         }

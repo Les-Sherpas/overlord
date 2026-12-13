@@ -24,6 +24,9 @@ pub enum Error {
     NotFound(String),
     /// A service it needs is not configured or not reachable: the API answers it 503.
     Unavailable(String),
+    /// A request sent whose answer never came (a timeout, a connection dropped before the answer): it may have been
+    /// carried out, so it is never retried blind. The API answers it 504.
+    Unanswered(String),
     /// Not a refusal: a bug or a failed syscall, which TS lets crash the process (exit 1).
     Internal(String),
 }
@@ -69,6 +72,7 @@ impl Error {
             | Error::Skipped(message)
             | Error::NotFound(message)
             | Error::Unavailable(message)
+            | Error::Unanswered(message)
             | Error::Internal(message) => message,
         }
     }
@@ -78,9 +82,11 @@ impl Error {
         match self {
             Error::Refused { exit_code, .. } => *exit_code,
             Error::NeedsHuman { .. } => 2,
-            Error::Skipped(_) | Error::NotFound(_) | Error::Unavailable(_) | Error::Internal(_) => {
-                1
-            }
+            Error::Skipped(_)
+            | Error::NotFound(_)
+            | Error::Unavailable(_)
+            | Error::Unanswered(_)
+            | Error::Internal(_) => 1,
         }
     }
 

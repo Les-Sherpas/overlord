@@ -160,6 +160,7 @@ fn type_word(e: &Error) -> &'static str {
         Error::Skipped(_) => "Skipped",
         Error::NotFound(_) => "NotFound",
         Error::Unavailable(_) => "Unavailable",
+        Error::Unanswered(_) => "Unanswered",
         Error::Internal(_) => "Error",
     }
 }

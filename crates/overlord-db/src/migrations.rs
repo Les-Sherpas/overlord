@@ -1154,6 +1154,10 @@ END;",
     // 92: what a ticket asked of placement at its dispatch (`overlord_core::placement::PlacementInputs`, JSON: target,
     // estimate, durable, needed tools; docs/design/distributed-overlord README section 5). NULL: it asked nothing.
     &|c: &Connection| c.execute_batch("ALTER TABLE subjects ADD COLUMN placement TEXT;"),
+    // 91: the node a session runs on, by name (`overlord::swarm::sessions_life`, a ticket session placed on a node at its
+    // spawn). The central's placements live in memory: after a restart, a session whose row names a node is never
+    // started on the central. NULL: it runs on the central.
+    &|c: &Connection| c.execute_batch("ALTER TABLE sessions ADD COLUMN node TEXT;"),
 ];
 
 /// When Les-Sherpas/oh-my-pi (GitHub id 1488753519) was renamed oh-my-pi-archive and the public fork (id 1492117122)

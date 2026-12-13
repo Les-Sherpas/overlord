@@ -114,10 +114,11 @@ pub fn is_at(cwd: Option<&str>, dir: &str) -> bool {
 }
 
 /// Whether a prompt error leaves the prompt undelivered, so the start may be tried again: every error but a lost
-/// answer (`no answer within`), after which the session may be running the ticket already. A child that died with the
-/// prompt in flight counts as undelivered: its turn died with it, and the retry rolls a fresh session.
+/// answer ([`Error::Unanswered`], from the local session host or a node), after which the session may be running the
+/// ticket already. A child that died with the prompt in flight counts as undelivered: its turn died with it, and the
+/// retry rolls a fresh session.
 pub fn undelivered(e: &Error) -> bool {
-    !e.message().contains("no answer within")
+    !matches!(e, Error::Unanswered(_))
 }
 
 /// Why [`start_ticket`] failed: before the prompt (nothing sent) or at it.

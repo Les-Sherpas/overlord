@@ -17,7 +17,7 @@ use crate::bind::session_env;
 use crate::profile::Profile;
 use crate::session_access::{access_profile, overlay_for};
 use crate::session_host::Launch;
-use crate::store::sessions::{Session, main_name, set_brief};
+use crate::store::sessions::{Session, main_name, node_of_pane, set_brief};
 use crate::store::tokens::{issue_session_token, retire_session_tokens};
 use crate::store::workspaces::{read_workspace, workspace_label};
 use crate::swarm::brief_notice::{brief_version, notice_delivered};
@@ -243,11 +243,28 @@ pub fn launch_for(s: &Swarm, key: &str, who: &Starting<'_>) -> Result<Launch, Er
     })
 }
 
+/// The node `pane`'s session runs on when overlordd no longer reaches it there: its row names a node, and the session
+/// host has no placement for it (placements live in memory, so a restart of overlordd drops them until plan T10
+/// reconciles the node's sessions). Starting it then would start a second agent of that name on this machine.
+pub async fn unreached_node(s: &Swarm, pane: &str) -> Result<Option<String>, Error> {
+    let Some(node) = node_of_pane(&s.db(), pane)? else {
+        return Ok(None);
+    };
+    let placed = s.host.status(pane).await?.and_then(|p| p.node).is_some();
+    Ok((!placed).then_some(node))
+}
+
 /// Start a [`launch_for`] launch on `pane`; once its child runs on the launch's token, the session's earlier tokens stop
 /// proving it, and it owes no re-read: it started on the prompt file `launch_for` just wrote. A start the host refuses
 /// retires nothing: the session keeps the token it holds, the one its stored launch resumes it on (overlordd stopping its
-/// sessions keeps their stored launches), and a running child keeps its.
+/// sessions keeps their stored launches), and a running child keeps its. A session of a node overlordd no longer
+/// reaches ([`unreached_node`]) is refused, never started here.
 pub async fn start_session(s: &Swarm, pane: &str, launch: &Launch) -> Result<(), Error> {
+    if let Some(node) = unreached_node(s, pane).await? {
+        return Err(Error::refused(format!(
+            "{pane} runs on node {node}, and overlordd has not reached it there since overlordd started (plan T10 reconciles it): it is never started on this machine"
+        )));
+    }
     s.host.start(pane, launch).await?;
     if let (Some(key), Some(name), Some(token)) = (
         launch.env.get("OVERLORD_KEY"),

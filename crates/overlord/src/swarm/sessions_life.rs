@@ -23,7 +23,7 @@ use crate::profile::Profile;
 use crate::session_host::Home;
 use crate::store::sessions::{
     ListOptions, NewSession, add_session, list_sessions, main_session, refuse_retiring_main,
-    retire_worker, session_load,
+    retire_worker, session_load, set_session_node,
 };
 use crate::store::workspaces::{
     Workspace, WorkspaceFields, check_name, init_workspace, list_workspaces, workspace_label,
@@ -120,8 +120,9 @@ pub async fn spawn_ticket_session(
             node: on_node,
         },
         |name, home, brief| {
+            let db = s.db();
             add_session(
-                &s.db(),
+                &db,
                 key,
                 NewSession {
                     name,
@@ -133,7 +134,11 @@ pub async fn spawn_ticket_session(
                     ..NewSession::default()
                 },
                 s.now(),
-            )
+            )?;
+            match &node {
+                Some(node) => set_session_node(&db, key, name, node),
+                None => Ok(()),
+            }
         },
     )
     .await?;
