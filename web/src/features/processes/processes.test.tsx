@@ -324,6 +324,9 @@ describe("the Processes page", () => {
     const titles = screen.getAllByTitle(/./u).map((e) => e.getAttribute("title"));
     expect(titles).toContain("test (package.json): the whole suite");
     expect(titles).toContain(
+      "Estimated from the command; this repository's commands are still being measured",
+    );
+    expect(titles).toContain(
       "Estimated from the command; measuring this repository's commands failed (402 Payment Required)",
     );
     // Only the row whose measuring failed wears the small estimate marker.

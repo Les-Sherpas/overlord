@@ -1,5 +1,6 @@
 import type { Held, ProcessEntry } from "@overlord/api/client/types.gen";
 import { spanShort } from "../time";
+import { leftSaid, MIB_PER_GIB, MILLICORES_PER_CORE, needSaid } from "./pool";
 
 type QueueEntry = Pick<ProcessEntry, "running" | "service" | "untrackedBy">;
 
@@ -33,4 +34,74 @@ export function queueSummary(entries: readonly QueueEntry[]): string {
     ...(services > 0 ? [`${services} ${services === 1 ? "service" : "services"}`] : []),
     ...(untracked > 0 ? [`${untracked} uncounted`] : []),
   ].join(" · ");
+}
+
+/** Whether the queue is held, and how long its head has waited. */
+export type QueueState = {
+  /**
+   * Why the queue does not move, as overlordd's pass decides it, with the held entry's place in the queue (null when the
+   * entry is not listed); null when the queue moves.
+   */
+  readonly held: (Held & { readonly position: number | null }) | null;
+  /** How long the next entry in line (queue place 1) has waited, in ms; null when nothing waits. */
+  readonly headWaited: number | null;
+};
+
+/**
+ * The queue's hold as the server reports it (`held`, the pass's own check, so the page and admission never disagree),
+ * placed in the queue, and how long the entry first in line has waited (`now` and `since` in the same unit, ms).
+ */
+export function queueState(
+  entries: readonly Pick<
+    ProcessEntry,
+    "id" | "running" | "service" | "untrackedBy" | "position" | "since"
+  >[],
+  held: Held | null,
+  now: number,
+): QueueState {
+  const waiting = entries.filter((e) => !e.running && !e.service && e.untrackedBy === null);
+  const head = waiting.reduce<(typeof waiting)[number] | null>(
+    (first, e) => (first === null || e.position < first.position ? e : first),
+    null,
+  );
+  return {
+    headWaited: head === null ? null : Math.max(0, now - head.since),
+    held:
+      held === null
+        ? null
+        : { ...held, position: entries.find((e) => e.id === held.id)?.position ?? null },
+  };
+}
+
+/** The held entry as the card names it: `next in line` at the head, else its place (`#2 in line`). */
+function inLine(position: number | null): string {
+  return position === null || position <= 1 ? "next in line" : `#${position} in line`;
+}
+
+/** What the held entry is short of, in the meters' units: `4 cores, 2.2 left`, `8 GiB of memory, 3.9 GiB left`. */
+function shortOf(held: Extract<Held, { kind: "room" }>): string {
+  if (held.axis === "cpu") {
+    const needs = needSaid(held.needs, MILLICORES_PER_CORE);
+    return `${needs} ${needs === "1" ? "core" : "cores"}, ${leftSaid(held.left, MILLICORES_PER_CORE)} left`;
+  }
+  return `${needSaid(held.needs, MIB_PER_GIB)} GiB of memory, ${leftSaid(held.left, MIB_PER_GIB)} GiB left`;
+}
+
+/**
+ * The state as the pool card says it: `Held: next in line needs 4 cores, 2.2 left`, null when the queue moves; `Next
+ * in line has waited 40s`.
+ */
+export function queueWords(state: QueueState): { held: string | null; head: string | null } {
+  const { held } = state;
+  let said: string | null = null;
+  if (held?.kind === "room") {
+    said = `Held: ${inLine(held.position)} needs ${shortOf(held)}`;
+  } else if (held?.kind === "unread") {
+    said = `Held: can't read the records of who asked for ${inLine(held.position)}`;
+  }
+  return {
+    head:
+      state.headWaited === null ? null : `Next in line has waited ${spanShort(state.headWaited)}`,
+    held: said,
+  };
 }

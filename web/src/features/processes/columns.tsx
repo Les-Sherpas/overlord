@@ -14,6 +14,7 @@ import { spanShort } from "@overlord/core/time";
 import { CopyText } from "@/components/CopyText";
 import { Badge, BRACKET_TAG } from "@/components/ui/badge";
 import { type Col, oneOf } from "@/features/table/features";
+import type { InAppLink } from "@/lib/links";
 import { RowActions } from "./RowActions";
 
 const LOAD_VARIANT = {
@@ -117,8 +118,8 @@ export function processColumns(
             {/* A phone wraps it whole (two lines from 360px, three at 320); a desk keeps it to one, the rest on hover. */}
             {fallback === undefined ? null : (
               <span
-                className="max-w-full truncate text-2xs text-warn"
-                title={`${fallback.reason}. Its own model ${fallback.back} is untouched, and it goes back when that ends.`}
+                className="max-w-full text-2xs [overflow-wrap:anywhere] text-warn sm:line-clamp-1"
+                title={fallbackWhy(fallback)}
               >
                 on fallback <span className="font-mono">{fallback.model}</span>: {fallback.reason}
               </span>

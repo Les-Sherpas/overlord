@@ -26,7 +26,18 @@ function notices(verb: string | ((entry: ProcessEntry) => string), failed: strin
 
 /** End one entry, and say how it went: a queued one is removed from the queue (it never started), a running one is killed. */
 export function useCancelProcess(project: string): (entry: ProcessEntry) => Promise<void> {
-  return useCancelEntry(project, notices("Cancelled", "Couldn't cancel"));
+  return useCancelEntry(
+    project,
+    notices(
+      (entry) =>
+        !entry.running && !entry.service
+          ? "Removed from queue"
+          : entry.service
+            ? "Stopped service"
+            : "Killed",
+      "Couldn't stop it",
+    ),
+  );
 }
 
 /** Run one waiting entry now, past the pool's pricing, and say how it went. */
