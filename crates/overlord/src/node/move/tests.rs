@@ -623,6 +623,41 @@ async fn a_second_transfer_of_a_moving_session_is_refused_rather_than_taking_its
         .expect("once the first is over, the next registers");
 }
 
+#[tokio::test]
+async fn a_node_to_central_move_whose_start_fails_restarts_it_on_the_node_it_left() {
+    let rig = Rig::new();
+    let laptop = rig.node(LAPTOP).await;
+    let _file = rig.node_session(&laptop, LAPTOP).await;
+    // This machine cannot start it again: the restart after a failed start is what is under test.
+    rig.local.lock().unwrap().refuse_start = true;
+
+    let refused = move_session(&rig.deps, "S", &Target::Central)
+        .await
+        .unwrap_err();
+
+    // The node's copy landed, then starting here failed; the move gives the placement back and starts it on the node.
+    // A move to this machine forgets the placement before that start, so no placement is no evidence another actor
+    // took the session: it is restarted there, not left down.
+    assert!(refused.message().contains("did not move"), "{refused:?}");
+    assert!(
+        refused.message().contains("runs on laptop-work-"),
+        "{refused:?}"
+    );
+    let placed = rig.links.placed.get("S").expect("placed on the node again");
+    assert_eq!(placed.node_name, LAPTOP);
+    let running = laptop
+        .rpc
+        .lock()
+        .unwrap()
+        .sessions
+        .get("S")
+        .is_some_and(|c| c.running);
+    assert!(
+        running,
+        "the session is started again on the node it left, on its transcript there"
+    );
+}
+
 #[test]
 fn an_answer_out_of_turn_names_what_came() {
     let refused = out_of_turn(
@@ -712,15 +747,18 @@ async fn a_session_is_restarted_on_its_source_only_while_the_source_still_holds_
         id: laptop.clone(),
         name: LAPTOP.to_owned(),
     };
-    // Not placed at all: a node source that no placement names is no longer the session's.
-    assert!(!still_belongs(&rig.deps, "S", &place));
+    // No placement: no other holder claims it. A move to this machine forgets the placement before it starts, so a
+    // start that fails leaves none -- and the session is still owed a restart on the node it left.
+    assert!(still_belongs(&rig.deps, "S", &place));
     // Placed on that very node: its own.
     rig.links
         .placed
         .place("S", &laptop, LAPTOP, REPLICA)
         .unwrap();
     assert!(still_belongs(&rig.deps, "S", &place));
-    // A central source is this machine, which holds it precisely while no node is placed for it.
+    // A central source with a placement: another holder took it, so it is not started here.
+    assert!(!still_belongs(&rig.deps, "S", &Place::Central));
+    // A node source whose placement now names this machine: same, it is not started on the node.
     rig.links.placed.forget("S");
     assert!(still_belongs(&rig.deps, "S", &Place::Central));
 }

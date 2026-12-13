@@ -1000,13 +1000,16 @@ async fn back(
     }
 }
 
-/// Whether `session` still belongs on `from`: its placement names that node, or it has none and `from` is this
-/// machine. A placement that changed says another move or a `node choose` took the session, so it is not restarted.
+/// Whether `session` may be started again on `from`: it is not, when its placement now names another holder — a `node
+/// choose` or a stop took it while this move ran, and starting here would put it where it was moved off.
+///
+/// No placement at all is not that: a move to this machine forgets the placement before it starts the session, so a
+/// start that fails there leaves none behind, and the session still has to be started again on the node it left.
 fn still_belongs(deps: &MoveDeps, session: &str, from: &Place) -> bool {
-    let placed = deps.links.placed.get(session);
-    match from {
-        Place::Node { id, .. } => placed.is_some_and(|placed| placed.node == *id),
-        Place::Central => placed.is_none(),
+    match (from, deps.links.placed.get(session)) {
+        (_, None) => true,
+        (Place::Node { id, .. }, Some(placed)) => placed.node == *id,
+        (Place::Central, Some(_)) => false,
     }
 }
 
