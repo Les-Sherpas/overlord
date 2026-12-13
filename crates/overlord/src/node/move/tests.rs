@@ -383,13 +383,14 @@ async fn a_move_asked_mid_turn_waits_for_the_quiet_point() {
 
     let moved: Moved = moving.await.unwrap().unwrap();
     assert!(moved.waited_s >= 1.0, "{moved:?}");
+    let calls = rig.local.lock().unwrap().calls.clone();
     assert!(
-        rig.local
-            .lock()
-            .unwrap()
-            .calls
-            .iter()
-            .any(|c| c == "stop S")
+        calls.iter().any(|c| c == "stopForRelaunch S"),
+        "the session resumes on its transcript, and on its temp directory: {calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c == "stop S"),
+        "a plain stop removes the temp directory the resumed conversation reads: {calls:?}"
     );
 }
 

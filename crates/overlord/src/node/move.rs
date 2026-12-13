@@ -519,7 +519,9 @@ async fn take(
 ) -> Result<Copy, Error> {
     match from {
         Place::Central => {
-            if let Some(outlived) = deps.rpc.stop(session).await? {
+            // `stop_for_relaunch`, never `stop`: the conversation resumes, on its temp directory too (the files it
+            // wrote there), which a plain stop removes.
+            if let Some(outlived) = deps.rpc.stop_for_relaunch(session).await? {
                 return Err(Error::refused(format!(
                     "{session} could not be stopped: {outlived}"
                 )));
@@ -862,7 +864,7 @@ async fn back(
 ) -> Error {
     if let Some((to, previous)) = taken {
         if *to == Place::Central
-            && let Err(stop) = deps.rpc.stop(session).await
+            && let Err(stop) = deps.rpc.stop_for_relaunch(session).await
         {
             tracing::warn!(
                 "move: {session} not stopped on this machine: {}",
