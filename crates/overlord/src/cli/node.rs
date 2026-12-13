@@ -48,9 +48,7 @@ async fn spawn_verb(ctx: Ctx) -> Result<Output, Error> {
     let rpc = ctx.rpc()?;
     rpc.place(session, node, &replica).await?;
     rpc.home(session, &replica, session).await?;
-    let mut spec = SpawnSpec::blank(session);
-    spec.label = Some(session.to_owned());
-    spec.model = ctx.args.str("model").map(str::to_owned);
+    let (spec, token) = node_session_spec(ctx.db()?, key, session, ctx.args.str("model"), ctx.now)?;
     rpc.start(&spec).await?;
     retire_session_tokens(ctx.db()?, key, session, &token, ctx.now)?;
     let prompted = match ctx.args.str("prompt") {

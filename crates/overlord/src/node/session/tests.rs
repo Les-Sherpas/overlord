@@ -241,6 +241,95 @@ async fn a_send_reaches_the_session_host_as_a_notice_a_prompt_or_an_abort() {
 }
 
 #[tokio::test]
+async fn a_spawned_session_runs_with_its_layer_and_the_central_s_url_so_its_mcp_and_merge_guard_reach_the_central()
+ {
+    let node = node();
+    let layer =
+        crate::bind::session_layer("Ann", Some(Profile::Worker), false, "/test/w", "ovl_a_ann");
+    let Body::Spawn(mut body) = spawn("Ann") else {
+        unreachable!("spawn builds a spawn")
+    };
+    body.spec.env = layer.clone();
+    node.sessions.handle(frame(1, Body::Spawn(body))).await;
+    let env: BTreeMap<String, String> =
+        serde_json::from_value(node.rpc.lock().unwrap().specs[0]["env"].clone()).unwrap();
+    let mut want = layer;
+    want.insert("OVERLORD_URL".to_owned(), CENTRAL.to_owned());
+    assert_eq!(
+        env, want,
+        "the extensions' identity (OVERLORD_SESSION, OVERLORD_PROFILE, OVERLORD_KEY) and the central's URL and the session's token"
+    );
+    // The managed `overlord` entry of the node's mcp.json names only variables the session's environment binds.
+    let entry = crate::omp::managed_entry().to_string();
+    let named: Vec<&str> = entry
+        .split("${")
+        .skip(1)
+        .filter_map(|rest| rest.split('}').next())
+        .collect();
+    assert_eq!(named, ["OVERLORD_URL", "OVERLORD_TOKEN"], "{entry}");
+    for var in named {
+        assert!(env.get(var).is_some_and(|v| !v.is_empty()), "{var} unbound");
+    }
+
+    // The session's merge guard asks the central with the session's token, and refuses an uncalled merge.
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let route = {
+        let asked = Arc::clone(&asked);
+        HttpRoute::from_fn(move |request| {
+            let body: Value = serde_json::from_slice(request.body()).unwrap();
+            asked.lock().unwrap().push((
+                request.uri().path().to_owned(),
+                request.headers()["authorization"]
+                    .to_str()
+                    .unwrap()
+                    .to_owned(),
+                body["argv"].clone(),
+            ));
+            let facts = json!({"main": "Lead", "row_owner": null, "called": false});
+            let ran = json!({"code": 0, "stdout": facts.to_string(), "stderr": ""});
+            overlord_testkit::json_reply(200, &[], ran.to_string().into_bytes())
+        })
+    };
+    let guard_env = env.iter().fold(
+        Env::for_tests()
+            .with_http_route(CENTRAL, route)
+            .with("HOME", "/nonexistent-home"),
+        |e, (k, v)| e.with(k, v.clone()),
+    );
+    let request = json!({
+        "tool": "bash",
+        "input": {"command": "gh pr merge 5 --repo o/r --squash"},
+        "cwd": "/",
+        "state": null,
+    });
+    let exec = FakeExec::new()
+        .on("bash -ic", Ran::ok(""))
+        .otherwise(Ran::code(1));
+    let reply = crate::guard::check::check(&request, &guard_env, &exec).unwrap();
+    assert_eq!(reply["block"], json!(true), "{reply}");
+    assert!(
+        reply["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("merge guard: refused before it ran (rule `gh-pr-merge`)"),
+        "{reply}"
+    );
+    let asked = asked.lock().unwrap();
+    assert!(!asked.is_empty(), "the guard never asked the central");
+    for (path, authorization, argv) in asked.iter() {
+        assert_eq!(path, "/api/verb");
+        assert_eq!(authorization, "Bearer ovl_a_ann");
+        let argv: Vec<&str> = argv
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(argv[..4], ["guard", "facts", "--project", "/test/w"]);
+    }
+}
+
+#[tokio::test]
 async fn a_quiet_stop_waits_for_the_turn_to_end_and_a_kill_does_not() {
     let node = node();
     node.sessions.handle(frame(1, spawn("A"))).await;

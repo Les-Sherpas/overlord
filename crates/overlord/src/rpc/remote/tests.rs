@@ -28,6 +28,7 @@ use crate::node::link::Links;
 use crate::node::placed::AfterStop;
 use crate::node::uplink::{Dial, Probe, Uplink, UplinkConfig, UplinkSender};
 use crate::node::wire::Wire;
+use crate::profile::Profile;
 use crate::rpc::agent_commands::AgentCommand;
 use crate::rpc::backend::{Backend, BoxFuture};
 use crate::rpc::fake::{FakeHost, FakeRpc};
@@ -239,6 +240,10 @@ async fn a_node_s_session_starts_reports_takes_messages_and_stops_as_a_local_one
     start.cwd = Some("/central/w".to_owned());
     start.append_system_prompt = vec!["/central/brief.md".to_owned()];
     let layer = start.env.clone();
+    start.env.insert(
+        "OVERLORD_URL".to_owned(),
+        "http://127.0.0.1:7380".to_owned(),
+    );
     start
         .env
         .insert("OMP_CENTRAL_ONLY".to_owned(), "central-secret".to_owned());
@@ -580,4 +585,49 @@ async fn a_node_that_is_not_online_is_refused_node_unavailable() {
             .contains("not placed")
     );
     assert!(!unknown.status("Z").await.unwrap().known);
+}
+
+#[tokio::test]
+async fn a_start_without_its_session_layer_never_reaches_the_node_and_the_node_refuses_such_a_spawn()
+ {
+    let rig = rig().await;
+    rig.routed.place("A", LAPTOP, "folders/a").await.unwrap();
+    rig.routed.home("A", "/w", "a").await.unwrap();
+    let refused = rig.routed.start(&SpawnSpec::blank("A")).await.unwrap_err();
+    assert!(
+        refused.message().starts_with(
+            "A starts without OVERLORD_SESSION, OVERLORD_PROFILE, OVERLORD_KEY, OVERLORD_TOKEN: it would run with no Overlord extension (no merge guard) and no overlord MCP tool"
+        ),
+        "{}",
+        refused.message()
+    );
+    // A central that sends one anyway (one older than the layer) hears the node's typed refusal, never a started child.
+    let node = rig.links.node_named(LAPTOP).unwrap().id;
+    let refused = rig
+        .links
+        .call(
+            &node,
+            Body::Spawn(SpawnBody {
+                replica: "folders/a".to_owned(),
+                ticket: None,
+                spec: SpawnSpec::blank("A"),
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("refused the spawn: malformed: A starts without OVERLORD_SESSION"),
+        "{}",
+        refused.message()
+    );
+    assert!(
+        rig.node_rpc.lock().unwrap().calls.is_empty(),
+        "no spawn ran on the node"
+    );
+    rig.routed.start(&layered("A")).await.unwrap();
+    let node_rpc = Arc::clone(&rig.node_rpc);
+    until(|| node_rpc.lock().unwrap().calls == ["home A", "start A"]).await;
+    rig.node.abort();
 }
