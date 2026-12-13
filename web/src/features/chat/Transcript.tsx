@@ -29,6 +29,7 @@ import { Message } from "./Message";
 import { Navigator } from "./navigator/Navigator";
 import { TicketCard } from "./TicketCard";
 import { Unsent } from "./Unsent";
+import { useLogScrollbar } from "./useLogScrollbar";
 import { useStickToBottom } from "./useStickToBottom";
 
 /**
@@ -236,6 +237,7 @@ export function Transcript({
   const bar = useRef<HTMLDivElement>(null);
   // The jump button shows while the user reads above the end, the view no longer following it.
   const { away, scrollToEnd } = useStickToBottom(view, content);
+  useLogScrollbar(view);
   // Sending a message always brings the view back to the end and follows the reply.
   const sendsSeen = useRef(sends);
   useEffect(() => {
@@ -259,9 +261,10 @@ export function Transcript({
           // A log: additions are announced once the turn settles, never per streamed token.
           aria-busy={state.busy}
           aria-label="Conversation"
-          // The reading column (docs/research/chat-readability.md): the rows fill the pane by default (Fluid); a capped
-          // width centres them at the measure, so a side panel opening narrows the margins before the lines.
-          className="@container min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset scrollbar-thin sm:px-6 text-(length:--chat-text) leading-(--chat-leading) *:mx-auto *:w-full *:max-w-(--measure)"
+          // The reading column (docs/research/chat-readability.md), shared with the composer below (`chat-column`): the
+          // rows fill the pane by default (Fluid); a capped width centres them at the measure, so a side panel opening
+          // narrows the margins before the lines.
+          className="@container chat-column min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset scrollbar-thin text-(length:--chat-text) leading-(--chat-leading)"
           role="log"
           onScroll={(event) => {
             const rows = content.current;

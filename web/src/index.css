@@ -144,39 +144,51 @@
    the navigator and the right pane, tables too, and code blocks and tables scroll inside their own box. A capped width
    (Narrow, Normal, Wide) sets the measure in characters of the chat size: 36 em is 64–67 characters a line in Geist.
    Tables may grow right of the measure to 56 em, never past the pane; code stops at the measure. Outside the chat no
-   measure is set, and `max-w-(--measure)` is none. The log reserves the navigator's column on its left (`--nav-reserve`,
-   set by the navigator); the message box does the same whatever the width. */
+   measure is set, and `max-w-(--measure)` is none. */
 .reading {
   --measure: none;
   --wide: 100cqi;
   --prose-link: var(--reading-link);
   --prose-code: var(--reading-code);
+  /* The chat column's insets (`chat-column`): none on a phone, 24 px from 40 rem. Fluid (or no width chosen) also
+     starts past the navigator's column (`--nav-reserve`, set by the navigator); a capped measure is centred in a gutter
+     the navigator already fits in. */
+  --chat-inset: 0px;
+  --chat-inset-start: var(--chat-inset);
+}
+@media (min-width: 40rem) {
+  .reading {
+    --chat-inset: 1.5rem;
+  }
+}
+:root:not([data-reading-width]) .reading,
+:root[data-reading-width="fluid"] .reading {
+  --chat-inset-start: max(var(--chat-inset), var(--nav-reserve, 0px));
+}
+/* The log's own scrollbar sits outside its padding: inside the log the column adds none for it. */
+.reading [role="log"] {
+  --log-scrollbar: 0px;
 }
 :root[data-reading-width] .reading {
   --measure: calc(var(--chat-text) * var(--measure-em));
   --measure-wide: calc(var(--chat-text) * 56);
   --wide: min(var(--measure-wide), 100cqi, (100cqi + var(--measure)) / 2);
 }
-:root:not([data-reading-width]) .reading [role="log"] {
-  padding-left: var(--nav-reserve, 0px);
-}
-@media (min-width: 40rem) {
-  :root:not([data-reading-width]) .reading [role="log"] {
-    padding-left: max(1.5rem, var(--nav-reserve, 0px));
-  }
-}
-/* Fluid: no cap on the text, and tables may fill the column too. The log reserves the navigator's column on its left
-   (`--nav-reserve`, set by the navigator); the message box does the same whatever the width. */
+/* Fluid: no cap on the text, and tables may fill the column too. */
 :root[data-reading-width="fluid"] .reading {
   --measure: none;
   --wide: 100cqi;
 }
-:root[data-reading-width="fluid"] .reading [role="log"] {
-  padding-left: var(--nav-reserve, 0px);
-}
-@media (min-width: 40rem) {
-  :root[data-reading-width="fluid"] .reading [role="log"] {
-    padding-left: max(1.5rem, var(--nav-reserve, 0px));
+/* The chat's one content column, for the log's rows and for everything under the log (asks, queue, composer), so their
+   left and right edges are the same at every width: the `.reading` insets, then each child centred at the measure.
+   Under the log the end also clears the width the log's scrollbar takes (`--log-scrollbar`, set by the transcript). */
+@utility chat-column {
+  padding-inline-start: var(--chat-inset-start);
+  padding-inline-end: calc(var(--chat-inset) + var(--log-scrollbar, 0px));
+  & > * {
+    margin-inline: auto;
+    width: 100%;
+    max-width: var(--measure);
   }
 }
 /* The chat's paper: the page area under it, header included. */

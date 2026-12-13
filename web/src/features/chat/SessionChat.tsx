@@ -271,8 +271,8 @@ export function SessionChat({
           sent={inTranscript}
           state={chat.state}
         />
-        {/* Below the log: past the navigator's column, which runs down beside them (`--nav-reserve`, set by the navigator). */}
-        <div className="flex min-w-0 flex-col gap-3 ps-(--nav-reserve,0px)">
+        {/* Below the log, in the log's own column (`chat-column`): the composer's edges are the message text's. */}
+        <div className="chat-column flex min-w-0 flex-col gap-3">
           {isMain || panel === undefined ? null : (
             <OwnerAsks all={panel.asks} asks={ownerAsks} project={project} vocab={words} />
           )}
@@ -281,7 +281,6 @@ export function SessionChat({
           <Queued
             deliver={deliver}
             dismiss={dismiss}
-            inset
             queue={chat.state.queue}
             remove={removeQueued}
             resend={resend}

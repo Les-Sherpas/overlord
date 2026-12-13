@@ -76,7 +76,6 @@ const ROW_BUTTON = "shrink-0 border-transparent bg-transparent text-muted-foregr
 export function Queued({
   deliver,
   dismiss,
-  inset = false,
   queue,
   remove,
   resend,
@@ -85,8 +84,6 @@ export function Queued({
   /** Stop the turn and send `message` now. */
   readonly deliver: (message: string, kind: QueuedKind) => Promise<unknown>;
   readonly dismiss: (cid: string) => void;
-  /** Drawn inside the chat page, which insets the composer: the queue takes the same inset (a story's bar is full width). */
-  readonly inset?: boolean;
   readonly queue: Queue;
   /** Take `message` out of its queue. */
   readonly remove: (message: string, kind: QueuedKind) => Promise<unknown>;
@@ -136,11 +133,7 @@ export function Queued({
         >
           <section
             aria-label="Queued messages"
-            className={cn(
-              "mx-auto mb-2 flex w-full max-w-(--measure) min-w-0 flex-col overflow-hidden rounded-md border border-border bg-card",
-              // The chat page's own inset; a bar standing on its own (a story, a test) takes the full width.
-              inset && "sm:w-[calc(100%-3rem)]",
-            )}
+            className="mx-auto mb-2 flex w-full max-w-(--measure) min-w-0 flex-col overflow-hidden rounded-md border border-border bg-card"
           >
             <div className="flex items-center gap-1.5 border-b border-border-faint px-2.25 py-1.25 text-[11px] font-semibold tracking-[0.08em] text-muted-foreground uppercase">
               <ListEndIcon aria-hidden="true" className="size-3" />
