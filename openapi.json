@@ -14027,6 +14027,114 @@
         }
       }
     },
+    "/api/roles/{role}/model": {
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The role's model and effort are saved: new sessions of the role start on them, live ones keep theirs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleModelV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or refused: the model is no `provider/id`, or carries an `:effort` suffix",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Profile"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleModelBodyV1"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/parts": {
       "get": {
         "tags": [
@@ -17572,6 +17680,20 @@
             ]
           }
         }
+      },
+      "EffortV1": {
+        "type": "string",
+        "description": "An omp effort (thinking) level, as omp's `--thinking` names it",
+        "enum": [
+          "off",
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "auto"
+        ]
       },
       "EndedPin": {
         "allOf": [
@@ -24840,6 +24962,72 @@
           }
         }
       },
+      "RoleModelBodyV1": {
+        "type": "object",
+        "description": "A role's model and effort as a write sets them; null follows the main session's",
+        "required": [
+          "model",
+          "effort"
+        ],
+        "properties": {
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A `provider/id` with no `:effort` suffix; null: the main session's",
+            "minLength": 1
+          },
+          "effort": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EffortV1",
+                "description": "Null: the main session's"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "RoleModelV1": {
+        "type": "object",
+        "description": "A role's model and effort: what a new session of the role starts on. A live session keeps the model it runs",
+        "required": [
+          "model",
+          "effort",
+          "startsOn"
+        ],
+        "properties": {
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A `provider/id`; null: the main session's (for the main session: the model its own session records, else the\nagent's default)"
+          },
+          "effort": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EffortV1",
+                "description": "The effort; null: the main session's (for the main session: the one its own session records, else omp's\ndefault)"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "startsOn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `provider/id:effort` selector a new session of the role is started on (omp's `--model`); null: the agent's\ndefault model"
+          }
+        }
+      },
       "RoleReachV1": {
         "type": "object",
         "description": "How a role's prompt changes",
@@ -24874,7 +25062,8 @@
           "revision",
           "liveSessions",
           "generated",
-          "promptError"
+          "promptError",
+          "model"
         ],
         "properties": {
           "role": {
@@ -24925,6 +25114,10 @@
               "null"
             ],
             "description": "Why the role's prompt does not render now (a workspace text breaks it); null when it renders"
+          },
+          "model": {
+            "$ref": "#/components/schemas/RoleModelV1",
+            "description": "The model and effort a new session of the role starts on"
           }
         }
       },

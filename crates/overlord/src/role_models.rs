@@ -1,0 +1,394 @@
+//! A role's model and effort: what a new session of the role starts on (`role_models`, one row per role a workspace
+//! set). The model is a `provider/id`, the effort one of omp's thinking levels; either one unset follows the main
+//! session's. The two reach omp as one `--model provider/id:effort` selector, the form omp's `--model` takes a
+//! thinking level in, so the session file a resume reads records both. A row changes what new sessions of its role
+//! start on; a live session keeps its own (`sessions.model`) until `session set-model` moves it.
+
+use overlord_core::json::js_trim;
+use overlord_core::{Error, json::repr};
+use overlord_db::Db;
+use rusqlite::OptionalExtension as _;
+
+use crate::model::thinking::ThinkingLevel;
+use crate::profile::Profile;
+use crate::store::sessions::main_model;
+
+/// The sweeper's model while its workspace sets none: its checks are short, so a cheap one.
+pub const SWEEPER_MODEL_DEFAULT: &str = "mimic/claude-haiku-5-5";
+
+/// A role's setting: its `provider/id` and its effort, each `None` for the main session's (the main session's own
+/// `None`s: the main session's recorded model, else the agent's default).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RoleModel {
+    pub model: Option<String>,
+    pub effort: Option<ThinkingLevel>,
+}
+
+impl RoleModel {
+    /// What a role runs on while its workspace stores no row for it: the sweeper a cheap model, every other role the
+    /// main session's.
+    pub fn default_for(role: Profile) -> RoleModel {
+        match role {
+            Profile::Sweeper => RoleModel {
+                model: Some(SWEEPER_MODEL_DEFAULT.to_owned()),
+                effort: None,
+            },
+            _ => RoleModel::default(),
+        }
+    }
+
+    /// Refused unless the model is a spaceless `provider/id` with no `:level` suffix (the effort is its own field) and
+    /// the effort is a level omp runs (`inherit` is no level of its own).
+    pub fn check(&self) -> Result<(), Error> {
+        if let Some(model) = &self.model {
+            if model.is_empty() || model.contains(char::is_whitespace) || !model.contains('/') {
+                return Err(Error::refused(format!(
+                    "model {} is not a provider/id, e.g. mimic/claude-opus-5-5",
+                    repr(model)
+                )));
+            }
+            if let (_, Some(level)) = split_selector(model) {
+                return Err(Error::refused(format!(
+                    "model {} carries the effort {level}: give the model alone and the effort apart",
+                    repr(model)
+                )));
+            }
+        }
+        if self.effort == Some(ThinkingLevel::Inherit) {
+            return Err(Error::refused(
+                "effort inherit is no level: leave the effort unset to follow the main session's",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A model selector split into its `provider/id` and the level its `:level` suffix names (`ThinkingLevel::parse`):
+/// `p/m:high` is (`p/m`, high), `p/m:inherit` (`p/m`, none), and a suffix naming no level stays in the id.
+pub fn split_selector(selector: &str) -> (String, Option<ThinkingLevel>) {
+    let slash = selector.rfind('/');
+    let split = selector
+        .rfind(':')
+        .filter(|colon| slash.is_none_or(|s| *colon > s))
+        .and_then(|colon| {
+            let level = ThinkingLevel::parse(selector.get(colon + 1..)?)?;
+            Some((selector.get(..colon)?, level))
+        });
+    match split {
+        Some((id, level)) => (
+            id.to_owned(),
+            (level != ThinkingLevel::Inherit).then_some(level),
+        ),
+        None => (selector.to_owned(), None),
+    }
+}
+
+/// The selector omp's `--model` takes for `model` at `effort`: `p/m:high`, or `p/m` with no effort.
+pub fn selector(model: &str, effort: Option<ThinkingLevel>) -> String {
+    match effort {
+        Some(level) => format!("{model}:{level}"),
+        None => model.to_owned(),
+    }
+}
+
+/// The row `key` stores for `role`, none when it stores none.
+fn stored(db: &Db, key: &str, role: Profile) -> Result<Option<RoleModel>, Error> {
+    let row: Option<(Option<String>, Option<String>)> = db
+        .conn()
+        .query_row(
+            "SELECT model, effort FROM role_models WHERE workspace=? AND role=?",
+            [key, role.name()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    row.map(|(model, effort)| {
+        let effort = effort
+            .map(|name| {
+                ThinkingLevel::parse(&name).ok_or_else(|| {
+                    Error::internal(format!(
+                        "role_models {key} {role}: effort {name:?} is no level"
+                    ))
+                })
+            })
+            .transpose()?;
+        Ok(RoleModel { model, effort })
+    })
+    .transpose()
+}
+
+/// `role`'s setting in `key`: its row, else [`RoleModel::default_for`].
+pub fn read_role_model(db: &Db, key: &str, role: Profile) -> Result<RoleModel, Error> {
+    Ok(stored(db, key, role)?.unwrap_or_else(|| RoleModel::default_for(role)))
+}
+
+/// Store `role`'s setting in `key`, checked ([`RoleModel::check`]), the model trimmed. New sessions of the role start
+/// on it; live ones keep theirs.
+pub fn write_role_model(
+    db: &Db,
+    key: &str,
+    role: Profile,
+    setting: &RoleModel,
+    now: f64,
+) -> Result<RoleModel, Error> {
+    let setting = RoleModel {
+        model: setting.model.as_deref().map(|m| js_trim(m).to_owned()),
+        effort: setting.effort,
+    };
+    setting.check()?;
+    store(db, key, role, &setting, now)?;
+    Ok(setting)
+}
+
+fn store(db: &Db, key: &str, role: Profile, setting: &RoleModel, now: f64) -> Result<(), Error> {
+    db.conn().execute(
+        "INSERT INTO role_models (workspace, role, model, effort, set_ts) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(workspace, role) DO UPDATE SET model=excluded.model, effort=excluded.effort, set_ts=excluded.set_ts",
+        rusqlite::params![
+            key,
+            role.name(),
+            setting.model,
+            setting.effort.map(ThinkingLevel::name),
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+/// Store the main session's model from a selector (`init_workspace`'s `--model`): its `provider/id` and its effort,
+/// taken as the agent would take it, with no shape check (the agent resolves a bare or fuzzy id itself).
+pub fn write_lead_selector(db: &Db, key: &str, model: &str, now: f64) -> Result<(), Error> {
+    let (model, effort) = split_selector(js_trim(model));
+    store(
+        db,
+        key,
+        Profile::Lead,
+        &RoleModel {
+            model: (!model.is_empty()).then_some(model),
+            effort,
+        },
+        now,
+    )
+}
+
+/// The main session's own setting as a selector: none when it names no model.
+pub fn lead_selector(db: &Db, key: &str) -> Result<Option<String>, Error> {
+    let lead = read_role_model(db, key, Profile::Lead)?;
+    Ok(lead.model.map(|m| selector(&m, lead.effort)))
+}
+
+/// The selector a new session of `role` starts on in `key`. The main session's: its setting, its unset parts taken
+/// from the model its own row records. Every other role's: its setting, each unset part the main session's. None when
+/// no model results (the agent's default runs, its effort with it).
+pub fn launch_model(db: &Db, key: &str, role: Profile) -> Result<Option<String>, Error> {
+    let lead = read_role_model(db, key, Profile::Lead)?;
+    let recorded = if lead.model.is_none() || lead.effort.is_none() {
+        main_model(db, key)?.map(|m| split_selector(&m))
+    } else {
+        None
+    };
+    let (recorded_model, recorded_effort) = recorded.map_or((None, None), |(m, e)| (Some(m), e));
+    let lead_model = lead.model.or(recorded_model);
+    let lead_effort = lead.effort.or(recorded_effort);
+    let (model, effort) = if role == Profile::Lead {
+        (lead_model, lead_effort)
+    } else {
+        let own = read_role_model(db, key, role)?;
+        (own.model.or(lead_model), own.effort.or(lead_effort))
+    };
+    Ok(model
+        .filter(|m| !m.is_empty())
+        .map(|m| selector(&m, effort)))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::store::workspaces::{WorkspaceFields, init_workspace};
+    use overlord_db::testdb;
+
+    const KEY: &str = "/w";
+
+    fn workspace(model: Option<&str>) -> Db {
+        let db = testdb();
+        init_workspace(
+            &db,
+            KEY,
+            "Lead",
+            1.0,
+            &WorkspaceFields {
+                model,
+                ..WorkspaceFields::default()
+            },
+        )
+        .unwrap();
+        db
+    }
+
+    fn set(db: &Db, role: Profile, model: Option<&str>, effort: Option<ThinkingLevel>) {
+        write_role_model(
+            db,
+            KEY,
+            role,
+            &RoleModel {
+                model: model.map(str::to_owned),
+                effort,
+            },
+            2.0,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_spawn_starts_on_its_role_s_model_and_effort() {
+        let db = workspace(Some("mimic/claude-opus-5-5:medium"));
+        set(
+            &db,
+            Profile::Reviewer,
+            Some("mimic/claude-sonnet-5-5"),
+            Some(ThinkingLevel::High),
+        );
+        assert_eq!(
+            launch_model(&db, KEY, Profile::Reviewer)
+                .unwrap()
+                .as_deref(),
+            Some("mimic/claude-sonnet-5-5:high")
+        );
+    }
+
+    #[test]
+    fn same_as_main_follows_the_main_session_s_model_and_effort_each_apart() {
+        let db = workspace(Some("mimic/claude-opus-5-5:medium"));
+        assert_eq!(
+            launch_model(&db, KEY, Profile::Worker).unwrap().as_deref(),
+            Some("mimic/claude-opus-5-5:medium")
+        );
+        set(&db, Profile::Worker, None, Some(ThinkingLevel::Auto));
+        set(&db, Profile::Documentalist, Some("mimic/gpt-6"), None);
+        assert_eq!(
+            launch_model(&db, KEY, Profile::Worker).unwrap().as_deref(),
+            Some("mimic/claude-opus-5-5:auto")
+        );
+        assert_eq!(
+            launch_model(&db, KEY, Profile::Documentalist)
+                .unwrap()
+                .as_deref(),
+            Some("mimic/gpt-6:medium")
+        );
+        set(
+            &db,
+            Profile::Lead,
+            Some("mimic/claude-fable-5-2"),
+            Some(ThinkingLevel::Xhigh),
+        );
+        assert_eq!(
+            launch_model(&db, KEY, Profile::Worker).unwrap().as_deref(),
+            Some("mimic/claude-fable-5-2:auto"),
+            "a change of the main session's model reaches the roles that follow it"
+        );
+    }
+
+    #[test]
+    fn the_main_session_s_unset_parts_come_from_its_recorded_model() {
+        let db = workspace(None);
+        db.conn()
+            .execute(
+                "UPDATE sessions SET model='mimic/claude-opus-5-5:low' WHERE workspace=? AND main=1",
+                [KEY],
+            )
+            .unwrap();
+        assert_eq!(
+            launch_model(&db, KEY, Profile::Orchestrator)
+                .unwrap()
+                .as_deref(),
+            Some("mimic/claude-opus-5-5:low")
+        );
+        set(&db, Profile::Lead, None, Some(ThinkingLevel::Max));
+        assert_eq!(
+            launch_model(&db, KEY, Profile::Lead).unwrap().as_deref(),
+            Some("mimic/claude-opus-5-5:max")
+        );
+    }
+
+    #[test]
+    fn no_model_anywhere_runs_the_agent_s_default() {
+        let db = workspace(None);
+        set(&db, Profile::Worker, None, Some(ThinkingLevel::High));
+        assert_eq!(launch_model(&db, KEY, Profile::Worker).unwrap(), None);
+    }
+
+    #[test]
+    fn the_sweeper_defaults_to_a_cheap_model_and_the_main_session_s_effort() {
+        let db = workspace(Some("mimic/claude-opus-5-5:medium"));
+        assert_eq!(
+            launch_model(&db, KEY, Profile::Sweeper).unwrap().as_deref(),
+            Some("mimic/claude-haiku-5-5:medium")
+        );
+        set(&db, Profile::Sweeper, None, None);
+        assert_eq!(
+            launch_model(&db, KEY, Profile::Sweeper).unwrap().as_deref(),
+            Some("mimic/claude-opus-5-5:medium"),
+            "a stored row naming no model follows the main session's"
+        );
+    }
+
+    #[test]
+    fn a_write_refuses_a_model_that_is_no_provider_id_or_carries_an_effort() {
+        let db = workspace(Some("mimic/claude-opus-5-5"));
+        let write = |model: &str, effort| {
+            write_role_model(
+                &db,
+                KEY,
+                Profile::Worker,
+                &RoleModel {
+                    model: Some(model.to_owned()),
+                    effort,
+                },
+                2.0,
+            )
+        };
+        assert!(
+            write("opus", None)
+                .unwrap_err()
+                .message()
+                .contains("provider/id")
+        );
+        assert!(
+            write("mimic/x:high", None)
+                .unwrap_err()
+                .message()
+                .contains("effort high")
+        );
+        assert!(
+            write("mimic/x", Some(ThinkingLevel::Inherit))
+                .unwrap_err()
+                .message()
+                .contains("inherit")
+        );
+        assert_eq!(
+            write(" mimic/x ", Some(ThinkingLevel::Off)).unwrap(),
+            RoleModel {
+                model: Some("mimic/x".to_owned()),
+                effort: Some(ThinkingLevel::Off)
+            }
+        );
+        assert_eq!(
+            read_role_model(&db, KEY, Profile::Worker)
+                .unwrap()
+                .model
+                .as_deref(),
+            Some("mimic/x")
+        );
+    }
+
+    #[test]
+    fn a_selector_splits_only_on_a_level_suffix() {
+        assert_eq!(
+            split_selector("p/m:high"),
+            ("p/m".to_owned(), Some(ThinkingLevel::High))
+        );
+        assert_eq!(split_selector("p/m:inherit"), ("p/m".to_owned(), None));
+        assert_eq!(split_selector("p/m:free"), ("p/m:free".to_owned(), None));
+        assert_eq!(split_selector("a:b/m"), ("a:b/m".to_owned(), None));
+    }
+}

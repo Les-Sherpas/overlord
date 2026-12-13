@@ -11,6 +11,7 @@ use super::sessions::{main_session, write_main};
 use crate::hindsight::bank::bank_id;
 use crate::merge::slots::Slot;
 use crate::merge::train::Train;
+use crate::role_models::{lead_selector, write_lead_selector};
 
 /// A workspace as the CLI prints it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -31,7 +32,8 @@ pub struct WorkspaceListing {
     pub name: Option<String>,
 }
 
-/// What `init_workspace` records; an omitted field keeps its stored value. `pane` and `home` are the main session's.
+/// What `init_workspace` records; an omitted field keeps its stored value. `pane` and `home` are the main session's,
+/// `model` the main session's model selector (`provider/id:effort`, stored apart in `role_models`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WorkspaceFields<'a> {
     pub pane: Option<&'a str>,
@@ -63,24 +65,28 @@ pub fn assert_workspace(db: &Db, key: &str) -> Result<(), Error> {
     }
 }
 
+/// The workspace's row; `model` is the main session's own setting as a selector (`role_models::lead_selector`).
 pub fn read_workspace(db: &Db, key: &str) -> Result<Workspace, Error> {
-    db.conn()
+    let mut workspace = db
+        .conn()
         .query_row(
-            "SELECT key, name, model, cwd, created_ts, updated_ts FROM workspaces WHERE key=?",
+            "SELECT key, name, cwd, created_ts, updated_ts FROM workspaces WHERE key=?",
             [key],
             |r| {
                 Ok(Workspace {
                     key: r.get(0)?,
                     name: r.get(1)?,
-                    model: r.get(2)?,
-                    cwd: r.get(3)?,
-                    created: iso(Some(r.get(4)?)),
-                    updated: iso(Some(r.get(5)?)),
+                    model: None,
+                    cwd: r.get(2)?,
+                    created: iso(Some(r.get(3)?)),
+                    updated: iso(Some(r.get(4)?)),
                 })
             },
         )
         .optional()?
-        .ok_or_else(|| no_workspace(key))
+        .ok_or_else(|| no_workspace(key))?;
+    workspace.model = lead_selector(db, key)?;
+    Ok(workspace)
 }
 
 /// Every workspace key, in the boot loop's order (`created_ts`, then key).
@@ -157,13 +163,16 @@ pub fn init_workspace(
     check_bank(db, key)?;
     db.tx(|conn| {
         conn.execute(
-            "INSERT INTO workspaces (key, model, cwd, name, created_ts, updated_ts)
-               VALUES (?,?,?,?,?,?)
-             ON CONFLICT(key) DO UPDATE SET model=COALESCE(excluded.model, model),
+            "INSERT INTO workspaces (key, cwd, name, created_ts, updated_ts)
+               VALUES (?,?,?,?,?)
+             ON CONFLICT(key) DO UPDATE SET
                cwd=COALESCE(excluded.cwd, cwd), name=COALESCE(excluded.name, name),
                updated_ts=excluded.updated_ts, stopped_ts=NULL",
-            rusqlite::params![key, fields.model, fields.cwd, fields.name, now, now],
+            rusqlite::params![key, fields.cwd, fields.name, now, now],
         )?;
+        if let Some(model) = fields.model.filter(|m| !js_trim(m).is_empty()) {
+            write_lead_selector(db, key, model, now)?;
+        }
         write_main(db, key, main, fields.pane, fields.home, now)
     })
 }

@@ -3836,3 +3836,71 @@ fn step_91_lets_a_ticket_wait_on_a_node_and_keeps_every_wait() {
         .is_err()
     );
 }
+
+/// Step 93: the main session's `workspaces.model` and the stored reviewers', orchestrator's and sweeper's models move to
+/// `role_models`, each `:level` suffix split into the effort (a unique prefix read as its level, `inherit` as none, a
+/// suffix naming no level left in the id); an empty reviewers' model needs no row while an empty sweeper's becomes one
+/// naming no model; the old rows and the column go, every other setting stays.
+#[test]
+fn step_93_moves_every_role_model_into_role_models_with_its_effort_apart() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..92]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, model, created_ts, updated_ts) VALUES
+           ('/a', 'mimic/claude-opus-5-5:medium', 0, 5), ('/b', 'mimic/claude-fable-5-2', 0, 6),
+           ('/c', NULL, 0, 7);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/a', 'reviewers.model', 'mimic/claude-sonnet-5-5:hi', 1),
+           ('/a', 'orchestrator.model', 'openrouter/x/y:inherit', 2),
+           ('/a', 'sweeper.model', 'mimic/claude-haiku-5-5', 3),
+           ('/b', 'reviewers.model', '', 4),
+           ('/b', 'sweeper.model', '', 4),
+           ('/c', 'orchestrator.model', 'p/m:free', 8),
+           ('/c', 'footprint.model', 'p/f', 9);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..93]).unwrap();
+    let rows: Vec<String> = c
+        .prepare(
+            "SELECT workspace || ' ' || role || ' ' || coalesce(model, '-') || ' ' || coalesce(effort, '-') || ' ' || set_ts
+               FROM role_models ORDER BY workspace, role",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            "/a lead mimic/claude-opus-5-5 medium 5.0",
+            "/a orchestrator openrouter/x/y - 2.0",
+            "/a reviewer mimic/claude-sonnet-5-5 high 1.0",
+            "/a sweeper mimic/claude-haiku-5-5 - 3.0",
+            "/b lead mimic/claude-fable-5-2 - 6.0",
+            "/b sweeper - - 4.0",
+            "/c orchestrator p/m:free - 8.0",
+        ]
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM settings WHERE id IN ('reviewers.model', 'orchestrator.model', 'sweeper.model')"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM settings WHERE id = 'footprint.model'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM pragma_table_info('workspaces') WHERE name = 'model'"
+        ),
+        0
+    );
+}

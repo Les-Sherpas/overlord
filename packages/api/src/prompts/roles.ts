@@ -28,16 +28,20 @@ import {
   postApiRolesByRoleStackPreview,
   putApiPartsByIdBlocksByBlock,
   putApiPartsByIdRulesByRule,
+  putApiRolesByRoleModel,
   putApiRolesByRoleStack,
 } from "../client/sdk.gen";
 import type {
   BlastRadiusV1,
   ConfirmV1,
+  EffortV1,
   PartChangeV1,
   PartKindV1,
   PartWrittenV1,
   PositionV1,
   Profile,
+  RoleModelV1,
+  RolesV1,
   StackIncludeBodyV1,
   StackWrittenV1,
 } from "../client/types.gen";
@@ -367,5 +371,40 @@ export function useCreatePart(project: string) {
         })
       ).data,
     onSuccess: () => invalidatePrompts(queryClient),
+  });
+}
+
+/** A role's model and effort as a write sets them; null follows the main session's. */
+export type RoleModelChange = {
+  readonly role: Profile;
+  readonly model: string | null;
+  readonly effort: EffortV1 | null;
+};
+
+/**
+ * Sets a role's model and effort: new sessions of the role start on them, live ones keep theirs. It changes no prompt,
+ * so it takes no preview. A landed write puts its answer in the roles read at once, then reads the roles again: what
+ * a role following the main session's starts on moves with the main session's.
+ */
+export function useRoleModelWrite(project: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ role, model, effort }: RoleModelChange): Promise<RoleModelV1> =>
+      (
+        await putApiRolesByRoleModel({
+          body: { effort, model },
+          path: { role },
+          query: { project },
+          throwOnError: true,
+        })
+      ).data,
+    onSuccess: (model, { role }) => {
+      queryClient.setQueriesData<RolesV1>({ queryKey: [{ _id: "getApiRoles" }] }, (read) =>
+        read === undefined
+          ? read
+          : { ...read, roles: read.roles.map((r) => (r.role === role ? { ...r, model } : r)) },
+      );
+      return queryClient.invalidateQueries({ queryKey: [{ _id: "getApiRoles" }] });
+    },
   });
 }

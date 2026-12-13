@@ -1501,3 +1501,94 @@ async fn a_stack_naming_a_missing_part_lists_it_missing_and_saves_without_it() {
         ["common", "merge", "peers", "sweeper"]
     );
 }
+
+fn role_of<'v>(roles: &'v Value, role: &str) -> &'v Value {
+    roles["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["role"] == role)
+        .unwrap()
+}
+
+/// Each role lists its model and effort and what a new session of it starts on; a write sets one role's, a role
+/// following the main session's picks up a change of the main session's, and a refused model saves nothing.
+#[tokio::test]
+async fn a_role_s_model_and_effort_are_read_and_set_through_the_roles_api() {
+    let a = api();
+    a.ok(
+        Method::PUT,
+        "/roles/lead/model",
+        Some(json!({ "model": "mimic/claude-opus-5-5", "effort": "medium" })),
+    )
+    .await;
+    let roles = a.get("/roles").await;
+    assert_eq!(
+        role_of(&roles, "worker")["model"],
+        json!({ "model": null, "effort": null, "startsOn": "mimic/claude-opus-5-5:medium" })
+    );
+    assert_eq!(
+        role_of(&roles, "sweeper")["model"],
+        json!({ "model": "mimic/claude-haiku-5-5", "effort": null, "startsOn": "mimic/claude-haiku-5-5:medium" })
+    );
+
+    let set = a
+        .ok(
+            Method::PUT,
+            "/roles/reviewer/model",
+            Some(json!({ "model": "mimic/claude-sonnet-5-5", "effort": "auto" })),
+        )
+        .await;
+    assert_eq!(
+        set,
+        json!({ "model": "mimic/claude-sonnet-5-5", "effort": "auto", "startsOn": "mimic/claude-sonnet-5-5:auto" })
+    );
+    let (_, verb, target, _, _) = audit_rows(&a.f.open_db()).remove(0);
+    assert_eq!(
+        (verb.as_str(), target.as_deref()),
+        ("role.model.set", Some("reviewer"))
+    );
+
+    a.ok(
+        Method::PUT,
+        "/roles/worker/model",
+        Some(json!({ "model": null, "effort": "xhigh" })),
+    )
+    .await;
+    a.ok(
+        Method::PUT,
+        "/roles/lead/model",
+        Some(json!({ "model": "mimic/claude-fable-5-2", "effort": "low" })),
+    )
+    .await;
+    let roles = a.get("/roles").await;
+    assert_eq!(
+        role_of(&roles, "worker")["model"]["startsOn"],
+        json!("mimic/claude-fable-5-2:xhigh")
+    );
+    assert_eq!(
+        role_of(&roles, "reviewer")["model"]["startsOn"],
+        json!("mimic/claude-sonnet-5-5:auto")
+    );
+
+    let refused = a
+        .call(
+            Method::PUT,
+            "/roles/reviewer/model",
+            Some(json!({ "model": "mimic/claude-sonnet-5-5:high", "effort": null })),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    assert_eq!(
+        role_of(&a.get("/roles").await, "reviewer")["model"]["effort"],
+        json!("auto")
+    );
+    let bad = a
+        .call(
+            Method::PUT,
+            "/roles/reviewer/model",
+            Some(json!({ "model": "mimic/x", "effort": "inherit" })),
+        )
+        .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{}", bad.text);
+}

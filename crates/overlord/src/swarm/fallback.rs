@@ -37,6 +37,7 @@ use crate::config::stored::{FALLBACK_DEFAULT, FALLBACK_OFF, FALLBACK_SETTING};
 use crate::daemon::boot::Pass;
 use crate::notice::{Notice, Notify, OVERLORD, tell};
 use crate::profile::Profile;
+use crate::role_models::launch_model;
 use crate::rpc::backend::BoxFuture;
 use crate::session_files::entry::{Entry, as_entry, entry_ts, object_of, tail_lines};
 use crate::session_host::{PROGRAM, SessionPane, pane_session};
@@ -44,11 +45,11 @@ use crate::store::overrides::{ModelOverride, drop_override, override_of, put_ove
 use crate::store::sessions;
 use crate::store::sessions::main_name;
 use crate::store::sessions::{
-    ListOptions, list_sessions, main_model, recorded_model, session_file_of, standing_sessions,
+    ListOptions, list_sessions, recorded_model, session_file_of, standing_sessions,
 };
 use crate::store::stored::stored_text;
 use crate::store::tickets::open_of_session;
-use crate::store::workspaces::{read_workspace, workspace_keys};
+use crate::store::workspaces::workspace_keys;
 
 /// A refusal older than this is left alone: a person has seen it by now, or overlordd was down.
 pub const FRESH_SECONDS: f64 = 3600.0;
@@ -239,7 +240,7 @@ struct Session {
     profile: Profile,
     pane: String,
     home: Option<String>,
-    /// The model recorded on its row, none when it runs the workspace's.
+    /// The model recorded on its row, none when it runs its role's.
     model: Option<String>,
 }
 
@@ -429,10 +430,9 @@ impl Run<'_> {
         // and what the main session's command names.
         let back = {
             let db = locked(self.db);
-            let workspace = read_workspace(&db, key)?;
-            match a.model.clone().or(workspace.model) {
+            match a.model.clone() {
                 Some(m) => m,
-                None => main_model(&db, key)?.unwrap_or_else(|| r.model.clone()),
+                None => launch_model(&db, key, a.profile)?.unwrap_or_else(|| r.model.clone()),
             }
         };
         let thread = if a.profile.is_ticket_session() {

@@ -17,6 +17,7 @@ use super::names::pick_name;
 use super::panes::session_dir;
 use super::repo::workspace_cwd;
 use crate::profile::{Profile, profile_mark};
+use crate::role_models::launch_model;
 use crate::session_host::{Home, PROGRAM};
 use crate::store::sessions::{NewSession, by_instance, main_name, main_session, record_standing};
 use crate::store::workspaces::{Workspace, read_workspace, workspace_label};
@@ -151,8 +152,8 @@ pub async fn launch_session(
     })
 }
 
-/// A workspace that can spawn: its row, its directory (checked before anything spawns), and the model a spawn
-/// defaults to (its own, else the main session's).
+/// A workspace that can spawn a session of a role: its row, its directory (checked before anything spawns), and the
+/// model a new session of the role starts on (`role_models::launch_model`).
 #[derive(Debug, Clone)]
 pub struct Spawnable {
     pub workspace: Workspace,
@@ -162,21 +163,15 @@ pub struct Spawnable {
     pub model: String,
 }
 
-/// The workspace row, its cwd (`workspace_cwd`) checked before anything spawns: the special roles start there, while
-/// a session starts in its own directory, never in a checkout.
-pub fn spawnable(s: &Swarm, key: &str) -> Result<Spawnable, Error> {
+/// The workspace row, its cwd (`workspace_cwd`) checked before anything spawns, and `profile`'s model: the special roles
+/// start there, while a session starts in its own directory, never in a checkout.
+pub fn spawnable(s: &Swarm, key: &str, profile: Profile) -> Result<Spawnable, Error> {
     let state = s.state_dir()?;
     let db = s.db();
     let r = read_workspace(&db, key)?;
     let main = main_session(&db, key)?;
-    let model = match &r.model {
-        Some(m) => Some(m.clone()),
-        None => main.model.clone(),
-    };
-    let (Some(model), Some(_)) = (
-        model.filter(|m| !m.is_empty()),
-        main.home.as_deref().filter(|h| !h.is_empty()),
-    ) else {
+    let model = launch_model(&db, key, profile)?;
+    let (Some(model), Some(_)) = (model, main.home.as_deref().filter(|h| !h.is_empty())) else {
         return Err(Error::refused(format!(
             "workspace {key} has no model/home recorded: run `overlord create` or `overlord restart`"
         )));
@@ -238,7 +233,7 @@ pub struct SpecialSpawn<'a> {
     pub instance: Option<&'a str>,
     /// The rows only this profile keeps (a reviewer's idle mark).
     pub record: Option<&'a RecordFn>,
-    /// `--model`: overrides the model a previous spawn recorded, and the workspace's own.
+    /// `--model`: overrides the role's model.
     pub model: Option<&'a str>,
 }
 
@@ -252,7 +247,7 @@ impl std::fmt::Debug for SpecialSpawn<'_> {
     }
 }
 
-/// The reviewer pool's and the orchestrator's spawn, once: the workspace's model, a fresh name, a home and its
+/// The reviewer pool's and the orchestrator's spawn, once: the role's model, a fresh name, a home and its
 /// brief and the role's row. A session whose recorded pane still runs is
 /// refused. The replaced row's session is cleared: a restore would resume the old agent under the new name.
 pub async fn spawn_special(
@@ -270,7 +265,7 @@ pub async fn spawn_special(
             column.unwrap_or("workspace")
         )));
     }
-    let r = spawnable(s, key)?;
+    let r = spawnable(s, key, profile)?;
     let old = by_instance(&s.db(), key, profile, instance)?;
     let who = instance.map_or_else(
         || profile.name().to_owned(),
@@ -285,11 +280,7 @@ pub async fn spawn_special(
             old.name
         )));
     }
-    let model = spec
-        .model
-        .map(str::to_owned)
-        .or_else(|| old.as_ref().and_then(|o| o.model.clone()))
-        .unwrap_or_else(|| r.model.clone());
+    let model = spec.model.map_or_else(|| r.model.clone(), str::to_owned);
     let label = profile_mark(
         profile,
         &workspace_label(&r.workspace.key, r.workspace.name.as_deref()),

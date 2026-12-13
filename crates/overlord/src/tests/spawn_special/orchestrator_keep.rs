@@ -1,11 +1,11 @@
 //! The daemon's `orchestrator` pass over a swarm on the fake session host: the keeper's production ops spawn the
-//! orchestrator a workspace lacks and relaunch an idle one on the model the setting names.
+//! orchestrator a workspace lacks on the role's model, and leave a live one on its own.
 
 use super::*;
-use crate::config::stored::ORCHESTRATOR_MODEL;
 use crate::daemon::boot::Pass;
+use crate::model::thinking::ThinkingLevel;
 use crate::orchestrator::keep::{ORCHESTRATOR, StandingPass};
-use crate::store::stored::store_value;
+use crate::role_models::{RoleModel, write_role_model};
 
 #[tokio::test]
 async fn a_workspace_with_no_orchestrator_gets_one_on_its_default_model_and_keeps_that_one() {
@@ -32,22 +32,36 @@ async fn a_workspace_with_no_orchestrator_gets_one_on_its_default_model_and_keep
 }
 
 #[tokio::test]
-async fn an_idle_orchestrator_on_another_model_than_the_setting_is_relaunched_on_it() {
+async fn a_role_model_change_reaches_the_next_orchestrator_and_leaves_the_live_one_on_its_own() {
     let fx = Fx::new();
     let mut pass = StandingPass::new(ORCHESTRATOR);
     pass.run(&fx.swarm).await.unwrap();
     let before = fx.special(Profile::Orchestrator, None).unwrap();
-    store_value(
+    write_role_model(
         &fx.db(),
         KEY,
-        ORCHESTRATOR_MODEL,
-        "openrouter/other/new-model",
+        Profile::Orchestrator,
+        &RoleModel {
+            model: Some("openrouter/other/new-model".to_owned()),
+            effort: Some(ThinkingLevel::High),
+        },
         T,
     )
     .unwrap();
 
     pass.run(&fx.swarm).await.unwrap();
-    let after = fx.special(Profile::Orchestrator, None).unwrap();
-    assert_eq!(after.name, before.name, "the session is kept");
-    assert_eq!(after.model.as_deref(), Some("openrouter/other/new-model"));
+    let kept = fx.special(Profile::Orchestrator, None).unwrap();
+    assert_eq!(kept.name, before.name, "the live one is kept");
+    assert_eq!(kept.model, before.model, "on its own model");
+
+    fx.db()
+        .conn()
+        .execute("DELETE FROM sessions WHERE profile='orchestrator'", [])
+        .unwrap();
+    pass.run(&fx.swarm).await.unwrap();
+    let next = fx.special(Profile::Orchestrator, None).unwrap();
+    assert_eq!(
+        next.model.as_deref(),
+        Some("openrouter/other/new-model:high")
+    );
 }

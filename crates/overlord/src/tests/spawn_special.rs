@@ -377,7 +377,7 @@ async fn opens_a_home_per_slot_on_the_reviewer_brief_and_starts_it_as_the_newest
 const OLD_MODEL: &str = "openrouter/other/old-model";
 
 #[tokio::test]
-async fn a_slot_whose_recorded_pane_still_runs_is_refused_and_one_whose_pane_is_gone_inherits_its_model()
+async fn a_slot_whose_recorded_pane_still_runs_is_refused_and_one_whose_pane_is_gone_starts_on_its_role_s_model()
  {
     let fx = Fx::new();
     let name = spawn_reviewer(&fx.swarm, KEY, "1", Some(OLD_MODEL))
@@ -406,8 +406,8 @@ async fn a_slot_whose_recorded_pane_still_runs_is_refused_and_one_whose_pane_is_
     assert_eq!(row.name, again);
     assert_eq!(
         row.model.as_deref(),
-        Some(OLD_MODEL),
-        "the replaced row's model, not the workspace's {MODEL}"
+        Some(MODEL),
+        "a new session starts on its role's model (the main session's here), not the replaced row's {OLD_MODEL}"
     );
 }
 
