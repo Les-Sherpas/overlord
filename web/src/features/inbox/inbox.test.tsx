@@ -778,6 +778,17 @@ describe("the Inbox", () => {
     expect(screen.getByRole("columnheader", { name: /Priority/u })).toBeTruthy();
   });
 
+  it("on a phone takes New todo off the header line, into the View menu's first row, where it still sends one", async () => {
+    stubMatchMedia(true);
+    renderInbox();
+    // The header keeps the title its room: the toolbar's icons, the bell and the dock's button are the line's rest.
+    expect(screen.queryByRole("button", { name: "New todo…" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "View" }));
+    const menu = await screen.findByRole("menu");
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "New todo…" }));
+    expect(await screen.findByRole("dialog", { name: "New todo" })).toBeTruthy();
+  });
+
   it("draws a source this build has no symbol for as a source mark, not an initial", () => {
     renderInbox();
     const mark = table().querySelector<HTMLElement>('[data-source="scout"]');

@@ -423,7 +423,9 @@ Tasks, Inbox, Processes, Roles & jobs, Schedules and the merge queue share one s
 **Narrow toolbar.** Under 768px of toolbar it stays one row of borderless icons: search and Filter beside the title, the rest on the right.
 - Search is a magnifier until tapped. Then the field takes the whole line (the title steps aside) with a close ×, and stays open while it holds a query; the chips and the count step out.
 - Filter tints and carries a dot while filters hold.
-- A page's own tools fold to icons too (Inbox: Mark seen ✓✓, and New todo + in the primary tone).
+- A page's own tools fold to icons too (Inbox: Mark seen ✓✓). The one a phone must still reach — the Inbox's New todo, whose
+  page has three icons, the bell and the dock's button on the line already — takes the View menu's first row instead,
+  keeping the primary tone on its plus, and the header line is the title's alone.
 
 **Menus on a phone.** Under 768px of viewport, every menu and select in the app, the toolbar's included, opens as a sheet from the bottom edge instead of hanging off its trigger: full width, 44px rows with body-size words that wrap rather than truncate, the page dimmed behind; a tap outside or Escape closes it. Since the sheet covers the button that opened it, every menu leads with its name ("Postpone", "Mark as", "Group by"), and a submenu, a sheet in turn over its parent, repeats its row's words as that heading. Keyboard shortcuts are left off on touch. Comboboxes, driven by typing, stay under their field with the same 44px rows.
 
