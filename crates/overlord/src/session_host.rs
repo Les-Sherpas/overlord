@@ -201,6 +201,12 @@ pub trait SessionHost: Send + Sync + std::fmt::Debug {
         let _ = pane;
         None
     }
+    /// Take back `session`'s placement on a node before any child started there: its home or its row could not be
+    /// made. Refused while a child may run there; nothing to do for a host that knows no node.
+    fn unplace<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ()> {
+        let _ = session;
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// The session's status word: `blocked` while it holds a form, then `idle` or `working` from the agent's own settled
@@ -415,6 +421,9 @@ impl SessionHost for RpcHost {
             self.backend.parked(pane),
             &self.backend.nodes(),
         ))
+    }
+    fn unplace<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ()> {
+        self.backend.unplace(session)
     }
 }
 

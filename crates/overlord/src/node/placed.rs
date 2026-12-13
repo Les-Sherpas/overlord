@@ -168,21 +168,26 @@ impl PlacedSessions {
             .tx(write)
     }
 
-    /// [`PlacedSessions::write`] for a change already made in memory: a failure is logged, and a restarted central
-    /// reads the row as it last was.
-    fn persist(&self, what: &str, write: impl FnOnce(&Connection) -> Result<(), Error>) {
-        if let Err(e) = self.write(write) {
-            tracing::warn!("nodes: {what} not saved: {}", e.message());
+    /// [`PlacedSessions::write`] for a change already made in memory: whether it was saved. A failure is logged, and a
+    /// restarted central reads the row as it last was.
+    fn persist(&self, what: &str, write: impl FnOnce(&Connection) -> Result<(), Error>) -> bool {
+        match self.write(write) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("nodes: {what} not saved: {}", e.message());
+                false
+            }
         }
     }
 
-    /// Save `session`'s row as `placed` stands.
+    /// Save `session`'s row as `placed` stands; its saved `seq` moves only once the row holds it.
     fn persist_one(&self, session: &str, placed: &mut Placed) {
         let through = placed.events_through;
-        self.persist(&format!("session {session}'s placement"), |c| {
+        if self.persist(&format!("session {session}'s placement"), |c| {
             store::save(c, session, placed)
-        });
-        placed.saved_events_through = through;
+        }) {
+            placed.saved_events_through = through;
+        }
     }
 
     fn view(session: &str, placed: &Placed) -> PlacedView {

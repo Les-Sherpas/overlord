@@ -1,4 +1,4 @@
-//! The placements' rows (`node_placements`, `node_abandoned`, migration 92): what [`super::PlacedSessions`] reloads
+//! The placements' rows (the `node_placements` and `node_abandoned` tables): what [`super::PlacedSessions`] reloads
 //! when the central starts again. A row is written whole each time its placement changes, but for its
 //! `events_through`, which [`save_events_through`] writes in batches: a value older than the one in memory only lets a
 //! restarted central take again the events a node replays after its last ack, never skip one.

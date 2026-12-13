@@ -103,30 +103,46 @@ pub async fn launch_session(
     if let Some(on) = &o.node {
         s.host.place(&o.name, &on.node, &on.replica).await?;
     }
-    let home = s.host.open_home(&dir, &o.label, &o.name).await?;
-    let brief = {
-        let db = s.db();
-        let vocab = vocabulary(&db, &o.key)?;
-        let profile = o.profile.profile();
-        let label = workspace_label(&workspace.key, workspace.name.as_deref());
-        let path = write_brief(
-            &db,
-            state.path(),
-            &o.key,
-            profile,
-            &PromptFields {
-                key: &o.key,
-                name: &o.name,
-                main: &main,
-                workspace_label: Some(&label),
-                vocab: &vocab,
+    let prepared = async {
+        let home = s.host.open_home(&dir, &o.label, &o.name).await?;
+        let brief = {
+            let db = s.db();
+            let vocab = vocabulary(&db, &o.key)?;
+            let profile = o.profile.profile();
+            let label = workspace_label(&workspace.key, workspace.name.as_deref());
+            let path = write_brief(
+                &db,
+                state.path(),
+                &o.key,
                 profile,
-                instance: o.instance.as_deref(),
-            },
-        )?;
-        path.to_string_lossy().into_owned()
+                &PromptFields {
+                    key: &o.key,
+                    name: &o.name,
+                    main: &main,
+                    workspace_label: Some(&label),
+                    vocab: &vocab,
+                    profile,
+                    instance: o.instance.as_deref(),
+                },
+            )?;
+            path.to_string_lossy().into_owned()
+        };
+        record(&home, &brief)?;
+        Ok::<_, Error>((home, brief))
+    }
+    .await;
+    let (home, brief) = match prepared {
+        Ok(prepared) => prepared,
+        Err(e) => {
+            // No child started and no row names the session: its placement goes, so no restart reads it back.
+            if o.node.is_some()
+                && let Err(left) = s.host.unplace(&o.name).await
+            {
+                tracing::warn!("{}: its placement kept: {}", o.name, left.message());
+            }
+            return Err(e);
+        }
     };
-    record(&home, &brief)?;
     let status = s.host.status(&home.pane).await?;
     let started = status.is_none_or(|p| p.session.as_deref() != Some(PROGRAM));
     if started {
