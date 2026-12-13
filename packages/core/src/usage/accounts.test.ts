@@ -90,3 +90,51 @@ describe("signInCodeError", () => {
     expect(signInCodeError("#def")).toBe("Paste the whole code, with the part after #.");
   });
 });
+
+describe("arrangedRows", () => {
+  const read = accountRows(
+    status(
+      [
+        { enabled: true, id: "1", label: "Work" },
+        { enabled: true, id: "2", label: "Home" },
+        { enabled: true, id: "3", label: "Spare" },
+      ],
+      [
+        usage("acct-1", "Work"),
+        usage("acct-2", "Home"),
+        usage("acct-3", "Spare"),
+        usage(undefined, "Loose"),
+      ],
+    ),
+  );
+  const labels = (rows: readonly { readonly label: string }[]) => rows.map((r) => r.label);
+
+  it("shows the order and the names being saved over Mimic's, the usage no account names last", () => {
+    expect(labels(arrangedRows(read, ["3", "1", "2"], new Map([["1", "Office"]])))).toEqual([
+      "Spare",
+      "Office",
+      "Home",
+      "Loose",
+    ]);
+    expect(labels(arrangedRows(read, null, new Map()))).toEqual(["Work", "Home", "Spare", "Loose"]);
+  });
+
+  it("keeps an account the order being saved does not name after the ones it does, and drops one that left", () => {
+    expect(labels(arrangedRows(read, ["2", "9", "1"], new Map()))).toEqual([
+      "Home",
+      "Work",
+      "Spare",
+      "Loose",
+    ]);
+  });
+});
+
+describe("movedTo", () => {
+  it("moves an id to its new place, clamped to the list, and gives the same list for no move", () => {
+    const ids = ["a", "b", "c"];
+    expect(movedTo(ids, "a", 2)).toEqual(["b", "c", "a"]);
+    expect(movedTo(ids, "c", -1)).toEqual(["c", "a", "b"]);
+    expect(movedTo(ids, "b", 1)).toBe(ids);
+    expect(movedTo(ids, "z", 0)).toBe(ids);
+  });
+});

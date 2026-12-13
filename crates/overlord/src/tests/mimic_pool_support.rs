@@ -224,6 +224,23 @@ fn answer(
             });
             reply(200, &[], &json!({ "active": id }))
         }
+        ("PUT", "/accounts/order") => {
+            let ids: Vec<String> = body["ids"].as_array().map_or_else(Vec::new, |ids| {
+                ids.iter()
+                    .filter_map(|id| id.as_str().map(str::to_owned))
+                    .collect()
+            });
+            let mut sorted = ids.clone();
+            sorted.sort();
+            let mut current: Vec<String> = st.accounts.iter().map(|a| a.id.clone()).collect();
+            current.sort();
+            if sorted != current {
+                return refused(400, "the order must name every account once");
+            }
+            st.accounts
+                .sort_by_key(|a| ids.iter().position(|id| *id == a.id));
+            reply(200, &[], &json!({ "ids": ids }))
+        }
         (_, route) if route.starts_with("/accounts/") => {
             let id = route.trim_start_matches("/accounts/").to_owned();
             let Some(at) = st.accounts.iter().position(|a| a.id == id) else {

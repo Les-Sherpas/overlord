@@ -1202,6 +1202,106 @@
         }
       }
     },
+    "/api/mimic/accounts/order": {
+      "put": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "Put Mimic's accounts in a new order, every account once: the order the panel lists them in and Mimic's round-robin rotates in (its planner ignores it)",
+        "responses": {
+          "200": {
+            "description": "Reordered: the usage status read again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body does not fit, or the list does not name every account once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The caller is not the user's web session, or Mimic is not set up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Mimic did not answer, refused overlord's key, or serves no account routes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MimicAccountOrder"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/mimic/accounts/{id}": {
       "delete": {
         "tags": [
@@ -1296,10 +1396,10 @@
         "tags": [
           "usage"
         ],
-        "summary": "Switch a Mimic account on or off. Off, it stays in Mimic with its credential, but Mimic routes nothing to it and reads no usage of it",
+        "summary": "Switch a Mimic account on or off, or rename it. Off, it stays in Mimic with its credential, but Mimic routes nothing to it and reads no usage of it",
         "responses": {
           "200": {
-            "description": "Switched: the usage status read again",
+            "description": "Changed: the usage status read again",
             "content": {
               "application/json": {
                 "schema": {
@@ -1309,7 +1409,7 @@
             }
           },
           "400": {
-            "description": "The body does not fit",
+            "description": "The body does not fit, or Mimic refused the change (a blank name)",
             "content": {
               "application/json": {
                 "schema": {
@@ -20964,14 +21064,34 @@
       },
       "MimicAccountChange": {
         "type": "object",
-        "description": "An account switched on or off in Mimic",
-        "required": [
-          "enabled"
-        ],
+        "description": "A change to one Mimic account: each field present changes, each absent one stays",
         "properties": {
           "enabled": {
             "type": "boolean",
             "description": "On: Mimic routes to it and reads its usage. Off: it stays listed with its credential and serves nothing"
+          },
+          "label": {
+            "type": "string",
+            "description": "Its new name in Mimic (1 to 200 characters, trimmed; Mimic refuses a blank one)",
+            "maxLength": 200,
+            "minLength": 1
+          }
+        }
+      },
+      "MimicAccountOrder": {
+        "type": "object",
+        "description": "Mimic's accounts in a new order: every account's id (`status.accounts[].id`) once. Mimic's round-robin rotates in this order; its planner ignores it",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "minItems": 1
           }
         }
       },
