@@ -44,7 +44,9 @@ import {
   ShieldCheckIcon,
 } from "lucide-react";
 import {
+  type CSSProperties,
   type ReactNode,
+  type RefObject,
   type UIEvent,
   useCallback,
   useId,
@@ -54,6 +56,7 @@ import {
 } from "react";
 import { Markdown } from "@/components/Markdown";
 import { useIsMobile } from "@/components/ui/use-mobile";
+import { SplitHandle, SummaryPane, useSummarySplit } from "./SummarySplit";
 import { useClamped } from "./useClamped";
 
 /** Notes carry no pictures: the panel draws none. */
@@ -389,7 +392,7 @@ function Day({
 }) {
   return (
     <li>
-      <h4 className="sticky top-0 z-1 border-b border-border-faint bg-card py-1.5 font-semibold text-[11px] text-muted-foreground">
+      <h4 className="sticky top-0 z-1 border-b border-border-faint bg-sidebar py-1.5 font-semibold text-[11px] text-muted-foreground max-md:top-(--history-band)">
         {dayLabel(day.day, now)}
       </h4>
       <ol>
@@ -422,14 +425,19 @@ function NewPill({ count, onGo }: { readonly count: number; readonly onGo: () =>
   );
 }
 
-/** What the history header says above the list: the counts, and the way back to the first entry. */
+/**
+ * What the history header says above the list: the counts, and the way back to the first entry. On a phone it is a band
+ * between two rules, stuck to the top of the panel's one scroller.
+ */
 function HistoryHead({
+  band,
   headingId,
   entries,
   milestones,
   more,
   onStart,
 }: {
+  readonly band: RefObject<HTMLDivElement | null>;
   readonly headingId: string;
   readonly entries: number;
   readonly milestones: number;
@@ -439,7 +447,11 @@ function HistoryHead({
 }) {
   const plus = more ? "+" : "";
   return (
-    <div className="flex items-center gap-2 px-4 pb-1">
+    <div
+      className="flex shrink-0 items-center gap-2 bg-sidebar px-4 pt-2 pb-1 max-md:sticky max-md:top-0 max-md:z-2 max-md:border-border max-md:border-y max-md:py-1"
+      data-slot="history-band"
+      ref={band}
+    >
       <h3
         className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 font-semibold text-xs"
         id={headingId}
@@ -526,11 +538,13 @@ function Foot({
 }
 
 /**
- * The ticket's history. The pinned facts are `children` (capped, scrolling on their own, so the list keeps room); the
- * list reads its newest page on mount and an older one as the reader nears the end, and a live entry slides in at the
- * top. A reader scrolled down keeps their place (the height the prepended entries added is taken back out of the scroll
- * position, browser scroll anchoring off so it is the only correction) and reads the pill instead. On a phone the panel
- * is one scroller, the facts then the list: two on a short screen squeezed the facts (the last error) to a line.
+ * The ticket's history. The pinned facts are `children`, on the card above, scrolling on their own at the height the
+ * reader drags them to (`SummarySplit`); the history sits below on the sidebar surface. The list reads its newest page
+ * on mount and an older one as the reader nears the end, and a live entry slides in at the top. A reader scrolled down
+ * keeps their place (the height the prepended entries added is taken back out of the scroll position, browser scroll
+ * anchoring off so it is the only correction) and reads the pill instead. On a phone the panel is one scroller, the
+ * facts then the list under a History band that sticks: two on a short screen squeezed the facts (the last error) to a
+ * line, and a handle inside one scroller would fight the scroll gesture.
  */
 export function TicketHistory({
   slug,
@@ -550,11 +564,21 @@ export function TicketHistory({
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   const [pill, setPill] = useState(0);
   const phone = useIsMobile();
+  const split = useSummarySplit();
   const scroller = useRef<HTMLElement | null>(null);
   // The element that scrolls holds it: the list's own on a wide screen, the whole panel's on a phone.
   const holdScroller = useCallback((el: HTMLElement | null) => {
     scroller.current = el;
   }, []);
+  const holdPanel = useCallback(
+    (el: HTMLDivElement | null) => {
+      split.panel.current = el;
+      if (phone) {
+        scroller.current = el;
+      }
+    },
+    [split.panel, phone],
+  );
   const newestSeen = useRef<number | null>(null);
   const height = useRef<number | null>(null);
 
@@ -604,15 +628,18 @@ export function TicketHistory({
   const first = history.entries[history.entries.length - 1];
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col max-md:overflow-y-auto max-md:[overflow-anchor:none]"
+      className="flex min-h-0 flex-1 flex-col bg-sidebar max-md:overflow-y-auto max-md:[overflow-anchor:none]"
       data-slot="ticket-scroller"
       onScroll={phone ? onScroll : undefined}
-      ref={phone ? holdScroller : undefined}
+      ref={holdPanel}
+      style={{ "--history-band": `${split.bandHeight}px` } as CSSProperties}
     >
-      <div className="flex max-h-[45%] min-w-0 shrink-0 flex-col gap-3 overflow-y-auto p-4 pb-3 max-md:max-h-none max-md:overflow-visible">
+      <SummaryPane phone={phone} split={split}>
         {children}
-      </div>
+      </SummaryPane>
+      {phone ? null : <SplitHandle split={split} />}
       <HistoryHead
+        band={split.band}
         entries={history.entries.length}
         headingId={headingId}
         milestones={milestoneCount(history.entries)}
@@ -621,7 +648,7 @@ export function TicketHistory({
       />
       <div className="relative flex min-h-40 flex-1 flex-col max-md:flex-none">
         <div
-          className="pointer-events-none absolute inset-x-0 top-1 z-2 flex justify-center max-md:sticky max-md:h-0"
+          className="pointer-events-none absolute inset-x-0 top-1 z-2 flex justify-center max-md:sticky max-md:top-[calc(var(--history-band)+0.25rem)] max-md:h-0"
           role="status"
         >
           {pill === 0 ? null : (
