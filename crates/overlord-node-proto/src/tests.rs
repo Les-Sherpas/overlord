@@ -259,6 +259,57 @@ fn a_digest_is_64_lowercase_hex_digits() {
 }
 
 #[test]
+fn a_digest_s_bytes_write_as_its_hex() {
+    let empty: [u8; 32] = [
+        0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9,
+        0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52,
+        0xb8, 0x55,
+    ];
+    assert_eq!(
+        Sha256::from_digest(empty),
+        Sha256::parse("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855").unwrap()
+    );
+}
+
+/// Every property name a schema declares, at any depth.
+fn property_names(schema: &Value, out: &mut Vec<String>) {
+    match schema {
+        Value::Object(map) => {
+            if let Some(Value::Object(properties)) = map.get("properties") {
+                out.extend(properties.keys().cloned());
+            }
+            for value in map.values() {
+                property_names(value, out);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| property_names(item, out)),
+        _ => {}
+    }
+}
+
+/// A machine change's secret (a `sudo` password) is typed on the node's own terminal: no frame, no enrollment message
+/// and no challenge has a field to carry one to the central (README 9.1 step 5, decision D12).
+#[test]
+fn no_message_of_the_contract_has_a_password_field() {
+    let mut names = Vec::new();
+    for (_, schema) in schemas() {
+        property_names(&schema, &mut names);
+    }
+    assert!(
+        names.contains(&"command".to_owned()),
+        "the walk reads the approval body"
+    );
+    let carriers: Vec<&String> = names
+        .iter()
+        .filter(|name| {
+            let name = name.to_lowercase();
+            name.contains("password") || name.contains("passphrase") || name.contains("passwd")
+        })
+        .collect();
+    assert_eq!(carriers, Vec::<&String>::new());
+}
+
+#[test]
 fn an_enroll_request_and_reply_round_trip_and_fit_their_schemas() {
     let key = "A".repeat(43);
     let request = json!({ "v": 1, "code": "ovl_ne_x", "public_key": key });

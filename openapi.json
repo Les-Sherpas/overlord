@@ -3421,7 +3421,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The reads of the workspace and of the host that changed, as `changed` events naming their topics (`snapshot`, `sessions`, `todos`, `processes`, `usage`, `upgrade`, `preflight`, `mcp-auth`, `skills`, `mimic`, `artifacts`, per plugin `plugin:<id>` and `plugin-files:<id>`, per session `status:<session>` and `titles:<session>`, and per framed open artifact `artifact:<id>`), and a `ping` event every 15 s",
+            "description": "The reads of the workspace and of the host that changed, as `changed` events naming their topics (`snapshot`, `sessions`, `todos`, `processes`, `usage`, `upgrade`, `preflight`, `mcp-auth`, `skills`, `mimic`, `artifacts`, `node-approvals`, per plugin `plugin:<id>` and `plugin-files:<id>`, per session `status:<session>` and `titles:<session>`, and per framed open artifact `artifact:<id>`), and a `ping` event every 15 s",
             "content": {
               "text/event-stream": {
                 "schema": {
@@ -6559,6 +6559,146 @@
             }
           }
         ]
+      }
+    },
+    "/api/node-approvals": {
+      "get": {
+        "tags": [
+          "nodes"
+        ],
+        "responses": {
+          "200": {
+            "description": "Every machine-change request the nodes' sessions made since overlordd started, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeApprovals"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/node-approvals/{node}/{request}": {
+      "post": {
+        "tags": [
+          "nodes"
+        ],
+        "responses": {
+          "200": {
+            "description": "The request as it now stands: an approval was sent to the node, which runs the command once its digest matches; a denial holds whether or not the node is reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeApproval"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the path does not fit, or an approval names no command digest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's token, or a passkey session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such request of that node",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request is decided already, the digest is not its command's, or its session is no longer on the node",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The node is not connected, or did not take the approval in time: the request stays pending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "node",
+            "in": "path",
+            "description": "The node's id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "request",
+            "in": "path",
+            "description": "The node's id for the request",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeApprovalDecisionBody"
+              }
+            }
+          },
+          "required": true
+        }
       }
     },
     "/api/settings": {
@@ -20426,6 +20566,126 @@
           }
         },
         "additionalProperties": false
+      },
+      "NodeApproval": {
+        "type": "object",
+        "description": "A machine change a session on a node asks for: the exact command, run only once the user approves it.",
+        "required": [
+          "node",
+          "node_name",
+          "request",
+          "session",
+          "command",
+          "command_sha256",
+          "script_sha256",
+          "why",
+          "requested",
+          "decided",
+          "state"
+        ],
+        "properties": {
+          "node": {
+            "type": "string",
+            "description": "The node's id (`nd_…`)."
+          },
+          "node_name": {
+            "type": "string",
+            "description": "The node's name, as it enrolled."
+          },
+          "request": {
+            "type": "string",
+            "description": "The node's id for the request."
+          },
+          "session": {
+            "type": "string",
+            "description": "The session that asks."
+          },
+          "command": {
+            "type": "string",
+            "description": "The exact command line."
+          },
+          "command_sha256": {
+            "type": "string",
+            "description": "SHA-256 of the command line: what an approval names.",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "script_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the script the command fetches and runs, when it does.",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "why": {
+            "type": "string",
+            "description": "Why, in the session's words."
+          },
+          "requested": {
+            "type": "string"
+          },
+          "decided": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/NodeApprovalState"
+          }
+        }
+      },
+      "NodeApprovalDecision": {
+        "type": "string",
+        "description": "The user's answer to a request.",
+        "enum": [
+          "approve",
+          "deny"
+        ]
+      },
+      "NodeApprovalDecisionBody": {
+        "type": "object",
+        "description": "The body of `POST /node-approvals/{node}/{request}`: an approval names the digest of the command the user saw.",
+        "required": [
+          "decision"
+        ],
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/NodeApprovalDecision"
+          },
+          "command_sha256": {
+            "type": "string",
+            "description": "SHA-256 of the command the card showed; required to approve.",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NodeApprovalState": {
+        "type": "string",
+        "description": "Where a node's machine-change request stands.",
+        "enum": [
+          "pending",
+          "approving",
+          "approved",
+          "denied",
+          "refused"
+        ]
+      },
+      "NodeApprovals": {
+        "type": "object",
+        "description": "Every machine-change request the nodes' sessions made since overlordd started, oldest first.",
+        "required": [
+          "approvals"
+        ],
+        "properties": {
+          "approvals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeApproval"
+            }
+          }
+        }
       },
       "NotJoined": {
         "type": "object",
