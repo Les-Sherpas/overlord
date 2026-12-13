@@ -34,9 +34,11 @@ const MAIN: &str = "Q";
 const SESSION: &str = "Ann";
 const T0: f64 = 1.0;
 
-/// Fields drop in order: the host before the world's dir that holds its socket.
+/// Fields drop in order: the host, then the server, both before the world whose dir holds the host's socket and the
+/// server's db.
 struct Suite {
     _host: verb_support::Hosted,
+    server: verb_support::VerbServer,
     world: World,
 }
 
@@ -72,39 +74,49 @@ impl Suite {
             &world.state_dir(),
             Arc::new(FakeHost::of(Arc::new(Mutex::new(rpc)))),
         );
-        let s = Suite { _host: host, world };
-        init_workspace(
-            &s.db(),
-            KEY,
-            MAIN,
-            T0,
-            &WorkspaceFields {
-                name: Some("config garden"),
-                ..WorkspaceFields::default()
-            },
-        )
-        .unwrap();
-        // Ann holds a role here, so overlordd mints her a token.
-        add_worker(
-            &s.db(),
-            KEY,
-            NewSession {
-                name: SESSION,
-                ..NewSession::default()
-            },
-            T0,
-        )
-        .unwrap();
-        s
+        // The world is written before its server starts, and one server answers every command the suite runs: the
+        // 44-row sweep below starts it per command otherwise, which takes minutes under coverage and trips nextest's
+        // 60 s kill for a test that is slow, not hung.
+        {
+            let db = Suite::open(&world);
+            init_workspace(
+                &db,
+                KEY,
+                MAIN,
+                T0,
+                &WorkspaceFields {
+                    name: Some("config garden"),
+                    ..WorkspaceFields::default()
+                },
+            )
+            .unwrap();
+            // Ann holds a role here, so overlordd mints her a token.
+            add_worker(
+                &db,
+                KEY,
+                NewSession {
+                    name: SESSION,
+                    ..NewSession::default()
+                },
+                T0,
+            )
+            .unwrap();
+        }
+        let server = verb_support::VerbServer::start(&world.env);
+        Suite {
+            _host: host,
+            server,
+            world,
+        }
     }
 
     fn db(&self) -> Db {
-        std::fs::create_dir_all(self.world.state_dir()).unwrap();
-        Db::open(
-            &overlord_db::path_in(&self.world.state_dir()),
-            &self.world.env,
-        )
-        .unwrap()
+        Suite::open(&self.world)
+    }
+
+    fn open(world: &World) -> Db {
+        std::fs::create_dir_all(world.state_dir()).unwrap();
+        Db::open(&overlord_db::path_in(&world.state_dir()), &world.env).unwrap()
     }
 
     /// `overlord config <verb> --project KEY <args>` as `agent`, with `extra` over the world and `stdin` written.
@@ -124,7 +136,7 @@ impl Suite {
         for (k, v) in extra {
             cli.env(k, v);
         }
-        let out = cli.run();
+        let out = cli.run_over(&self.server);
         Ran {
             code: out.code,
             out: out.stdout,
