@@ -6,10 +6,14 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use overlord_core::Error;
+use overlord_core::state::iso;
 use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
+use serde::Serialize;
+use utoipa::ToSchema;
 
 use crate::node::link::LiveNode;
+use crate::node::offline::{ParkReason, Parked};
 use crate::rpc::agent_commands::AgentCommand;
 use crate::rpc::backend::{Backend, BoxFuture};
 use crate::session_files::session::SessionModel;
@@ -42,6 +46,45 @@ pub struct SessionPane {
     pub node: Option<String>,
     /// Why the session host stopped restarting its agent (`SessionStatus::failed`); `None` otherwise.
     pub failed: Option<String>,
+}
+
+/// The node a session runs on, as the central last heard from it: its badge, whether it answers, why its session is
+/// parked, and its last `load`. A session this machine runs has none.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct SessionNode {
+    /// The node's name (`laptop-work-fpwffdbk`): the session's node badge.
+    pub name: String,
+    /// Connected, with a `load` within 45 s (`node::link::LOAD_STALE`).
+    pub online: bool,
+    /// Why the session is parked: its node went silent (it resumes once the node is back) or was revoked (it never
+    /// resumes); null while it is not parked.
+    #[schema(required = true)]
+    pub parked: Option<ParkReason>,
+    /// When the session was parked (ISO 8601); null while it is not.
+    #[schema(required = true)]
+    pub parked_since: Option<String>,
+    /// When the node's last `load` came (ISO 8601); null before its first since the central started.
+    #[schema(required = true)]
+    pub load_at: Option<String>,
+    /// The one-minute load average that `load` reported.
+    #[schema(required = true)]
+    pub load_average: Option<f64>,
+}
+
+/// The node named `name` as `nodes` (the central's live links) report it, with `parked`, the session's parking.
+/// A node the central has not heard from since it started reads offline, with no `load`.
+pub fn session_node(name: &str, parked: Option<Parked>, nodes: &[LiveNode]) -> SessionNode {
+    let live = nodes.iter().find(|node| node.name == name);
+    SessionNode {
+        name: name.to_owned(),
+        online: live.is_some_and(|node| node.online),
+        parked: parked.map(|p| p.reason),
+        parked_since: parked.and_then(|p| iso(Some(p.since))),
+        load_at: iso(live.and_then(|node| node.load_ts)),
+        load_average: live
+            .and_then(|node| node.load.as_ref())
+            .map(|load| load.load_average),
+    }
 }
 
 /// A process a host shows in a pane's foreground.
@@ -151,6 +194,12 @@ pub trait SessionHost: Send + Sync + std::fmt::Debug {
                 "{session}: this host runs sessions on this machine only"
             )))
         })
+    }
+    /// The node `pane`'s session runs on, as the central last heard from it; `None` for a session this machine runs,
+    /// and from a host that knows no node.
+    fn node(&self, pane: &str) -> Option<SessionNode> {
+        let _ = pane;
+        None
     }
 }
 
@@ -358,6 +407,15 @@ impl SessionHost for RpcHost {
     fn place<'a>(&'a self, session: &'a str, node: &'a str, replica: &'a str) -> BoxFuture<'a, ()> {
         self.backend.place(session, node, replica)
     }
+
+    fn node(&self, pane: &str) -> Option<SessionNode> {
+        let name = self.backend.node_of(pane)?;
+        Some(session_node(
+            &name,
+            self.backend.parked(pane),
+            &self.backend.nodes(),
+        ))
+    }
 }
 
 /// The agent running in a home, as the host's foreground list shows it: what relaunching a session reads.
@@ -403,11 +461,14 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::{
-        Launch, PaneSession, RpcHost, SessionHost, SessionPane, agent_pid, argv_model,
-        pane_session, status_word,
+        Launch, PaneSession, RpcHost, SessionHost, SessionNode, SessionPane, agent_pid, argv_model,
+        pane_session, session_node, status_word,
     };
+    use crate::node::link::LiveNode;
+    use crate::node::offline::{OfflineChoice, ParkReason, Parked};
     use crate::rpc::fake::{FakeHost, FakeRpc};
     use overlord_node_proto::session::SessionStatus;
+    use overlord_node_proto::{LoadBody, NodeId};
 
     fn status(asking: bool, settled: Option<bool>) -> SessionStatus {
         SessionStatus {
@@ -507,5 +568,67 @@ mod tests {
             ..SessionPane::default()
         };
         assert!(host.is_main(&main_session).await.unwrap());
+    }
+
+    fn live_node(name: &str, online: bool, load: Option<(f64, f64)>) -> LiveNode {
+        LiveNode {
+            id: NodeId(format!("nd_{name}")),
+            name: name.to_owned(),
+            online,
+            hello: None,
+            load: load.map(|(_, load_average)| LoadBody {
+                sessions: Vec::new(),
+                load_average,
+                memory_free_bytes: 0,
+                disk_free_bytes: 0,
+                queue_len: 0,
+            }),
+            load_ts: load.map(|(ts, _)| ts),
+        }
+    }
+
+    #[test]
+    fn a_session_node_reads_its_node_by_name_with_its_last_load_and_its_parking() {
+        let nodes = [
+            live_node("server", true, Some((1_700_000_000.0, 0.5))),
+            live_node("laptop", false, Some((1_700_000_100.0, 2.25))),
+        ];
+        assert_eq!(
+            session_node("server", None, &nodes),
+            SessionNode {
+                name: "server".into(),
+                online: true,
+                parked: None,
+                parked_since: None,
+                load_at: Some("2023-11-14T22:13:20Z".into()),
+                load_average: Some(0.5),
+            }
+        );
+        let parked = Parked {
+            since: 1_700_000_200.0,
+            reason: ParkReason::Silent,
+            choice: OfflineChoice::Wait,
+            events_through: 7,
+        };
+        let laptop = session_node("laptop", Some(parked), &nodes);
+        assert!(!laptop.online);
+        assert_eq!(laptop.parked, Some(ParkReason::Silent));
+        assert_eq!(laptop.parked_since.as_deref(), Some("2023-11-14T22:16:40Z"));
+        assert_eq!(laptop.load_average, Some(2.25));
+    }
+
+    #[test]
+    fn a_node_not_heard_from_since_the_central_started_reads_offline_with_no_load() {
+        assert_eq!(
+            session_node("gone", None, &[]),
+            SessionNode {
+                name: "gone".into(),
+                online: false,
+                parked: None,
+                parked_since: None,
+                load_at: None,
+                load_average: None,
+            }
+        );
     }
 }

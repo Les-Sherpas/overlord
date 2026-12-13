@@ -35,6 +35,7 @@ const facts = (over: Partial<TicketFacts> = {}): TicketFacts => ({
   down: new Set(),
   host: new Map([["w1", "idle"]]),
   incident: new Map(),
+  nodes: new Map(),
   ...over,
 });
 

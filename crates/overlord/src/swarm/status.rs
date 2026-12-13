@@ -26,7 +26,7 @@ use crate::pins::{EndedPin, PinView, Store};
 use crate::profile::Profile;
 use crate::reviewer::show::{ReviewerView, pool_view};
 use crate::rpc::BoxFuture;
-use crate::session_host::SessionPane;
+use crate::session_host::{SessionNode, SessionPane};
 use crate::store::job_state::{cron_fire, last_end};
 use crate::store::sessions::{
     ListOptions, ListScope, Session, list_sessions, main_session, standing_sessions,
@@ -56,6 +56,10 @@ pub struct HomeView {
     pub status: Option<String>,
     /// Whether the host knows no such home.
     pub pane_gone: bool,
+    /// The node it runs on (its badge, whether that node answers, why it is parked, its last `load`); absent for a
+    /// session this machine runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<SessionNode>,
 }
 
 /// A worker or bare session.
@@ -351,6 +355,7 @@ async fn view(s: &Swarm, pane: Option<&str>) -> Result<HomeView, Error> {
         agent: p.as_ref().and_then(|p| p.session.clone()),
         status: p.as_ref().and_then(|p| p.status.clone()),
         pane_gone: p.is_none(),
+        node: pane.filter(|p| !p.is_empty()).and_then(|p| s.host.node(p)),
     })
 }
 

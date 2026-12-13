@@ -1,5 +1,11 @@
-import type { SessionStatus, Snapshot, TableTicket } from "@overlord/api/client/types.gen";
+import type {
+  SessionNode,
+  SessionStatus,
+  Snapshot,
+  TableTicket,
+} from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
+import { sessionNodes } from "../node/sessionNode";
 import { capitalise } from "../text";
 import { stateWord, word } from "../vocab";
 
@@ -25,8 +31,8 @@ export type BadgeStatus = StatusKey | SessionStatusKey;
 /**
  * What the snapshot says of the sessions a ticket's status and activity read: whose session is down (its pane gone), who
  * is in a turn (its `status` working), each session's current ticket (`currentTickets`), the session host's word for each
- * session `status` lists (`working`, `idle`, `blocked`; null before its first answer), and the open provider incident's
- * error on each session that has one (`status.incidents`).
+ * session `status` lists (`working`, `idle`, `blocked`; null before its first answer), the open provider incident's
+ * error on each session that has one (`status.incidents`), and the node each session placed on a node runs on.
  */
 export type TicketFacts = {
   readonly down: ReadonlySet<string>;
@@ -34,6 +40,7 @@ export type TicketFacts = {
   readonly current: ReadonlyMap<string, string>;
   readonly host: ReadonlyMap<string, string | null>;
   readonly incident: ReadonlyMap<string, string>;
+  readonly nodes: ReadonlyMap<string, SessionNode>;
 };
 
 /** An open ticket: overlord's light ticket is open until it is closed. */
@@ -71,6 +78,7 @@ export function ticketFacts(panel: Snapshot): TicketFacts {
     down: new Set(sessions.filter((a) => a.pane_gone).map((a) => a.name)),
     host: new Map(sessions.map((a) => [a.name, a.status])),
     incident: new Map((panel.status?.incidents ?? []).map((i) => [i.session, i.error])),
+    nodes: sessionNodes(panel),
   };
 }
 

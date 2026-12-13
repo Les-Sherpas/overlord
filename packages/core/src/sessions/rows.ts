@@ -1,5 +1,6 @@
 import type {
   AskJson,
+  SessionNode,
   Snapshot,
   TableTicket,
   TicketState,
@@ -42,6 +43,9 @@ export type SubjectRow = {
    * ticket queued behind it is not what asks); empty otherwise. A row with one reads as waiting on the owner.
    */
   readonly asks: readonly AskJson[];
+  /** The node its session runs on (`HomeView.node`), drawn as a badge beside its title; null for a session this machine
+   * runs, and for a ticket no session holds. */
+  readonly node: SessionNode | null;
 };
 
 /** A ticket's status as a row draws it, with those of the snapshot's pending `asks` that are its session's while it
@@ -63,6 +67,7 @@ export function subjectRow(
       activity === "incident" && s.session !== null
         ? (facts.incident.get(s.session) ?? null)
         : null,
+    node: s.session === null ? null : (facts.nodes.get(s.session) ?? null),
     state,
     status: statusOf(s, facts, opts),
     subject: s,

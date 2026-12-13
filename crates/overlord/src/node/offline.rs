@@ -33,7 +33,7 @@ use crate::notice::OVERLORD;
 pub const WAIT_KIND: &str = "node";
 
 /// Why a placed session is parked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ParkReason {
     /// Its node's last `load` is older than [`LOAD_STALE`]: it resumes once the node is back.
