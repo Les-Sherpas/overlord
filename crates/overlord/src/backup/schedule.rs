@@ -61,6 +61,29 @@ pub struct BackupScheduleProblem {
     pub why: String,
 }
 
+/// What to do about `cause`, as the alert's `why` says it. Each fix is the command that ends it, or the restart that
+/// seeds the row back.
+fn fix(cause: BackupScheduleCause, named: Option<&str>, row: Option<&str>) -> String {
+    match cause {
+        BackupScheduleCause::WorkspaceUnset => {
+            "backup.workspace is unset, so overlordd seeds no hourly backup schedule: \
+             overlord config set backup.workspace <workspace key>"
+                .to_owned()
+        }
+        // The row is seeded at start for the workspace `backup.workspace` names, so the fix is both halves: a name the
+        // db knows, then the restart that seeds it.
+        BackupScheduleCause::NoRow => format!(
+            "backup.workspace names {}, which holds no hourly backup schedule: restart overlordd to seed it \
+             (the workspace must exist in the db)",
+            named.unwrap_or("a workspace")
+        ),
+        BackupScheduleCause::Off => format!(
+            "the hourly backup schedule is switched off: overlord cron enable --project {} --name {BACKUP_CRON}",
+            row.unwrap_or("<workspace>")
+        ),
+    }
+}
+
 /// The workspace whose alerts carry a broken `backup` schedule: the one holding the row (it fires there), else the one
 /// `backup.workspace` names and the db knows, else the first the db lists — with no row and no name there is nothing
 /// to schedule at all, a host-wide fault told once.
@@ -94,7 +117,8 @@ pub fn backup_schedule_problem(
     if schedule_owner(db, env, row.as_ref())?.as_deref() != Some(key) {
         return Ok(None);
     }
-    let cause = match (&row, backup_workspace(env)?) {
+    let named = backup_workspace(env)?;
+    let cause = match (&row, &named) {
         (Some(row), _) if !row.enabled => BackupScheduleCause::Off,
         (Some(_), _) => return Ok(None),
         (None, Some(_)) => BackupScheduleCause::NoRow,

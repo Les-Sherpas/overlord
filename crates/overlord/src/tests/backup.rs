@@ -979,15 +979,16 @@ fn a_named_workspace_with_no_row_is_a_problem_whose_fix_is_a_restart() {
         .unwrap()
         .expect("a named workspace with no row");
     assert_eq!(problem.cause, BackupScheduleCause::NoRow);
-    assert!(
-        problem
-            .why
-            .contains("overlordd seeds no hourly backup schedule"),
-        "{}",
-        problem.why
+    assert_eq!(
+        problem.why,
+        format!(
+            "backup.workspace names {KEY}, which holds no hourly backup schedule: restart overlordd to seed it \
+             (the workspace must exist in the db)"
+        )
     );
 }
 
+/// A name the db does not know is the same problem, and the fix says the workspace must exist.
 #[test]
 fn a_disabled_row_is_a_problem_naming_the_cron_enable_command() {
     let w = BackupWorld::new();
