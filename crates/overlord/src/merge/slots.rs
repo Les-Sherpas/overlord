@@ -1578,17 +1578,49 @@ pub fn approve(db: &Db, key: &str, slot_no: i64, now: f64) -> Result<Slot, Error
     })
 }
 
+/// What holds a ready slot's call by policy rather than by stall: the states the supervisor's stuck rule must not
+/// count. `no` holds every slot, `ask` holds one until the user approved its head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallHeld {
+    /// `merge.auto-merge` is `no`: no slot is called until the user sets it to `yes` or `ask`.
+    AutoMergeOff,
+    /// `merge.auto-merge` is `ask` and the user has not approved this head's call.
+    AwaitingApproval,
+}
+
+/// What `merge.auto-merge` holds of a call of `s`, if anything: `no` for any slot, `ask` until the user approved this
+/// head. The one place the policy is decided: [`auto_merge_allows`] refuses on it, and the supervisor's stuck rule
+/// reads it (`ready_held_by_policy`), so the two can never disagree.
+pub fn call_held_by_policy(db: &Db, key: &str, s: &Slot) -> Result<Option<CallHeld>, Error> {
+    Ok(match auto_merge(db, key)? {
+        AutoMerge::Yes => None,
+        AutoMerge::No => Some(CallHeld::AutoMergeOff),
+        AutoMerge::Ask if approved(db, key, s)? => None,
+        AutoMerge::Ask => Some(CallHeld::AwaitingApproval),
+    })
+}
+
+/// Whether the ready slot `slot_no` cannot be called by policy, so it is held by design and never a stall: `no` holds
+/// any ready slot, `ask` holds one until the user approved its head. False for a slot that is not ready (a call is
+/// made or gone: [`call`] decides) or one this workspace no longer holds. The supervisor's stuck rule reads this, and
+/// [`call_in`] refuses on the same [`call_held_by_policy`].
+pub fn ready_held_by_policy(db: &Db, key: &str, slot_no: i64) -> Result<bool, Error> {
+    let Some(s) = slot_of_no(db, key, slot_no)? else {
+        return Ok(false);
+    };
+    Ok(s.state == SlotState::Ready && call_held_by_policy(db, key, &s)?.is_some())
+}
+
 /// `merge.auto-merge` lets the orchestrator call this slot: `yes` always, `ask` once the user approved it; `no` never.
 /// The refusal names the option and what the user does.
 fn auto_merge_allows(db: &Db, key: &str, s: &Slot) -> Result<(), Error> {
-    match auto_merge(db, key)? {
-        AutoMerge::Yes => Ok(()),
-        AutoMerge::No => Err(Error::refused(format!(
+    match call_held_by_policy(db, key, s)? {
+        None => Ok(()),
+        Some(CallHeld::AutoMergeOff) => Err(Error::refused(format!(
             "merge.auto-merge is no: slot {} waits for the user, who sets it to yes or ask",
             s.label()
         ))),
-        AutoMerge::Ask if approved(db, key, s)? => Ok(()),
-        AutoMerge::Ask => Err(Error::refused(format!(
+        Some(CallHeld::AwaitingApproval) => Err(Error::refused(format!(
             "merge.auto-merge is ask: slot {} is called once the user approved it; message the main session a \
              `QUESTION:` naming {}, its base {} and {}, and call it when told it was approved",
             s.label(),
