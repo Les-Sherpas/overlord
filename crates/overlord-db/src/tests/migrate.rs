@@ -3903,4 +3903,33 @@ fn step_93_moves_every_role_model_into_role_models_with_its_effort_apart() {
         ),
         0
     );
+
+/// Step 94: a session placed on a node, its park, the sessions failed while their node slept and each node's frames
+/// taken have their tables; a park is all of its columns or none.
+#[test]
+fn step_94_keeps_the_central_s_placements_and_refuses_half_a_park() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..94]).unwrap();
+    c.execute_batch(
+        "INSERT INTO node_placements (session, node, node_name, replica, cwd, label, status, stopping, events_through)
+           VALUES ('A', 'nd_a', 'laptop', 'folders/a', NULL, '', NULL, 'keep', 3);
+         INSERT INTO node_placements (session, node, node_name, replica, label, events_through,
+                                      parked_since, parked_reason, parked_choice, parked_events_through)
+           VALUES ('B', 'nd_a', 'laptop', 'folders/b', 'Bea', 0, 5, 'silent', 'wait', 0);
+         INSERT INTO node_abandoned (session, node) VALUES ('C', 'nd_a');
+         INSERT INTO node_frames (node, taken_through) VALUES ('nd_a', 12);",
+    )
+    .unwrap();
+    for refused in [
+        "INSERT INTO node_placements (session, node, node_name, replica, label, events_through, parked_since)
+           VALUES ('D', 'nd_a', 'laptop', 'folders/d', '', 0, 5)",
+        "INSERT INTO node_placements (session, node, node_name, replica, label, events_through, stopping)
+           VALUES ('E', 'nd_a', 'laptop', 'folders/e', '', 0, 'later')",
+        "INSERT INTO node_placements (session, node, node_name, replica, label, events_through,
+                                      parked_since, parked_reason, parked_choice, parked_events_through)
+           VALUES ('F', 'nd_a', 'laptop', 'folders/f', '', 0, 5, 'asleep', 'wait', 0)",
+        "INSERT INTO node_frames (node, taken_through) VALUES ('nd_b', -1)",
+    ] {
+        assert!(c.execute(refused, []).is_err(), "{refused}");
+    }
 }

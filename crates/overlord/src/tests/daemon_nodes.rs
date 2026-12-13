@@ -123,7 +123,7 @@ async fn a_node_linked_through_the_apis_uplink_route_is_online_in_the_session_ho
         Arc::new(move || overlord_db::Db::open(&overlord_db::path_in(&fixture_db), &env))
     };
     let local = Arc::new(FakeHost::of(Arc::new(Mutex::new(FakeRpc::new()))));
-    let rt = daemon::runtime(&fixture.env, &clock, &open_db, Arc::new(NoHooks), local);
+    let rt = daemon::runtime(&fixture.env, &clock, &open_db, Arc::new(NoHooks), local).unwrap();
     let lavish = Arc::new(crate::lavish::Lavish::new(&fixture.env, Arc::clone(&clock)));
     let (router, _terminals) = daemon::api_router(&rt, None, None, lavish, None).unwrap();
     let (streams, accepted) = unbounded_channel();

@@ -1159,7 +1159,43 @@ END;",
     // and the stored `reviewers.model`, `orchestrator.model` and `sweeper.model` move there, each `:level` suffix
     // split off into the effort ([`role_models_step`]); `workspaces.model` is dropped.
     &|c: &Connection| role_models_step(c),
+    // 94: what the central placed on its nodes survives its restart (`overlord::node::placed::store`, docs/design/
+    // distributed-overlord plan T10): `node_placements`, one row per session placed on a node (its node, replica, home,
+    // label, last status, a stop in flight, the `seq` of its last event, and its park while the node is silent or
+    // revoked); `node_abandoned`, the sessions the user failed while their node slept, until their child is stopped
+    // there; `node_frames`, the highest `seq` up to which the central took every frame of a node.
+    &|c: &Connection| c.execute_batch(NODE_PLACEMENTS),
 ];
+
+/// Step 94's tables. A park is all four `parked_*` columns or none.
+const NODE_PLACEMENTS: &str = "
+    CREATE TABLE node_placements (
+        session TEXT NOT NULL PRIMARY KEY,
+        node TEXT NOT NULL,
+        node_name TEXT NOT NULL,
+        replica TEXT NOT NULL,
+        cwd TEXT,
+        label TEXT NOT NULL,
+        status TEXT,
+        stopping TEXT CHECK (stopping IN ('forget', 'keep')),
+        events_through INTEGER NOT NULL CHECK (events_through >= 0),
+        parked_since REAL,
+        parked_reason TEXT CHECK (parked_reason IN ('silent', 'revoked')),
+        parked_choice TEXT CHECK (parked_choice IN ('wait', 'move', 'fail')),
+        parked_events_through INTEGER,
+        CHECK ((parked_reason IS NULL) = (parked_since IS NULL)
+               AND (parked_reason IS NULL) = (parked_choice IS NULL)
+               AND (parked_reason IS NULL) = (parked_events_through IS NULL))
+    ) WITHOUT ROWID;
+    CREATE TABLE node_abandoned (
+        session TEXT NOT NULL,
+        node TEXT NOT NULL,
+        PRIMARY KEY (session, node)
+    ) WITHOUT ROWID;
+    CREATE TABLE node_frames (
+        node TEXT NOT NULL PRIMARY KEY,
+        taken_through INTEGER NOT NULL CHECK (taken_through >= 0)
+    ) WITHOUT ROWID;";
 
 /// The levels a model selector's `:level` suffix names (`overlord::model::thinking::ThinkingLevel`), in its order.
 const SELECTOR_LEVELS: [&str; 9] = [

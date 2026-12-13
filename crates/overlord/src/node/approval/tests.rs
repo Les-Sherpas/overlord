@@ -630,7 +630,7 @@ fn a_mismatch_marks_the_card_of_the_frame_it_names_and_a_revoked_node_s_cards_go
 
 #[tokio::test]
 async fn a_decision_names_a_pending_card_and_the_digest_it_shows() {
-    let links = Links::new(Arc::new(FakeClock::new(0.0)));
+    let links = Links::on_testdb(Arc::new(FakeClock::new(0.0)));
     let missing = decide(&links, &laptop(), "ap_1", Decision::Deny, 1.0)
         .await
         .unwrap_err();
@@ -809,7 +809,7 @@ async fn approved_runs_denied_never_runs_a_mismatch_is_refused_and_no_frame_carr
     let identity = enrolled(&db);
     let id = identity.node().clone();
     let clock = FakeClock::new(1_000.0);
-    let links = Links::new(Arc::new(clock.clone()));
+    let links = Links::on_testdb(Arc::new(clock.clone()));
     let crossed = Arc::new(Mutex::new(Vec::new()));
     let uplink = Uplink::connect(
         UplinkConfig::new("ws://central.test/node/v1/uplink"),
@@ -1000,7 +1000,7 @@ async fn linked_with_card() -> (Arc<Links>, Wire, NodeId, FakeClock) {
     let identity = enrolled(&db);
     let id = identity.node().clone();
     let clock = FakeClock::new(1_000.0);
-    let links = Links::new(Arc::new(clock.clone()));
+    let links = Links::on_testdb(Arc::new(clock.clone()));
     let (mut node_end, central_end) = Wire::pair();
     {
         let (links, db) = (Arc::clone(&links), Arc::new(Mutex::new(db)));
@@ -1121,7 +1121,7 @@ async fn a_node_that_refuses_the_approval_leaves_the_card_refused_never_approved
 
 #[tokio::test]
 async fn a_card_whose_run_was_sent_is_never_denied_it_may_have_run() {
-    let links = Links::new(Arc::new(FakeClock::new(0.0)));
+    let links = Links::on_testdb(Arc::new(FakeClock::new(0.0)));
     links
         .approvals
         .requested(&laptop(), LAPTOP, approval("ap_1", "S", INSTALL), 0.0)

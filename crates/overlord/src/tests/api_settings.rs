@@ -113,7 +113,7 @@ fn api(setup: Setup) -> Api {
     let f = Fixture::new();
     let clock = FakeClock::new(T0);
     let swarm = f.swarm(T0);
-    let nodes = crate::node::link::Links::new(Arc::clone(&swarm.clock));
+    let nodes = crate::node::link::Links::on_testdb(Arc::clone(&swarm.clock));
     let mut deps = ApiDeps::new(swarm, Arc::new(f.rpc.clone()), TOKEN, nodes);
     deps.clock = Arc::new(clock.clone());
     deps.web = Some(Fixture::web(true));
