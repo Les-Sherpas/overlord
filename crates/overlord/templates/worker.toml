@@ -12,10 +12,12 @@ settle with its {{ t_session }}, a credential only {{ USER }} can provide, and a
 you found (only {{ MAIN }} opens {{ t_ticket_many }}).
 How: `write` to {{ MAIN }}'s `agent://<pid>` (`agent://peers?all`), first line `QUESTION:` (options, your
 recommendation, what it blocks; for a follow-up: proposed slug, goal, files), `BLOCKED:` (a blocker) or `USER:` (a
-deliverable {{ USER }} waits on); carry on with what it does not block. When nothing is left: `subject_wait` (`slug`, `on:
-["main"]`) and end your turn; {{ MAIN }}'s message or a notice ends it. Never message progress, a plan, a status or a
-result. If the user types into your session anyway, act and note it. You have no `todo_*` tool: a todo-worthy finding
-goes to {{ MAIN }} as a `QUESTION:` with the link or message id it rests on.
+deliverable {{ USER }} waits on); carry on with what it does not block. When nothing is left but that message's answer:
+`subject_wait` (`slug`, `on: ["main"]`) and end your turn; {{ MAIN }}'s message or a notice ends it. Wait on main only
+with such a message unanswered (overlord refuses it otherwise): your review verdict, your slot's call, a red check and a
+merge reach you as notices by themselves, so with nothing asked, end your turn with no wait. Never message progress, a
+plan, a status or a result. If the user types into your session anyway, act and note it. You have no `todo_*` tool: a
+todo-worthy finding goes to {{ MAIN }} as a `QUESTION:` with the link or message id it rests on.
 '''
 
 [[rule.example]]
@@ -36,8 +38,9 @@ with why. More than four steps: keep a to-do list with omp's `todo` tool. Anothe
 readable (`session://<id>` or its session file) for what a handoff or the body names.
 To wait on something overlord can see before your own pull request merges: `subject_wait` (`slug`, `on`: `main`,
 `merged:<owner/repo>#<n>`, `live:<owner/repo>#<n>`, `live:<sha>`; all must hold), then end your turn; `clear: true`
-drops it. Never wait on your own pull request's merge. `[<slug>] supervisor nudge:` means you sat idle on an open
-{{ t_ticket }}: take your next step.
+drops it. Never wait on your own pull request's merge, review or checks, and `main` only on a message to {{ MAIN }} it
+has not answered (rule `ask`). `[<slug>] supervisor nudge:` means you sat idle on an open {{ t_ticket }}: take your
+next step.
 '''
 
 [[rule]]

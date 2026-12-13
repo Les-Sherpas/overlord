@@ -488,6 +488,40 @@ fn started(fx: &Fx, slug: &str) {
     ));
 }
 
+/// A ready slot waits on its review and its call, others' work: its idle session is neither nudged nor stalled (the
+/// supervisor's stuck rule watches a slot that stops moving). A called slot is its session's to rebase and merge before
+/// the call runs out, so idling on it still stalls.
+#[tokio::test]
+async fn an_idle_session_on_a_ready_slot_never_stalls_and_on_a_called_one_still_does() {
+    let fx = Fx::new();
+    fx.session("Ann");
+    fx.ticket("a", "Ann", T0, None);
+    started(&fx, "a");
+    fx.sql(&format!(
+        "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts, updated_ts)
+         VALUES ('{KEY}', 1, 'o/r', 'main', 7, 'a', 'Ann', 'h', 'ready', {T0}, {T0})"
+    ));
+    let out = fx.reconcile(T0 + 5000.0).await;
+    assert!(
+        out.nudged.is_empty() && out.opened.is_empty(),
+        "a ready slot is no stall: {out:?}"
+    );
+    assert_eq!(
+        fx.told.sent().len(),
+        0,
+        "the ready slot told nobody anything"
+    );
+
+    fx.sql(&format!(
+        "UPDATE merge_slot SET state='called' WHERE workspace='{KEY}' AND slot_no=1"
+    ));
+    assert_eq!(
+        fx.reconcile(T0 + 10000.0).await.opened,
+        strings(&["a:stall"]),
+        "idle on a called slot is a stall"
+    );
+}
+
 #[tokio::test]
 async fn a_held_ticket_is_nudged_once_then_stalls_and_a_working_session_clears_it() {
     let fx = Fx::new();

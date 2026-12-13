@@ -38,7 +38,7 @@ use overlord_testkit::World;
 use serde_json::{Value, json};
 
 const KEY: &str = "/test/supervisor-pass";
-const STUCK: f64 = 120.0 * 60.0;
+const STUCK: f64 = 15.0 * 60.0;
 /// `DarkPine`'s own error line, as its session records it.
 const DARKPINE: &str = "claude/cc-opus-5-5: quality validation — streaming openai terminated with empty completion (HTTP 502); claude/cc-sonnet-5-5: quality validation — streaming openai terminated with empty completion (HTTP 502)";
 
@@ -694,9 +694,17 @@ async fn a_wait_on_the_main_session_holds_off_idle_nudges_until_the_main_session
     let t0 = t0();
     write_session(&fx.session, &[turn(t0)]);
     wait_on_main(&fx, t0 + 1.0);
-    // Hours idle on that wait: no nudge, and another session's message does not end it.
-    let late = t0 + 3.0 * 3600.0;
-    let mut entries = vec![turn(t0), irc(t0 + 600.0, "Bob", "hi"), turn(t0 + 601.0)];
+    // Idle on that wait past the idle nudge: no nudge, and neither another session's message nor the main session's
+    // progress note (`?progress`: the answer is still to come) ends it.
+    let late = t0 + MAIN_WAIT_REMIND - 60.0;
+    let mut progress = irc(t0 + 650.0, "Lead", "on it");
+    progress["details"]["progress"] = json!(true);
+    let mut entries = vec![
+        turn(t0),
+        irc(t0 + 600.0, "Bob", "hi"),
+        progress,
+        turn(t0 + 651.0),
+    ];
     write_session(&fx.session, &entries);
     for now in [t0 + IDLE_NUDGE + 60.0, late] {
         assert!(fx.pass(now).await.pushed.is_empty(), "at {now}");
@@ -767,7 +775,7 @@ async fn a_wait_on_the_main_session_reminds_the_main_session_once_past_the_ceili
     assert_eq!(
         body(&sent[0]),
         format!(
-            "{id} a: AgentA has waited 240m on your answer. Answer it (your message ends its wait), or clear its wait."
+            "{id} a: AgentA has waited 15m on your answer. Answer it (your message ends its wait), or clear its wait."
         )
     );
     assert!(
@@ -843,6 +851,41 @@ fn tells_the_main_of_a_ready_only_once_it_made_no_progress_for_the_stuck_window_
     assert!(marks[0].starts_with("a@def5678@"), "{marks:?}");
 }
 
+/// Reviews are exempt from the supervisor's waits: a ready slot is never stuck while its review is queued or under way,
+/// however long it takes, and the verdict is progress the stuck window counts from.
+#[test]
+fn a_ready_is_never_stuck_while_its_review_runs_and_its_verdict_restarts_the_window() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    request(&fx, "abc1234", t0, "");
+    let review = |state: &str, closed: Option<f64>| {
+        exec(
+            &fx,
+            "DELETE FROM review_requests WHERE workspace=?",
+            &[&KEY],
+        );
+        exec(
+            &fx,
+            "INSERT INTO review_requests (workspace, kind, slug, repo, pr, sha, author, seq, state, subject, body,
+                                          created_ts, closed_ts)
+             VALUES (?, 'merge', 'a', 'o/r', 9, 'abc1234', 'AgentA', 1, ?, '', '', ?, ?)",
+            &[&KEY, &state, &t0, &closed],
+        );
+    };
+    for state in ["waiting", "assigned"] {
+        review(state, None);
+        assert!(
+            ticket_a(&fx, t0 + 3.0 * STUCK, None).due.is_empty(),
+            "a {state} review holds no stuck notice"
+        );
+    }
+    // The verdict came at t0 + 2 windows: the slot is stuck one window after it, not one after it went ready.
+    let verdict = t0 + 2.0 * STUCK;
+    review("closed", Some(verdict));
+    assert!(ticket_a(&fx, verdict + STUCK - 1.0, None).due.is_empty());
+    assert_eq!(kinds(&ticket_a(&fx, verdict + STUCK, None)), ["stuck"]);
+}
+
 #[tokio::test]
 async fn stays_quiet_on_a_ticket_that_progresses_and_names_what_holds_a_ticket_that_stopped() {
     let fx = Fixture::new();
@@ -888,7 +931,7 @@ async fn stays_quiet_on_a_ticket_that_progresses_and_names_what_holds_a_ticket_t
         [(
             "Lead".to_owned(),
             format!(
-                "[supervisor] stuck: {id} a\nfrom overlord\n\n{id} a: READY abc1234, no progress for 121m: its merge slot is ready (review: pending (Rev))."
+                "[supervisor] stuck: {id} a\nfrom overlord\n\n{id} a: READY abc1234, no progress for 16m: its merge slot is ready (review: pending (Rev))."
             )
         )]
     );
@@ -1222,7 +1265,7 @@ async fn tells_the_main_of_one_ticket_by_its_id_then_its_slug() {
     let sent = fx.told.sent();
     assert_eq!(
         body(&sent[0]),
-        format!("{id} a: READY #9 abc1234, no progress for 120m: its merge slot is ready.")
+        format!("{id} a: READY #9 abc1234, no progress for 15m: its merge slot is ready.")
     );
     assert_eq!(head(&sent[0]), format!("[supervisor] stuck: {id} a"));
     assert_eq!(sent[0].0, "Lead");

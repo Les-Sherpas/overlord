@@ -46,7 +46,7 @@ pub const ASKED: &str = "callable-asked";
 /// Idle time after which a callable slot's orchestrator is nudged.
 pub const NUDGE_AFTER_SECONDS: f64 = 10.0 * 60.0;
 /// Idle time after which the main session gets a Keep in mind pin.
-pub const PIN_AFTER_SECONDS: f64 = 30.0 * 60.0;
+pub const PIN_AFTER_SECONDS: f64 = 15.0 * 60.0;
 
 /// The source of a slot's Keep in mind pin, followed by its number.
 pub const PIN_SOURCE_PREFIX: &str = "merge-uncalled:";

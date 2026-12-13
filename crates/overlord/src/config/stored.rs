@@ -107,7 +107,7 @@ pub const WORKING_HELD_MINUTES: i64 = 30;
 /// note is checked again, and the minutes a run may last before it is aborted.
 pub const SWEEPER_ENABLED: &str = "sweeper.enabled";
 pub const SWEEPER_RECHECK_SETTING: &str = "sweeper.recheck-minutes";
-pub const SWEEPER_RECHECK_MINUTES: i64 = 60;
+pub const SWEEPER_RECHECK_MINUTES: i64 = 15;
 pub const SWEEPER_TURN_SETTING: &str = "sweeper.turn-minutes";
 pub const SWEEPER_TURN_MINUTES: i64 = 10;
 pub const FOOTPRINT_MODEL: &str = "footprint.model";
@@ -153,10 +153,10 @@ pub const STALL_HUNG_MINUTES: i64 = 10;
 /// Minutes a working session may go without a commit, a note, a file change or watcher progress before it reads
 /// stagnant.
 pub const STALL_PROGRESS_SETTING: &str = "supervisor.stall.progress-minutes";
-pub const STALL_PROGRESS_MINUTES: i64 = 60;
+pub const STALL_PROGRESS_MINUTES: i64 = 15;
 /// Minutes after a stagnation's notice before the main session is told once more that it still holds.
 pub const STALL_ESCALATE_SETTING: &str = "supervisor.stall.escalate-minutes";
-pub const STALL_ESCALATE_MINUTES: i64 = 60;
+pub const STALL_ESCALATE_MINUTES: i64 = 15;
 /// Placement of a ticket session on the central or a node (`overlord_core::placement`): minutes over which a task is
 /// long and stays on the central, and the free disk under which a node takes no work by locality, capability or load.
 pub const PLACEMENT_LONG_TASK_SETTING: &str = "nodes.placement.long-task-minutes";
@@ -286,7 +286,7 @@ pub const POOL_SIZE_DEFAULT: i64 = 3;
 /// The footprint model when the workspace stores none (14).
 pub const FOOTPRINT_DEFAULT: &str = "mimic/claude-haiku-5-5";
 /// Minutes a change may wait to merge with no progress before the main session hears (12).
-pub const STUCK_MINUTES: i64 = 120;
+pub const STUCK_MINUTES: i64 = 15;
 /// Minutes a merge call lasts when the workspace stores none, and the least and most a call may last.
 pub const TICKET_TTL_MINUTES: i64 = 45;
 pub const TICKET_TTL_MIN: i64 = 5;

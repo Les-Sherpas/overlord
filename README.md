@@ -148,7 +148,7 @@ branch does not start it.
 ### Upgrade overlord
 
 The daemon's `upgrade-advise` job (`*/5`) keeps the workspace's one `upgrade` pin on the newest release. It asks GitHub
-at its first pass after a start, then every 6 hours: with `gh` as each github.com account it is logged in to (the
+at its first pass after a start, then every 15 minutes: with `gh` as each github.com account it is logged in to (the
 active one first), then with the token in the Keychain item `io.spare-cycles.overlord.github`, which overlord reads
 itself (the item's access list must allow `overlord`, not only `security`). Each call carries its own `GH_TOKEN`;
 `gh`'s state never changes.
@@ -915,7 +915,7 @@ The policy is that Anthropic limits are never reached, so the daemon investigate
   no reason, so neither is a sighting. Mimic names the account of what it saw;
   a session's 429 names none, unless it is Mimic's own pool refusal.
 - **Episodes:** sightings group per kind (usage endpoint or request) and account. One with no sighting for
-  `anthropic429.cooldown_minutes` (default 30) opens a new episode.
+  `anthropic429.cooldown_minutes` (default 15) opens a new episode.
 - **Tickets:** each new episode becomes a ticket for a worker session on `mimic/auto`, pinned in code (`MODEL` in
   `src/watch429/ticket.rs`); each one is dispatched to a session spawned for it. Its brief
   (`src/watch429/ticket.md`) checks credential refusals before thresholds, gathers the evidence and ends on a ticket
@@ -1064,7 +1064,7 @@ inside `just lavish-upgrade-check`: before a pin bump, and after a change to the
 Woodpecker runs the gates again on each push to `main`, and posts `ci/woodpecker/push/linux-rust`,
 `ci/woodpecker/push/linux-web` and `ci/woodpecker/push/macos-rust` on main's head; main's head is green when every
 status on it is, and running while the Mac's is pending (the Mac agent offline keeps it running, and no alarm: the
-twenty-minute silence below needs no status at all). overlordd reads those statuses once a round, with main's last 50 commits, in one
+fifteen-minute silence below needs no status at all). overlordd reads those statuses once a round, with main's last 50 commits, in one
 `gh api graphql` call as the repository's `gh` account (`crates/overlord/src/ci_main`, on the `ci-main.repo` setting, an `owner/name`; only statuses linking to the
 `ci-main.woodpecker` setting, the Woodpecker server URL, count; both are empty by default, which leaves the watch off, and
 tickets go to the workspace that holds them). Only main's head counts: a red pipeline is restarted once; green on
@@ -1074,7 +1074,7 @@ step's log, the merges since the last green pipeline and the flaky commits. A he
 on a release commit (`chore(main): release X.Y.Z`) whose GitHub Release `vX.Y.Z` already exists, is a release cut
 before its pipeline ran: no restart, no ticket. While a fix ticket is open, a later failure is told to its session
 instead of a second ticket; when no ticket can be dispatched, the main session is told. A head that still has no
-Woodpecker status twenty minutes after its push (no pipeline ran: a missed webhook, a server down) is told to the
+Woodpecker status fifteen minutes after its push (no pipeline ran: a missed webhook, a server down) is told to the
 main session once, instead of being waited on forever. What was done about each commit is kept in
 `<state>/ci-main.json`. A red head acted on, and a failed tag pipeline, also tell the orchestrator `[merge] CI red
 <owner/repo>#main push <sha>: …` (or `<owner/repo> tag <sha>: …`) once, while `ci-main.repo` has a live merge slot: a

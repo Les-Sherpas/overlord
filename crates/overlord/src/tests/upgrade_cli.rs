@@ -301,10 +301,10 @@ async fn asks_github_at_its_first_pass_then_only_once_the_kept_check_is_old() {
         (T0, Some(release(NEWEST)), None)
     );
     assert_eq!(open_upgrade(&a.db()).unwrap().unwrap().target, NEWEST);
-    // Every pass reads the kept check until it is six hours old.
+    // Every pass reads the kept check until it is fifteen minutes old.
     a.pass_at(Some(INSTALLED), None, T0 + 300.0).await;
     assert_eq!(a.github_calls(), 1);
-    a.pass_at(Some(INSTALLED), None, T0 + 6.0 * 3600.0).await;
+    a.pass_at(Some(INSTALLED), None, T0 + 15.0 * 60.0).await;
     assert_eq!(a.github_calls(), 2);
 }
 

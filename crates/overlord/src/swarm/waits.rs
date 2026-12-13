@@ -10,7 +10,7 @@ use overlord_core::version::RELEASE_REPO;
 use crate::notice::{Notice, OVERLORD, tell};
 use crate::upgrade::release;
 
-use crate::session_files::entry::{IrcMessage, irc_messages_after};
+use crate::session_files::entry::{IrcMessage, irc_messages_after, irc_traffic};
 use crate::store::sessions::{live_session_file_of, main_name};
 use crate::store::tickets::record_of;
 use overlord_core::state::iso;
@@ -70,7 +70,8 @@ pub fn is_sha(text: &str) -> bool {
 
 /// One fact a wait holds on: `kind` is `merged`, `live`, `main` or `node`; `target` a pull request's canonical URL, a
 /// lowercase overlord sha (`live` only), a node's name (`node`: held by the nodes pass, `node::offline`, once that node
-/// is back), or empty (`main`: the main session's answer, held by its message or the user's notice).
+/// is back), or for `main` (the main session's answer, held by its message or the user's notice) the ISO time of the
+/// question a session's own wait waits on ([`require_main_question`]), empty when the main session or the user set it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fact {
     pub kind: &'static str,
@@ -235,14 +236,30 @@ pub fn declare_wait(
         }
     }
     db.tx(|conn| -> Result<(), Error> {
+        // A fact declared again unchanged while still open keeps the time it was first declared: its age, its stall
+        // and its one reminder to the main session (`supervisor::tickets`) run from there, not from each re-declaration.
+        let open: std::collections::HashMap<(String, String), f64> = {
+            let mut stmt = conn.prepare(
+                "SELECT kind, target, declared_ts FROM waits
+                  WHERE workspace=? AND slug=? AND session=? AND held_ts IS NULL",
+            )?;
+            stmt.query_map([key, slug, session], |r| {
+                Ok(((r.get(0)?, r.get(1)?), r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?
+        };
         conn.execute(
             "DELETE FROM waits WHERE workspace=? AND slug=?",
             [key, slug],
         )?;
         for f in &unique {
+            let declared = open
+                .get(&(f.kind.to_owned(), f.target.clone()))
+                .copied()
+                .unwrap_or(now);
             conn.execute(
                 "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES (?,?,?,?,?,?)",
-                rusqlite::params![key, slug, session, f.kind, f.target, now],
+                rusqlite::params![key, slug, session, f.kind, f.target, declared],
             )?;
             crate::store::history::append(
                 conn,
@@ -260,6 +277,53 @@ pub fn declare_wait(
         Ok(())
     })?;
     waits_of(db, key, slug)
+}
+
+/// The question the session whose file is `file` has open with the main session `main`: the first message it sent
+/// `main`, delivered, after the newest answer `main` (or the user) gave it, by its time; none when it sent nothing since.
+/// Any message counts: the brief allows a session to write the main session only a `QUESTION:`, `BLOCKED:` or `USER:`,
+/// never progress. Later messages before an answer are the same question, so its time names it.
+pub fn open_main_question(file: &std::path::Path, main: &str) -> Option<f64> {
+    let traffic = irc_traffic(file);
+    let answered = traffic
+        .received
+        .iter()
+        .filter(|m| lead_answer(m, main).is_some())
+        .map(|m| m.ts)
+        .reduce(f64::max);
+    traffic
+        .sent
+        .iter()
+        .filter(|s| s.to_label == main && answered.is_none_or(|a| s.ts > a))
+        .map(|s| s.ts)
+        .reduce(f64::min)
+}
+
+/// The `main` fact `session` may declare for its own wait: it names the question it has open with the main session
+/// ([`open_main_question`], read from the file the session runs now: its live pane's, as [`live_session_file_of`]
+/// resolves it), so a wait re-declared on the same question keeps its age and its one reminder. Refused when it has
+/// none: a wait on main with nothing asked shows the ticket blocked on the main session while nobody owes it anything.
+pub fn require_main_question(
+    db: &Db,
+    key: &str,
+    session: &str,
+    live: &std::collections::BTreeMap<String, String>,
+) -> Result<Fact, Error> {
+    let main = main_name(db, key)?;
+    let question = live_session_file_of(db, key, session, live)?
+        .and_then(|file| open_main_question(std::path::Path::new(&file), &main));
+    if let Some(asked) = question {
+        return Ok(Fact {
+            kind: "main",
+            target: iso(Some(asked)).unwrap_or_default(),
+        });
+    }
+    Err(Error::refused(format!(
+        "`main`: you sent {main} nothing since its last answer, so it owes you none. Wait on main only after a \
+         QUESTION:, BLOCKED: or USER: message to {main} it has not answered yet; send it first if one is due. Your \
+         review verdict, merge slot call, a red check and a merge reach you as notices by themselves: end your turn \
+         with no wait for those, or wait on merged:<owner/repo>#<n> or live:… for another pull request."
+    )))
 }
 
 /// Drop `slug`'s wait set; refused unless `agent` holds the ticket. How many waits it dropped.
@@ -297,8 +361,12 @@ pub fn clear_wait(db: &Db, key: &str, slug: &str, session: &str, now: f64) -> Re
 }
 
 /// Who answered a wait on the main session with `m`: the main session `main` by its own message, or the user by overlord's
-/// notice `from the user` (its header's second line, which only overlord writes); none for anyone else.
+/// notice `from the user` (its header's second line, which only overlord writes); none for anyone else, and none for a
+/// progress note (`agent://<id>?progress`), which tells the waiting session the answer is still to come.
 fn lead_answer<'a>(m: &IrcMessage, main: &'a str) -> Option<&'a str> {
+    if m.progress {
+        return None;
+    }
     if m.from_label == main {
         return Some(main);
     }

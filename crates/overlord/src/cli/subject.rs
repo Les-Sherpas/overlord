@@ -18,7 +18,7 @@ use serde_json::Value;
 use super::{Ctx, Handler, Output, Registry, json};
 use crate::caller::{Caller, Gate, proven_spawned, require_main, require_main_or_user, sender_of};
 use crate::merge::slots::{tell_moved_holders, tell_slots_moved};
-use crate::rpc::supervisor::STOP_TIMEOUT;
+use crate::rpc::supervisor::{LogFn, STOP_TIMEOUT};
 use crate::store::notes::{add_note, notes_of};
 use crate::store::sessions::main_name;
 use crate::store::tickets::{self, NewTicket, record_of};
@@ -27,7 +27,9 @@ use crate::swarm::aside::AsideRequest;
 use crate::swarm::reassign::{ReassignTo, reassign_subject};
 use crate::swarm::set_model::sigterm;
 use crate::swarm::waits::waits_of;
-use crate::swarm::waits::{clear_wait, declare_wait, parse_fact, sha_in_overlord};
+use crate::swarm::waits::{
+    clear_wait, declare_wait, parse_fact, require_main_question, sha_in_overlord,
+};
 use overlord_core::github::origin_repo_of;
 
 fn lock(db: &Mutex<Db>) -> std::sync::MutexGuard<'_, Db> {
@@ -200,6 +202,20 @@ async fn close(mut ctx: Ctx) -> Result<Output, Error> {
 /// The session's wait: declared on every `--on` fact, or dropped with `--clear`. The session defaults to the caller's;
 /// a session names another only as the main session.
 async fn wait(ctx: Ctx) -> Result<Output, Error> {
+    // Before the db is borrowed for the turn: the check below awaits the session host, and only a `main` fact reads
+    // it.
+    let asks_main = ctx
+        .args
+        .strs("on")
+        .unwrap_or_default()
+        .iter()
+        .any(|on| on.trim() == "main");
+    let rpc = ctx.rpc().ok();
+    let live = if asks_main {
+        live_files(rpc.as_deref()).await
+    } else {
+        std::collections::BTreeMap::new()
+    };
     let (db, key, slug) = (ctx.db()?, ctx.key()?, ctx.required("slug")?);
     let session = wait_session(db, key, ctx.args.str("session"), &ctx.caller())?;
     if ctx.args.flag("clear") {
@@ -207,22 +223,52 @@ async fn wait(ctx: Ctx) -> Result<Output, Error> {
             serde_json::json!({ "cleared": clear_wait(db, key, slug, &session, ctx.now)? }),
         ));
     }
-    declare(&ctx, db, key, slug, &session)
+    declare(&ctx, db, key, slug, &session, &live)
+}
+
+/// The session → session-file map the live panes hold, empty where the host cannot say
+/// ([`crate::rpc::live::live_sessions`]): what tells a session's current file from the one its row recorded.
+async fn live_files(
+    rpc: Option<&dyn crate::rpc::backend::Backend>,
+) -> std::collections::BTreeMap<String, String> {
+    let Some(rpc) = rpc else {
+        return std::collections::BTreeMap::new();
+    };
+    let say: LogFn = std::sync::Arc::new(|line: &str| tracing::info!("{line}"));
+    crate::rpc::live::live_sessions(rpc, &say)
+        .await
+        .unwrap_or_default()
 }
 
 /// `session`'s wait on `slug`, declared on every `--on` fact; a PR named without its repo is the worktree's own repo's.
-fn declare(ctx: &Ctx, db: &Db, key: &str, slug: &str, session: &str) -> Result<Output, Error> {
+fn declare(
+    ctx: &Ctx,
+    db: &Db,
+    key: &str,
+    slug: &str,
+    session: &str,
+    live: &std::collections::BTreeMap<String, String>,
+) -> Result<Output, Error> {
     let worktree = record_of(db, key, slug)?.worktree;
     let own = worktree
         .as_deref()
         .and_then(|w| origin_repo_of(ctx.exec.as_ref(), std::path::Path::new(w)));
-    let facts = ctx
+    let mut facts = ctx
         .args
         .strs("on")
         .unwrap_or_default()
         .iter()
         .map(|text| parse_fact(text, own.as_ref()))
         .collect::<Result<Vec<_>, _>>()?;
+    // The main session or the user setting a session's wait on main owe it the answer themselves; a session's own
+    // wait on main names the question it waits on.
+    let own_wait = proven_spawned(&ctx.caller()).as_deref() == Some(session);
+    if own_wait && facts.iter().any(|f| f.kind == "main") {
+        let question = require_main_question(db, key, session, live)?;
+        for f in facts.iter_mut().filter(|f| f.kind == "main") {
+            f.target.clone_from(&question.target);
+        }
+    }
     let sha = |commit: &str| sha_in_overlord(ctx.exec.as_ref(), &ctx.env, commit);
     let waits = declare_wait(db, key, slug, session, &facts, ctx.now, &sha)?;
     Ok(Output::Json(

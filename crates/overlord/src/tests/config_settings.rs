@@ -841,15 +841,15 @@ fn every_section_flag_has_its_own_default_a_toggle_and_only_on_off_is_taken() {
 fn stored_settings_read_their_default_until_set_then_the_stored_value_and_the_page_shows_which() {
     let ws = Ws::new();
     let before = ws.row("capacity.scale-in");
-    assert_eq!(before.source, "settings table (unset: default 30)");
-    assert_eq!(before.value.as_deref(), Some("30"));
+    assert_eq!(before.source, "settings table (unset: default 15)");
+    assert_eq!(before.value.as_deref(), Some("15"));
     let row = ws.set("capacity.scale-in", "5").unwrap();
     assert_eq!(
         (row.applies, row.source.as_str(), row.value.as_deref()),
         (Applies::Live, "settings table", Some("5"))
     );
     assert!(ws.rows().iter().all(|r| r.id != "capacity.running"));
-    assert_eq!(ws.row("capacity.scale-in").default.as_deref(), Some("30"));
+    assert_eq!(ws.row("capacity.scale-in").default.as_deref(), Some("15"));
 }
 
 #[test]
@@ -861,7 +861,7 @@ fn stored_settings_refuse_anything_but_a_whole_number_at_or_above_their_floor_an
     }
     assert_eq!(
         ws.row("capacity.scale-in").source,
-        "settings table (unset: default 30)"
+        "settings table (unset: default 15)"
     );
     assert!(
         ws.set("capacity.scale-in", "x")
@@ -960,7 +960,7 @@ fn the_429_watch_rows_are_a_mimic_switch_and_a_cooldown_of_five_minutes_or_more(
     assert_eq!(mimic.label, "Watch Anthropic rate limits through Mimic");
     let cooldown = ws.row("anthropic429.cooldown_minutes");
     assert_eq!(cooldown.section, Section::Models);
-    assert_eq!(cooldown.value.as_deref(), Some("30"));
+    assert_eq!(cooldown.value.as_deref(), Some("15"));
     assert!(ws.set("anthropic429.cooldown_minutes", "4").is_err());
     assert_eq!(
         ws.set("anthropic429.cooldown_minutes", "10")

@@ -64,7 +64,7 @@ impl SubjectAlertKind {
     }
 
     /// How the main session hears it opened: a stalled session nothing restarts, a released wait its session never moved
-    /// on, a session that never started past thirty minutes are told; the ten-minute warning is the panel's, and the
+    /// on, a session that never started past fifteen minutes are told; the ten-minute warning is the panel's, and the
     /// supervisor tells a stagnation itself, with its evidence.
     const fn notice(self) -> MainNotice {
         match self {

@@ -34,7 +34,7 @@ pub const NOTES_PER_RUN: usize = 8;
 
 /// The one pin the sweeper's own failure keeps, and how long between two failures that raise it.
 const FAILURE_SOURCE: &str = "sweeper";
-const FAILURE_PIN_EVERY_SECONDS: f64 = 3600.0;
+const FAILURE_PIN_EVERY_SECONDS: f64 = 900.0;
 
 fn locked(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
     db.lock().unwrap_or_else(PoisonError::into_inner)
@@ -222,7 +222,7 @@ pub async fn sweeper_pass(d: &PassDeps<'_>) -> Result<Run, Error> {
     }))
 }
 
-/// Record a failed pass, and pin it for the user unless a failure already was in the last hour.
+/// Record a failed pass, and pin it for the user unless a failure already was in the last 15 minutes.
 fn raise_failure(d: &PassDeps<'_>, run: &Run) -> Result<(), Error> {
     let db = locked(d.db);
     let recent = last_of(&db, d.key, Outcome::Error)?

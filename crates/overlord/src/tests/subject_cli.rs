@@ -334,6 +334,143 @@ fn a_wait_without_a_session_is_the_caller_s_own() {
     );
 }
 
+/// A message Ann sent `to_label`, as omp records `write agent://<pid>` with the mesh's receipt.
+fn sent_line(at: &str, to_label: &str, outcome: &str) -> String {
+    serde_json::json!({
+        "type": "message",
+        "timestamp": at,
+        "message": {
+            "role": "toolResult",
+            "toolCallId": "w",
+            "toolName": "write",
+            "content": [{ "type": "text", "text": "Delivered to 4242." }],
+            "details": { "message": {
+                "op": "send", "from": "Main", "to": "4242", "toLabel": to_label,
+                "receipts": [{ "to": "4242", "outcome": outcome }],
+            } },
+            "isError": false,
+        },
+    })
+    .to_string()
+}
+
+fn received_line(at: &str, from_label: &str) -> String {
+    serde_json::json!({
+        "type": "custom_message",
+        "customType": "irc:incoming",
+        "details": { "id": "x", "from": "4242", "fromLabel": from_label, "message": "go ahead" },
+        "timestamp": at,
+    })
+    .to_string()
+}
+
+/// `from_label`'s acknowledgement on omp's `?progress` channel: the real answer is still to come.
+fn progress_line(at: &str, from_label: &str) -> String {
+    serde_json::json!({
+        "type": "custom_message",
+        "customType": "irc:incoming",
+        "details": {
+            "id": "x", "from": "4242", "fromLabel": from_label, "message": "Known; fixing it now.",
+            "progress": true,
+        },
+        "timestamp": at,
+    })
+    .to_string()
+}
+
+#[test]
+fn a_session_waits_on_the_main_session_only_with_a_question_it_has_not_answered() {
+    let s = Suite::new();
+    s.user_subject("add", &["--slug", "s1", "--session", "Ann"]);
+    let on = ["--slug", "s1", "--on", "main"];
+    let refused = s.as_subject("Ann", "wait", &on);
+    assert_eq!(refused.code, 1, "{}{}", refused.out, refused.err);
+    assert!(
+        refused
+            .error()
+            .starts_with("`main`: you sent Q nothing since its last answer, so it owes you none."),
+        "{}",
+        refused.error()
+    );
+    assert!(refused.error().contains("end your turn with no wait"));
+
+    let file = s.world.state_dir().join("ann.jsonl");
+    {
+        let db = overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
+            .unwrap();
+        crate::store::sessions::set_session_file(&db, KEY, "Ann", file.to_str()).unwrap();
+    }
+    let write =
+        |lines: &[String]| std::fs::write(&file, format!("{}\n", lines.join("\n"))).unwrap();
+    // A message to another session, or one the mesh did not deliver to the main session, asks it nothing.
+    write(&[
+        sent_line("2026-12-13T10:00:00Z", "Bob", "woken"),
+        sent_line("2026-12-13T10:01:00Z", "Q", "refused"),
+    ]);
+    assert_eq!(s.as_subject("Ann", "wait", &on).code, 1);
+
+    let asked = sent_line("2026-12-13T10:02:00Z", "Q", "woken");
+    write(std::slice::from_ref(&asked));
+    let ran = s.as_subject("Ann", "wait", &on);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let wait = &ran.json()["waits"][0];
+    assert_eq!(
+        (wait["kind"].as_str(), wait["target"].as_str()),
+        (Some("main"), Some("2026-12-13T10:02:00Z")),
+        "the wait names the question it waits on"
+    );
+    let declared = wait["declared"].clone();
+
+    // Re-declared on the same question (a follow-up message is still that question): its age, and the one reminder the
+    // supervisor keys on it, are kept.
+    write(&[
+        asked.clone(),
+        sent_line("2026-12-13T10:04:00Z", "Q", "injected"),
+    ]);
+    let again = s.as_subject("Ann", "wait", &on);
+    assert_eq!(again.code, 0, "{}{}", again.out, again.err);
+    assert_eq!(
+        (
+            again.json()["waits"][0]["target"].as_str(),
+            &again.json()["waits"][0]["declared"]
+        ),
+        (Some("2026-12-13T10:02:00Z"), &declared),
+        "same question, same declaration"
+    );
+
+    // The main session's progress note is no answer: the question stays open and the wait is accepted.
+    write(&[asked.clone(), progress_line("2026-12-13T10:03:00Z", "Q")]);
+    let ran = s.as_subject("Ann", "wait", &on);
+    assert_eq!(
+        ran.code, 0,
+        "a progress note is no answer: {}{}",
+        ran.out, ran.err
+    );
+
+    // Answered: the question is closed, so a new wait on main needs a new question.
+    write(&[asked.clone(), received_line("2026-12-13T10:05:00Z", "Q")]);
+    assert_eq!(s.as_subject("Ann", "wait", &on).code, 1);
+    write(&[
+        asked,
+        received_line("2026-12-13T10:05:00Z", "Q"),
+        sent_line("2026-12-13T10:06:00Z", "Q", "injected"),
+    ]);
+    assert_eq!(s.as_subject("Ann", "wait", &on).code, 0);
+}
+
+#[test]
+fn the_main_session_sets_a_sessions_wait_on_itself_without_a_question() {
+    let s = Suite::new();
+    s.user_subject("add", &["--slug", "s1", "--session", "Ann"]);
+    let ran = s.as_subject(
+        "Q",
+        "wait",
+        &["--slug", "s1", "--session", "Ann", "--on", "main"],
+    );
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    assert_eq!(ran.json()["waits"][0]["kind"], "main");
+}
+
 #[test]
 fn show_carries_the_watcher_once_the_ticket_has_one() {
     let s = Suite::new();

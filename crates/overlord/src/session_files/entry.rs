@@ -4,7 +4,7 @@
 //!
 //! The file belongs to a live agent and grows under us: every line is parsed on its own, and a line cut in half at the
 //! read boundary, or not JSON at all, is skipped rather than failing the pass. Only the tail is read: a session that
-//! has been running for hours is megabytes, and nothing here needs its start.
+//! has been running for hours is megabytes, and nothing here needs its start, except [`irc_traffic`].
 
 use overlord_core::json::slice_utf16;
 use std::fs::File;
@@ -239,6 +239,9 @@ pub struct IrcMessage {
     pub ts: f64,
     pub from_label: String,
     pub message: String,
+    /// Sent to `agent://<id>?progress` (omp's `details.progress`): an acknowledgement that leaves its receiver waiting
+    /// for the real answer.
+    pub progress: bool,
 }
 
 /// The IRC messages the session's tail received after `since`, oldest first; one without a timestamp or a sender's
@@ -247,21 +250,159 @@ pub fn irc_messages_after(path: &Path, since: f64) -> Vec<IrcMessage> {
     tail_lines(path)
         .iter()
         .filter_map(|l| as_entry(l))
-        .filter(|e| e.get("customType").and_then(Value::as_str) == Some(IRC_INCOMING))
-        .filter_map(|e| {
-            let ts = entry_ts(&e).filter(|ts| *ts > since)?;
-            let details = e.get("details").and_then(object_of)?;
-            Some(IrcMessage {
-                ts,
-                from_label: str_of(details.get("fromLabel"))?.to_owned(),
-                message: details
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            })
-        })
+        .filter_map(|e| irc_received(&e))
+        .filter(|m| m.ts > since)
         .collect()
+}
+
+fn irc_received(e: &Entry) -> Option<IrcMessage> {
+    if e.get("customType").and_then(Value::as_str) != Some(IRC_INCOMING) {
+        return None;
+    }
+    let ts = entry_ts(e)?;
+    let details = e.get("details").and_then(object_of)?;
+    Some(IrcMessage {
+        ts,
+        from_label: str_of(details.get("fromLabel"))?.to_owned(),
+        message: details
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        progress: details.get("progress").and_then(Value::as_bool) == Some(true),
+    })
+}
+
+/// One message the session sent another agent with omp's `write agent://<pid>` (or `agent://<name>`) and the mesh
+/// delivered: when, and who it reached.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IrcSent {
+    pub ts: f64,
+    /// The receiver as omp names it: `toLabel` when the address was a pid, else the address itself, which a
+    /// name-addressed `write` (`agent://Ann`) carries with no label.
+    pub to_label: String,
+}
+
+/// A `write` tool result whose `details.message` is omp's typed send record (`op: send`, `toLabel`, `receipts`), with a
+/// receipt saying the receiver's agent has it.
+fn irc_sent(e: &Entry) -> Option<IrcSent> {
+    let m = fields(e);
+    if m.get("role").and_then(Value::as_str) != Some("toolResult")
+        || m.get("toolName").and_then(Value::as_str) != Some("write")
+        || m.get("isError").and_then(Value::as_bool) == Some(true)
+    {
+        return None;
+    }
+    let send = m
+        .get("details")
+        .and_then(object_of)?
+        .get("message")
+        .and_then(object_of)?;
+    if send.get("op").and_then(Value::as_str) != Some("send") {
+        return None;
+    }
+    let delivered = send
+        .get("receipts")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|r| r.get("outcome").and_then(Value::as_str))
+        .any(|o| crate::mesh::DELIVERED.contains(&o));
+    if !delivered {
+        return None;
+    }
+    let to = str_of(send.get("to"))?;
+    // A pid-addressed send carries the receiver's label beside it; a name-addressed one carries only the name, and a
+    // failed send's `to` is the pid omp could not label.
+    let to_label = match str_of(send.get("toLabel")) {
+        Some(label) => label,
+        None if to.bytes().any(|b| !b.is_ascii_digit()) => to,
+        None => return None,
+    };
+    Some(IrcSent {
+        ts: entry_ts(e)?,
+        to_label: to_label.to_owned(),
+    })
+}
+
+/// Every IRC message a session file holds, received and sent, oldest first.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct IrcTraffic {
+    pub received: Vec<IrcMessage>,
+    pub sent: Vec<IrcSent>,
+}
+
+/// The whole file's [`IrcTraffic`], unlike the tail readers: a question asked before hours of large tool results still
+/// counts. Only lines naming an IRC record are parsed; a missing file holds none.
+///
+/// A send of `agent://<id>?progress` (omp's acknowledgement channel, which leaves the receiver waiting for a real
+/// answer) is no message [`IrcSent`]: its result record does not say it was a progress note, so the `write` call's
+/// `path` tells it apart, paired through the call's id.
+pub fn irc_traffic(path: &Path) -> IrcTraffic {
+    use std::io::BufRead as _;
+    let mut traffic = IrcTraffic::default();
+    let Ok(file) = File::open(path) else {
+        return traffic;
+    };
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = Vec::new();
+    let mut progress_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+        let Ok(text) = std::str::from_utf8(&line) else {
+            line.clear();
+            continue;
+        };
+        // A progress call precedes its result in the file: the id is known before the send it stands for.
+        if text.contains(PROGRESS_QUERY)
+            && let Some(e) = as_entry(text)
+        {
+            collect_progress_calls(fields(&e), &mut progress_ids);
+        }
+        if (text.contains(IRC_INCOMING) || text.contains("toLabel") || has_send_marker(text))
+            && let Some(e) = as_entry(text)
+        {
+            if let Some(m) = irc_received(&e) {
+                traffic.received.push(m);
+            } else if let Some(s) = irc_sent(&e)
+                && !fields(&e)
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| progress_ids.contains(id))
+            {
+                traffic.sent.push(s);
+            }
+        }
+        line.clear();
+    }
+    traffic
+}
+
+/// omp's progress channel in an `agent://<id>?progress` target.
+const PROGRESS_QUERY: &str = "?progress";
+
+/// Whether a line could carry a send record: a pid-addressed send says `toLabel`, a name-addressed one says only
+/// `op: send` (omp writes both compactly), and every IRC line is read anyway.
+fn has_send_marker(text: &str) -> bool {
+    text.contains("\"op\":\"send\"") || text.contains("\"op\": \"send\"")
+}
+
+/// Every `write` of an `agent://…?progress` target among `m`'s tool calls (a message's fields), by its call id.
+fn collect_progress_calls(m: &Entry, ids: &mut std::collections::HashSet<String>) {
+    for part in content_of(m) {
+        if part.get("type").and_then(Value::as_str) != Some("toolCall")
+            || part.get("name").and_then(Value::as_str) != Some("write")
+        {
+            continue;
+        }
+        let progress = part
+            .get("arguments")
+            .and_then(object_of)
+            .and_then(|a| a.get("path"))
+            .and_then(Value::as_str)
+            .is_some_and(|p| p.contains(PROGRESS_QUERY));
+        if progress && let Some(id) = str_of(part.get("id")) {
+            ids.insert(id.to_owned());
+        }
+    }
 }
 
 /// The objects of a message's `content` array; `[]` when it has none.
@@ -359,7 +500,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        ProviderError, TAIL_BYTES, TAIL_LINES, newest_turn, newest_worktree, tail_error, tail_lines,
+        IrcTraffic, ProviderError, TAIL_BYTES, TAIL_LINES, irc_messages_after, irc_traffic,
+        newest_turn, newest_worktree, tail_error, tail_lines,
     };
 
     fn session(dir: &TempDir, lines: &[Value]) -> PathBuf {
@@ -461,6 +603,156 @@ mod tests {
             "message": {"content": [{"arguments": {"command": text}, "type": "toolCall"}], "role": "assistant"},
             "type": "message",
         })
+    }
+
+    /// A message the session sent another agent, as omp records a `write` of `to`: `label` is the `toLabel` omp adds
+    /// only for a pid-addressed send (`None` for `agent://<name>`, whose `to` is the name itself).
+    fn sent_of(stamp: &str, to: &str, label: Option<&str>, outcome: &str) -> Value {
+        let mut send = serde_json::Map::new();
+        send.insert("from".to_owned(), json!("Agent"));
+        send.insert("op".to_owned(), json!("send"));
+        send.insert(
+            "receipts".to_owned(),
+            json!([{"outcome": outcome, "to": to}]),
+        );
+        send.insert("to".to_owned(), json!(to));
+        if let Some(label) = label {
+            send.insert("toLabel".to_owned(), json!(label));
+        }
+        json!({
+            "message": {
+                "content": [{"text": "Delivered.", "type": "text"}],
+                "details": {"message": send},
+                "isError": outcome == "failed",
+                "role": "toolResult",
+                "toolCallId": "w",
+                "toolName": "write",
+            },
+            "timestamp": stamp,
+            "type": "message",
+        })
+    }
+
+    /// A pid-addressed send (`toLabel` present).
+    fn sent(stamp: &str, to_label: &str, outcome: &str) -> Value {
+        sent_of(stamp, "4242", Some(to_label), outcome)
+    }
+
+    /// An assistant message making the `write` call the result of `sent_of` answers: `id` pairs them.
+    fn progress_call(id: &str, stamp: &str, path: &str) -> Value {
+        json!({
+            "message": {
+                "content": [{"arguments": {"content": "FYI", "path": path}, "id": id, "name": "write",
+                             "type": "toolCall"}],
+                "role": "assistant",
+            },
+            "timestamp": stamp,
+            "type": "message",
+        })
+    }
+
+    fn received(stamp: &str, from_label: &str, message: &str) -> Value {
+        json!({
+            "customType": "irc:incoming",
+            "details": {"from": "4242", "fromLabel": from_label, "id": "x", "message": message},
+            "timestamp": stamp,
+            "type": "custom_message",
+        })
+    }
+
+    /// A progress note the session received: omp marks it `details.progress`.
+    fn received_progress(stamp: &str, from_label: &str, message: &str) -> Value {
+        let mut e = received(stamp, from_label, message);
+        e["details"]["progress"] = json!(true);
+        e
+    }
+
+    #[test]
+    fn irc_traffic_reads_every_message_a_session_received_and_sent_whole_file() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("s.jsonl");
+        assert_eq!(irc_traffic(&path), IrcTraffic::default());
+        // A `write` of a file (no send record), an undelivered send and a half-written line read nothing; the question
+        // that matters can sit far above the 256 KiB tail, behind large tool results.
+        let mut lines = vec![
+            received("2026-11-23T09:00:00Z", "Lead", "go ahead"),
+            received_progress("2026-11-23T09:00:30Z", "Lead", "on it"),
+            sent("2026-11-23T09:01:00Z", "Lead", "woken"),
+            json!({
+                "message": {"content": [{"text": "Wrote.", "type": "text"}], "details": {},
+                            "role": "toolResult", "toolName": "write"},
+                "timestamp": "2026-11-23T09:02:00Z", "type": "message",
+            }),
+            sent("2026-11-23T09:03:00Z", "Lead", "refused"),
+            sent("2026-11-23T09:04:00Z", "Bob", "woken"),
+            // A name-addressed send (`agent://Lead`): omp records the name in `to` and no `toLabel`.
+            sent_of("2026-11-23T09:05:00Z", "Lead", None, "injected"),
+            // A send the mesh refused: a pid in `to`, no label, and nothing reached anyone.
+            sent_of("2026-11-23T09:06:00Z", "4242", None, "failed"),
+            // A progress note to the main session: delivered, but it asks nothing. Its result is shaped like any
+            // other send; only the `write` call's `?progress` path tells it apart.
+            progress_call("p1", "2026-11-23T09:07:00Z", "agent://Lead?progress"),
+            {
+                let mut s = sent_of("2026-11-23T09:07:01Z", "4242", Some("Lead"), "injected");
+                s["message"]["toolCallId"] = json!("p1");
+                s
+            },
+            json!({"type": "message", "timestamp": "2026-11-23T09:05:00Z",
+                   "message": {"role": "toolResult", "toolName": "read", "details": {}}}),
+        ];
+        for i in 0..200 {
+            lines.push(json!({
+                "message": {"content": [{"text": "x".repeat(4096), "type": "text"}], "role": "toolResult",
+                            "toolName": "read"},
+                "timestamp": format!("2026-11-23T09:0{}-{i:03}Z", 5 + i % 3), "type": "message",
+            }));
+        }
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n{}",
+                lines
+                    .iter()
+                    .map(Value::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                "{\"type\":\"mess"
+            ),
+        )
+        .unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() > TAIL_BYTES);
+        assert_eq!(
+            irc_messages_after(&path, 0.0),
+            Vec::new(),
+            "the tail reader does not reach it: only the whole-file read does"
+        );
+        let traffic = irc_traffic(&path);
+        assert_eq!(
+            traffic
+                .received
+                .iter()
+                .map(|m| (m.ts, m.from_label.as_str(), m.message.as_str(), m.progress))
+                .collect::<Vec<_>>(),
+            [
+                (ts("2026-11-23T09:00:00Z"), "Lead", "go ahead", false),
+                (ts("2026-11-23T09:00:30Z"), "Lead", "on it", true),
+            ],
+            "a whole-file read finds both behind the tail, the progress note marked"
+        );
+        assert_eq!(
+            traffic
+                .sent
+                .iter()
+                .map(|s| (s.ts, s.to_label.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (ts("2026-11-23T09:01:00Z"), "Lead"),
+                (ts("2026-11-23T09:04:00Z"), "Bob"),
+                (ts("2026-11-23T09:05:00Z"), "Lead"),
+            ],
+            "a name-addressed send counts; a refused one, an unlabelled pid, a plain file write and a progress note \
+             are no message sent"
+        );
     }
 
     #[test]

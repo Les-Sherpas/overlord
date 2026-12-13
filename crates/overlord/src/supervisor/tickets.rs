@@ -39,11 +39,12 @@ use crate::store::tickets::MERGED_TS_SQL;
 /// An idle session is nudged once its last turn or claim is this old.
 pub const IDLE_NUDGE: f64 = 600.0;
 /// At most one nudge per session in this window, whatever the ticket.
-pub const NUDGE_WINDOW: f64 = 1200.0;
+pub const NUDGE_WINDOW: f64 = 900.0;
 /// Nudges a session ignored (no turn since) before the main session is told instead.
 pub const IGNORED_MAX: usize = 2;
-/// A wait on the main session's answer held this long: the main session is reminded of it, once per wait.
-pub const MAIN_WAIT_REMIND: f64 = 4.0 * 3600.0;
+/// A wait on the main session's answer held this long: the main session is reminded of it, once per wait. Every such
+/// wait carries a question the main session has not answered (`swarm::waits::require_main_question`).
+pub const MAIN_WAIT_REMIND: f64 = 15.0 * 60.0;
 /// How far back the supervisor's pushes count: older ones throttle nothing.
 const PUSH_MEMORY: f64 = 7.0 * 86_400.0;
 
@@ -267,6 +268,8 @@ struct Row {
     merged: Merged,
     /// Whether its session is a documentalist.
     documentalist: bool,
+    /// A review of it is queued or under way: the wait is the reviewer's, never the ticket's to be stuck on.
+    reviewing: bool,
     ci_red: Option<CiRedRow>,
 }
 
@@ -387,7 +390,12 @@ fn nudge_due(r: &Row, d: &Derived, g: &Reading<'_>) -> Option<Due> {
 }
 
 fn stuck_due(r: &Row, d: &Derived, g: &Reading<'_>) -> Option<Due> {
-    // `ready_ts` is the merge slot's last progress: a ticket that moves is never stuck.
+    // A review takes as long as it takes (reviews are exempt from the supervisor's waits); its verdict is progress.
+    if r.reviewing {
+        return None;
+    }
+    // `ready_ts` is the merge slot's last progress (an event, its order, or a review's verdict): a ticket that moves is
+    // never stuck.
     let mark = format!(
         "{}@{}@{}",
         r.slug,
@@ -494,7 +502,9 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
         "WITH q AS (
            SELECT m.slug, MAX(m.updated_ts) AS updated_ts, m.head_sha, m.state, m.note,
                   MAX(m.ordered_ts, COALESCE((SELECT MAX(e.ts) FROM merge_event e
-                    WHERE e.workspace=m.workspace AND e.slot_no=m.slot_no), 0)) AS progress_ts
+                    WHERE e.workspace=m.workspace AND e.slot_no=m.slot_no), 0),
+                    COALESCE((SELECT MAX(v.closed_ts) FROM review_requests v
+                      WHERE v.workspace=m.workspace AND v.slug=m.slug AND v.state='closed'), 0)) AS progress_ts
              FROM merge_slot m
             WHERE m.workspace=?1 AND m.state IN ('ready','called')
             GROUP BY m.slug)
@@ -516,7 +526,9 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                         AND a.profile='documentalist'),
                 {MERGED_TS_SQL} IS NOT NULL AND NOT {HAS_OPEN_PR_SQL} AND NOT EXISTS (SELECT 1 FROM merge_slot o
                         WHERE o.workspace=s.workspace AND o.slug=s.slug
-                          AND o.state IN ('ordered','preparing','ready','called','expired'))
+                          AND o.state IN ('ordered','preparing','ready','called','expired')),
+                EXISTS (SELECT 1 FROM review_requests v WHERE v.workspace=s.workspace AND v.slug=s.slug
+                        AND v.state IN ('waiting','assigned'))
            FROM subjects s LEFT JOIN q ON q.slug = s.slug
           WHERE s.workspace=?1 AND s.session IS NOT NULL AND s.closed_ts IS NULL
           ORDER BY s.created_ts, s.slug"
@@ -543,6 +555,7 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                     (false, false) => Merged::No,
                 },
                 documentalist: r.get(14)?,
+                reviewing: r.get(16)?,
                 ci_red: None,
             })
         })?

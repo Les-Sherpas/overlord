@@ -12,8 +12,8 @@
 //! - **retry loop**: its newest `run_process` repeats a command (same text, same cwd) that already ended on its
 //!   deadline (exit 124) or a kill (137): retried rather than diagnosed.
 //! - **no progress**: working for `supervisor.stall.progress-minutes` with no commit on its branch, no file change in
-//!   its worktree, no note on the ticket, no watcher progress and no merge slot move since, while no run of it keeps
-//!   a CPU busy.
+//!   its worktree, no note on the ticket, no watcher progress and no merge slot move since, while no run of it is in
+//!   flight (a run is weighed by the hung fact alone).
 //!
 //! A standing session that holds a request is weighed the same way (`check_held_reviews`): a reviewer *working* on one
 //! review past `reviewers.working-held-minutes` is told to the main session once, and once more past the escalation.
@@ -675,12 +675,10 @@ async fn assess(
         .filter(|r| r.quiet_since().is_some_and(|q| now - q >= t.hung))
         .cloned();
     let retry = retry_loop(&p.calls);
-    // A run keeping a CPU busy is work, however long: never "nothing to show".
-    let busy_run = run
-        .as_ref()
-        .is_some_and(|r| r.busy_at.is_some_and(|b| now - b < t.hung));
+    // A run in flight that is not hung (busy, printing, or its tree unreadable) is work, however long: never "nothing
+    // to show". Its own deadline bounds it.
     let mut stale = None;
-    if hung.is_none() && !busy_run {
+    if hung.is_none() && run.is_none() {
         let stretch = working_since(Path::new(&p.session_file));
         if stretch.is_some_and(|s| now - s >= t.progress) {
             let (artifact, by) = newest_artifact(d, &p.row).await?;
