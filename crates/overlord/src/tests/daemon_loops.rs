@@ -1220,6 +1220,7 @@ async fn an_event_fires_the_supervisor_job_now_instead_of_at_its_next_minute() {
     let next_run: f64 = lock(&db)
         .conn()
         .query_row(
+            // Step 102 keys a fire time by its cron's `(workspace, name)`, not the old `job_id` text.
             "SELECT next_run FROM cron_schedule WHERE workspace=? AND name=?",
             [KEY, "supervisor-pass"],
             |r| r.get(0),

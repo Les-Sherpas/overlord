@@ -135,6 +135,105 @@ impl Suite {
     fn run(&self, session: &str, verb: &str, args: &[&str]) -> Ran {
         self.run_with(session, &[], None, verb, args)
     }
+
+    /// Every `web_audit` row, newest first: `(subject, verb, target, outcome, detail)`.
+    fn audit(&self) -> Vec<crate::tests::api_support::AuditRow> {
+        crate::tests::api_support::audit_rows(&self.db())
+    }
+}
+
+/// The gap this ticket closes: a `config set|unset` over the CLI changed a setting and left no record of *which*
+/// one. `POST /api/verb` writes its `verb.run` row, whose target is the verb (`config set`) and never the id, while
+/// the web path writes `setting.set`/`setting.unset` on the id. A CLI write now writes the same row.
+///
+/// Run against the code before the fix, the `setting.set`/`setting.unset` assertions below find no row at all.
+#[test]
+fn a_cli_set_and_unset_record_the_setting_the_actor_and_the_outcome() {
+    let s = Suite::new();
+    let stored = "capacity.scale-in";
+    let set = s.run(MAIN, "set", &["--id", stored, "--value", "7"]);
+    assert_eq!(set.code, 0, "{} {}", set.out, set.err);
+    let row = |verb: &str| {
+        s.audit()
+            .into_iter()
+            .find(|r| r.1 == verb)
+            .unwrap_or_else(|| panic!("no `{verb}` row: {:?}", s.audit()))
+    };
+    let (subject, verb, target, outcome, detail) = row("setting.set");
+    assert_eq!(
+        (
+            subject.as_deref(),
+            verb.as_str(),
+            target.as_deref(),
+            outcome.as_str(),
+            detail.as_deref(),
+        ),
+        (
+            Some("session:Q"),
+            "setting.set",
+            Some(stored),
+            "ok",
+            Some("7")
+        )
+    );
+    // The daemon settings are the ones this ticket was filed for: a file-only write an operator later asks about.
+    let daemon = "backup.target";
+    let set = s.run(
+        MAIN,
+        "set",
+        &["--id", daemon, "--value", "host:/srv/backups"],
+    );
+    assert_eq!(set.code, 0, "{} {}", set.out, set.err);
+    assert_eq!(
+        s.audit()
+            .into_iter()
+            .find(|r| r.1 == "setting.set" && r.2.as_deref() == Some(daemon))
+            .map(|r| (r.3, r.4)),
+        Some(("ok".to_owned(), Some("host:/srv/backups".to_owned())))
+    );
+    let unset = s.run(MAIN, "unset", &["--id", stored]);
+    assert_eq!(unset.code, 0, "{} {}", unset.out, unset.err);
+    let (subject, verb, target, outcome, _) = row("setting.unset");
+    assert_eq!(
+        (
+            subject.as_deref(),
+            verb.as_str(),
+            target.as_deref(),
+            outcome.as_str(),
+        ),
+        (Some("session:Q"), "setting.unset", Some(stored), "ok")
+    );
+}
+
+/// A refused write is recorded too, naming the setting and the actor, as the web path records it.
+#[test]
+fn a_refused_cli_set_is_recorded_as_refused_on_the_id() {
+    let s = Suite::new();
+    let refused = s.run(MAIN, "set", &["--id", "upgrade.auto", "--value", "maybe"]);
+    assert_ne!(refused.code, 0, "{} {}", refused.out, refused.err);
+    let (subject, verb, target, outcome, detail) = s
+        .audit()
+        .into_iter()
+        .find(|r| r.1 == "setting.set")
+        .unwrap_or_else(|| panic!("no `setting.set` row: {:?}", s.audit()));
+    assert_eq!(
+        (
+            subject.as_deref(),
+            verb.as_str(),
+            target.as_deref(),
+            outcome.as_str(),
+        ),
+        (
+            Some("session:Q"),
+            "setting.set",
+            Some("upgrade.auto"),
+            "refused"
+        )
+    );
+    assert!(
+        detail.as_deref().is_some_and(|d| d.contains("on or off")),
+        "{detail:?}"
+    );
 }
 
 #[test]
