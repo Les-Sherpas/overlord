@@ -3357,20 +3357,22 @@ fn step_84_moves_the_omp_archive_off_the_reused_name_merges_casing_duplicates_an
         ),
         ["2 h1 pass", "6 h5 fail"]
     );
+    // Step 100 lowercases every slug after this one (step 84 lowercases `task_links` alone), so the `merge_slot` and
+    // `merge_reviews` spellings step 84 wrote read lowercased here.
     assert_eq!(
         rows("SELECT slot_no || ' ' || repo FROM merge_slot ORDER BY slot_no"),
         [
-            "1 Les-Sherpas/oh-my-pi-archive",
-            "2 Les-Sherpas/oh-my-pi-archive",
-            "3 Les-Sherpas/oh-my-pi",
-            "4 O/R",
-            "5 Les-Sherpas/oh-my-pi-archive",
-            "6 Les-Sherpas/oh-my-pi"
+            "1 les-sherpas/oh-my-pi-archive",
+            "2 les-sherpas/oh-my-pi-archive",
+            "3 les-sherpas/oh-my-pi",
+            "4 o/r",
+            "5 les-sherpas/oh-my-pi-archive",
+            "6 les-sherpas/oh-my-pi"
         ]
     );
     assert_eq!(
         rows("SELECT repo || '#' || pr FROM merge_reviews ORDER BY pr"),
-        ["Les-Sherpas/oh-my-pi#3", "Les-Sherpas/oh-my-pi-archive#40"]
+        ["les-sherpas/oh-my-pi#3", "les-sherpas/oh-my-pi-archive#40"]
     );
     assert_eq!(
         count(
@@ -4205,4 +4207,171 @@ fn step_98_indexes_the_subject_fk_and_clears_incidents_of_gone_sessions() {
         .unwrap(),
         0
     );
+}
+
+/// Step 100: `repo` is stored lowercased in every table that keys a GitHub repository; every table whose UNIQUE or
+/// PRIMARY KEY names `repo` keeps one row per lowercased key first, so two spellings of one repository — which no
+/// constraint forbids until both are lowercased — do not fail the step. `subjects.repo` and `footprint_repos.repo`
+/// hold directories on disk, not slugs, and keep their case.
+#[test]
+fn step_100_lowercases_every_repository_slug_and_merges_the_two_spellings_each_key_forbids() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..98]).unwrap();
+    // Two spellings of one repository under each UNIQUE/PRIMARY KEY that names `repo`, and two under the tables with
+    // no such key: the first must come out as one row, the second as two (lowercased).
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         -- Directories, not slugs: their case is the filesystem's.
+         INSERT INTO subjects (workspace, slug, repo, created_ts) VALUES ('/w', 't', '/Perso/Overlord', 0);
+         INSERT INTO footprint_repos (repo) VALUES ('/Perso/Overlord');
+         -- `merge_slot_pr` UNIQUE (workspace, repo, pr) over the covered states.
+         INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, state, ordered_ts, updated_ts)
+           VALUES ('/w', 1, 'Acme/One', 'main', 't', 'Ann', 1, 'ready', 0, 0),
+                  ('/w', 2, 'acme/one', 'main', 't', 'Ann', 1, 'ready', 5, 5),
+                  ('/w', 3, 'Acme/Two', 'main', 't', 'Ann', 2, 'ready', 0, 0);
+         -- `merge_train_pr` UNIQUE (workspace, repo, train_pr) ...
+         INSERT INTO merge_train (workspace, repo, base, driver, state, train_pr, created_ts, updated_ts)
+           VALUES ('/w', 'Acme/Three', 'main', '', 'live', 7, 0, 0),
+                  ('/w', 'acme/three', 'main', '', 'live', 7, 5, 5);
+         -- ... and `merge_train_driver` UNIQUE (workspace, repo, base, driver) while assembling.
+         INSERT INTO merge_train (workspace, repo, base, driver, state, created_ts, updated_ts)
+           VALUES ('/w', 'Acme/Four', 'main', 'Bob', 'assembling', 0, 0),
+                  ('/w', 'acme/four', 'main', 'Bob', 'assembling', 5, 5);
+         -- `task_links_pr` UNIQUE (workspace, repo, pr).
+         INSERT INTO task_links (workspace, slug, repo, base, branch, pr, state, how, seen_ts)
+           VALUES ('/w', 't', 'Acme/Five', 'main', 'b', 3, 'open', 'branch', 0),
+                  ('/w', 't', 'acme/five', 'main', 'b', 3, 'open', 'branch', 5);
+         -- `admin_merge_grant` PRIMARY KEY (workspace, repo, pr, session), a `WITHOUT ROWID` table.
+         INSERT INTO admin_merge_grant (workspace, repo, pr, session, level, granted_by, granted_ts)
+           VALUES ('/w', 'Acme/Six', 1, 'Ann', 'ask-once', 'Lead', 10),
+                  ('/w', 'acme/six', 1, 'Ann', 'ask-once', 'Lead', 20);
+         -- `protected_push_grant` PRIMARY KEY (workspace, repo, branch, session).
+         INSERT INTO protected_push_grant (workspace, repo, branch, session, level, granted_by, granted_ts)
+           VALUES ('/w', 'Acme/Seven', 'main', 'Ann', 'ask-once', 'Lead', 10),
+                  ('/w', 'acme/seven', 'main', 'Ann', 'ask-once', 'Lead', 20);
+         -- `merge_head_facts` PRIMARY KEY (workspace, repo, pr, sha).
+         INSERT INTO merge_head_facts (workspace, repo, pr, sha, patch_id, files, changed_lines, ts) VALUES
+           ('/w', 'Acme/Eight', 1, 'h', 'old', '[]', 1, 10),
+           ('/w', 'acme/eight', 1, 'h', 'new', '[]', 2, 20);
+         -- No key names `repo`: both spellings stay as two rows, only lowercased.
+         INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, ts)
+           VALUES ('/w', 'Acme/Nine', 1, 'h', 'Rev', 'approved', 0),
+                  ('/w', 'acme/nine', 2, 'h', 'Rev', 'approved', 0);
+         INSERT INTO review_requests
+           (workspace, kind, slug, repo, pr, sha, author, pinned, seq, state, subject, body, created_ts)
+           VALUES ('/w', 'merge', 't', 'Acme/Ten', 1, 'h', 'Ann', '', 1, 'waiting', 's', 'b', 0),
+                  ('/w', 'merge', 't', 'acme/ten', 2, 'h', 'Ann', '', 2, 'waiting', 's', 'b', 0);
+         INSERT INTO merge_train_member (workspace, repo, train_id, slot_no, pos, head_sha, added_ts)
+           VALUES ('/w', 'Acme/Eleven', 1, 1, 1, 'h', 0), ('/w', 'acme/eleven', 1, 2, 2, 'h', 0);
+         INSERT INTO admin_merge_event (workspace, repo, pr, session, kind, detail, ts)
+           VALUES ('/w', 'Acme/Twelve', 1, 'Ann', 'granted', '', 0),
+                  ('/w', 'acme/twelve', 2, 'Ann', 'granted', '', 0);
+         INSERT INTO protected_push_event (workspace, repo, branch, session, kind, detail, ts)
+           VALUES ('/w', 'Acme/Thirteen', 'main', 'Ann', 'granted', '', 0),
+                  ('/w', 'acme/thirteen', 'main', 'Ann', 'granted', '', 0);",
+    )
+    .unwrap();
+    // The step does not fail on the pre-existing collisions; it merges each pair and lowercases the rest.
+    migrate(&c, MIGRATIONS).unwrap();
+
+    // The tables a repo-keyed key forbids a second row in: two spellings came out as one, under the lowercase spelling.
+    for (table, rows) in [
+        ("merge_slot", 2),
+        ("merge_train", 2),
+        ("task_links", 1),
+        ("admin_merge_grant", 1),
+        ("protected_push_grant", 1),
+        ("merge_head_facts", 1),
+        ("merge_reviews", 2),
+        ("review_requests", 2),
+        ("merge_train_member", 2),
+        ("admin_merge_event", 2),
+        ("protected_push_event", 2),
+    ] {
+        assert_eq!(
+            count(
+                &c,
+                &format!("SELECT COUNT(*) FROM {table} WHERE repo <> lower(repo)")
+            ),
+            0,
+            "{table} still holds a mixed-case slug"
+        );
+        assert_eq!(
+            count(&c, &format!("SELECT COUNT(*) FROM {table}")),
+            rows,
+            "{table}: the step kept the wrong number of rows"
+        );
+    }
+
+    // The kept row of each merged pair is the newer one, deterministically.
+    assert_eq!(
+        count(&c, "SELECT COUNT(*) FROM merge_slot WHERE repo = 'acme/one' AND pr = 1"),
+        1,
+        "merge_slot_pr's pair is one row"
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM merge_train WHERE repo = 'acme/three' AND train_pr = 7"
+        ),
+        1,
+        "merge_train_pr's pair is one row"
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM merge_train WHERE repo = 'acme/four' AND driver = 'Bob' AND state = 'assembling'"
+        ),
+        1,
+        "merge_train_driver's pair is one row"
+    );
+    // The `WITHOUT ROWID` grants have no rowid: the newest `granted_ts` is the row kept.
+    assert_eq!(
+        count(&c, "SELECT COUNT(*) FROM admin_merge_grant WHERE repo = 'acme/six'"),
+        1,
+        "admin_merge_grant keeps its newest row"
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM protected_push_grant WHERE repo = 'acme/seven'"
+        ),
+        1,
+        "protected_push_grant keeps its newest row"
+    );
+    assert_eq!(
+        count(&c, "SELECT COUNT(*) FROM merge_head_facts WHERE repo = 'acme/eight' AND patch_id = 'new'"),
+        1,
+        "merge_head_facts keeps its newest row"
+    );
+
+    // A directory is not a slug: its case is the filesystem's.
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM subjects WHERE repo = '/Perso/Overlord'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM footprint_repos WHERE repo = '/Perso/Overlord'"
+        ),
+        1
+    );
+
+    // The two indexes the reads needed.
+    for index in ["merge_event_slot", "sessions_live_instance"] {
+        assert_eq!(
+            count(
+                &c,
+                &format!(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='{index}'"
+                )
+            ),
+            1,
+            "{index} is missing"
+        );
+    }
 }

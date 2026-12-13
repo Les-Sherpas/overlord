@@ -546,7 +546,7 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                         AND w.session=s.session AND w.kind='main' AND w.held_ts IS NULL),
                 q.state, q.note, q.head_sha, q.progress_ts,
                 EXISTS (SELECT 1 FROM task_links p JOIN merge_slot d ON d.workspace=p.workspace AND d.slug=p.slug
-                          AND d.pr=p.pr AND lower(d.repo)=p.repo AND d.state='merged'
+                          AND d.pr=p.pr AND d.repo=p.repo AND d.state='merged'
                         WHERE p.link_id=(SELECT MAX(l.link_id) FROM task_links l WHERE l.workspace=s.workspace
                           AND l.slug=s.slug AND l.pr IS NOT NULL)),
                 EXISTS (SELECT 1 FROM sessions a WHERE a.workspace=s.workspace AND a.name=s.session

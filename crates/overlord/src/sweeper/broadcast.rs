@@ -35,7 +35,7 @@ fn owners(db: &Db, key: &str, pin: &PinView) -> Result<Vec<String>, Error> {
     let sql = match until.kind {
         UntilKind::Ticket => "SELECT session FROM subjects WHERE workspace=?1 AND slug=?2",
         UntilKind::Pr => {
-            "SELECT session FROM merge_slot WHERE workspace=?1 AND (lower(repo) || '#' || pr)=lower(?2)"
+            "SELECT session FROM merge_slot WHERE workspace=?1 AND (repo || '#' || pr)=lower(?2)"
         }
         UntilKind::Todo => return Ok(Vec::new()),
     };

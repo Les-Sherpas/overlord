@@ -737,7 +737,8 @@ fn auto_merge_no_keeps_ready_slots_out_of_the_order_and_ask_lists_them_callable_
 
     crate::store::stored::store_value(&db, KEY, "merge.auto-merge", "no", T0).unwrap();
     let held = plan(&db, KEY, T0 + 1000.0).unwrap();
-    assert_eq!(positions(&held), [(first, None), (deploying, None)]);
+    // The plan lists repositories by their stored slug (lowercased, step 95), so `acme/dotfiles` comes first.
+    assert_eq!(positions(&held), [(deploying, None), (first, None)]);
     assert_eq!(held.callable, Vec::<i64>::new());
     assert_eq!(
         waiting(&held, deploying),
@@ -746,7 +747,7 @@ fn auto_merge_no_keeps_ready_slots_out_of_the_order_and_ask_lists_them_callable_
 
     crate::store::stored::store_value(&db, KEY, "merge.auto-merge", "ask", T0).unwrap();
     let asked = plan(&db, KEY, T0 + 1000.0).unwrap();
-    assert_eq!(positions(&asked), [(first, Some(1)), (deploying, Some(1))]);
+    assert_eq!(positions(&asked), [(deploying, Some(1)), (first, Some(1))]);
     assert_eq!(
         waiting(&asked, deploying),
         "ready; merge.auto-merge is ask: the orchestrator asks the user first (a merge there deploys)"
@@ -858,8 +859,8 @@ fn merge_plan_prints_the_call_order_and_what_each_slot_waits_for() {
     assert_eq!(
         text.out.trim_end(),
         format!(
-            "{REPO}#main\n  [1] #1  ready · medium · ready to call\n  [2] #2 (ordered) ordered · large · no pull request \
-             attached yet\n\ncall next: #1"
+            "{STORED}#main\n  [1] #1  ready · medium · ready to call\n  [2] #2 (ordered) ordered · large · no pull \
+             request attached yet\n\ncall next: #1"
         )
     );
 }

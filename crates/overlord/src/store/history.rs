@@ -152,9 +152,9 @@ pub fn slug_of_pr(
     Ok(conn
         .query_row(
             "SELECT COALESCE(
-                (SELECT q.slug FROM merge_slot q WHERE q.workspace=?1 AND lower(q.repo)=lower(?2) AND q.pr=?3
+                (SELECT q.slug FROM merge_slot q WHERE q.workspace=?1 AND q.repo=lower(?2) AND q.pr=?3
                   ORDER BY q.slot_no DESC LIMIT 1),
-                (SELECT p.slug FROM task_links p WHERE p.workspace=?1 AND lower(p.repo)=lower(?2) AND p.pr=?3))",
+                (SELECT p.slug FROM task_links p WHERE p.workspace=?1 AND p.repo=lower(?2) AND p.pr=?3))",
             rusqlite::params![key, repo, pr],
             |r| r.get::<_, Option<String>>(0),
         )

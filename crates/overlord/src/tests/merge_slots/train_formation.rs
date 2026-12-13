@@ -94,15 +94,16 @@ fn a_train_is_declared_from_ordered_slots_and_its_drivers_attach_of_a_carries_pu
     let told = s.told_to(ANN).join("\n");
     assert!(
         told.contains(&format!(
-            "slot #1 (`{REPO} (ordered)`) is carried by the merge train `{REPO} (assembling)` ({ANN})"
+            "slot #1 (`{STORED} (ordered)`) is carried by the merge train `{STORED} (assembling)` ({ANN})"
         )),
         "{told}"
     );
     let orchestrator = s.told_to(ORCH).join("\n");
     assert!(
         orchestrator.contains(&format!(
-            "{ANN} declared the merge train `{REPO} (assembling)` on {REPO} main: it carries #1, #2 and has no pull \
+            "{ANN} declared the merge train `{STORED} (assembling)` on {REPO} main: it carries #1, #2 and has no pull \
              request yet."
+
         )),
         "{orchestrator}"
     );
@@ -190,7 +191,7 @@ fn when_a_train_merges_every_slot_it_carried_is_merged_in_train_with_the_commit_
         assert_eq!(carried.state.as_str(), "merged", "slot #{slot}");
         assert_eq!(
             carried.note.as_deref(),
-            Some(format!("merged in {REPO}#20").as_str())
+            Some(format!("merged in {STORED}#20").as_str())
         );
         assert_eq!(count_events(&db, KEY, slot, "merged-in-train").unwrap(), 1);
         let landed = landed_of_slot(&db, KEY, slot).unwrap().unwrap();
@@ -488,7 +489,7 @@ fn a_train_s_own_slot_never_waits_on_the_slots_it_carries_and_is_called_once_rea
     assert_eq!(refused.code, 1, "{}", refused.out);
     assert!(
         refused.error().starts_with(&format!(
-            "--depends names slot #1, which rides the merge train `{REPO} (assembling)`"
+            "--depends names slot #1, which rides the merge train `{STORED} (assembling)`"
         )),
         "{}",
         refused.error()

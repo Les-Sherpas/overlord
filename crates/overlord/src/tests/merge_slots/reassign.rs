@@ -434,7 +434,7 @@ fn renaming_the_main_session_to_a_driver_on_the_same_base_ends_its_old_train_and
     let told = s.told_to(ORCH);
     assert!(
         told.iter().any(|t| t.contains(&format!(
-            "The main session {MAIN} is now {ANN}, who already declares a merge train on {REPO} main: {MAIN}'s train \
+            "The main session {MAIN} is now {ANN}, who already declares a merge train on {STORED} main: {MAIN}'s train \
              {main_train} there could not follow the name, so it ended. Back in the queue on their own heads: #{mains}."
         ))),
         "{told:?}"
@@ -442,8 +442,9 @@ fn renaming_the_main_session_to_a_driver_on_the_same_base_ends_its_old_train_and
     let holder = s.told(&format!("prompt {ANN} [fix-one] merge slot: #{mains} "));
     assert!(
         holder.iter().any(|t| t.ends_with(&format!(
-            "was carried by the merge train `{REPO} (assembling)`, which ended: {MAIN} became the main session {ANN}, \
-             who already declares a train on {REPO} main.\n\nIt is ready again on its own head and merges on its own call."
+            "was carried by the merge train `{STORED} (assembling)`, which ended: {MAIN} became the main session {ANN}, \
+             who already declares a train on {STORED} main.\n\nIt is ready again on its own head and merges on its own call."
+
         ))),
         "{holder:?}"
     );
