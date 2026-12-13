@@ -315,7 +315,7 @@ impl FakeRpc {
         child.cwd = Some(dir.to_owned());
         self.calls.push(format!("move {session} {dir}"));
         if std::mem::take(&mut self.lose_move) {
-            return Err(Error::refused(format!(
+            return Err(Error::Unanswered(format!(
                 "rpc {session}: no answer within 60s"
             )));
         }

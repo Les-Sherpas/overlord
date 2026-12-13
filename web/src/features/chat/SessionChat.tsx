@@ -14,11 +14,13 @@ import { Toggle } from "@/components/ui/toggle";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { useReading } from "@/features/reading/reading";
+import { NodeBadge } from "@/features/sessions/NodeBadge";
 import { PageHeader } from "@/features/shell/PageHeader";
 import { useOpenTerminal } from "@/features/terminal/useOpenTerminal";
 import { Composer } from "./Composer";
 import { ChatViewItems } from "./ComposerMenus";
 import { useChatDetails } from "./details";
+import { NodeApprovals } from "./NodeApprovalCard";
 import { NotLive } from "./NotLive";
 import { NavigatorToggle } from "./navigator/NavigatorToggle";
 import { OwnerAsks } from "./OwnerAsks";
@@ -56,6 +58,7 @@ export function SessionChat({
     dismiss,
     inQueue,
     inTranscript,
+    node,
     notReady,
     ownerAsks,
     panel,
@@ -167,6 +170,7 @@ export function SessionChat({
                 <StateChip
                   handle={whyHandle}
                   notLive={notLive}
+                  node={node}
                   profile={profileName}
                   project={project}
                   state={state}
@@ -183,6 +187,7 @@ export function SessionChat({
                 task={task}
               />
             )}
+            {phone || node === null ? null : <NodeBadge className="max-w-48" node={node} />}
             {state === null || state.reason === null ? null : (
               <span className="min-w-0 truncate max-md:hidden" title={state.reason}>
                 {state.reason}
@@ -272,6 +277,7 @@ export function SessionChat({
             <OwnerAsks all={panel.asks} asks={ownerAsks} project={project} vocab={words} />
           )}
           {needs}
+          <NodeApprovals session={session} />
           <Queued
             deliver={deliver}
             dismiss={dismiss}

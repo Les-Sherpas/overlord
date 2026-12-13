@@ -127,7 +127,7 @@ describe("a worker's page", () => {
     renderPage();
     await screen.findByText("On it.");
     await userEvent.click(await screen.findByRole("button", { name: /Waiting/u }));
-    const shown = (await screen.findByText(/Overlord can see no reason it waits/u)).closest(
+    const shown = (await screen.findByText(/Ask Ann where it stands/u)).closest(
       "[data-slot=popover-content]",
     );
     expect(shown?.textContent).toContain("Waiting · Worker");

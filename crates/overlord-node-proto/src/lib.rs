@@ -12,10 +12,12 @@
 //! person, and a session's own output travels as data inside `event`.
 
 pub mod enroll;
+pub mod replica;
 pub mod session;
 
 use std::borrow::Cow;
 use std::fmt;
+use std::fmt::Write as _;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error as _;
@@ -58,6 +60,15 @@ impl Sha256 {
                 Value::from(hex)
             ))
         }
+    }
+
+    /// The digest's 32 bytes, as their 64 lowercase hexadecimal digits.
+    pub fn from_digest(digest: [u8; 32]) -> Sha256 {
+        let mut out = String::with_capacity(64);
+        for byte in digest {
+            let _ = write!(out, "{byte:02x}");
+        }
+        Sha256(out)
     }
 
     pub fn as_str(&self) -> &str {
@@ -243,6 +254,19 @@ pub struct HelloBody {
 pub struct NodeCaps {
     /// The node feature's level: 1.
     pub nodes: u32,
+    /// The session layer's level: 1 when the node binds `OVERLORD_URL` to the central's URL for each session it
+    /// spawns (the central's `spawn` then carries the session's token: docs/design/distributed-overlord README §8);
+    /// 0, or absent, from a node older than it, which the central sends no session.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub session_layer: u32,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if hands a reference"
+)]
+fn is_zero(level: &u32) -> bool {
+    *level == 0
 }
 
 /// The node's machine, as placement reads it.
@@ -347,14 +371,19 @@ pub struct OpBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Op {
-    /// Snapshot the replica at its quiet point; the node answers with its manifest as an `artifact`.
-    Snapshot,
+    /// Snapshot the replica at its quiet point; the node answers with its [`replica::Manifest`] as an `artifact`.
+    /// `generated` is the central's `nodes.replica.generated`: what of the replica stays behind.
+    Snapshot {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        generated: Vec<replica::GeneratedEntry>,
+    },
     /// Restore the replica from the artifact of digest `artifact`.
     Restore { artifact: Sha256 },
     /// `git fetch` these refs from the central's remote.
     Fetch { refs: Vec<String> },
     /// Run `command`, approved by the `approve` of `request`; the node runs it only when its SHA-256 is the approved
-    /// one (`approval_mismatch` otherwise).
+    /// one (`approval_mismatch` otherwise). A `sudo` in it asks for the password in the node's own dialog; the user
+    /// cancelling it is answered with `prompt_cancelled`.
     Run { request: String, command: String },
 }
 
@@ -436,7 +465,9 @@ pub struct ErrorBody {
     pub detail: String,
 }
 
-/// Why a frame was refused. Closed: a new code is a new major.
+/// Why a frame was refused. Closed: a receiver refuses a code it does not know. A code is added only where its
+/// receiver is sure to know it (decision D18): `op_failed` answers an `op`, which only a central that knows it sends;
+/// `prompt_cancelled` answers an `op` `run`, which no released central sends without knowing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -456,6 +487,12 @@ pub enum ErrorCode {
     Replay,
     /// The frame is not JSON, or its envelope or body does not fit its type.
     Malformed,
+    /// An `op` the node took could not be carried out (its replica is not on the node, git failed, the node's
+    /// outbox filled partway through its artifact); `detail` says which. Nothing of it is to be used.
+    OpFailed,
+    /// The user cancelled the node's own password prompt (`sudo`'s askpass) during an approved `run`: what needed the
+    /// password did not run. The password, typed or not, never leaves the node.
+    PromptCancelled,
 }
 
 impl ErrorCode {
@@ -470,6 +507,8 @@ impl ErrorCode {
             ErrorCode::Unauthenticated => "unauthenticated",
             ErrorCode::Replay => "replay",
             ErrorCode::Malformed => "malformed",
+            ErrorCode::OpFailed => "op_failed",
+            ErrorCode::PromptCancelled => "prompt_cancelled",
         }
     }
 }
@@ -607,6 +646,10 @@ pub fn schemas() -> Vec<(String, Value)> {
     files.push((
         "challenge-answer.schema.json".to_owned(),
         to_value(schemars::schema_for!(enroll::ChallengeAnswer)),
+    ));
+    files.push((
+        "manifest.schema.json".to_owned(),
+        to_value(schemars::schema_for!(replica::Manifest)),
     ));
     files
 }

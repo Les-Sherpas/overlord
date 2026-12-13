@@ -380,7 +380,7 @@ impl Fixture {
 
     pub fn deps_at(&self, now: f64) -> ApiDeps {
         let swarm = self.swarm(now);
-        let nodes = crate::node::link::Links::new(Arc::clone(&swarm.clock));
+        let nodes = crate::node::link::Links::on_testdb(Arc::clone(&swarm.clock));
         let mut deps = ApiDeps::new(swarm, Arc::new(self.rpc.clone()), TOKEN, nodes);
         deps.mcp_probes = Arc::new(crate::mcp_auth::McpProbes::new(
             Arc::new(overlord_core::FakeExec::new()),

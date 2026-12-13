@@ -5,6 +5,8 @@
 //! debounce (#628): the reconcile and alert passes record each read through [`record_pane_read`], readers ask
 //! [`pane_gone`].
 
+use std::collections::BTreeMap;
+
 use overlord_core::Error;
 use overlord_core::json::repr;
 use overlord_core::state::iso;
@@ -218,6 +220,28 @@ pub struct NewSession<'a> {
     pub brief: Option<&'a str>,
     /// The model it starts on.
     pub model: Option<&'a str>,
+}
+
+/// Record that session `name` of `key` runs on the node named `node`: placed there at its spawn.
+pub fn set_session_node(db: &Db, key: &str, name: &str, node: &str) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE sessions SET node=? WHERE workspace=? AND name=?",
+        rusqlite::params![node, key, name],
+    )?;
+    Ok(())
+}
+
+/// The node the session in `pane` runs on, by name; `None` for a session of this machine. A session's name is its pane
+/// and is unique across workspaces.
+pub fn node_of_pane(db: &Db, pane: &str) -> Result<Option<String>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT node FROM sessions WHERE pane=? AND node IS NOT NULL LIMIT 1",
+            [pane],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 fn no_session(key: &str, name: &str) -> Error {
@@ -501,7 +525,7 @@ pub fn add_session(db: &Db, key: &str, s: NewSession<'_>, now: f64) -> Result<()
              ON CONFLICT(workspace, name) DO UPDATE SET instance=COALESCE(excluded.instance, instance),
                pane=COALESCE(excluded.pane, pane), home=COALESCE(excluded.home, home),
                brief=COALESCE(excluded.brief, brief), model=COALESCE(excluded.model, model),
-               retired_ts=NULL",
+               retired_ts=NULL, node=CASE WHEN retired_ts IS NULL THEN node END",
             rusqlite::params![
                 key,
                 s.name,
@@ -515,6 +539,105 @@ pub fn add_session(db: &Db, key: &str, s: NewSession<'_>, now: f64) -> Result<()
                 now,
                 now
             ],
+        )
+    })?;
+    Ok(())
+}
+
+/// The workspace holding a session named `name` other than `key`'s own `name`, compared without case, retired rows
+/// included: session names are unique across every workspace and never reused (`swarm::names`), since every omp
+/// shares one IRC mesh where a name is a session's only address.
+pub fn name_held_elsewhere(
+    conn: &rusqlite::Connection,
+    key: &str,
+    name: &str,
+) -> Result<Option<String>, Error> {
+    Ok(conn
+        .query_row(
+            "SELECT workspace FROM sessions WHERE name = ? COLLATE NOCASE AND NOT (workspace = ? AND name = ?)",
+            rusqlite::params![name, key, name],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Record `name` as a worker of `key` running on the node named `node` (`overlord node spawn`), in one transaction
+/// with its checks, so two spawns of one name never both pass: refused for a name another workspace holds or a case
+/// variant of it ([`name_held_elsewhere`]), for a live session of `key` of that name, and for a retired one of another
+/// profile. A retired worker of that name comes back on the node. Restore never starts it on this machine
+/// ([`node_sessions`]); [`retire_node_session`] ends it.
+pub fn add_node_session(
+    db: &Db,
+    key: &str,
+    name: &str,
+    node: &str,
+    model: Option<&str>,
+    now: f64,
+) -> Result<(), Error> {
+    assert_workspace(db, key)?;
+    db.tx(|conn| -> Result<(), Error> {
+        if let Some(other) = name_held_elsewhere(conn, key, name)? {
+            return Err(Error::refused(format!("{name} is a session of {other}")));
+        }
+        let here: Option<(Option<String>, Option<f64>)> = conn
+            .query_row(
+                "SELECT profile, retired_ts FROM sessions WHERE workspace=? AND name=?",
+                [key, name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match here {
+            Some((_, None)) => {
+                return Err(Error::refused(format!(
+                    "{name} is already a live session of {key}: a node session takes a name no live session holds"
+                )));
+            }
+            Some((profile, Some(_))) if profile.as_deref() != Some(Profile::Worker.name()) => {
+                return Err(Error::refused(format!(
+                    "{name} was a {} session of {key}: a node session is a worker",
+                    profile.as_deref().unwrap_or("bare")
+                )));
+            }
+            Some(_) | None => {}
+        }
+        conn.execute(
+            "INSERT INTO sessions (workspace, name, profile, main, pane, model, node, created_ts, joined_ts)
+             VALUES (?,?,?,0,?,?,?,?,?)
+             ON CONFLICT(workspace, name) DO UPDATE SET pane=excluded.pane, model=excluded.model,
+               node=excluded.node, retired_ts=NULL",
+            rusqlite::params![
+                key,
+                name,
+                Profile::Worker.name(),
+                name,
+                model,
+                node,
+                now,
+                now
+            ],
+        )?;
+        Ok(())
+    })
+}
+
+/// The live sessions of `key` that run on a node: name → node.
+pub fn node_sessions(db: &Db, key: &str) -> Result<BTreeMap<String, String>, Error> {
+    let mut stmt = db.conn().prepare(
+        "SELECT name, node FROM sessions WHERE workspace=? AND node IS NOT NULL AND retired_ts IS NULL",
+    )?;
+    let rows = stmt
+        .query_map([key], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<BTreeMap<String, String>>>()?;
+    Ok(rows)
+}
+
+/// Retire `name` of `key` when it runs on a node: its node stopped it, or its start there failed. Its tokens stop
+/// proving it with its membership (`store::tokens::token_owner`). A session of this machine is left alone.
+pub fn retire_node_session(db: &Db, key: &str, name: &str, now: f64) -> Result<(), Error> {
+    db.tx(|conn| {
+        conn.execute(
+            "UPDATE sessions SET retired_ts=? WHERE workspace=? AND name=? AND node IS NOT NULL AND retired_ts IS NULL",
+            rusqlite::params![now, key, name],
         )
     })?;
     Ok(())

@@ -17,6 +17,7 @@ use super::names::pick_name;
 use super::panes::session_dir;
 use super::repo::workspace_cwd;
 use crate::profile::{Profile, profile_mark};
+use crate::role_models::launch_model;
 use crate::session_host::{Home, PROGRAM};
 use crate::store::sessions::{NewSession, by_instance, main_name, main_session, record_standing};
 use crate::store::workspaces::{Workspace, read_workspace, workspace_label};
@@ -53,6 +54,17 @@ pub struct LaunchOptions {
     pub cwd: Option<String>,
     /// The workspace row; read when none.
     pub workspace: Option<Workspace>,
+    /// The node it runs on, placed there before its home opens; none runs it on this machine.
+    pub node: Option<NodePlace>,
+}
+
+/// Where on a node a session runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodePlace {
+    /// The node's name, as the registry holds it.
+    pub node: String,
+    /// Its directory, a path relative to the node's home (`worktrees/<slug>`, `folders/<name>`).
+    pub replica: String,
 }
 
 /// What a launch did: the home, the brief path, and whether the agent was started.
@@ -88,30 +100,49 @@ pub async fn launch_session(
             .or_else(|| workspace.cwd.clone())
             .unwrap_or_default()
     };
-    let home = s.host.open_home(&dir, &o.label, &o.name).await?;
-    let brief = {
-        let db = s.db();
-        let vocab = vocabulary(&db, &o.key)?;
-        let profile = o.profile.profile();
-        let label = workspace_label(&workspace.key, workspace.name.as_deref());
-        let path = write_brief(
-            &db,
-            state.path(),
-            &o.key,
-            profile,
-            &PromptFields {
-                key: &o.key,
-                name: &o.name,
-                main: &main,
-                workspace_label: Some(&label),
-                vocab: &vocab,
+    if let Some(on) = &o.node {
+        s.host.place(&o.name, &on.node, &on.replica).await?;
+    }
+    let prepared = async {
+        let home = s.host.open_home(&dir, &o.label, &o.name).await?;
+        let brief = {
+            let db = s.db();
+            let vocab = vocabulary(&db, &o.key)?;
+            let profile = o.profile.profile();
+            let label = workspace_label(&workspace.key, workspace.name.as_deref());
+            let path = write_brief(
+                &db,
+                state.path(),
+                &o.key,
                 profile,
-                instance: o.instance.as_deref(),
-            },
-        )?;
-        path.to_string_lossy().into_owned()
+                &PromptFields {
+                    key: &o.key,
+                    name: &o.name,
+                    main: &main,
+                    workspace_label: Some(&label),
+                    vocab: &vocab,
+                    profile,
+                    instance: o.instance.as_deref(),
+                },
+            )?;
+            path.to_string_lossy().into_owned()
+        };
+        record(&home, &brief)?;
+        Ok::<_, Error>((home, brief))
+    }
+    .await;
+    let (home, brief) = match prepared {
+        Ok(prepared) => prepared,
+        Err(e) => {
+            // No child started and no row names the session: its placement goes, so no restart reads it back.
+            if o.node.is_some()
+                && let Err(left) = s.host.unplace(&o.name).await
+            {
+                tracing::warn!("{}: its placement kept: {}", o.name, left.message());
+            }
+            return Err(e);
+        }
     };
-    record(&home, &brief)?;
     let status = s.host.status(&home.pane).await?;
     let started = status.is_none_or(|p| p.session.as_deref() != Some(PROGRAM));
     if started {
@@ -137,8 +168,8 @@ pub async fn launch_session(
     })
 }
 
-/// A workspace that can spawn: its row, its directory (checked before anything spawns), and the model a spawn
-/// defaults to (its own, else the main session's).
+/// A workspace that can spawn a session of a role: its row, its directory (checked before anything spawns), and the
+/// model a new session of the role starts on (`role_models::launch_model`).
 #[derive(Debug, Clone)]
 pub struct Spawnable {
     pub workspace: Workspace,
@@ -148,21 +179,15 @@ pub struct Spawnable {
     pub model: String,
 }
 
-/// The workspace row, its cwd (`workspace_cwd`) checked before anything spawns: the special roles start there, while
-/// a session starts in its own directory, never in a checkout.
-pub fn spawnable(s: &Swarm, key: &str) -> Result<Spawnable, Error> {
+/// The workspace row, its cwd (`workspace_cwd`) checked before anything spawns, and `profile`'s model: the special roles
+/// start there, while a session starts in its own directory, never in a checkout.
+pub fn spawnable(s: &Swarm, key: &str, profile: Profile) -> Result<Spawnable, Error> {
     let state = s.state_dir()?;
     let db = s.db();
     let r = read_workspace(&db, key)?;
     let main = main_session(&db, key)?;
-    let model = match &r.model {
-        Some(m) => Some(m.clone()),
-        None => main.model.clone(),
-    };
-    let (Some(model), Some(_)) = (
-        model.filter(|m| !m.is_empty()),
-        main.home.as_deref().filter(|h| !h.is_empty()),
-    ) else {
+    let model = launch_model(&db, key, profile)?;
+    let (Some(model), Some(_)) = (model, main.home.as_deref().filter(|h| !h.is_empty())) else {
         return Err(Error::refused(format!(
             "workspace {key} has no model/home recorded: run `overlord create` or `overlord restart`"
         )));
@@ -224,7 +249,7 @@ pub struct SpecialSpawn<'a> {
     pub instance: Option<&'a str>,
     /// The rows only this profile keeps (a reviewer's idle mark).
     pub record: Option<&'a RecordFn>,
-    /// `--model`: overrides the model a previous spawn recorded, and the workspace's own.
+    /// `--model`: overrides the role's model.
     pub model: Option<&'a str>,
 }
 
@@ -238,7 +263,7 @@ impl std::fmt::Debug for SpecialSpawn<'_> {
     }
 }
 
-/// The reviewer pool's and the orchestrator's spawn, once: the workspace's model, a fresh name, a home and its
+/// The reviewer pool's and the orchestrator's spawn, once: the role's model, a fresh name, a home and its
 /// brief and the role's row. A session whose recorded pane still runs is
 /// refused. The replaced row's session is cleared: a restore would resume the old agent under the new name.
 pub async fn spawn_special(
@@ -256,7 +281,7 @@ pub async fn spawn_special(
             column.unwrap_or("workspace")
         )));
     }
-    let r = spawnable(s, key)?;
+    let r = spawnable(s, key, profile)?;
     let old = by_instance(&s.db(), key, profile, instance)?;
     let who = instance.map_or_else(
         || profile.name().to_owned(),
@@ -271,11 +296,7 @@ pub async fn spawn_special(
             old.name
         )));
     }
-    let model = spec
-        .model
-        .map(str::to_owned)
-        .or_else(|| old.as_ref().and_then(|o| o.model.clone()))
-        .unwrap_or_else(|| r.model.clone());
+    let model = spec.model.map_or_else(|| r.model.clone(), str::to_owned);
     let label = profile_mark(
         profile,
         &workspace_label(&r.workspace.key, r.workspace.name.as_deref()),
@@ -292,6 +313,7 @@ pub async fn spawn_special(
             model: Some(model.clone()),
             cwd: Some(r.cwd.clone()),
             workspace: Some(r.workspace.clone()),
+            node: None,
         },
         |name, home, brief| {
             let now = s.now();

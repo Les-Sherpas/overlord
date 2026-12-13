@@ -21,7 +21,7 @@ use crate::secrets::age;
 use crate::telemetry::config as otel;
 
 /// The environment variables the file may set.
-pub const DAEMON_SETTINGS: [&str; 25] = [
+pub const DAEMON_SETTINGS: [&str; 26] = [
     "OVERLORD_JOB_CONSUMERS",
     "OVERLORD_BACKUP_TARGET",
     "backup.workspace",
@@ -42,6 +42,7 @@ pub const DAEMON_SETTINGS: [&str; 25] = [
     "OVERLORD_WORKTREE_COMMAND",
     "OVERLORD_WORKTREES",
     "OVERLORD_MIMIC_URL",
+    "OVERLORD_MIMIC_NODE_URL",
     "OVERLORD_VIGIE_ENABLED",
     "OVERLORD_VIGIE_URL",
     "OVERLORD_VIGIE_HOME",
@@ -392,6 +393,26 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         applies: Applies::Live,
         current: |env| Ok(crate::mimic::config::url(env)?.unwrap_or_default()),
         check: |_, v| crate::mimic::config::normalize_url(v).map(|_| ()),
+        warning: None,
+        control: text_mono,
+        fallback: None,
+    },
+    DaemonRow {
+        id: crate::mimic::config::NODE_URL_ROW,
+        name: crate::mimic::config::NODE_URL_SETTING,
+        section: Section::Models,
+        label: "Mimic address for nodes",
+        note: || {
+            "Where machines enrolled as nodes of this Overlord reach the same Mimic, when it is not the Mimic address: a server's Mimic this Overlord reaches on its own host, which nodes reach by its tailnet name. Empty: the Mimic address. Each node gets its own key there when it enrolls.".to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| {
+            Ok(daemon_setting(env, crate::mimic::config::NODE_URL_SETTING)?
+                .map(|v| crate::mimic::config::normalize_node_url(&v))
+                .transpose()?
+                .unwrap_or_default())
+        },
+        check: |_, v| crate::mimic::config::normalize_node_url(v).map(|_| ()),
         warning: None,
         control: text_mono,
         fallback: None,

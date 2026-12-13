@@ -8,7 +8,6 @@ use overlord_core::levels::parse_level;
 use overlord_core::{Env, Error};
 use overlord_db::Db;
 use overlord_db::ids::{IdTable, require_id};
-use rusqlite::OptionalExtension as _;
 use serde_json::{Value, json};
 
 use super::{Ctx, Handler, Keyed, Output, Registry, json};
@@ -22,7 +21,8 @@ use crate::notice::RpcNotify;
 use crate::pins::{KeepKind, PinChange, PinInput, PinView, Store, Until, parse_span, parse_until};
 use crate::profile::Profile;
 use crate::store::sessions::{
-    ListOptions, ListScope, NewSession, SessionLoad, add_session, list_sessions, retire_worker,
+    ListOptions, ListScope, NewSession, SessionLoad, add_session, list_sessions,
+    name_held_elsewhere, retire_worker,
 };
 use crate::store::workspaces::{
     WorkspaceFields, assert_workspace, init_workspace, is_stopped, list_workspaces,
@@ -143,17 +143,8 @@ fn session_add(ctx: &Ctx) -> Result<Output, Error> {
     };
     let (db, key) = (ctx.db()?, ctx.key()?);
     assert_workspace(db, key)?;
-    // Session names are unique across every workspace, compared without case: every omp shares one IRC mesh, where a
-    // name is a session's only address. The same name in this workspace is the row `add_session` updates.
-    let taken: Option<String> = db
-        .conn()
-        .query_row(
-            "SELECT workspace FROM sessions WHERE name = ? COLLATE NOCASE AND NOT (workspace = ? AND name = ?)",
-            rusqlite::params![name, key, name],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(other) = taken {
+    // The same name in this workspace is the row `add_session` updates.
+    if let Some(other) = name_held_elsewhere(db.conn(), key, name)? {
         return Err(Error::refused(format!("{name} is a session of {other}")));
     }
     add_session(db, key, fields, ctx.now)?;

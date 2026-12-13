@@ -310,15 +310,16 @@ pub(crate) fn api_router(
 /// The runtime overlordd composes on: `local`, the hosting's session host, behind
 /// [`Routed`](crate::rpc::remote::Routed), which reaches a session placed on a node over that node's uplink, and the
 /// one [`Links`](crate::node::link::Links) holding the uplinks, shared by `Routed` and the API's uplink route
-/// ([`api_router`]): a node that links is the node `node list` and `node spawn` see.
+/// ([`api_router`]): a node that links is the node `node list` and `node spawn` see. `Links` keeps the placements on a
+/// db handle of its own, and starts from what an earlier run left there.
 pub(crate) fn runtime(
     env: &Env,
     clock: &Arc<dyn Clock>,
     open_db: &OpenDb,
     hooks: Arc<dyn Hooks>,
     local: Arc<dyn Backend>,
-) -> Runtime {
-    let nodes = crate::node::link::Links::new(Arc::clone(clock));
+) -> Result<Runtime, Error> {
+    let nodes = crate::node::link::Links::new(Arc::clone(clock), shared(open_db()?))?;
     let rpc: Arc<dyn Backend> =
         Arc::new(crate::rpc::remote::Routed::new(local, Arc::clone(&nodes)));
     let open_swarm: OpenSwarm = {
@@ -335,7 +336,7 @@ pub(crate) fn runtime(
             Ok(swarm)
         })
     };
-    Runtime {
+    Ok(Runtime {
         env: env.clone(),
         clock: Arc::clone(clock),
         rpc,
@@ -343,7 +344,7 @@ pub(crate) fn runtime(
         open_db: Arc::clone(open_db),
         open_swarm,
         hooks,
-    }
+    })
 }
 
 /// [`job_consumers`](crate::config::daemon::job_consumers), its default when the setting cannot be read.
@@ -494,7 +495,7 @@ async fn serve(
     let hooks: Arc<dyn Hooks> = Arc::new(MemoryHooks::of(&env)?);
     let hosting = Hosting::load(HostingOptions::for_daemon(&env, open_db()?, open_db()?)?).await?;
     let ran: Result<(), Error> = async {
-        let rt = runtime(&env, &clock, &open_db, hooks, Arc::clone(&hosting.rpc));
+        let rt = runtime(&env, &clock, &open_db, hooks, Arc::clone(&hosting.rpc))?;
         // The scheduler's own handle, as TS's `start` connects one.
         let scheduler = CronScheduler::new(
             shared(open_db()?),
@@ -520,6 +521,11 @@ async fn serve(
             Arc::clone(&open_db),
             Arc::clone(&clock),
         ));
+        // Closed tickets' build caches (`target/`), freed on a detached thread while the start goes on.
+        crate::swarm::build_cache::sweep_at_boot(
+            Arc::clone(&open_db),
+            Arc::new(overlord_core::RealExec::new(env.clone())),
+        );
         // The API's own connection: one that cannot open ends overlordd, as an API that cannot bind does.
         let db = open_db()?;
         let mut parts = compose::parts(&rt);

@@ -8,21 +8,30 @@
 //! A node's sessions on the fake session host (`rpc::fake`, its children scripted in memory), the central's frames
 //! handed in and the node's frames to the central read back in order.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use overlord_core::Env;
 use overlord_core::clock::FakeClock;
+use overlord_core::exec::{FakeExec, Ran};
+use overlord_core::http::HttpRoute;
+use overlord_node_proto::replica::{GeneratedEntry, GeneratedKind, Manifest};
 use overlord_node_proto::session::SpawnSpec;
 use overlord_node_proto::{
-    Body, EventBody, Frame, FrameId, NodeId, SendBody, SendMessage, SessionEvent, SpawnBody,
-    StopBody, StopMode,
+    Body, ErrorCode, EventBody, Frame, FrameId, NodeId, Op, OpBody, SendBody, SendMessage,
+    SessionEvent, SpawnBody, StopBody, StopMode,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{NodeSessions, Outgoing};
 use crate::node::uplink::OutboxFull;
+use crate::profile::Profile;
 use crate::rpc::fake::{FakeHost, FakeRpc};
 use crate::rpc::watch::WatchFrame;
+
+/// The central's URL as the test node reaches it.
+const CENTRAL: &str = "https://central.test";
 
 /// What the node sent the central, in order.
 #[derive(Debug, Default)]
@@ -84,25 +93,37 @@ struct Node {
     rpc: Arc<Mutex<FakeRpc>>,
     sent: Arc<Sent>,
     clock: FakeClock,
+    exec: Arc<FakeExec>,
     home: tempfile::TempDir,
 }
 
 fn node() -> Node {
+    node_with(FakeExec::new())
+}
+
+/// A node whose git answers from `exec`'s script.
+fn node_with(exec: FakeExec) -> Node {
     let rpc = Arc::new(Mutex::new(FakeRpc::new()));
     let sent = Arc::new(Sent::default());
     let clock = FakeClock::new(1_000.0);
     let home = tempfile::tempdir().unwrap();
+    let exec = Arc::new(exec);
     let sessions = NodeSessions::new(
         Arc::new(FakeHost::of(Arc::clone(&rpc))),
         home.path().to_owned(),
+        &format!("{CENTRAL}/"),
         Arc::<Sent>::clone(&sent),
         Arc::new(clock.clone()),
+        Arc::<FakeExec>::clone(&exec),
+        home.path().join(".snapshots"),
+        None,
     );
     Node {
         sessions,
         rpc,
         sent,
         clock,
+        exec,
         home,
     }
 }
@@ -229,6 +250,95 @@ async fn a_send_reaches_the_session_host_as_a_notice_a_prompt_or_an_abort() {
             "abort A"
         ]
     );
+}
+
+#[tokio::test]
+async fn a_spawned_session_runs_with_its_layer_and_the_central_s_url_so_its_mcp_and_merge_guard_reach_the_central()
+ {
+    let node = node();
+    let layer =
+        crate::bind::session_layer("Ann", Some(Profile::Worker), false, "/test/w", "ovl_a_ann");
+    let Body::Spawn(mut body) = spawn("Ann") else {
+        unreachable!("spawn builds a spawn")
+    };
+    body.spec.env = layer.clone();
+    node.sessions.handle(frame(1, Body::Spawn(body))).await;
+    let env: BTreeMap<String, String> =
+        serde_json::from_value(node.rpc.lock().unwrap().specs[0]["env"].clone()).unwrap();
+    let mut want = layer;
+    want.insert("OVERLORD_URL".to_owned(), CENTRAL.to_owned());
+    assert_eq!(
+        env, want,
+        "the extensions' identity (OVERLORD_SESSION, OVERLORD_PROFILE, OVERLORD_KEY) and the central's URL and the session's token"
+    );
+    // The managed `overlord` entry of the node's mcp.json names only variables the session's environment binds.
+    let entry = crate::omp::managed_entry().to_string();
+    let named: Vec<&str> = entry
+        .split("${")
+        .skip(1)
+        .filter_map(|rest| rest.split('}').next())
+        .collect();
+    assert_eq!(named, ["OVERLORD_URL", "OVERLORD_TOKEN"], "{entry}");
+    for var in named {
+        assert!(env.get(var).is_some_and(|v| !v.is_empty()), "{var} unbound");
+    }
+
+    // The session's merge guard asks the central with the session's token, and refuses an uncalled merge.
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let route = {
+        let asked = Arc::clone(&asked);
+        HttpRoute::from_fn(move |request| {
+            let body: Value = serde_json::from_slice(request.body()).unwrap();
+            asked.lock().unwrap().push((
+                request.uri().path().to_owned(),
+                request.headers()["authorization"]
+                    .to_str()
+                    .unwrap()
+                    .to_owned(),
+                body["argv"].clone(),
+            ));
+            let facts = json!({"main": "Lead", "row_owner": null, "called": false});
+            let ran = json!({"code": 0, "stdout": facts.to_string(), "stderr": ""});
+            overlord_testkit::json_reply(200, &[], ran.to_string().into_bytes())
+        })
+    };
+    let guard_env = env.iter().fold(
+        Env::for_tests()
+            .with_http_route(CENTRAL, route)
+            .with("HOME", "/nonexistent-home"),
+        |e, (k, v)| e.with(k, v.clone()),
+    );
+    let request = json!({
+        "tool": "bash",
+        "input": {"command": "gh pr merge 5 --repo o/r --squash"},
+        "cwd": "/",
+        "state": null,
+    });
+    let exec = FakeExec::new()
+        .on("bash -ic", Ran::ok(""))
+        .otherwise(Ran::code(1));
+    let reply = crate::guard::check::check(&request, &guard_env, &exec).unwrap();
+    assert_eq!(reply["block"], json!(true), "{reply}");
+    assert!(
+        reply["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("merge guard: refused before it ran (rule `gh-pr-merge`)"),
+        "{reply}"
+    );
+    let asked = asked.lock().unwrap();
+    assert!(!asked.is_empty(), "the guard never asked the central");
+    for (path, authorization, argv) in asked.iter() {
+        assert_eq!(path, "/api/verb");
+        assert_eq!(authorization, "Bearer ovl_a_ann");
+        let argv: Vec<&str> = argv
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(argv[..4], ["guard", "facts", "--project", "/test/w"]);
+    }
 }
 
 #[tokio::test]
@@ -411,4 +521,183 @@ async fn a_stop_of_a_session_the_node_does_not_run_still_tells_the_central_it_is
         .await;
     assert_eq!(node.sent.events(), [("Z".to_owned(), 1, "status")]);
     assert!(!node.sent.last_status().running);
+}
+
+fn op(replica: &str, epoch: u64, op: Op) -> Body {
+    Body::Op(OpBody {
+        replica: replica.to_owned(),
+        epoch,
+        op,
+    })
+}
+
+impl Sent {
+    fn last(&self) -> Body {
+        self.0.lock().unwrap().last().cloned().unwrap()
+    }
+
+    /// The manifest the node's `artifact` frames carry, rebuilt from its pieces.
+    fn manifest(&self) -> Manifest {
+        use base64::Engine as _;
+        let mut bytes = Vec::new();
+        for body in self.0.lock().unwrap().iter() {
+            if let Body::Artifact(piece) = body {
+                assert_eq!(piece.offset, u64::try_from(bytes.len()).unwrap());
+                bytes.extend(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(&piece.data)
+                        .unwrap(),
+                );
+            }
+        }
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn has_artifact(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|b| matches!(b, Body::Artifact(_)))
+    }
+}
+
+/// Wait, up to 5 s of real time, until `done` holds: a snapshot runs in a task of its own, on a blocking thread.
+async fn until_snapshot_sent(done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("not done within 5 s");
+}
+
+#[tokio::test]
+async fn an_op_at_an_epoch_older_than_one_taken_is_refused_with_stale_epoch_whatever_the_op() {
+    let node = node();
+    std::fs::create_dir_all(node.home.path().join("folders/a")).unwrap();
+    let snapshot = || Op::Snapshot {
+        generated: Vec::new(),
+    };
+    node.sessions
+        .handle(frame(1, op("folders/a", 3, snapshot())))
+        .await;
+    until_snapshot_sent(|| node.sent.has_artifact()).await;
+    let every_op = [
+        snapshot(),
+        Op::Restore {
+            artifact: overlord_node_proto::Sha256::parse(&"cd".repeat(32)).unwrap(),
+        },
+        Op::Fetch {
+            refs: vec!["refs/heads/feat/a".to_owned()],
+        },
+        Op::Run {
+            request: "rq_1".to_owned(),
+            command: "brew --version".to_owned(),
+        },
+    ];
+    for (seq, stale) in (2..).zip(every_op) {
+        node.sessions
+            .handle(frame(seq, op("folders/a", 2, stale.clone())))
+            .await;
+        let Body::Error(error) = node.sent.last() else {
+            panic!("{stale:?} at a stale epoch is answered with an error");
+        };
+        assert_eq!(error.code, ErrorCode::StaleEpoch, "{stale:?}");
+        assert_eq!(error.of, Some(FrameId(format!("c{seq}"))));
+    }
+    assert!(
+        node.exec.calls().is_empty(),
+        "a folder without git runs no git"
+    );
+}
+
+#[tokio::test]
+async fn a_snapshot_answers_the_replica_s_manifest_without_its_generated_content() {
+    let node = node_with(
+        FakeExec::new()
+            .on("ls-files", Ran::ok("target/\0.env.local\0"))
+            .on("check-ignore", Ran::ok("target\0"))
+            .on("rev-parse", Ran::code(1)),
+    );
+    let replica = node.home.path().join("worktrees/brew");
+    std::fs::create_dir_all(replica.join(".git")).unwrap();
+    std::fs::create_dir_all(replica.join("target/debug")).unwrap();
+    std::fs::create_dir_all(replica.join("src")).unwrap();
+    std::fs::write(replica.join("target/debug/brew"), "binary").unwrap();
+    std::fs::write(replica.join("src/main.rs"), "fn main() {}").unwrap();
+    std::fs::write(replica.join(".env.local"), "TOKEN=x").unwrap();
+    let generated = vec![GeneratedEntry {
+        glob: "target/".to_owned(),
+        kind: GeneratedKind::BuildOutput,
+    }];
+    node.sessions
+        .handle(frame(
+            1,
+            op("worktrees/brew", 1, Op::Snapshot { generated }),
+        ))
+        .await;
+    until_snapshot_sent(|| node.sent.has_artifact()).await;
+    let manifest = node.sent.manifest();
+    let paths: Vec<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, [".env.local", "src/main.rs"]);
+    assert_eq!(
+        manifest.bundle, None,
+        "a repository with no commit has no bundle"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_snapshot_answers_its_op_with_op_failed_and_makes_nothing() {
+    let node = node();
+    node.sessions
+        .handle(frame(
+            1,
+            op(
+                "folders/none",
+                1,
+                Op::Snapshot {
+                    generated: Vec::new(),
+                },
+            ),
+        ))
+        .await;
+    until_snapshot_sent(|| !node.sent.0.lock().unwrap().is_empty()).await;
+    let sent = node.sent.0.lock().unwrap().clone();
+    let [Body::Error(error)] = sent.as_slice() else {
+        panic!("{sent:?} is not one error frame");
+    };
+    assert_eq!(error.code, ErrorCode::OpFailed);
+    assert_eq!(error.of, Some(FrameId("c1".to_owned())));
+    assert!(error.detail.contains("folders/none"), "{}", error.detail);
+    assert!(!node.home.path().join("folders").exists());
+}
+
+#[tokio::test]
+async fn a_snapshot_under_way_holds_no_other_frame_of_the_node() {
+    let node = node();
+    std::fs::create_dir_all(node.home.path().join("folders/a")).unwrap();
+    let held = node.sessions.snapshotting.lock().await;
+    node.sessions
+        .handle(frame(
+            1,
+            op(
+                "folders/a",
+                1,
+                Op::Snapshot {
+                    generated: Vec::new(),
+                },
+            ),
+        ))
+        .await;
+    node.sessions.handle(frame(2, spawn("B"))).await;
+    assert_eq!(
+        node.rpc.lock().unwrap().calls,
+        ["home B", "start B"],
+        "the spawn ran while the snapshot waits"
+    );
+    assert!(!node.sent.has_artifact());
+    drop(held);
+    until_snapshot_sent(|| node.sent.has_artifact()).await;
 }

@@ -603,6 +603,7 @@ impl CiHost for SwarmHost<'_> {
                     follows: None,
                     profile: crate::profile::Profile::Worker,
                     model: None,
+                    placement: &overlord_core::placement::NO_PLACEMENT_INPUTS,
                 },
             )
             .await

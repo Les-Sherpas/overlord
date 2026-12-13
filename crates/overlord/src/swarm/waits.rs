@@ -53,7 +53,7 @@ pub fn waits_of(db: &Db, key: &str, slug: &str) -> Result<Vec<WaitRow>, Error> {
 
 /// The forms a `--on` value takes, as every refusal names them.
 const FORMS: &str = "main (the main session's answer), merged:<owner/repo>#<n>, live:<owner/repo>#<n> or live:<sha> \
-     (a PR URL or #<n> work too)";
+     (a PR URL or #<n> work too), node:<name> (that node back online)";
 
 static URL_PR: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
     regex::Regex::new(r"^https://github\.com/([^/\s]+)/([^/\s#]+)/pull/(\d+)(?:[/#?].*)?$").ok()
@@ -68,8 +68,9 @@ pub fn is_sha(text: &str) -> bool {
     (7..=40).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// One fact a wait holds on: `kind` is `merged`, `live` or `main`; `target` a pull request's canonical URL, a lowercase
-/// overlord sha (`live` only), or empty (`main`: the main session's answer, held by its message or the user's notice).
+/// One fact a wait holds on: `kind` is `merged`, `live`, `main` or `node`; `target` a pull request's canonical URL, a
+/// lowercase overlord sha (`live` only), a node's name (`node`: held by the nodes pass, `node::offline`, once that node
+/// is back), or empty (`main`: the main session's answer, held by its message or the user's notice).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fact {
     pub kind: &'static str,
@@ -131,6 +132,13 @@ pub fn parse_fact(text: &str, own: Option<&GithubRepo>) -> Result<Fact, Error> {
     let (kind, reference) = value
         .split_once(':')
         .map_or(("", ""), |(k, r)| (k, r.trim()));
+    if kind == crate::node::offline::WAIT_KIND {
+        crate::node::enroll::check_name(reference)?;
+        return Ok(Fact {
+            kind: crate::node::offline::WAIT_KIND,
+            target: reference.to_owned(),
+        });
+    }
     let kind = match kind {
         "merged" => Some("merged"),
         "live" => Some("live"),
@@ -181,7 +189,8 @@ fn require_holder(db: &Db, key: &str, slug: &str, session: &str) -> Result<(), E
 }
 
 /// Replace `slug`'s wait set with `facts`. A sha fact is checked first (`sha`: whether Les-Sherpas/overlord has
-/// it), so a sha overlord can never see is refused loudly instead of waiting forever; `agent` must hold the ticket.
+/// it), and a node fact against the registry, so a fact overlord can never see is refused loudly instead of waiting
+/// forever; `agent` must hold the ticket.
 pub fn declare_wait(
     db: &Db,
     key: &str,
@@ -200,6 +209,17 @@ pub fn declare_wait(
         if f.kind == "live" && is_sha(&f.target) && !sha(&f.target) {
             return Err(Error::refused(format!(
                 "`live:{}`: {RELEASE_REPO} has no such commit on GitHub, and a sha fact is only ever read there. Wait on live:<owner/repo>#<n> instead",
+                f.target
+            )));
+        }
+    }
+    for f in facts
+        .iter()
+        .filter(|f| f.kind == crate::node::offline::WAIT_KIND)
+    {
+        if !crate::node::registry::is_live_name(db, &f.target)? {
+            return Err(Error::refused(format!(
+                "`node:{}`: no node of that name is enrolled (`overlord node list`), so it never comes online",
                 f.target
             )));
         }
@@ -498,8 +518,9 @@ async fn held_by(
     exec: &std::sync::Arc<dyn Exec>,
 ) -> Option<String> {
     use overlord_core::github::PrState;
-    // The main session's answer is no fact a probe reads: `release_main_waits` holds it from the session's own file.
-    if row.kind == "main" {
+    // The main session's answer and a node's return are no facts a probe reads: `release_main_waits` holds the first
+    // from the session's own file, the nodes pass (`node::offline`) the second from the uplinks.
+    if is_held_elsewhere(&row.kind) {
         return None;
     }
     if row.kind == "live" && is_sha(&row.target) {
@@ -531,6 +552,11 @@ async fn held_by(
         .ok()
         .flatten();
     (live == Some(true)).then(|| format!("{label} ({sha7}) runs where it ships"))
+}
+
+/// Whether a fact of `kind` is held by something other than this pass's probes: `main`, `node`.
+fn is_held_elsewhere(kind: &str) -> bool {
+    kind == "main" || kind == crate::node::offline::WAIT_KIND
 }
 
 /// The release notice: `[<slug>] <title>` from overlord.
@@ -576,7 +602,7 @@ fn due_targets(rows: &[ReleaseRow], now: f64) -> (Vec<String>, Vec<String>) {
     let mut due_pr: Vec<(String, Option<f64>)> = Vec::new();
     let mut due_sha: Vec<(String, Option<f64>)> = Vec::new();
     for r in rows {
-        if r.held_ts.is_some() || r.released_ts.is_some() || r.kind == "main" {
+        if r.held_ts.is_some() || r.released_ts.is_some() || is_held_elsewhere(&r.kind) {
             continue;
         }
         if r.checked_ts

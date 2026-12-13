@@ -297,7 +297,13 @@ const meta = {
       "GET /api/mimic": MIMIC_RUNNING,
       "GET /api/mcp-servers": { servers: MCP_SERVERS },
       "GET /api/models": {
-        models: ["anthropic/claude-opus-5", "anthropic/claude-sonnet-5"],
+        models: [
+          "anthropic/claude-opus-5",
+          "anthropic/claude-sonnet-5",
+          "mimic/claude-opus-5-5",
+          "mimic/claude-sonnet-5-5",
+          "mimic/claude-haiku-5-5",
+        ],
         no_tool_choice: [],
       },
       "GET /api/plugins": REFERENCE_VIEW,
@@ -359,6 +365,29 @@ export const RolesWorkerOpen: Story = {
     const parts = await screen.findByRole("list", { name: "Parts a worker reads" });
     await userEvent.click(within(parts).getByRole("button", { name: /^\d+\s*Worker/u }));
     await screen.findByRole("list", { name: "Rules of Worker" });
+  },
+};
+
+/** A worker's Model tab: its model and effort following the main session's, and what a new worker starts on. */
+export const RolesWorkerModel: Story = {
+  args: { section: "roles" },
+  play: async () => {
+    const roles = await screen.findByRole("list", { name: "Roles" });
+    await userEvent.click(within(roles).getByRole("button", { name: /^Worker/u }));
+    await userEvent.click(await screen.findByRole("tab", { name: "Model" }));
+    await screen.findByText(/^A new worker starts on/u);
+  },
+};
+
+/** The reviewer's Model tab: a model and an effort of its own, the effort picker open on omp's levels. */
+export const RolesReviewerEffort: Story = {
+  args: { section: "roles" },
+  play: async () => {
+    const roles = await screen.findByRole("list", { name: "Roles" });
+    await userEvent.click(within(roles).getByRole("button", { name: /^Reviewer/u }));
+    await userEvent.click(await screen.findByRole("tab", { name: "Model" }));
+    await userEvent.click(await screen.findByRole("combobox", { name: "Effort" }));
+    await screen.findByRole("option", { name: "xhigh" });
   },
 };
 

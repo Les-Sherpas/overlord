@@ -6,6 +6,7 @@ import { snapshotQuery } from "@overlord/api/snapshot";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { queuedKeys } from "../brief/noteCitation";
+import { sessionNodes } from "../node/sessionNode";
 import { chatProfile, profileWord, sessionState } from "../sessions/status";
 import { unplacedAsks } from "./answers";
 import { type Citation, type PendingCitation, withCited } from "./cite";
@@ -137,6 +138,8 @@ export function useSessionChat(
     notReady: notReady(session, status.data, status.error),
     /** The asks of this session its transcript draws no card for: they wait on the owner here. */
     ownerAsks,
+    /** The node the session runs on, from the snapshot; null for a session this machine runs. */
+    node: panel.data === undefined ? null : (sessionNodes(panel.data).get(session) ?? null),
     panel: panel.data,
     /** omp's proposed next message, for the composer's ghost text. */
     prediction,

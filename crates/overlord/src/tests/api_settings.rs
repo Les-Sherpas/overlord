@@ -113,7 +113,7 @@ fn api(setup: Setup) -> Api {
     let f = Fixture::new();
     let clock = FakeClock::new(T0);
     let swarm = f.swarm(T0);
-    let nodes = crate::node::link::Links::new(Arc::clone(&swarm.clock));
+    let nodes = crate::node::link::Links::on_testdb(Arc::clone(&swarm.clock));
     let mut deps = ApiDeps::new(swarm, Arc::new(f.rpc.clone()), TOKEN, nodes);
     deps.clock = Arc::new(clock.clone());
     deps.web = Some(Fixture::web(true));
@@ -664,13 +664,6 @@ async fn each_own_verb_row_runs_its_verb_for_the_users_session_and_its_reset_too
         ..Setup::default()
     });
     add_nightly(&a.f);
-    a.f.open_db()
-        .conn()
-        .execute(
-            "UPDATE workspaces SET model='anthropic/claude-opus-5.5:high' WHERE key=?",
-            [KEY],
-        )
-        .unwrap();
     let rows = settings(&a.f.open_db(), &a.env, KEY).unwrap();
     let own: Vec<_> = rows
         .iter()
@@ -691,8 +684,6 @@ async fn each_own_verb_row_runs_its_verb_for_the_users_session_and_its_reset_too
         [
             "cron.nightly",
             "cron.nightly.enabled",
-            "model.session.Ann",
-            "model.session.Bob",
             "prompt.chat-titles",
             "prompt.footprint-rank",
             "prompt.voice",
@@ -745,13 +736,11 @@ async fn each_own_verb_row_runs_its_verb_for_the_users_session_and_its_reset_too
             user.text
         );
     }
-    // A model row's reset is its verb with no model: the workspace default again.
+    // A prompt row's reset is its verb giving the shipped text back.
     let resettable: Vec<_> = own.iter().filter(|r| r.unset.is_some()).collect();
     assert_eq!(
         resettable.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
         [
-            "model.session.Ann",
-            "model.session.Bob",
             "prompt.voice",
             "prompt.footprint-rank",
             "prompt.watcher-state",
@@ -803,23 +792,15 @@ async fn a_rows_own_verb_runs_with_the_apis_db_free() {
         ..Setup::default()
     });
     probe.db.set(Arc::clone(&a.db)).unwrap();
-    // A model row resets to the workspace's model: it needs one.
-    a.f.open_db()
-        .conn()
-        .execute(
-            "UPDATE workspaces SET model='anthropic/claude-opus-5.5:high' WHERE key=?",
-            [KEY],
-        )
-        .unwrap();
-    let path = format!("/settings/model.session.Ann?{}", p());
+    let path = format!("/settings/prompt.voice?{}", p());
     let set = a
         .call(Method::PUT, &path, Some(json!({ "value": "x" })), true)
         .await;
     assert_eq!(set.status, StatusCode::OK, "{}", set.text);
-    assert_eq!(set.json()["id"], "model.session.Ann");
+    assert_eq!(set.json()["id"], "prompt.voice");
     let reset = a.call(Method::DELETE, &path, None, true).await;
     assert_eq!(reset.status, StatusCode::OK, "{}", reset.text);
-    assert_eq!(reset.json()["id"], "model.session.Ann");
+    assert_eq!(reset.json()["id"], "prompt.voice");
     assert_eq!(*probe.free.lock().unwrap(), [true, true]);
 }
 

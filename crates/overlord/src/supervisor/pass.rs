@@ -33,6 +33,7 @@ use super::tickets::observe;
 use crate::notice::{Notice, Notify, OVERLORD, tell};
 use crate::processes::tree::ProcessTrees;
 use crate::profile::Profile;
+use crate::role_models::lead_selector;
 use crate::rpc::Backend;
 use crate::session_files::entry::tail_error;
 use crate::store::job_state::mark_end;
@@ -123,20 +124,18 @@ pub fn sessions_of(
     live: &BTreeMap<String, String>,
 ) -> Result<Vec<Session>, Error> {
     let session = |name: &str| live_session_file_of(db, key, name, live);
-    let model = db
+    let workspace = db
         .conn()
-        .query_row("SELECT model FROM workspaces WHERE key=?", [key], |r| {
-            r.get::<_, Option<String>>(0)
-        })
+        .query_row("SELECT 1 FROM workspaces WHERE key=?", [key], |_| Ok(()))
         .optional()?;
     let mut sessions = Vec::new();
-    if let Some(model) = model
+    if workspace.is_some()
         && let Ok(main) = main_session(db, key)
     {
         sessions.push(Session {
             session_file: session(&main.name)?,
             profile: Profile::Lead.name().to_owned(),
-            model,
+            model: lead_selector(db, key)?,
             pane: main.pane,
             name: main.name,
         });

@@ -45,6 +45,7 @@ pub mod profile;
 pub mod prompts;
 pub mod resolve;
 pub mod reviewer;
+pub mod role_models;
 pub mod rpc;
 pub mod secrets;
 pub mod session_access;

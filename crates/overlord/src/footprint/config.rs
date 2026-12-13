@@ -55,7 +55,7 @@ mod tests {
         // The workspace's own model is not the ranking model's default.
         db.conn()
             .execute(
-                "UPDATE workspaces SET model='mimic/claude-opus-5-5' WHERE key=?",
+                "INSERT INTO role_models (workspace, role, model, set_ts) VALUES (?, 'lead', 'mimic/claude-opus-5-5', 0)",
                 [KEY],
             )
             .unwrap();

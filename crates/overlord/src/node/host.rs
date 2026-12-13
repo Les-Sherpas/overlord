@@ -75,7 +75,10 @@ impl Probe for HostProbe {
             .map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX));
         HelloBody {
             majors: vec![MAJOR],
-            caps: NodeCaps { nodes: 1 },
+            caps: NodeCaps {
+                nodes: 1,
+                session_layer: 1,
+            },
             host: HostFacts {
                 os: std::env::consts::OS.to_owned(),
                 arch: std::env::consts::ARCH.to_owned(),

@@ -1,6 +1,7 @@
 //! The central's node registry (`nodes`, `node_keys`): which nodes exist, the public keys that prove each one, and the
 //! challenge check a node passes on every connection ([`verify`]). Revoking a node deletes its keys: its next
-//! [`verify`] fails, whatever it signs.
+//! [`verify`] fails, whatever it signs. Its Mimic hub instance stays named on its row until the hub removed it
+//! (`crate::mimic::node_keys::revoke_key`, then [`forget_mimic_instance`]).
 
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 use base64::Engine as _;
@@ -31,7 +32,8 @@ pub struct NodeView {
     pub id: NodeId,
     pub name: String,
     pub state: NodeState,
-    /// The Mimic hub instance its model calls go through, when one was named.
+    /// The Mimic hub instance its model calls go through, minted at its enrollment; on a revoked node, one the hub has
+    /// not removed yet (`overlord node revoke <name>` again removes it).
     pub mimic_instance: Option<String>,
     pub issued_ts: f64,
     /// While pending: when its code stops redeeming.
@@ -113,8 +115,12 @@ pub fn node_name(db: &Db, node: &NodeId) -> Result<Option<String>, Error> {
 
 /// Whether `node` is enrolled and not revoked: what its uplink stays linked by.
 pub fn is_live(db: &Db, node: &NodeId) -> Result<bool, Error> {
-    Ok(db
-        .conn()
+    Ok(is_live_in(db.conn(), node)?)
+}
+
+/// [`is_live`] on `conn`, inside a caller's transaction.
+pub(super) fn is_live_in(conn: &Connection, node: &NodeId) -> rusqlite::Result<bool> {
+    Ok(conn
         .query_row(
             "SELECT 1 FROM nodes WHERE id=?1 AND enrolled_ts IS NOT NULL AND revoked_ts IS NULL",
             [&node.0],
@@ -122,6 +128,11 @@ pub fn is_live(db: &Db, node: &NodeId) -> Result<bool, Error> {
         )
         .optional()?
         .is_some())
+}
+
+/// Whether a node named `name` is enrolled and not revoked: one that can come online.
+pub fn is_live_name(db: &Db, name: &str) -> Result<bool, Error> {
+    Ok(live_node_named(db.conn(), name)?.is_some_and(|node| node.enrolled_ts.is_some()))
 }
 
 /// Every node, revoked ones included, oldest issue first.
@@ -154,20 +165,64 @@ pub fn list(db: &Db) -> Result<Vec<NodeView>, Error> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// What [`revoke`] did: the node revoked, and the Mimic hub instance whose key must now be removed from the hub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Revoked {
+    pub id: NodeId,
+    pub mimic_instance: Option<String>,
+    /// It was revoked earlier: this call only retries the removal of its hub instance.
+    pub already: bool,
+}
+
 /// Revoke the node `name`: its keys are deleted and its pending code, if any, stops redeeming. Its row stays, so its
-/// id is never reused; the name is free to enroll again under a new id.
-pub fn revoke(db: &Db, name: &str, now: f64) -> Result<NodeId, Error> {
+/// id is never reused; the name is free to enroll again under a new id. A name whose last revoked node still names a
+/// Mimic hub instance (its removal failed) answers that node again, `already`, so the removal can be retried.
+pub fn revoke(db: &Db, name: &str, now: f64) -> Result<Revoked, Error> {
     db.tx(|conn| {
-        let Some(node) = live_node_named(conn, name)? else {
-            return Err(Error::refused(format!(
+        if let Some(node) = live_node_named(conn, name)? {
+            let mimic_instance: Option<String> = conn.query_row(
+                "SELECT mimic_instance FROM nodes WHERE id=?1",
+                [&node.id.0],
+                |row| row.get(0),
+            )?;
+            conn.execute("DELETE FROM node_keys WHERE node=?1", [&node.id.0])?;
+            conn.execute(
+                "UPDATE nodes SET revoked_ts=?1, code_sha256=NULL, code_expires_ts=NULL WHERE id=?2",
+                rusqlite::params![now, node.id.0],
+            )?;
+            return Ok(Revoked {
+                id: node.id,
+                mimic_instance,
+                already: false,
+            });
+        }
+        let unremoved: Option<(String, String)> = conn
+            .query_row(
+                "SELECT id, mimic_instance FROM nodes
+                 WHERE name=?1 AND revoked_ts IS NOT NULL AND mimic_instance IS NOT NULL
+                 ORDER BY revoked_ts DESC LIMIT 1",
+                [name],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match unremoved {
+            Some((id, instance)) => Ok(Revoked {
+                id: NodeId(id),
+                mimic_instance: Some(instance),
+                already: true,
+            }),
+            None => Err(Error::refused(format!(
                 "no live node named {name}: `overlord node list` lists every node"
-            )));
-        };
-        conn.execute("DELETE FROM node_keys WHERE node=?1", [&node.id.0])?;
-        conn.execute(
-            "UPDATE nodes SET revoked_ts=?1, code_sha256=NULL, code_expires_ts=NULL WHERE id=?2",
-            rusqlite::params![now, node.id.0],
-        )?;
-        Ok(node.id)
+            ))),
+        }
     })
+}
+
+/// The hub removed `node`'s Mimic instance: its row names none any more.
+pub fn forget_mimic_instance(db: &Db, node: &NodeId) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE nodes SET mimic_instance=NULL WHERE id=?1",
+        [&node.0],
+    )?;
+    Ok(())
 }

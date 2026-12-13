@@ -26,6 +26,7 @@ function row(
     asks,
     held: false,
     incident: null,
+    node: null,
     state: null,
     status: "working",
     subject: { ...SUBJECT, ...subject },

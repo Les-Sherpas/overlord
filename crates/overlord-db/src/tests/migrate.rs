@@ -3785,3 +3785,152 @@ fn step_89_moves_the_workspaces_edits_with_the_rules_the_shared_parts_took() {
     MIGRATIONS[88](&c).unwrap();
     assert_eq!(prompt_rows(&c), after, "a second run changes nothing");
 }
+
+/// Step 91: `waits.kind` admits `node` (a node of distributed Overlord back online); every wait stays as it was, and a
+/// kind outside the four is still refused.
+#[test]
+fn step_91_lets_a_ticket_wait_on_a_node_and_keeps_every_wait() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..90]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/a', 0, 0);
+         INSERT INTO waits (workspace, slug, session, kind, target, declared_ts, checked_ts, held_ts, evidence, released_ts, woken_ts)
+           VALUES ('/a', 't', 'Ann', 'merged', 'https://github.com/o/r/pull/7', 1, 1.5, 2, 'o/r#7 merged', 3, 4),
+                  ('/a', 't', 'Ann', 'main', '', 1, NULL, NULL, NULL, NULL, NULL);",
+    )
+    .unwrap();
+    let rows = |c: &Connection| -> Vec<String> {
+        c.prepare(
+            "SELECT workspace || ' ' || slug || ' ' || session || ' ' || kind || ' ' || target || ' ' || declared_ts
+                    || ' ' || coalesce(checked_ts, '-') || ' ' || coalesce(held_ts, '-') || ' ' || coalesce(evidence, '-')
+                    || ' ' || coalesce(released_ts, '-') || ' ' || coalesce(woken_ts, '-')
+               FROM waits ORDER BY kind",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    };
+    let before = rows(&c);
+    assert!(
+        c.execute(
+            "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES ('/a', 't', 'Ann', 'node', 'laptop', 5)",
+            [],
+        )
+        .is_err(),
+        "before step 91, no wait on a node"
+    );
+    migrate(&c, &MIGRATIONS[..91]).unwrap();
+    assert_eq!(rows(&c), before);
+    c.execute(
+        "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES ('/a', 't', 'Ann', 'node', 'laptop', 5)",
+        [],
+    )
+    .unwrap();
+    assert!(
+        c.execute(
+            "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES ('/a', 't', 'Ann', 'lead', '', 5)",
+            [],
+        )
+        .is_err()
+    );
+}
+
+/// Step 93: the main session's `workspaces.model` and the stored reviewers', orchestrator's and sweeper's models move to
+/// `role_models`, each `:level` suffix split into the effort (a unique prefix read as its level, `inherit` as none, a
+/// suffix naming no level left in the id); an empty reviewers' model needs no row while an empty sweeper's becomes one
+/// naming no model; the old rows and the column go, every other setting stays.
+#[test]
+fn step_93_moves_every_role_model_into_role_models_with_its_effort_apart() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..92]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, model, created_ts, updated_ts) VALUES
+           ('/a', 'mimic/claude-opus-5-5:medium', 0, 5), ('/b', 'mimic/claude-fable-5-2', 0, 6),
+           ('/c', NULL, 0, 7);
+         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
+           ('/a', 'reviewers.model', 'mimic/claude-sonnet-5-5:hi', 1),
+           ('/a', 'orchestrator.model', 'openrouter/x/y:inherit', 2),
+           ('/a', 'sweeper.model', 'mimic/claude-haiku-5-5', 3),
+           ('/b', 'reviewers.model', '', 4),
+           ('/b', 'sweeper.model', '', 4),
+           ('/c', 'orchestrator.model', 'p/m:free', 8),
+           ('/c', 'footprint.model', 'p/f', 9);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..93]).unwrap();
+    let rows: Vec<String> = c
+        .prepare(
+            "SELECT workspace || ' ' || role || ' ' || coalesce(model, '-') || ' ' || coalesce(effort, '-') || ' ' || set_ts
+               FROM role_models ORDER BY workspace, role",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            "/a lead mimic/claude-opus-5-5 medium 5.0",
+            "/a orchestrator openrouter/x/y - 2.0",
+            "/a reviewer mimic/claude-sonnet-5-5 high 1.0",
+            "/a sweeper mimic/claude-haiku-5-5 - 3.0",
+            "/b lead mimic/claude-fable-5-2 - 6.0",
+            "/b sweeper - - 4.0",
+            "/c orchestrator p/m:free - 8.0",
+        ]
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM settings WHERE id IN ('reviewers.model', 'orchestrator.model', 'sweeper.model')"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM settings WHERE id = 'footprint.model'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM pragma_table_info('workspaces') WHERE name = 'model'"
+        ),
+        0
+    );
+}
+
+/// Step 94: a session placed on a node, its park, the sessions failed while their node slept and each node's frames
+/// taken have their tables; a park is all of its columns or none.
+#[test]
+fn step_94_keeps_the_central_s_placements_and_refuses_half_a_park() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..94]).unwrap();
+    c.execute_batch(
+        "INSERT INTO node_placements (session, node, node_name, replica, cwd, label, status, stopping, events_through)
+           VALUES ('A', 'nd_a', 'laptop', 'folders/a', NULL, '', NULL, 'keep', 3);
+         INSERT INTO node_placements (session, node, node_name, replica, label, events_through,
+                                      parked_since, parked_reason, parked_choice, parked_events_through)
+           VALUES ('B', 'nd_a', 'laptop', 'folders/b', 'Bea', 0, 5, 'silent', 'wait', 0);
+         INSERT INTO node_abandoned (session, node) VALUES ('C', 'nd_a');
+         INSERT INTO node_frames (node, taken_through) VALUES ('nd_a', 12);",
+    )
+    .unwrap();
+    for refused in [
+        "INSERT INTO node_placements (session, node, node_name, replica, label, events_through, parked_since)
+           VALUES ('D', 'nd_a', 'laptop', 'folders/d', '', 0, 5)",
+        "INSERT INTO node_placements (session, node, node_name, replica, label, events_through, stopping)
+           VALUES ('E', 'nd_a', 'laptop', 'folders/e', '', 0, 'later')",
+        "INSERT INTO node_placements (session, node, node_name, replica, label, events_through,
+                                      parked_since, parked_reason, parked_choice, parked_events_through)
+           VALUES ('F', 'nd_a', 'laptop', 'folders/f', '', 0, 5, 'asleep', 'wait', 0)",
+        "INSERT INTO node_frames (node, taken_through) VALUES ('nd_b', -1)",
+    ] {
+        assert!(c.execute(refused, []).is_err(), "{refused}");
+    }
+}

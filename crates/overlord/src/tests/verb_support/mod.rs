@@ -323,7 +323,7 @@ impl VerbServer {
         .unwrap();
         let rpc = host_of(env);
         let swarm = Swarm::of(db, env, clock_from_env(env).unwrap(), Arc::clone(&rpc)).unwrap();
-        let nodes = crate::node::link::Links::new(Arc::clone(&swarm.clock));
+        let nodes = crate::node::link::Links::on_testdb(Arc::clone(&swarm.clock));
         let mut deps = ApiDeps::new(swarm, Arc::clone(&rpc), "test-bearer-unused", nodes);
         deps.verbs = Arc::new(EnvVerbs {
             env: Arc::clone(&shared),

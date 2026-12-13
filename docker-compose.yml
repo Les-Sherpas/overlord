@@ -21,7 +21,11 @@
 #   OVERLORD_WEB_ORIGIN, OVERLORD_WEB_RP_ID  the URL the browser uses and its host (default: the tailnet name below;
 #                             http://localhost:7380 and `localhost` for local-only use, which needs no TS_TAILNET)
 #   OVERLORD_MIMIC_URL        the model gateway's address (every model call goes to Mimic); its key is the `mimic_key`
-#                             secret (`docker/vault-secret set mimic`), or OVERLORD_MIMIC_KEY
+#                             secret (`docker/vault-secret set mimic`), or OVERLORD_MIMIC_KEY. To enroll nodes, Mimic is
+#                             a hub and that key one of its admin instance keys (`proxyd hub instance add <name> --admin`):
+#                             Overlord mints each node its own hub key with it
+#   OVERLORD_MIMIC_NODE_URL   the same Mimic's address as nodes reach it, when it is not OVERLORD_MIMIC_URL (its tailnet
+#                             name)                                                    (default: OVERLORD_MIMIC_URL)
 #   GH_TOKEN                  a GitHub token for gh and git over https (optional)
 #   OVERLORD_SECRETS_DIR      where the vault master passwords live on the host   (default: ~/.config/overlord/secrets)
 #   VIGIE_IMAGE               the Vigie image tag (default: vigie:local); the vigie service is behind the `vigie` profile
@@ -71,6 +75,7 @@ services:
       OVERLORD_WEB_ORIGINS: ${OVERLORD_WEB_ORIGIN:-https://${TS_HOSTNAME:-overlord}.${TS_TAILNET:?set TS_TAILNET to your tailnet's MagicDNS suffix, or OVERLORD_WEB_ORIGIN and OVERLORD_WEB_RP_ID}}
       OVERLORD_WEB_RP_ID: ${OVERLORD_WEB_RP_ID:-${TS_HOSTNAME:-overlord}.${TS_TAILNET:?set TS_TAILNET to your tailnet's MagicDNS suffix, or OVERLORD_WEB_ORIGIN and OVERLORD_WEB_RP_ID}}
       OVERLORD_MIMIC_URL: ${OVERLORD_MIMIC_URL:-http://host.docker.internal:8787}
+      OVERLORD_MIMIC_NODE_URL: ${OVERLORD_MIMIC_NODE_URL:-}
       OVERLORD_VIGIE_URL: ${OVERLORD_VIGIE_URL:-http://vigie:8790}
       OVERLORD_MIMIC_KEY: ${OVERLORD_MIMIC_KEY:-}
       GH_TOKEN: ${GH_TOKEN:-}

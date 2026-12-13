@@ -21,6 +21,7 @@ import type { InAppLink } from "@/lib/links";
 import { AskChip } from "./AskChip";
 import { ActivityDot } from "./activity";
 import { LinksCell } from "./LinksCell";
+import { NodeBadge } from "./NodeBadge";
 import { ProgressBar } from "./progress";
 import { TaskMenu } from "./TaskMenu";
 import { StateTag } from "./tag";
@@ -79,13 +80,14 @@ function TitleCell({
   return (
     <span className="flex min-w-0 items-start gap-2">
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="flex min-w-0 items-start gap-1.5">
+        <span className="flex min-w-0 flex-wrap items-start gap-x-1.5 gap-y-1">
           <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{row.subject.title}</span>
           {stalled === null ? null : (
             <Badge data-slot="task-stalled" title={stalled} variant="secondary">
               Stalled
             </Badge>
           )}
+          {row.node === null ? null : <NodeBadge node={row.node} />}
         </span>
         <span
           className={`line-clamp-2 min-w-0 text-xs text-muted-foreground ${row.held ? "italic" : ""}`}

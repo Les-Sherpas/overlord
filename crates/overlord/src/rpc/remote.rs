@@ -8,10 +8,11 @@
 //! node: what a node reports never does ([`crate::node::placed`]).
 //!
 //! What `overlord-node/1` carries no frame for (switching the model, a fresh session, an agent command, a move) is
-//! refused for a node's session. A node session starts with nothing of the central's: no environment (the central's
-//! token and keys never reach a node; a node session gets its own scoped credentials in a later layer, README section
-//! 3), and no central-side file (the spec's system prompt file, config overlays and plugin dirs are paths on the
-//! central); its cwd is the node's replica.
+//! refused for a node's session. A node session starts with its session layer (`bind::node_session_env`: who it is,
+//! its workspace and its own session token, so its Overlord extensions and merge guard run and its `overlord` MCP
+//! entry reaches this central through the URL the node binds), and nothing else of the central's: no other variable
+//! and no central-side file (the spec's system prompt file, config overlays and plugin dirs are paths on the
+//! central); its cwd is the node's replica. A start without the layer is refused before any frame leaves.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,7 +29,8 @@ use super::protocol::{Foreground, StatusReply};
 use super::supervisor::Quiet;
 use super::watch::WatchCursor;
 use crate::node::link::{Links, LiveNode};
-use crate::node::placed::{AfterStop, PlacedView};
+use crate::node::offline::{OfflineChoice, Parked};
+use crate::node::placed::{AfterStop, PlacedView, asleep_or_revoked};
 
 /// How long a `stop` lets the node wait for the session's turn to end before it kills the child.
 pub const STOP_DEADLINE_SECS: u32 = 60;
@@ -61,8 +63,21 @@ impl RemoteBackend {
             .ok_or_else(|| not_placed(session))
     }
 
-    async fn send(&self, session: &str, message: SendMessage) -> Result<(), Error> {
+    /// `session`'s placement, refused while it is parked: its node takes no frame until it is back.
+    fn awake(&self, session: &str) -> Result<PlacedView, Error> {
         let placed = self.placed(session)?;
+        if let Some(parked) = placed.parked {
+            return Err(Error::Unavailable(format!(
+                "node_unavailable: rpc {session} is parked: node {} is {}; the user chooses wait, move or fail (`overlord node choose {session} --choice …`)",
+                placed.node_name,
+                asleep_or_revoked(parked.reason)
+            )));
+        }
+        Ok(placed)
+    }
+
+    async fn send(&self, session: &str, message: SendMessage) -> Result<(), Error> {
+        let placed = self.awake(session)?;
         self.links
             .call(
                 &placed.node,
@@ -115,7 +130,7 @@ impl RemoteBackend {
     /// reports the child not running. Marked stopping before the frame leaves: the node's last status may come
     /// before its ack is read.
     async fn stop_child(&self, session: &str, after: AfterStop) -> Result<(), Error> {
-        let placed = self.placed(session)?;
+        let placed = self.awake(session)?;
         self.links.placed.stopping(session, after);
         let sent = self
             .links
@@ -171,7 +186,7 @@ impl Backend for RemoteBackend {
     fn start<'a>(&'a self, spec: &'a SpawnSpec) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let session = &spec.session;
-            let placed = self.placed(session)?;
+            let placed = self.awake(session)?;
             if placed.stopping.is_some() {
                 return Err(Error::refused(format!(
                     "rpc {session} is stopping on node {}: start it again once its node reports it stopped",
@@ -185,9 +200,20 @@ impl Backend for RemoteBackend {
                     status.pid.unwrap_or_default()
                 )));
             }
+            let older = self.links.live().into_iter().any(|n| {
+                n.id == placed.node && n.hello.as_ref().is_some_and(|h| h.caps.session_layer < 1)
+            });
+            if older {
+                return Err(Error::refused(format!(
+                    "node {} predates the session layer: it would not bind OVERLORD_URL for {session}, whose merge guard \
+                     and overlord MCP entry would then send its token to the node's own loopback; upgrade the node's \
+                     overlord to this central's release",
+                    placed.node_name
+                )));
+            }
             let spec = SpawnSpec {
                 cwd: None,
-                env: BTreeMap::new(),
+                env: crate::bind::node_session_env(session, &spec.env)?,
                 label: spec.label.clone().or_else(|| Some(placed.label.clone())),
                 append_system_prompt: Vec::new(),
                 config: Vec::new(),
@@ -372,8 +398,24 @@ impl Backend for RemoteBackend {
         Box::pin(async move { self.place_now(session, node, replica) })
     }
 
+    fn unplace<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.links.placed.unplace(session) })
+    }
+
     fn unlink(&self, node: &NodeId) {
         self.links.unlink(node);
+    }
+
+    fn parked(&self, session: &str) -> Option<Parked> {
+        self.links.placed.get(session).and_then(|p| p.parked)
+    }
+
+    fn choose_offline<'a>(
+        &'a self,
+        session: &'a str,
+        choice: OfflineChoice,
+    ) -> BoxFuture<'a, PlacedView> {
+        Box::pin(async move { self.links.placed.choose(session, choice) })
     }
 }
 
@@ -576,10 +618,29 @@ impl Backend for Routed {
         })
     }
 
+    fn unplace<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ()> {
+        self.remote.unplace(session)
+    }
+
     fn unlink(&self, node: &NodeId) {
         self.remote.unlink(node);
     }
+
+    fn parked(&self, session: &str) -> Option<Parked> {
+        self.remote.parked(session)
+    }
+
+    fn choose_offline<'a>(
+        &'a self,
+        session: &'a str,
+        choice: OfflineChoice,
+    ) -> BoxFuture<'a, PlacedView> {
+        self.remote.choose_offline(session, choice)
+    }
 }
+
+#[cfg(test)]
+pub(crate) mod fake_node;
 
 #[cfg(test)]
 mod tests;

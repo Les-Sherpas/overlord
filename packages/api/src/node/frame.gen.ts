@@ -153,6 +153,7 @@ export type StopMode = "quiet" | "kill";
 export type Op =
   | {
       kind: "snapshot";
+      generated?: GeneratedEntry[];
     }
   | {
       kind: "restore";
@@ -167,6 +168,13 @@ export type Op =
       request: string;
       command: string;
     };
+/**
+ * What a generated path is; every kind stays behind alike, and is rebuilt on the target.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "GeneratedKind".
+ */
+export type GeneratedKind = "build_output" | "dependencies" | "cache";
 /**
  * A SHA-256 digest: 64 lowercase hexadecimal digits.
  *
@@ -198,7 +206,9 @@ export type SessionEvent =
       request: string;
     };
 /**
- * Why a frame was refused. Closed: a new code is a new major.
+ * Why a frame was refused. Closed: a receiver refuses a code it does not know. A code is added only where its
+ * receiver is sure to know it (decision D18): `op_failed` answers an `op`, which only a central that knows it sends;
+ * `prompt_cancelled` answers an `op` `run`, which no released central sends without knowing it.
  *
  * This interface was referenced by `Frame`'s JSON-Schema
  * via the `definition` "ErrorCode".
@@ -211,7 +221,9 @@ export type ErrorCode =
   | "unknown_type"
   | "unauthenticated"
   | "replay"
-  | "malformed";
+  | "malformed"
+  | "op_failed"
+  | "prompt_cancelled";
 
 /**
  * `hello`: who the node is and what it can do.
@@ -238,6 +250,12 @@ export interface NodeCaps {
    * The node feature's level: 1.
    */
   nodes: number;
+  /**
+   * The session layer's level: 1 when the node binds `OVERLORD_URL` to the central's URL for each session it
+   * spawns (the central's `spawn` then carries the session's token: docs/design/distributed-overlord README §8);
+   * 0, or absent, from a node older than it, which the central sends no session.
+   */
+  session_layer?: number;
 }
 /**
  * The node's machine, as placement reads it.
@@ -388,6 +406,20 @@ export interface OpBody {
    */
   epoch: number;
   op: Op;
+}
+/**
+ * One entry of `nodes.replica.generated`: a path matching `glob` that git ignores is generated, and stays behind.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "GeneratedEntry".
+ */
+export interface GeneratedEntry {
+  /**
+   * gitignore-like: `*` and `?` match within one name; a trailing `/` matches a directory only; a glob with no
+   * other `/` matches a name at any depth, one with an inner `/` the path from the replica's root.
+   */
+  glob: string;
+  kind: GeneratedKind;
 }
 /**
  * `approval`: a machine change a node's session wants to make, shown to the user before anything runs.

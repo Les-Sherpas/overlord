@@ -226,6 +226,8 @@ fn error_codes_are_the_closed_list_the_contract_names() {
         ErrorCode::Unauthenticated,
         ErrorCode::Replay,
         ErrorCode::Malformed,
+        ErrorCode::OpFailed,
+        ErrorCode::PromptCancelled,
     ]
     .into_iter()
     .map(|c| {
@@ -258,6 +260,57 @@ fn a_digest_is_64_lowercase_hex_digits() {
 }
 
 #[test]
+fn a_digest_s_bytes_write_as_its_hex() {
+    let empty: [u8; 32] = [
+        0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9,
+        0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52,
+        0xb8, 0x55,
+    ];
+    assert_eq!(
+        Sha256::from_digest(empty),
+        Sha256::parse("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855").unwrap()
+    );
+}
+
+/// Every property name a schema declares, at any depth.
+fn property_names(schema: &Value, out: &mut Vec<String>) {
+    match schema {
+        Value::Object(map) => {
+            if let Some(Value::Object(properties)) = map.get("properties") {
+                out.extend(properties.keys().cloned());
+            }
+            for value in map.values() {
+                property_names(value, out);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| property_names(item, out)),
+        _ => {}
+    }
+}
+
+/// A machine change's secret (a `sudo` password) is typed on the node's own terminal: no frame, no enrollment message
+/// and no challenge has a field to carry one to the central (README 9.1 step 5, decision D12).
+#[test]
+fn no_message_of_the_contract_has_a_password_field() {
+    let mut names = Vec::new();
+    for (_, schema) in schemas() {
+        property_names(&schema, &mut names);
+    }
+    assert!(
+        names.contains(&"command".to_owned()),
+        "the walk reads the approval body"
+    );
+    let carriers: Vec<&String> = names
+        .iter()
+        .filter(|name| {
+            let name = name.to_lowercase();
+            name.contains("password") || name.contains("passphrase") || name.contains("passwd")
+        })
+        .collect();
+    assert_eq!(carriers, Vec::<&String>::new());
+}
+
+#[test]
 fn an_enroll_request_and_reply_round_trip_and_fit_their_schemas() {
     let key = "A".repeat(43);
     let request = json!({ "v": 1, "code": "ovl_ne_x", "public_key": key });
@@ -274,13 +327,31 @@ fn an_enroll_request_and_reply_round_trip_and_fit_their_schemas() {
     ] {
         assert_ne!(errors(&schema, &bad), Vec::<String>::new(), "{bad}");
     }
-    let reply = json!({ "node": "nd_0123" });
+    let reply = json!({
+        "node": "nd_0123",
+        "mimic": { "url": "https://mimic.example.ts.net", "key": "sk-hub-secret" },
+    });
     let decoded: enroll::EnrollReply = serde_json::from_value(reply.clone()).unwrap();
     assert_eq!(decoded.node, NodeId("nd_0123".to_owned()));
     assert_eq!(
-        errors(&validator("enroll-reply.schema.json"), &reply),
-        Vec::<String>::new()
+        decoded.mimic.as_ref().map(|m| m.url.as_str()),
+        Some("https://mimic.example.ts.net")
     );
+    assert!(
+        !format!("{decoded:?}").contains("sk-hub-secret"),
+        "Debug leaves the hub key out"
+    );
+    let schema = validator("enroll-reply.schema.json");
+    assert_eq!(errors(&schema, &reply), Vec::<String>::new());
+    let older = json!({ "node": "nd_0123" });
+    assert_eq!(
+        errors(&schema, &older),
+        Vec::<String>::new(),
+        "a central older than nodes' hub keys still answers v1"
+    );
+    let decoded: enroll::EnrollReply = serde_json::from_value(older.clone()).unwrap();
+    assert_eq!(decoded.mimic, None);
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), older);
 }
 
 #[test]
@@ -321,4 +392,24 @@ fn a_challenge_s_signed_bytes_name_the_protocol_the_purpose_and_the_node() {
         challenge.signed_bytes(&NodeId("nd_1".to_owned())),
         challenge.signed_bytes(&NodeId("nd_2".to_owned()))
     );
+}
+
+#[test]
+fn a_snapshot_op_from_before_its_generated_list_still_decodes_with_none() {
+    let frame = json!({
+        "v": 1, "id": "01JF7Q8M2X3Y4Z5A6B7C8D9EZZ", "seq": 2, "node": "nd_a", "t": "op",
+        "body": { "replica": "folders/a", "epoch": 1, "op": { "kind": "snapshot" } }
+    });
+    let decoded = decode(&frame.to_string()).unwrap();
+    let Body::Op(op) = &decoded.body else {
+        panic!("{decoded:?} is not an op");
+    };
+    assert_eq!(
+        op.op,
+        Op::Snapshot {
+            generated: Vec::new()
+        }
+    );
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), frame);
+    assert!(validator("op.schema.json").is_valid(&frame["body"]));
 }

@@ -29,8 +29,9 @@ pub struct TicketHooks {
 }
 
 impl TicketHooks {
-    /// The hooks of the layers landed so far, in slot order: retain (18), todos (15), the ticket's artifacts' archive, the holder's retirement. Each
-    /// layer inserts its hook at its slot here. A close mails the main session nothing: the ticket's state is hers to read when asked.
+    /// The hooks of the layers landed so far, in slot order: retain (18), todos (15), the ticket's artifacts' archive, the holder's retirement,
+    /// then the worktree's build caches queued for removal. Each layer inserts its hook at its slot here. A close mails the main session
+    /// nothing: the ticket's state is hers to read when asked.
     pub fn baseline() -> TicketHooks {
         TicketHooks {
             on_close: vec![
@@ -38,6 +39,7 @@ impl TicketHooks {
                 Arc::new(crate::vigie::reconcile::LinkEvents),
                 Arc::new(crate::lavish::archive::ArchiveArtifacts::default()),
                 Arc::new(crate::swarm::retire_on_close::RetireSession),
+                Arc::new(crate::swarm::build_cache::FreeBuildCaches::default()),
             ],
         }
     }

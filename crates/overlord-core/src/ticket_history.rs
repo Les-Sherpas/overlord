@@ -405,12 +405,14 @@ pub fn review_entry(
         .data(json!({ "repo": repo, "pr": pr, "verdict": verdict }))
 }
 
-/// What a wait (`waits.kind`, `waits.target`) waits on, in words: `the main session`, `acme/app#12 to merge`.
+/// What a wait (`waits.kind`, `waits.target`) waits on, in words: `the main session`, `acme/app#12 to merge`,
+/// `node laptop to come back`.
 pub fn wait_subject(kind: &str, target: &str) -> String {
     match kind {
         "main" | "lead" => "the main session".to_owned(),
         "merged" => format!("{target} to merge"),
         "live" => format!("{target} to be live"),
+        "node" => format!("node {target} to come back"),
         other => format!("{other} {target}").trim().to_owned(),
     }
 }

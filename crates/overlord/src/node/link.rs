@@ -9,8 +9,10 @@
 //!
 //! Each frame of the node's is taken once, by `seq`: the central takes the frames it has not seen, keeps the highest
 //! `seq` up to which it took every one, and acknowledges through it after each frame; a frame it took already is
-//! dropped and acknowledged again, an `id` it took with another `seq` refused with `replay`. What the central took is
-//! kept in memory: a restarted central starts from nothing and the node numbers its held frames from there.
+//! dropped and acknowledged again, an `id` it took with another `seq` refused with `replay`. That highest `seq` is saved
+//! per node (`node_frames`) at each [`Links::flush`] and read back when the central starts: a restarted central's first
+//! ack names it, as a reconnect's does. A saved value behind the last one taken is harmless: the node numbers what it
+//! still holds from the ack (`uplink`'s rebase).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
@@ -29,6 +31,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use tokio::sync::{Notify, Semaphore};
 
+use super::approval::Approvals;
+use super::offline::ParkReason;
 use super::placed::PlacedSessions;
 use super::wire::Wire;
 use super::{enroll, registry};
@@ -62,6 +66,8 @@ pub const TAKEN_AHEAD_MAX: usize = 64;
 struct Taken {
     through: u64,
     ahead: BTreeSet<u64>,
+    /// The `through` its `node_frames` row holds.
+    saved: u64,
 }
 
 /// What [`Taken::take`] did with one `seq`.
@@ -159,8 +165,16 @@ pub struct Links {
     generations: Mutex<u64>,
     /// The sessions the central placed on the nodes, as their `event` frames report them.
     pub placed: PlacedSessions,
+    /// The machine changes the nodes' sessions asked for, as cards for the user.
+    pub approvals: Approvals,
     /// The connections that have not answered their challenge yet.
     handshakes: Semaphore,
+    /// Where the placements and the frames taken are kept.
+    db: Arc<Mutex<Db>>,
+    /// The `through` saved for each node that has not linked since the central started.
+    restored: Mutex<BTreeMap<NodeId, u64>>,
+    /// When the central started (epoch seconds): a node it has not heard from since counts from it.
+    started: f64,
 }
 
 impl fmt::Debug for Links {
@@ -191,15 +205,84 @@ enum Next {
 }
 
 impl Links {
-    /// No node connected yet.
-    pub fn new(clock: Arc<dyn Clock>) -> Arc<Links> {
-        Arc::new(Links {
+    /// The uplinks of a central that just started: no node connected yet, and the placements and frames taken that
+    /// `db` kept, which it keeps from now on.
+    pub fn new(clock: Arc<dyn Clock>, db: Arc<Mutex<Db>>) -> Result<Arc<Links>, Error> {
+        let placed = PlacedSessions::load(Arc::clone(&db))?;
+        let restored = {
+            let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+            frames_taken(&db)?
+        };
+        let started = clock.now();
+        Ok(Arc::new(Links {
             nodes: Mutex::new(BTreeMap::new()),
             clock,
             generations: Mutex::new(0),
-            placed: PlacedSessions::default(),
+            placed,
+            approvals: Approvals::default(),
             handshakes: Semaphore::new(HANDSHAKES_MAX),
-        })
+            db,
+            restored: Mutex::new(restored),
+            started,
+        }))
+    }
+
+    /// [`Links::new`] on a fresh in-memory db of its own: for a test that does not read the placements back.
+    ///
+    /// # Panics
+    ///
+    /// Never: a fresh test db holds nothing to misread.
+    #[cfg(test)]
+    pub fn on_testdb(clock: Arc<dyn Clock>) -> Arc<Links> {
+        #[allow(
+            clippy::expect_used,
+            reason = "a fresh test db holds nothing to misread"
+        )]
+        Links::new(clock, Arc::new(Mutex::new(overlord_db::testdb()))).expect("an empty db loads")
+    }
+
+    /// When the central started (epoch seconds).
+    pub fn started(&self) -> f64 {
+        self.started
+    }
+
+    /// Save what the db does not hold yet: each node's highest `seq` taken in order, and each placed session's last
+    /// event `seq`.
+    pub fn flush(&self) {
+        self.placed.flush_events_through();
+        let mut nodes = self.nodes();
+        let behind: Vec<(NodeId, u64)> = nodes
+            .iter()
+            .filter(|(_, link)| link.taken.through != link.taken.saved)
+            .map(|(id, link)| (id.clone(), link.taken.through))
+            .collect();
+        if behind.is_empty() {
+            return;
+        }
+        let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+        let saved = db.tx(|conn| -> Result<(), Error> {
+            let mut stmt = conn.prepare(
+                "INSERT OR REPLACE INTO node_frames (node, taken_through) VALUES (?, ?)",
+            )?;
+            for (node, through) in &behind {
+                stmt.execute(rusqlite::params![
+                    node.0,
+                    i64::try_from(*through).unwrap_or(i64::MAX)
+                ])?;
+            }
+            Ok(())
+        });
+        drop(db);
+        match saved {
+            Ok(()) => {
+                for (node, through) in behind {
+                    if let Some(link) = nodes.get_mut(&node) {
+                        link.taken.saved = through;
+                    }
+                }
+            }
+            Err(e) => tracing::warn!("nodes: the frames taken not saved: {}", e.message()),
+        }
     }
 
     fn nodes(&self) -> MutexGuard<'_, BTreeMap<NodeId, NodeLink>> {
@@ -261,15 +344,36 @@ impl Links {
         self.live().into_iter().find(|node| node.name == name)
     }
 
-    /// Forget `node` and cut its connection now, with every session placed on it: it was revoked. Its calls waiting
-    /// for an answer fail `node_unavailable`; its next connection is refused at the challenge, its keys being gone.
+    /// Forget `node` and cut its connection now: it was revoked. Every session placed on it is parked for good
+    /// ([`super::offline`]); its calls waiting for an answer fail `node_unavailable`; its next connection is refused at
+    /// the challenge, its keys being gone.
     pub fn unlink(&self, node: &NodeId) {
         let link = self.nodes().remove(node);
+        let restored = self
+            .restored
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(node);
         if let Some(conn) = link.as_ref().and_then(|link| link.conn.as_ref()) {
             conn.closed.notify_one();
         }
-        if link.is_some() {
-            self.placed.forget_node(node);
+        if link.is_some() || restored.is_some() {
+            let forgot = self
+                .db
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .conn()
+                .execute("DELETE FROM node_frames WHERE node=?", [&node.0]);
+            if let Err(e) = forgot {
+                tracing::warn!("node {}: its frames taken not forgotten: {e}", node.0);
+            }
+        }
+        // A node revoked while the central was down has no link, but may have placed sessions.
+        let parked = self
+            .placed
+            .park_node(node, ParkReason::Revoked, self.clock.now());
+        self.approvals.forget_node(node);
+        if link.is_some() || !parked.is_empty() {
             tracing::info!("node {} unlinked: revoked", node.0);
         }
     }
@@ -279,6 +383,16 @@ impl Links {
     /// `node_unavailable` when it is not connected, drops the connection first, or does not answer within
     /// [`CALL_WITHIN`].
     pub async fn call(&self, node: &NodeId, body: Body) -> Result<(), Error> {
+        self.call_recorded(node, body, |_| {}).await
+    }
+
+    /// [`Links::call`], with `sent` told the frame's id once it left: what an `error` naming it later answers.
+    pub async fn call_recorded(
+        &self,
+        node: &NodeId,
+        body: Body,
+        sent: impl FnOnce(&FrameId),
+    ) -> Result<(), Error> {
         let t = body.frame_type().as_str();
         let unavailable =
             |why: &str| Error::Unavailable(format!("node_unavailable: node {}: {why}", node.0));
@@ -291,6 +405,7 @@ impl Links {
             let frame = self
                 .send_on(link, node, body)
                 .ok_or_else(|| unavailable("its connection closed"))?;
+            sent(&frame.id);
             let (tx, rx) = oneshot::channel();
             link.waiting.insert(frame.seq, (frame.id, tx));
             (frame.seq, rx)
@@ -304,14 +419,18 @@ impl Links {
                     error.code.as_str(),
                     error.detail
                 ))),
-                Err(_) => Err(unavailable(&format!("its connection dropped before it took the {t}"))),
+                Err(_) => Err(Error::Unanswered(format!(
+                    "node_unavailable: node {}: its connection dropped before it took the {t}",
+                    node.0
+                ))),
             },
             () = self.clock.sleep(CALL_WITHIN) => {
                 if let Some(link) = self.nodes().get_mut(node) {
                     link.waiting.remove(&seq);
                 }
-                Err(unavailable(&format!(
-                    "no answer to the {t} within {} s",
+                Err(Error::Unanswered(format!(
+                    "node_unavailable: node {}: no answer to the {t} within {} s",
+                    node.0,
                     CALL_WITHIN.as_secs()
                 )))
             }
@@ -361,7 +480,22 @@ impl Links {
         }
         {
             let mut nodes = self.nodes();
-            let link = nodes.entry(node.clone()).or_default();
+            let link = nodes.entry(node.clone()).or_insert_with(|| {
+                let saved = self
+                    .restored
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&node)
+                    .unwrap_or(0);
+                NodeLink {
+                    taken: Taken {
+                        through: saved,
+                        ahead: BTreeSet::new(),
+                        saved,
+                    },
+                    ..NodeLink::default()
+                }
+            });
             link.name.clone_from(&name);
             let replaced = link.conn.replace(Conn {
                 tx: wire.tx.clone(),
@@ -477,26 +611,49 @@ impl Links {
             );
         }
         let db = db.lock().unwrap_or_else(PoisonError::into_inner);
-        let known = registry::verify(&db, &answer.node, challenge, &answer.signature)
-            .ok()
-            .filter(|ok| *ok)
-            .and_then(|_| registry::node_name(&db, &answer.node).ok().flatten());
-        drop(db);
-        if let Some(name) = known {
-            return Some((answer.node, name));
-        }
-        tracing::warn!(
-            "node {}: its answer to the challenge was refused",
-            answer.node.0
+        let known = registry::verify(&db, &answer.node, challenge, &answer.signature).and_then(
+            |verified| {
+                Ok(if verified {
+                    registry::node_name(&db, &answer.node)?
+                } else {
+                    None
+                })
+            },
         );
-        refuse(
-            answer.node,
-            refusal(
-                ErrorCode::Unauthenticated,
-                None,
-                "no key of an enrolled node signed this challenge: the node is unknown, revoked, or answered with another key",
-            ),
-        )
+        drop(db);
+        match known {
+            Ok(Some(name)) => Some((answer.node, name)),
+            // The node's key could not be read: not a refusal of the node, which the node would take as final.
+            Err(e) => {
+                tracing::warn!(
+                    "node {}: its key could not be checked: {}",
+                    answer.node.0,
+                    e.message()
+                );
+                refuse(
+                    answer.node,
+                    refusal(
+                        ErrorCode::NodeUnavailable,
+                        None,
+                        "the central could not read the node registry now: try again",
+                    ),
+                )
+            }
+            Ok(None) => {
+                tracing::warn!(
+                    "node {}: its answer to the challenge was refused",
+                    answer.node.0
+                );
+                refuse(
+                    answer.node,
+                    refusal(
+                        ErrorCode::Unauthenticated,
+                        None,
+                        "no key of an enrolled node signed this challenge: the node is unknown, revoked, or answered with another key",
+                    ),
+                )
+            }
+        }
     }
 
     /// One message of `node`'s connection `generation`.
@@ -605,6 +762,13 @@ impl Links {
                 }
             }
             Body::Error(error) => {
+                if let Some(of) = &error.of {
+                    match error.code {
+                        ErrorCode::ApprovalMismatch => self.approvals.refused(node, of),
+                        ErrorCode::PromptCancelled => self.approvals.cancelled(node, of),
+                        _ => {}
+                    }
+                }
                 tracing::warn!(
                     "node {}: refused the central's frame {}: {}: {}",
                     link.name,
@@ -622,7 +786,29 @@ impl Links {
                 }
             }
             Body::Event(event) => self.placed.event(node, &link.name, event),
-            Body::Approval(_) | Body::Artifact(_) | Body::Ask(_) => {
+            Body::Approval(approval) => {
+                let placed_here = self
+                    .placed
+                    .get(&approval.session)
+                    .is_some_and(|placed| placed.node == *node);
+                let request = approval.request.clone();
+                let taken = if placed_here {
+                    self.approvals
+                        .requested(node, &link.name, approval, self.clock.now())
+                } else {
+                    Err(format!(
+                        "{} is not a session the central placed on this node",
+                        approval.session
+                    ))
+                };
+                if let Err(why) = taken {
+                    tracing::warn!(
+                        "node {}: its approval request {request} is dropped: {why}",
+                        link.name
+                    );
+                }
+            }
+            Body::Artifact(_) | Body::Ask(_) => {
                 tracing::info!(
                     "node {}: its {} frame is not one this central handles yet",
                     link.name,
@@ -653,6 +839,20 @@ impl Links {
         self.send_on(link, node, Body::Ack(AckBody { through }));
         next
     }
+}
+
+/// The `through` saved for each node: the highest `seq` up to which the central took every frame of it.
+fn frames_taken(db: &Db) -> Result<BTreeMap<NodeId, u64>, Error> {
+    let mut stmt = db
+        .conn()
+        .prepare("SELECT node, taken_through FROM node_frames")?;
+    let rows = stmt
+        .query_map([], |r| Ok((NodeId(r.get(0)?), r.get::<_, i64>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .map(|(node, through)| (node, u64::try_from(through).unwrap_or(0)))
+        .collect())
 }
 
 #[cfg(test)]

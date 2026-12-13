@@ -1136,6 +1136,27 @@ async fn a_wait_on_the_main_session_is_never_probed_and_holds_its_set_until_answ
 }
 
 #[tokio::test]
+async fn a_wait_on_a_node_is_never_probed_and_releases_once_the_nodes_pass_holds_it() {
+    let fx = waits_fx();
+    wait_on(&fx, "a", "node", "laptop-work-fpwffdbk");
+    assert_eq!(release(&fx, T0 + 10.0).await, Released::default());
+    assert_eq!(fx.exec.calls("gh").len(), 0, "a node fact is never probed");
+    let held = crate::node::offline::hold_node_waits(&fx.db(), T0 + 20.0, |node, session| {
+        node == "laptop-work-fpwffdbk" && session == "Ann"
+    })
+    .unwrap();
+    assert_eq!(held, strings(&["a"]));
+    let out = release(&fx, T0 + 30.0).await;
+    assert_eq!(out.woken, strings(&["a"]));
+    let sent = fx.told.sent();
+    let text = body(&sent[0]);
+    assert!(
+        text.contains("- node laptop-work-fpwffdbk is back"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn a_pull_request_is_read_at_most_once_per_ttl() {
     let fx = waits_fx();
     wait_on(&fx, "a", "merged", PR);

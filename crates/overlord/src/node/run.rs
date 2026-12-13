@@ -1,20 +1,24 @@
 //! `overlord daemon --node <central-url>`: overlordd as a node of a central (docs/design/distributed-overlord,
 //! README section 3). No API, no board, no loops of its own: the node keeps its uplink to the central up and runs the
 //! sessions the central sends it on its own session host. The central is the one `node join` enrolled this machine
-//! with.
+//! with; its omp calls models through the central's Mimic hub alone, with the node's own hub key ([`mimic_config`]).
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use overlord_core::clock::SystemClock;
+use overlord_core::exec::RealExec;
 use overlord_core::state::StateDir;
 use overlord_core::{Clock, Env, Error};
 use overlord_node_proto::Frame;
 
+use super::approval::PasswordPrompt;
 use super::host::{HostProbe, RunningSessions};
 use super::identity::NodeIdentity;
 use super::session::NodeSessions;
 use super::uplink::{Uplink, UplinkConfig, WsDial};
+use crate::mimic::config::{self as mimic_settings, MimicConfig};
+use crate::mimic::sync::{Outcome, SYNC_EVERY, sync_with};
 use crate::rpc::hosting::{Hosting, HostingOptions};
 
 /// Where a node keeps its replicas: `OVERLORD_NODE_HOME`, else `~/.overlord/home` (decision D5's layout, the same
@@ -44,6 +48,56 @@ pub fn identity_for(env: &Env, central: &str) -> Result<NodeIdentity, Error> {
     Ok(identity)
 }
 
+/// The node's Mimic: the central's hub its identity names, with the hub key its enrollment wrote to
+/// `<state>/mimic-key`. Whatever `mimic.url` says on this machine, the node's `models.yml` is written from this alone.
+pub fn mimic_config(env: &Env, identity: &NodeIdentity) -> Result<MimicConfig, Error> {
+    let url = identity.mimic_url()?.to_owned();
+    let key = mimic_settings::key(env)?.ok_or_else(|| {
+        Error::refused(format!(
+            "node {} has no Mimic hub key in {}: revoke it on the central (`overlord node revoke <name>`), remove this machine's node identity and enroll it again",
+            identity.node().0,
+            mimic_settings::key_file(env).map_or_else(|_| "the state dir".to_owned(), |p| p.display().to_string())
+        ))
+    })?;
+    Ok(MimicConfig { url, key })
+}
+
+/// Refused when the agent dir's `models.yml` is another Overlord's: its `mimic` provider reads a key other than this
+/// state dir's `<state>/mimic-key` (a standalone overlordd sharing the agent dir, which rewrites the file from its own
+/// Mimic as the node rewrites it from the central's hub). A node needs an agent dir of its own as well as a state dir.
+pub fn check_agent_dir(env: &Env) -> Result<(), Error> {
+    let file = crate::mimic::models_yml::file(env);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(Error::internal(format!("{}: {e}", file.display()))),
+    };
+    let own = crate::mimic::models_yml::key_command(&mimic_settings::key_file(env)?);
+    match crate::mimic::models_yml::legacy_mimic(&text) {
+        Some(other) if other.api_key.as_deref() != Some(own.as_str()) => {
+            Err(Error::refused(format!(
+                "{} is another Overlord's: its Mimic provider ({}) reads another key than this state dir's, and both would rewrite it; run the node with an agent dir of its own (OVERLORD_AGENT_DIR) as well as a state dir of its own (OVERLORD_STATE_DIR)",
+                file.display(),
+                other.base_url
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Write the node's `models.yml` from `mimic` every [`SYNC_EVERY`] after `last`, the first write's outcome; an outcome
+/// is logged when it differs from the one before.
+async fn keep_models(env: Env, mimic: MimicConfig, clock: Arc<dyn Clock>, mut last: Outcome) {
+    loop {
+        clock.sleep(SYNC_EVERY).await;
+        let outcome = sync_with(&env, mimic.clone()).await;
+        if outcome != last {
+            tracing::info!("overlordd: node models.yml {outcome}");
+            last = outcome;
+        }
+    }
+}
+
 /// How often the node reads its sessions' statuses and reports those that changed.
 pub const POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -60,15 +114,22 @@ impl FrameSource for Uplink {
 }
 
 /// Run the node until SIGTERM or SIGINT: its session host (its own children, in its own state dir, resumed at its
-/// start and stopped, kept, at its end) runs the central's frames ([`NodeSessions`]).
+/// start and stopped, kept, at its end) runs the central's frames ([`NodeSessions`]). Ends too, with an error, once the
+/// central refuses the node for good ([`stopped`]).
 pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     // Two TLS providers are built in; the uplink's client takes this one.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let identity = identity_for(&env, central)?;
+    check_agent_dir(&env)?;
+    let mimic = mimic_config(&env, &identity)?;
     let home = node_home(&env)?;
     std::fs::create_dir_all(&home)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let first = sync_with(&env, mimic.clone()).await;
+    tracing::info!("overlordd: node models.yml {first}, from {}", mimic.url);
+    let models = tokio::spawn(keep_models(env.clone(), mimic, Arc::clone(&clock), first));
     let config = UplinkConfig::new(identity.uplink_url()?);
+    let central = identity.central().to_owned();
     tracing::info!(
         "overlordd: node {} of {}, home {}",
         identity.node().0,
@@ -89,18 +150,36 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         Arc::new(probe),
         Arc::clone(&clock),
     );
+    let sender = uplink.sender();
+    let state = StateDir::resolve(&env)?;
     let node = NodeSessions::new(
         Arc::clone(&hosting.rpc),
         home,
-        Arc::new(uplink.sender()),
+        &central,
+        Arc::new(sender.clone()),
         Arc::clone(&clock),
+        Arc::new(RealExec::new(env.clone())),
+        state.node_snapshots_dir(),
+        PasswordPrompt::for_node(&env, state.node_approval_runs_dir()),
     );
     let _ = sessions.set(Arc::clone(&node));
     hosting.resume();
     serve(node, uplink, crate::daemon::signals()?, clock.as_ref()).await;
     hosting.close().await;
+    models.abort();
     tracing::info!("overlordd: node stopped");
-    Ok(())
+    stopped(sender.refused())
+}
+
+/// How the node daemon ends: `Ok` on a signal; an error, so its exit status is non-zero, once its uplink stopped on the
+/// central's final refusal `refused`: a supervisor restarting it would be refused again.
+pub fn stopped(refused: Option<String>) -> Result<(), Error> {
+    match refused {
+        None => Ok(()),
+        Some(why) => Err(Error::refused(format!(
+            "the central refused this node for good ({why}): it was revoked; `overlord node join <central> <code>` enrolls it again"
+        ))),
+    }
 }
 
 /// Run `node` until `stop`: the central's frames from `frames`, one after the other in their order, in a task of their

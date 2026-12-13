@@ -5,8 +5,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use overlord_db::{Db, testdb};
 
-use super::enroll::{CODE_TTL_SECONDS, issue, redeem};
-use super::registry::{NodeState, list, revoke, verify};
+use super::enroll::{CODE_TTL_SECONDS, Pending, issue, pending, redeem};
+use super::registry::{NodeState, forget_mimic_instance, list, revoke, verify};
 use overlord_node_proto::NodeId;
 use overlord_node_proto::enroll::{Challenge, NodePublicKey, Signature};
 
@@ -35,9 +35,9 @@ fn challenge(byte: u8) -> Challenge {
 
 /// `name` enrolled at t=100 with a fresh key: its id and key.
 fn enrolled(db: &Db, name: &str) -> (NodeId, NodeKey) {
-    let code = issue(db, name, None, 100.0).unwrap();
+    let code = issue(db, name, 100.0).unwrap();
     let key = NodeKey::new();
-    let id = redeem(db, &code.code, &key.public(), 101.0).unwrap();
+    let id = redeem(db, &code.code, &key.public(), "hub-instance", 101.0).unwrap();
     (id, key)
 }
 
@@ -50,12 +50,25 @@ fn refusal(result: Result<impl std::fmt::Debug, overlord_core::Error>) -> String
 #[test]
 fn a_code_redeems_once_and_a_second_redeem_is_refused() {
     let db = testdb();
-    let code = issue(&db, LAPTOP, None, 100.0).unwrap();
+    let code = issue(&db, LAPTOP, 100.0).unwrap();
     assert_eq!(code.expires, 100.0 + CODE_TTL_SECONDS);
     assert!(code.code.starts_with("ovl_ne_"));
-    let id = redeem(&db, &code.code, &NodeKey::new().public(), 110.0).unwrap();
+    let id = redeem(
+        &db,
+        &code.code,
+        &NodeKey::new().public(),
+        "hub-instance",
+        110.0,
+    )
+    .unwrap();
     assert!(id.0.starts_with("nd_") && id.0.len() == 35, "{}", id.0);
-    let again = refusal(redeem(&db, &code.code, &NodeKey::new().public(), 111.0));
+    let again = refusal(redeem(
+        &db,
+        &code.code,
+        &NodeKey::new().public(),
+        "hub-instance",
+        111.0,
+    ));
     assert!(again.contains("unknown or already used"), "{again}");
     let nodes = list(&db).unwrap();
     assert_eq!(nodes.len(), 1);
@@ -66,29 +79,57 @@ fn a_code_redeems_once_and_a_second_redeem_is_refused() {
 #[test]
 fn an_expired_code_is_refused_and_stays_refused() {
     let db = testdb();
-    let code = issue(&db, LAPTOP, None, 100.0).unwrap();
+    let code = issue(&db, LAPTOP, 100.0).unwrap();
     let expired = refusal(redeem(
+        &db,
+        &code.code,
+        &NodeKey::new().public(),
+        "hub-instance",
+        code.expires,
+    ));
+    assert!(expired.contains("expired"), "{expired}");
+    let not_pending = refusal(pending(
         &db,
         &code.code,
         &NodeKey::new().public(),
         code.expires,
     ));
-    assert!(expired.contains("expired"), "{expired}");
+    assert!(not_pending.contains("expired"), "{not_pending}");
     assert_eq!(list(&db).unwrap()[0].state, NodeState::Pending);
-    let just_before = redeem(
+    let Pending { id, name } = pending(
         &db,
         &code.code,
         &NodeKey::new().public(),
         code.expires - 0.001,
+    )
+    .unwrap();
+    assert_eq!(name, LAPTOP);
+    assert_eq!(
+        list(&db).unwrap()[0].state,
+        NodeState::Pending,
+        "pending changes nothing"
     );
-    assert!(just_before.is_ok(), "{just_before:?}");
+    let just_before = redeem(
+        &db,
+        &code.code,
+        &NodeKey::new().public(),
+        "hub-instance",
+        code.expires - 0.001,
+    );
+    assert_eq!(just_before.unwrap(), id);
 }
 
 #[test]
 fn an_unknown_code_is_refused() {
     let db = testdb();
-    issue(&db, LAPTOP, None, 100.0).unwrap();
-    let unknown = refusal(redeem(&db, "ovl_ne_guess", &NodeKey::new().public(), 101.0));
+    issue(&db, LAPTOP, 100.0).unwrap();
+    let unknown = refusal(redeem(
+        &db,
+        "ovl_ne_guess",
+        &NodeKey::new().public(),
+        "hub-instance",
+        101.0,
+    ));
     assert!(unknown.contains("unknown or already used"), "{unknown}");
 }
 
@@ -136,7 +177,9 @@ fn deleting_a_key_makes_the_next_verify_fail() {
 fn a_revoked_node_never_verifies_and_its_name_enrolls_again_under_a_new_id() {
     let db = testdb();
     let (id, key) = enrolled(&db, LAPTOP);
-    assert_eq!(revoke(&db, LAPTOP, 200.0).unwrap(), id);
+    let revoked = revoke(&db, LAPTOP, 200.0).unwrap();
+    assert_eq!((&revoked.id, revoked.already), (&id, false));
+    assert_eq!(revoked.mimic_instance.as_deref(), Some("hub-instance"));
     let asked = challenge(4);
     assert!(!verify(&db, &id, &asked, &key.answer(&id, &asked)).unwrap());
     let nodes = list(&db).unwrap();
@@ -144,7 +187,20 @@ fn a_revoked_node_never_verifies_and_its_name_enrolls_again_under_a_new_id() {
     assert_eq!(nodes[0].keys, 0);
     assert_eq!(nodes[0].revoked_ts, Some(200.0));
 
-    let again = refusal(revoke(&db, LAPTOP, 201.0));
+    let retried = revoke(&db, LAPTOP, 201.0).unwrap();
+    assert_eq!(
+        (
+            &retried.id,
+            retried.already,
+            retried.mimic_instance.as_deref()
+        ),
+        (&id, true, Some("hub-instance")),
+        "a revoked node whose hub instance stays answers again, so its removal can be retried"
+    );
+    assert_eq!(list(&db).unwrap()[0].revoked_ts, Some(200.0));
+    forget_mimic_instance(&db, &id).unwrap();
+    assert_eq!(list(&db).unwrap()[0].mimic_instance, None);
+    let again = refusal(revoke(&db, LAPTOP, 202.0));
     assert!(again.contains("no live node named"), "{again}");
     let (new_id, new_key) = enrolled(&db, LAPTOP);
     assert_ne!(new_id, id);
@@ -153,26 +209,77 @@ fn a_revoked_node_never_verifies_and_its_name_enrolls_again_under_a_new_id() {
 }
 
 #[test]
+fn a_name_whose_minted_hub_instance_stays_gets_no_new_code_and_a_user_named_one_never_blocks() {
+    let db = testdb();
+    let code = issue(&db, LAPTOP, 100.0).unwrap();
+    let key = NodeKey::new().public();
+    let id = pending(&db, &code.code, &key, 101.0).unwrap().id;
+    redeem(&db, &code.code, &key, &id.0, 101.0).unwrap();
+    revoke(&db, LAPTOP, 200.0).unwrap();
+    let blocked = refusal(issue(&db, LAPTOP, 201.0));
+    assert!(
+        blocked.contains("not removed yet") && blocked.contains("overlord node revoke"),
+        "a new node never takes over a name whose old hub key still works: {blocked}"
+    );
+    forget_mimic_instance(&db, &id).unwrap();
+    issue(&db, LAPTOP, 202.0).unwrap();
+
+    let (_, _) = enrolled(&db, "build-box");
+    revoke(&db, "build-box", 300.0).unwrap();
+    assert_eq!(
+        list(&db)
+            .unwrap()
+            .into_iter()
+            .find(|n| n.name == "build-box")
+            .unwrap()
+            .mimic_instance
+            .as_deref(),
+        Some("hub-instance"),
+        "an instance a user named before nodes got their own key"
+    );
+    issue(&db, "build-box", 301.0).unwrap();
+}
+
+#[test]
 fn revoking_a_pending_node_stops_its_code() {
     let db = testdb();
-    let code = issue(&db, LAPTOP, None, 100.0).unwrap();
+    let code = issue(&db, LAPTOP, 100.0).unwrap();
     revoke(&db, LAPTOP, 101.0).unwrap();
-    let refused = refusal(redeem(&db, &code.code, &NodeKey::new().public(), 102.0));
+    let refused = refusal(redeem(
+        &db,
+        &code.code,
+        &NodeKey::new().public(),
+        "hub-instance",
+        102.0,
+    ));
     assert!(refused.contains("unknown or already used"), "{refused}");
 }
 
 #[test]
 fn a_new_code_for_a_pending_name_replaces_the_earlier_one() {
     let db = testdb();
-    let first = issue(&db, LAPTOP, None, 100.0).unwrap();
-    let second = issue(&db, LAPTOP, Some("laptop"), 200.0).unwrap();
+    let first = issue(&db, LAPTOP, 100.0).unwrap();
+    let second = issue(&db, LAPTOP, 200.0).unwrap();
     assert_ne!(first.code, second.code);
-    let stale = refusal(redeem(&db, &first.code, &NodeKey::new().public(), 201.0));
+    let stale = refusal(redeem(
+        &db,
+        &first.code,
+        &NodeKey::new().public(),
+        "hub-instance",
+        201.0,
+    ));
     assert!(stale.contains("unknown or already used"), "{stale}");
-    redeem(&db, &second.code, &NodeKey::new().public(), 201.0).unwrap();
+    redeem(
+        &db,
+        &second.code,
+        &NodeKey::new().public(),
+        "hub-instance",
+        201.0,
+    )
+    .unwrap();
     let nodes = list(&db).unwrap();
     assert_eq!(nodes.len(), 1);
-    assert_eq!(nodes[0].mimic_instance.as_deref(), Some("laptop"));
+    assert_eq!(nodes[0].mimic_instance.as_deref(), Some("hub-instance"));
     assert_eq!(nodes[0].issued_ts, 200.0);
 }
 
@@ -180,7 +287,7 @@ fn a_new_code_for_a_pending_name_replaces_the_earlier_one() {
 fn an_enrolled_name_gets_no_new_code_until_revoked() {
     let db = testdb();
     enrolled(&db, LAPTOP);
-    let refused = refusal(issue(&db, LAPTOP, None, 300.0));
+    let refused = refusal(issue(&db, LAPTOP, 300.0));
     assert!(refused.contains("already enrolled"), "{refused}");
 }
 
@@ -188,21 +295,35 @@ fn an_enrolled_name_gets_no_new_code_until_revoked() {
 fn a_key_that_is_not_ed25519_or_already_enrolled_is_refused_and_the_code_still_redeems() {
     let db = testdb();
     let (_, key) = enrolled(&db, "build-box");
-    let code = issue(&db, LAPTOP, None, 100.0).unwrap();
+    let code = issue(&db, LAPTOP, 100.0).unwrap();
     let short = refusal(redeem(
         &db,
         &code.code,
         &NodePublicKey(URL_SAFE_NO_PAD.encode([1_u8; 31])),
+        "hub-instance",
         101.0,
     ));
     assert!(short.contains("32 bytes"), "{short}");
-    let taken = refusal(redeem(&db, &code.code, &key.public(), 101.0));
+    let taken = refusal(redeem(
+        &db,
+        &code.code,
+        &key.public(),
+        "hub-instance",
+        101.0,
+    ));
     assert!(taken.contains("already belongs to node"), "{taken}");
-    redeem(&db, &code.code, &NodeKey::new().public(), 102.0).unwrap();
+    redeem(
+        &db,
+        &code.code,
+        &NodeKey::new().public(),
+        "hub-instance",
+        102.0,
+    )
+    .unwrap();
 }
 
 #[test]
-fn a_name_must_be_a_host_name_and_a_mimic_instance_one_word() {
+fn a_name_must_be_a_host_name() {
     let db = testdb();
     for bad in [
         "",
@@ -213,13 +334,14 @@ fn a_name_must_be_a_host_name_and_a_mimic_instance_one_word() {
         "a.b",
         &"a".repeat(64),
     ] {
-        let refused = refusal(issue(&db, bad, None, 1.0));
+        let refused = refusal(issue(&db, bad, 1.0));
         assert!(refused.contains("node name"), "{bad:?}: {refused}");
     }
-    for bad in ["", "two words", "tab\t"] {
-        let refused = refusal(issue(&db, LAPTOP, Some(bad), 1.0));
-        assert!(refused.contains("Mimic hub instance"), "{bad:?}: {refused}");
-    }
+    let central = refusal(issue(&db, "central", 1.0));
+    assert!(
+        central.contains("the word that names the central"),
+        "{central}"
+    );
     assert_eq!(list(&db).unwrap(), []);
 }
 
@@ -230,26 +352,50 @@ mod identity {
     use overlord_core::Env;
     use overlord_core::http::HttpRoute;
     use overlord_db::testdb;
-    use overlord_node_proto::enroll::{EnrollReply, EnrollRequest};
+    use overlord_node_proto::enroll::{EnrollReply, EnrollRequest, MimicGrant};
 
     use super::super::enroll::{issue, redeem};
     use super::super::identity::{NodeIdentity, generate_key, join, uplink_url};
-    use super::super::run::{identity_for, node_home};
+    use super::super::run::{check_agent_dir, identity_for, mimic_config, node_home};
     use super::LAPTOP;
 
     const CENTRAL: &str = "https://central.test";
+    const HUB_KEY: &str = "sk-hub-node-test";
 
-    /// The central's `/node/v1/enroll`, in process: the registry redeems the code as the route does.
-    fn central_route(env: &Env, db: &Arc<Mutex<overlord_db::Db>>) {
+    /// A node machine's environment: its state dir is `dir`, its agent dir `dir/agent`, never this host's.
+    fn node_env(dir: &std::path::Path) -> Env {
+        Env::for_tests()
+            .with("OVERLORD_STATE_DIR", dir.to_str().unwrap())
+            .with("OVERLORD_AGENT_DIR", dir.join("agent").to_str().unwrap())
+    }
+
+    /// The central's `/node/v1/enroll`, in process: the registry redeems the code as the route does, and the reply
+    /// names the Mimic hub at `hub` with [`HUB_KEY`], or, without `hub`, no hub at all, as an older central does.
+    fn central_route(env: &Env, db: &Arc<Mutex<overlord_db::Db>>, hub: Option<&'static str>) {
         let db = Arc::clone(db);
         env.http_routes().serve(
             CENTRAL,
             HttpRoute::from_fn(move |request| {
                 assert_eq!(request.uri().path(), "/node/v1/enroll");
                 let body: EnrollRequest = serde_json::from_slice(request.body()).unwrap();
-                let redeemed = redeem(&db.lock().unwrap(), &body.code, &body.public_key, 200.0);
+                let redeemed = redeem(
+                    &db.lock().unwrap(),
+                    &body.code,
+                    &body.public_key,
+                    "hub-instance",
+                    200.0,
+                );
                 let (status, body) = match redeemed {
-                    Ok(node) => (200, serde_json::to_vec(&EnrollReply { node }).unwrap()),
+                    Ok(node) => {
+                        let mimic = hub.map(|url| MimicGrant {
+                            url: url.to_owned(),
+                            key: HUB_KEY.to_owned(),
+                        });
+                        (
+                            200,
+                            serde_json::to_vec(&EnrollReply { node, mimic }).unwrap(),
+                        )
+                    }
                     Err(e) => (403, e.message().as_bytes().to_vec()),
                 };
                 http::Response::builder().status(status).body(body).unwrap()
@@ -261,10 +407,10 @@ mod identity {
     async fn join_enrolls_with_a_fresh_key_and_writes_a_private_identity_the_central_verifies() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node-identity.json");
-        let env = Env::for_tests().with("OVERLORD_STATE_DIR", dir.path().to_str().unwrap());
+        let env = node_env(dir.path());
         let db = Arc::new(Mutex::new(testdb()));
-        central_route(&env, &db);
-        let code = issue(&db.lock().unwrap(), LAPTOP, None, 100.0).unwrap();
+        central_route(&env, &db, Some("https://mimic.test/"));
+        let code = issue(&db.lock().unwrap(), LAPTOP, 100.0).unwrap();
 
         let refused = join(&env, &path, CENTRAL, "ovl_ne_wrong")
             .await
@@ -286,6 +432,18 @@ mod identity {
         );
         let loaded = NodeIdentity::load(&path).unwrap();
         assert_eq!(loaded.node(), identity.node());
+        assert_eq!(loaded.mimic_url().unwrap(), "https://mimic.test");
+        let key_file = dir.path().join("mimic-key");
+        assert_eq!(std::fs::read_to_string(&key_file).unwrap().trim(), HUB_KEY);
+        assert_eq!(
+            std::fs::metadata(&key_file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let mimic = mimic_config(&env, &loaded).unwrap();
+        assert_eq!(
+            (mimic.url.as_str(), mimic.key.as_str()),
+            ("https://mimic.test", HUB_KEY)
+        );
         let challenge = overlord_node_proto::enroll::Challenge("c".repeat(43));
         let answer = loaded.answer(&challenge);
         assert!(
@@ -311,6 +469,128 @@ mod identity {
             "{}",
             again.message()
         );
+    }
+
+    #[tokio::test]
+    async fn a_central_that_names_no_usable_hub_or_none_leaves_the_node_unenrolled_on_its_disk() {
+        for (hub, said) in [
+            (
+                Some("https://node:secret@mimic.test"),
+                "named no usable Mimic hub",
+            ),
+            (None, "gave it no Mimic hub key"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("node-identity.json");
+            let env = node_env(dir.path());
+            let db = Arc::new(Mutex::new(testdb()));
+            central_route(&env, &db, hub);
+            let code = issue(&db.lock().unwrap(), LAPTOP, 100.0).unwrap();
+            let refused = join(&env, &path, CENTRAL, &code.code).await.unwrap_err();
+            assert!(refused.message().contains(said), "{}", refused.message());
+            assert!(!path.exists());
+            assert!(!dir.path().join("mimic-key").exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_state_dir_that_holds_a_mimic_key_is_refused_before_its_code_is_redeemed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node-identity.json");
+        let env = node_env(dir.path());
+        std::fs::write(dir.path().join("mimic-key"), "sk-standalone-own\n").unwrap();
+        let db = Arc::new(Mutex::new(testdb()));
+        central_route(&env, &db, Some("https://mimic.test"));
+        let code = issue(&db.lock().unwrap(), LAPTOP, 100.0).unwrap();
+        let refused = join(&env, &path, CENTRAL, &code.code).await.unwrap_err();
+        assert!(
+            refused.message().contains("already holds a Mimic key"),
+            "{}",
+            refused.message()
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("mimic-key")).unwrap(),
+            "sk-standalone-own\n"
+        );
+        let nodes = super::super::registry::list(&db.lock().unwrap()).unwrap();
+        assert_eq!(
+            nodes[0].state,
+            super::super::registry::NodeState::Pending,
+            "the code is not burned"
+        );
+    }
+
+    #[test]
+    fn an_identity_enrolled_before_hub_keys_or_without_its_key_has_no_mimic_and_names_enrolling_again()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let env = node_env(dir.path());
+        let path = dir.path().join("node-identity.json");
+        let old = NodeIdentity::new(
+            CENTRAL,
+            overlord_node_proto::NodeId("nd_1".into()),
+            &generate_key().unwrap(),
+        )
+        .unwrap();
+        old.save(&path).unwrap();
+        let stored: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(stored.get("mimic_url").is_none(), "{stored}");
+        let loaded = NodeIdentity::load(&path).unwrap();
+        let refused = mimic_config(&env, &loaded).unwrap_err();
+        assert!(
+            refused.message().contains("enroll it again"),
+            "{}",
+            refused.message()
+        );
+
+        let keyless = loaded.with_mimic_url("https://mimic.test".to_owned());
+        let refused = mimic_config(&env, &keyless).unwrap_err();
+        assert!(
+            refused.message().contains("no Mimic hub key"),
+            "{}",
+            refused.message()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_agent_dir_whose_models_another_overlord_writes_is_refused_before_the_code_is_redeemed()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node-identity.json");
+        let env = node_env(dir.path());
+        let models = || dir.path().join("agent/models.yml");
+        std::fs::create_dir_all(dir.path().join("agent")).unwrap();
+        let standalone = dir.path().join("standalone-state/mimic-key");
+        std::fs::write(
+            models(),
+            crate::mimic::models_yml::render("http://localhost:8787", &standalone, &[]),
+        )
+        .unwrap();
+        let db = Arc::new(Mutex::new(testdb()));
+        central_route(&env, &db, Some("https://mimic.test"));
+        let code = issue(&db.lock().unwrap(), LAPTOP, 100.0).unwrap();
+        let refused = join(&env, &path, CENTRAL, &code.code).await.unwrap_err();
+        assert!(
+            refused.message().contains("OVERLORD_AGENT_DIR"),
+            "{}",
+            refused.message()
+        );
+        assert!(check_agent_dir(&env).is_err());
+        let nodes = super::super::registry::list(&db.lock().unwrap()).unwrap();
+        assert_eq!(nodes[0].state, super::super::registry::NodeState::Pending);
+
+        // The node's own models.yml, or none, is its to write.
+        let own = dir.path().join("mimic-key");
+        std::fs::write(
+            models(),
+            crate::mimic::models_yml::render("https://mimic.test", &own, &[]),
+        )
+        .unwrap();
+        check_agent_dir(&env).unwrap();
+        std::fs::remove_file(models()).unwrap();
+        check_agent_dir(&env).unwrap();
+        join(&env, &path, CENTRAL, &code.code).await.unwrap();
     }
 
     #[test]

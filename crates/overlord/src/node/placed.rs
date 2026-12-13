@@ -3,25 +3,40 @@
 //! events as the node's `event` frames report them.
 //!
 //! Only the central places a session ([`PlacedSessions::place`]): an event of a session the central did not place on
-//! that node is dropped, whatever the node says, so no node can take a session of the central's. Placements live in
-//! memory: after the central restarts, a node's sessions run on but are not reached until placed again (reconciling
-//! them is plan T10).
+//! that node is dropped, whatever the node says, so no node can take a session of the central's. Placements are kept in
+//! the db ([`store`]) as they change and read back when the central starts ([`PlacedSessions::load`]): a restarted
+//! central reaches a node's sessions again, parked or not, and takes their events after the last `seq` it saved. The
+//! `seq` of a session's last agent event is saved in batches ([`PlacedSessions::flush_events_through`]); its status,
+//! park, stop and home at once.
 //!
 //! A session's events are taken in its own `seq` order: one at or below the last taken is a duplicate and dropped. A
 //! node numbers a session's events from 1 each time it starts reporting it (its process started), so an event 1 starts
 //! the session's count again.
 //!
+//! A session whose node went silent or was revoked is parked ([`PlacedSessions::park_node`], README section 10): it
+//! keeps its placement, its last status and the `seq` of its last event, and waits for the user's choice
+//! ([`OfflineChoice`]). A silent node's sessions resume where they stood once it is back
+//! ([`PlacedSessions::resume_node`]); a revoked node's never do. A session the user fails while its node sleeps is no
+//! longer placed, and is listed until its child is stopped on the node back ([`PlacedSessions::abandoned`]).
+//!
 //! What watches a session ([`PlacedSessions::watch`]) gets a `hello`, then each agent event as it comes, then a `reset`
 //! when the session's child stops or changes.
+//!
+//! Locks are taken in one order: the sessions, then the abandoned set, then the db.
 
-use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+pub(crate) mod store;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use overlord_core::Error;
+use overlord_db::Db;
 use overlord_node_proto::session::SessionStatus;
 use overlord_node_proto::{EventBody, NodeId, SessionEvent};
+use rusqlite::Connection;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
+use super::offline::{OfflineChoice, ParkReason, Parked};
 use crate::rpc::backend::WatchStream;
 use crate::rpc::watch::{Queue, WatchFrame};
 
@@ -45,8 +60,12 @@ struct Placed {
     status: Option<SessionStatus>,
     /// A stop the central sent: it ends when the node reports the child not running.
     stopping: Option<AfterStop>,
+    /// Its node went silent or was revoked.
+    parked: Option<Parked>,
     /// The `seq` of the last event taken.
     events_through: u64,
+    /// The `events_through` its row holds.
+    saved_events_through: u64,
     watchers: Vec<UnboundedSender<WatchFrame>>,
     /// The `seq` of the last agent event handed to the watchers.
     watch_seq: u64,
@@ -62,7 +81,9 @@ impl Placed {
             label: String::new(),
             status: None,
             stopping: None,
+            parked: None,
             events_through: 0,
+            saved_events_through: 0,
             watchers: Vec::new(),
             watch_seq: 0,
         }
@@ -97,17 +118,76 @@ pub struct PlacedView {
     pub status: Option<SessionStatus>,
     /// A stop the central sent, until the node reports the child not running.
     pub stopping: Option<AfterStop>,
+    /// Its node went silent or was revoked: since when, why, and the user's choice.
+    pub parked: Option<Parked>,
 }
 
-/// Every session placed on a node, by name.
-#[derive(Debug, Default)]
+/// Every session placed on a node, by name, kept in the db.
+#[derive(Debug)]
 pub struct PlacedSessions {
     sessions: Mutex<BTreeMap<String, Placed>>,
+    /// Sessions the user failed while their node slept, each with that node: their child there is stopped once it is
+    /// back. One session may be failed on several nodes in turn.
+    abandoned: Mutex<BTreeSet<(String, NodeId)>>,
+    db: Arc<Mutex<Db>>,
 }
 
 impl PlacedSessions {
+    /// The placements and abandoned sessions `db` holds, kept there from now on.
+    pub fn load(db: Arc<Mutex<Db>>) -> Result<PlacedSessions, Error> {
+        let (rows, abandoned) = {
+            let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+            (store::placements(&db)?, store::abandoned(&db)?)
+        };
+        Ok(PlacedSessions {
+            sessions: Mutex::new(
+                rows.into_iter()
+                    .map(|row| (row.session, row.placed))
+                    .collect(),
+            ),
+            abandoned: Mutex::new(abandoned.into_iter().collect()),
+            db,
+        })
+    }
+
     fn sessions(&self) -> MutexGuard<'_, BTreeMap<String, Placed>> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn abandoned_set(&self) -> MutexGuard<'_, BTreeSet<(String, NodeId)>> {
+        self.abandoned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `write` in one transaction of the db.
+    fn write(&self, write: impl FnOnce(&Connection) -> Result<(), Error>) -> Result<(), Error> {
+        self.db
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .tx(write)
+    }
+
+    /// [`PlacedSessions::write`] for a change already made in memory: whether it was saved. A failure is logged, and a
+    /// restarted central reads the row as it last was.
+    fn persist(&self, what: &str, write: impl FnOnce(&Connection) -> Result<(), Error>) -> bool {
+        match self.write(write) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("nodes: {what} not saved: {}", e.message());
+                false
+            }
+        }
+    }
+
+    /// Save `session`'s row as `placed` stands; its saved `seq` moves only once the row holds it.
+    fn persist_one(&self, session: &str, placed: &mut Placed) {
+        let through = placed.events_through;
+        if self.persist(&format!("session {session}'s placement"), |c| {
+            store::save(c, session, placed)
+        }) {
+            placed.saved_events_through = through;
+        }
     }
 
     fn view(session: &str, placed: &Placed) -> PlacedView {
@@ -120,12 +200,14 @@ impl PlacedSessions {
             label: placed.label.clone(),
             status: placed.status.clone(),
             stopping: placed.stopping,
+            parked: placed.parked,
         }
     }
 
     /// `session` runs on `node` from now on, in `replica`. A placement is replaced only once its node reported its
-    /// child not running: while its spawn may be in flight (no status yet), it runs, or it is stopping, the session
-    /// would run on two nodes, one of them out of reach.
+    /// child not running: while its spawn may be in flight (no status yet), it runs, it is stopping or it is parked,
+    /// the session would run on two nodes, one of them out of reach. Refused too on the node where the user failed
+    /// the session while it slept, until its old child is stopped there, and when its row cannot be written.
     pub fn place(
         &self,
         session: &str,
@@ -136,15 +218,19 @@ impl PlacedSessions {
         let mut sessions = self.sessions();
         if let Some(placed) = sessions.get(session) {
             let on = &placed.node_name;
-            let why = match (placed.stopping, &placed.status) {
-                (Some(_), _) => Some(format!(
+            let why = match (placed.parked, placed.stopping, &placed.status) {
+                (Some(parked), _, _) => Some(format!(
+                    "session {session} is parked: node {on} is {}; `overlord node choose {session} --choice fail` first",
+                    asleep_or_revoked(parked.reason)
+                )),
+                (None, Some(_), _) => Some(format!(
                     "session {session} is stopping on node {on}: place it again once its node reports it stopped"
                 )),
-                (None, Some(status)) if status.running => {
+                (None, None, Some(status)) if status.running => {
                     Some(format!("session {session} runs on node {on} already"))
                 }
-                (None, Some(_)) => None,
-                (None, None) => Some(format!(
+                (None, None, Some(_)) => None,
+                (None, None, None) => Some(format!(
                     "session {session} is placed on node {on}, which has not reported it yet (its spawn may be under way): `overlord node stop {session}` first"
                 )),
             };
@@ -152,10 +238,17 @@ impl PlacedSessions {
                 return Err(Error::refused(why));
             }
         }
-        sessions.insert(
-            session.to_owned(),
-            Placed::new(node.clone(), node_name, replica),
-        );
+        if self
+            .abandoned_set()
+            .contains(&(session.to_owned(), node.clone()))
+        {
+            return Err(Error::refused(format!(
+                "session {session} was failed while node {node_name} slept: its child there is stopped once the node is back, then it may be placed on it again"
+            )));
+        }
+        let placed = Placed::new(node.clone(), node_name, replica);
+        self.write(|c| store::save(c, session, &placed))?;
+        sessions.insert(session.to_owned(), placed);
         Ok(())
     }
 
@@ -181,6 +274,7 @@ impl PlacedSessions {
         };
         placed.cwd = Some(cwd.to_owned());
         label.clone_into(&mut placed.label);
+        self.persist_one(session, placed);
         true
     }
 
@@ -191,29 +285,164 @@ impl PlacedSessions {
             return false;
         };
         label.clone_into(&mut placed.label);
+        self.persist_one(session, placed);
         true
     }
 
     /// `session` is no longer placed: its watchers are reset.
     pub fn forget(&self, session: &str) {
-        if let Some(mut placed) = self.sessions().remove(session) {
+        let mut sessions = self.sessions();
+        if let Some(mut placed) = sessions.remove(session) {
             placed.reset("the session stopped");
+            self.persist(&format!("session {session}'s end"), |c| {
+                store::delete(c, session)
+            });
         }
     }
 
-    /// Every session placed on `node` is no longer placed: the node was revoked.
-    pub fn forget_node(&self, node: &NodeId) {
+    /// Forget `session`'s placement when its spawn never reached a child: refused while the node reports its child
+    /// running, while a stop is under way and while it is parked, where a child may run on the node. Nothing to do when
+    /// it is not placed.
+    pub fn unplace(&self, session: &str) -> Result<(), Error> {
         let mut sessions = self.sessions();
-        let gone: Vec<String> = sessions
-            .iter()
-            .filter(|(_, placed)| &placed.node == node)
-            .map(|(session, _)| session.clone())
-            .collect();
-        for session in gone {
-            if let Some(mut placed) = sessions.remove(&session) {
+        let Some(placed) = sessions.get(session) else {
+            return Ok(());
+        };
+        let on = &placed.node_name;
+        if placed.status.as_ref().is_some_and(|s| s.running)
+            || placed.stopping.is_some()
+            || placed.parked.is_some()
+        {
+            return Err(Error::refused(format!(
+                "session {session}'s child may run on node {on}: `overlord node stop {session}` ends it"
+            )));
+        }
+        self.write(|c| store::delete(c, session))?;
+        sessions.remove(session);
+        Ok(())
+    }
+
+    /// Park every session placed on `node`, for `reason`, at `now`: the sessions parked now. A session parked already
+    /// keeps its park, but a revocation turns a silent park into a revoked one. A revoked node's watchers are reset,
+    /// and its abandoned sessions dropped: it never comes back to stop them.
+    pub fn park_node(&self, node: &NodeId, reason: ParkReason, now: f64) -> Vec<String> {
+        let mut sessions = self.sessions();
+        let mut parked = Vec::new();
+        for (session, placed) in sessions.iter_mut().filter(|(_, p)| &p.node == node) {
+            if let Some(park) = &mut placed.parked {
+                if reason == ParkReason::Revoked && park.reason != ParkReason::Revoked {
+                    park.reason = ParkReason::Revoked;
+                    parked.push(session.clone());
+                }
+            } else {
+                placed.parked = Some(Parked {
+                    since: now,
+                    reason,
+                    choice: OfflineChoice::Wait,
+                    events_through: placed.events_through,
+                });
+                parked.push(session.clone());
+            }
+            if reason == ParkReason::Revoked {
                 placed.reset("the session's node was revoked");
             }
         }
+        for session in &parked {
+            if let Some(placed) = sessions.get_mut(session) {
+                self.persist_one(session, placed);
+            }
+        }
+        if reason == ParkReason::Revoked {
+            self.abandoned_set().retain(|(_, on)| on != node);
+            self.persist(&format!("node {}'s abandoned sessions", node.0), |c| {
+                store::unabandon_node(c, node)
+            });
+        }
+        parked
+    }
+
+    /// Every session parked as silent on `node` takes frames again: its node is back. The sessions resumed.
+    pub fn resume_node(&self, node: &NodeId) -> Vec<String> {
+        let mut sessions = self.sessions();
+        let mut resumed = Vec::new();
+        for (session, placed) in sessions.iter_mut().filter(|(_, p)| &p.node == node) {
+            if placed
+                .parked
+                .is_some_and(|park| park.reason == ParkReason::Silent)
+            {
+                placed.parked = None;
+                self.persist_one(session, placed);
+                resumed.push(session.clone());
+            }
+        }
+        resumed
+    }
+
+    /// The user's choice for the parked `session`: the placement after it. Wait keeps it parked (refused for a
+    /// revoked node, which never comes back); move is refused until session move (plan T9) exists; fail forgets the
+    /// placement, and on a silent node lists the session until its child is stopped there: both before the sessions
+    /// are let go, so no placement on that node slips in between.
+    pub fn choose(&self, session: &str, choice: OfflineChoice) -> Result<PlacedView, Error> {
+        let mut sessions = self.sessions();
+        let placed = sessions
+            .get_mut(session)
+            .ok_or_else(|| Error::refused(format!("rpc {session} is not placed on a node")))?;
+        let on = placed.node_name.clone();
+        let Some(park) = placed.parked.as_mut() else {
+            return Err(Error::refused(format!(
+                "rpc {session} is not parked: node {on} is online; a choice is for a session whose node went silent or was revoked"
+            )));
+        };
+        match choice {
+            OfflineChoice::Move => Err(Error::refused(format!(
+                "rpc {session} cannot move off node {on} yet: session move (plan T9) is not built; choose wait or fail"
+            ))),
+            OfflineChoice::Wait if park.reason == ParkReason::Revoked => Err(Error::refused(
+                format!("node {on} was revoked: rpc {session} never resumes; choose fail"),
+            )),
+            OfflineChoice::Wait => {
+                park.choice = OfflineChoice::Wait;
+                self.persist_one(session, placed);
+                Ok(PlacedSessions::view(session, placed))
+            }
+            OfflineChoice::Fail => {
+                let silent = park.reason == ParkReason::Silent;
+                let mut view = PlacedSessions::view(session, placed);
+                if let Some(park) = view.parked.as_mut() {
+                    park.choice = OfflineChoice::Fail;
+                }
+                self.write(|c| {
+                    store::delete(c, session)?;
+                    if silent {
+                        store::abandon(c, session, &view.node)?;
+                    }
+                    Ok(())
+                })?;
+                if silent {
+                    self.abandoned_set()
+                        .insert((session.to_owned(), view.node.clone()));
+                }
+                if let Some(mut gone) = sessions.remove(session) {
+                    gone.reset("the user failed the session");
+                }
+                Ok(view)
+            }
+        }
+    }
+
+    /// The sessions failed while their node slept, each with that node.
+    pub fn abandoned(&self) -> Vec<(String, NodeId)> {
+        self.abandoned_set().iter().cloned().collect()
+    }
+
+    /// The failed `session`'s child is stopped on `node`.
+    pub fn stopped_abandoned(&self, session: &str, node: &NodeId) {
+        self.abandoned_set()
+            .remove(&(session.to_owned(), node.clone()));
+        self.persist(
+            &format!("session {session}'s stop on node {}", node.0),
+            |c| store::unabandon(c, session, node),
+        );
     }
 
     /// The central sends `session`'s node a stop: until the node reports the child not running, the session is
@@ -224,6 +453,7 @@ impl PlacedSessions {
             return false;
         };
         placed.stopping = Some(after);
+        self.persist_one(session, placed);
         true
     }
 
@@ -231,6 +461,7 @@ impl PlacedSessions {
     pub fn stop_failed(&self, session: &str) {
         if let Some(placed) = self.sessions().get_mut(session) {
             placed.stopping = None;
+            self.persist_one(session, placed);
         }
     }
 
@@ -240,6 +471,37 @@ impl PlacedSessions {
             && placed.status.is_none()
         {
             placed.status = Some(SessionStatus::not_running(None));
+            self.persist_one(session, placed);
+        }
+    }
+
+    /// Save the `seq` of every session's last event its row does not hold yet.
+    pub fn flush_events_through(&self) {
+        let mut sessions = self.sessions();
+        let behind: Vec<(String, u64)> = sessions
+            .iter()
+            .filter(|(_, p)| p.events_through != p.saved_events_through)
+            .map(|(session, p)| (session.clone(), p.events_through))
+            .collect();
+        if behind.is_empty() {
+            return;
+        }
+        let saved = store::save_events_through(
+            &self.db.lock().unwrap_or_else(PoisonError::into_inner),
+            &behind,
+        );
+        match saved {
+            Ok(()) => {
+                for (session, through) in behind {
+                    if let Some(placed) = sessions.get_mut(&session) {
+                        placed.saved_events_through = through;
+                    }
+                }
+            }
+            Err(e) => tracing::warn!(
+                "nodes: the sessions' last event seqs not saved: {}",
+                e.message()
+            ),
         }
     }
 
@@ -272,9 +534,13 @@ impl PlacedSessions {
                 if !status.running && placed.stopping.take() == Some(AfterStop::Forget) {
                     placed.reset("the session stopped");
                     sessions.remove(&body.session);
+                    self.persist(&format!("session {}'s end", body.session), |c| {
+                        store::delete(c, &body.session)
+                    });
                     return;
                 }
                 placed.status = Some(status);
+                self.persist_one(&body.session, placed);
             }
             SessionEvent::Agent { pid, event } => {
                 placed.watch_seq += 1;
@@ -311,6 +577,14 @@ impl PlacedSessions {
         let _ = tx.send(hello);
         placed.watchers.push(tx);
         Ok(WatchStream::new(rx, Box::new(())))
+    }
+}
+
+/// How a parked session's node stands, in a sentence.
+pub fn asleep_or_revoked(reason: ParkReason) -> &'static str {
+    match reason {
+        ParkReason::Silent => "asleep (silent)",
+        ParkReason::Revoked => "revoked",
     }
 }
 

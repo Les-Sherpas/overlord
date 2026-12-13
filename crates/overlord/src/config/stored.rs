@@ -93,7 +93,6 @@ impl StoredSpec {
 // The ids later layers read.
 pub const CAPACITY_SCALE_IN: &str = "capacity.scale-in";
 pub const POOL_SIZE: &str = "reviewers.pool_size";
-pub const POOL_MODEL: &str = "reviewers.model";
 /// Minutes a review request may wait for a reviewer before the main session is told.
 pub const QUEUE_SETTING: &str = "reviewers.queue-minutes";
 pub const QUEUE_MINUTES: i64 = 5;
@@ -104,13 +103,9 @@ pub const IDLE_HELD_MINUTES: i64 = 3;
 /// Minutes a reviewer may keep working on one review before the main session is told.
 pub const WORKING_HELD_SETTING: &str = "reviewers.working-held-minutes";
 pub const WORKING_HELD_MINUTES: i64 = 30;
-/// The orchestrator's model: empty runs it on the workspace's.
-pub const ORCHESTRATOR_MODEL: &str = "orchestrator.model";
-/// The sweeper (`crate::sweeper`): on by default, the model it runs on (a cheap one), the minutes before an unchanged
+/// The sweeper (`crate::sweeper`): on by default, the minutes before an unchanged
 /// note is checked again, and the minutes a run may last before it is aborted.
 pub const SWEEPER_ENABLED: &str = "sweeper.enabled";
-pub const SWEEPER_MODEL: &str = "sweeper.model";
-pub const SWEEPER_MODEL_DEFAULT: &str = "mimic/claude-haiku-5-5";
 pub const SWEEPER_RECHECK_SETTING: &str = "sweeper.recheck-minutes";
 pub const SWEEPER_RECHECK_MINUTES: i64 = 60;
 pub const SWEEPER_TURN_SETTING: &str = "sweeper.turn-minutes";
@@ -554,6 +549,22 @@ pub const STORED: &[StoredSpec] = &[
         )
     },
     StoredSpec {
+        label: |_| "Nodes: generated content a replica leaves behind".to_owned(),
+        note: |_| {
+            "A path a node's replica never copies: git ignores it and it matches one of these globs. A JSON list of {\"glob\", \"kind\"}, kind build_output, dependencies or cache; every other file travels, secrets included. Empty: every file travels."
+                .to_owned()
+        },
+        ..plain(
+            crate::node::replica::GENERATED_SETTING,
+            Section::Capacity,
+            StoredKind::Text {
+                fallback: crate::node::replica::GENERATED_DEFAULT,
+                check: Some(crate::node::replica::check_generated),
+                empty: Empty::Value,
+            },
+        )
+    },
+    StoredSpec {
         label: |v| {
             format!(
                 "{} in the pool",
@@ -624,55 +635,6 @@ pub const STORED: &[StoredSpec] = &[
             Section::Sessions,
             int(WORKING_HELD_MINUTES, 1),
         )
-    },
-    StoredSpec {
-        label: |v| {
-            format!(
-                "{} model",
-                word(v, TermId::Reviewer, Say::many_case(WordCase::Title))
-            )
-        },
-        note: |v| {
-            format!(
-                "Empty uses the {}'s model. {} {} on another model is restarted on this one.",
-                word(v, TermId::Workspace, Say::ONE),
-                a_word(v, TermId::Idle, true),
-                word(v, TermId::Reviewer, Say::ONE)
-            )
-        },
-        ..plain(POOL_MODEL, Section::Roles, text(""))
-    },
-    StoredSpec {
-        label: |v| {
-            format!(
-                "{} model",
-                word(v, TermId::Orchestrator, Say::case(WordCase::Title))
-            )
-        },
-        note: |v| {
-            format!(
-                "Empty uses the {}'s model. The {} on another model is restarted on this one.",
-                word(v, TermId::Workspace, Say::ONE),
-                word(v, TermId::Orchestrator, Say::ONE)
-            )
-        },
-        ..plain(ORCHESTRATOR_MODEL, Section::Roles, text(""))
-    },
-    StoredSpec {
-        label: |v| {
-            format!(
-                "{} model",
-                word(v, TermId::Sweeper, Say::case(WordCase::Title))
-            )
-        },
-        note: |v| {
-            format!(
-                "The {} goes through Keep in mind on this model: keep it cheap, its checks are short. Empty uses the default, Claude Haiku 5.5. The {} on another model is restarted on this one between runs.",
-                word(v, TermId::Sweeper, Say::ONE),
-                word(v, TermId::Sweeper, Say::ONE)
-            )
-        },
-        ..plain(SWEEPER_MODEL, Section::Roles, text(SWEEPER_MODEL_DEFAULT))
     },
     StoredSpec {
         label: |_| "Model that orders build and test commands".to_owned(),
@@ -1380,7 +1342,7 @@ fn stored_control(spec: &StoredSpec) -> Control {
                 enforce: None,
             };
         }
-        POOL_MODEL | ORCHESTRATOR_MODEL | SWEEPER_MODEL | FOOTPRINT_MODEL | TITLES_MODEL => {
+        FOOTPRINT_MODEL | TITLES_MODEL => {
             return Control::Model {
                 off: None,
                 enforce: None,

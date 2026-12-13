@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use overlord_core::Error;
 use overlord_core::exec::Exec;
-use overlord_core::placement::SpawnRequest;
+use overlord_core::placement::PlacementInputs;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use utoipa::ToSchema;
@@ -16,14 +16,14 @@ use super::Swarm;
 use super::launch::{Starting, launch_for, start_session};
 use super::names::pick_name;
 use super::panes::{close_home, kebab};
-use super::placement::place_ticket_session;
+use super::placement::{node_states, place_ticket_session};
 use super::repo::{clone_of, workspace_cwd};
-use super::spawn::{LaunchOptions, LaunchProfile, Named, name_and_launch, spawnable};
+use super::spawn::{LaunchOptions, LaunchProfile, Named, NodePlace, name_and_launch, spawnable};
 use crate::profile::Profile;
 use crate::session_host::Home;
 use crate::store::sessions::{
     ListOptions, NewSession, add_session, list_sessions, main_session, refuse_retiring_main,
-    retire_worker, session_load,
+    retire_worker, session_load, set_session_node,
 };
 use crate::store::workspaces::{
     Workspace, WorkspaceFields, check_name, init_workspace, list_workspaces, workspace_label,
@@ -59,24 +59,53 @@ pub struct Spawned {
     pub name: String,
     pub pane: String,
     pub home: String,
+    /// The node it runs on, by name; null on the central.
+    #[schema(required = true)]
+    pub node: Option<String>,
+}
+
+/// What placement reads for a ticket's session.
+#[derive(Debug, Clone, Copy)]
+pub struct TicketPlacing<'a> {
+    /// What the ticket asks.
+    pub inputs: &'a PlacementInputs,
+    /// Its directory when it runs on a node, relative to the node's home (`worktrees/<slug>`).
+    pub replica: &'a str,
 }
 
 /// Name one worker session, open its home, write its brief, record it, start the agent on it. The model is
-/// `model` when given, else the workspace's own: a session never inherits the agent's configured default.
+/// `model` when given, else the role's (`role_models::launch_model`): a session never inherits the agent's configured
+/// default.
 pub async fn spawn_session(s: &Swarm, key: &str, model: Option<&str>) -> Result<Spawned, Error> {
-    spawn_ticket_session(s, key, model, Profile::Worker).await
+    spawn_ticket_session(s, key, model, Profile::Worker, None).await
 }
 
-/// [`spawn_session`] for a ticket session of `profile` (the worker or the documentalist).
+/// [`spawn_session`] for a ticket session of `profile` (the worker or the documentalist), placed first: on the central,
+/// or on the node placement picks from what `ticket` asks, among the enrolled nodes. A session with no ticket asks
+/// nothing, so it runs on the central.
 pub async fn spawn_ticket_session(
     s: &Swarm,
     key: &str,
     model: Option<&str>,
     profile: Profile,
+    ticket: Option<TicketPlacing<'_>>,
 ) -> Result<Spawned, Error> {
-    let workspace = spawnable(s, key)?;
-    // No node registry yet (plan T2): no node, no replica, and a ticket that names no target, estimate or tool.
-    place_ticket_session(&s.db(), key, &SpawnRequest::default(), &[], &[])?;
+    let workspace = spawnable(s, key, profile)?;
+    // No node holds a replica yet (plan T8): replica locality has nothing to match.
+    let on_node = match ticket {
+        None => None,
+        Some(t) => {
+            let db = s.db();
+            let nodes = node_states(&db, &s.host.nodes())?;
+            place_ticket_session(&db, key, &t.inputs.request(None), &nodes, &[])?.map(|node| {
+                NodePlace {
+                    node,
+                    replica: t.replica.to_owned(),
+                }
+            })
+        }
+    };
+    let node = on_node.as_ref().map(|on| on.node.clone());
     let chosen = model.map_or_else(|| workspace.model.clone(), str::to_owned);
     let Named { name, launched } = name_and_launch(
         s,
@@ -89,10 +118,12 @@ pub async fn spawn_ticket_session(
             model: Some(chosen.clone()),
             cwd: None,
             workspace: Some(workspace.workspace.clone()),
+            node: on_node,
         },
         |name, home, brief| {
+            let db = s.db();
             add_session(
-                &s.db(),
+                &db,
                 key,
                 NewSession {
                     name,
@@ -104,20 +135,26 @@ pub async fn spawn_ticket_session(
                     ..NewSession::default()
                 },
                 s.now(),
-            )
+            )?;
+            match &node {
+                Some(node) => set_session_node(&db, key, name, node),
+                None => Ok(()),
+            }
         },
     )
     .await?;
     tracing::info!(
-        "spawned {name} in {} ({}) for {key}",
+        "spawned {name} in {} ({}) on {} for {key}",
         launched.home.pane,
-        launched.home.home
+        launched.home.home,
+        node.as_deref().unwrap_or("the central")
     );
     Ok(Spawned {
         brief: launched.brief,
         name,
         pane: launched.home.pane,
         home: launched.home.home,
+        node,
     })
 }
 

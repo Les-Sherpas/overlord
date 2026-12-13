@@ -297,76 +297,22 @@ fn config_get_names_for_each_editable_row_the_verb_that_sets_it_with_the_value_i
             [KEY],
         )
         .unwrap();
-    ws.db
-        .conn()
-        .execute(
-            "UPDATE workspaces SET model='anthropic/claude-opus-5.5:high' WHERE key=?",
-            [KEY],
-        )
-        .unwrap();
     assert_eq!(
         ws.row("workspace.name").set.unwrap(),
         words(&["rename", "--project", KEY, "--name", VALUE])
     );
-    assert_eq!(
-        ws.row("workspace.model").set.unwrap(),
-        words(&[
-            "config",
-            "set",
-            "--project",
-            KEY,
-            "--id",
-            "workspace.model",
-            "--value",
-            VALUE
-        ])
+    // A role's model is the Roles API's, and a live session's its own: neither is a settings row.
+    assert!(
+        ws.rows()
+            .iter()
+            .all(|r| r.id != "workspace.model" && !r.id.starts_with("model.session."))
     );
-    let ann = ws.row("model.session.Ann");
-    assert_eq!(
-        ann.set.unwrap(),
-        words(&[
-            "session",
-            "set-model",
-            "--project",
-            KEY,
-            "--name",
-            "Ann",
-            "--model",
-            VALUE
-        ])
-    );
-    assert_eq!(ann.value.as_deref(), Some("anthropic/claude-opus-5.5:med"));
-    // Bob has no model of his own: the row shows what he inherits, and says so; unset gives the inherited one back.
-    let bob = ws.row("model.session.Bob");
-    assert_eq!(bob.source, "sessions.model (unset: workspace default)");
-    assert_eq!(bob.value.as_deref(), Some("anthropic/claude-opus-5.5:high"));
-    assert_eq!(
-        bob.default.as_deref(),
-        Some("anthropic/claude-opus-5.5:high")
-    );
-    assert_eq!(
-        bob.unset.unwrap(),
-        words(&[
-            "session",
-            "set-model",
-            "--project",
-            KEY,
-            "--name",
-            "Bob",
-            "--model",
-            ""
-        ])
-    );
-    // The main session has no row of her own: the workspace model is hers.
-    assert!(ws.rows().iter().all(|r| r.id != "model.session.Lead"));
 }
 
 #[test]
 fn it_flags_what_applies_live_and_what_waits_for_a_restart() {
     let ws = Ws::new();
-    assert_eq!(ws.row("workspace.model").applies, Applies::Restart);
     assert_eq!(ws.row("workspace.name").applies, Applies::Live);
-    assert_eq!(ws.row("model.session.Ann").applies, Applies::Live);
     let consumers = ws.row("capacity.job-consumers");
     assert_eq!(consumers.applies, Applies::Restart);
     assert_eq!(
@@ -393,14 +339,8 @@ fn the_chats_internal_notices_stay_hidden_until_set_on() {
 }
 
 #[test]
-fn config_set_writes_workspace_model_and_sends_any_other_id_to_its_own_verb() {
+fn config_set_sends_an_id_with_its_own_verb_to_it_and_refuses_one_it_does_not_list() {
     let ws = Ws::new();
-    let row = ws.set("workspace.model", " openrouter/x/y:max ").unwrap();
-    assert_eq!(row.value.as_deref(), Some("openrouter/x/y:max"));
-    assert_eq!(
-        ws.row("model.session.Bob").value.as_deref(),
-        Some("openrouter/x/y:max")
-    );
     assert_eq!(
         ws.set("workspace.name", "x").unwrap_err().message(),
         format!("workspace.name has its own verb: overlord rename --project {KEY} --name x")
@@ -409,11 +349,9 @@ fn config_set_writes_workspace_model_and_sends_any_other_id_to_its_own_verb() {
         ws.set("nope", "3").unwrap_err().message(),
         "no setting 'nope': overlord config get lists them"
     );
-    assert!(
-        ws.set("workspace.model", "  ")
-            .unwrap_err()
-            .message()
-            .contains("needs a model")
+    assert_eq!(
+        ws.set("workspace.model", "p/m").unwrap_err().message(),
+        "no setting 'workspace.model': overlord config get lists them"
     );
 }
 
@@ -437,22 +375,9 @@ fn a_row_with_its_own_verb_runs_it_when_the_writer_holds_one() {
         ..Writer::default()
     };
     set_setting(&ws.db, ws.env(), KEY, "workspace.name", "Vale", T0, &writer).unwrap();
-    unset_setting(&ws.db, ws.env(), KEY, "model.session.Ann", T0, &writer).unwrap();
     assert_eq!(
         *own.0.lock().unwrap(),
-        [
-            words(&["rename", "--project", KEY, "--name", "Vale"]),
-            words(&[
-                "session",
-                "set-model",
-                "--project",
-                KEY,
-                "--name",
-                "Ann",
-                "--model",
-                ""
-            ]),
-        ]
+        [words(&["rename", "--project", KEY, "--name", "Vale"])]
     );
 }
 
@@ -532,7 +457,10 @@ fn a_vocabulary_override_wins_over_the_default_words_and_empty_goes_back() {
         ),
         ("tasks".to_owned(), "main session".to_owned())
     );
-    assert_eq!(ws.row("model.session.Ann").label, "Session Ann");
+    assert_eq!(
+        ws.row("sessions.mcp.worker").label,
+        "MCP servers of the sessions"
+    );
     ws.set("vocab.main-session", "regent|regents").unwrap();
     ws.set("vocab.session", "knight").unwrap();
     let v = vocabulary(&ws.db, KEY).unwrap();
@@ -549,7 +477,10 @@ fn a_vocabulary_override_wins_over_the_default_words_and_empty_goes_back() {
         ("default", Some("task"))
     );
     // Every other row speaks the workspace's words too.
-    assert_eq!(ws.row("model.session.Ann").label, "Knight Ann");
+    assert_eq!(
+        ws.row("sessions.mcp.worker").label,
+        "MCP servers of the knights"
+    );
     ws.set("vocab.main-session", "").unwrap();
     assert_eq!(
         word(
@@ -588,7 +519,7 @@ fn editable_ws() -> Ws {
     ws.db
         .conn()
         .execute(
-            "UPDATE workspaces SET model='anthropic/claude-opus-5.5:high' WHERE key=?",
+            "INSERT INTO role_models (workspace, role, model, effort, set_ts) VALUES (?, 'lead', 'anthropic/claude-opus-5.5', 'high', 0)",
             [KEY],
         )
         .unwrap();
@@ -827,19 +758,13 @@ fn config_unset_gives_every_family_its_default_back() {
 }
 
 #[test]
-fn config_unset_refuses_a_row_with_no_default_and_sends_a_model_row_to_its_own_verb() {
+fn config_unset_refuses_a_row_with_no_default() {
     let ws = editable_ws();
     assert!(
         ws.unset("workspace.name")
             .unwrap_err()
             .message()
             .contains("has no default")
-    );
-    assert!(
-        ws.unset("model.session.Ann")
-            .unwrap_err()
-            .message()
-            .contains("resets through its own verb")
     );
 }
 
@@ -925,10 +850,6 @@ fn stored_settings_read_their_default_until_set_then_the_stored_value_and_the_pa
     );
     assert!(ws.rows().iter().all(|r| r.id != "capacity.running"));
     assert_eq!(ws.row("capacity.scale-in").default.as_deref(), Some("30"));
-    assert_eq!(
-        ws.row("reviewers.model").source,
-        "settings table (unset: none)"
-    );
 }
 
 #[test]
@@ -951,16 +872,10 @@ fn stored_settings_refuse_anything_but_a_whole_number_at_or_above_their_floor_an
 }
 
 #[test]
-fn roles_hold_each_role_model_models_the_others_and_sessions_the_name_and_the_reviewer_pool() {
+fn roles_hold_each_role_s_access_models_the_one_shot_models_and_sessions_the_name_and_the_reviewer_pool()
+ {
     let ws = Ws::new();
-    for id in [
-        "workspace.model",
-        "reviewers.model",
-        "orchestrator.model",
-        "sweeper.model",
-        "sessions.mcp.worker",
-        "sessions.skills.lead",
-    ] {
+    for id in ["sessions.mcp.worker", "sessions.skills.lead"] {
         assert_eq!((id, ws.row(id).section), (id, Section::Roles));
     }
     for id in [
@@ -1176,6 +1091,28 @@ fn node_placement_rows_sit_under_capacity_at_one_hour_and_five_gib() {
 }
 
 #[test]
+fn the_replica_generated_list_sits_under_capacity_refuses_an_unusable_list_and_keeps_an_empty_one()
+{
+    let ws = Ws::new();
+    let id = crate::node::replica::GENERATED_SETTING;
+    let row = ws.row(id);
+    assert_eq!(row.section, Section::Capacity);
+    assert_eq!(
+        row.default.as_deref(),
+        Some(crate::node::replica::GENERATED_DEFAULT)
+    );
+    assert!(ws.set(id, r#"[{"glob":"x/","kind":"secrets"}]"#).is_err());
+    assert!(ws.set(id, "target/").is_err());
+    let list = r#"[{"glob":"target/","kind":"build_output"}]"#;
+    assert_eq!(ws.set(id, list).unwrap().value.as_deref(), Some(list));
+    assert_eq!(
+        ws.set(id, "").unwrap().value.as_deref(),
+        Some(""),
+        "empty is a list of its own: every file travels"
+    );
+}
+
+#[test]
 fn the_admin_merge_window_shows_only_beside_the_level_that_uses_it() {
     let ws = Ws::new();
     let window = ws.row("merge.admin.window-minutes");
@@ -1292,10 +1229,7 @@ fn the_rows_come_in_slot_order_and_a_registered_slot_takes_its_place_with_its_wr
             .unwrap_or_else(|| panic!("no {id}"))
     };
     let order = [
-        "workspace.model",
-        "reviewers.model",
-        "model.session.Ann",
-        "model.session.Bob",
+        "sessions.mcp.lead",
         "model.fallback",
         "anthropic429.mimic",
         "anthropic429.cooldown_minutes",

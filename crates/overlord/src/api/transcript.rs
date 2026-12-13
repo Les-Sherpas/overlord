@@ -1079,7 +1079,7 @@ mod tests {
         }
     }
 
-    fn write_call(path: &str, content: Value) -> Vec<serde_json::Value> {
+    fn write_call(path: &str, content: &Value) -> Vec<serde_json::Value> {
         let m = json!({
             "role": "assistant",
             "content": [{
@@ -1100,7 +1100,7 @@ mod tests {
     /// recipient ride on the entry as typed fields.
     #[test]
     fn a_write_to_an_agent_carries_its_words_and_recipient() {
-        let entries = write_call("agent://4242", json!("Done: the login redirect is fixed."));
+        let entries = write_call("agent://4242", &json!("Done: the login redirect is fixed."));
         assert_eq!(entries[0]["text"], "write: agent://4242");
         assert_eq!(
             entries[0]["sent"],
@@ -1117,7 +1117,7 @@ mod tests {
             ("agent://4242", json!("  \n")),
             ("agent://4242", json!(null)),
         ] {
-            let entries = write_call(path, content);
+            let entries = write_call(path, &content);
             assert_eq!(entries[0].get("sent"), None, "{path}");
         }
     }

@@ -426,6 +426,50 @@ async fn a_start_hands_the_session_a_token_that_replaces_its_earlier_one() {
 }
 
 #[tokio::test]
+async fn restore_never_starts_a_node_s_session_here_and_its_token_keeps_proving_it() {
+    let f = Fixture::new(|db| {
+        crate::store::sessions::add_node_session(
+            db,
+            KEY,
+            "Remote",
+            "laptop-work-fpwffdbk",
+            None,
+            T0,
+        )
+        .unwrap();
+    });
+    f.rpc.lock().unwrap().child("Lead");
+    let held = mint_session_token(&f.swarm.db(), KEY, "Remote", 1.0).unwrap();
+    let out = restore(&f.swarm, Duration::ZERO).await.unwrap();
+    assert!(
+        out.workspaces[0].sessions.as_ref().unwrap().is_empty(),
+        "{:?}",
+        out.workspaces[0].sessions
+    );
+    let e = restore_one(&f.swarm, KEY, "Remote").await.unwrap_err();
+    assert!(
+        e.message().starts_with(
+            "Remote runs on node laptop-work-fpwffdbk: it is not brought back on this machine"
+        ),
+        "{}",
+        e.message()
+    );
+    let calls = f.rpc.lock().unwrap().calls.clone();
+    assert!(
+        !calls.iter().any(|c| c.ends_with("Remote")),
+        "no home or start of Remote on this machine: {calls:?}"
+    );
+    assert_eq!(
+        token_owner(&f.swarm.db(), &held).unwrap(),
+        Some(TokenOwner::Session {
+            workspace: KEY.to_owned(),
+            session: "Remote".to_owned()
+        }),
+        "the node's child keeps its token"
+    );
+}
+
+#[tokio::test]
 async fn restore_starts_a_session_on_its_session_file_else_fresh_on_its_prompt_file() {
     let f = Fixture::new(|db| {
         session(db, "Ann", Some("Ann"));

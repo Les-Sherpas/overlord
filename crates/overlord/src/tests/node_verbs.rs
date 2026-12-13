@@ -7,6 +7,7 @@ use overlord_testkit::World;
 use serde_json::{Value, json};
 
 use crate::rpc::fake::{FakeHost, FakeRpc};
+use crate::store::sessions::{add_node_session, node_sessions};
 use crate::tests::verb_support;
 
 const KEY: &str = "/test/workspace";
@@ -66,10 +67,7 @@ impl Suite {
 #[test]
 fn the_main_session_enrolls_lists_and_revokes_a_node() {
     let s = Suite::new();
-    let (code, issued) = s.as_session(
-        "Lead",
-        &["node", "enroll", LAPTOP, "--mimic-instance", "laptop-01"],
-    );
+    let (code, issued) = s.as_session("Lead", &["node", "enroll", LAPTOP]);
     assert_eq!(code, 0, "{issued}");
     assert_eq!(issued["node"], json!(LAPTOP));
     assert!(
@@ -81,12 +79,17 @@ fn the_main_session_enrolls_lists_and_revokes_a_node() {
     assert_eq!(code, 0, "{nodes}");
     assert_eq!(nodes[0]["name"], json!(LAPTOP));
     assert_eq!(nodes[0]["state"], json!("pending"));
-    assert_eq!(nodes[0]["mimic_instance"], json!("laptop-01"));
+    assert_eq!(
+        nodes[0]["mimic_instance"],
+        json!(null),
+        "a pending node has no hub instance yet"
+    );
     assert_eq!(nodes[0]["code_expires_ts"], issued["expires_ts"]);
 
     let (code, revoked) = s.as_session("", &["node", "revoke", LAPTOP]);
     assert_eq!(code, 0, "{revoked}");
     assert_eq!(revoked["id"], nodes[0]["id"]);
+    assert_eq!(revoked["mimic_instance"], json!(null), "{revoked}");
     let (_, nodes) = s.as_session("", &["node", "list"]);
     assert_eq!(nodes[0]["state"], json!("revoked"));
 }
@@ -116,22 +119,62 @@ fn a_session_host_that_knows_no_node_refuses_every_node_session_verb_and_lists_n
     assert_eq!(nodes[0]["load"], json!(null));
     let (code, sessions) = s.as_session("Lead", &["node", "sessions"]);
     assert_eq!((code, sessions), (0, json!([])));
-    let (code, refused) = s.as_session("Lead", &["node", "spawn", LAPTOP, "Remote"]);
+    // Twice: the first failed start retired the row it recorded, so the name is free again.
+    for _ in 0..2 {
+        let (code, refused) = s.as_session("Lead", &["node", "spawn", LAPTOP, "Remote"]);
+        assert_ne!(code, 0);
+        assert!(
+            refused
+                .to_string()
+                .contains("runs sessions on this machine only"),
+            "{refused}"
+        );
+    }
+    let (code, refused) = s.as_session("Lead", &["node", "spawn", LAPTOP, "Ann"]);
     assert_ne!(code, 0);
     assert!(
         refused
             .to_string()
-            .contains("runs sessions on this machine only"),
+            .contains("Ann is already a live session of /test/workspace"),
         "{refused}"
     );
-    for args in [
-        &["node", "send", "Ann", "hi"][..],
-        &["node", "stop", "Ann"][..],
-    ] {
-        let (code, refused) = s.as_session("Lead", args);
-        assert_ne!(code, 0, "{args:?}");
-        assert!(refused.to_string().contains("runs on no node"), "{refused}");
-    }
+    let (code, refused) = s.as_session("Lead", &["node", "send", "Ann", "hi"]);
+    assert_ne!(code, 0);
+    assert!(refused.to_string().contains("runs on no node"), "{refused}");
+    let (code, refused) = s.as_session("Lead", &["node", "stop", "Ann"]);
+    assert_ne!(code, 0);
+    assert!(
+        refused
+            .to_string()
+            .contains("Ann is no node session of /test/workspace"),
+        "{refused}"
+    );
     let (code, refused) = s.as_session("Ann", &["node", "sessions"]);
     assert_ne!(code, 0, "{refused}");
+}
+
+#[test]
+fn node_stop_ends_only_a_node_session_of_the_caller_s_workspace() {
+    let s = Suite::new();
+    assert_eq!(
+        s.as_session("", &["init", "--project", "/test/b", "--main", "Bea"])
+            .0,
+        0
+    );
+    let db =
+        overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env).unwrap();
+    add_node_session(&db, "/test/b", "Remote", LAPTOP, None, 1.0).unwrap();
+    let (code, refused) = s.as_session("Lead", &["node", "stop", "Remote"]);
+    assert_ne!(code, 0);
+    assert!(
+        refused
+            .to_string()
+            .contains("Remote is no node session of /test/workspace"),
+        "{refused}"
+    );
+    assert_eq!(
+        node_sessions(&db, "/test/b").unwrap().len(),
+        1,
+        "the other workspace's node session stays live"
+    );
 }

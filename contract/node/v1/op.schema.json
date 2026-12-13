@@ -28,12 +28,18 @@
       "description": "What `op` does.",
       "oneOf": [
         {
-          "description": "Snapshot the replica at its quiet point; the node answers with its manifest as an `artifact`.",
+          "description": "Snapshot the replica at its quiet point; the node answers with its [`replica::Manifest`] as an `artifact`.\n`generated` is the central's `nodes.replica.generated`: what of the replica stays behind.",
           "type": "object",
           "properties": {
             "kind": {
               "type": "string",
               "const": "snapshot"
+            },
+            "generated": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GeneratedEntry"
+              }
             }
           },
           "required": [
@@ -78,7 +84,7 @@
           ]
         },
         {
-          "description": "Run `command`, approved by the `approve` of `request`; the node runs it only when its SHA-256 is the approved\none (`approval_mismatch` otherwise).",
+          "description": "Run `command`, approved by the `approve` of `request`; the node runs it only when its SHA-256 is the approved\none (`approval_mismatch` otherwise). A `sudo` in it asks for the password in the node's own dialog; the user\ncancelling it is answered with `prompt_cancelled`.",
           "type": "object",
           "properties": {
             "kind": {
@@ -98,6 +104,33 @@
             "command"
           ]
         }
+      ]
+    },
+    "GeneratedEntry": {
+      "description": "One entry of `nodes.replica.generated`: a path matching `glob` that git ignores is generated, and stays behind.",
+      "type": "object",
+      "properties": {
+        "glob": {
+          "description": "gitignore-like: `*` and `?` match within one name; a trailing `/` matches a directory only; a glob with no\nother `/` matches a name at any depth, one with an inner `/` the path from the replica's root.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/GeneratedKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "glob",
+        "kind"
+      ]
+    },
+    "GeneratedKind": {
+      "description": "What a generated path is; every kind stays behind alike, and is rebuilt on the target.",
+      "type": "string",
+      "enum": [
+        "build_output",
+        "dependencies",
+        "cache"
       ]
     },
     "Sha256": {

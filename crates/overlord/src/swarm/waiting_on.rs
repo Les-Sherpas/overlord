@@ -181,8 +181,12 @@ fn rows(db: &Db, key: &str) -> Result<HashMap<String, Row>, Error> {
     Ok(rows)
 }
 
-/// `merged:https://github.com/o/r/pull/7` reads `o/r#7 to merge`; `live:<sha>` reads `abc1234 to go live`.
+/// `merged:https://github.com/o/r/pull/7` reads `o/r#7 to merge`; `live:<sha>` reads `abc1234 to go live`;
+/// `node:laptop` reads `node laptop to come back`.
 fn wait_words(kind: &str, target: &str) -> String {
+    if kind == crate::node::offline::WAIT_KIND {
+        return format!("node {target} to come back");
+    }
     let what = target
         .strip_prefix("https://github.com/")
         .and_then(|rest| {
@@ -971,6 +975,27 @@ mod tests {
             )
             .unwrap();
         assert_eq!(of(&db, "t").kind, WaitingKind::Unknown);
+    }
+
+    #[test]
+    fn a_wait_on_a_node_reads_as_the_node_coming_back() {
+        let db = fresh();
+        ticket(&db, "t", "A", Some("Ann"), 0.0);
+        db.conn()
+            .execute(
+                "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts)
+                 VALUES (?, 't', 'Ann', 'node', 'laptop-work-fpwffdbk', ?)",
+                params![KEY, T0],
+            )
+            .unwrap();
+        let w = of(&db, "t");
+        assert_eq!(
+            (w.kind, w.text.as_str()),
+            (
+                WaitingKind::Wait,
+                "Waiting for node laptop-work-fpwffdbk to come back"
+            )
+        );
     }
 
     #[test]

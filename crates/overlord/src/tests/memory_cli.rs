@@ -428,6 +428,7 @@ mod hooks {
                 branch: None,
                 created: None,
                 closed: None,
+                placement: None,
             },
             by: "the user".to_owned(),
             why: String::new(),

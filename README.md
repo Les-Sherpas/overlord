@@ -635,7 +635,10 @@ no open ticket, and the close retires the session (`src/swarm/retire_on_close.rs
 and the reviewers are never retired by it. A ticket has one of two session profiles, picked at dispatch (`overlord dispatch --profile worker|documentalist`, `worker` by default). The `worker` delivers: a worktree and branch, commits, a pull request, a merge slot, a review, a merge. The `documentalist` produces reports, documents, lavish artifacts, research and audits and iterates on them with the user: it runs in a scratch directory under the session's state, reads repositories in place, and its ticket has no worktree, branch or pull request. Its tool set holds no merge verb, its prompt (`documentalist`) puts finding the truth before pleasing the user and tells it to use the `research` and `cite-or-refuse` skills (the Lead and the documentalist load them by default; `sessions.skills.<profile>` denies them to the worker, reviewer, orchestrator and sweeper, and `refine-document`'s pass 2 runs without `cite-or-refuse` for a worker), and the guard refuses `git commit`, `git push`, `git add` outside a scratch area, `gh pr` writes and `gh api` writes with the reason and what to do instead. It is not nudged toward a pull request, and its ticket closes by `subject close` or once its session was idle `tickets.documentalist_close_after_idle` minutes (default 240; `src/swarm/self_close.rs`). To turn its work into a change, the main session dispatches a `worker` ticket with `--follows` naming it. A ticket is never queued behind another, and a follow-up is a new ticket:
 `--follows <slug>` puts the earlier ticket's last watcher summary, notes, pull request and session file path in the
 new session's first prompt (`src/swarm/handoff.rs`). A session's notes (`overlord subject note`) are the ticket's
-record (`overlord subject show`), sent to nobody. `overlord session
+record (`overlord subject show`), sent to nobody. Each role (main session, worker, documentalist, reviewer,
+orchestrator, sweeper) has a model and an effort level (Settings → Roles → Model, `PUT /api/roles/{role}/model`, the
+`role_models` table; either unset follows the main session's): a new session of the role starts on them, passed to omp
+as `--model provider/id:effort`, and a live session keeps its own (`src/role_models.rs`). `overlord session
 set-model` relaunches any session, the reviewers and the orchestrator included, on another model in place.
 
 **Ticket alerts:** the daemon never writes a ticket. Each minute it reads the ticket branch's pull request from GitHub
@@ -665,8 +668,8 @@ live in Vigie: `overlord dispatch --todo <id>` queues `ticket.opened`, `overlord
 ### The reviewer pool
 
 Every review goes to overlord's reviewers, sessions with profile `reviewer` that only review, so a worker session is
-never interrupted. The daemon keeps `reviewers.pool_size` of them running (default 3, slots `1..N`, on
-`reviewers.model` or the workspace's model): it spawns a missing slot, respawns one whose session is gone two ticks in
+never interrupted. The daemon keeps `reviewers.pool_size` of them running (default 3, slots `1..N`, on the reviewer
+role's model): it spawns a missing slot, respawns one whose session is gone two ticks in
 a row, and retires idle extras.
 
 A merge slot's attached head is a request in `review_requests`, handed in FIFO order to the reviewer idle longest. A

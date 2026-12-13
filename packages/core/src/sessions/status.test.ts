@@ -37,6 +37,7 @@ const facts = (over: Partial<TicketFacts> = {}): TicketFacts => ({
   down: new Set(),
   host: new Map([["w1", "idle"]]),
   incident: new Map(),
+  nodes: new Map(),
   ...over,
 });
 
@@ -207,10 +208,12 @@ describe("what a session's state tap explains", () => {
   });
 
   it("gives the reason of a stop or stall first, else what a task between turns waits on, else nothing", () => {
+    // What overlordd says the task waits on, word for word: the fixture's, wherever the server's wording goes.
+    const annWaits = fixture.table.subjects.find((s) => s.id === "B")?.waiting;
     expect(whyLines(sessionState(CY_DOWN, "Cy"))).toEqual(["Its session ended"]);
     expect(whyLines(sessionState(PANEL, "Ann", { busy: false, running: true }))).toEqual([
-      "Waiting on: unknown",
-      "Overlord can see no reason it waits: no task ahead of it, no question for you, nothing Ann said it waits for, no checks running and no merge in line. Ask Ann where it stands.",
+      annWaits?.text,
+      annWaits?.detail,
     ]);
     expect(whyLines(sessionState(PANEL, "Ann", { busy: true, running: true }))).toEqual([]);
     expect(whyLines(sessionState(PANEL, "Cy"))).toEqual([]);

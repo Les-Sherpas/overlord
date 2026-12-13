@@ -217,8 +217,8 @@ fn a_worker_is_refused_a_main_only_switch_and_a_dropped_role_switch_is_no_settin
 fn set_takes_exactly_one_of_value_and_stdin() {
     let s = Suite::new();
     for args in [
-        &["--id", "workspace.model"][..],
-        &["--id", "workspace.model", "--value", "a/b", "--stdin"][..],
+        &["--id", "footprint.model"][..],
+        &["--id", "footprint.model", "--value", "a/b", "--stdin"][..],
     ] {
         let out = s.run(MAIN, "set", args);
         assert_eq!(out.code, 1);
@@ -396,7 +396,7 @@ fn set_reads_stdin_with_its_one_trailing_newline_dropped() {
         &[],
         Some("anthropic/claude-opus-5.5:med\r\n"),
         "set",
-        &["--id", "workspace.model", "--stdin"],
+        &["--id", "footprint.model", "--stdin"],
     );
     assert_eq!(out.code, 0, "{} {}", out.out, out.err);
     assert_eq!(out.json()["value"], json!("anthropic/claude-opus-5.5:med"));
@@ -414,7 +414,7 @@ fn get_lists_every_kept_setting_and_none_the_reduced_product_dropped() {
         .iter()
         .map(|row| row["id"].as_str().unwrap().to_owned())
         .collect();
-    assert!(ids.iter().any(|id| id == "workspace.model"));
+    assert!(ids.iter().any(|id| id == "workspace.name"));
     assert!(ids.iter().any(|id| id == "capacity.scale-in"));
     assert!(ids.iter().all(|id| !is_dropped_setting(id)), "{ids:?}");
 }

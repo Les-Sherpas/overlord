@@ -2,6 +2,13 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.11.0](https://github.com/Les-Sherpas/overlord/compare/v10.10.0...v10.11.0) (2026-12-13)
+
+
+### Features
+
+* **web:** adapt the Memory page to a phone ([#39](https://github.com/Les-Sherpas/overlord/issues/39)) ([965ae69](https://github.com/Les-Sherpas/overlord/commit/965ae69ea6d6d049051a52c61e54065d8cf52ed7))
+
 ## [10.10.0](https://github.com/Les-Sherpas/overlord/compare/v10.9.0...v10.10.0) (2026-12-13)
 
 

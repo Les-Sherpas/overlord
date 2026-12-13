@@ -4,7 +4,8 @@
 //! A dispatch starts the ticket at once when its session is idle and between tickets. Otherwise the ticket's text waits
 //! in `subjects.pending_brief`, and [`settle_sessions`] (the supervisor's minute pass) starts it once the ticket is its
 //! session's running one and the session is idle. The same pass moves an idle session holding no open ticket back to
-//! its own directory, so a closed ticket's worktree, removed later, never becomes a dead cwd.
+//! its own directory, so a closed ticket's worktree, removed later, never becomes a dead cwd. A session on a node is
+//! never moved: it started in its ticket's replica on that node, and stays there.
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -113,10 +114,11 @@ pub fn is_at(cwd: Option<&str>, dir: &str) -> bool {
 }
 
 /// Whether a prompt error leaves the prompt undelivered, so the start may be tried again: every error but a lost
-/// answer (`no answer within`), after which the session may be running the ticket already. A child that died with the
-/// prompt in flight counts as undelivered: its turn died with it, and the retry rolls a fresh session.
+/// answer ([`Error::Unanswered`], from the local session host or a node), after which the session may be running the
+/// ticket already. A child that died with the prompt in flight counts as undelivered: its turn died with it, and the
+/// retry rolls a fresh session.
 pub fn undelivered(e: &Error) -> bool {
-    !e.message().contains("no answer within")
+    !matches!(e, Error::Unanswered(_))
 }
 
 /// Why [`start_ticket`] failed: before the prompt (nothing sent) or at it.
@@ -127,19 +129,21 @@ pub enum StartError {
 }
 
 /// Start a ticket on the settled session of `pane`: a fresh session (best effort: a vetoing session keeps its own), the
-/// move into `dir`, then `prompt`.
+/// move into `dir` (none for a session on a node, which runs in its replica), then `prompt`.
 pub async fn start_ticket(
     host: &dyn SessionHost,
     pane: &str,
-    dir: &str,
+    dir: Option<&str>,
     prompt: &str,
 ) -> Result<(), StartError> {
     if let Err(e) = host.fresh_session(pane).await {
         tracing::info!("start: {pane}: fresh session kept: {}", e.message());
     }
-    host.move_session(pane, dir)
-        .await
-        .map_err(StartError::Unsent)?;
+    if let Some(dir) = dir {
+        host.move_session(pane, dir)
+            .await
+            .map_err(StartError::Unsent)?;
+    }
     host.prompt(pane, prompt).await.map_err(StartError::Prompt)
 }
 
@@ -193,7 +197,7 @@ pub async fn settle_sessions(
             key,
             state,
             name,
-            (pane, status.cwd.as_deref()),
+            (pane, status.cwd.as_deref(), status.node.is_some()),
             now,
         )
         .await
@@ -216,7 +220,7 @@ async fn settle_one(
     key: &str,
     state: &Path,
     name: &str,
-    (pane, cwd): (&str, Option<&str>),
+    (pane, cwd, on_node): (&str, Option<&str>, bool),
     now: f64,
 ) -> Result<Option<String>, Error> {
     let running = {
@@ -239,7 +243,7 @@ async fn settle_one(
     };
     let home = session_dir(name, state)?.to_string_lossy().into_owned();
     let Some((ticket, prompt)) = running else {
-        if is_at(cwd, &home) {
+        if on_node || is_at(cwd, &home) {
             return Ok(None);
         }
         host.move_session(pane, &home).await?;
@@ -259,7 +263,8 @@ async fn settle_one(
             // Cleared first: a crash, or a prompt whose answer is lost, leaves a ticket the idle wake names, never a
             // second start that would drop the first one's session. Re-armed only when nothing was delivered.
             mark_started(&lock(db), key, &ticket.slug, now)?;
-            match start_ticket(host, pane, &dir, &text).await {
+            let dir = (!on_node).then_some(dir.as_str());
+            match start_ticket(host, pane, dir, &text).await {
                 Ok(()) => Ok(Some(did(name, &format!("started {}", ticket.slug)))),
                 Err(StartError::Unsent(e)) => {
                     set_pending(&lock(db), key, &ticket.slug, &text)?;
@@ -273,7 +278,7 @@ async fn settle_one(
                 }
             }
         }
-        (None, Some(worktree)) if !is_at(cwd, &worktree) => {
+        (None, Some(worktree)) if !on_node && !is_at(cwd, &worktree) => {
             host.move_session(pane, &worktree).await?;
             Ok(Some(did(name, &format!("moved back into {}", ticket.slug))))
         }

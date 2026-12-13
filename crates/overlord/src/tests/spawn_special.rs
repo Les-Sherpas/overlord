@@ -42,6 +42,7 @@ use serde_json::{Value, json};
 
 mod orchestrator_keep;
 mod placement_guard;
+mod placement_nodes;
 mod reviewers_pass;
 
 const KEY: &str = "/test/spawn";
@@ -184,6 +185,14 @@ impl SessionHost for Sessions {
     fn fresh_session<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, String> {
         self.inner.fresh_session(pane)
     }
+
+    fn nodes(&self) -> Vec<crate::node::link::LiveNode> {
+        self.inner.nodes()
+    }
+
+    fn place<'a>(&'a self, session: &'a str, node: &'a str, replica: &'a str) -> BoxFuture<'a, ()> {
+        self.inner.place(session, node, replica)
+    }
 }
 
 /// The swarm and its fakes. Fields drop in order: the host before the world's dir that holds its socket.
@@ -197,6 +206,17 @@ struct Fx {
 
 impl Fx {
     fn new() -> Fx {
+        Fx::over(Arc::new(Mutex::new(testdb())), |local| local)
+    }
+
+    /// The fixture on `db`, its sessions hosted by what `backend` makes of the fake host (the production
+    /// `rpc::remote::Routed` over it, for a node).
+    fn over(
+        db: Arc<Mutex<Db>>,
+        backend: impl FnOnce(
+            Arc<dyn crate::rpc::backend::Backend>,
+        ) -> Arc<dyn crate::rpc::backend::Backend>,
+    ) -> Fx {
         let mut world = World::new();
         let root = world.root().canonicalize().unwrap();
         let repo = root.join("repo");
@@ -205,9 +225,8 @@ impl Fx {
         std::fs::create_dir_all(world.state_dir()).unwrap();
         let rpc = Arc::new(Mutex::new(FakeRpc::new()));
         let host = verb_support::host(&world.state_dir(), Arc::new(FakeHost::of(Arc::clone(&rpc))));
-        let db = testdb();
         init_workspace(
-            &db,
+            &db.lock().unwrap(),
             KEY,
             "Lead",
             T,
@@ -220,9 +239,11 @@ impl Fx {
             },
         )
         .unwrap();
-        let db = Arc::new(Mutex::new(db));
         let sessions = Arc::new(Sessions {
-            inner: RpcHost::new(Arc::new(FakeHost::of(Arc::clone(&rpc))), Arc::clone(&db)),
+            inner: RpcHost::new(
+                backend(Arc::new(FakeHost::of(Arc::clone(&rpc)))),
+                Arc::clone(&db),
+            ),
             refuse_start: Mutex::new(None),
             refuse_stop: Mutex::new(None),
             db: Arc::clone(&db),
@@ -356,7 +377,7 @@ async fn opens_a_home_per_slot_on_the_reviewer_brief_and_starts_it_as_the_newest
 const OLD_MODEL: &str = "openrouter/other/old-model";
 
 #[tokio::test]
-async fn a_slot_whose_recorded_pane_still_runs_is_refused_and_one_whose_pane_is_gone_inherits_its_model()
+async fn a_slot_whose_recorded_pane_still_runs_is_refused_and_one_whose_pane_is_gone_starts_on_its_role_s_model()
  {
     let fx = Fx::new();
     let name = spawn_reviewer(&fx.swarm, KEY, "1", Some(OLD_MODEL))
@@ -385,8 +406,8 @@ async fn a_slot_whose_recorded_pane_still_runs_is_refused_and_one_whose_pane_is_
     assert_eq!(row.name, again);
     assert_eq!(
         row.model.as_deref(),
-        Some(OLD_MODEL),
-        "the replaced row's model, not the workspace's {MODEL}"
+        Some(MODEL),
+        "a new session starts on its role's model (the main session's here), not the replaced row's {OLD_MODEL}"
     );
 }
 
@@ -440,7 +461,7 @@ fn started_prompt(fx: &Fx, n: usize) -> String {
 #[tokio::test]
 async fn a_spawned_documentalist_has_no_merge_tools_no_merge_procedure_and_the_truth_first_brief() {
     let fx = Fx::new();
-    let spawned = spawn_ticket_session(&fx.swarm, KEY, None, Profile::Documentalist)
+    let spawned = spawn_ticket_session(&fx.swarm, KEY, None, Profile::Documentalist, None)
         .await
         .unwrap();
     let found = fx.sessions.mcp_at_start.lock().unwrap().clone();
@@ -498,6 +519,7 @@ fn documentalist_dispatch<'a>(slug: &'a str, to: Option<&'a str>) -> Dispatch<'a
         follows: None,
         profile: Profile::Documentalist,
         model: None,
+        placement: &overlord_core::placement::NO_PLACEMENT_INPUTS,
     }
 }
 

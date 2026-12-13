@@ -1431,6 +1431,80 @@ pub struct HostAlertCleared {
     pub cleared: bool,
 }
 
+/// Where a node's machine-change request stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeApprovalState {
+    /// Waiting for the user.
+    Pending,
+    /// The user approved it; the central is sending it to the node.
+    Approving,
+    /// The node took the approval and the run: it runs the command once its digest matches.
+    Approved,
+    /// The user denied it: it never runs.
+    Denied,
+    /// The node refused it (`approval_mismatch`): nothing ran.
+    Refused,
+    /// It ran on the node, and the user cancelled its password prompt there (`prompt_cancelled`): what needed the
+    /// password did not run.
+    Cancelled,
+}
+
+/// A machine change a session on a node asks for: the exact command, run only once the user approves it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct NodeApproval {
+    /// The node's id (`nd_…`).
+    pub node: String,
+    /// The node's name, as it enrolled.
+    pub node_name: String,
+    /// The node's id for the request.
+    pub request: String,
+    /// The session that asks.
+    pub session: String,
+    /// The exact command line.
+    pub command: String,
+    /// SHA-256 of the command line: what an approval names.
+    #[schema(pattern = "^[0-9a-f]{64}$")]
+    pub command_sha256: String,
+    /// SHA-256 of the script the command fetches and runs, when it does.
+    #[schema(required = true, pattern = "^[0-9a-f]{64}$")]
+    pub script_sha256: Option<String>,
+    /// Why, in the session's words.
+    pub why: String,
+    pub requested: String,
+    #[schema(required = true)]
+    pub decided: Option<String>,
+    pub state: NodeApprovalState,
+    /// Its `run` was sent to the node, which may have run it even when the send did not come back taken: it is no
+    /// longer denied, only approved again (a request runs at most once on the node).
+    pub run_sent: bool,
+}
+
+/// Every machine-change request the nodes' sessions made since overlordd started, oldest first.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct NodeApprovals {
+    pub approvals: Vec<NodeApproval>,
+}
+
+/// The user's answer to a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeApprovalDecision {
+    Approve,
+    Deny,
+}
+
+/// The body of `POST /node-approvals/{node}/{request}`: an approval names the digest of the command the user saw.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeApprovalDecisionBody {
+    pub decision: NodeApprovalDecision,
+    /// SHA-256 of the command the card showed; required to approve.
+    #[serde(default)]
+    #[schema(nullable = false, pattern = "^[0-9a-f]{64}$")]
+    pub command_sha256: Option<String>,
+}
+
 /// The queue: the pool, then running processes and the queue in admission order.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ProcessesView {
@@ -2996,6 +3070,52 @@ pub struct RoleV1 {
     /// Why the role's prompt does not render now (a workspace text breaks it); null when it renders
     #[schema(required = true)]
     pub prompt_error: Option<String>,
+    /// The model and effort a new session of the role starts on
+    pub model: RoleModelV1,
+}
+
+/// An omp effort (thinking) level, as omp's `--thinking` names it
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum EffortV1 {
+    Off,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+    Auto,
+}
+
+/// A role's model and effort: what a new session of the role starts on. A live session keeps the model it runs
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleModelV1 {
+    /// A `provider/id`; null: the main session's (for the main session: the model its own session records, else the
+    /// agent's default)
+    #[schema(required = true)]
+    pub model: Option<String>,
+    /// The effort; null: the main session's (for the main session: the one its own session records, else omp's
+    /// default)
+    #[schema(required = true)]
+    pub effort: Option<EffortV1>,
+    /// The `provider/id:effort` selector a new session of the role is started on (omp's `--model`); null: the agent's
+    /// default model
+    #[schema(required = true)]
+    pub starts_on: Option<String>,
+}
+
+/// A role's model and effort as a write sets them; null follows the main session's
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RoleModelBodyV1 {
+    /// A `provider/id` with no `:effort` suffix; null: the main session's
+    #[schema(required = true, min_length = 1)]
+    pub model: Option<String>,
+    /// Null: the main session's
+    #[schema(required = true)]
+    pub effort: Option<EffortV1>,
 }
 
 /// A text overlord writes for a role's sessions: read-only, labelled "generated by Overlord". `fixed` the fixed

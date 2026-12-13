@@ -1,11 +1,22 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "overlord-node/1 enroll reply",
-  "description": "The central's answer to an [`EnrollRequest`] it accepted: the id the node is known by from now on.",
+  "description": "The central's answer to an [`EnrollRequest`] it accepted: the id the node is known by from now on, and where its\nmodel calls go.",
   "type": "object",
   "properties": {
     "node": {
       "$ref": "#/$defs/NodeId"
+    },
+    "mimic": {
+      "description": "The node's own Mimic hub key. Absent from the reply of a central older than nodes' hub keys (a minor addition\nto v1): a node that needs it refuses such a reply.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MimicGrant"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -15,6 +26,24 @@
     "NodeId": {
       "description": "A node, as the central's registry names it (minted at enrollment).",
       "type": "string"
+    },
+    "MimicGrant": {
+      "description": "The server's Mimic hub as this node reaches it, and the hub instance key minted for this node alone at its\nenrollment (decision N6). The node's omp sends every model call there with that key, never to a provider; the key\nstops working when the central revokes the node. Shown once: the central keeps no copy. `Debug` leaves the key out.",
+      "type": "object",
+      "properties": {
+        "url": {
+          "description": "The hub's base URL, without a trailing `/` (`https://mimic.example.ts.net`).",
+          "type": "string"
+        },
+        "key": {
+          "description": "The node's hub instance key.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "key"
+      ]
     }
   }
 }

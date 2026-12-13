@@ -3421,7 +3421,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The reads of the workspace and of the host that changed, as `changed` events naming their topics (`snapshot`, `sessions`, `todos`, `processes`, `usage`, `upgrade`, `preflight`, `mcp-auth`, `skills`, `mimic`, `artifacts`, per plugin `plugin:<id>` and `plugin-files:<id>`, per session `status:<session>` and `titles:<session>`, and per framed open artifact `artifact:<id>`), and a `ping` event every 15 s",
+            "description": "The reads of the workspace and of the host that changed, as `changed` events naming their topics (`snapshot`, `sessions`, `todos`, `processes`, `usage`, `upgrade`, `preflight`, `mcp-auth`, `skills`, `mimic`, `artifacts`, `node-approvals`, per plugin `plugin:<id>` and `plugin-files:<id>`, per session `status:<session>` and `titles:<session>`, and per framed open artifact `artifact:<id>`), and a `ping` event every 15 s",
             "content": {
               "text/event-stream": {
                 "schema": {
@@ -6559,6 +6559,146 @@
             }
           }
         ]
+      }
+    },
+    "/api/node-approvals": {
+      "get": {
+        "tags": [
+          "nodes"
+        ],
+        "responses": {
+          "200": {
+            "description": "Every machine-change request the nodes' sessions made since overlordd started, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeApprovals"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/node-approvals/{node}/{request}": {
+      "post": {
+        "tags": [
+          "nodes"
+        ],
+        "responses": {
+          "200": {
+            "description": "The request as it now stands: an approval was sent to the node, which runs the command once its digest matches; a denial holds whether or not the node is reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeApproval"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the path does not fit, or an approval names no command digest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's token, or a passkey session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such request of that node",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not the user's passkey session (the bearer, a client token), the request is decided already, the digest is not its command's, or its session is no longer on the node",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The node is not connected, or did not take the approval in time: the request stays pending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "node",
+            "in": "path",
+            "description": "The node's id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "request",
+            "in": "path",
+            "description": "The node's id for the request",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeApprovalDecisionBody"
+              }
+            }
+          },
+          "required": true
+        }
       }
     },
     "/api/settings": {
@@ -13887,6 +14027,114 @@
         }
       }
     },
+    "/api/roles/{role}/model": {
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The role's model and effort are saved: new sessions of the role start on them, live ones keep theirs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleModelV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or refused: the model is no `provider/id`, or carries an `:effort` suffix",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Profile"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleModelBodyV1"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/parts": {
       "get": {
         "tags": [
@@ -17433,6 +17681,20 @@
           }
         }
       },
+      "EffortV1": {
+        "type": "string",
+        "description": "An omp effort (thinking) level, as omp's `--thinking` names it",
+        "enum": [
+          "off",
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "auto"
+        ]
+      },
       "EndedPin": {
         "allOf": [
           {
@@ -18458,6 +18720,17 @@
           "pane_gone": {
             "type": "boolean",
             "description": "Whether the host knows no such home."
+          },
+          "node": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SessionNode",
+                "description": "The node it runs on (its badge, whether that node answers, why it is parked, its last `load`); absent for a\nsession this machine runs."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -20445,6 +20718,132 @@
         },
         "additionalProperties": false
       },
+      "NodeApproval": {
+        "type": "object",
+        "description": "A machine change a session on a node asks for: the exact command, run only once the user approves it.",
+        "required": [
+          "node",
+          "node_name",
+          "request",
+          "session",
+          "command",
+          "command_sha256",
+          "script_sha256",
+          "why",
+          "requested",
+          "decided",
+          "state",
+          "run_sent"
+        ],
+        "properties": {
+          "node": {
+            "type": "string",
+            "description": "The node's id (`nd_…`)."
+          },
+          "node_name": {
+            "type": "string",
+            "description": "The node's name, as it enrolled."
+          },
+          "request": {
+            "type": "string",
+            "description": "The node's id for the request."
+          },
+          "session": {
+            "type": "string",
+            "description": "The session that asks."
+          },
+          "command": {
+            "type": "string",
+            "description": "The exact command line."
+          },
+          "command_sha256": {
+            "type": "string",
+            "description": "SHA-256 of the command line: what an approval names.",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "script_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the script the command fetches and runs, when it does.",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "why": {
+            "type": "string",
+            "description": "Why, in the session's words."
+          },
+          "requested": {
+            "type": "string"
+          },
+          "decided": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/NodeApprovalState"
+          },
+          "run_sent": {
+            "type": "boolean",
+            "description": "Its `run` was sent to the node, which may have run it even when the send did not come back taken: it is no\nlonger denied, only approved again (a request runs at most once on the node)."
+          }
+        }
+      },
+      "NodeApprovalDecision": {
+        "type": "string",
+        "description": "The user's answer to a request.",
+        "enum": [
+          "approve",
+          "deny"
+        ]
+      },
+      "NodeApprovalDecisionBody": {
+        "type": "object",
+        "description": "The body of `POST /node-approvals/{node}/{request}`: an approval names the digest of the command the user saw.",
+        "required": [
+          "decision"
+        ],
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/NodeApprovalDecision"
+          },
+          "command_sha256": {
+            "type": "string",
+            "description": "SHA-256 of the command the card showed; required to approve.",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NodeApprovalState": {
+        "type": "string",
+        "description": "Where a node's machine-change request stands.",
+        "enum": [
+          "pending",
+          "approving",
+          "approved",
+          "denied",
+          "refused",
+          "cancelled"
+        ]
+      },
+      "NodeApprovals": {
+        "type": "object",
+        "description": "Every machine-change request the nodes' sessions made since overlordd started, oldest first.",
+        "required": [
+          "approvals"
+        ],
+        "properties": {
+          "approvals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeApproval"
+            }
+          }
+        }
+      },
       "NotJoined": {
         "type": "object",
         "description": "A session that has not joined, with the pane the db records.",
@@ -20647,6 +21046,14 @@
             }
           }
         }
+      },
+      "ParkReason": {
+        "type": "string",
+        "description": "Why a placed session is parked.",
+        "enum": [
+          "silent",
+          "revoked"
+        ]
       },
       "PartChangeV1": {
         "oneOf": [
@@ -21688,6 +22095,48 @@
           "resident",
           "launcher"
         ]
+      },
+      "PlacementInputs": {
+        "type": "object",
+        "description": "What a ticket asks of placement: what `dispatch` takes and the ticket records. Every field empty lets the rules\nplace it, on the central unless a node holds its replica.",
+        "required": [
+          "target",
+          "estimate_minutes",
+          "durable",
+          "needs"
+        ],
+        "properties": {
+          "target": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Target",
+                "description": "Where the user asked it to run; null lets the rules decide."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "estimate_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The planner's estimate of its duration, in minutes; null when none was given."
+          },
+          "durable": {
+            "type": "boolean",
+            "description": "It must not stop with a laptop: it runs on the central unless a node is named."
+          },
+          "needs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tools it needs on its host (`brew`, `xcodebuild`), as nodes report them in `hello`."
+          }
+        }
       },
       "PluginActionOutcome": {
         "oneOf": [
@@ -24532,6 +24981,72 @@
           }
         }
       },
+      "RoleModelBodyV1": {
+        "type": "object",
+        "description": "A role's model and effort as a write sets them; null follows the main session's",
+        "required": [
+          "model",
+          "effort"
+        ],
+        "properties": {
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A `provider/id` with no `:effort` suffix; null: the main session's",
+            "minLength": 1
+          },
+          "effort": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EffortV1",
+                "description": "Null: the main session's"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "RoleModelV1": {
+        "type": "object",
+        "description": "A role's model and effort: what a new session of the role starts on. A live session keeps the model it runs",
+        "required": [
+          "model",
+          "effort",
+          "startsOn"
+        ],
+        "properties": {
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A `provider/id`; null: the main session's (for the main session: the model its own session records, else the\nagent's default)"
+          },
+          "effort": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EffortV1",
+                "description": "The effort; null: the main session's (for the main session: the one its own session records, else omp's\ndefault)"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "startsOn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `provider/id:effort` selector a new session of the role is started on (omp's `--model`); null: the agent's\ndefault model"
+          }
+        }
+      },
       "RoleReachV1": {
         "type": "object",
         "description": "How a role's prompt changes",
@@ -24566,7 +25081,8 @@
           "revision",
           "liveSessions",
           "generated",
-          "promptError"
+          "promptError",
+          "model"
         ],
         "properties": {
           "role": {
@@ -24617,6 +25133,10 @@
               "null"
             ],
             "description": "Why the role's prompt does not render now (a workspace text breaks it); null when it renders"
+          },
+          "model": {
+            "$ref": "#/components/schemas/RoleModelV1",
+            "description": "The model and effort a new session of the role starts on"
           }
         }
       },
@@ -25484,6 +26004,60 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "SessionNode": {
+        "type": "object",
+        "description": "The node a session runs on, as the central last heard from it: its badge, whether it answers, why its session is\nparked, and its last `load`. A session this machine runs has none.",
+        "required": [
+          "name",
+          "online",
+          "parked",
+          "parked_since",
+          "load_at",
+          "load_average"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The node's name (`laptop-work-fpwffdbk`): the session's node badge."
+          },
+          "online": {
+            "type": "boolean",
+            "description": "Connected, with a `load` within 45 s (`node::link::LOAD_STALE`)."
+          },
+          "parked": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ParkReason",
+                "description": "Why the session is parked: its node went silent (it resumes once the node is back) or was revoked (it never\nresumes); null while it is not parked."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parked_since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the session was parked (ISO 8601); null while it is not."
+          },
+          "load_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the node's last `load` came (ISO 8601); null before its first since the central started."
+          },
+          "load_average": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "The one-minute load average that `load` reported."
           }
         }
       },
@@ -27271,7 +27845,8 @@
           "brief",
           "name",
           "pane",
-          "home"
+          "home",
+          "node"
         ],
         "properties": {
           "brief": {
@@ -27285,6 +27860,13 @@
           },
           "home": {
             "type": "string"
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The node it runs on, by name; null on the central."
           }
         }
       },
@@ -27850,6 +28432,31 @@
         ],
         "description": "A ticket as `table --json` prints it: its row, then its open alerts, only when it has some, as TS's `tableJson` grew\nthem, and its pull requests (`links`)."
       },
+      "Target": {
+        "oneOf": [
+          {
+            "type": "string",
+            "description": "The central's own host, on the central's omp.",
+            "enum": [
+              "central"
+            ]
+          },
+          {
+            "type": "object",
+            "description": "The enrolled node of this name (`laptop`).",
+            "required": [
+              "node"
+            ],
+            "properties": {
+              "node": {
+                "type": "string",
+                "description": "The enrolled node of this name (`laptop`)."
+              }
+            }
+          }
+        ],
+        "description": "Where the user asked the work to run. JSON: `\"central\"`, or `{\"node\": \"laptop\"}`."
+      },
       "TaskLink": {
         "type": "object",
         "description": "One link of a task.",
@@ -28199,6 +28806,17 @@
               "null"
             ],
             "description": "When it was closed; null while open."
+          },
+          "placement": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlacementInputs",
+                "description": "What it asked of placement at its dispatch: where its session runs (`dispatch --on`, `--estimate-minutes`,\n`--durable`, `--needs`). Absent when it asked nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

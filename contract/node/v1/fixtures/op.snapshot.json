@@ -8,7 +8,21 @@
     "replica": "worktrees/brew",
     "epoch": 3,
     "op": {
-      "kind": "snapshot"
+      "kind": "snapshot",
+      "generated": [
+        {
+          "glob": "target/",
+          "kind": "build_output"
+        },
+        {
+          "glob": "node_modules/",
+          "kind": "dependencies"
+        },
+        {
+          "glob": "__pycache__/",
+          "kind": "cache"
+        }
+      ]
     }
   }
 }

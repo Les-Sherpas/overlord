@@ -1,9 +1,10 @@
 import type { Settings } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
+import { useRoles } from "@overlord/api/prompts/roles";
 import { settingsQuery } from "@overlord/api/settings/query";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { MAIN_MODEL, rowsVocab } from "./rows";
+import { rowsVocab } from "./rows";
 import { searchSettings } from "./search";
 import {
   CHANGED,
@@ -128,17 +129,13 @@ function useSettingsSearch({
 }
 
 /**
- * The main session's model and the workspace's words, for a model row that inherits the main session's to name it in
- * them.
+ * The main session's model (what a new main session starts on, `GET /api/roles`) and the workspace's words, for a
+ * model row that inherits the main session's to name it in them.
  */
-function useMainModel(data: Settings | undefined) {
-  return useMemo(
-    () => ({
-      main: data?.rows.find((r) => r.id === MAIN_MODEL)?.value ?? "",
-      vocab: rowsVocab(data?.rows ?? []),
-    }),
-    [data],
-  );
+function useMainModel(project: string, data: Settings | undefined) {
+  const roles = useRoles(project);
+  const main = roles.data?.roles.find((r) => r.role === "lead")?.model.startsOn ?? "";
+  return useMemo(() => ({ main, vocab: rowsVocab(data?.rows ?? []) }), [main, data]);
 }
 
 /**
@@ -175,7 +172,7 @@ export function useSettingsPage({
   }
   const search = useSettingsSearch({ clearQuery, current, data, onSection, reveal, typed });
   const { found, said, searching } = search;
-  const mainModel = useMainModel(data);
+  const mainModel = useMainModel(project, data);
   return {
     ...search,
     back: () => {

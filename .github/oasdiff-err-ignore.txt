@@ -172,3 +172,5 @@ GET /api/settings added the new `Task prompts` enum value to the `sections/items
 GET /api/settings added the new `Task prompts` enum value to the `tabs/items/groups/items` response property for the response status `200`
 GET /api/settings added the new `Voice` enum value to the `sections/items` response property for the response status `200`
 GET /api/settings added the new `Voice` enum value to the `tabs/items/groups/items` response property for the response status `200`
+GET /api/node-approvals added the new `cancelled` enum value to the `approvals/items/state` response property for the response status `200`
+POST /api/node-approvals/{node}/{request} added the new `cancelled` enum value to the `state` response property for the response status `200`

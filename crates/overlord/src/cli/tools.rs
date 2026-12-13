@@ -284,6 +284,7 @@ const TABLE: &[Entry] = &[
     entry("node spawn", MAIN),
     entry("node send", MAIN),
     entry("node stop", MAIN),
+    entry("node choose", MAIN),
     entry("node sessions", MAIN),
     // Settings, schedules, the user's notifications. `stdin` is the CLI's way to keep a secret out of argv.
     entry("config get", MAIN),

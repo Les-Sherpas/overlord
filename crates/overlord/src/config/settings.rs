@@ -21,24 +21,20 @@ use super::daemon::{DaemonFile, daemon_row, daemon_spec, write_daemon_row};
 use super::own_verb::OwnVerb;
 use super::panel::announce_section;
 use super::prompt_rows::prompt_rows;
-use super::row::{
-    Applies, Control, PanelFlag, PromptInfo, Section, Setting, Toggle, VALUE, config_set,
-};
+use super::row::{Applies, Control, PanelFlag, PromptInfo, Section, Setting, Toggle, VALUE};
 use super::secret_rows::secret_rows;
 use super::stored::{
     CAPACITY_SCALE_IN, CHAT_NOTICES, CI_RED_SETTING, DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING,
     FALLBACK_SETTING, FOOTPRINT_MODEL, IDLE_HELD_SETTING, MEMORY_API_MODEL, MEMORY_BACKEND,
-    MEMORY_EMBEDDER, MEMORY_RERANK, MEMORY_SESSIONS, ORCHESTRATOR_MODEL, PANEL_INTERVAL,
-    PLACEMENT_LONG_TASK_SETTING, PLACEMENT_MIN_DISK_SETTING, POOL_MODEL, POOL_SIZE,
-    STALL_ESCALATE_SETTING, STALL_HUNG_SETTING, STALL_PROGRESS_SETTING, STUCK_SETTING,
-    SWEEPER_ENABLED, SWEEPER_MODEL, SWEEPER_RECHECK_SETTING, SWEEPER_TURN_SETTING,
-    TICKET_TTL_SETTING, TITLES_ENABLED, TITLES_MODEL, UPGRADE_AUTO, UPGRADE_CHANNEL, USAGE_RESET,
-    WATCHERS_ENABLED, WATCHERS_INTERVAL, WATCHERS_MODEL, WORKING_HELD_SETTING, forget_stored,
-    stored_row, stored_spec, write_stored,
+    MEMORY_EMBEDDER, MEMORY_RERANK, MEMORY_SESSIONS, PANEL_INTERVAL, PLACEMENT_LONG_TASK_SETTING,
+    PLACEMENT_MIN_DISK_SETTING, POOL_SIZE, STALL_ESCALATE_SETTING, STALL_HUNG_SETTING,
+    STALL_PROGRESS_SETTING, STUCK_SETTING, SWEEPER_ENABLED, SWEEPER_RECHECK_SETTING,
+    SWEEPER_TURN_SETTING, TICKET_TTL_SETTING, TITLES_ENABLED, TITLES_MODEL, UPGRADE_AUTO,
+    UPGRADE_CHANNEL, USAGE_RESET, WATCHERS_ENABLED, WATCHERS_INTERVAL, WATCHERS_MODEL,
+    WORKING_HELD_SETTING, forget_stored, stored_row, stored_spec, write_stored,
 };
 use super::vocab_rows::{vocab_rows, vocab_term, write_vocab};
 use crate::profile::Profile;
-use crate::store::sessions::main_model;
 use crate::store::workspaces::{assert_workspace, read_workspace};
 use crate::vocab::{Say, TermId, Vocabulary, WordCase, vocabulary, word};
 
@@ -118,125 +114,32 @@ fn is_direct_id(id: &str) -> bool {
     main_only(id).is_some()
 }
 
-/// A model row inheriting `own` when unset: its default, and the `set` argv with an empty model to give it back.
-fn inherits(row: &mut Setting, own: Option<&str>) {
-    if let (Some(own), Some(set)) = (own, &row.set) {
-        row.default = Some(own.to_owned());
-        row.unset = Some(
-            set.iter()
-                .map(|w| if w == VALUE { String::new() } else { w.clone() })
-                .collect(),
-        );
-    }
-}
-
 fn argv(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| (*w).to_owned()).collect()
 }
 
-/// The Models slot: the workspace's name (drawn under Sessions) and model (drawn under Roles, the main session's), one
-/// row per plain session, then the stored model settings: the fallback, the 429 watch, the reviewers' pool (its size
-/// drawn under Sessions, its model under Roles), the orchestrator, the footprint, the watchers, the navigator's titles
-/// and the scout.
+/// The Models slot: the workspace's name (drawn under Sessions), then the stored model settings: the fallback, the 429
+/// watch, the reviewers' pool (drawn under Sessions), the footprint, the watchers, each role's access (drawn under
+/// Roles), the navigator's titles and the memory. A role's model and effort are no row: the Roles API sets them
+/// (`role_models`).
 fn model_rows(db: &Db, key: &str, v: &Vocabulary) -> Result<Vec<Setting>, Error> {
     let workspace = read_workspace(db, key)?;
-    let own = match &workspace.model {
-        Some(model) => Some(model.clone()),
-        None => main_model(db, key)?,
-    };
-    let section = Section::Models;
-    let mut rows = vec![
-        Setting {
-            note: "The panel and notices show it at once.".to_owned(),
-            set: Some(argv(&["rename", "--project", key, "--name", VALUE])),
-            source: "workspaces.name".to_owned(),
-            value: Some(workspace.name.clone().unwrap_or_default()),
-            ..Setting::new(
-                "workspace.name",
-                Section::Sessions,
-                &format!(
-                    "{} name",
-                    word(v, TermId::Workspace, Say::case(WordCase::Title))
-                ),
-                Applies::Live,
-                Control::text(),
-            )
-        },
-        Setting {
-            note: format!(
-                "Used by the {}, and by every new {} started without a model of its own.",
-                word(v, TermId::MainSession, Say::ONE),
-                word(v, TermId::Session, Say::ONE)
+    let mut rows = vec![Setting {
+        note: "The panel and notices show it at once.".to_owned(),
+        set: Some(argv(&["rename", "--project", key, "--name", VALUE])),
+        source: "workspaces.name".to_owned(),
+        value: Some(workspace.name.clone().unwrap_or_default()),
+        ..Setting::new(
+            "workspace.name",
+            Section::Sessions,
+            &format!(
+                "{} name",
+                word(v, TermId::Workspace, Say::case(WordCase::Title))
             ),
-            set: Some(config_set(key, "workspace.model")),
-            source: if workspace.model.is_none() {
-                "workspaces.model (unset: the main session's own)".to_owned()
-            } else {
-                "workspaces.model".to_owned()
-            },
-            value: Some(own.clone().unwrap_or_default()),
-            ..Setting::new(
-                "workspace.model",
-                Section::Roles,
-                &format!(
-                    "{} model, the {} default",
-                    word(v, TermId::MainSession, Say::case(WordCase::Sentence)),
-                    word(v, TermId::Workspace, Say::ONE)
-                ),
-                Applies::Restart,
-                Control::Model {
-                    off: None,
-                    enforce: None,
-                },
-            )
-        },
-    ];
-    let mut stmt = db.conn().prepare(
-        "SELECT name, model FROM sessions
-          WHERE workspace=? AND (profile IN ('worker','documentalist') OR profile IS NULL) AND main=0 AND retired_ts IS NULL
-          ORDER BY name",
-    )?;
-    let plain = stmt
-        .query_map([key], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (name, model) in plain {
-        let mut row = Setting {
-            note: format!("Changing it restarts {name} on the new model, its conversation kept."),
-            set: Some(argv(&[
-                "session",
-                "set-model",
-                "--project",
-                key,
-                "--name",
-                &name,
-                "--model",
-                VALUE,
-            ])),
-            source: if model.is_none() {
-                "sessions.model (unset: workspace default)".to_owned()
-            } else {
-                "sessions.model".to_owned()
-            },
-            value: Some(model.or_else(|| own.clone()).unwrap_or_default()),
-            ..Setting::new(
-                &format!("model.session.{name}"),
-                section,
-                &format!(
-                    "{} {name}",
-                    word(v, TermId::Session, Say::case(WordCase::Title))
-                ),
-                Applies::Live,
-                Control::Model {
-                    off: None,
-                    enforce: None,
-                },
-            )
-        };
-        inherits(&mut row, own.as_deref());
-        rows.push(row);
-    }
+            Applies::Live,
+            Control::text(),
+        )
+    }];
     for id in [
         FALLBACK_SETTING,
         crate::watch429::settings::MAC_SETTING,
@@ -244,9 +147,6 @@ fn model_rows(db: &Db, key: &str, v: &Vocabulary) -> Result<Vec<Setting>, Error>
         POOL_SIZE,
         IDLE_HELD_SETTING,
         WORKING_HELD_SETTING,
-        POOL_MODEL,
-        ORCHESTRATOR_MODEL,
-        SWEEPER_MODEL,
         FOOTPRINT_MODEL,
         SWEEPER_ENABLED,
         SWEEPER_RECHECK_SETTING,
@@ -323,11 +223,16 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
         .position(|row| row.id == "workspace.name")
         .map_or(0, |i| i + 1);
     rows.insert(after_name, stored(crate::vocab::USER_NAME_SETTING)?);
-    // Mimic's address and key lead the Models section: nothing below works without them.
+    // Mimic's address and key lead the Models section: nothing below works without them. Then the address nodes reach
+    // it at, which only a central with nodes sets.
     let models = rows
         .iter()
         .position(|row| row.section == Section::Models)
         .unwrap_or(rows.len());
+    rows.insert(
+        models,
+        daemon(env, key, crate::mimic::config::NODE_URL_ROW)?,
+    );
     rows.insert(models, crate::mimic::config::key_row(env, key)?);
     rows.insert(models, daemon(env, key, crate::mimic::config::URL_ROW)?);
     rows.extend(slot_rows(Slot::Schedules, db, env, key, &v)?);
@@ -346,6 +251,7 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
     rows.push(daemon(env, key, "processes.enabled")?);
     rows.push(stored(PLACEMENT_LONG_TASK_SETTING)?);
     rows.push(stored(PLACEMENT_MIN_DISK_SETTING)?);
+    rows.push(stored(crate::node::replica::GENERATED_SETTING)?);
     // `merge.auto-merge` leads the Merge section, then the user's ladders: `--admin`, then a push to a protected branch.
     rows.push(stored(crate::merge::policy::AUTO_MERGE)?);
     rows.push(stored(crate::config::stored::ADMIN_MERGE)?);
@@ -480,22 +386,6 @@ fn static_write(
     v: &Vocabulary,
     now: f64,
 ) -> Option<Result<(), Error>> {
-    if id == "workspace.model" {
-        return Some((|| {
-            let model = js_trim(value);
-            if model.is_empty() {
-                return Err(Error::refused(
-                    "workspace.model needs a model, e.g. mimic/claude-opus-5-5:medium",
-                ));
-            }
-            assert_workspace(db, key)?;
-            db.conn().execute(
-                "UPDATE workspaces SET model=?, updated_ts=? WHERE key=?",
-                rusqlite::params![model, now, key],
-            )?;
-            Ok(())
-        })());
-    }
     if let Some(spec) = stored_spec(id) {
         return Some(write_stored(db, key, spec, value, v, now));
     }

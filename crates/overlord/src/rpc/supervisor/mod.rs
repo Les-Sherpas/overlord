@@ -1551,7 +1551,7 @@ impl Supervisor {
                 if let Some(entry) = self.lock().entries.get_mut(session) {
                     entry.pending.remove(&id);
                 }
-                Err(Error::refused(format!(
+                Err(Error::Unanswered(format!(
                     "rpc {session} {what}: no answer within {}s",
                     timeout.as_secs()
                 )))

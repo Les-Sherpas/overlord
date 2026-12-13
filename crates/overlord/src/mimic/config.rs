@@ -1,5 +1,6 @@
-//! Mimic's two settings: its address (`mimic.url`, `OVERLORD_MIMIC_URL` in `overlordd.json`) and its key
-//! (`<state>/mimic-key`, mode 0600). There is nothing else to configure.
+//! Mimic's settings: its address (`mimic.url`, `OVERLORD_MIMIC_URL` in `overlordd.json`), its key (`<state>/mimic-key`,
+//! mode 0600), and on a central the address enrolled nodes reach the same Mimic at (`mimic.node_url`,
+//! `OVERLORD_MIMIC_NODE_URL`, [`node_url`]), when that is not `mimic.url`.
 
 use std::path::PathBuf;
 
@@ -15,9 +16,12 @@ use crate::config::row::{Applies, Control, Section, Setting};
 pub const PROVIDER: &str = "mimic";
 /// The `overlordd.json` key of the address.
 pub const URL_SETTING: &str = "OVERLORD_MIMIC_URL";
+/// The `overlordd.json` key of the address nodes reach Mimic at.
+pub const NODE_URL_SETTING: &str = "OVERLORD_MIMIC_NODE_URL";
 /// The settings rows.
 pub const URL_ROW: &str = "mimic.url";
 pub const KEY_ROW: &str = "mimic.key";
+pub const NODE_URL_ROW: &str = "mimic.node_url";
 /// What the setup form offers first.
 pub const SETUP_DEFAULT_URL: &str = "http://localhost:8787";
 
@@ -40,6 +44,15 @@ impl std::fmt::Debug for MimicConfig {
 /// `text` trimmed and without its trailing `/`, when it is an `http` or `https` address with no query, fragment, username
 /// or password: the address is shown and logged as it is, so the key never rides in it.
 pub fn normalize_url(text: &str) -> Result<String, Error> {
+    normalize(URL_ROW, text)
+}
+
+/// [`normalize_url`] for `mimic.node_url`, its refusals naming that row.
+pub fn normalize_node_url(text: &str) -> Result<String, Error> {
+    normalize(NODE_URL_ROW, text)
+}
+
+fn normalize(row: &str, text: &str) -> Result<String, Error> {
     let url = text.trim().trim_end_matches('/');
     let refused = || {
         // What carries an `@` may carry credentials: it is not echoed.
@@ -49,14 +62,14 @@ pub fn normalize_url(text: &str) -> Result<String, Error> {
             repr(text)
         };
         Error::refused(format!(
-            "mimic.url is the address Mimic answers on, http://localhost:8787 or https://<server>, not {given}"
+            "{row} is the address Mimic answers on, http://localhost:8787 or https://<server>, not {given}"
         ))
     };
     let parsed = url::Url::parse(url).map_err(|_| refused())?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(Error::refused(
-            "mimic.url takes the address alone, with no username or password: put the key in the key field, not in the address",
-        ));
+        return Err(Error::refused(format!(
+            "{row} takes the address alone, with no username or password: put the key in the key field, not in the address"
+        )));
     }
     if !matches!(parsed.scheme(), "http" | "https")
         || parsed.host_str().is_none()
@@ -73,6 +86,16 @@ pub fn url(env: &Env) -> Result<Option<String>, Error> {
     match daemon_setting(env, URL_SETTING)? {
         Some(text) if !text.trim().is_empty() => normalize_url(&text).map(Some),
         _ => Ok(None),
+    }
+}
+
+/// The address a node enrolled on this central reaches its Mimic at: `mimic.node_url` when set (a Mimic the central
+/// reaches on its own host or network, `http://host.docker.internal:8787`, that nodes reach by its tailnet name), else
+/// `mimic.url`; none when neither is set.
+pub fn node_url(env: &Env) -> Result<Option<String>, Error> {
+    match daemon_setting(env, NODE_URL_SETTING)? {
+        Some(text) if !text.trim().is_empty() => normalize_node_url(&text).map(Some),
+        _ => url(env),
     }
 }
 

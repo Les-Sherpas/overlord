@@ -897,3 +897,57 @@ export const Empty: Story = {
     }),
   },
 };
+
+/** Ann's task runs on a node that answers; Bob's on one gone silent, its session parked (decision D15). */
+const NODE_SNAPSHOT: Snapshot = snapshotOf({
+  ...fixture,
+  status: {
+    ...fixture.status,
+    sessions: fixture.status.sessions.map((s) => {
+      if (s.name === "Ann") {
+        const node = {
+          load_at: "2027-01-15T08:00:08Z",
+          load_average: 0.42,
+          name: "laptop-work",
+          online: true,
+          parked: null,
+          parked_since: null,
+        };
+        return { ...s, node };
+      }
+      if (s.name === "Bob") {
+        const node = {
+          load_at: "2027-01-15T07:52:40Z",
+          load_average: 1.87,
+          name: "server-eu",
+          online: false,
+          parked: "silent",
+          parked_since: "2027-01-15T07:53:30Z",
+        };
+        return { ...s, node };
+      }
+      return s;
+    }),
+  },
+});
+
+/** Node sessions: each wears its node's badge beside its task's title, a parked one `node asleep`; the open panel says
+ * where its session runs and its node's last load. */
+export const NodeSessions: Story = {
+  args: { initial: "cache-bust", snapshot: NODE_SNAPSHOT },
+  play: async ({ canvasElement }) => {
+    const panel = await within(canvasElement).findByRole("region", {
+      name: "Bust the asset cache",
+    });
+    await expect(panel.textContent).toMatch(/node asleep, parked/u);
+  },
+};
+
+/** The same in the dark. */
+export const NodeSessionsDark: Story = { ...NodeSessions, globals: { theme: "dark" } };
+
+/** The same on a phone. */
+export const NodeSessionsOnAPhone: Story = {
+  ...NodeSessions,
+  globals: { viewport: { value: "mobile1" } },
+};

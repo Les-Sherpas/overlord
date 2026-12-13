@@ -1,8 +1,8 @@
 //! overlordd keeps each workspace's reviewer pool at `reviewers.pool_size`. A missing slot is
 //! spawned; a slot whose pane is gone on two ticks in a row (one session host hiccup never respawns the pool) has its
 //! review taken back to the head of the queue and is spawned again; an idle slot above the size is retired (a busy
-//! one once its review closes); and an idle reviewer on another model than a set `reviewers.model` is relaunched on
-//! it. A spawn that fails waits [`SPAWN_BACKOFF_SECONDS`] before the next try: each try picks a session name. A
+//! one once its review closes). A reviewer starts on the reviewer role's model (`role_models`); a change of it reaches
+//! the reviewers spawned after, never a live one. A spawn that fails waits [`SPAWN_BACKOFF_SECONDS`] before the next try: each try picks a session name. A
 //! stopped workspace is left alone. The daemon's `reviewers` pass ([`ReviewersPass`]) keeps every pool, then hands the
 //! waiting requests out (`dispatch_all`); between the two, a reviewer idle on a review with no verdict is nudged, then
 //! replaced (`held`).
@@ -17,19 +17,16 @@ use rusqlite::params;
 use super::dispatch::dispatch_all;
 use super::held::watch_held;
 use super::requests::{held_by, queue_is_starved, take_back_from};
-use crate::config::stored::{
-    POOL_MODEL, POOL_SIZE, POOL_SIZE_DEFAULT, QUEUE_MINUTES, QUEUE_SETTING,
-};
+use crate::config::stored::{POOL_SIZE, POOL_SIZE_DEFAULT, QUEUE_MINUTES, QUEUE_SETTING};
 use crate::daemon::boot::Pass;
 use crate::profile::Profile;
 use crate::rpc::backend::BoxFuture;
 use crate::session_host::SessionPane;
 use crate::store::sessions::{Session, standing_sessions};
-use crate::store::stored::{stored_int, stored_text};
+use crate::store::stored::stored_int;
 use crate::store::workspaces::{is_stopped, list_workspaces};
 use crate::swarm::Swarm;
 use crate::swarm::sessions_life::retire_home;
-use crate::swarm::set_model::{SetModelOptions, set_model};
 use crate::swarm::spawn::{SpawnedRows, SpecialSpawn, spawn_special};
 
 /// How long a slot whose spawn failed waits before the next try.
@@ -54,17 +51,10 @@ pub struct PoolMemory {
 pub trait PoolOps: Send + Sync {
     /// The session host's view of a home; none when it is gone.
     fn status<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionPane>>;
-    /// Spawn the reviewer of `slot` on `model` (none: the one it ran, else the workspace's); its name.
-    fn spawn<'a>(
-        &'a self,
-        key: &'a str,
-        slot: &'a str,
-        model: Option<&'a str>,
-    ) -> BoxFuture<'a, String>;
+    /// Spawn the reviewer of `slot` on the reviewer role's model; its name.
+    fn spawn<'a>(&'a self, key: &'a str, slot: &'a str) -> BoxFuture<'a, String>;
     /// Close an extra reviewer's home and drop its row.
     fn retire<'a>(&'a self, key: &'a str, reviewer: &'a Session) -> BoxFuture<'a, ()>;
-    /// Relaunch an idle reviewer on `model`, its session kept.
-    fn relaunch<'a>(&'a self, key: &'a str, name: &'a str, model: &'a str) -> BoxFuture<'a, ()>;
 }
 
 fn locked(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
@@ -76,7 +66,6 @@ struct PoolRun<'a> {
     db: &'a Mutex<Db>,
     key: &'a str,
     now: f64,
-    model: String,
     /// A request has waited past `reviewers.queue-minutes`: a slot whose start failed is retried at once.
     starved: bool,
     out: Vec<String>,
@@ -90,26 +79,24 @@ pub async fn keep_pool(
     ops: &dyn PoolOps,
     memory: &mut PoolMemory,
 ) -> Result<Vec<String>, Error> {
-    let (size, model, rows, starved) = {
+    let (size, rows, starved) = {
         let db = locked(db);
         if is_stopped(&db, key)? {
             return Ok(Vec::new());
         }
         let size = stored_int(&db, key, POOL_SIZE, POOL_SIZE_DEFAULT)?.max(1);
-        let model = stored_text(&db, key, POOL_MODEL, "")?.trim().to_owned();
         let rows: Vec<Session> = standing_sessions(&db, key)?
             .into_iter()
             .filter(|a| a.profile == Some(Profile::Reviewer))
             .collect();
         let queue_minutes = stored_int(&db, key, QUEUE_SETTING, QUEUE_MINUTES)?.max(1);
         let starved = queue_is_starved(&db, key, queue_minutes, now)?;
-        (size, model, rows, starved)
+        (size, rows, starved)
     };
     let mut run = PoolRun {
         db,
         key,
         now,
-        model,
         starved,
         out: Vec::new(),
     };
@@ -131,8 +118,7 @@ pub async fn keep_pool(
     Ok(run.out)
 }
 
-/// One slot's tick: a live reviewer relaunched onto the workspace's model, a missing one spawned, a gone one given
-/// back.
+/// One slot's tick: a live reviewer left alone, a missing one spawned, a gone one given back.
 async fn keep_slot(
     ops: &dyn PoolOps,
     run: &mut PoolRun<'_>,
@@ -156,20 +142,6 @@ async fn keep_slot(
         };
         if alive {
             memory.suspect.remove(&id);
-            let model = run.model.clone();
-            if !model.is_empty()
-                && row.model.as_deref() != Some(model.as_str())
-                && held_by(&locked(run.db), key, &row.name)?.is_none()
-            {
-                match ops.relaunch(key, &row.name, &model).await {
-                    Ok(()) => run
-                        .out
-                        .push(format!("{slot} {}: relaunched on {model}", row.name)),
-                    Err(e) => {
-                        tracing::info!("reviewers {key}: relaunch {}: {}", row.name, e.message());
-                    }
-                }
-            }
             return Ok(());
         }
         if memory.suspect.insert(id.clone()) {
@@ -201,8 +173,7 @@ async fn keep_slot(
     {
         return Ok(());
     }
-    let model = (!run.model.is_empty()).then(|| run.model.clone());
-    match ops.spawn(key, slot, model.as_deref()).await {
+    match ops.spawn(key, slot).await {
         Ok(name) => {
             memory.failed.remove(&id);
             run.out.push(format!("{slot}: spawned {name}"));
@@ -236,7 +207,8 @@ async fn retire_extra(
     Ok(())
 }
 
-/// Spawn the reviewer of `slot`: the special-role spawn, which starts it as the newest idle.
+/// Spawn the reviewer of `slot` on `model` (none: the reviewer role's): the special-role spawn, which starts it as the
+/// newest idle.
 pub async fn spawn_reviewer(
     s: &Swarm,
     key: &str,
@@ -276,13 +248,8 @@ impl PoolOps for SwarmPool<'_> {
         self.0.host.status(pane)
     }
 
-    fn spawn<'a>(
-        &'a self,
-        key: &'a str,
-        slot: &'a str,
-        model: Option<&'a str>,
-    ) -> BoxFuture<'a, String> {
-        Box::pin(spawn_reviewer(self.0, key, slot, model))
+    fn spawn<'a>(&'a self, key: &'a str, slot: &'a str) -> BoxFuture<'a, String> {
+        Box::pin(spawn_reviewer(self.0, key, slot, None))
     }
 
     fn retire<'a>(&'a self, key: &'a str, reviewer: &'a Session) -> BoxFuture<'a, ()> {
@@ -298,13 +265,6 @@ impl PoolOps for SwarmPool<'_> {
                 "DELETE FROM sessions WHERE workspace=? AND name=? AND profile='reviewer'",
                 params![key, reviewer.name],
             )?;
-            Ok(())
-        })
-    }
-
-    fn relaunch<'a>(&'a self, key: &'a str, name: &'a str, model: &'a str) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            set_model(self.0, key, name, model, &SetModelOptions::default()).await?;
             Ok(())
         })
     }

@@ -19,20 +19,26 @@ use overlord_node_proto::{
     NodeId, SendBody, SendMessage, decode,
 };
 
-use super::{ANSWER_MAX_BYTES, HANDSHAKES_MAX, LIVE_CHECK, LOAD_STALE, Links, TAKEN_AHEAD_MAX};
+use super::{
+    ANSWER_MAX_BYTES, CALL_WITHIN, HANDSHAKES_MAX, LIVE_CHECK, LOAD_STALE, Links, TAKEN_AHEAD_MAX,
+};
 use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
-use crate::node::registry::revoke;
+use crate::node::registry::{forget_mimic_instance, revoke};
 use crate::node::uplink::{Dial, Probe, Uplink, UplinkConfig};
 use crate::node::wire::Wire;
 use crate::rpc::backend::BoxFuture;
+use crate::swarm::start::undelivered;
 
 const LAPTOP: &str = "laptop-work-fpwffdbk";
 
 fn hello(majors: Vec<u32>) -> HelloBody {
     HelloBody {
         majors,
-        caps: NodeCaps { nodes: 1 },
+        caps: NodeCaps {
+            nodes: 1,
+            session_layer: 1,
+        },
         host: HostFacts {
             os: "macos".to_owned(),
             arch: "aarch64".to_owned(),
@@ -56,9 +62,16 @@ fn load() -> LoadBody {
 
 /// `LAPTOP` enrolled with a fresh key: its identity, as `node join` writes it.
 fn enrolled(db: &Db) -> NodeIdentity {
-    let code = issue(db, LAPTOP, None, 100.0).unwrap();
+    let code = issue(db, LAPTOP, 100.0).unwrap();
     let pkcs8 = generate_key().unwrap();
-    let node = redeem(db, &code.code, &public_key(&pkcs8).unwrap(), 101.0).unwrap();
+    let node = redeem(
+        db,
+        &code.code,
+        &public_key(&pkcs8).unwrap(),
+        "hub-instance",
+        101.0,
+    )
+    .unwrap();
     NodeIdentity::new("http://central.test", node, &pkcs8).unwrap()
 }
 
@@ -73,7 +86,7 @@ fn central() -> (Central, NodeIdentity) {
     let identity = enrolled(&db);
     let clock = FakeClock::new(1_000.0);
     let central = Central {
-        links: Links::new(Arc::new(clock.clone())),
+        links: Links::on_testdb(Arc::new(clock.clone())),
         db: Arc::new(Mutex::new(db)),
         clock,
     };
@@ -200,6 +213,25 @@ async fn another_key_or_a_revoked_node_is_refused_unauthenticated() {
     );
 }
 
+/// A registry the central cannot read is no verdict on the node: its answer is refused `node_unavailable`, which the
+/// node retries, never `unauthenticated`, which stops it for good.
+#[tokio::test]
+async fn a_registry_the_central_cannot_read_refuses_the_node_for_now_not_for_good() {
+    let (central, identity) = central();
+    central
+        .db
+        .lock()
+        .unwrap()
+        .conn()
+        .execute_batch("DROP TABLE node_keys")
+        .unwrap();
+    let (_, first) = NodeEnd::answer(central.connect(), &identity).await;
+    assert!(
+        matches!(&first.body, Body::Error(e) if e.code == ErrorCode::NodeUnavailable),
+        "{first:?}"
+    );
+}
+
 /// `identity` linked, with its hello and a load: online.
 async fn online(central: &Central, identity: &NodeIdentity) -> NodeEnd {
     let (mut node, _) = NodeEnd::answer(central.connect(), identity).await;
@@ -211,7 +243,7 @@ async fn online(central: &Central, identity: &NodeIdentity) -> NodeEnd {
 }
 
 #[tokio::test]
-async fn a_revoked_node_is_cut_and_forgotten_with_its_sessions_and_takes_no_more_work() {
+async fn a_revoked_node_is_cut_its_sessions_parked_for_good_and_takes_no_more_work() {
     let (central, identity) = central();
     let mut node = online(&central, &identity).await;
     central
@@ -225,7 +257,8 @@ async fn a_revoked_node_is_cut_and_forgotten_with_its_sessions_and_takes_no_more
     assert_eq!(node.wire.rx.recv().await, None, "the uplink is cut");
     assert_eq!(central.links.live(), Vec::new());
     assert_eq!(central.links.node_named(LAPTOP), None);
-    assert_eq!(central.links.placed.get("S"), None);
+    let parked = central.links.placed.get("S").unwrap().parked.unwrap();
+    assert_eq!(parked.reason, crate::node::offline::ParkReason::Revoked);
     let refused = central
         .links
         .call(
@@ -255,11 +288,62 @@ async fn a_revoked_node_is_cut_and_forgotten_with_its_sessions_and_takes_no_more
     assert_eq!(second.links.live(), Vec::new());
 }
 
+/// A `send` of an abort to session `S` on `node`, run as its own task.
+fn abort_on(links: &Arc<Links>, node: &NodeId) -> tokio::task::JoinHandle<Result<(), Error>> {
+    let (links, node) = (Arc::clone(links), node.clone());
+    tokio::spawn(async move {
+        links
+            .call(
+                &node,
+                Body::Send(SendBody {
+                    session: "S".to_owned(),
+                    message: SendMessage::Abort,
+                }),
+            )
+            .await
+    })
+}
+
+#[tokio::test]
+async fn a_frame_the_node_may_have_taken_without_answering_is_unanswered_and_never_retried() {
+    let (central, identity) = central();
+    let mut node = online(&central, &identity).await;
+
+    let waiting = abort_on(&central.links, identity.node());
+    assert!(matches!(node.frame().await.body, Body::Send(_)));
+    central.clock.advance(CALL_WITHIN);
+    let lost = waiting.await.unwrap().unwrap_err();
+    assert!(matches!(lost, Error::Unanswered(_)), "{lost:?}");
+    assert!(
+        lost.message().contains("no answer to the send within"),
+        "{lost:?}"
+    );
+    assert!(
+        !undelivered(&lost),
+        "a start whose answer was lost is never sent again"
+    );
+
+    let waiting = abort_on(&central.links, identity.node());
+    assert!(matches!(node.frame().await.body, Body::Send(_)));
+    drop(node);
+    let dropped = waiting.await.unwrap().unwrap_err();
+    assert!(matches!(dropped, Error::Unanswered(_)), "{dropped:?}");
+    assert!(
+        dropped
+            .message()
+            .contains("its connection dropped before it took the send"),
+        "{dropped:?}"
+    );
+    assert!(!undelivered(&dropped));
+}
+
 #[tokio::test]
 async fn a_node_enrolled_again_under_a_revoked_name_is_the_one_the_name_reaches() {
     let (central, revoked) = central();
     let mut old = online(&central, &revoked).await;
-    revoke(&central.db.lock().unwrap(), LAPTOP, 200.0).unwrap();
+    let gone = revoke(&central.db.lock().unwrap(), LAPTOP, 200.0).unwrap();
+    // As `node revoke` does once the hub removed the node's instance.
+    forget_mimic_instance(&central.db.lock().unwrap(), &gone.id).unwrap();
     let again = enrolled(&central.db.lock().unwrap());
     assert_ne!(again.node(), revoked.node());
     let _new = online(&central, &again).await;

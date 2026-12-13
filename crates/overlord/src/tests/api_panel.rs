@@ -96,7 +96,7 @@ impl T {
         let told = Told::default();
         let mut swarm = f.swarm(NOW);
         swarm.notify = Arc::<RecordingNotify>::clone(&told);
-        let nodes = crate::node::link::Links::new(Arc::clone(&swarm.clock));
+        let nodes = crate::node::link::Links::on_testdb(Arc::clone(&swarm.clock));
         let mut deps = ApiDeps::new(swarm, Arc::new(f.rpc.clone()), TOKEN, nodes);
         deps.web = Some(Fixture::web(true));
         let db = f.open_db();

@@ -74,8 +74,10 @@ Two findings change the design:
   identity; per-frame messages carry a sequence number and an id so a replay is refused.
 - **What never leaves a node**: the node's `gh` and git credentials, its SSH keys, its keychain, its
   `~/.omp` credentials. A node's model calls go to the server's Mimic hub with a **per-node hub instance key**
-  (`proxyd hub instance add <node>` on the server, decision N6), revocable alone; no node reaches a provider directly.
-  OAuth refresh tokens never reach a node.
+  (decision N6): the central mints it on the hub when the node redeems its code (the hub's admin-only
+  `POST /control/hub/instances`, with the central's own admin instance key), hands it to the node in the enrollment
+  reply alone, and removes it when the node is revoked; no node reaches a provider directly. OAuth refresh tokens
+  never reach a node.
 - **What the central never holds**: a node's private key, a node's local files outside declared replicas.
 
 ## 4. Control channel and protocol
@@ -110,7 +112,9 @@ body, fixtures in `fixtures/`), and from `frame.schema.json` into `packages/api/
 node-schemas` regenerates both, the tests fail on drift, and CI's `scripts/contract-breaking.ts` refuses a breaking
 change to v1 unless `contract/node/v2/` is added. `ErrorCode` (closed): `version_unsupported`, `node_unavailable`,
 `approval_mismatch`, `stale_epoch`, `unknown_type`, `unauthenticated`, `replay`, `malformed` (not JSON, or an envelope
-or body that does not fit its type).
+or body that does not fit its type), `op_failed` (an `op` the node took could not be carried out; added with T8, sent
+only in answer to an `op`, which only a central that knows the code sends), `prompt_cancelled` (the user cancelled the
+node's password dialog during an approved `run`; sent only in answer to an `op` `run`).
 
 Rules:
 
@@ -207,6 +211,17 @@ Invariants:
 - **Merge slots stay on the central.** A session on a node orders its slot, attaches its PR, marks `ready` and is
   called through the central exactly as today (the merge procedure in AGENTS.md is unchanged). The node's `gh` account
   is not used to merge.
+- **Session layer.** A node session starts with its session layer, carried in the `spawn` frame's `SpawnSpec.env`:
+  `OVERLORD_SESSION`, `OVERLORD_PROFILE`, `OVERLORD_KEY`, `OVERLORD_MAIN` and a session token the central minted for
+  that start (`ovl_a_…`, proving that one session while it is a member of its workspace, retired by its next start;
+  never the central's API token). The node binds `OVERLORD_URL` to the central's URL as the node reaches it. So the
+  Overlord extensions load, the merge guard (`overlord guard check` on the node) reads the central's merge facts with
+  the session's token, and the `overlord` MCP entry reaches the central's `/api/mcp`. A spawn without the layer is
+  refused: by the central before the frame leaves, and by the node as `malformed` before it takes the frame. A node
+  whose `hello` lacks `caps.session_layer` (one older than the layer, which would not bind `OVERLORD_URL`) is sent no
+  session. The session's row records its node (`sessions.node`): the central's restore never starts it on the
+  central, `node stop` retires it (its token with it), and a start that surely never reached the node retires it at
+  once. Its name follows the session-name rule (unique across workspaces without case, never reused elsewhere).
 - **The guard runs on the node** (`crates/overlord/src/guard/`): the node's overlordd holds the same guard rules,
   pushed as typed `policy` data in `spawn`, so a session on a node cannot do what a session on the central cannot.
   The central's access overlays (`session_access.rs`) are sent as typed data, not rebuilt on the node.
@@ -225,8 +240,11 @@ Invariants:
    in the panel, in the user's chat, as an approval card. Nothing runs before the user approves.
 4. The user approves the exact command. The central sends `approve` with the command hash. The node runs the command
    only if its hash matches; otherwise it refuses with `approval_mismatch`.
-5. The `sudo` password is not sent. The install prompt appears in the laptop's terminal; the user types it there. This
-   is the only place a secret is typed; the central never sees it.
+5. The `sudo` password is not sent. The prompt appears on the laptop itself, in macOS's own dialog (`sudo`'s askpass,
+   `SUDO_ASKPASS`, through `osascript`, written per run in a 0700 directory and removed after it); the user types it
+   there. This is the only place a secret is typed; the central never sees it. A cancelled dialog comes back to the
+   central as `prompt_cancelled` and the card says so. A node that is not a Mac has no dialog: its `sudo` prompts only
+   on the terminal the node daemon was started from, else fails.
 6. Output streams back as `event` frames; the session reports done with the `brew --version` line it observed. The
    board shows the node session as done; its ticket gets the note.
 

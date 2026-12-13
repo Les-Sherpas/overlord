@@ -75,7 +75,10 @@ impl Probe for NodeProbe {
     fn hello(&self) -> HelloBody {
         HelloBody {
             majors: vec![MAJOR],
-            caps: NodeCaps { nodes: 1 },
+            caps: NodeCaps {
+                nodes: 1,
+                session_layer: 1,
+            },
             host: HostFacts {
                 os: "linux".to_owned(),
                 arch: "x86_64".to_owned(),
@@ -120,7 +123,7 @@ async fn a_node_linked_through_the_apis_uplink_route_is_online_in_the_session_ho
         Arc::new(move || overlord_db::Db::open(&overlord_db::path_in(&fixture_db), &env))
     };
     let local = Arc::new(FakeHost::of(Arc::new(Mutex::new(FakeRpc::new()))));
-    let rt = daemon::runtime(&fixture.env, &clock, &open_db, Arc::new(NoHooks), local);
+    let rt = daemon::runtime(&fixture.env, &clock, &open_db, Arc::new(NoHooks), local).unwrap();
     let lavish = Arc::new(crate::lavish::Lavish::new(&fixture.env, Arc::clone(&clock)));
     let (router, _terminals) = daemon::api_router(&rt, None, None, lavish, None).unwrap();
     let (streams, accepted) = unbounded_channel();
@@ -131,9 +134,16 @@ async fn a_node_linked_through_the_apis_uplink_route_is_online_in_the_session_ho
     });
 
     let db = fixture.open_db();
-    let code = issue(&db, LAPTOP, None, T0).unwrap();
+    let code = issue(&db, LAPTOP, T0).unwrap();
     let pkcs8 = generate_key().unwrap();
-    let node = redeem(&db, &code.code, &public_key(&pkcs8).unwrap(), T0 + 1.0).unwrap();
+    let node = redeem(
+        &db,
+        &code.code,
+        &public_key(&pkcs8).unwrap(),
+        "hub-instance",
+        T0 + 1.0,
+    )
+    .unwrap();
     let mut uplink = Uplink::connect(
         UplinkConfig::new("ws://127.0.0.1:7380/node/v1/uplink"),
         Arc::new(NodeIdentity::new(CENTRAL, node, &pkcs8).unwrap()),
@@ -160,7 +170,9 @@ async fn a_node_linked_through_the_apis_uplink_route_is_online_in_the_session_ho
     )
     .await;
     rt.rpc.place("A", LAPTOP, "folders/a").await.unwrap();
-    rt.rpc.start(&SpawnSpec::blank("A")).await.unwrap();
+    let mut spec = SpawnSpec::blank("A");
+    spec.env = crate::bind::session_layer("A", None, false, "/test/w", "ovl_a_test");
+    rt.rpc.start(&spec).await.unwrap();
     assert_eq!(
         tokio::time::timeout(std::time::Duration::from_secs(5), spawns.recv())
             .await

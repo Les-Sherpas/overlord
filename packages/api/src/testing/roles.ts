@@ -13,6 +13,7 @@ import type {
   Profile,
   RevisionsV1,
   RevisionV1,
+  RoleModelV1,
   RoleV1,
   RuleV1,
 } from "../client/types.gen";
@@ -373,12 +374,38 @@ function generatedOf(role: Profile): GeneratedLayerV1[] {
   ];
 }
 
-/** Every role with its stack and sessions: what `GET /api/roles` answers. */
+/**
+ * Each role's model and effort: the main session on Claude Opus 5.5 at medium, the reviewers on their own model at
+ * high, the sweeper on its cheap default, every other role following the main session's.
+ */
+const MODELS: Readonly<Record<Profile, RoleModelV1>> = {
+  documentalist: { effort: null, model: null, startsOn: "mimic/claude-opus-5-5:medium" },
+  lead: {
+    effort: "medium",
+    model: "mimic/claude-opus-5-5",
+    startsOn: "mimic/claude-opus-5-5:medium",
+  },
+  orchestrator: { effort: null, model: null, startsOn: "mimic/claude-opus-5-5:medium" },
+  reviewer: {
+    effort: "high",
+    model: "mimic/claude-sonnet-5-5",
+    startsOn: "mimic/claude-sonnet-5-5:high",
+  },
+  sweeper: {
+    effort: null,
+    model: "mimic/claude-haiku-5-5",
+    startsOn: "mimic/claude-haiku-5-5:medium",
+  },
+  worker: { effort: null, model: null, startsOn: "mimic/claude-opus-5-5:medium" },
+};
+
+/** Every role with its stack, sessions and model: what `GET /api/roles` answers. */
 export const ROLES: { readonly roles: readonly RoleV1[] } = {
   roles: PROFILES.map((role) => ({
     generated: generatedOf(role),
     icon: "",
     liveSessions: [...SESSIONS[role]],
+    model: MODELS[role],
     promptError: null,
     revision: 0,
     role,

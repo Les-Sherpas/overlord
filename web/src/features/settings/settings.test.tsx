@@ -1,5 +1,6 @@
 import { client } from "@overlord/api/client/client.gen";
 import type { SettingRow, Settings } from "@overlord/api/client/types.gen";
+import { ROLES } from "@overlord/api/testing/roles";
 import { SETTLE_MS } from "@overlord/core/announce";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -136,14 +137,6 @@ const SETTINGS: Settings = {
     }),
     row({
       control: { k: "model" },
-      id: "workspace.model",
-      label: "Lead model",
-      section: "Panel",
-      tab: "panel",
-      value: "anthropic/claude-opus-5-5:high",
-    }),
-    row({
-      control: { k: "model" },
       default: "anthropic/claude-opus-5-5:high",
       id: "model.agent.Bob",
       label: "Agent Bob",
@@ -207,6 +200,16 @@ async function fakeOverlordd(input: RequestInfo | URL, init?: RequestInit): Prom
     }
     if (url.pathname === "/api/sources/icons") {
       return Response.json({ icons: [] });
+    }
+    if (url.pathname === "/api/roles") {
+      // The main session starts on Claude Opus 5.5: what a model row with none of its own names.
+      return Response.json({
+        roles: ROLES.roles.map((r) =>
+          r.role === "lead"
+            ? { ...r, model: { ...r.model, startsOn: "anthropic/claude-opus-5-5:high" } }
+            : r,
+        ),
+      });
     }
     return readDown === null
       ? Response.json(served)
@@ -723,9 +726,8 @@ describe("the settings page", () => {
     expect(ann.closest("[data-setting]")?.textContent).toContain("One");
     const bob = screen.getByRole<HTMLInputElement>("combobox", { name: "Agent Bob" });
     expect(bob.value).toBe("");
-    expect(bob.placeholder).toBe("Uses the main session's model (Claude Opus 5.5)");
-    expect(screen.getByRole<HTMLInputElement>("combobox", { name: "Lead model" }).value).toBe(
-      "anthropic/claude-opus-5-5:high",
+    await vi.waitFor(() =>
+      expect(bob.placeholder).toBe("Uses the main session's model (Claude Opus 5.5)"),
     );
   });
 

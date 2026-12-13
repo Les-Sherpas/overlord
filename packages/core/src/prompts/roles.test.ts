@@ -296,35 +296,30 @@ describe("the Roles section's settings rows", () => {
     visible: true,
   });
 
-  it("puts each row in its role's Access or Model tab", () => {
+  it("puts each access row in its role's Access tab", () => {
     expect(roleOfSetting("sessions.skills.reviewer")).toEqual({ role: "reviewer", view: "access" });
-    expect(roleOfSetting("workspace.model")).toEqual({ role: "lead", view: "model" });
-    expect(roleOfSetting("sweeper.model")).toEqual({ role: "sweeper", view: "model" });
     expect(roleOfSetting("sessions.mcp.nobody")).toBeNull();
     expect(roleOfSetting("model.fallback")).toBeNull();
   });
 
-  it("gives a role its access rows, labelled by what each lists, and its model row", () => {
+  it("gives a role its access rows, labelled by what each lists", () => {
     const rows = [
       row("sessions.mcp.lead"),
       row("sessions.skills.lead"),
       row("sessions.mcp.worker"),
-      { ...row("workspace.model"), control: { k: "model" } } satisfies SettingRow,
     ];
-    const lead = roleSettings(rows, "lead");
-    expect(lead.access.map((s) => [s.row.id, s.label])).toEqual([
+    expect(roleSettings(rows, "lead").map((s) => [s.row.id, s.label])).toEqual([
       ["sessions.mcp.lead", "MCP servers"],
       ["sessions.skills.lead", "Skills"],
     ]);
-    expect(lead.model.map((s) => s.row.id)).toEqual(["workspace.model"]);
-    expect(roleSettings(rows, "worker").model).toEqual([]);
+    expect(roleSettings(rows, "worker").map((s) => s.row.id)).toEqual(["sessions.mcp.worker"]);
   });
 
   it("keeps a part's override the parser refuses apart: it belongs to no one role", () => {
     const broken = { ...row("prompt.common"), control: { k: "prompt" } } satisfies SettingRow;
     const rows = [row("sessions.mcp.lead"), broken, row("sessions.skills.worker")];
     expect(roleOverridesToFix(rows).map((s) => s.row.id)).toEqual(["prompt.common"]);
-    expect(roleSettings(rows, "lead").model).toEqual([]);
+    expect(roleSettings(rows, "lead").map((s) => s.row.id)).toEqual(["sessions.mcp.lead"]);
     expect(roleOverridesToFix(rows.filter((r) => r !== broken))).toEqual([]);
   });
 });

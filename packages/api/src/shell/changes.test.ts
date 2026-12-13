@@ -3,6 +3,7 @@ import { agentCountsQuery } from "../agentCounts/query";
 import { artifactsKey, frameKey } from "../artifacts/api";
 import { sessionStatusQuery } from "../chat/query";
 import { titlesKey } from "../chat/titles";
+import { nodeApprovalsQuery } from "../node/approvals";
 import { pluginFramesKey, pluginSettingsKey, pluginsQuery } from "../plugins/query";
 import { processesQuery } from "../processes/query";
 import { mcpServersQuery } from "../settings/mcpServers";
@@ -38,6 +39,7 @@ describe("a change's topics", () => {
     expect(topicKeys(P, "preflight")).toEqual([preflightQuery.queryKey]);
     expect(topicKeys(P, "mcp-auth")).toEqual([mcpServersQuery().queryKey]);
     expect(topicKeys(P, "skills")).toEqual([skillsQuery().queryKey]);
+    expect(topicKeys(P, "node-approvals")).toEqual([nodeApprovalsQuery.queryKey]);
     expect(topicKeys(P, "todos")).toEqual([todosKey(P)]);
     expect(topicKeys(P, "status:w1:p1")).toEqual([sessionStatusQuery("w1:p1", P).queryKey]);
     expect(topicKeys(P, "titles:Ann")).toEqual([titlesKey("Ann", P)]);

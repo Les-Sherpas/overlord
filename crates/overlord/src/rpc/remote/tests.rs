@@ -5,155 +5,28 @@
     clippy::indexing_slicing
 )]
 
-//! [`Routed`] and [`RemoteBackend`] driven by an in-process fake node: a real [`Uplink`] linked to the central's
-//! [`Links`] over an in-process wire, whose frames a [`FakeHost`] plays as the node's session host would, reporting
-//! each session's status in `event` frames. The scenarios are the fake session host's own (`rpc::fake`).
+//! [`Routed`] and [`RemoteBackend`] driven by an in-process fake node ([`super::fake_node`]). The scenarios are the
+//! fake session host's own (`rpc::fake`).
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use overlord_core::Error;
-use overlord_core::clock::FakeClock;
-use overlord_db::{Db, testdb};
+use overlord_db::testdb;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec, StreamingBehavior};
-use overlord_node_proto::{
-    Body, EventBody, HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps, SendMessage, SessionEvent,
-};
+use overlord_node_proto::{Body, EventBody, SessionEvent, SpawnBody};
 
+use super::fake_node::{link_fake_node_with, until};
 use super::{RemoteBackend, Routed};
-use crate::node::enroll::{issue, redeem};
-use crate::node::identity::{NodeIdentity, generate_key, public_key};
 use crate::node::link::Links;
 use crate::node::placed::AfterStop;
-use crate::node::uplink::{Dial, Probe, Uplink, UplinkConfig, UplinkSender};
-use crate::node::wire::Wire;
+use crate::node::uplink::UplinkSender;
+use crate::profile::Profile;
 use crate::rpc::agent_commands::AgentCommand;
-use crate::rpc::backend::{Backend, BoxFuture};
+use crate::rpc::backend::Backend;
 use crate::rpc::fake::{FakeHost, FakeRpc};
 use crate::session_host::{RpcHost, SessionHost};
 
 const LAPTOP: &str = "laptop-work-fpwffdbk";
-
-#[derive(Debug)]
-struct ToCentral {
-    links: Arc<Links>,
-    db: Arc<Mutex<Db>>,
-}
-
-impl Dial for ToCentral {
-    fn dial<'a>(&'a self, _url: &'a str) -> BoxFuture<'a, Wire> {
-        let (node, central) = Wire::pair();
-        let (links, db) = (Arc::clone(&self.links), Arc::clone(&self.db));
-        tokio::spawn(async move { links.serve(&db, central).await });
-        Box::pin(async move { Ok::<_, Error>(node) })
-    }
-}
-
-#[derive(Debug)]
-struct NodeProbe;
-
-impl Probe for NodeProbe {
-    fn hello(&self) -> HelloBody {
-        HelloBody {
-            majors: vec![MAJOR],
-            caps: NodeCaps { nodes: 1 },
-            host: HostFacts {
-                os: "macos".to_owned(),
-                arch: "aarch64".to_owned(),
-                cpus: 8,
-                memory_total_bytes: 1,
-                disk_free_bytes: 1,
-                tools: Vec::new(),
-            },
-        }
-    }
-
-    fn load(&self) -> LoadBody {
-        LoadBody {
-            sessions: Vec::new(),
-            load_average: 0.0,
-            memory_free_bytes: 1,
-            disk_free_bytes: 1,
-            queue_len: 0,
-        }
-    }
-}
-
-/// Report `session`'s status as the node's next event of it.
-async fn report(
-    sender: &UplinkSender,
-    host: &FakeHost,
-    seqs: &mut BTreeMap<String, u64>,
-    session: &str,
-) {
-    let Some(status) = host.status(session).await.unwrap().status else {
-        return;
-    };
-    let seq = seqs.entry(session.to_owned()).or_default();
-    *seq += 1;
-    sender
-        .send(Body::Event(EventBody {
-            session: session.to_owned(),
-            seq: *seq,
-            event: SessionEvent::Status { status },
-        }))
-        .unwrap();
-}
-
-/// The fake node: each frame of the central's played on `host`, the node's home `/node/home`.
-async fn play(mut uplink: Uplink, host: FakeHost) {
-    let sender = uplink.sender();
-    let mut seqs = BTreeMap::new();
-    while let Some(frame) = uplink.recv().await {
-        match frame.body {
-            Body::Spawn(spawn) => {
-                let session = spawn.spec.session.clone();
-                let cwd = format!("/node/home/{}", spawn.replica);
-                let label = spawn.spec.label.clone().unwrap_or_default();
-                host.home(&session, &cwd, &label).await.unwrap();
-                let spec = SpawnSpec {
-                    cwd: Some(cwd),
-                    ..spawn.spec
-                };
-                let _ = host.start(&spec).await;
-                report(&sender, &host, &mut seqs, &session).await;
-            }
-            Body::Send(send) => {
-                let session = send.session;
-                let _ = match send.message {
-                    SendMessage::Prompt {
-                        text,
-                        behavior,
-                        images,
-                    } => host.prompt(&session, &text, behavior, &images).await,
-                    SendMessage::Notice { text } => host.notify(&session, &text).await,
-                    SendMessage::Abort => host.abort(&session).await,
-                    SendMessage::AskReply {
-                        pid,
-                        request,
-                        reply,
-                    } => host.answer(&session, pid, &request, &reply).await,
-                };
-            }
-            Body::Stop(stop) => {
-                host.stop(&stop.session).await.unwrap();
-                // As the node does once no child runs: the placement waits on it.
-                let seq = seqs.entry(stop.session.clone()).or_default();
-                *seq += 1;
-                sender
-                    .send(Body::Event(EventBody {
-                        session: stop.session,
-                        seq: *seq,
-                        event: SessionEvent::Status {
-                            status: SessionStatus::not_running(None),
-                        },
-                    }))
-                    .unwrap();
-            }
-            _ => {}
-        }
-    }
-}
 
 struct Rig {
     links: Arc<Links>,
@@ -165,52 +38,39 @@ struct Rig {
     node_sender: UplinkSender,
 }
 
-/// Until `ready` holds, letting the node and the central run.
-async fn until(mut ready: impl FnMut() -> bool) {
-    for _ in 0..2_000 {
-        if ready() {
-            return;
-        }
-        tokio::task::yield_now().await;
-    }
-    panic!("never ready");
+/// A start of `session` with its session layer, as a session's start on this central gives it.
+fn layered(session: &str) -> SpawnSpec {
+    let mut spec = SpawnSpec::blank(session);
+    spec.env = crate::bind::session_layer(
+        session,
+        Some(Profile::Worker),
+        false,
+        "/test/w",
+        &format!("ovl_a_{session}"),
+    );
+    spec
 }
 
 async fn rig() -> Rig {
-    let db = testdb();
-    let code = issue(&db, LAPTOP, None, 100.0).unwrap();
-    let pkcs8 = generate_key().unwrap();
-    let node = redeem(&db, &code.code, &public_key(&pkcs8).unwrap(), 101.0).unwrap();
-    let identity = NodeIdentity::new("http://central.test", node, &pkcs8).unwrap();
-    let clock = FakeClock::new(1_000.0);
-    let links = Links::new(Arc::new(clock.clone()));
-    let uplink = Uplink::connect(
-        UplinkConfig::new("ws://central.test/node/v1/uplink"),
-        Arc::new(identity),
-        Arc::new(ToCentral {
-            links: Arc::clone(&links),
-            db: Arc::new(Mutex::new(db)),
-        }),
-        Arc::new(NodeProbe),
-        Arc::new(clock),
-    );
-    let node_rpc = Arc::new(Mutex::new(FakeRpc::new()));
-    let node_sender = uplink.sender();
-    let node = tokio::spawn(play(uplink, FakeHost::of(Arc::clone(&node_rpc))));
+    rig_with(1).await
+}
+
+/// A rig whose node says `session_layer` in its `hello`.
+async fn rig_with(session_layer: u32) -> Rig {
+    let node =
+        link_fake_node_with(Arc::new(Mutex::new(testdb())), LAPTOP, &[], session_layer).await;
     let local_rpc = Arc::new(Mutex::new(FakeRpc::new()));
     let routed = Routed::new(
         Arc::new(FakeHost::of(Arc::clone(&local_rpc))),
-        Arc::clone(&links),
+        Arc::clone(&node.links),
     );
-    let online = Arc::clone(&links);
-    until(|| online.node_named(LAPTOP).is_some_and(|n| n.online)).await;
     Rig {
-        links,
-        node_rpc,
+        links: node.links,
+        node_rpc: node.rpc,
         local_rpc,
         routed,
-        node,
-        node_sender,
+        node: node.task,
+        node_sender: node.sender,
     }
 }
 
@@ -220,13 +80,18 @@ async fn a_node_s_session_starts_reports_takes_messages_and_stops_as_a_local_one
     let backend = &rig.routed;
     backend.place("A", LAPTOP, "folders/a").await.unwrap();
     backend.home("A", "/central/w", "a home").await.unwrap();
-    let mut start = SpawnSpec::blank("A");
+    let mut start = layered("A");
     start.model = Some("m".to_owned());
     start.cwd = Some("/central/w".to_owned());
     start.append_system_prompt = vec!["/central/brief.md".to_owned()];
+    let layer = start.env.clone();
+    start.env.insert(
+        "OVERLORD_URL".to_owned(),
+        "http://127.0.0.1:7380".to_owned(),
+    );
     start
         .env
-        .insert("OVERLORD_TOKEN".to_owned(), "central-secret".to_owned());
+        .insert("OMP_CENTRAL_ONLY".to_owned(), "central-secret".to_owned());
     backend.start(&start).await.unwrap();
     let links = Arc::clone(&rig.links);
     until(|| links.placed.get("A").and_then(|p| p.status).is_some()).await;
@@ -252,8 +117,8 @@ async fn a_node_s_session_starts_reports_takes_messages_and_stops_as_a_local_one
     assert_eq!(rig.node_rpc.lock().unwrap().specs[0]["label"], "a home");
     assert_eq!(
         rig.node_rpc.lock().unwrap().specs[0]["env"],
-        serde_json::json!({}),
-        "the central's environment never reaches a node"
+        serde_json::to_value(&layer).unwrap(),
+        "the session's layer reaches the node, nothing else of the central's environment (its URL included)"
     );
     assert_eq!(backend.foreground("A").await.unwrap().unwrap().pid, 501);
     assert_eq!(backend.homes().await.unwrap()["A"], "a home");
@@ -343,7 +208,7 @@ async fn a_stop_for_relaunch_keeps_the_placement_and_the_next_start_spawns_on_th
     let rig = rig().await;
     rig.routed.place("A", LAPTOP, "folders/a").await.unwrap();
     rig.routed.home("A", "/w", "a").await.unwrap();
-    rig.routed.start(&SpawnSpec::blank("A")).await.unwrap();
+    rig.routed.start(&layered("A")).await.unwrap();
     let links = Arc::clone(&rig.links);
     until(|| links.placed.get("A").and_then(|p| p.status).is_some()).await;
     assert_eq!(rig.routed.stop_for_relaunch("A").await.unwrap(), None);
@@ -351,7 +216,7 @@ async fn a_stop_for_relaunch_keeps_the_placement_and_the_next_start_spawns_on_th
     let placed = rig.links.placed.get("A").unwrap();
     assert_eq!(placed.node_name, LAPTOP);
     assert!(!placed.status.unwrap().running);
-    rig.routed.start(&SpawnSpec::blank("A")).await.unwrap();
+    rig.routed.start(&layered("A")).await.unwrap();
     let node_rpc = Arc::clone(&rig.node_rpc);
     until(|| node_rpc.lock().unwrap().calls.len() == 5).await;
     assert_eq!(
@@ -366,7 +231,7 @@ async fn a_start_inside_the_stop_window_is_refused_until_the_node_reports_the_ch
     let rig = rig().await;
     rig.routed.place("A", LAPTOP, "folders/a").await.unwrap();
     rig.routed.home("A", "/w", "a").await.unwrap();
-    rig.routed.start(&SpawnSpec::blank("A")).await.unwrap();
+    rig.routed.start(&layered("A")).await.unwrap();
     let links = Arc::clone(&rig.links);
     until(|| links.placed.get("A").and_then(|p| p.status).is_some()).await;
     // The node took the stop and waits for the turn to end: its child still runs.
@@ -389,7 +254,7 @@ async fn a_start_inside_the_stop_window_is_refused_until_the_node_reports_the_ch
         }))
         .unwrap();
     until(|| links.placed.get("A").is_some_and(|p| p.stopping.is_none())).await;
-    rig.routed.start(&SpawnSpec::blank("A")).await.unwrap();
+    rig.routed.start(&layered("A")).await.unwrap();
     let node_rpc = Arc::clone(&rig.node_rpc);
     until(|| node_rpc.lock().unwrap().calls.len() == 4).await;
     assert_eq!(
@@ -565,4 +430,69 @@ async fn a_node_that_is_not_online_is_refused_node_unavailable() {
             .contains("not placed")
     );
     assert!(!unknown.status("Z").await.unwrap().known);
+}
+
+#[tokio::test]
+async fn a_start_without_its_session_layer_never_reaches_the_node_and_the_node_refuses_such_a_spawn()
+ {
+    let rig = rig().await;
+    rig.routed.place("A", LAPTOP, "folders/a").await.unwrap();
+    rig.routed.home("A", "/w", "a").await.unwrap();
+    let refused = rig.routed.start(&SpawnSpec::blank("A")).await.unwrap_err();
+    assert!(
+        refused.message().starts_with(
+            "A starts without OVERLORD_SESSION, OVERLORD_PROFILE, OVERLORD_KEY, OVERLORD_TOKEN: it would run with no Overlord extension (no merge guard) and no overlord MCP tool"
+        ),
+        "{}",
+        refused.message()
+    );
+    // A central that sends one anyway (one older than the layer) hears the node's typed refusal, never a started child.
+    let node = rig.links.node_named(LAPTOP).unwrap().id;
+    let refused = rig
+        .links
+        .call(
+            &node,
+            Body::Spawn(SpawnBody {
+                replica: "folders/a".to_owned(),
+                ticket: None,
+                spec: SpawnSpec::blank("A"),
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("refused the spawn: malformed: A starts without OVERLORD_SESSION"),
+        "{}",
+        refused.message()
+    );
+    assert!(
+        rig.node_rpc.lock().unwrap().calls.is_empty(),
+        "no spawn ran on the node"
+    );
+    rig.routed.start(&layered("A")).await.unwrap();
+    let node_rpc = Arc::clone(&rig.node_rpc);
+    until(|| node_rpc.lock().unwrap().calls == ["home A", "start A"]).await;
+    rig.node.abort();
+}
+
+#[tokio::test]
+async fn a_node_older_than_the_session_layer_is_sent_no_session_token() {
+    let rig = rig_with(0).await;
+    rig.routed.place("A", LAPTOP, "folders/a").await.unwrap();
+    rig.routed.home("A", "/w", "a").await.unwrap();
+    let refused = rig.routed.start(&layered("A")).await.unwrap_err();
+    assert!(
+        refused.message().starts_with(&format!(
+            "node {LAPTOP} predates the session layer: it would not bind OVERLORD_URL"
+        )),
+        "{}",
+        refused.message()
+    );
+    assert!(
+        rig.node_rpc.lock().unwrap().calls.is_empty(),
+        "no spawn, so no token, reached the node"
+    );
+    rig.node.abort();
 }
