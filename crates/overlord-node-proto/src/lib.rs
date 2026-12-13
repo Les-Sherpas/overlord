@@ -12,6 +12,7 @@
 //! person, and a session's own output travels as data inside `event`.
 
 pub mod enroll;
+pub mod replica;
 pub mod session;
 
 use std::borrow::Cow;
@@ -360,8 +361,12 @@ pub struct OpBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Op {
-    /// Snapshot the replica at its quiet point; the node answers with its manifest as an `artifact`.
-    Snapshot,
+    /// Snapshot the replica at its quiet point; the node answers with its [`replica::Manifest`] as an `artifact`.
+    /// `generated` is the central's `nodes.replica.generated`: what of the replica stays behind.
+    Snapshot {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        generated: Vec<replica::GeneratedEntry>,
+    },
     /// Restore the replica from the artifact of digest `artifact`.
     Restore { artifact: Sha256 },
     /// `git fetch` these refs from the central's remote.
@@ -449,7 +454,8 @@ pub struct ErrorBody {
     pub detail: String,
 }
 
-/// Why a frame was refused. Closed: a new code is a new major.
+/// Why a frame was refused. Closed: a receiver refuses a code it does not know. A code is added only where its
+/// receiver is sure to know it (decision D18): `op_failed` answers an `op`, which only a central that knows it sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -469,6 +475,9 @@ pub enum ErrorCode {
     Replay,
     /// The frame is not JSON, or its envelope or body does not fit its type.
     Malformed,
+    /// An `op` the node took could not be carried out (its replica is not on the node, git failed, the node's
+    /// outbox filled partway through its artifact); `detail` says which. Nothing of it is to be used.
+    OpFailed,
 }
 
 impl ErrorCode {
@@ -483,6 +492,7 @@ impl ErrorCode {
             ErrorCode::Unauthenticated => "unauthenticated",
             ErrorCode::Replay => "replay",
             ErrorCode::Malformed => "malformed",
+            ErrorCode::OpFailed => "op_failed",
         }
     }
 }
@@ -620,6 +630,10 @@ pub fn schemas() -> Vec<(String, Value)> {
     files.push((
         "challenge-answer.schema.json".to_owned(),
         to_value(schemars::schema_for!(enroll::ChallengeAnswer)),
+    ));
+    files.push((
+        "manifest.schema.json".to_owned(),
+        to_value(schemars::schema_for!(replica::Manifest)),
     ));
     files
 }

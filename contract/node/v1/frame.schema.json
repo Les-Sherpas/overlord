@@ -760,12 +760,18 @@
       "description": "What `op` does.",
       "oneOf": [
         {
-          "description": "Snapshot the replica at its quiet point; the node answers with its manifest as an `artifact`.",
+          "description": "Snapshot the replica at its quiet point; the node answers with its [`replica::Manifest`] as an `artifact`.\n`generated` is the central's `nodes.replica.generated`: what of the replica stays behind.",
           "type": "object",
           "properties": {
             "kind": {
               "type": "string",
               "const": "snapshot"
+            },
+            "generated": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GeneratedEntry"
+              }
             }
           },
           "required": [
@@ -830,6 +836,33 @@
             "command"
           ]
         }
+      ]
+    },
+    "GeneratedEntry": {
+      "description": "One entry of `nodes.replica.generated`: a path matching `glob` that git ignores is generated, and stays behind.",
+      "type": "object",
+      "properties": {
+        "glob": {
+          "description": "gitignore-like: `*` and `?` match within one name; a trailing `/` matches a directory only; a glob with no\nother `/` matches a name at any depth, one with an inner `/` the path from the replica's root.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/GeneratedKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "glob",
+        "kind"
+      ]
+    },
+    "GeneratedKind": {
+      "description": "What a generated path is; every kind stays behind alike, and is rebuilt on the target.",
+      "type": "string",
+      "enum": [
+        "build_output",
+        "dependencies",
+        "cache"
       ]
     },
     "Sha256": {
@@ -1218,7 +1251,7 @@
       ]
     },
     "ErrorCode": {
-      "description": "Why a frame was refused. Closed: a new code is a new major.",
+      "description": "Why a frame was refused. Closed: a receiver refuses a code it does not know. A code is added only where its\nreceiver is sure to know it (decision D18): `op_failed` answers an `op`, which only a central that knows it sends.",
       "oneOf": [
         {
           "description": "The frame's `v`, or every major of a `hello`, is one this side does not speak.",
@@ -1259,6 +1292,11 @@
           "description": "The frame is not JSON, or its envelope or body does not fit its type.",
           "type": "string",
           "const": "malformed"
+        },
+        {
+          "description": "An `op` the node took could not be carried out (its replica is not on the node, git failed, the node's\noutbox filled partway through its artifact); `detail` says which. Nothing of it is to be used.",
+          "type": "string",
+          "const": "op_failed"
         }
       ]
     }

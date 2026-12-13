@@ -182,3 +182,6 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.crc32fast]
 opt-level = 3
+# A replica's manifest digests every file it lists, whatever its size: SHA-256 builds optimized too.
+[profile.dev.package.sha2]
+opt-level = 3

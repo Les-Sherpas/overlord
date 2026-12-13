@@ -554,6 +554,22 @@ pub const STORED: &[StoredSpec] = &[
         )
     },
     StoredSpec {
+        label: |_| "Nodes: generated content a replica leaves behind".to_owned(),
+        note: |_| {
+            "A path a node's replica never copies: git ignores it and it matches one of these globs. A JSON list of {\"glob\", \"kind\"}, kind build_output, dependencies or cache; every other file travels, secrets included. Empty: every file travels."
+                .to_owned()
+        },
+        ..plain(
+            crate::node::replica::GENERATED_SETTING,
+            Section::Capacity,
+            StoredKind::Text {
+                fallback: crate::node::replica::GENERATED_DEFAULT,
+                check: Some(crate::node::replica::check_generated),
+                empty: Empty::Value,
+            },
+        )
+    },
+    StoredSpec {
         label: |v| {
             format!(
                 "{} in the pool",

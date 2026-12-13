@@ -1176,6 +1176,28 @@ fn node_placement_rows_sit_under_capacity_at_one_hour_and_five_gib() {
 }
 
 #[test]
+fn the_replica_generated_list_sits_under_capacity_refuses_an_unusable_list_and_keeps_an_empty_one()
+{
+    let ws = Ws::new();
+    let id = crate::node::replica::GENERATED_SETTING;
+    let row = ws.row(id);
+    assert_eq!(row.section, Section::Capacity);
+    assert_eq!(
+        row.default.as_deref(),
+        Some(crate::node::replica::GENERATED_DEFAULT)
+    );
+    assert!(ws.set(id, r#"[{"glob":"x/","kind":"secrets"}]"#).is_err());
+    assert!(ws.set(id, "target/").is_err());
+    let list = r#"[{"glob":"target/","kind":"build_output"}]"#;
+    assert_eq!(ws.set(id, list).unwrap().value.as_deref(), Some(list));
+    assert_eq!(
+        ws.set(id, "").unwrap().value.as_deref(),
+        Some(""),
+        "empty is a list of its own: every file travels"
+    );
+}
+
+#[test]
 fn the_admin_merge_window_shows_only_beside_the_level_that_uses_it() {
     let ws = Ws::new();
     let window = ws.row("merge.admin.window-minutes");

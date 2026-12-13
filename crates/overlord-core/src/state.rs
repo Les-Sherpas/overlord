@@ -170,6 +170,12 @@ impl StateDir {
         self.0.join(NODE_IDENTITY_FILE)
     }
 
+    /// A node's latest `git bundle` of each replica it snapshotted, one file per replica, kept for the central to
+    /// fetch.
+    pub fn node_snapshots_dir(&self) -> PathBuf {
+        self.0.join("node-snapshots")
+    }
+
     /// One file per panel pane: the commit it started from, and a notice the `prefix+a` action leaves for it.
     pub fn panel_dir(&self) -> PathBuf {
         self.0.join("panel")

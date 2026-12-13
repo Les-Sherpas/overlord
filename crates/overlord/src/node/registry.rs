@@ -115,8 +115,12 @@ pub fn node_name(db: &Db, node: &NodeId) -> Result<Option<String>, Error> {
 
 /// Whether `node` is enrolled and not revoked: what its uplink stays linked by.
 pub fn is_live(db: &Db, node: &NodeId) -> Result<bool, Error> {
-    Ok(db
-        .conn()
+    Ok(is_live_in(db.conn(), node)?)
+}
+
+/// [`is_live`] on `conn`, inside a caller's transaction.
+pub(super) fn is_live_in(conn: &Connection, node: &NodeId) -> rusqlite::Result<bool> {
+    Ok(conn
         .query_row(
             "SELECT 1 FROM nodes WHERE id=?1 AND enrolled_ts IS NOT NULL AND revoked_ts IS NULL",
             [&node.0],

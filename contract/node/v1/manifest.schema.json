@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "overlord-node/1 replica manifest",
+  "description": "Every file of a replica at its quiet point, with its digest, and the digest of the `git bundle` of its branch when\nthe replica is a repository with commits. Generated content is never in it; nothing else is left out.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1,
+      "maximum": 1
+    },
+    "files": {
+      "description": "By path, in byte order of the path.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ManifestFile"
+      }
+    },
+    "bundle": {
+      "description": "The `git bundle` of the replica's `HEAD`, by digest; none for a folder without git or a repository without a\ncommit.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Sha256"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "nested": {
+      "description": "The bundle of each work tree nested in the replica (a repository inside it, a submodule) that has a commit, by\npath: its history travels as its files do.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/NestedBundle"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "files"
+  ],
+  "$defs": {
+    "ManifestFile": {
+      "description": "One file of a [`Manifest`].",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Relative to the replica's root, `/`-separated, never `.git` or below it.",
+          "type": "string"
+        },
+        "size": {
+          "description": "Bytes of the file; of the link's target for a symbolic link.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sha256": {
+          "description": "Of the file's bytes; of the link's target for a symbolic link.",
+          "$ref": "#/$defs/Sha256"
+        },
+        "executable": {
+          "description": "The file has an execute bit.",
+          "type": "boolean"
+        },
+        "link": {
+          "description": "A symbolic link, with its target as written; it is copied as a link, never followed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "size",
+        "sha256"
+      ]
+    },
+    "Sha256": {
+      "description": "A SHA-256 digest: 64 lowercase hexadecimal digits.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "NestedBundle": {
+      "description": "One nested work tree's `git bundle` of its `HEAD`.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Relative to the replica's root, `/`-separated.",
+          "type": "string"
+        },
+        "bundle": {
+          "$ref": "#/$defs/Sha256"
+        }
+      },
+      "required": [
+        "path",
+        "bundle"
+      ]
+    }
+  }
+}

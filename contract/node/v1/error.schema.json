@@ -38,7 +38,7 @@
   ],
   "$defs": {
     "ErrorCode": {
-      "description": "Why a frame was refused. Closed: a new code is a new major.",
+      "description": "Why a frame was refused. Closed: a receiver refuses a code it does not know. A code is added only where its\nreceiver is sure to know it (decision D18): `op_failed` answers an `op`, which only a central that knows it sends.",
       "oneOf": [
         {
           "description": "The frame's `v`, or every major of a `hello`, is one this side does not speak.",
@@ -79,6 +79,11 @@
           "description": "The frame is not JSON, or its envelope or body does not fit its type.",
           "type": "string",
           "const": "malformed"
+        },
+        {
+          "description": "An `op` the node took could not be carried out (its replica is not on the node, git failed, the node's\noutbox filled partway through its artifact); `detail` says which. Nothing of it is to be used.",
+          "type": "string",
+          "const": "op_failed"
         }
       ]
     },
