@@ -699,7 +699,25 @@ describe("Settings → Roles", () => {
           usedBy: [{ disabledRules: [], position: 5, role: "worker" }],
         };
         parts = [...PARTS, copy];
-        texts = { ...PART_TEXTS, "merge-worker": { ...(PART_TEXTS.merge as PartV1), part: copy } };
+        // overlordd writes a fork's rules as the workspace's own, each placed after the one before it.
+        const source = PART_TEXTS.merge as PartV1;
+        texts = {
+          ...PART_TEXTS,
+          "merge-worker": {
+            ...source,
+            part: copy,
+            rules: source.rules.map((r, at) => ({
+              ...r,
+              edited: true,
+              origin: "workspace" as const,
+              place:
+                at === 0
+                  ? ({ at: "first" } as const)
+                  : ({ at: "after", rule: source.rules[at - 1]?.id ?? "" } as const),
+              repoTemplate: null,
+            })),
+          },
+        };
         roles = ROLES.roles.map((r) =>
           r.role === "worker"
             ? {
@@ -749,6 +767,15 @@ describe("Settings → Roles", () => {
       name: "Rule slot-order: text",
     })) as HTMLTextAreaElement;
     expect(text.value).toMatch(/ Mine\.$/u);
+    const place = screen.getByRole("combobox", { name: "Read in the part" }) as HTMLSelectElement;
+    expect(place.value).toBe("after:slot-roles");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(writes()).toHaveLength(2));
+    expect(writes()[1]).toMatchObject({
+      method: "PUT",
+      path: "/api/parts/merge-worker/rules/slot-order",
+    });
+    expect(writes()[1]?.body).not.toHaveProperty("place");
   });
 
   it("makes rules of a role's own part shared, previewed then confirmed for the roles picked", async () => {

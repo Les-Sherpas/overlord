@@ -18,6 +18,8 @@ export type DraftStore = {
   readonly holds: (part: string) => boolean;
   /** Every draft of part `from` now part `to`'s: a fork's copy takes the drafts typed over its source. */
   readonly move: (from: string, to: string) => void;
+  /** Drops every draft of part `part`: a deleted part leaves none for a later part of its id. */
+  readonly drop: (part: string) => void;
 };
 
 type Drafts = ReadonlyMap<string, ReadonlyMap<DraftField, unknown>>;
@@ -54,14 +56,25 @@ export function useDraftStore(): DraftStore {
       return next;
     });
   }, []);
+  const drop = useCallback((part: string) => {
+    setDrafts((was) => {
+      if (!was.has(part)) {
+        return was;
+      }
+      const next = new Map(was);
+      next.delete(part);
+      return next;
+    });
+  }, []);
   return useMemo(
     () => ({
+      drop,
       get: (part, field) => drafts.get(part)?.get(field),
       holds: (part) => drafts.has(part),
       move,
       set,
     }),
-    [drafts, move, set],
+    [drafts, drop, move, set],
   );
 }
 

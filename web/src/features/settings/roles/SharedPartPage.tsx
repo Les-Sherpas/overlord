@@ -4,6 +4,7 @@
  * opens in place, under the same blast-radius panel and confirm. A part the workspace made can be deleted.
  */
 import type { PartSummaryV1, Profile, RoleV1 } from "@overlord/api/client/types.gen";
+import { DraftsContext } from "@overlord/core/prompts/drafts";
 import {
   countsText,
   deleteWords,
@@ -22,6 +23,7 @@ import {
   withoutInclude,
 } from "@overlord/core/prompts/sharedParts";
 import { ordinal } from "@overlord/core/roles/board";
+import { useContext } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { PART_HEADING, ROW_LIST } from "../Row";
@@ -154,7 +156,12 @@ export function SharedPartPage({
   readonly roles: readonly RoleV1[];
   readonly onRole: (role: Profile) => void;
 }) {
-  const flow = useChangeFlow({ project, titles: roleNames(roles) });
+  const drafts = useContext(DraftsContext);
+  const titles = roleNames(roles);
+  // A fork from here keeps the drafts on this part: they were typed for every role reading it, not the one forking.
+  const flow = useChangeFlow({ project, titles });
+  // A deleted part leaves no draft for a later part of its id.
+  const removal = useChangeFlow({ onSaved: () => drafts?.drop(part.id), project, titles });
   const readers = readersOf("shared", part, roles, null);
   const generated = isGeneratedPart(part);
   return (
@@ -197,9 +204,9 @@ export function SharedPartPage({
       {part.owner === "workspace" ? (
         <div className="flex flex-col items-start gap-1">
           <Button
-            disabled={flow.busy}
+            disabled={removal.busy}
             onClick={() =>
-              flow.start(
+              removal.start(
                 { change: { op: "delete" }, on: "part", part: part.id },
                 deleteWords(part.title, part.usedBy.length),
               )
@@ -213,7 +220,9 @@ export function SharedPartPage({
           </p>
         </div>
       ) : null}
+      {removal.problem}
       {flow.dialog}
+      {removal.dialog}
     </section>
   );
 }

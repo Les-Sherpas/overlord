@@ -289,7 +289,7 @@ function RuleFields({
               setDraft({ ...draft, place: picked.place });
             }
           }}
-          value={placeKey(draft.place)}
+          value={placeKey(draft.place ?? rule?.place ?? { at: "shipped" })}
         >
           {places.map((p) => (
             <option key={p.key} value={p.key}>
@@ -448,9 +448,7 @@ function RuleRow({
         {draft === null ? (
           <Button
             aria-label={`Edit rule ${rule.id}`}
-            onClick={() =>
-              setDraft({ examples: rule.examples, place: rule.place, text: rule.template })
-            }
+            onClick={() => setDraft({ examples: rule.examples, place: null, text: rule.template })}
             size="sm"
             variant="outline"
           >
@@ -527,7 +525,7 @@ function RuleRow({
 /** A rule being added, as typed: its id and its draft. */
 type NewRuleDraft = { readonly id: string; readonly draft: RuleDraft };
 
-const EMPTY: NewRuleDraft = { draft: { examples: [], place: { at: "shipped" }, text: "" }, id: "" };
+const EMPTY: NewRuleDraft = { draft: { examples: [], place: null, text: "" }, id: "" };
 
 /** Add rule: a button, then the new rule's id, text, examples and place; last in the part unless placed elsewhere. */
 function NewRule({

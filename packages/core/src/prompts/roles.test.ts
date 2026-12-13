@@ -95,13 +95,11 @@ describe("Overlord's texts in a role's stack", () => {
 describe("a rule's edit", () => {
   const ask = ruleOf("worker", "ask");
 
-  const at = ask.place;
-
   it("patches only what the draft changed, and nothing when it changed nothing", () => {
     expect(
-      ruleEdit(ask, { examples: ask.examples, place: at, text: `${ask.template}\n` }),
+      ruleEdit(ask, { examples: ask.examples, place: null, text: `${ask.template}\n` }),
     ).toBeNull();
-    expect(ruleEdit(ask, { examples: ask.examples, place: at, text: "Decide." })).toEqual({
+    expect(ruleEdit(ask, { examples: ask.examples, place: null, text: "Decide." })).toEqual({
       op: "editRule",
       rule: "ask",
       text: "Decide.",
@@ -109,14 +107,14 @@ describe("a rule's edit", () => {
     expect(
       ruleEdit(ask, {
         examples: [...ask.examples, { kind: "pass", text: "  " }],
-        place: at,
+        place: null,
         text: ask.template,
       }),
     ).toBeNull();
     expect(
       ruleEdit(ask, {
         examples: [{ kind: "fail", text: " Asking. " }],
-        place: at,
+        place: null,
         text: ask.template,
       }),
     ).toEqual({
@@ -124,6 +122,18 @@ describe("a rule's edit", () => {
       op: "editRule",
       rule: "ask",
     });
+  });
+
+  it("leaves a rule where its part reads it until a place is picked, whatever that place is", () => {
+    const placed = { ...ask, place: { at: "after", rule: "ticket" } } satisfies RuleV1;
+    expect(ruleEdit(placed, { examples: ask.examples, place: null, text: "Decide." })).toEqual({
+      op: "editRule",
+      rule: "ask",
+      text: "Decide.",
+    });
+    expect(
+      ruleEdit(placed, { examples: ask.examples, place: { at: "shipped" }, text: ask.template }),
+    ).toEqual({ op: "editRule", place: { at: "shipped" }, rule: "ask" });
   });
 
   it("moves a rule only when its place changed", () => {
@@ -156,6 +166,9 @@ describe("a rule's edit", () => {
       op: "addRule",
       text: "Cite.",
     });
+    expect(newRule("cite", { examples: [], place: null, text: "Cite." })).not.toHaveProperty(
+      "place",
+    );
     expect(newRule("cite", { examples: [], place: { at: "first" }, text: "Cite." })).toMatchObject({
       place: { at: "first" },
     });

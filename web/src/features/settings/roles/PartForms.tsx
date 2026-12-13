@@ -6,13 +6,14 @@
 import type { PositionV1, Profile, RoleV1, RuledBlockV1 } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { useCreatePart, usePart } from "@overlord/api/prompts/roles";
+import { DraftsContext } from "@overlord/core/prompts/drafts";
 import { promoteWords, roleName, roleNames } from "@overlord/core/prompts/roles";
 import {
   partIdProblem,
   type SharedPlace,
   sharedPosition,
 } from "@overlord/core/prompts/sharedParts";
-import { useId, useState } from "react";
+import { useContext, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -179,7 +180,21 @@ export function PromoteControl({
     setBlock(null);
     setNaming({ id: "", place: "beforeOwn", roles: [role], title: "" });
   };
-  const flow = useChangeFlow({ onSaved: reset, project, titles });
+  const drafts = useContext(DraftsContext);
+  const flow = useChangeFlow({
+    onSaved: () => {
+      // What moved into the new part leaves no draft behind in this one.
+      for (const id of picked) {
+        drafts?.set(part.id, `rule:${id}`, undefined);
+      }
+      if (block !== null) {
+        drafts?.set(part.id, `block:${block}`, undefined);
+      }
+      reset();
+    },
+    project,
+    titles,
+  });
   const read = usePart(project, part.id, open);
   const text = read.data;
   const rules = text?.rules.filter((r) => r.generated === null) ?? [];

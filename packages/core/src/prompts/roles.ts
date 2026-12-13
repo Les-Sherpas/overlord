@@ -269,11 +269,15 @@ export function roleSettings(
   return { access, model };
 }
 
-/** A rule as the editor holds it while typed: its text, its examples and where its part reads it. */
+/**
+ * A rule as the editor holds it while typed: its text, its examples, and the place picked for it in its part. `place`
+ * is null until one is picked: the rule then stays where the part reads it at the save (a new rule goes last), so a
+ * draft carried to another part (a fork's copy, whose rules are placed anew) never moves its rule by itself.
+ */
 export type RuleDraft = {
   readonly text: string;
   readonly examples: readonly ExampleV1[];
-  readonly place: RulePlaceV1;
+  readonly place: RulePlaceV1 | null;
 };
 
 /** A place as one value of the place picker: `shipped`, `first`, `after:<rule>`. */
@@ -329,7 +333,9 @@ export function ruleEdit(rule: RuleV1, draft: RuleDraft): PartEdit | null {
   const patch = {
     ...(text === rule.template.trim() ? {} : { text }),
     ...(sameExamples(examples, rule.examples) ? {} : { examples }),
-    ...(placeKey(draft.place) === placeKey(rule.place) ? {} : { place: draft.place }),
+    ...(draft.place === null || placeKey(draft.place) === placeKey(rule.place)
+      ? {}
+      : { place: draft.place }),
   };
   return Object.keys(patch).length === 0 ? null : { op: "editRule", rule: rule.id, ...patch };
 }
@@ -341,7 +347,7 @@ export function newRule(id: string, draft: RuleDraft): PartEdit {
     id: id.trim(),
     op: "addRule",
     text: draft.text.trim(),
-    ...(draft.place.at === "shipped" ? {} : { place: draft.place }),
+    ...(draft.place === null || draft.place.at === "shipped" ? {} : { place: draft.place }),
   };
 }
 
