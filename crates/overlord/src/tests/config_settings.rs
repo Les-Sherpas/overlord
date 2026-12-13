@@ -531,6 +531,21 @@ fn has_editor(row: &Setting) -> bool {
 }
 
 #[test]
+fn no_two_rows_carry_the_same_id() {
+    let ws = editable_ws();
+    let rows = ws.rows();
+    assert!(rows.len() > 50, "{}", rows.len());
+    let mut ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    ids.sort_unstable();
+    let twice: Vec<&str> = ids
+        .windows(2)
+        .filter(|w| w[0] == w[1])
+        .map(|w| w[0])
+        .collect();
+    assert!(twice.is_empty(), "these rows show twice: {twice:?}");
+}
+
+#[test]
 fn every_setting_has_an_editor() {
     let ws = editable_ws();
     let rows = ws.rows();
