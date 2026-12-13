@@ -820,6 +820,43 @@ async fn the_idle_clock_is_dropped_for_a_request_no_longer_held() {
     assert!(memory.idle_since.is_empty(), "{:?}", memory.idle_since);
 }
 
+/// One `PoolMemory` serves every workspace's pass (`ReviewersPass::memory`), so a pass on one workspace retires only
+/// its own clocks: an id-only retain would drop every other workspace's clocks each round, and no sighting would ever
+/// reach its window — the recovery silently off wherever two workspaces are live.
+#[tokio::test]
+async fn one_workspaces_pass_never_drops_another_workspaces_clocks() {
+    let fx = Fx::new();
+    let mut memory = PoolMemory::default();
+    // Sam starts its working clock on workspace KEY.
+    fx.panes.set("Sam", "working");
+    fx.tick(T0, &mut memory).await;
+    assert_eq!(memory.working_since.len(), 1, "{:?}", memory.working_since);
+    // A pass on another live workspace holding nothing of its own must leave KEY's clock alone.
+    let other = "/test/other";
+    init_workspace(
+        &fx.db.lock().unwrap(),
+        other,
+        "Lead2",
+        T0 - 3_600.0,
+        &WorkspaceFields::default(),
+    )
+    .unwrap();
+    watch_held(&fx.db, other, T0 + MIN, &fx, &fx.told, &mut memory)
+        .await
+        .unwrap();
+    assert_eq!(
+        memory.working_since.len(),
+        1,
+        "the other workspace's pass dropped KEY's clock: {:?}",
+        memory.working_since
+    );
+    // KEY's own window still fires: the clock it started reaches the nudge.
+    assert_eq!(
+        fx.tick(T0 + WORK + 1.0, &mut memory).await,
+        [format!("Sam: nudged for {REPO}#1 h1")]
+    );
+}
+
 /// A reviewer that holds nothing is not looked at, and a standing profile's row is not a ticket session.
 #[tokio::test]
 async fn a_reviewer_holding_nothing_is_never_nudged() {

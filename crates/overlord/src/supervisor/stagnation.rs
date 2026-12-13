@@ -926,8 +926,9 @@ async fn check_held_reviews(
         let text = format!(
             "**{reviewer}** has held the review of {what} since {} ({}) and is still working on it, past the {} \
              limit (`{WORKING_HELD_SETTING}`).\n\nThe supervisor does not nudge {reviewer}: it is mid-turn, and a \
-             nudge costs it a model turn. You decide: read its session, message it, or leave it. A reviewer that goes \
-             idle on the review without a verdict is nudged, then replaced, by the pool.",
+             nudge costs it a model turn. The pool weighs the same setting and does: a reviewer still working on one \
+             review past it is nudged to record its verdict, and a window later the review is taken back and handed \
+             on. This notice is so you can look sooner if you want.",
             when(since),
             mins(d.now - since),
             mins(thresholds.working_held),

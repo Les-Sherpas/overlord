@@ -100,7 +100,8 @@ pub const QUEUE_MINUTES: i64 = 5;
 /// taken back and handed to another reviewer.
 pub const IDLE_HELD_SETTING: &str = "reviewers.idle-held-minutes";
 pub const IDLE_HELD_MINUTES: i64 = 3;
-/// Minutes a reviewer may keep working on one review before the main session is told.
+/// Minutes a reviewer may keep working on one review before the pool nudges it to record its verdict (and the main
+/// session is told), and again before the review is taken back and handed to another reviewer.
 pub const WORKING_HELD_SETTING: &str = "reviewers.working-held-minutes";
 pub const WORKING_HELD_MINUTES: i64 = 30;
 /// The sweeper (`crate::sweeper`): on by default, the minutes before an unchanged

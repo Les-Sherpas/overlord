@@ -49,11 +49,13 @@ pub struct PoolMemory {
     pub suspect: HashSet<String>,
     /// When each slot's last spawn failed.
     pub failed: HashMap<String, f64>,
-    /// Since when each assigned request's reviewer has read idle without a verdict, by request id ([`super::held`]).
-    pub idle_since: HashMap<i64, f64>,
-    /// Since when each assigned request's reviewer has read *working* on it, by request id ([`super::held`]): a
-    /// reviewer stuck mid-turn never reads idle, so this is the only clock that catches it.
-    pub working_since: HashMap<i64, f64>,
+    /// Since when each assigned request's reviewer has read idle without a verdict, by `(workspace key, request id)`
+    /// ([`super::held`]): one `PoolMemory` is shared by every workspace's pass, so the key is what tells two
+    /// workspaces' clocks apart, and each pass retires only its own.
+    pub idle_since: HashMap<(String, i64), f64>,
+    /// Since when each assigned request's reviewer has read *working* on it, by `(workspace key, request id)`
+    /// ([`super::held`]): a reviewer stuck mid-turn never reads idle, so this is the only clock that catches it.
+    pub working_since: HashMap<(String, i64), f64>,
     /// Take-backs whose notice to the main session has not been delivered yet, retried each pass until it is.
     pub untold: Vec<super::held::UntoldTakeBack>,
 }

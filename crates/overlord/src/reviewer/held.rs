@@ -8,10 +8,11 @@
 //! else recovers it — the supervisor's stagnation pass only reports one that works too long
 //! (`supervisor::stagnation`), and the pane of a reviewer stuck re-running a check never reads idle.
 //!
-//! Both clocks live in [`PoolMemory`] and start when a pass first sees the reviewer in that state on its request, so a
-//! reviewer that turns from idle to working restarts the idle one. Only the nudge is stored on the request
-//! (`nudged_ts`), so a restart never nudges twice; the sighting clock is lost with the daemon, which costs a window at
-//! worst, never a wrong take-back.
+//! Both clocks live in [`PoolMemory`] — shared by every workspace's pass, so each is keyed by the workspace and the
+//! request id, and a pass retires only its own — and start when a pass first sees the reviewer in that state on its
+//! request, so a reviewer that turns from idle to working restarts the idle one. Only the nudge is stored on the
+//! request (`nudged_ts`), so a restart never nudges twice; the sighting clock is lost with the daemon, which costs a
+//! window at worst, never a wrong take-back.
 
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -87,9 +88,12 @@ pub async fn watch_held(
             None => None,
         };
         if state.as_deref() != Some("idle") {
-            memory.idle_since.remove(&request.id);
+            memory.idle_since.remove(&(key.to_owned(), request.id));
             if state.as_deref() == Some("working") && first {
-                let sighted = *memory.working_since.entry(request.id).or_insert(now);
+                let sighted = *memory
+                    .working_since
+                    .entry((key.to_owned(), request.id))
+                    .or_insert(now);
                 work_on_held(
                     db,
                     key,
@@ -103,12 +107,15 @@ pub async fn watch_held(
                 )
                 .await?;
             } else {
-                memory.working_since.remove(&request.id);
+                memory.working_since.remove(&(key.to_owned(), request.id));
             }
             continue;
         }
-        memory.working_since.remove(&request.id);
-        let since = *memory.idle_since.entry(request.id).or_insert(now);
+        memory.working_since.remove(&(key.to_owned(), request.id));
+        let since = *memory
+            .idle_since
+            .entry((key.to_owned(), request.id))
+            .or_insert(now);
         if now - since < idle_window {
             continue;
         }
@@ -140,7 +147,7 @@ pub async fn watch_held(
                     minutes(now - nudged)
                 );
                 let taken = take_back_silent(&locked(db), key, &request, now, &why)?;
-                memory.idle_since.remove(&request.id);
+                memory.idle_since.remove(&(key.to_owned(), request.id));
                 if taken != SilentTakeBack::Moved {
                     out.push(format!("{reviewer}: {what} taken back, no verdict"));
                 }
@@ -157,8 +164,14 @@ pub async fn watch_held(
             Some(_) => {}
         }
     }
-    memory.idle_since.retain(|id, _| held_ids.contains(id));
-    memory.working_since.retain(|id, _| held_ids.contains(id));
+    // Retire only this workspace's clocks: `PoolMemory` is shared by every workspace's pass, so an id-only retain
+    // would drop every other workspace's clocks each round and no sighting would ever reach its window.
+    memory
+        .idle_since
+        .retain(|(k, id), _| k != key || held_ids.contains(id));
+    memory
+        .working_since
+        .retain(|(k, id), _| k != key || held_ids.contains(id));
     Ok(out)
 }
 
@@ -213,7 +226,7 @@ async fn work_on_held(
     let taken = take_back_silent(&locked(db), key, request, now, &why)?;
     // The clock is per assignment, like the idle one: the take-back dispatch hands the same request id to another
     // reviewer, which must start its own window rather than inherit the wedge of the one it replaced.
-    memory.working_since.remove(&request.id);
+    memory.working_since.remove(&(key.to_owned(), request.id));
     if taken != SilentTakeBack::Moved {
         out.push(format!("{reviewer}: {what} taken back, no verdict"));
     }
