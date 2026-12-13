@@ -1,4 +1,10 @@
-import type { BlastRadiusV1, RoleV1, SettingRow, Settings } from "@overlord/api/client/types.gen";
+import type {
+  BlastRadiusV1,
+  RoleAccess,
+  RoleV1,
+  SettingRow,
+  Settings,
+} from "@overlord/api/client/types.gen";
 import { type Call, type Handler, serve } from "@overlord/api/testing/fakeOverlordd";
 import { SAMPLE_ASSEMBLY } from "@overlord/api/testing/prompts";
 import {
@@ -45,7 +51,11 @@ const SETTINGS: Settings = {
     }),
     row({ control: { k: "model" }, id: "reviewers.model", label: "Reviewer model" }),
     ...(["lead", "worker", "reviewer"] as const).flatMap((role) => [
-      row({ id: `sessions.mcp.${role}`, label: `MCP servers of the ${role}` }),
+      row({
+        id: `sessions.mcp.${role}`,
+        label: `MCP servers of the ${role}`,
+        value: role === "worker" ? "-slack,-gone" : "",
+      }),
       row({
         control: { k: "access", kind: "skills" },
         id: `sessions.skills.${role}`,
@@ -72,6 +82,10 @@ const SETTINGS: Settings = {
 };
 
 let calls: Call[];
+/** What `GET /api/role-access` answers. */
+let roleAccess: RoleAccess;
+/** How the Role access reads are answered instead of `roleAccess`, when set. */
+let roleAccessAnswer: Handler | undefined;
 /** What a part's preview answers, by default every reader of it with one changed rule. */
 let preview: Handler;
 /** What a part's write answers, by default its new revision. */
@@ -108,6 +122,21 @@ function Harness() {
 }
 
 beforeEach(() => {
+  roleAccessAnswer = undefined;
+  roleAccess = {
+    servers: ["exa", "linear", "slack"],
+    serversOff: ["linear"],
+    sessions: [
+      { current: false, name: "Ann", role: "worker" },
+      { current: true, name: "Bob", role: "worker" },
+    ],
+    skills: ["research", "lint-fix"],
+    skillsOff: [],
+    verbs: [
+      { role: "worker", verbs: [{ name: "subject_note", summary: "Add a milestone note." }] },
+      { role: "reviewer", verbs: [{ name: "review_verdict", summary: "Give a verdict." }] },
+    ],
+  };
   preview = ({ params }) => blastOf(params.id ?? "", "ask");
   written = ({ params }) => answered(params.id ?? "");
   roles = ROLES;
@@ -117,11 +146,8 @@ beforeEach(() => {
     "GET /api/models": () => ({ models: ["mimic/one", "mimic/two"], no_tool_choice: [] }),
     "GET /api/parts": () => ({ parts: PARTS }),
     "GET /api/parts/:id": ({ params }) => PART_TEXTS[params.id ?? ""],
-    "GET /api/role-access": () => ({
-      servers: ["exa", "slack"],
-      sessions: [],
-      skills: ["research"],
-    }),
+    "GET /api/role-access": (r) =>
+      roleAccessAnswer === undefined ? roleAccess : roleAccessAnswer(r),
     "GET /api/roles": () => roles,
     "GET /api/roles/:role/assembly": () => SAMPLE_ASSEMBLY,
     "GET /api/settings": () => SETTINGS,
@@ -382,15 +408,68 @@ describe("Settings → Roles", () => {
     });
   });
 
-  it("draws a role's access and model rows in its own tabs, and says where a role without a model of its own gets one", async () => {
+  it("lists, name by name, what a role is allowed and not: its servers and skills under their setting, then its verbs", async () => {
     const worker = await pickRole("Worker");
     await userEvent.click(within(worker).getByRole("tab", { name: "Access" }));
-    const summary = await within(worker).findByRole("region", {
-      name: "What its sessions start with",
-    });
-    expect(await within(summary).findByText("All 2 servers")).toBeTruthy();
-    expect(worker.querySelector('[data-setting="sessions.mcp.worker"]')).not.toBeNull();
+    const servers = await within(worker).findByRole("list", { name: "MCP servers" });
+    expect(servers.querySelector('[data-setting="sessions.mcp.worker"]')).not.toBeNull();
     expect(worker.querySelector('[data-setting="sessions.mcp.lead"]')).toBeNull();
+    const named = (list: HTMLElement, name: string) =>
+      within(within(list).getByRole("list", { name }))
+        .getAllByRole("listitem")
+        .map((li) => li.textContent);
+    expect(await within(servers).findByRole("list", { name: "Allowed · 1" })).toBeTruthy();
+    expect(named(servers, "Allowed · 1")).toEqual(["exa"]);
+    expect(named(servers, "Not allowed · 1")).toEqual(["slack"]);
+    expect(named(servers, "Turned off · 1")).toEqual(["linear"]);
+    expect(named(servers, "Not installed · 1")).toEqual(["gone"]);
+    const skills = within(worker).getByRole("list", { name: "Skills" });
+    expect(named(skills, "Allowed · 2")).toEqual(["research", "lint-fix"]);
+    expect(within(skills).getByText("None")).toBeTruthy();
+    const verbs = within(worker).getByRole("list", { name: "Overlord's verbs" });
+    expect(named(verbs, "Allowed verbs")).toEqual(["subject_noteAdd a milestone note."]);
+    expect(named(verbs, "Not allowed · 1")).toEqual(["review_verdict"]);
+    expect(
+      within(worker).getByText(
+        "Still on the access they started with: Ann. They get this one at their next start.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows the first names of a long list and the rest on demand", async () => {
+    roleAccess = { ...roleAccess, skills: Array.from({ length: 30 }, (_, i) => `skill-${i}`) };
+    const worker = await pickRole("Worker");
+    await userEvent.click(within(worker).getByRole("tab", { name: "Access" }));
+    const skills = await within(worker).findByRole("list", { name: "Skills" });
+    const allowed = await within(skills).findByRole("list", { name: "Allowed · 30" });
+    expect(within(allowed).getAllByRole("listitem")).toHaveLength(24);
+    await userEvent.click(within(skills).getByRole("button", { name: "Show all 30" }));
+    expect(within(allowed).getAllByRole("listitem")).toHaveLength(30);
+    await userEvent.click(within(skills).getByRole("button", { name: "Show fewer" }));
+    expect(within(allowed).getAllByRole("listitem")).toHaveLength(24);
+  });
+
+  it("says why the names could not be read instead of reading forever, and reads them again on Try again", async () => {
+    roleAccessAnswer = () => Response.json({ error: "mcp.json: not JSON" }, { status: 409 });
+    const worker = await pickRole("Worker");
+    await userEvent.click(within(worker).getByRole("tab", { name: "Access" }));
+    expect(
+      await within(worker).findByText(
+        "The installed servers and skills could not be read: mcp.json: not JSON",
+      ),
+    ).toBeTruthy();
+    expect(within(worker).getByText("The installed servers could not be read.")).toBeTruthy();
+    expect(within(worker).getByText("The verbs could not be read.")).toBeTruthy();
+    expect(within(worker).queryByText(/^Reading/u)).toBeNull();
+    roleAccessAnswer = undefined;
+    await userEvent.click(within(worker).getByRole("button", { name: "Try again" }));
+    const servers = within(worker).getByRole("list", { name: "MCP servers" });
+    expect(await within(servers).findByRole("list", { name: "Allowed · 1" })).toBeTruthy();
+    expect(within(worker).queryByText(/could not be read/u)).toBeNull();
+  });
+
+  it("says where a role without a model of its own gets one", async () => {
+    const worker = await pickRole("Worker");
     await userEvent.click(within(worker).getByRole("tab", { name: "Model" }));
     expect(
       within(worker).getByText(/A worker runs on the workspace default, the main session's model/u),
