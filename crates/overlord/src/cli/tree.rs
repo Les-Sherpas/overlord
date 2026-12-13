@@ -444,6 +444,10 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
             Opt::string("bodyFile").required().help(format!("the ticket's body in Markdown{}", crate::cli::tools::FILE_HELP_SUFFIX)),
             Opt::string("repo").help("the clone the ticket works in: a path, owner/name, or a name under ~/code/{perso,work}; default the workspace's repository"),
             Opt::strings("todo").help("a todo id the ticket carries, one per value: linked, the todo follows the ticket's state"),
+            Opt::string("on").help("where the fresh session runs: `central`, or an enrolled node's name (`node list`). A named node that is offline refuses the dispatch: the ticket is never moved elsewhere. Default: placement decides, on the central unless a needed tool is only on a node"),
+            Opt::int("estimateMinutes").help("roughly how many minutes the ticket takes, e.g. 90: one over `nodes.placement.long-task-minutes` runs on the central unless `on` names a node"),
+            Opt::flag("durable").help("the ticket must not stop with a laptop: it runs on the central unless `on` names a node"),
+            Opt::strings("needs").help("a tool the ticket needs on its host, one per value, as nodes report them (`node list` tools), e.g. brew: the least loaded online node reporting every one runs it, the central when none does"),
         ])),
         ("restart", keyed_verb("start the main session of a running workspace on a fresh session, as an rpc child in its directory (exit 2 while its child still runs, unless --force)", vec![
             Opt::string("model").required().help("the model it starts on; recorded for the workspace"),

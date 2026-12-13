@@ -1151,6 +1151,9 @@ END;",
             "workspace, slug, session, kind, target, declared_ts, checked_ts, held_ts, evidence, released_ts, woken_ts",
         )
     },
+    // 92: what a ticket asked of placement at its dispatch (`overlord_core::placement::PlacementInputs`, JSON: target,
+    // estimate, durable, needed tools; docs/design/distributed-overlord README section 5). NULL: it asked nothing.
+    &|c: &Connection| c.execute_batch("ALTER TABLE subjects ADD COLUMN placement TEXT;"),
 ];
 
 /// When Les-Sherpas/oh-my-pi (GitHub id 1488753519) was renamed oh-my-pi-archive and the public fork (id 1492117122)

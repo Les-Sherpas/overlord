@@ -31,8 +31,13 @@ pub struct EnrollCode {
 }
 
 /// A node's name: a DNS label, as a host name is (`laptop-work-fpwffdbk`): 1 to 63 lowercase letters, digits and
-/// `-`, starting and ending with a letter or digit.
+/// `-`, starting and ending with a letter or digit. Never `central`, the word a placement target names the central by.
 pub fn check_name(name: &str) -> Result<(), Error> {
+    if name == overlord_core::placement::CENTRAL_TARGET {
+        return Err(Error::refused(format!(
+            "node name {name:?}: the word that names the central in `dispatch --on`; pick the machine's host name"
+        )));
+    }
     let ok = (1..=63).contains(&name.len())
         && name
             .bytes()

@@ -222,6 +222,28 @@ pub struct NewSession<'a> {
     pub model: Option<&'a str>,
 }
 
+/// Record that session `name` of `key` runs on the node named `node`: placed there at its spawn.
+pub fn set_session_node(db: &Db, key: &str, name: &str, node: &str) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE sessions SET node=? WHERE workspace=? AND name=?",
+        rusqlite::params![node, key, name],
+    )?;
+    Ok(())
+}
+
+/// The node the session in `pane` runs on, by name; `None` for a session of this machine. A session's name is its pane
+/// and is unique across workspaces.
+pub fn node_of_pane(db: &Db, pane: &str) -> Result<Option<String>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT node FROM sessions WHERE pane=? AND node IS NOT NULL LIMIT 1",
+            [pane],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 fn no_session(key: &str, name: &str) -> Error {
     Error::refused(format!(
         "no session {} in workspace {}",

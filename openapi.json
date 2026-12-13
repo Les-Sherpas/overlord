@@ -21936,6 +21936,48 @@
           "launcher"
         ]
       },
+      "PlacementInputs": {
+        "type": "object",
+        "description": "What a ticket asks of placement: what `dispatch` takes and the ticket records. Every field empty lets the rules\nplace it, on the central unless a node holds its replica.",
+        "required": [
+          "target",
+          "estimate_minutes",
+          "durable",
+          "needs"
+        ],
+        "properties": {
+          "target": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Target",
+                "description": "Where the user asked it to run; null lets the rules decide."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "estimate_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The planner's estimate of its duration, in minutes; null when none was given."
+          },
+          "durable": {
+            "type": "boolean",
+            "description": "It must not stop with a laptop: it runs on the central unless a node is named."
+          },
+          "needs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tools it needs on its host (`brew`, `xcodebuild`), as nodes report them in `hello`."
+          }
+        }
+      },
       "PluginActionOutcome": {
         "oneOf": [
           {
@@ -27505,7 +27547,8 @@
           "brief",
           "name",
           "pane",
-          "home"
+          "home",
+          "node"
         ],
         "properties": {
           "brief": {
@@ -27519,6 +27562,13 @@
           },
           "home": {
             "type": "string"
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The node it runs on, by name; null on the central."
           }
         }
       },
@@ -28084,6 +28134,31 @@
         ],
         "description": "A ticket as `table --json` prints it: its row, then its open alerts, only when it has some, as TS's `tableJson` grew\nthem, and its pull requests (`links`)."
       },
+      "Target": {
+        "oneOf": [
+          {
+            "type": "string",
+            "description": "The central's own host, on the central's omp.",
+            "enum": [
+              "central"
+            ]
+          },
+          {
+            "type": "object",
+            "description": "The enrolled node of this name (`laptop`).",
+            "required": [
+              "node"
+            ],
+            "properties": {
+              "node": {
+                "type": "string",
+                "description": "The enrolled node of this name (`laptop`)."
+              }
+            }
+          }
+        ],
+        "description": "Where the user asked the work to run. JSON: `\"central\"`, or `{\"node\": \"laptop\"}`."
+      },
       "TaskLink": {
         "type": "object",
         "description": "One link of a task.",
@@ -28433,6 +28508,17 @@
               "null"
             ],
             "description": "When it was closed; null while open."
+          },
+          "placement": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlacementInputs",
+                "description": "What it asked of placement at its dispatch: where its session runs (`dispatch --on`, `--estimate-minutes`,\n`--durable`, `--needs`). Absent when it asked nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

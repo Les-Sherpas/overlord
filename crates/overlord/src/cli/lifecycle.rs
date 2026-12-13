@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use overlord_core::Error;
+use overlord_core::placement::{PlacementInputs, Target};
 
 use super::{Ctx, Handler, Output, Registry, json};
 use crate::caller::{Caller, Gate, require_main_or_user, require_main_or_user_at};
@@ -139,6 +140,22 @@ async fn dispatch_verb(mut ctx: Ctx) -> Result<Output, Error> {
                 ))
             })?,
     };
+    let placement = PlacementInputs {
+        target: ctx.args.str("on").map(Target::named),
+        estimate_minutes: ctx
+            .args
+            .int("estimateMinutes")
+            .map(|minutes| {
+                u32::try_from(minutes).map_err(|_| {
+                    Error::refused(format!(
+                        "--estimate-minutes {minutes}: a whole number of minutes, 0 or more"
+                    ))
+                })
+            })
+            .transpose()?,
+        durable: ctx.args.flag("durable"),
+        needs: ctx.args.strs("needs").unwrap_or_default().to_vec(),
+    };
     let d = Dispatch {
         to: ctx.args.str("to"),
         slug: ctx.required("slug")?,
@@ -150,6 +167,7 @@ async fn dispatch_verb(mut ctx: Ctx) -> Result<Output, Error> {
         follows: ctx.args.str("follows"),
         profile,
         model: None,
+        placement: &placement,
     };
     json(dispatch(&k.swarm, ctx.exec.as_ref(), &k.key, &d).await?)
 }

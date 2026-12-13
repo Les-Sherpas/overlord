@@ -632,4 +632,7 @@ impl Backend for Routed {
 }
 
 #[cfg(test)]
+pub(crate) mod fake_node;
+
+#[cfg(test)]
 mod tests;

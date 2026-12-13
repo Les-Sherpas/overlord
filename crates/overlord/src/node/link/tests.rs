@@ -19,13 +19,16 @@ use overlord_node_proto::{
     NodeId, SendBody, SendMessage, decode,
 };
 
-use super::{ANSWER_MAX_BYTES, HANDSHAKES_MAX, LIVE_CHECK, LOAD_STALE, Links, TAKEN_AHEAD_MAX};
+use super::{
+    ANSWER_MAX_BYTES, CALL_WITHIN, HANDSHAKES_MAX, LIVE_CHECK, LOAD_STALE, Links, TAKEN_AHEAD_MAX,
+};
 use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
 use crate::node::registry::{forget_mimic_instance, revoke};
 use crate::node::uplink::{Dial, Probe, Uplink, UplinkConfig};
 use crate::node::wire::Wire;
 use crate::rpc::backend::BoxFuture;
+use crate::swarm::start::undelivered;
 
 const LAPTOP: &str = "laptop-work-fpwffdbk";
 
@@ -283,6 +286,55 @@ async fn a_revoked_node_is_cut_its_sessions_parked_for_good_and_takes_no_more_wo
     second.links.unlink(identity.node());
     assert_eq!(node.wire.rx.recv().await, None, "the uplink is cut at once");
     assert_eq!(second.links.live(), Vec::new());
+}
+
+/// A `send` of an abort to session `S` on `node`, run as its own task.
+fn abort_on(links: &Arc<Links>, node: &NodeId) -> tokio::task::JoinHandle<Result<(), Error>> {
+    let (links, node) = (Arc::clone(links), node.clone());
+    tokio::spawn(async move {
+        links
+            .call(
+                &node,
+                Body::Send(SendBody {
+                    session: "S".to_owned(),
+                    message: SendMessage::Abort,
+                }),
+            )
+            .await
+    })
+}
+
+#[tokio::test]
+async fn a_frame_the_node_may_have_taken_without_answering_is_unanswered_and_never_retried() {
+    let (central, identity) = central();
+    let mut node = online(&central, &identity).await;
+
+    let waiting = abort_on(&central.links, identity.node());
+    assert!(matches!(node.frame().await.body, Body::Send(_)));
+    central.clock.advance(CALL_WITHIN);
+    let lost = waiting.await.unwrap().unwrap_err();
+    assert!(matches!(lost, Error::Unanswered(_)), "{lost:?}");
+    assert!(
+        lost.message().contains("no answer to the send within"),
+        "{lost:?}"
+    );
+    assert!(
+        !undelivered(&lost),
+        "a start whose answer was lost is never sent again"
+    );
+
+    let waiting = abort_on(&central.links, identity.node());
+    assert!(matches!(node.frame().await.body, Body::Send(_)));
+    drop(node);
+    let dropped = waiting.await.unwrap().unwrap_err();
+    assert!(matches!(dropped, Error::Unanswered(_)), "{dropped:?}");
+    assert!(
+        dropped
+            .message()
+            .contains("its connection dropped before it took the send"),
+        "{dropped:?}"
+    );
+    assert!(!undelivered(&dropped));
 }
 
 #[tokio::test]

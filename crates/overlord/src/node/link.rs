@@ -323,14 +323,18 @@ impl Links {
                     error.code.as_str(),
                     error.detail
                 ))),
-                Err(_) => Err(unavailable(&format!("its connection dropped before it took the {t}"))),
+                Err(_) => Err(Error::Unanswered(format!(
+                    "node_unavailable: node {}: its connection dropped before it took the {t}",
+                    node.0
+                ))),
             },
             () = self.clock.sleep(CALL_WITHIN) => {
                 if let Some(link) = self.nodes().get_mut(node) {
                     link.waiting.remove(&seq);
                 }
-                Err(unavailable(&format!(
-                    "no answer to the {t} within {} s",
+                Err(Error::Unanswered(format!(
+                    "node_unavailable: node {}: no answer to the {t} within {} s",
+                    node.0,
                     CALL_WITHIN.as_secs()
                 )))
             }

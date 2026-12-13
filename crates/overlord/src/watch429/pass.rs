@@ -455,6 +455,7 @@ fn worker_dispatch(d: &TicketDispatch) -> Dispatch<'_> {
         follows: None,
         profile: crate::profile::Profile::Worker,
         model: Some(&d.model),
+        placement: &overlord_core::placement::NO_PLACEMENT_INPUTS,
     }
 }
 
