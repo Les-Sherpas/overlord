@@ -377,7 +377,7 @@ function Grouped({
   return (
     <div className="flex flex-col gap-5">
       {bySection(rows).map(([title, inSection]) => {
-        const Icon = sectionIcon(title);
+        const Icon = sectionIcon(sectionId(title));
         const first = inSection[0]?.id ?? "";
         return (
           <div className="flex flex-col gap-2" key={title}>
