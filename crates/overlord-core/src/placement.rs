@@ -20,6 +20,8 @@ use std::fmt;
 use std::time::Duration;
 
 use overlord_node_proto::NodeId;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 /// Minutes over which a task is long and goes to the central (N2: more than one hour).
 pub const LONG_TASK_MINUTES_DEFAULT: i64 = 60;
@@ -28,13 +30,72 @@ pub const MIN_DISK_FREE_GIB_DEFAULT: i64 = 5;
 
 const GIB: u64 = 1 << 30;
 
-/// Where the user asked the work to run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The word that names the central as a target, where a node's name goes otherwise (`dispatch --on central`).
+pub const CENTRAL_TARGET: &str = "central";
+
+/// Where the user asked the work to run. JSON: `"central"`, or `{"node": "laptop"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum Target {
     /// The central's own host, on the central's omp.
     Central,
     /// The enrolled node of this name (`laptop`).
     Node(String),
+}
+
+impl Target {
+    /// The target a user names: [`CENTRAL_TARGET`] for the central, any other word for the node of that name.
+    pub fn named(name: &str) -> Target {
+        if name == CENTRAL_TARGET {
+            Target::Central
+        } else {
+            Target::Node(name.to_owned())
+        }
+    }
+}
+
+/// What a ticket asks of placement: what `dispatch` takes and the ticket records. Every field empty lets the rules
+/// place it, on the central unless a node holds its replica.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PlacementInputs {
+    /// Where the user asked it to run; null lets the rules decide.
+    #[schema(required = true)]
+    pub target: Option<Target>,
+    /// The planner's estimate of its duration, in minutes; null when none was given.
+    #[schema(required = true)]
+    pub estimate_minutes: Option<u32>,
+    /// It must not stop with a laptop: it runs on the central unless a node is named.
+    pub durable: bool,
+    /// Tools it needs on its host (`brew`, `xcodebuild`), as nodes report them in `hello`.
+    pub needs: Vec<String>,
+}
+
+/// What a ticket that asks nothing of placement carries: a dispatch from overlordd's own passes.
+pub static NO_PLACEMENT_INPUTS: PlacementInputs = PlacementInputs {
+    target: None,
+    estimate_minutes: None,
+    durable: false,
+    needs: Vec::new(),
+};
+
+impl PlacementInputs {
+    /// Nothing asked: every field empty.
+    pub fn is_empty(&self) -> bool {
+        *self == NO_PLACEMENT_INPUTS
+    }
+
+    /// The request placement decides on, for a session working in `replica` (the key of [`SpawnRequest::replica`]).
+    pub fn request(&self, replica: Option<String>) -> SpawnRequest {
+        SpawnRequest {
+            target: self.target.clone(),
+            replica,
+            estimate: self
+                .estimate_minutes
+                .map(|minutes| Duration::from_secs(u64::from(minutes) * 60)),
+            durable: self.durable,
+            needs: self.needs.clone(),
+        }
+    }
 }
 
 /// What is being placed.

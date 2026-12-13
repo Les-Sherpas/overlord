@@ -305,6 +305,7 @@ mod hooks {
                 branch: None,
                 created: None,
                 closed: None,
+                placement: overlord_core::placement::PlacementInputs::default(),
             },
             by: "the user".to_owned(),
             why: String::new(),

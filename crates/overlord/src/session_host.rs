@@ -9,6 +9,7 @@ use overlord_core::Error;
 use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 
+use crate::node::link::LiveNode;
 use crate::rpc::agent_commands::AgentCommand;
 use crate::rpc::backend::{Backend, BoxFuture};
 use crate::session_files::session::SessionModel;
@@ -133,6 +134,21 @@ pub trait SessionHost: Send + Sync + std::fmt::Debug {
         Box::pin(async move {
             Err(Error::refused(format!(
                 "{pane}: this host cannot move a session"
+            )))
+        })
+    }
+    /// The nodes linked to this central since overlordd started, with their last `hello` and `load`; none from a host
+    /// that knows no node.
+    fn nodes(&self) -> Vec<LiveNode> {
+        Vec::new()
+    }
+    /// Run `session` on the online node named `node`, in `replica` (a path relative to the node's home), from its
+    /// first start: before its [`SessionHost::open_home`]. Refused by a host that runs sessions on this machine only.
+    fn place<'a>(&'a self, session: &'a str, node: &'a str, replica: &'a str) -> BoxFuture<'a, ()> {
+        let _ = (node, replica);
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "{session}: this host runs sessions on this machine only"
             )))
         })
     }
@@ -333,6 +349,14 @@ impl SessionHost for RpcHost {
 
     fn move_session<'a>(&'a self, pane: &'a str, dir: &'a str) -> BoxFuture<'a, String> {
         self.backend.move_session(pane, dir)
+    }
+
+    fn nodes(&self) -> Vec<LiveNode> {
+        self.backend.nodes()
+    }
+
+    fn place<'a>(&'a self, session: &'a str, node: &'a str, replica: &'a str) -> BoxFuture<'a, ()> {
+        self.backend.place(session, node, replica)
     }
 }
 

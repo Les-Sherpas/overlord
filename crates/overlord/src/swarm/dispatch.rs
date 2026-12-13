@@ -10,6 +10,7 @@ use overlord_core::Error;
 use overlord_core::exec::Exec;
 use overlord_core::github::{origin_repo_of, repo_name};
 use overlord_core::json::{repr, slice_utf16};
+use overlord_core::placement::PlacementInputs;
 use rusqlite::OptionalExtension as _;
 use serde_json::{Map, Value, json};
 
@@ -19,13 +20,14 @@ use super::fresh::{between_tickets, fresh_for_ticket};
 use super::handoff::handoff;
 use super::panes::session_dir;
 use super::repo::{clone_of, workspace_repo};
-use super::sessions_life::{retire, spawn_ticket_session};
+use super::sessions_life::{TicketPlacing, retire, spawn_ticket_session};
+use super::spawn::NodePlace;
 use super::start::{clear_starting, mark_starting, set_pending, start_prompt, undelivered};
 use super::worktree::{Worktree, discard_worktree, subject_worktree};
 use crate::merge::policy::gh_account;
 use crate::profile::Profile;
 use crate::store::sessions::{require_live, session_load};
-use crate::store::tickets::{NewTicket, Ticket, add_with};
+use crate::store::tickets::{NewTicket, Ticket, add_with, record_placement};
 use crate::store::workspaces::read_workspace;
 
 /// What a dispatch sends.
@@ -49,6 +51,8 @@ pub struct Dispatch<'a> {
     pub profile: Profile,
     /// The model the session this dispatch spawns runs on (no `to`); none, the workspace's.
     pub model: Option<&'a str>,
+    /// Where the session this dispatch spawns runs (no `to`): what placement reads, and what the ticket records.
+    pub placement: &'a PlacementInputs,
 }
 
 /// The dispatch line naming the `gh` account that sees the ticket's repository; empty when no account is known.
@@ -76,6 +80,11 @@ pub fn validate_dispatch(
     key: &str,
     d: &Dispatch<'_>,
 ) -> Result<String, Error> {
+    if d.to.is_some() && !d.placement.is_empty() {
+        return Err(Error::refused(
+            "--on, --estimate-minutes, --durable and --needs place the fresh session a dispatch spawns: dispatch with no --to",
+        ));
+    }
     let cwd = {
         let db = s.db();
         let exists: Option<i64> = db
@@ -165,14 +174,24 @@ fn discard(exec: &dyn Exec, worktree: &Worktree) {
 }
 
 /// The prompt's head: a rewritten brief's notice (the rules before the work they govern), then the directory the
-/// session runs in once the ticket starts.
+/// session runs in once the ticket starts: on a node, its replica under the node's home.
 fn compose_head(
     s: &Swarm,
     exec: &dyn Exec,
     key: &str,
     worktree: &Worktree,
+    on_node: Option<&NodePlace>,
     notice: &str,
 ) -> Result<String, Error> {
+    let directory = on_node.map_or_else(
+        || format!("`{}`", worktree.path),
+        |on| {
+            format!(
+                "`{}` under the home of node `{}`, your working directory",
+                on.replica, on.node
+            )
+        },
+    );
     if is_scratch(worktree) {
         let reads = if worktree.repo.is_empty() {
             String::new()
@@ -180,16 +199,22 @@ fn compose_head(
             format!(" The repository to read is `{}`.", worktree.repo)
         };
         return Ok(format!(
-            "{notice}Your directory: `{}`, a scratch directory of your own: no repository, no branch, no worktree. Read repositories in place, read only; write your drafts here.{reads} Nothing in this ticket is committed, pushed or merged.\n\n",
-            worktree.path
+            "{notice}Your directory: {directory}, a scratch directory of your own: no repository, no branch, no worktree. Read repositories in place, read only; write your drafts here.{reads} Nothing in this ticket is committed, pushed or merged.\n\n"
         ));
     }
     let base = Path::new(&worktree.repo)
         .file_name()
         .map_or_default(|n| n.to_string_lossy().into_owned());
+    let replica_of = if on_node.is_some() {
+        format!(
+            ", the replica of the central's worktree `{}`",
+            worktree.path
+        )
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "{notice}Your directory: `{}` (repository `{base}`, branch {}). Your session runs in it once this ticket starts. Never touch `{}`, the shared checkout: nobody edits it.\n\n{}",
-        worktree.path,
+        "{notice}Your directory: {directory}{replica_of} (repository `{base}`, branch {}). Your session runs in it once this ticket starts. Never touch `{}`, the shared checkout: nobody edits it.\n\n{}",
         worktree.branch,
         worktree.repo,
         gh_line(s, exec, key, &worktree.repo)?
@@ -302,10 +327,27 @@ async fn dispatch_assigned(
     } else {
         None
     };
-    let (to, spawned) = match d.to {
-        Some(to) => (to.to_owned(), false),
-        None => match spawn_ticket_session(s, key, d.model, d.profile).await {
-            Ok(spawned) => (spawned.name, true),
+    // On a node, the ticket's directory is the replica of the same relative path under the node's home (README
+    // section 6): `worktrees/<slug>` for a worker, `folders/<slug>` for a documentalist's scratch directory.
+    let replica = if d.profile.delivers() {
+        format!("worktrees/{}", d.slug)
+    } else {
+        format!("folders/{}", d.slug)
+    };
+    let placing = TicketPlacing {
+        inputs: d.placement,
+        replica: &replica,
+    };
+    let (to, spawned, on_node) = match d.to {
+        Some(to) => (to.to_owned(), false, None),
+        None => match spawn_ticket_session(s, key, d.model, d.profile, Some(placing)).await {
+            Ok(spawned) => {
+                let on_node = spawned.node.map(|node| NodePlace {
+                    node,
+                    replica: replica.clone(),
+                });
+                (spawned.name, true, on_node)
+            }
             Err(e) => {
                 if let Some(worktree) = &worktree {
                     discard_worktree(exec, worktree);
@@ -318,7 +360,18 @@ async fn dispatch_assigned(
         Some(worktree) => worktree,
         None => scratch_place(s, &to, repo)?,
     };
-    let out = dispatch_to(s, exec, key, d, &to, &worktree, todos, handoff).await;
+    let out = dispatch_to(
+        s,
+        exec,
+        key,
+        d,
+        &to,
+        &worktree,
+        on_node.as_ref(),
+        todos,
+        handoff,
+    )
+    .await;
     if out.is_err() && spawned {
         // Nothing was sent to it: the session this dispatch spawned ends with it.
         if let Err(e) = retire(s, key, &to).await {
@@ -328,7 +381,7 @@ async fn dispatch_assigned(
     out
 }
 
-/// The dispatch of `d` onto `to`, from its worktree on.
+/// The dispatch of `d` onto `to`, from its worktree on; `on_node` when the session runs on a node.
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_to(
     s: &Swarm,
@@ -337,6 +390,7 @@ async fn dispatch_to(
     d: &Dispatch<'_>,
     to: &str,
     worktree: &Worktree,
+    on_node: Option<&NodePlace>,
     todos: &[String],
     handoff: &str,
 ) -> Result<Value, Error> {
@@ -348,6 +402,7 @@ async fn dispatch_to(
             exec,
             key,
             worktree,
+            on_node,
             &notice
                 .as_ref()
                 .map_or_else(String::new, |n| format!("{}\n\n", n.text)),
@@ -375,6 +430,7 @@ async fn dispatch_to(
         d,
         to,
         worktree,
+        on_node.is_some(),
         pane,
         notice.as_ref(),
         &head,
@@ -425,6 +481,7 @@ fn record(
         opened_by: d.opened_by,
     };
     let subject = add_with(&db, key, &new, s.now(), |conn| {
+        record_placement(conn, key, d.slug, d.placement)?;
         if !todos.is_empty() {
             crate::vigie::outbox::ticket_opened(conn, &s.env, s.now(), key, d.slug, todos)?;
         }
@@ -437,7 +494,8 @@ fn record(
 }
 
 /// A dispatch from its [`mark_starting`] on: the move, the ticket's record and its prompt. Every error leaves the
-/// session at home and no worktree, but a session that cannot leave one it may run in.
+/// session at home and no worktree, but a session that cannot leave one it may run in. A session on a node (`on_node`)
+/// started in its replica: it is never moved.
 #[allow(clippy::too_many_arguments)]
 async fn start(
     s: &Swarm,
@@ -446,6 +504,7 @@ async fn start(
     d: &Dispatch<'_>,
     to: &str,
     worktree: &Worktree,
+    on_node: bool,
     pane: Option<&str>,
     notice: Option<&Notice>,
     head: &str,
@@ -454,10 +513,11 @@ async fn start(
 ) -> Result<Value, Error> {
     // Started now: a worker is moved into its worktree before anything is typed, and a move that does not take leaves
     // it where it was, so nothing goes out and the worktree goes too. A documentalist is already in its own directory.
-    let moved = match pane {
+    let ready = match pane {
         Some(pane) if ready_now(s, key, to, pane, d.slug).await => {
             fresh_for_ticket(s, key, to, Some(pane), d.slug).await;
             if !is_scratch(worktree)
+                && !on_node
                 && let Err(e) = s.host.move_session(pane, &worktree.path).await
             {
                 if !surely_unmoved(&e) && !go_home(s, to, pane, &worktree.path).await {
@@ -478,6 +538,7 @@ async fn start(
         }
         _ => None,
     };
+    let moved = ready.filter(|_| !on_node);
     let body = async {
         let context = s
             .hooks
@@ -503,7 +564,7 @@ async fn start(
     };
     // Not started now, or a prompt refused (a turn began in between): it waits, and the minute pass starts it. A lost
     // answer may hide a delivered prompt, so that one never waits: a second start would drop the first's session.
-    let tried = match moved {
+    let tried = match ready {
         Some(pane) => Some(s.host.prompt(pane, &text).await),
         None => None,
     };

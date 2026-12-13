@@ -53,6 +53,17 @@ pub struct LaunchOptions {
     pub cwd: Option<String>,
     /// The workspace row; read when none.
     pub workspace: Option<Workspace>,
+    /// The node it runs on, placed there before its home opens; none runs it on this machine.
+    pub node: Option<NodePlace>,
+}
+
+/// Where on a node a session runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodePlace {
+    /// The node's name, as the registry holds it.
+    pub node: String,
+    /// Its directory, a path relative to the node's home (`worktrees/<slug>`, `folders/<name>`).
+    pub replica: String,
 }
 
 /// What a launch did: the home, the brief path, and whether the agent was started.
@@ -88,6 +99,9 @@ pub async fn launch_session(
             .or_else(|| workspace.cwd.clone())
             .unwrap_or_default()
     };
+    if let Some(on) = &o.node {
+        s.host.place(&o.name, &on.node, &on.replica).await?;
+    }
     let home = s.host.open_home(&dir, &o.label, &o.name).await?;
     let brief = {
         let db = s.db();
@@ -292,6 +306,7 @@ pub async fn spawn_special(
             model: Some(model.clone()),
             cwd: Some(r.cwd.clone()),
             workspace: Some(r.workspace.clone()),
+            node: None,
         },
         |name, home, brief| {
             let now = s.now();

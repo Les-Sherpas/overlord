@@ -10,6 +10,7 @@
 use overlord_core::Error;
 use overlord_core::json::repr;
 use overlord_core::levels::{Level, parse_level};
+use overlord_core::placement::PlacementInputs;
 use overlord_core::state::iso;
 use overlord_db::Db;
 use overlord_db::ids::next_id;
@@ -21,7 +22,7 @@ use super::sessions::require_live;
 use super::workspaces::assert_workspace;
 
 /// The columns [`TicketRecord`] reads, in its field order.
-const COLUMNS: &str = "slug, id, title, body, session, level, repo, worktree, branch, opened_by, created_ts, closed_ts, started_ts";
+const COLUMNS: &str = "slug, id, title, body, session, level, repo, worktree, branch, opened_by, created_ts, closed_ts, started_ts, placement";
 
 /// The queue order: oldest first, the slug breaking a tie.
 const FIFO: &str = "created_ts, slug";
@@ -57,6 +58,9 @@ pub struct Ticket {
     /// When it was closed; null while open.
     #[schema(required = true)]
     pub closed: Option<String>,
+    /// What it asked of placement at its dispatch: where its session runs (`dispatch --on`, `--estimate-minutes`,
+    /// `--durable`, `--needs`).
+    pub placement: PlacementInputs,
 }
 
 /// What deleting a ticket answers: its slug.
@@ -84,6 +88,8 @@ pub struct TicketRecord {
     /// (`swarm::start::mark_started`), the ticket ahead of it gone, or it handed to the session ([`assign`]). None while
     /// it has been its session's running ticket since it was created.
     pub started_ts: Option<f64>,
+    /// What it asked of placement; every field empty when it asked nothing (`subjects.placement` null).
+    pub placement: PlacementInputs,
 }
 
 impl TicketRecord {
@@ -112,6 +118,16 @@ impl TicketRecord {
             created_ts: r.get(10)?,
             closed_ts: r.get(11)?,
             started_ts: r.get(12)?,
+            placement: match r.get::<_, Option<String>>(13)? {
+                None => PlacementInputs::default(),
+                Some(text) => serde_json::from_str(&text).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        13,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?,
+            },
         })
     }
 }
@@ -198,6 +214,7 @@ fn ticket_of(db: &Db, key: &str, r: TicketRecord) -> Result<Ticket, Error> {
         repo: r.repo,
         worktree: r.worktree,
         branch: r.branch,
+        placement: r.placement,
     })
 }
 
@@ -290,6 +307,23 @@ fn leave_session(db: &Db, key: &str, r: &TicketRecord, now: f64) -> Result<(), E
 /// waits for the main session to assign it. Takes the workspace's next id.
 pub fn add(db: &Db, key: &str, t: &NewTicket<'_>, now: f64) -> Result<Ticket, Error> {
     add_with(db, key, t, now, |_| Ok(()))
+}
+
+/// Record what ticket `slug` asked of placement, in its dispatch's transaction; nothing asked leaves the column null.
+pub fn record_placement(
+    conn: &rusqlite::Connection,
+    key: &str,
+    slug: &str,
+    placement: &PlacementInputs,
+) -> Result<(), Error> {
+    if placement.is_empty() {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE subjects SET placement=? WHERE workspace=? AND slug=?",
+        rusqlite::params![serde_json::to_string(placement)?, key, slug],
+    )?;
+    Ok(())
 }
 
 /// [`add`], with `also` run in the ticket's own transaction: what must land with the ticket or not at all (the
