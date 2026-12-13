@@ -97,6 +97,17 @@ pub trait Backend: Send + Sync + fmt::Debug {
             )))
         })
     }
+    /// The session's ask for a machine change (`ask.session`, its own name), sent to the node it runs on as an
+    /// `ask_approval`: the node's name once the node took it. Refused for a session that runs on no node, and by a
+    /// backend that knows no node.
+    fn ask_approval(&self, ask: overlord_node_proto::AskApprovalBody) -> BoxFuture<'_, String> {
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "rpc {}: this session host runs sessions on this machine only, where no approval is asked",
+                ask.session
+            )))
+        })
+    }
     /// Forget `session`'s placement on a node: its spawn never reached a child (the home or the `spawn` refused).
     /// Refused while a child may run there. Nothing to do for a session not placed, and for a backend that knows no
     /// node.

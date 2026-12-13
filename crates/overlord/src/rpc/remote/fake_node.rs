@@ -12,7 +12,8 @@ use overlord_core::clock::FakeClock;
 use overlord_db::Db;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
 use overlord_node_proto::{
-    Body, EventBody, HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps, SendMessage, SessionEvent,
+    AskApprovalBody, Body, EventBody, HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps, SendMessage,
+    SessionEvent,
 };
 
 use crate::node::enroll::{issue, redeem};
@@ -41,11 +42,27 @@ impl Dial for ToCentral {
     }
 }
 
-/// The fake node's `hello` and `load`: the tools and the session layer's level its `hello` says.
+/// What a fake node says of itself in its `hello`: the levels the central reads before it sends it a session or an
+/// approval ask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FakeCaps {
+    pub session_layer: u32,
+    pub ask_approval: u32,
+}
+
+impl FakeCaps {
+    /// A node of this release: it takes a session's layer and a session's approval ask.
+    pub const FULL: FakeCaps = FakeCaps {
+        session_layer: 1,
+        ask_approval: 1,
+    };
+}
+
+/// The fake node's `hello` and `load`: the tools and the levels its `hello` says.
 #[derive(Debug)]
 struct NodeProbe {
     tools: Vec<String>,
-    session_layer: u32,
+    caps: FakeCaps,
 }
 
 impl Probe for NodeProbe {
@@ -54,7 +71,8 @@ impl Probe for NodeProbe {
             majors: vec![MAJOR],
             caps: NodeCaps {
                 nodes: 1,
-                session_layer: self.session_layer,
+                session_layer: self.caps.session_layer,
+                ask_approval: self.caps.ask_approval,
             },
             host: HostFacts {
                 os: "macos".to_owned(),
@@ -99,12 +117,17 @@ async fn report(
         .unwrap();
 }
 
-/// The fake node: each frame of the central's played on `host`, the node's home `/node/home`.
-async fn play(mut uplink: Uplink, host: FakeHost) {
+/// The fake node: each frame of the central's played on `host`, the node's home `/node/home`. An `ask_approval` is
+/// recorded in `asks` and answers nothing: a real node mints a request and sends its own `approval` frame, which is
+/// `node::approval`'s own business.
+async fn play(mut uplink: Uplink, host: FakeHost, asks: Arc<Mutex<Vec<AskApprovalBody>>>) {
     let sender = uplink.sender();
     let mut seqs = BTreeMap::new();
     while let Some(frame) = uplink.recv().await {
         match frame.body {
+            Body::AskApproval(ask) => {
+                asks.lock().unwrap().push(ask);
+            }
             Body::Spawn(spawn) => {
                 let session = spawn.spec.session.clone();
                 let cwd = format!("/node/home/{}", spawn.replica);
@@ -162,32 +185,57 @@ pub struct FakeNode {
     pub rpc: Arc<Mutex<FakeRpc>>,
     /// What the node sends the central, beside what it plays.
     pub sender: UplinkSender,
+    /// Every approval ask the central sent it, in order.
+    pub asks: Arc<Mutex<Vec<AskApprovalBody>>>,
     pub task: tokio::task::JoinHandle<()>,
 }
 
-/// Until `ready` holds, letting the node and the central run.
+/// Until `ready` holds, letting the node and the central run; a yielded task is not a task the runtime must run, so the
+/// wait is on the timer (1 ms, at most 2 s) rather than on `yield_now`.
 pub async fn until(mut ready: impl FnMut() -> bool) {
     for _ in 0..2_000 {
         if ready() {
             return;
         }
-        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     }
     panic!("never ready");
 }
 
-/// Enroll `name` in the central's registry `db` and link it, reporting `tools` and session layer 1; returns once it is
-/// online.
+/// Enroll `name` in the central's registry `db` and link it to a [`Links`] of its own, reporting `tools` and
+/// [`FakeCaps::FULL`]; returns once it is online.
 pub async fn link_fake_node(db: Arc<Mutex<Db>>, name: &str, tools: &[&str]) -> FakeNode {
     link_fake_node_with(db, name, tools, 1).await
 }
 
-/// [`link_fake_node`] for a node whose `hello` says `session_layer`.
+/// [`link_fake_node`] for a node whose `hello` says `session_layer` and takes an approval ask.
 pub async fn link_fake_node_with(
     db: Arc<Mutex<Db>>,
     name: &str,
     tools: &[&str],
     session_layer: u32,
+) -> FakeNode {
+    link_fake_node_on(
+        Links::on_testdb(Arc::new(FakeClock::new(1_000.0))),
+        db,
+        name,
+        tools,
+        FakeCaps {
+            session_layer,
+            ask_approval: 1,
+        },
+    )
+    .await
+}
+
+/// [`link_fake_node`] into `links`, the central's own (the one its API and its session host share), with the levels
+/// `caps` its `hello` reports.
+pub async fn link_fake_node_on(
+    links: Arc<Links>,
+    db: Arc<Mutex<Db>>,
+    name: &str,
+    tools: &[&str],
+    caps: FakeCaps,
 ) -> FakeNode {
     let pkcs8 = generate_key().unwrap();
     let node = {
@@ -204,7 +252,6 @@ pub async fn link_fake_node_with(
     };
     let identity = NodeIdentity::new("http://central.test", node, &pkcs8).unwrap();
     let clock = FakeClock::new(1_000.0);
-    let links = Links::on_testdb(Arc::new(clock.clone()));
     let uplink = Uplink::connect(
         UplinkConfig::new("ws://central.test/node/v1/uplink"),
         Arc::new(identity),
@@ -214,19 +261,25 @@ pub async fn link_fake_node_with(
         }),
         Arc::new(NodeProbe {
             tools: tools.iter().map(|t| (*t).to_owned()).collect(),
-            session_layer,
+            caps,
         }),
         Arc::new(clock),
     );
     let rpc = Arc::new(Mutex::new(FakeRpc::new()));
     let sender = uplink.sender();
-    let task = tokio::spawn(play(uplink, FakeHost::of(Arc::clone(&rpc))));
+    let asks = Arc::new(Mutex::new(Vec::new()));
+    let task = tokio::spawn(play(
+        uplink,
+        FakeHost::of(Arc::clone(&rpc)),
+        Arc::clone(&asks),
+    ));
     let online = Arc::clone(&links);
     until(|| online.node_named(name).is_some_and(|n| n.online)).await;
     FakeNode {
         links,
         rpc,
         sender,
+        asks,
         task,
     }
 }

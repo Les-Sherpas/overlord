@@ -20,7 +20,9 @@ use std::time::Duration;
 
 use overlord_core::Error;
 use overlord_node_proto::session::{AskReply, ImageContent, SpawnSpec, StreamingBehavior};
-use overlord_node_proto::{Body, NodeId, SendBody, SendMessage, SpawnBody, StopBody, StopMode};
+use overlord_node_proto::{
+    AskApprovalBody, Body, NodeId, SendBody, SendMessage, SpawnBody, StopBody, StopMode,
+};
 use serde_json::Value;
 
 use super::agent_commands::AgentCommand;
@@ -28,6 +30,7 @@ use super::backend::{Backend, BoxFuture, WatchStream};
 use super::protocol::{Foreground, StatusReply};
 use super::supervisor::Quiet;
 use super::watch::WatchCursor;
+use crate::node::approval::{command_problem, why_problem};
 use crate::node::link::{Links, LiveNode};
 use crate::node::offline::{OfflineChoice, Parked};
 use crate::node::placed::{AfterStop, PlacedView, asleep_or_revoked};
@@ -402,6 +405,36 @@ impl Backend for RemoteBackend {
         Box::pin(async move { self.links.placed.unplace(session) })
     }
 
+    /// Refused for a command or a why the card cannot show ([`command_problem`], [`why_problem`]: the node refuses
+    /// them too, but the session hears it now), for a parked session, and for a node whose `hello` does not name
+    /// `caps.ask_approval` (an overlordd older than it, which would refuse the frame's `t`).
+    fn ask_approval(&self, ask: AskApprovalBody) -> BoxFuture<'_, String> {
+        Box::pin(async move {
+            if let Some(problem) = command_problem(&ask.command).or_else(|| why_problem(&ask.why)) {
+                return Err(Error::refused(problem));
+            }
+            let placed = self.awake(&ask.session)?;
+            let level = self
+                .links
+                .live()
+                .into_iter()
+                .find(|n| n.id == placed.node)
+                .and_then(|n| n.hello)
+                .map_or(0, |hello| hello.caps.ask_approval);
+            if level == 0 {
+                return Err(Error::refused(format!(
+                    "node {} runs an overlordd that takes no approval ask (its hello names no caps.ask_approval): \
+                     update overlord on that node, then ask again",
+                    placed.node_name
+                )));
+            }
+            self.links
+                .call(&placed.node, Body::AskApproval(ask))
+                .await?;
+            Ok(placed.node_name)
+        })
+    }
+
     fn unlink(&self, node: &NodeId) {
         self.links.unlink(node);
     }
@@ -620,6 +653,20 @@ impl Backend for Routed {
 
     fn unplace<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ()> {
         self.remote.unplace(session)
+    }
+
+    /// Refused for a session this machine hosts (no node to ask) and for one no node holds: a machine change is asked
+    /// where the machine is.
+    fn ask_approval(&self, ask: AskApprovalBody) -> BoxFuture<'_, String> {
+        Box::pin(async move {
+            if self.remote.node_of(&ask.session).is_none() {
+                return Err(Error::refused(format!(
+                    "rpc {}: this session runs on the central, not on a node, so it has no machine change to ask for",
+                    ask.session
+                )));
+            }
+            self.of(&ask.session).await?.ask_approval(ask).await
+        })
     }
 
     fn unlink(&self, node: &NodeId) {

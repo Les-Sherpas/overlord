@@ -132,7 +132,9 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "session list"
         // The main session and the session that asked read an ask; the handler refuses any other session.
         | "ask show"
-        | "ask list" => Access::Any,
+        | "ask list"
+        // The caller's own ask, refused unless it is a session placed on a node (checked in the verb).
+        | "node ask-approval" => Access::Any,
 
         "ask raise"
         | "create"

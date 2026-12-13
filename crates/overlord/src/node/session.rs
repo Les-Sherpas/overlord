@@ -14,6 +14,8 @@
 //! - `op`: refused with `stale_epoch` when an op of a later lease epoch of its replica came first
 //!   ([`EpochFloor`]); a `snapshot` answers the replica's manifest ([`replica::snapshot`]) as `artifact` frames,
 //!   its `git bundle` kept under the node's state dir.
+//! - `ask_approval`: a session's machine-change request, asked through its overlord MCP tool on the central, made a
+//!   request of this node's ([`NodeApprovals::ask`]).
 //! - `approve`, `deny` and `op` `run`: the answers to the sessions' machine-change requests ([`NodeApprovals`]); an
 //!   approved run goes on beside the frames, which it never holds.
 //!
@@ -188,6 +190,10 @@ impl NodeSessions {
                 Ok(())
             }
             Body::Op(op) => self.op(frame.id, op),
+            Body::AskApproval(ask) => {
+                self.approvals.ask(ask).await;
+                Ok(())
+            }
             Body::Approve(approve) => {
                 self.approvals.approve(&frame.id, &approve);
                 Ok(())

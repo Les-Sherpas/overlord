@@ -23,7 +23,7 @@ use crate::api::gate::{BodyCap, audited};
 use crate::api::http::{ApiError, ok};
 use crate::api::{Call, Principal, Reply, Shared, Target, schema};
 use crate::caller;
-use crate::cli::tools::{ListedTool, Role, Tool, for_role, tools};
+use crate::cli::tools::{ListedTool, Role, Tool, for_session, tools};
 use crate::cli::{Inputs, Invocation};
 use crate::telemetry::mcp_analytics;
 
@@ -108,7 +108,12 @@ fn session_of(call: &Call) -> Option<(String, String)> {
     }
 }
 
-/// A session's overlord verbs as MCP tools (Streamable HTTP, JSON answers, stateless): one JSON-RPC message per request, initialize, ping, tools/list (the tools of the caller's role) and tools/call (the verb run as the session, its stdout the tool's text). Another caller has no tools.
+/// Whether `session` runs on a node (its node-only tools are its own). Asked once per request, of the session host.
+fn on_node(call: &Call, session: Option<&str>) -> bool {
+    session.is_some_and(|session| call.deps.rpc.node_of(session).is_some())
+}
+
+/// A session's overlord verbs as MCP tools (Streamable HTTP, JSON answers, stateless): one JSON-RPC message per request, initialize, ping, tools/list (the tools of the caller's role, and of a session that runs on a node the ones only it holds) and tools/call (the verb run as the session, its stdout the tool's text). Another caller has no tools.
 #[utoipa::path(
     post,
     path = "/mcp",
@@ -188,7 +193,10 @@ async fn answer(call: Call, RawBody(body): RawBody) -> Result<Reply, ApiError> {
         "tools/list" => {
             let vigie = crate::vigie::config::enabled(&call.deps.env)?;
             let listed: Vec<ListedTool> = role.map_or_else(Vec::new, |role| {
-                for_role(catalogue, role, vigie).map(Tool::listed).collect()
+                let session = session.as_ref().map(|(name, _)| name.as_str());
+                for_session(catalogue, role, vigie, on_node(&call, session))
+                    .map(Tool::listed)
+                    .collect()
             });
             Ok(rpc(
                 &id,
@@ -257,6 +265,12 @@ async fn call_tool(
     else {
         return refuse(format!("no tool `{name}`"));
     };
+    if tool.node_only && !on_node(call, Some(&session)) {
+        return refuse(format!(
+            "`{name}` is a session's that runs on a node, and {session} runs on the central: a machine change is asked \
+             where the machine is, by the session placed on it"
+        ));
+    }
     if !tool.roles.contains(&role) {
         return refuse(format!(
             "`{name}` is not a {}'s tool (you are {session})",

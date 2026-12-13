@@ -819,6 +819,7 @@ impl Links {
             | Body::Send(_)
             | Body::Stop(_)
             | Body::Op(_)
+            | Body::AskApproval(_)
             | Body::Approve(_)
             | Body::Deny(_) => {
                 let t = frame.body.frame_type().as_str();

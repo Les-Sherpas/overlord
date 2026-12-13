@@ -134,6 +134,23 @@
       ]
     },
     {
+      "description": "Central to node: a node's session asks for a machine change through its overlord MCP tool, served by the\ncentral; the node makes it a request of its own and answers with its `approval`. Sent only to a node whose\n`hello` names `caps.ask_approval`.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "ask_approval"
+        },
+        "body": {
+          "$ref": "#/$defs/AskApprovalBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
       "description": "Node to central: a machine change waits for the user's answer.",
       "type": "object",
       "properties": {
@@ -317,6 +334,12 @@
         },
         "session_layer": {
           "description": "The session layer's level: 1 when the node binds `OVERLORD_URL` to the central's URL for each session it\nspawns (the central's `spawn` then carries the session's token: docs/design/distributed-overlord README §8);\n0, or absent, from a node older than it, which the central sends no session.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "ask_approval": {
+          "description": "The approval asks' level: 1 when the node takes `ask_approval` frames (its sessions ask for a machine change\nthrough the central); 0, or absent, from a node older than it, which the central sends none.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -869,6 +892,39 @@
       "description": "A SHA-256 digest: 64 lowercase hexadecimal digits.",
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
+    },
+    "AskApprovalBody": {
+      "description": "`ask_approval`: what a node's session asked the central for, in its own words: the node checks the session is one\nit hosts, mints the request and sends its `approval`; what it refuses, and later the user's answer and the run's\nresult, reach the session as notices.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "command": {
+          "description": "The exact command line.",
+          "type": "string"
+        },
+        "script_sha256": {
+          "description": "The digest of the script the command fetches and runs, when it does.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "why": {
+          "description": "Why, for the user.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "command",
+        "why"
+      ]
     },
     "ApprovalBody": {
       "description": "`approval`: a machine change a node's session wants to make, shown to the user before anything runs.",

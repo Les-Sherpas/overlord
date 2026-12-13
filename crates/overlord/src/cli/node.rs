@@ -2,7 +2,8 @@
 //! ([`crate::mimic::node_keys`]), for the main session and the user; `overlord node spawn|send|stop|choose|sessions`: a
 //! session on a node, through overlordd's session host ([`crate::rpc::remote`]), recorded as a worker of the workspace
 //! and started with its own session token so it runs under the Overlord extensions and the merge guard and has the
-//! `overlord` MCP tools; `overlord node join`: this machine enrolls as a node of a central.
+//! `overlord` MCP tools; `overlord node ask-approval`: a node session asks the user for a machine change; `overlord
+//! node join`: this machine enrolls as a node of a central.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -11,10 +12,13 @@ use overlord_core::Error;
 use overlord_core::state::StateDir;
 use overlord_db::Db;
 use overlord_node_proto::session::{SpawnSpec, StreamingBehavior};
+use overlord_node_proto::{AskApprovalBody, Sha256};
 use serde_json::{Value, json};
 
-use super::{Ctx, Handler, Output, Registry};
+use super::{Ctx, Handler, Keyed, Output, Registry};
+use crate::caller::{Gate, require_session};
 use crate::mimic::{node_keys, sync};
+use crate::node::approval::command_sha256;
 use crate::node::identity::join;
 use crate::node::offline::{OfflineChoice, drop_waits};
 use crate::node::run::mimic_config;
@@ -38,7 +42,50 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("node stop", Handler::async_fn(stop_verb))?;
     registry.set("node choose", Handler::async_fn(choose_verb))?;
     registry.set("node sessions", Handler::async_fn(sessions_verb))?;
+    registry.set("node ask-approval", Handler::async_fn(ask_approval_verb))?;
     registry.set("node join", Handler::async_fn(join_verb))
+}
+
+/// The calling session's ask for a machine change on the node it runs on ([`Backend::ask_approval`]): its card shows
+/// in the user's chat once the node made it a request; the answer and the run's result reach the session as notices.
+/// Refused for a caller that is no session, and for a session that runs on the central.
+///
+/// [`Backend::ask_approval`]: crate::rpc::backend::Backend::ask_approval
+async fn ask_approval_verb(mut ctx: Ctx) -> Result<Output, Error> {
+    let command = ctx.required("command")?.to_owned();
+    let why = ctx.required("why")?.to_owned();
+    let script_sha256 = ctx
+        .args
+        .str("scriptSha256")
+        .map(Sha256::parse)
+        .transpose()
+        .map_err(Error::refused)?;
+    let rpc = ctx.rpc()?;
+    let k = Keyed::of(&mut ctx)?;
+    let gate = Gate {
+        does: "asks for a machine change",
+        instead: "a session that runs on a node asks with its `node ask-approval`",
+    };
+    let session = require_session(&k.db, &k.key, &gate, &k.caller)?;
+    if rpc.node_of(&session).is_none() {
+        return Err(Error::refused(format!(
+            "{session} runs on the central, not on a node: `node ask-approval` is a node session's, whose machine changes \
+             need the user's approval on the central"
+        )));
+    }
+    let command_sha256 = command_sha256(&command);
+    let node = rpc
+        .ask_approval(AskApprovalBody {
+            session,
+            command,
+            script_sha256,
+            why,
+        })
+        .await?;
+    Ok(Output::Json(json!({
+        "node": node,
+        "command_sha256": command_sha256.as_str(),
+    })))
 }
 
 /// Record `session` as a worker of the workspace running on `node`, place it there, give it its home in its replica,
