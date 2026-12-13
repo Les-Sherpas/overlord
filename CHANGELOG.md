@@ -2,6 +2,35 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.13.0](https://github.com/Les-Sherpas/overlord/compare/v10.12.0...v10.13.0) (2026-12-13)
+
+
+### Features
+
+* **backup:** alert when a configured target has no hourly schedule ([#75](https://github.com/Les-Sherpas/overlord/issues/75)) ([f043f88](https://github.com/Les-Sherpas/overlord/commit/f043f88e3d30813a021f3523c5f6e9041e2b5438))
+* **chat:** draw a peer message sent by name as an IRC line ([#62](https://github.com/Les-Sherpas/overlord/issues/62)) ([4d13592](https://github.com/Les-Sherpas/overlord/commit/4d135920c420496de8a4d8c9946f5a0ce3e8f557))
+* **chat:** the composer chip shows the model and effort Mimic served on auto ([#63](https://github.com/Les-Sherpas/overlord/issues/63)) ([fdcc2fb](https://github.com/Les-Sherpas/overlord/commit/fdcc2fbe7945f52c1ac923489b559f0e603c7e28))
+* **nodes:** a node's session asks for a machine change with its own tool ([#60](https://github.com/Les-Sherpas/overlord/issues/60)) ([2526eb4](https://github.com/Les-Sherpas/overlord/commit/2526eb44b2ee4f399babdeafe1dcca9986d66d94))
+* **nodes:** a node's session asks for a machine change with its own tool ([#60](https://github.com/Les-Sherpas/overlord/issues/60)) ([2526eb4](https://github.com/Les-Sherpas/overlord/commit/2526eb44b2ee4f399babdeafe1dcca9986d66d94))
+* **rpc:** negotiate protocol v2 and reassemble chunked answers ([#77](https://github.com/Les-Sherpas/overlord/issues/77)) ([c816fbe](https://github.com/Les-Sherpas/overlord/commit/c816fbedcc41e992fe6224ac2e039ead64d5882b))
+* **sessions:** resizable split between a task's summary and its history ([#57](https://github.com/Les-Sherpas/overlord/issues/57)) ([3b769ce](https://github.com/Les-Sherpas/overlord/commit/3b769ce2aa1169282c446070463132bdfd220650))
+* **supervisor:** refuse a wait on main with no question, cap default delays at 15 min ([#59](https://github.com/Les-Sherpas/overlord/issues/59)) ([f13ea6d](https://github.com/Les-Sherpas/overlord/commit/f13ea6d549c7104789840868b556437e4e76a8ea))
+* **web:** adapt the Processes page to a phone ([#54](https://github.com/Les-Sherpas/overlord/issues/54)) ([3b515fa](https://github.com/Les-Sherpas/overlord/commit/3b515fa9c5cb0c58dc2e17dfd9b34a61ead2d7df))
+
+
+### Bug Fixes
+
+* **chat:** a dropped event stream resumes from the session file; the watch keeps only the running turn ([#65](https://github.com/Les-Sherpas/overlord/issues/65)) ([617919d](https://github.com/Les-Sherpas/overlord/commit/617919defa53a106bff59cb4337caccc3efa737c))
+* **chat:** align the composer with the message text ([#55](https://github.com/Les-Sherpas/overlord/issues/55)) ([b8718b1](https://github.com/Les-Sherpas/overlord/commit/b8718b118f34f199184a84a06b324b98ebc99353))
+* **chat:** keep the conversation and let the reader load earlier pages ([#68](https://github.com/Les-Sherpas/overlord/issues/68)) ([cfe5ac6](https://github.com/Les-Sherpas/overlord/commit/cfe5ac610dc5634ceb317e47878148deac569517))
+* **db:** index the sessions rename, clear incident orphans, drop stale schema docs ([#76](https://github.com/Les-Sherpas/overlord/issues/76)) ([d974960](https://github.com/Les-Sherpas/overlord/commit/d974960eb5aa53fd35440bab5225735efd182cd1))
+* **rpc:** no child runs without its sessions row ([#72](https://github.com/Les-Sherpas/overlord/issues/72)) ([f604b22](https://github.com/Les-Sherpas/overlord/commit/f604b22fe9aed5e4573ca39c07d61b372ba05369))
+* **sessions:** a session rename carries its tokens and the orphaned live ones are revoked ([#74](https://github.com/Les-Sherpas/overlord/issues/74)) ([ee65f44](https://github.com/Les-Sherpas/overlord/commit/ee65f44085be00c1103728c5afce103b5d7335b4))
+* **sessions:** a session rename carries its tokens and the orphaned ones are revoked ([#74](https://github.com/Les-Sherpas/overlord/issues/74)) ([ee65f44](https://github.com/Les-Sherpas/overlord/commit/ee65f44085be00c1103728c5afce103b5d7335b4))
+* **sessions:** one live singleton session per workspace ([#73](https://github.com/Les-Sherpas/overlord/issues/73)) ([a2238b3](https://github.com/Les-Sherpas/overlord/commit/a2238b3787727a36e836da464bcf0a977c4ab42c))
+* **usage:** the status line says Mimic's fallback words ([#71](https://github.com/Les-Sherpas/overlord/issues/71)) ([8432543](https://github.com/Les-Sherpas/overlord/commit/8432543adc940075bf8d2cb37c20ef1925f9bc14))
+* **web:** give the page title its room in a phone's header ([#58](https://github.com/Les-Sherpas/overlord/issues/58)) ([487424d](https://github.com/Les-Sherpas/overlord/commit/487424d1744aec672b98f629dee3bb1904e9f751))
+
 ## [10.12.0](https://github.com/Les-Sherpas/overlord/compare/v10.11.0...v10.12.0) (2026-12-13)
 
 
