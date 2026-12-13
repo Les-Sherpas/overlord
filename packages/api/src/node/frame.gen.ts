@@ -207,7 +207,8 @@ export type SessionEvent =
     };
 /**
  * Why a frame was refused. Closed: a receiver refuses a code it does not know. A code is added only where its
- * receiver is sure to know it (decision D18): `op_failed` answers an `op`, which only a central that knows it sends.
+ * receiver is sure to know it (decision D18): `op_failed` answers an `op`, which only a central that knows it sends;
+ * `prompt_cancelled` answers an `op` `run`, which no released central sends without knowing it.
  *
  * This interface was referenced by `Frame`'s JSON-Schema
  * via the `definition` "ErrorCode".
@@ -221,7 +222,8 @@ export type ErrorCode =
   | "unauthenticated"
   | "replay"
   | "malformed"
-  | "op_failed";
+  | "op_failed"
+  | "prompt_cancelled";
 
 /**
  * `hello`: who the node is and what it can do.

@@ -113,7 +113,8 @@ node-schemas` regenerates both, the tests fail on drift, and CI's `scripts/contr
 change to v1 unless `contract/node/v2/` is added. `ErrorCode` (closed): `version_unsupported`, `node_unavailable`,
 `approval_mismatch`, `stale_epoch`, `unknown_type`, `unauthenticated`, `replay`, `malformed` (not JSON, or an envelope
 or body that does not fit its type), `op_failed` (an `op` the node took could not be carried out; added with T8, sent
-only in answer to an `op`, which only a central that knows the code sends).
+only in answer to an `op`, which only a central that knows the code sends), `prompt_cancelled` (the user cancelled the
+node's password dialog during an approved `run`; sent only in answer to an `op` `run`).
 
 Rules:
 
@@ -239,8 +240,11 @@ Invariants:
    in the panel, in the user's chat, as an approval card. Nothing runs before the user approves.
 4. The user approves the exact command. The central sends `approve` with the command hash. The node runs the command
    only if its hash matches; otherwise it refuses with `approval_mismatch`.
-5. The `sudo` password is not sent. The install prompt appears in the laptop's terminal; the user types it there. This
-   is the only place a secret is typed; the central never sees it.
+5. The `sudo` password is not sent. The prompt appears on the laptop itself, in macOS's own dialog (`sudo`'s askpass,
+   `SUDO_ASKPASS`, through `osascript`, written per run in a 0700 directory and removed after it); the user types it
+   there. This is the only place a secret is typed; the central never sees it. A cancelled dialog comes back to the
+   central as `prompt_cancelled` and the card says so. A node that is not a Mac has no dialog: its `sudo` prompts only
+   on the terminal the node daemon was started from, else fails.
 6. Output streams back as `event` frames; the session reports done with the `brew --version` line it observed. The
    board shows the node session as done; its ticket gets the note.
 

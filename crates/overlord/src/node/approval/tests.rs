@@ -34,6 +34,8 @@ use crate::node::wire::Wire;
 use crate::rpc::backend::BoxFuture;
 use crate::rpc::fake::{FakeHost, FakeRpc};
 
+mod prompt;
+
 const LAPTOP: &str = "laptop-work-fpwffdbk";
 const CWD: &str = "/home/node/.overlord/home/folders/setup";
 const INSTALL: &str = "/bin/bash -c \"$(curl -fsSL https://brew.example/install.sh)\"";
@@ -101,6 +103,7 @@ fn node() -> Node {
         Arc::<Sent>::clone(&sent),
         Arc::<FakeExec>::clone(&exec),
         Arc::new(FakeClock::new(1_000.0)),
+        None,
     );
     Node {
         approvals,
@@ -300,6 +303,7 @@ async fn the_node_takes_approve_deny_and_run_frames_off_its_uplink() {
         Arc::new(FakeClock::new(1_000.0)),
         Arc::<FakeExec>::clone(&exec),
         std::env::temp_dir().join("snapshots"),
+        None,
     );
     let request = sessions
         .approvals()
@@ -562,6 +566,7 @@ async fn a_request_no_answer_came_for_is_forgotten_after_its_ttl_and_never_runs(
         Arc::<Sent>::clone(&sent),
         Arc::new(FakeExec::new()),
         Arc::new(clock.clone()),
+        None,
     );
     let mut stale = Vec::new();
     for _ in 0..NODE_REQUESTS_MAX {
@@ -828,6 +833,7 @@ async fn approved_runs_denied_never_runs_a_mismatch_is_refused_and_no_frame_carr
         Arc::new(clock.clone()),
         Arc::<FakeExec>::clone(&exec),
         std::env::temp_dir().join("snapshots"),
+        None,
     );
     let serving = {
         let (sessions, clock) = (Arc::clone(&sessions), clock.clone());

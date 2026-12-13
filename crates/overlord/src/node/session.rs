@@ -34,7 +34,7 @@ use overlord_node_proto::{
     SessionEvent, SpawnBody, StopBody, StopMode,
 };
 
-use super::approval::NodeApprovals;
+use super::approval::{NodeApprovals, PasswordPrompt};
 use super::lease::EpochFloor;
 use super::replica;
 use super::uplink::{OutboxFull, UplinkSender};
@@ -96,6 +96,11 @@ pub struct NodeSessions {
 }
 
 impl NodeSessions {
+    /// `prompt`: how an approved command's `sudo` asks for the password on this node ([`PasswordPrompt::for_node`]).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the node's host, home, central, uplink, clock, runner, snapshot dir and password prompt"
+    )]
     pub fn new(
         backend: Arc<dyn Backend>,
         home: PathBuf,
@@ -104,12 +109,14 @@ impl NodeSessions {
         clock: Arc<dyn Clock>,
         exec: Arc<dyn Exec>,
         snapshots: PathBuf,
+        prompt: Option<PasswordPrompt>,
     ) -> Arc<NodeSessions> {
         let approvals = NodeApprovals::new(
             Arc::clone(&backend),
             Arc::clone(&uplink),
             Arc::clone(&exec),
             Arc::clone(&clock),
+            prompt,
         );
         Arc::new(NodeSessions {
             backend,

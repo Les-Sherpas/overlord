@@ -20807,7 +20807,8 @@
           "approving",
           "approved",
           "denied",
-          "refused"
+          "refused",
+          "cancelled"
         ]
       },
       "NodeApprovals": {

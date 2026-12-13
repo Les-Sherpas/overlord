@@ -42,7 +42,8 @@ describe("an approval card", () => {
     expect(card.open).toBe(true);
     expect(card.outcome).toBeNull();
     expect(card.status).toEqual({ tone: "info", word: "Waiting for you" });
-    expect(card.note).toContain("never asks for a password");
+    expect(card.note).toContain("you type it on laptop-demo itself, never here");
+    expect(card.note).toContain("Overlord never asks for it or carries it");
     expect(cardView(approval({ script_sha256: null })).scriptDigest).toBeNull();
   });
 
@@ -52,6 +53,7 @@ describe("an approval card", () => {
       ["approved", "Approved", "only if the command's digest still matches"],
       ["denied", "Denied", "It will not run"],
       ["refused", "Refused by the node", "It did not run on this answer"],
+      ["cancelled", "Password cancelled", "what needed the password did not run"],
     ] as const) {
       const card = cardView(approval({ state }));
       expect(card.open).toBe(false);
