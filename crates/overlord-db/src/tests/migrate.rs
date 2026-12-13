@@ -4040,4 +4040,88 @@ fn step_95_revokes_the_live_session_tokens_a_missing_session_left_and_step_96_in
         "the step stamps the clock it ran on ({}), not the test's",
         revoked("gone")
     );
+/// Step 95: `sessions_instance` widened over the singleton profiles. Two live orchestrators, sweepers, triagers or
+/// scouts of one source are impossible from here on; rows already sharing an instance are retired to the newest
+/// (`created_ts`, then `name`); and many live workers stay allowed, which is why the index covers no `worker`.
+#[test]
+fn step_97_refuses_a_second_live_singleton_and_retires_the_older_one_it_finds() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..96]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         -- Two live rows of one orchestrator and of one sweeper: what step 24's index did not cover.
+         INSERT INTO sessions (workspace, name, profile, created_ts) VALUES
+           ('/w', 'OrchestratorOld', 'orchestrator', 1),
+           ('/w', 'OrchestratorNew', 'orchestrator', 2),
+           ('/w', 'SweeperOld', 'sweeper', 1),
+           ('/w', 'SweeperNew', 'sweeper', 2),
+           ('/w', 'WorkerA', 'worker', 1),
+           ('/w', 'WorkerB', 'worker', 2),
+           ('/w', 'OrchestratorDead', 'orchestrator', 3);
+         UPDATE sessions SET retired_ts = 9 WHERE name = 'OrchestratorDead';",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(version(&c), SCHEMA_VERSION);
+    // Every instance keeps its newest row and only its newest, a row already retired stays retired.
+    assert_eq!(
+        live(&c, "profile IN ('orchestrator','sweeper')"),
+        ["OrchestratorNew", "SweeperNew"]
+    );
+    assert_eq!(
+        live(&c, "profile = 'orchestrator' AND name = 'OrchestratorDead'"),
+        [""; 0]
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM sessions WHERE name = 'OrchestratorDead' AND retired_ts IS NOT NULL"
+        ),
+        1
+    );
+    // A second live orchestrator, sweeper, or scout of a source already covered fails the insert.
+    for singleton in ["orchestrator", "sweeper"] {
+        let refused = format!(
+            "INSERT INTO sessions (workspace, name, profile, created_ts) VALUES ('/w', 'Second{singleton}', '{singleton}', 4)"
+        );
+        assert!(c.execute(&refused, []).is_err(), "{singleton}");
+    }
+    c.execute_batch(
+        "INSERT INTO sessions (workspace, name, profile, instance, created_ts) VALUES
+           ('/w', 'ScoutSrc', 'scout', 'src', 4), ('/w', 'ScoutOther', 'scout', 'other', 4),
+           ('/w', 'ReviewerSlot', 'reviewer', '1', 4);",
+    )
+    .unwrap();
+    for (name, profile, instance) in [
+        ("ScoutMore", "scout", "src"),
+        ("ReviewerMore", "reviewer", "1"),
+        ("WorkerC", "worker", "src"),
+    ] {
+        let refused = format!(
+            "INSERT INTO sessions (workspace, name, profile, instance, created_ts) VALUES ('/w', '{name}', '{profile}', '{instance}', 5)"
+        );
+        assert_eq!(
+            c.execute(&refused, []).is_err(),
+            profile != "worker",
+            "{name}"
+        );
+    }
+    // Many live workers of one workspace stay the point; a scout of a source no live scout holds is fine too.
+    assert_eq!(
+        live(&c, "profile = 'worker'"),
+        ["WorkerA", "WorkerB", "WorkerC"]
+    );
+    assert_eq!(live(&c, "profile = 'scout'"), ["ScoutOther", "ScoutSrc"]);
+}
+
+/// The live sessions matching `filter`, by name.
+fn live(c: &Connection, filter: &str) -> Vec<String> {
+    c.prepare(&format!(
+        "SELECT name FROM sessions WHERE retired_ts IS NULL AND {filter} ORDER BY name"
+    ))
+    .unwrap()
+    .query_map([], |r| r.get(0))
+    .unwrap()
+    .collect::<rusqlite::Result<_>>()
+    .unwrap()
 }

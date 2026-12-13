@@ -149,6 +149,7 @@ mod tests {
     };
     use crate::profile::Profile;
     use overlord_core::Env;
+    use std::collections::BTreeMap;
 
     #[test]
     fn a_stored_entry_names_its_session_and_workspace_or_nothing_at_all() {
