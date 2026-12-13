@@ -3,6 +3,10 @@
 //! line (with its trace ids, and as a log record), its histogram and the gauges; a failure is recorded by its type
 //! only; and every attribute exported is on the allowlist, never a body, a payload, an error text or a note. Each test
 //! runs under the process's subscriber (`telemetry::subscriber`), on this thread, its lines kept.
+//!
+//! The SDK is one per process, so each test holds `telemetry::otel::test_turn()` from its first line to its last, and
+//! starts it through `TestSdk::start`, which takes that turn. A test module that skips the turn cannot start it at
+//! all: `otel::start_with` is private to `telemetry::otel`.
 #![allow(clippy::assert_is_empty)]
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -12,9 +16,9 @@ use crate::telemetry::attributes::ATTR_KEYS;
 use crate::telemetry::config::TelemetryConfig;
 use crate::telemetry::gauges::{DbReader, register_gauges};
 use crate::telemetry::otel::{
-    AttrValue, Exporters, Span, SpanKind, StartOptions, Telemetry, count_provider_error, fail_span,
-    otlp_exporters, record_job_duration, record_span, set_attrs, start_telemetry, start_with,
-    telemetry_on, with_span,
+    AttrValue, Exporters, Span, SpanKind, StartOptions, TestSdk, TestTurn, count_provider_error,
+    fail_span, otlp_exporters, record_job_duration, record_span, set_attrs, start_telemetry,
+    telemetry_on, test_turn, with_span,
 };
 use crate::telemetry::pass::{cursor_now, telemetry_pass};
 use crate::telemetry::subscriber::subscriber;
@@ -60,9 +64,6 @@ fn logged() -> (tracing::subscriber::DefaultGuard, Lines) {
     (guard, lines)
 }
 
-/// One SDK per process: the tests take turns.
-static SDK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 const KEY: &str = "/test/telemetry";
 const T0: f64 = 1_790_000_000.0;
 
@@ -78,18 +79,21 @@ fn config(logs: bool) -> TelemetryConfig {
 }
 
 struct Memory {
-    telemetry: Telemetry,
+    /// The process's SDK while this test runs: it holds the turn, so no other test starts one.
+    sdk: TestSdk,
     spans: InMemorySpanExporter,
     metrics: InMemoryMetricExporter,
     logs: InMemoryLogExporter,
 }
 
 impl Memory {
-    fn start(logs: bool) -> Memory {
+    /// The SDK on this test's `turn` (`test_turn()`), on in-memory exporters.
+    fn start(turn: TestTurn, logs: bool) -> Memory {
         let spans = InMemorySpanExporter::default();
         let metrics = InMemoryMetricExporter::default();
         let log_exporter = InMemoryLogExporter::default();
-        let telemetry = start_with(
+        let sdk = TestSdk::start(
+            turn,
             &config(logs),
             Exporters {
                 spans: spans.clone(),
@@ -100,7 +104,7 @@ impl Memory {
         )
         .unwrap();
         Memory {
-            telemetry,
+            sdk,
             spans,
             metrics,
             logs: log_exporter,
@@ -108,12 +112,12 @@ impl Memory {
     }
 
     fn spans(&self) -> Vec<SpanData> {
-        self.telemetry.flush();
+        self.sdk.flush();
         self.spans.get_finished_spans().unwrap()
     }
 
     fn metrics(&self) -> Vec<ResourceMetrics> {
-        self.telemetry.flush();
+        self.sdk.flush();
         self.metrics.get_finished_metrics().unwrap()
     }
 }
@@ -203,7 +207,7 @@ struct Boom;
 
 #[tokio::test]
 async fn telemetry_off_starts_no_sdk_and_the_helpers_run_their_work_unchanged() {
-    let _turn = SDK.lock().await;
+    let _turn = test_turn().await;
     let (_logging, lines) = logged();
     assert!(start_telemetry(None).unwrap().is_none());
     assert!(!telemetry_on());
@@ -238,10 +242,10 @@ async fn telemetry_off_starts_no_sdk_and_the_helpers_run_their_work_unchanged() 
 
 #[tokio::test]
 async fn one_job_run_its_span_its_log_line_a_histogram_and_a_gauge_point() {
-    let _turn = SDK.lock().await;
+    let turn = test_turn().await;
     let (_logging, lines) = logged();
     let db = db();
-    let mem = Memory::start(true);
+    let mem = Memory::start(turn, true);
     register_gauges(&reader(&db), &fixed_clock());
     let job = "otel.test";
     let out: Result<&str, String> = with_span(
@@ -308,15 +312,15 @@ async fn one_job_run_its_span_its_log_line_a_histogram_and_a_gauge_point() {
     ] {
         assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
     }
-    mem.telemetry.shutdown();
+    mem.sdk.shutdown();
 }
 
 #[tokio::test]
 async fn a_failing_body_sets_the_error_status_and_records_the_exception_by_its_type_never_its_message()
  {
-    let _turn = SDK.lock().await;
+    let turn = test_turn().await;
     let (_logging, _) = logged();
-    let mem = Memory::start(false);
+    let mem = Memory::start(turn, false);
     let out: Result<(), Boom> = with_span("otel.test", Vec::new(), SpanKind::Internal, |_| async {
         Err(Boom)
     })
@@ -328,21 +332,23 @@ async fn a_failing_body_sets_the_error_status_and_records_the_exception_by_its_t
     assert_eq!(attr(span, "error.type"), Some(&Value::from("Boom")));
     let ex = span.events.iter().find(|e| e.name == "exception").unwrap();
     assert_eq!(ex.attributes, vec![KeyValue::new("exception.type", "Boom")]);
-    assert!(
-        start_with(
-            &config(false),
-            Exporters {
-                spans: InMemorySpanExporter::default(),
-                metrics: InMemoryMetricExporter::default(),
-                logs: InMemoryLogExporter::default(),
-            },
-            StartOptions::default(),
-        )
-        .is_err_and(|e| e.message() == "telemetry already started in this process")
+    // A second start while this one runs is refused: the message `telemetry::otel::start_with` gives.
+    let refused = TestSdk::second_start_error(
+        &config(false),
+        Exporters {
+            spans: InMemorySpanExporter::default(),
+            metrics: InMemoryMetricExporter::default(),
+            logs: InMemoryLogExporter::default(),
+        },
+        StartOptions::default(),
     );
-    mem.telemetry.shutdown();
+    assert_eq!(
+        refused.message(),
+        "telemetry already started in this process"
+    );
+    mem.sdk.shutdown();
     assert!(!telemetry_on());
-    mem.telemetry.shutdown();
+    mem.sdk.shutdown();
 }
 
 const PLANTED_ERROR: &str = "PLANTED-provider-error-text";
@@ -350,10 +356,10 @@ const PLANTED_NOTE: &str = "PLANTED-merge-note";
 
 #[tokio::test]
 async fn telemetry_exports_allowlisted_keys_only_and_no_error_text_or_note() {
-    let _turn = SDK.lock().await;
+    let turn = test_turn().await;
     let (_logging, _) = logged();
     let db = db();
-    let mem = Memory::start(false);
+    let mem = Memory::start(turn, false);
     register_gauges(&reader(&db), &fixed_clock());
     let _: Result<i64, String> = with_span(
         "otel.privacy",
@@ -439,7 +445,7 @@ async fn telemetry_exports_allowlisted_keys_only_and_no_error_text_or_note() {
             }
         }
     }
-    mem.telemetry.shutdown();
+    mem.sdk.shutdown();
 }
 
 fn otlp(protocol: &str, headers: &[(&str, &str)]) -> TelemetryConfig {
