@@ -118,6 +118,25 @@ pub fn sync(
     })
 }
 
+/// Drop the workspace's **session** docs past its newest `session_docs_max`, oldest first, returning how many went.
+///
+/// A transcript is the one unbounded source: it grows with every session the fleet runs, and its docs (chunked to
+/// [`super::corpus::CHUNK_CHARS`]) each cost a 1 536-byte vector, so they are 77 % of the corpus and its whole growth
+/// rate. The cap bounds the source; keeping the *newest* is what makes it workable, since what a session wants back is
+/// the conversation it just had.
+///
+/// Nothing else is touched: `subject`, `note`, `pin` and `retain` docs are the curated records a recall is for, and
+/// the whole of what `browse::undeletable` protects. No rule here reads `embedding` — the delete is one indexed range
+/// walk on `(workspace, source, ts)` (step 95), never a vector load.
+pub fn prune(db: &Db, key: &str, session_docs_max: usize) -> Result<usize, Error> {
+    let limit = i64::try_from(session_docs_max).unwrap_or(i64::MAX);
+    Ok(db.conn().execute(
+        "DELETE FROM memory_docs WHERE workspace=?1 AND source=?2 AND id NOT IN (
+            SELECT id FROM memory_docs WHERE workspace=?1 AND source=?2 ORDER BY ts DESC, id DESC LIMIT ?3)",
+        params![key, Source::Session.as_str(), limit],
+    )?)
+}
+
 /// Up to `limit` of the workspace's docs whose embedding is missing or was computed by another model than `model`,
 /// oldest first: `(id, text)`.
 pub fn pending(db: &Db, key: &str, model: &str, limit: usize) -> Result<Vec<(i64, String)>, Error> {

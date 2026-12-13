@@ -207,7 +207,9 @@ pub fn record_docs(db: &Db, key: &str) -> Result<Vec<Doc>, Error> {
 }
 
 /// The transcripts of the workspace's sessions that still exist: the file each of its sessions recorded
-/// (`sessions.session_file`), sorted. A transcript is only ever the workspace's own: it is named by its own session.
+/// (`sessions.session_file`), sorted. A transcript is only ever the workspace's own: it is named by its own session. A
+/// retired session's transcript stays in the corpus: the conversation is what a recall is for, and the corpus is
+/// bounded by age through the session-doc cap ([`super::store::prune`]), not by who is still running.
 pub fn session_files(db: &Db, key: &str) -> Result<Vec<PathBuf>, Error> {
     let mut stmt = db.conn().prepare(
         "SELECT DISTINCT session_file FROM sessions WHERE workspace=? AND session_file IS NOT NULL ORDER BY session_file",

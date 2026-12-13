@@ -21,7 +21,8 @@ pub const ARTIFACTS_SCHEDULE: &str = "17 4 * * *";
 /// Delete the rows that ended at least `lavish.keep-seconds` before `now`, and the archive folders of the archived
 /// ones. The setting is per workspace, so each row is weighed against its own. A folder is removed only when it is the
 /// row's own, `<state>/artifacts/<slug>/<id>/` holding `index.html`: an `ended` row still points at the author's own
-/// file. A folder that cannot be removed keeps its row, to be tried at the next run.
+/// file. A folder that cannot be removed keeps its row, to be tried at the next run. Then the day's retention pass
+/// ([`crate::retention`]) on the same handle and clock.
 pub fn clean(db: &Db, state: &Path, now: f64) -> Result<Value, Error> {
     let archives = state.join("artifacts");
     let archives = std::fs::canonicalize(&archives).unwrap_or(archives);
@@ -60,7 +61,12 @@ pub fn clean(db: &Db, state: &Path, now: f64) -> Result<Value, Error> {
             rows += 1;
         }
     }
-    Ok(json!({ "rows": rows, "archives": removed }))
+    let retention = crate::retention::prune(db, now)?;
+    Ok(json!({
+        "rows": rows,
+        "archives": removed,
+        "retention": retention.json(),
+    }))
 }
 
 /// The archive folder `lavish::archive` wrote for `artifact`: an archived row's `<archives>/<slug>/<id>/index.html`,

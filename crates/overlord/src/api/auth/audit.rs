@@ -1,8 +1,13 @@
 //! Every web action, in one row (actor, verb, target, time, client IP, outcome), written
 //! even when the action failed.
 
+use overlord_core::Error;
 use overlord_db::Db;
 use rusqlite::params;
+
+/// How many days of web actions are kept. Long enough to answer "who did what" for a season, and the table grows
+/// ~1 700 rows a day, so this bounds it at ~150 000 rows (~11 MB) instead of growing with the daemon's uptime.
+pub const AUDIT_DAYS: f64 = 90.0;
 
 /// One `web_audit` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +19,16 @@ pub struct AuditEntry {
     /// `ok`, `refused` or `error`.
     pub outcome: &'static str,
     pub detail: Option<String>,
+}
+
+/// Drop the audit rows older than [`AUDIT_DAYS`], returning how many went. Step 95's `web_audit_ts` index makes this a
+/// range delete; nothing reads the table by anything but `id` (the panel reads the newest rows), so no other index is
+/// needed.
+pub fn prune(db: &Db, now: f64) -> Result<usize, Error> {
+    Ok(db.conn().execute(
+        "DELETE FROM web_audit WHERE ts < ?",
+        [now - AUDIT_DAYS * 86_400.0],
+    )?)
 }
 
 /// Write one row; never fails the request that caused it (a full disk loses a row, not the answer, and a warning).

@@ -22,7 +22,9 @@ use overlord_core::Env;
 
 /// Docs embedded per model call.
 pub const BATCH: usize = 32;
-/// The transcript docs past which a workspace takes in no further transcript.
+/// The most session-transcript docs a workspace's corpus holds. The daily retention pass
+/// ([`crate::memory::store::prune`]) trims to it, newest kept: the index takes in every transcript that changed, so
+/// a session that just ran is always in the corpus, and the pass is what bounds it.
 pub const SESSION_DOCS_MAX: usize = 20_000;
 
 /// What one [`index`] pass did.
@@ -80,22 +82,11 @@ pub fn sync_records(db: &Db, key: &str) -> Result<SyncCount, Error> {
     Ok(count)
 }
 
-fn session_doc_count(db: &Db, key: &str) -> Result<usize, Error> {
-    Ok(store::counts(db, key, None)?
-        .iter()
-        .find(|c| c.0 == Source::Session.as_str())
-        .map_or(0, |c| c.1))
-}
-
 /// Make `memory_docs` the workspace's current records: the three record sources whole, and the transcripts of its
-/// sessions whose size or mtime moved since they were read; once `session_docs_max` docs are held, only transcripts
-/// already indexed are followed (`sessions` off: no transcript doc stays).
-pub fn sync_corpus(
-    db: &Db,
-    key: &str,
-    sessions: bool,
-    session_docs_max: usize,
-) -> Result<(SyncCount, usize), Error> {
+/// sessions whose size or mtime moved since they were read (`sessions` off: no transcript doc stays). The corpus is
+/// bounded afterwards, by the cap the retention pass enforces ([`SESSION_DOCS_MAX`]); the index itself never refuses a
+/// transcript, or the newest sessions would never enter the corpus.
+pub fn sync_corpus(db: &Db, key: &str, sessions: bool) -> Result<(SyncCount, usize), Error> {
     let mut count = sync_records(db, key)?;
     let mut read = 0;
     let wanted = if sessions {
@@ -116,10 +107,6 @@ pub fn sync_corpus(
         let mtime = mtime_of(&meta);
         let seen = store::file_seen(db, key, &name)?;
         if seen == Some((size, mtime)) {
-            continue;
-        }
-        // At the cap no further transcript is taken in; one already indexed (the live session's) still follows its file.
-        if seen.is_none() && session_doc_count(db, key)? >= session_docs_max {
             continue;
         }
         count.add(store::sync(
@@ -160,7 +147,7 @@ pub async fn index(
     reranker: Result<Arc<dyn Reranker>, String>,
 ) -> Result<Report, Error> {
     let sessions = stored_choice(&db, key, MEMORY_SESSIONS, &["on", "off"], "off")? == "on";
-    let (synced, transcripts) = sync_corpus(&db, key, sessions, SESSION_DOCS_MAX)?;
+    let (synced, transcripts) = sync_corpus(&db, key, sessions)?;
     let (done, waiting, stopped) = embed_pending(&mut db, key, embedder).await?;
     let rerank_skipped = match reranker {
         Err(why) => Some(why),
@@ -311,9 +298,9 @@ mod tests {
             )
         };
         std::fs::write(&file, message("user")).unwrap();
-        let (count, read) = sync_corpus(&db, &key, true, SESSION_DOCS_MAX).unwrap();
+        let (count, read) = sync_corpus(&db, &key, true).unwrap();
         assert_eq!((count.inserted, read), (1, 1));
-        let (count, read) = sync_corpus(&db, &key, true, SESSION_DOCS_MAX).unwrap();
+        let (count, read) = sync_corpus(&db, &key, true).unwrap();
         assert_eq!(
             (count, read),
             (SyncCount::default(), 0),
@@ -324,19 +311,22 @@ mod tests {
             format!("{}\n{}", message("user"), message("assistant")),
         )
         .unwrap();
-        let (count, read) = sync_corpus(&db, &key, true, SESSION_DOCS_MAX).unwrap();
+        let (count, read) = sync_corpus(&db, &key, true).unwrap();
         assert_eq!(
             (count.inserted, read),
             (1, 1),
             "a grown file is read again, its old docs kept"
         );
-        let (count, _) = sync_corpus(&db, &key, false, SESSION_DOCS_MAX).unwrap();
+        let (count, _) = sync_corpus(&db, &key, false).unwrap();
         assert_eq!(count.deleted, 2);
         assert_eq!(store::files(&db, &key).unwrap().len(), 0);
     }
 
+    /// Every session that recorded a transcript is in the corpus: the index never refuses one on a count, or a long
+    /// lived workspace's newest conversations would never be searchable. The bound is the retention pass's
+    /// ([`store::prune`]), which trims to the newest [`SESSION_DOCS_MAX`] afterwards.
     #[test]
-    fn at_the_cap_a_new_transcript_waits_and_an_indexed_one_still_follows_its_file() {
+    fn every_sessions_transcript_is_indexed_and_one_sessions_outlives_the_other() {
         let (db, key) = test_db();
         let root = tempfile::tempdir().unwrap();
         let long = "z".repeat(100);
@@ -355,16 +345,17 @@ mod tests {
         };
         let first = session("a");
         std::fs::write(&first, &message).unwrap();
-        assert_eq!(sync_corpus(&db, &key, true, 1).unwrap().1, 1);
+        assert_eq!(sync_corpus(&db, &key, true).unwrap().1, 1);
         let second = session("b");
         std::fs::write(&second, &message).unwrap();
         std::fs::write(&first, format!("{message}\n{message}")).unwrap();
-        let (count, read) = sync_corpus(&db, &key, true, 1).unwrap();
+        let (count, read) = sync_corpus(&db, &key, true).unwrap();
         assert_eq!(
             (count.inserted, read),
-            (1, 1),
-            "the indexed transcript grew; the new one waits"
+            (2, 2),
+            "the grown transcript and the new one are both read"
         );
-        assert_eq!(store::files(&db, &key).unwrap().len(), 1);
+        assert_eq!(store::files(&db, &key).unwrap().len(), 2);
+        assert_eq!(store::counts(&db, &key, None).unwrap()[3].1, 3);
     }
 }

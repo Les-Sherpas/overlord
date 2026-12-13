@@ -1933,6 +1933,47 @@ fn step_39_cuts_leaked_call_markup_from_stored_states() {
     assert_eq!(stored(watchers, "clean").len(), 1);
 }
 
+/// Step 101: the daily retention pass's three indexes (`overlord::retention`) are added to a db at the schema just
+/// before it, and every table, index and row it held is left as it was.
+#[test]
+fn step_101_adds_the_retention_indexes_and_leaves_the_rest_of_the_schema_and_its_rows() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..100]).unwrap();
+    assert_eq!(version(&c), 100);
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO web_audit (ts, verb, outcome) VALUES (1, 'read', 'ok');",
+    )
+    .unwrap();
+    let before = master(&c);
+    let rows = count(&c, "SELECT count(*) FROM web_audit");
+    migrate(&c, &MIGRATIONS[..101]).unwrap();
+    assert_eq!(version(&c), 101);
+    let after = master(&c);
+    let mut added: Vec<&str> = after
+        .iter()
+        .filter(|row| !before.contains(row))
+        .map(|(_, name, _)| name.as_str())
+        .collect();
+    added.sort_unstable();
+    assert_eq!(
+        added,
+        [
+            "memory_docs_by_source_ts",
+            "watcher_history_ts",
+            "web_audit_ts"
+        ]
+    );
+    assert!(
+        before.iter().all(|row| after.contains(row)),
+        "an existing table or index changed"
+    );
+    assert_eq!(count(&c, "SELECT count(*) FROM web_audit"), rows);
+    // A second run on the db it built is a no-op and inserts nothing.
+    migrate(&c, &MIGRATIONS[..101]).unwrap();
+    assert_eq!(count(&c, "SELECT count(*) FROM web_audit"), 1);
+}
+
 /// Step 44: the contract with Vigie adds `vigie_inbox`, `vigie_outbox` and the outbox's index to a db at the schema
 /// just before it, and leaves every other table, index and row as it was.
 #[test]

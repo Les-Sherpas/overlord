@@ -32,6 +32,7 @@ mod omp_cli;
 mod omp_contained;
 mod prompt_stacks;
 mod prompts;
+mod retention;
 mod rpc_backend;
 mod rpc_child;
 mod rpc_hosting;
