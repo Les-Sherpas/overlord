@@ -2,7 +2,8 @@
  * Settings → Roles: the roles in a list beside the role picked, its tabs Prompt (the parts its sessions read, in
  * reading order, each opening in place), Access (the MCP servers and skills they start with), Model and Final prompt
  * (the text a session of the role reads of Overlord's prompt, each piece labelled). The section's
- * settings rows are drawn in their role's tab; a search that opens one picks its role and tab first.
+ * settings rows are drawn in their role's tab; a search that opens one picks its role and tab first. A part's override
+ * the parser refuses belongs to no one role: it is drawn above the roles until it is fixed or reverted.
  */
 import type { IncludeV1, PartSummaryV1, Profile, RoleV1 } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
@@ -15,6 +16,7 @@ import {
   roleName,
   roleNames,
   roleOfSetting,
+  roleOverridesToFix,
   roleSettings,
 } from "@overlord/core/prompts/roles";
 import { MainModel } from "@overlord/core/settings/control";
@@ -290,10 +292,9 @@ export function RolesPane({
   if (role === undefined) {
     return null;
   }
-  const rows = roleSettings(
-    group.parts.flatMap((p) => p.shown.map((s) => s.row)),
-    role.role,
-  );
+  const sectionRows = group.parts.flatMap((p) => p.shown.map((s) => s.row));
+  const rows = roleSettings(sectionRows, role.role);
+  const overrides = roleOverridesToFix(sectionRows);
   const title = roleName(role);
   return (
     <div className="flex flex-col gap-4 md:flex-row md:items-start">

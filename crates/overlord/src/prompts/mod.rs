@@ -1,4 +1,5 @@
-//! The default prompts overlord ships and the user's overrides of them (Settings → Prompts).
+//! The default prompts overlord ships and the user's overrides of them (Settings → Roles for the parts of a role's
+//! stack, Settings → Task prompts and Settings → Voice for the prompts read at each use).
 //!
 //! A [`PromptDef`] is one prompt compiled into the binary: its id, what it is for, its shipped default text, and for a
 //! template the placeholders it may read and those it must keep. The default is never modified: an edit is a row of
@@ -69,6 +70,9 @@ pub struct PromptDef {
     pub id: &'static str,
     pub title: &'static str,
     pub summary: &'static str,
+    /// For a prompt read at each use ([`Reach::Live`]): what reads it and when, one sentence. Empty for a part of a
+    /// role's stack, whose readers are the roles whose stack holds it (Settings → Roles).
+    pub used_by: &'static str,
     pub kind: Kind,
     pub default: &'static str,
     /// The values this template reads besides the workspace's words, each with what fills it.
@@ -163,6 +167,7 @@ pub const DEFS: &[PromptDef] = &[
         required: &["W", "MAIN"],
         words: true,
         reach: Reach::Briefs,
+        used_by: "",
         sample: sample_stack,
         ruled: true,
     },
@@ -176,6 +181,7 @@ pub const DEFS: &[PromptDef] = &[
         required: &[],
         words: true,
         reach: Reach::Briefs,
+        used_by: "",
         sample: sample_stack,
         ruled: true,
     },
@@ -189,6 +195,7 @@ pub const DEFS: &[PromptDef] = &[
         required: &["PEERS_START"],
         words: true,
         reach: Reach::Briefs,
+        used_by: "",
         sample: sample_stack,
         ruled: true,
     },
@@ -202,6 +209,7 @@ pub const DEFS: &[PromptDef] = &[
         required: &[],
         words: true,
         reach: Reach::Briefs,
+        used_by: "",
         sample: sample_stack,
         ruled: true,
     },
@@ -215,6 +223,7 @@ pub const DEFS: &[PromptDef] = &[
         required: &[],
         words: true,
         reach: Reach::Briefs,
+        used_by: "",
         sample: sample_stack,
         ruled: true,
     },
@@ -228,6 +237,7 @@ pub const DEFS: &[PromptDef] = &[
         required: &["MAIN"],
         words: true,
         reach: Reach::Briefs,
+        used_by: "",
         sample: sample_stack,
         ruled: true,
     },
@@ -241,6 +251,7 @@ pub const DEFS: &[PromptDef] = &[
         required: &[],
         words: true,
         reach: Reach::Briefs,
+        used_by: "",
         sample: sample_stack,
         ruled: false,
     },
@@ -254,6 +265,7 @@ pub const DEFS: &[PromptDef] = &[
         required: &["MAIN"],
         words: true,
         reach: Reach::Briefs,
+        used_by: "",
         sample: sample_stack,
         ruled: true,
     },
@@ -267,6 +279,7 @@ pub const DEFS: &[PromptDef] = &[
         required: &["MAIN"],
         words: true,
         reach: Reach::Briefs,
+        used_by: "",
         sample: sample_stack,
         ruled: true,
     },
@@ -280,6 +293,7 @@ pub const DEFS: &[PromptDef] = &[
         required: PROFILE_REQUIRED,
         words: true,
         reach: Reach::Briefs,
+        used_by: "",
         sample: sample_stack,
         ruled: true,
     },
@@ -293,6 +307,7 @@ pub const DEFS: &[PromptDef] = &[
         required: PROFILE_REQUIRED,
         words: true,
         reach: Reach::Briefs,
+        used_by: "",
         sample: sample_stack,
         ruled: true,
     },
@@ -306,13 +321,15 @@ pub const DEFS: &[PromptDef] = &[
         required: PROFILE_REQUIRED,
         words: true,
         reach: Reach::Briefs,
+        used_by: "",
         sample: sample_stack,
         ruled: true,
     },
     PromptDef {
         id: voice::PROMPT_ID,
         title: "Voice",
-        summary: "How the user writes: tone, language, formality, sign-off, what never to say. `overlord voice` prints it after a few fixed rules, and every session reads it before it speaks, writes or drafts in the user's name.",
+        summary: "How the user writes: tone, language, formality, sign-off, what never to say. The `voice` tool prints it after a few fixed rules.",
+        used_by: "Read by the `voice` tool, which every session calls before it speaks, writes or drafts in the user's name, and sent to Vigie with each reply draft, follow-up draft and follow-up acknowledgement it writes.",
         kind: Kind::Text,
         default: voice::DEFAULT,
         placeholders: &[],
@@ -325,7 +342,8 @@ pub const DEFS: &[PromptDef] = &[
     PromptDef {
         id: "footprint-rank",
         title: "Command footprint",
-        summary: "The prompt that ranks a repository's commands by the CPU and RAM they take, for the processing queue. The reply's tab-separated line format is read back: keep it.",
+        summary: "The prompt that ranks a repository's commands by the CPU and RAM they take. The reply's tab-separated line format is read back: keep it.",
+        used_by: "Read by the processing queue's footprint analysis, when a repository's command-defining files changed since they were last ranked.",
         kind: Kind::Text,
         default: crate::footprint::scan::PROMPT,
         placeholders: &[],
@@ -338,7 +356,8 @@ pub const DEFS: &[PromptDef] = &[
     PromptDef {
         id: "watcher-state",
         title: "Watcher state",
-        summary: "The prompt a ticket's watcher answers every ~30 s: the stored state, the new turns, and the fields of the ticket state.",
+        summary: "The stored state, the new turns, and the fields of the ticket state the watcher answers.",
+        used_by: "Read by each ticket's watcher while a session is on the ticket, at every run (every 30 s by default: Sessions › Watchers: seconds between runs).",
         kind: Kind::Template,
         default: include_str!("../../templates/watcher-state.md"),
         placeholders: &[
@@ -361,7 +380,8 @@ pub const DEFS: &[PromptDef] = &[
     PromptDef {
         id: "chat-titles",
         title: "Chat navigator titles",
-        summary: "The prompt that titles a batch of a chat's messages for the navigator beside it: a few words each, written once and kept. The reply's JSON object, id to title, is read back: keep it.",
+        summary: "The prompt that titles a batch of a chat's messages: a few words each, written once and kept. The reply's JSON object, id to title, is read back: keep it.",
+        used_by: "Read when the chat navigator beside a chat lists messages it has no title for yet, 25 messages per model call.",
         kind: Kind::Template,
         default: include_str!("../../templates/chat-titles.md"),
         placeholders: &[

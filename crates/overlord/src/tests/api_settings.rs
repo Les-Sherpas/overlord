@@ -242,14 +242,15 @@ async fn get_settings_lists_every_row_with_its_tab_changed_and_visible() {
             "security",
             "data",
             "panel",
-            "prompts",
             "integrations",
             "experimental"
         ]
     );
     assert_eq!(body["sections"][0], "Roles");
-    assert_eq!(body["sections"][1], "Models");
-    assert_eq!(body["sections"][2], "Sessions");
+    assert_eq!(body["sections"][1], "Task prompts");
+    assert_eq!(body["sections"][2], "Voice");
+    assert_eq!(body["sections"][3], "Models");
+    assert_eq!(body["sections"][4], "Sessions");
     let ids: Vec<&str> = body["rows"]
         .as_array()
         .unwrap()
@@ -357,7 +358,7 @@ async fn vigie_s_rows_join_overlord_s_while_it_is_on_each_placed_by_overlord() {
     );
     assert_eq!(
         placed("prompt.reply-draft"),
-        (json!("Prompts"), json!("prompts"))
+        (json!("Task prompts"), json!("sessions"))
     );
     assert_eq!(placed("vigie.url"), (json!("Vigie"), json!("integrations")));
     assert_eq!(fake.requests_to("GET", "/v1/settings").len(), 1);

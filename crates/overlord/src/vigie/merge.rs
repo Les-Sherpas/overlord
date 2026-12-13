@@ -1,7 +1,8 @@
 //! The settings page while Vigie is on: Vigie owns the to-do settings, and its rows (`GET /v1/settings`) join
-//! Overlord's, each drawn where Overlord decides: the scout model among the model rows, the prompts among the prompt
-//! rows, the delivery settings in the Vigie section, and every other row (the scouts' switches, sources, limits) in the
-//! Scouts section, both on the Integrations tab. Vigie off or down, the page shows Overlord's rows alone (§12 D11).
+//! Overlord's, each drawn where Overlord decides: the scout model among the model rows, its prompts in Task prompts
+//! beside Overlord's (Sessions tab), the delivery settings in the Vigie section, and every other row (the scouts'
+//! switches, sources, limits) in the Scouts section, both on the Integrations tab. Vigie off or down, the page shows
+//! Overlord's rows alone (§12 D11).
 //!
 //! It also merges what the snapshot and the status read from Vigie (§4.9): the scouts' state ([`scouts`]), the schedules
 //! next to Overlord's own ([`crons`]), the change counter the stream fingerprints ([`generation`]), and the `vigie.url`
@@ -65,7 +66,8 @@ fn place(id: &str) -> (Section, Tab) {
     if MODEL_ROWS.contains(&id) {
         (Section::Models, Tab::Sessions)
     } else if id.starts_with("prompt.") {
-        (Section::Prompts, Tab::Prompts)
+        // Vigie's prompts are one-shot prompts no session reads: Task prompts, beside Overlord's own.
+        (Section::TaskPrompts, Tab::Sessions)
     } else if id.starts_with(DELIVERY_PREFIX) {
         (Section::Vigie, Tab::Integrations)
     } else {
@@ -319,9 +321,9 @@ pub fn health_row(rows: &mut [SettingRow], found: &Health, now: f64) {
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod tests {
-    use super::{in_workspace_row, merge, owned};
+    use super::{PROMPTS, in_workspace_row, merge, owned};
     use crate::config::row::{Applies, Control, Section, Setting, SettingRow, Tab, Toggle};
 
     fn ids(rows: &[SettingRow]) -> Vec<&str> {
@@ -425,7 +427,7 @@ mod tests {
                 ("scout.source.slack", Section::Scouts, Tab::Integrations),
                 ("scout.add", Section::Scouts, Tab::Integrations),
                 ("delivery.ntfy-url", Section::Vigie, Tab::Integrations),
-                ("prompt.scout-scan", Section::Prompts, Tab::Prompts),
+                ("prompt.scout-scan", Section::TaskPrompts, Tab::Sessions),
             ]
         );
         assert!(merged[6..].iter().all(|r| r.row.note == "vigie"));

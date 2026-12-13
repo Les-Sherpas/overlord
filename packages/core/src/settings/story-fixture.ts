@@ -294,9 +294,12 @@ export const STORY_SETTINGS: Settings = {
       tab: "security",
       value: null,
     }),
+    ...PROMPT_ROWS,
   ],
   sections: [
     "Roles",
+    "Task prompts",
+    "Voice",
     "Models",
     "Sessions",
     "MCP servers",
@@ -310,7 +313,7 @@ export const STORY_SETTINGS: Settings = {
   ],
   tabs: [
     {
-      groups: ["Roles", "Models", "Sessions", "Capacity"],
+      groups: ["Roles", "Task prompts", "Voice", "Models", "Sessions", "Capacity"],
       id: "sessions",
       label: "Agents",
       lead: "Who runs, and on which model.",

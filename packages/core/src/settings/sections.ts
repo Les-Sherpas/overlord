@@ -23,8 +23,23 @@ export function sectionId(title: string): string {
     .replace(/^-|-$/gu, "");
 }
 
-/** Sections that were renamed or split, by their old id in a saved link: where the link lands now. */
+/** The id of the section of the one-shot prompts no session reads. */
+export const TASK_PROMPTS = "task-prompts";
+
+/**
+ * The line under a section's heading where its tab's lead would not say what it holds: the sections that share the
+ * Sessions tab with Roles but hold prompts no role reads.
+ */
+const SECTION_LEADS: Readonly<Record<string, string>> = {
+  [TASK_PROMPTS]:
+    "The one-shot prompts no session reads, Overlord's and Vigie's. The next use runs your text; what a role's sessions read is under Roles.",
+  voice:
+    "How you write. Every session reads it before it speaks in your name, and Vigie drafts replies in it.",
+};
+
+/** Sections that were renamed, split or removed, by their old id in a saved link: where the link lands now. */
 const RENAMED: Readonly<Record<string, string>> = {
+  prompts: TASK_PROMPTS,
   "role-access": "roles",
   "roles-models": "models",
 };
@@ -97,6 +112,10 @@ export function legacyTarget(
 ): { readonly section?: string; readonly q?: string } {
   if (search.changed === 1) {
     return pageSearch("changed", search.q);
+  }
+  // The Prompts tab is gone: its prompts are Task prompts and Voice, beside Roles.
+  if (search.tab === "prompts") {
+    return pageSearch(TASK_PROMPTS, search.q);
   }
   const tab = search.tab === "cloud" ? "security" : search.tab;
   const first = sections.find((s) => s.tab.id === tab);

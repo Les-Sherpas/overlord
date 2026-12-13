@@ -223,7 +223,7 @@ design block. They run the pinned `lavish-axi` (`npm` row of `packaging/pins.loc
 --fix`), whether or not the `lavish` skill is installed.
 
 How to speak for the user is the `voice` verb (the `voice` tool of every session): fixed rules for acting on someone's
-behalf, then the user's own voice text, the Voice in Settings → Prompts (a neutral default until they write one).
+behalf, then the user's own voice text, Settings → Voice (a neutral default until they write one).
 
 ## Configure the agent
 
@@ -479,10 +479,12 @@ template; every role renders it with one value set (`KEY`, `WORKSPACE`, `W` and 
 
 The user edits the prompts a role reads in Settings → Roles: each part of the role's stack in reading order, its
 header, rules (with their pass and fail examples) and footer, as the workspace's layer over the shipped part; a part
-several roles read asks to confirm the roles and sessions a save reaches. The other prompts are overridden in
-Settings → Prompts, stored in `prompt_overrides`, never in the installed tree. `overlord prompt set|unset` writes
-either kind; a ruled prompt's text must read as its TOML. An override runs until reverted; one written against an
-older default is flagged.
+several roles read asks to confirm the roles and sessions a save reaches. The prompts no session reads are overridden
+whole beside it: Settings → Task prompts (the watcher state, the command footprint, the chat titles and, while Vigie
+answers, Vigie's reply draft, scout scan and calendar order) and Settings → Voice, each row saying what reads it and
+when. They are stored in `prompt_overrides`, never in the installed tree. `overlord prompt set|unset` writes either
+kind; a ruled prompt's text must read as its TOML. An override runs until reverted; one written against an older
+default is flagged.
 
 A session's prompt is one file under `$OVERLORD_STATE_DIR/briefs/<key>/sessions/`: a fixed section overlord writes (how
 to read the prompt, which rule wins, the brief's version; no setting edits it), the common prompt, the merge procedure

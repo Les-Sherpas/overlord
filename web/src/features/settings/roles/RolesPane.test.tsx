@@ -46,6 +46,7 @@ const SETTINGS: Settings = {
         label: `Skills of the ${role}`,
       }),
     ]),
+    // A part's override the parser refuses, carried over from before parts: it belongs to no one role.
     row({
       control: { k: "model" },
       id: "model.fallback",
@@ -389,5 +390,13 @@ describe("Settings → Roles", () => {
     expect(
       (within(reviewer).getByRole("tab", { name: "Access" }) as HTMLElement).ariaSelected,
     ).toBe("true");
+  });
+
+  it("draws a part's override the parser refuses above the roles, with its refusal and its editor", async () => {
+    const overrides = await screen.findByRole("region", { name: "Overrides to fix" });
+    expect(overrides.textContent).toContain("This override does not parse (line 3)");
+    expect(within(overrides).getByRole("button", { name: "Edit Common prompt" })).toBeTruthy();
+    const worker = await pickRole("Worker");
+    expect(worker.textContent).not.toContain("does not parse");
   });
 });

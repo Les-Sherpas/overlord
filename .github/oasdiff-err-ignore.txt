@@ -167,3 +167,7 @@ DELETE /api/rules/{id} API path removed without deprecation
 GET /api/settings added the new `Sessions` enum value to the `sections/items` response property for the response status `200`
 GET /api/settings added the new `Sessions` enum value to the `tabs/items/groups/items` response property for the response status `200`
 GET /api/roles/{role}/assembly added `subschema #4, subschema #5` to the `parts/items/source` response property `oneOf` list for the response status `200`
+GET /api/settings added the new `Task prompts` enum value to the `sections/items` response property for the response status `200`
+GET /api/settings added the new `Task prompts` enum value to the `tabs/items/groups/items` response property for the response status `200`
+GET /api/settings added the new `Voice` enum value to the `sections/items` response property for the response status `200`
+GET /api/settings added the new `Voice` enum value to the `tabs/items/groups/items` response property for the response status `200`
