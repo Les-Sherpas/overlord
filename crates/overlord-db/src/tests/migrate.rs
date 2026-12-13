@@ -4127,3 +4127,82 @@ fn live(c: &Connection, filter: &str) -> Vec<String> {
     .collect::<rusqlite::Result<_>>()
     .unwrap()
 }
+
+/// Step 98: the child index the `subjects(workspace, session)` foreign key checks through, and the
+/// `supervisor_incidents` rows naming no session. A live session's incident and a cleared one both stay: only the row
+/// whose session is gone goes, and running the delete again changes nothing.
+#[test]
+fn step_98_indexes_the_subject_fk_and_clears_incidents_of_gone_sessions() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..97]).unwrap();
+    // A cleared orphan stays the same shape as an open one for this step: both go, since neither names a session.
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO sessions (workspace, name, profile, created_ts) VALUES ('/w', 'Live', 'worker', 0);
+         INSERT INTO subjects (workspace, slug, session, created_ts) VALUES ('/w', 'one', 'Live', 0);
+         INSERT INTO supervisor_incidents (workspace, session, profile, error, since_ts)
+           VALUES ('/w', 'Live', 'worker', 'wedged', 1),
+                  ('/w', 'Gone', 'worker', 'wedged', 2);
+         INSERT INTO supervisor_incidents (workspace, session, profile, error, since_ts, cleared_ts)
+           VALUES ('/w', 'AlsoGone', 'worker', 'wedged', 3, 4);",
+    )
+    .unwrap();
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM sqlite_master WHERE name = 'subjects_by_session'"
+        ),
+        0,
+        "the index is the step's, not step 1's"
+    );
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM sqlite_master WHERE name = 'subjects_by_session'"
+        ),
+        1
+    );
+    assert_eq!(
+        c.prepare("SELECT session FROM supervisor_incidents ORDER BY session")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap(),
+        vec!["Live".to_owned()],
+        "only the rows naming no session go"
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM subjects WHERE session = 'Live'"),
+        1,
+        "the index changes no row"
+    );
+    // The point of the index: the foreign key's child lookup and `owner_of`'s id lookup reach the one subject by
+    // index, not by scanning the workspace's subjects.
+    let plan = c
+        .prepare(
+            "EXPLAIN QUERY PLAN SELECT 1 FROM subjects WHERE workspace = '/w' AND session = 'Live'",
+        )
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert!(
+        plan.iter().any(|d| d.contains("subjects_by_session")),
+        "{plan:?}"
+    );
+    // The delete is a delete: a second run of it removes nothing and does not fail on the index it would recreate.
+    assert_eq!(
+        c.execute(
+            "DELETE FROM supervisor_incidents
+              WHERE NOT EXISTS (SELECT 1 FROM sessions s
+                                 WHERE s.workspace = supervisor_incidents.workspace
+                                   AND s.name = supervisor_incidents.session)",
+            [],
+        )
+        .unwrap(),
+        0
+    );
+}

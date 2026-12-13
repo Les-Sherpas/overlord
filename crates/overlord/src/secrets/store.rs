@@ -73,7 +73,11 @@ pub fn actor(env: &Env) -> String {
     env.get("OVERLORD_SESSION").unwrap_or("user").to_owned()
 }
 
-/// Epoch seconds, floored: the store's timestamps are whole.
+/// Epoch seconds, floored: the store's timestamps are whole. The convention is this store's, not the db's: every other
+/// timestamp column is a REAL epoch second, and these five — `secrets.set_ts`, `secrets.rotated_ts`,
+/// `secrets.last_read_ts`, `secret_tool_grant.granted_ts`, `secret_tool_grant.expires_ts` — are INTEGER, which is
+/// what every read here and in `self_service` and `inventory` expects of them (`i64`, and `rusqlite`'s `as_i64`
+/// refuses a REAL). `secret_events.ts` and `secret_tool_audit.ts` are INTEGER for the same reason.
 #[allow(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
