@@ -4,9 +4,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::api::auth::sessions::revoke_all;
+use crate::api::auth::sessions::{create_session, revoke_all};
+use crate::config::daemon::DaemonFile;
 use crate::config::stored::PLUGINS_ENABLED;
 use crate::plugins::bridge;
+use crate::plugins::frame::PluginGrant;
 use crate::plugins::frame::{self, CSP};
 use crate::plugins::grants;
 use crate::plugins::loader::{Loader, PluginListError, PluginState};
@@ -4193,4 +4195,44 @@ fn only_the_shorthand_and_urls_to_github_com_name_a_github_repository() {
     ] {
         assert_eq!(github_repo(source), None, "{source}");
     }
+}
+
+// ── a plugin-frame capability's lifetime is the setting, not a constant ─────────────────────────────────────────────
+
+#[test]
+fn a_plugin_frames_capability_expires_when_the_setting_says_not_at_the_code_default() {
+    let fixture = Fixture::new();
+    let file = DaemonFile::of(&fixture.env);
+    // An hour, so a two-hour-old capability no longer opens while the 12 h code default would still.
+    file.write(crate::config::daemon::CAPABILITY_TTL, "3600")
+        .unwrap();
+    // Through `ApiDeps`, the very instance the frame routes mint and look up on: a `Plugins` built any other way
+    // would let this pass while production still read the code default.
+    let plugins = fixture.deps().plugins;
+    let db = fixture.open_db();
+    let (_cookie, session) = create_session(&db, "user", T0).unwrap();
+    let session_id = session.id;
+    let grant = PluginGrant {
+        plugin: "ours@market".to_owned(),
+        version: "1".to_owned(),
+        web_dir: std::path::PathBuf::from("/nowhere"),
+        network_origins: Vec::new(),
+        dev: false,
+    };
+    let cap = plugins
+        .capabilities
+        .mint(grant.clone(), &session_id, T0)
+        .unwrap();
+    // Within the hour: open.
+    assert_eq!(
+        plugins.capabilities.lookup(&cap, T0 + 1800.0, &db),
+        Some(grant.clone()),
+        "an unexpired capability opens"
+    );
+    // Past it: closed, though the code default is 12 h.
+    assert_eq!(
+        plugins.capabilities.lookup(&cap, T0 + 3600.0, &db),
+        None,
+        "the setting, not the 12 h code default, ends it"
+    );
 }

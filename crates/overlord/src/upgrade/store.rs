@@ -44,7 +44,7 @@ impl Upgrade {
 
 /// How long overlordd announces an automatic upgrade before it fires (`upgrade.countdown-seconds`,
 /// `overlordd.json`): the pin shows the countdown, and the user may cancel it.
-fn countdown(env: &Env) -> f64 {
+pub(crate) fn countdown(env: &Env) -> f64 {
     let default = crate::config::daemon::UPGRADE_COUNTDOWN_DEFAULT;
     #[allow(
         clippy::as_conversions,

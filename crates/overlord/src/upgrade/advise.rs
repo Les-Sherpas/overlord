@@ -1,9 +1,9 @@
 //! overlordd's `upgrade.advise` (cron `upgrade-advise`, every five minutes): whether a newer release of overlord is
 //! out, and installing it without the user at the Mac.
 //!
-//! GitHub is asked at the first pass after the daemon starts and then every [`POLL_SECONDS`]; the passes between read
-//! the answer kept in `<state>/upgrade/latest.json` and only settle rows and fire countdowns. A release newer than the
-//! installed version is announced by the workspace's one `upgrade` pin. With `upgrade.auto` on (off by default) a
+//! GitHub is asked at the first pass after the daemon starts and then every `upgrade.release-poll-seconds`; the
+//! passes between read the answer kept in `<state>/upgrade/latest.json` and only settle rows and fire countdowns. A
+//! release newer than the installed version is announced by the workspace's one `upgrade` pin. With `upgrade.auto` on (off by default) a
 //! countdown is armed: the pin tells when it fires (what overlordd would tell the main session is a quiet kind, logged,
 //! never sent), and `overlord upgrade --cancel` stops it. At
 //! fire time the row is marked requested and handed to the upgrade job. It lands once the installed version holds the
@@ -72,6 +72,23 @@ pub(crate) fn no_result(env: &Env) -> f64 {
     )
     .unwrap_or(crate::config::daemon::UPGRADE_NO_RESULT_DEFAULT) as f64
 }
+/// `upgrade.release-poll-seconds` (`overlordd.json`), in seconds: how old the kept answer may grow before GitHub is
+/// asked again.
+pub(crate) fn poll_seconds(env: &Env) -> f64 {
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a whole number of seconds, far below f64's exact range"
+    )]
+    let seconds = crate::config::daemon::daemon_number(
+        env,
+        crate::config::daemon::RELEASE_POLL,
+        crate::config::daemon::RELEASE_POLL_DEFAULT,
+    )
+    .unwrap_or(crate::config::daemon::RELEASE_POLL_DEFAULT) as f64;
+    seconds
+}
+
 /// The job's clock and overlordd's are the same host's; this only absorbs the seconds between the two writes.
 const CLOCK_SLACK_SECONDS: f64 = 60.0;
 
@@ -170,17 +187,7 @@ impl AdviseDeps {
 /// [`AdviseDeps::env`] carries) or another channel's; the kept answer otherwise.
 async fn latest_release(deps: &AdviseDeps, channel: Channel) -> Option<Latest> {
     let kept = release::cached(&deps.state, channel);
-    #[allow(
-        clippy::as_conversions,
-        clippy::cast_precision_loss,
-        reason = "a whole number of seconds, far below f64's exact range"
-    )]
-    let poll = crate::config::daemon::daemon_number(
-        &deps.env,
-        crate::config::daemon::RELEASE_POLL,
-        crate::config::daemon::RELEASE_POLL_DEFAULT,
-    )
-    .unwrap_or(crate::config::daemon::RELEASE_POLL_DEFAULT) as f64;
+    let poll = poll_seconds(&deps.env);
     let stale = kept
         .as_ref()
         .is_none_or(|k| deps.now - k.checked_ts >= poll);

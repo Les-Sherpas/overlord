@@ -1809,6 +1809,10 @@ fn every_timeout_row_shows_its_code_default_refuses_less_than_one_and_reads_back
             Applies::Live
         };
         assert_eq!(ws.row(id).applies, expected, "{id}'s applies");
+        // The page shows this as the row's description: the artifact's `rnote` where it has one, its `desc`
+        // otherwise, never nothing.
+        let note = ws.row(id).note;
+        assert!(note.len() > 10, "{id} carries no reason at all: {note:?}");
         for bad in ["0", "-3", "x"] {
             assert!(ws.set(id, bad).is_err(), "{id} took {bad:?}");
         }
@@ -1965,6 +1969,8 @@ fn daemon_timeout_readings(env: &Env) -> Vec<(&'static str, f64)> {
             whole_secs(crate::upgrade::release::download_timeout(env)),
         ),
         (UPGRADE_NO_RESULT, crate::upgrade::advise::no_result(env)),
+        (RELEASE_POLL, crate::upgrade::advise::poll_seconds(env)),
+        (UPGRADE_COUNTDOWN, crate::upgrade::store::countdown(env)),
         (QUEUE_WAIT, run.queued_s),
         (RUN, run.run_s),
         (RUN_MAX, run.max_s),
