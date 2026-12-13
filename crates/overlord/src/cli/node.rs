@@ -274,19 +274,7 @@ async fn move_verb(mut ctx: Ctx) -> Result<Output, Error> {
         )
     })?;
     let db = ctx.take_db()?;
-    match read_session(&db, &key, &session)? {
-        Some(row) if row.retired_ts.is_none() && row.main => {
-            return Err(Error::refused(format!(
-                "{session} is the main session of {key}: it drives the workspace from this machine and does not move"
-            )));
-        }
-        Some(row) if row.retired_ts.is_none() => {}
-        _ => {
-            return Err(Error::refused(format!(
-                "{session} is no live session of {key}: `overlord session list`"
-            )));
-        }
-    }
+    movable(&db, &key, &session)?;
     let launches = Arc::new(RowLaunches {
         db: Mutex::new(db),
         key: key.clone(),
@@ -339,6 +327,20 @@ async fn move_verb(mut ctx: Ctx) -> Result<Output, Error> {
             "restart": moved.restart,
         },
     })))
+}
+
+/// Refused unless `session` is a live session of `key` other than its main one: the main session drives the workspace
+/// from this machine, and a retired session has no child to move.
+fn movable(db: &Db, key: &str, session: &str) -> Result<(), Error> {
+    match read_session(db, key, session)? {
+        Some(row) if row.retired_ts.is_none() && row.main => Err(Error::refused(format!(
+            "{session} is the main session of {key}: it drives the workspace from this machine and does not move"
+        ))),
+        Some(row) if row.retired_ts.is_none() => Ok(()),
+        _ => Err(Error::refused(format!(
+            "{session} is no live session of {key}: `overlord session list`"
+        ))),
+    }
 }
 
 /// What a moved session starts with: its row's profile and model, its session layer with a token issued for that start
@@ -487,7 +489,7 @@ mod tests {
 
     use std::sync::Mutex;
 
-    use super::{RowLaunches, node_session_spec};
+    use super::{RowLaunches, movable, node_session_spec};
     use crate::node::r#move::{Launches, Place};
     use crate::profile::Profile;
     use crate::store::sessions::{NewSession, add_session, node_sessions, retire_node_session};
@@ -589,6 +591,40 @@ mod tests {
             )
             .unwrap();
         assert_eq!(reserved, 1, "the name is reserved for good");
+    }
+
+    #[test]
+    fn only_a_live_worker_of_the_workspace_moves() {
+        let db = testdb();
+        init_workspace(&db, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
+        add_session(
+            &db,
+            KEY,
+            NewSession {
+                name: "Remote",
+                profile: Some(Profile::Worker),
+                ..NewSession::default()
+            },
+            1.0,
+        )
+        .unwrap();
+
+        movable(&db, KEY, "Remote").unwrap();
+        let main = movable(&db, KEY, "Lead").unwrap_err();
+        assert!(
+            main.message()
+                .contains("is the main session of /test/w: it drives the workspace"),
+            "{main}"
+        );
+        let unknown = movable(&db, KEY, "Nobody").unwrap_err();
+        assert!(
+            unknown.message().contains("is no live session of"),
+            "{unknown}"
+        );
+        assert!(
+            movable(&db, "/test/elsewhere", "Remote").is_err(),
+            "another workspace's db holds nothing of it"
+        );
     }
 
     #[test]
