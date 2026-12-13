@@ -182,11 +182,11 @@ async fn after_overlordd_restarts_a_node_s_session_is_left_on_its_node_and_never
     let node_calls = node.rpc.lock().unwrap().calls.len();
 
     let left = restore_one(&fx.swarm, KEY, &session).await.unwrap_err();
-    assert_eq!(
-        left.message(),
-        format!(
-            "{session} was not started: left: runs on node laptop, reached again once its node is reconciled"
-        )
+    assert!(
+        left.message().starts_with(&format!(
+            "{session} runs on node laptop: it is not brought back on this machine"
+        )),
+        "{left}"
     );
     let refused = start_session(&fx.swarm, &session, &Launch::default())
         .await

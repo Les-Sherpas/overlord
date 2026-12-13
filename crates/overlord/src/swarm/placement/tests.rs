@@ -33,7 +33,10 @@ fn enroll(db: &Db, name: &str, at: f64) -> NodeId {
 fn hello(tools: &[&str], disk_gib: u64) -> HelloBody {
     HelloBody {
         majors: vec![MAJOR],
-        caps: NodeCaps { nodes: 1 },
+        caps: NodeCaps {
+            nodes: 1,
+            session_layer: 1,
+        },
         host: HostFacts {
             os: "macos".to_owned(),
             arch: "aarch64".to_owned(),

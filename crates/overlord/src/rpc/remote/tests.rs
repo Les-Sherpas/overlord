@@ -57,13 +57,8 @@ async fn rig() -> Rig {
 
 /// A rig whose node says `session_layer` in its `hello`.
 async fn rig_with(session_layer: u32) -> Rig {
-    let node = link_fake_node_with(
-        Arc::new(Mutex::new(testdb())),
-        LAPTOP,
-        &[],
-        session_layer,
-    )
-    .await;
+    let node =
+        link_fake_node_with(Arc::new(Mutex::new(testdb())), LAPTOP, &[], session_layer).await;
     let local_rpc = Arc::new(Mutex::new(FakeRpc::new()));
     let routed = Routed::new(
         Arc::new(FakeHost::of(Arc::clone(&local_rpc))),

@@ -22,7 +22,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::Swarm;
-use super::launch::{Starting, launch_for, start_session, unreached_node};
+use super::launch::{Starting, launch_for, start_session};
 use super::names::reserve;
 use super::panes::session_dir;
 use super::repo::workspace_cwd;
@@ -402,20 +402,13 @@ fn on_disk(path: Option<&str>) -> Option<String> {
 }
 
 /// One session: leave it running, or start the agent in its home on its session (else fresh on its prompt file), and
-/// record it. A session of a node overlordd does not reach yet is left there: never given a home or started here.
+/// record it.
 async fn restore_session(
     s: &Swarm,
     key: &str,
     cwd: &str,
     a: &Session,
 ) -> Result<SessionOutcome, Error> {
-    if let Some(node) = unreached_node(s, &a.name).await? {
-        return Ok(SessionOutcome::new(
-            &a.name,
-            a.pane.as_deref(),
-            format!("left: runs on node {node}, reached again once its node is reconciled"),
-        ));
-    }
     let session = on_disk(a.session.as_deref());
     let brief = on_disk(a.brief.as_deref());
     // A ticket session starts in its own directory; the main session and the standing profiles in the workspace's.
