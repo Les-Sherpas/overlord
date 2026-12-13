@@ -124,5 +124,10 @@ pub fn backup_schedule_problem(
         (None, Some(_)) => BackupScheduleCause::NoRow,
         (None, None) => BackupScheduleCause::WorkspaceUnset,
     };
+    let why = fix(
+        cause,
+        named.as_deref(),
+        row.as_ref().map(|r| r.workspace.as_str()),
+    );
     Ok(Some(BackupScheduleProblem { cause, why }))
 }
