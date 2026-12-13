@@ -759,7 +759,14 @@ impl Supervisor {
 
     /// One logical frame of the child `child_id` (pid `pid`), which a relaunch may already have replaced: one line
     /// under v1, the frame [`FrameDecoder`] reassembled from its chunks under v2.
-    fn on_frame(&self, session: &str, entry_id: u64, child_id: u64, pid: u32, frame: Map<String, Value>) {
+    fn on_frame(
+        &self,
+        session: &str,
+        entry_id: u64,
+        child_id: u64,
+        pid: u32,
+        frame: Map<String, Value>,
+    ) {
         let Some(kind) = frame.get("type").and_then(Value::as_str).map(str::to_owned) else {
             return;
         };

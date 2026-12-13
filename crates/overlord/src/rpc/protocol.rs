@@ -133,7 +133,11 @@ mod tests {
             json!({ "protocolVersion": 2, "type": "negotiate_protocol" })
         );
         assert!(negotiated_v2(&json!({ "protocolVersion": 2 })));
-        for data in [json!({}), json!({ "protocolVersion": 1 }), json!({ "protocolVersion": "2" })] {
+        for data in [
+            json!({}),
+            json!({ "protocolVersion": 1 }),
+            json!({ "protocolVersion": "2" }),
+        ] {
             assert!(!negotiated_v2(&data), "{data}");
         }
     }

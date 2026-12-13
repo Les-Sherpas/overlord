@@ -506,7 +506,9 @@ impl Fake {
     /// its transport-limit error again when even v2 would exceed the reassembly ceiling.
     fn send(&self, frame: &Value) {
         let line = frame.to_string();
-        if frame.get("type").and_then(Value::as_str) != Some("response") || line.len() <= MAX_FRAME_BYTES {
+        if frame.get("type").and_then(Value::as_str) != Some("response")
+            || line.len() <= MAX_FRAME_BYTES
+        {
             self.write(&line);
             return;
         }
@@ -809,7 +811,12 @@ fn handle(fake: &Arc<Fake>, prompted: Option<&Arc<Script>>, command: &Value) {
                 Some(bytes) => json!([{ "id": "one", "text": "x".repeat(bytes) }]),
                 None => json!([]),
             };
-            fake.reply(id, &kind, Some(json!({ "entries": entries, "leafId": null })), None);
+            fake.reply(
+                id,
+                &kind,
+                Some(json!({ "entries": entries, "leafId": null })),
+                None,
+            );
         }
         "get_state" => {
             let state = lock(&fake.state);

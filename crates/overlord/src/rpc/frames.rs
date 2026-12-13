@@ -81,7 +81,11 @@ impl FrameDecoder {
     ///
     /// `protocol` is the version agreed with this child: a chunk line from a child that never negotiated v2 is the
     /// error omp's client raises, never a frame.
-    pub fn push(&mut self, line: &str, protocol: Protocol) -> Result<Option<Map<String, Value>>, Error> {
+    pub fn push(
+        &mut self,
+        line: &str,
+        protocol: Protocol,
+    ) -> Result<Option<Map<String, Value>>, Error> {
         if self.broken {
             return Ok(None);
         }
@@ -278,7 +282,11 @@ mod tests {
     fn a_chunk_before_the_negotiation_is_refused() {
         let mut decoder = FrameDecoder::default();
         assert_eq!(
-            refused(&mut decoder, &chunk("rpc-1", 0, 2, FRAME_MAX, b"{}"), Protocol::V1),
+            refused(
+                &mut decoder,
+                &chunk("rpc-1", 0, 2, FRAME_MAX, b"{}"),
+                Protocol::V1
+            ),
             "rpc chunk received before protocol negotiation"
         );
     }
@@ -288,19 +296,34 @@ mod tests {
         let ok = chunk("rpc-1", 0, 2, FRAME_MAX, b"{}");
         let small = chunk("rpc-1", 0, 2, FRAME_MAX, b"x");
         let cases: [(&str, String); 15] = [
-            ("invalid rpc chunk metadata", r#"{"type":"rpc_chunk"}"#.to_owned()),
-            ("invalid rpc chunk metadata", chunk("rpc-1", 0, 1, FRAME_MAX, b"{}")),
+            (
+                "invalid rpc chunk metadata",
+                r#"{"type":"rpc_chunk"}"#.to_owned(),
+            ),
+            (
+                "invalid rpc chunk metadata",
+                chunk("rpc-1", 0, 1, FRAME_MAX, b"{}"),
+            ),
             (
                 "invalid rpc chunk metadata",
                 chunk("rpc-1", 0, CHUNK_COUNT_MAX + 1, FRAME_MAX, b"{}"),
             ),
-            ("invalid rpc chunk metadata", chunk("rpc-1", 2, 2, FRAME_MAX, b"{}")),
-            ("invalid rpc chunk metadata", chunk("rpc-1", 0, 2, FRAME_MAX - 1, b"{}")),
+            (
+                "invalid rpc chunk metadata",
+                chunk("rpc-1", 2, 2, FRAME_MAX, b"{}"),
+            ),
+            (
+                "invalid rpc chunk metadata",
+                chunk("rpc-1", 0, 2, FRAME_MAX - 1, b"{}"),
+            ),
             (
                 "invalid rpc chunk metadata",
                 chunk("rpc-1", 0, 2, REASSEMBLED_MAX + 1, b"{}"),
             ),
-            ("invalid rpc chunk metadata", chunk("", 0, 2, FRAME_MAX, b"{}")),
+            (
+                "invalid rpc chunk metadata",
+                chunk("", 0, 2, FRAME_MAX, b"{}"),
+            ),
             (
                 "invalid rpc chunk metadata",
                 chunk(&"i".repeat(CHUNK_ID_MAX + 1), 0, 2, FRAME_MAX, b"{}"),
@@ -342,35 +365,75 @@ mod tests {
     fn a_sequence_that_does_not_start_at_zero_or_keeps_changing_is_refused() {
         let mut decoder = FrameDecoder::default();
         assert_eq!(
-            refused(&mut decoder, &chunk("rpc-1", 1, 2, FRAME_MAX, b"{}"), Protocol::V2),
+            refused(
+                &mut decoder,
+                &chunk("rpc-1", 1, 2, FRAME_MAX, b"{}"),
+                Protocol::V2
+            ),
             "rpc chunk sequence must start at index 0"
         );
 
         let mut decoder = FrameDecoder::default();
-        assert_eq!(decoder.push(&chunk("rpc-1", 0, 3, FRAME_MAX, b"{}"), Protocol::V2).unwrap(), None);
         assert_eq!(
-            refused(&mut decoder, &chunk("rpc-2", 1, 3, FRAME_MAX, b"{}"), Protocol::V2),
+            decoder
+                .push(&chunk("rpc-1", 0, 3, FRAME_MAX, b"{}"), Protocol::V2)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            refused(
+                &mut decoder,
+                &chunk("rpc-2", 1, 3, FRAME_MAX, b"{}"),
+                Protocol::V2
+            ),
             "rpc chunk sequence mismatch"
         );
 
         let mut decoder = FrameDecoder::default();
-        assert_eq!(decoder.push(&chunk("rpc-1", 0, 3, FRAME_MAX, b"{}"), Protocol::V2).unwrap(), None);
         assert_eq!(
-            refused(&mut decoder, &chunk("rpc-1", 2, 3, FRAME_MAX, b"{}"), Protocol::V2),
+            decoder
+                .push(&chunk("rpc-1", 0, 3, FRAME_MAX, b"{}"), Protocol::V2)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            refused(
+                &mut decoder,
+                &chunk("rpc-1", 2, 3, FRAME_MAX, b"{}"),
+                Protocol::V2
+            ),
             "rpc chunk sequence mismatch"
         );
 
         let mut decoder = FrameDecoder::default();
-        assert_eq!(decoder.push(&chunk("rpc-1", 0, 3, FRAME_MAX, b"{}"), Protocol::V2).unwrap(), None);
         assert_eq!(
-            refused(&mut decoder, &chunk("rpc-1", 1, 2, FRAME_MAX, b"{}"), Protocol::V2),
+            decoder
+                .push(&chunk("rpc-1", 0, 3, FRAME_MAX, b"{}"), Protocol::V2)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            refused(
+                &mut decoder,
+                &chunk("rpc-1", 1, 2, FRAME_MAX, b"{}"),
+                Protocol::V2
+            ),
             "rpc chunk sequence mismatch"
         );
 
         let mut decoder = FrameDecoder::default();
-        assert_eq!(decoder.push(&chunk("rpc-1", 0, 3, FRAME_MAX, b"{}"), Protocol::V2).unwrap(), None);
         assert_eq!(
-            refused(&mut decoder, &chunk("rpc-1", 1, 3, FRAME_MAX + 1, b"{}"), Protocol::V2),
+            decoder
+                .push(&chunk("rpc-1", 0, 3, FRAME_MAX, b"{}"), Protocol::V2)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            refused(
+                &mut decoder,
+                &chunk("rpc-1", 1, 3, FRAME_MAX + 1, b"{}"),
+                Protocol::V2
+            ),
             "rpc chunk sequence mismatch"
         );
     }
@@ -378,14 +441,24 @@ mod tests {
     #[test]
     fn a_sequence_that_never_completes_is_interrupted_by_the_next_frame() {
         let mut decoder = FrameDecoder::default();
-        assert_eq!(decoder.push(&chunk("rpc-1", 0, 2, FRAME_MAX, b"{}"), Protocol::V2).unwrap(), None);
+        assert_eq!(
+            decoder
+                .push(&chunk("rpc-1", 0, 2, FRAME_MAX, b"{}"), Protocol::V2)
+                .unwrap(),
+            None
+        );
         assert_eq!(
             refused(&mut decoder, r#"{"type":"notice"}"#, Protocol::V2),
             "rpc chunk sequence interrupted"
         );
 
         let mut decoder = FrameDecoder::default();
-        assert_eq!(decoder.push(&chunk("rpc-1", 0, 2, FRAME_MAX, b"{}"), Protocol::V2).unwrap(), None);
+        assert_eq!(
+            decoder
+                .push(&chunk("rpc-1", 0, 2, FRAME_MAX, b"{}"), Protocol::V2)
+                .unwrap(),
+            None
+        );
         assert_eq!(
             refused(&mut decoder, "half a line", Protocol::V2),
             "rpc chunk sequence interrupted"
@@ -413,9 +486,18 @@ mod tests {
 
         // Declared 1 MiB, delivered 2 bytes: too little.
         let mut decoder = FrameDecoder::default();
-        assert_eq!(decoder.push(&chunk("rpc-1", 0, 2, FRAME_MAX, b"{}"), Protocol::V2).unwrap(), None);
         assert_eq!(
-            refused(&mut decoder, &chunk("rpc-1", 1, 2, FRAME_MAX, b"{}"), Protocol::V2),
+            decoder
+                .push(&chunk("rpc-1", 0, 2, FRAME_MAX, b"{}"), Protocol::V2)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            refused(
+                &mut decoder,
+                &chunk("rpc-1", 1, 2, FRAME_MAX, b"{}"),
+                Protocol::V2
+            ),
             "rpc chunk sequence length mismatch"
         );
     }
@@ -429,7 +511,10 @@ mod tests {
         };
         let cases = [
             (payload(b"[1,2]"), "rpc frame must be an object"),
-            (payload(b"{oops}"), "rpc frame reassembled from its chunks is not JSON"),
+            (
+                payload(b"{oops}"),
+                "rpc frame reassembled from its chunks is not JSON",
+            ),
             (
                 {
                     let mut invalid = vec![b'{', 0xff];
@@ -460,8 +545,20 @@ mod tests {
     #[test]
     fn nothing_is_decoded_after_a_violation() {
         let mut decoder = FrameDecoder::default();
-        assert!(decoder.push(&chunk("rpc-1", 1, 2, FRAME_MAX, b"{}"), Protocol::V2).is_err());
-        assert_eq!(decoder.push(r#"{"type":"notice"}"#, Protocol::V2).unwrap(), None);
-        assert_eq!(decoder.push(&chunk("rpc-1", 0, 2, FRAME_MAX, b"{}"), Protocol::V2).unwrap(), None);
+        assert!(
+            decoder
+                .push(&chunk("rpc-1", 1, 2, FRAME_MAX, b"{}"), Protocol::V2)
+                .is_err()
+        );
+        assert_eq!(
+            decoder.push(r#"{"type":"notice"}"#, Protocol::V2).unwrap(),
+            None
+        );
+        assert_eq!(
+            decoder
+                .push(&chunk("rpc-1", 0, 2, FRAME_MAX, b"{}"), Protocol::V2)
+                .unwrap(),
+            None
+        );
     }
 }
