@@ -62,7 +62,7 @@ fn start(turn: TestTurn) -> Memory {
     )
     .unwrap();
     Memory {
-        telemetry,
+        sdk,
         spans,
         metrics,
     }
