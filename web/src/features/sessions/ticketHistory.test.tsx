@@ -403,3 +403,122 @@ describe("the ticket's history", () => {
     expect(await within(list).findByText("Older entry.")).toBeTruthy();
   });
 });
+
+describe("the split between the summary and the history", () => {
+  /** jsdom lays nothing out: the panel is 800px tall, the summary fits its content at 300px and holds 900px of it. */
+  function layOut(): void {
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+      const slot = this.getAttribute("data-slot");
+      return slot === "ticket-scroller" ? 800 : slot === "summary-scroller" ? 300 : 0;
+    });
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+      return this.getAttribute("data-slot") === "summary-scroller" ? 900 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.dataset.slot === "summary-pane" ? 300 : 0;
+    });
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+
+  const handleIn = (panel: HTMLElement) =>
+    within(panel).getByRole("separator", { name: "Resize the summary" });
+  const paneOf = (handle: HTMLElement) =>
+    document.getElementById(handle.getAttribute("aria-controls") ?? "") as HTMLElement;
+
+  it("moves with ↑ and ↓, goes to either end with Home and End, and stops there", async () => {
+    layOut();
+    const panel = openPanel([[entry({ id: 1, text: "Only entry." })]], 1);
+    await within(panel).findByText("Only entry.");
+    const handle = handleIn(panel);
+    expect(handle.getAttribute("aria-orientation")).toBe("horizontal");
+    expect(handle.getAttribute("aria-valuetext")).toBe("300 pixels");
+    handle.focus();
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    expect(handle.getAttribute("aria-valuetext")).toBe("332 pixels");
+    expect(paneOf(handle).style.height).toBe("332px");
+    await userEvent.keyboard("{ArrowUp}");
+    expect(handle.getAttribute("aria-valuetext")).toBe("316 pixels");
+    await userEvent.keyboard("{Home}");
+    expect(handle.getAttribute("aria-valuetext")).toBe("96 pixels");
+    expect(handle.getAttribute("aria-valuenow")).toBe("12");
+    await userEvent.keyboard("{ArrowUp}");
+    expect(handle.getAttribute("aria-valuetext")).toBe("96 pixels");
+    await userEvent.keyboard("{End}");
+    // The history keeps its 200px floor under the summary.
+    expect(handle.getAttribute("aria-valuetext")).toBe("600 pixels");
+    expect(handle.getAttribute("aria-valuenow")).toBe(handle.getAttribute("aria-valuemax"));
+  });
+
+  it("keeps the height the reader chose after a reload", async () => {
+    layOut();
+    const first = openPanel([[entry({ id: 1, text: "Only entry." })]], 1);
+    await within(first).findByText("Only entry.");
+    handleIn(first).focus();
+    await userEvent.keyboard("{Home}{ArrowDown}");
+    cleanup();
+    const again = openPanel([[entry({ id: 1, text: "Only entry." })]], 1);
+    await within(again).findByText("Only entry.");
+    const handle = handleIn(again);
+    expect(handle.getAttribute("aria-valuetext")).toBe("112 pixels");
+    expect(paneOf(handle).style.height).toBe("112px");
+  });
+
+  it("follows a drag and keeps the height once the pointer lets go", async () => {
+    layOut();
+    const panel = openPanel([[entry({ id: 1, text: "Only entry." })]], 1);
+    await within(panel).findByText("Only entry.");
+    const handle = handleIn(panel);
+    // jsdom has no pointer capture: the handle holds the pointer from its press until it lets go.
+    let held = false;
+    Object.assign(handle, {
+      hasPointerCapture: () => held,
+      setPointerCapture: () => {
+        held = true;
+      },
+    });
+    vi.spyOn(paneOf(handle), "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 100, 384, 300),
+    );
+    fireEvent.pointerDown(handle, { pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 350, pointerId: 1 });
+    expect(handle.getAttribute("aria-valuetext")).toBe("250 pixels");
+    expect(window.localStorage.getItem("ticket.summary.height")).toBeNull();
+    held = false;
+    fireEvent.lostPointerCapture(handle, { pointerId: 1 });
+    expect(JSON.parse(window.localStorage.getItem("ticket.summary.height") ?? "null")).toEqual({
+      summary: 250,
+    });
+  });
+
+  it("holds a remembered height taller than the panel now has so the history keeps its floor", async () => {
+    layOut();
+    window.localStorage.setItem("ticket.summary.height", JSON.stringify({ summary: 5000 }));
+    const panel = openPanel([[entry({ id: 1, text: "Only entry." })]], 1);
+    await within(panel).findByText("Only entry.");
+    expect(paneOf(handleIn(panel)).style.height).toBe("600px");
+  });
+
+  it("fades the summary at the bottom while more of it is below", async () => {
+    layOut();
+    const panel = openPanel([[entry({ id: 1, text: "Only entry." })]], 1);
+    await within(panel).findByText("Only entry.");
+    expect(within(panel).getByTestId("summary-fade")).toBeTruthy();
+  });
+
+  it("draws no fade for a summary that fits", async () => {
+    const panel = openPanel([[entry({ id: 1, text: "Only entry." })]], 1);
+    await within(panel).findByText("Only entry.");
+    expect(within(panel).queryByTestId("summary-fade")).toBeNull();
+  });
+
+  it("has no handle on a phone, where the panel is one scroller under a History band", async () => {
+    stubMatchMedia(true);
+    const panel = openPanel([[entry({ id: 1, text: "Only entry." })]], 1);
+    await within(panel).findByText("Only entry.");
+    expect(within(panel).queryByRole("separator", { name: "Resize the summary" })).toBeNull();
+    expect(panel.querySelector("[data-slot=history-band]")?.textContent).toMatch(/History/u);
+  });
+});
