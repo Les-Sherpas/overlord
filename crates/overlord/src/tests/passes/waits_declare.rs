@@ -40,6 +40,46 @@ fn a_wait_needs_a_fact_and_a_sha_overlord_can_see() {
     );
 }
 
+/// A fact re-declared unchanged while open keeps its first declaration, so the supervisor's one reminder keyed on it is
+/// not sent again; a changed fact (a new question) and a fact already held start afresh.
+#[test]
+fn an_open_fact_declared_again_keeps_its_declaration_and_a_new_or_held_one_starts_afresh() {
+    let fx = waits_fx();
+    let db = fx.db();
+    let declared = |db: &overlord_db::Db| {
+        crate::swarm::waits::waits_of(db, KEY, "a").unwrap()[0]
+            .declared
+            .clone()
+    };
+    let first_question = [fact("main", "2026-12-13T10:02:00Z")];
+    declare_wait(&db, KEY, "a", "Ann", &first_question, T0, &|_| true).unwrap();
+    let at_first = declared(&db);
+    declare_wait(&db, KEY, "a", "Ann", &first_question, T0 + 900.0, &|_| true).unwrap();
+    assert_eq!(
+        declared(&db),
+        at_first,
+        "same open question, same declaration"
+    );
+
+    let new_question = [fact("main", "2026-12-13T10:30:00Z")];
+    declare_wait(&db, KEY, "a", "Ann", &new_question, T0 + 1800.0, &|_| true).unwrap();
+    let at_new = declared(&db);
+    assert_ne!(at_new, at_first, "a new question is a new wait");
+
+    db.conn()
+        .execute(
+            "UPDATE waits SET held_ts=? WHERE kind='main'",
+            [T0 + 1900.0],
+        )
+        .unwrap();
+    declare_wait(&db, KEY, "a", "Ann", &new_question, T0 + 2700.0, &|_| true).unwrap();
+    assert_ne!(
+        declared(&db),
+        at_new,
+        "a fact already held is declared afresh"
+    );
+}
+
 #[test]
 fn only_the_ticket_holder_declares_and_clears_and_a_declaration_replaces_the_set_without_repeats() {
     let fx = waits_fx();

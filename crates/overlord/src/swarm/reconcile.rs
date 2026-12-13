@@ -249,6 +249,10 @@ struct Row {
     wait_since: Option<f64>,
     /// The oldest open ticket of its agent: the one it runs.
     head: bool,
+    /// Its merge slot is ready: its review and its call are others' work, and a slot that stops moving is the supervisor's
+    /// stuck rule's (`supervisor::tickets`), so an idle session here is no stall. A called slot is not: its session must
+    /// rebase and merge before the call runs out.
+    in_merge: bool,
 }
 
 /// The tickets this pass weighs: every open one with a session, and any with an alert still open (to clear it).
@@ -264,7 +268,9 @@ fn tickets_of(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                    AND w.session=s.session AND w.released_ts IS NULL),
            s.closed_ts IS NULL AND s.session IS NOT NULL AND NOT EXISTS (SELECT 1 FROM subjects o
              WHERE o.workspace=s.workspace AND o.session=s.session AND o.closed_ts IS NULL
-               AND (o.created_ts < s.created_ts OR (o.created_ts = s.created_ts AND o.slug < s.slug)))
+               AND (o.created_ts < s.created_ts OR (o.created_ts = s.created_ts AND o.slug < s.slug))),
+           EXISTS (SELECT 1 FROM merge_slot m WHERE m.workspace=s.workspace AND m.slug=s.slug
+                   AND m.state = 'ready')
          FROM subjects s
         WHERE s.workspace=? AND ((s.closed_ts IS NULL AND s.session IS NOT NULL) OR {})
         ORDER BY s.slug",
@@ -285,6 +291,7 @@ fn tickets_of(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                 wait_released_ts: r.get(8)?,
                 wait_since: r.get(9)?,
                 head: r.get(10)?,
+                in_merge: r.get(11)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -471,6 +478,14 @@ async fn claim(
         return Ok(Claim {
             stall: held_stall(s, session, c.now),
             by: by.to_owned(),
+            nudged: false,
+        });
+    }
+    if s.in_merge {
+        forget_watch(&c.s.db(), c.key, session, &s.slug)?;
+        return Ok(Claim {
+            stall: None,
+            by: "merge slot".to_owned(),
             nudged: false,
         });
     }

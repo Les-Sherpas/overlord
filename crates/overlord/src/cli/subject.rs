@@ -253,17 +253,21 @@ fn declare(
     let own = worktree
         .as_deref()
         .and_then(|w| origin_repo_of(ctx.exec.as_ref(), std::path::Path::new(w)));
-    let facts = ctx
+    let mut facts = ctx
         .args
         .strs("on")
         .unwrap_or_default()
         .iter()
         .map(|text| parse_fact(text, own.as_ref()))
         .collect::<Result<Vec<_>, _>>()?;
-    // The main session or the user setting a session's wait on main owe it the answer themselves.
+    // The main session or the user setting a session's wait on main owe it the answer themselves; a session's own
+    // wait on main names the question it waits on.
     let own_wait = proven_spawned(&ctx.caller()).as_deref() == Some(session);
     if own_wait && facts.iter().any(|f| f.kind == "main") {
-        require_main_question(db, key, session, live)?;
+        let question = require_main_question(db, key, session, live)?;
+        for f in facts.iter_mut().filter(|f| f.kind == "main") {
+            f.target.clone_from(&question.target);
+        }
     }
     let sha = |commit: &str| sha_in_overlord(ctx.exec.as_ref(), &ctx.env, commit);
     let waits = declare_wait(db, key, slug, session, &facts, ctx.now, &sha)?;

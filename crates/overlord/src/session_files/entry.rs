@@ -239,6 +239,9 @@ pub struct IrcMessage {
     pub ts: f64,
     pub from_label: String,
     pub message: String,
+    /// Sent to `agent://<id>?progress` (omp's `details.progress`): an acknowledgement that leaves its receiver waiting
+    /// for the real answer.
+    pub progress: bool,
 }
 
 /// The IRC messages the session's tail received after `since`, oldest first; one without a timestamp or a sender's
@@ -266,6 +269,7 @@ fn irc_received(e: &Entry) -> Option<IrcMessage> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
+        progress: details.get("progress").and_then(Value::as_bool) == Some(true),
     })
 }
 
@@ -656,6 +660,13 @@ mod tests {
         })
     }
 
+    /// A progress note the session received: omp marks it `details.progress`.
+    fn received_progress(stamp: &str, from_label: &str, message: &str) -> Value {
+        let mut e = received(stamp, from_label, message);
+        e["details"]["progress"] = json!(true);
+        e
+    }
+
     #[test]
     fn irc_traffic_reads_every_message_a_session_received_and_sent_whole_file() {
         let dir = TempDir::new().unwrap();
@@ -665,6 +676,7 @@ mod tests {
         // that matters can sit far above the 256 KiB tail, behind large tool results.
         let mut lines = vec![
             received("2026-11-23T09:00:00Z", "Lead", "go ahead"),
+            received_progress("2026-11-23T09:00:30Z", "Lead", "on it"),
             sent("2026-11-23T09:01:00Z", "Lead", "woken"),
             json!({
                 "message": {"content": [{"text": "Wrote.", "type": "text"}], "details": {},
@@ -719,10 +731,13 @@ mod tests {
             traffic
                 .received
                 .iter()
-                .map(|m| (m.ts, m.from_label.as_str(), m.message.as_str()))
+                .map(|m| (m.ts, m.from_label.as_str(), m.message.as_str(), m.progress))
                 .collect::<Vec<_>>(),
-            [(ts("2026-11-23T09:00:00Z"), "Lead", "go ahead")],
-            "a whole-file read finds it behind the tail"
+            [
+                (ts("2026-11-23T09:00:00Z"), "Lead", "go ahead", false),
+                (ts("2026-11-23T09:00:30Z"), "Lead", "on it", true),
+            ],
+            "a whole-file read finds both behind the tail, the progress note marked"
         );
         assert_eq!(
             traffic

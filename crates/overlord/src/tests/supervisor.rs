@@ -694,9 +694,17 @@ async fn a_wait_on_the_main_session_holds_off_idle_nudges_until_the_main_session
     let t0 = t0();
     write_session(&fx.session, &[turn(t0)]);
     wait_on_main(&fx, t0 + 1.0);
-    // Idle on that wait past the idle nudge: no nudge, and another session's message does not end it.
+    // Idle on that wait past the idle nudge: no nudge, and neither another session's message nor the main session's
+    // progress note (`?progress`: the answer is still to come) ends it.
     let late = t0 + MAIN_WAIT_REMIND - 60.0;
-    let mut entries = vec![turn(t0), irc(t0 + 600.0, "Bob", "hi"), turn(t0 + 601.0)];
+    let mut progress = irc(t0 + 650.0, "Lead", "on it");
+    progress["details"]["progress"] = json!(true);
+    let mut entries = vec![
+        turn(t0),
+        irc(t0 + 600.0, "Bob", "hi"),
+        progress,
+        turn(t0 + 651.0),
+    ];
     write_session(&fx.session, &entries);
     for now in [t0 + IDLE_NUDGE + 60.0, late] {
         assert!(fx.pass(now).await.pushed.is_empty(), "at {now}");
@@ -841,6 +849,36 @@ fn tells_the_main_of_a_ready_only_once_it_made_no_progress_for_the_stuck_window_
         .collect();
     assert_eq!(marks.len(), 1);
     assert!(marks[0].starts_with("a@def5678@"), "{marks:?}");
+}
+
+/// Reviews are exempt from the supervisor's waits: a ready slot is never stuck while its review is queued or under way,
+/// however long it takes, and the verdict is progress the stuck window counts from.
+#[test]
+fn a_ready_is_never_stuck_while_its_review_runs_and_its_verdict_restarts_the_window() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    request(&fx, "abc1234", t0, "");
+    let review = |state: &str, closed: Option<f64>| {
+        exec(
+            &fx,
+            "INSERT INTO review_requests (workspace, kind, slug, repo, pr, sha, author, seq, state, subject, body,
+                                          created_ts, closed_ts)
+             VALUES (?, 'merge', 'a', 'o/r', 9, 'abc1234', 'AgentA', 1, ?, '', '', ?, ?)",
+            &[&KEY, &state, &t0, &closed],
+        );
+    };
+    for state in ["waiting", "assigned"] {
+        review(state, None);
+        assert!(
+            ticket_a(&fx, t0 + 3.0 * STUCK, None).due.is_empty(),
+            "a {state} review holds no stuck notice"
+        );
+    }
+    // The verdict came at t0 + 2 windows: the slot is stuck one window after it, not one after it went ready.
+    let verdict = t0 + 2.0 * STUCK;
+    review("closed", Some(verdict));
+    assert!(ticket_a(&fx, verdict + STUCK - 1.0, None).due.is_empty());
+    assert_eq!(kinds(&ticket_a(&fx, verdict + STUCK, None)), ["stuck"]);
 }
 
 #[tokio::test]

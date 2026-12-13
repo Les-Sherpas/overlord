@@ -364,6 +364,20 @@ fn received_line(at: &str, from_label: &str) -> String {
     .to_string()
 }
 
+/// `from_label`'s acknowledgement on omp's `?progress` channel: the real answer is still to come.
+fn progress_line(at: &str, from_label: &str) -> String {
+    serde_json::json!({
+        "type": "custom_message",
+        "customType": "irc:incoming",
+        "details": {
+            "id": "x", "from": "4242", "fromLabel": from_label, "message": "Known; fixing it now.",
+            "progress": true,
+        },
+        "timestamp": at,
+    })
+    .to_string()
+}
+
 #[test]
 fn a_session_waits_on_the_main_session_only_with_a_question_it_has_not_answered() {
     let s = Suite::new();
@@ -399,7 +413,39 @@ fn a_session_waits_on_the_main_session_only_with_a_question_it_has_not_answered(
     write(std::slice::from_ref(&asked));
     let ran = s.as_subject("Ann", "wait", &on);
     assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
-    assert_eq!(ran.json()["waits"][0]["kind"], "main");
+    let wait = &ran.json()["waits"][0];
+    assert_eq!(
+        (wait["kind"].as_str(), wait["target"].as_str()),
+        (Some("main"), Some("2026-12-13T10:02:00Z")),
+        "the wait names the question it waits on"
+    );
+    let declared = wait["declared"].clone();
+
+    // Re-declared on the same question (a follow-up message is still that question): its age, and the one reminder the
+    // supervisor keys on it, are kept.
+    write(&[
+        asked.clone(),
+        sent_line("2026-12-13T10:04:00Z", "Q", "injected"),
+    ]);
+    let again = s.as_subject("Ann", "wait", &on);
+    assert_eq!(again.code, 0, "{}{}", again.out, again.err);
+    assert_eq!(
+        (
+            again.json()["waits"][0]["target"].as_str(),
+            &again.json()["waits"][0]["declared"]
+        ),
+        (Some("2026-12-13T10:02:00Z"), &declared),
+        "same question, same declaration"
+    );
+
+    // The main session's progress note is no answer: the question stays open and the wait is accepted.
+    write(&[asked.clone(), progress_line("2026-12-13T10:03:00Z", "Q")]);
+    let ran = s.as_subject("Ann", "wait", &on);
+    assert_eq!(
+        ran.code, 0,
+        "a progress note is no answer: {}{}",
+        ran.out, ran.err
+    );
 
     // Answered: the question is closed, so a new wait on main needs a new question.
     write(&[asked.clone(), received_line("2026-12-13T10:05:00Z", "Q")]);
