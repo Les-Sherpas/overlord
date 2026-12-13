@@ -67,10 +67,7 @@ impl Suite {
 #[test]
 fn the_main_session_enrolls_lists_and_revokes_a_node() {
     let s = Suite::new();
-    let (code, issued) = s.as_session(
-        "Lead",
-        &["node", "enroll", LAPTOP, "--mimic-instance", "laptop-01"],
-    );
+    let (code, issued) = s.as_session("Lead", &["node", "enroll", LAPTOP]);
     assert_eq!(code, 0, "{issued}");
     assert_eq!(issued["node"], json!(LAPTOP));
     assert!(
@@ -82,12 +79,17 @@ fn the_main_session_enrolls_lists_and_revokes_a_node() {
     assert_eq!(code, 0, "{nodes}");
     assert_eq!(nodes[0]["name"], json!(LAPTOP));
     assert_eq!(nodes[0]["state"], json!("pending"));
-    assert_eq!(nodes[0]["mimic_instance"], json!("laptop-01"));
+    assert_eq!(
+        nodes[0]["mimic_instance"],
+        json!(null),
+        "a pending node has no hub instance yet"
+    );
     assert_eq!(nodes[0]["code_expires_ts"], issued["expires_ts"]);
 
     let (code, revoked) = s.as_session("", &["node", "revoke", LAPTOP]);
     assert_eq!(code, 0, "{revoked}");
     assert_eq!(revoked["id"], nodes[0]["id"]);
+    assert_eq!(revoked["mimic_instance"], json!(null), "{revoked}");
     let (_, nodes) = s.as_session("", &["node", "list"]);
     assert_eq!(nodes[0]["state"], json!("revoked"));
 }

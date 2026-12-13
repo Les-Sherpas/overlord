@@ -1,5 +1,6 @@
-//! Mimic's two settings: its address (`mimic.url`, `OVERLORD_MIMIC_URL` in `overlordd.json`) and its key
-//! (`<state>/mimic-key`, mode 0600). There is nothing else to configure.
+//! Mimic's settings: its address (`mimic.url`, `OVERLORD_MIMIC_URL` in `overlordd.json`), its key (`<state>/mimic-key`,
+//! mode 0600), and on a central the address enrolled nodes reach the same Mimic at (`mimic.node_url`,
+//! `OVERLORD_MIMIC_NODE_URL`, [`node_url`]), when that is not `mimic.url`.
 
 use std::path::PathBuf;
 
@@ -15,9 +16,12 @@ use crate::config::row::{Applies, Control, Section, Setting};
 pub const PROVIDER: &str = "mimic";
 /// The `overlordd.json` key of the address.
 pub const URL_SETTING: &str = "OVERLORD_MIMIC_URL";
+/// The `overlordd.json` key of the address nodes reach Mimic at.
+pub const NODE_URL_SETTING: &str = "OVERLORD_MIMIC_NODE_URL";
 /// The settings rows.
 pub const URL_ROW: &str = "mimic.url";
 pub const KEY_ROW: &str = "mimic.key";
+pub const NODE_URL_ROW: &str = "mimic.node_url";
 /// What the setup form offers first.
 pub const SETUP_DEFAULT_URL: &str = "http://localhost:8787";
 
@@ -73,6 +77,16 @@ pub fn url(env: &Env) -> Result<Option<String>, Error> {
     match daemon_setting(env, URL_SETTING)? {
         Some(text) if !text.trim().is_empty() => normalize_url(&text).map(Some),
         _ => Ok(None),
+    }
+}
+
+/// The address a node enrolled on this central reaches its Mimic at: `mimic.node_url` when set (a Mimic the central
+/// reaches on its own host or network, `http://host.docker.internal:8787`, that nodes reach by its tailnet name), else
+/// `mimic.url`; none when neither is set.
+pub fn node_url(env: &Env) -> Result<Option<String>, Error> {
+    match daemon_setting(env, NODE_URL_SETTING)? {
+        Some(text) if !text.trim().is_empty() => normalize_url(&text).map(Some),
+        _ => url(env),
     }
 }
 

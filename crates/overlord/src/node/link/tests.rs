@@ -59,9 +59,16 @@ fn load() -> LoadBody {
 
 /// `LAPTOP` enrolled with a fresh key: its identity, as `node join` writes it.
 fn enrolled(db: &Db) -> NodeIdentity {
-    let code = issue(db, LAPTOP, None, 100.0).unwrap();
+    let code = issue(db, LAPTOP, 100.0).unwrap();
     let pkcs8 = generate_key().unwrap();
-    let node = redeem(db, &code.code, &public_key(&pkcs8).unwrap(), 101.0).unwrap();
+    let node = redeem(
+        db,
+        &code.code,
+        &public_key(&pkcs8).unwrap(),
+        "hub-instance",
+        101.0,
+    )
+    .unwrap();
     NodeIdentity::new("http://central.test", node, &pkcs8).unwrap()
 }
 

@@ -204,9 +204,16 @@ async fn rig() -> Rig {
 /// A rig whose node says `session_layer` in its `hello`.
 async fn rig_with(session_layer: u32) -> Rig {
     let db = testdb();
-    let code = issue(&db, LAPTOP, None, 100.0).unwrap();
+    let code = issue(&db, LAPTOP, 100.0).unwrap();
     let pkcs8 = generate_key().unwrap();
-    let node = redeem(&db, &code.code, &public_key(&pkcs8).unwrap(), 101.0).unwrap();
+    let node = redeem(
+        &db,
+        &code.code,
+        &public_key(&pkcs8).unwrap(),
+        "hub-instance",
+        101.0,
+    )
+    .unwrap();
     let identity = NodeIdentity::new("http://central.test", node, &pkcs8).unwrap();
     let clock = FakeClock::new(1_000.0);
     let links = Links::new(Arc::new(clock.clone()));

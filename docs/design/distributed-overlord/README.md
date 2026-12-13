@@ -74,8 +74,10 @@ Two findings change the design:
   identity; per-frame messages carry a sequence number and an id so a replay is refused.
 - **What never leaves a node**: the node's `gh` and git credentials, its SSH keys, its keychain, its
   `~/.omp` credentials. A node's model calls go to the server's Mimic hub with a **per-node hub instance key**
-  (`proxyd hub instance add <node>` on the server, decision N6), revocable alone; no node reaches a provider directly.
-  OAuth refresh tokens never reach a node.
+  (decision N6): the central mints it on the hub when the node redeems its code (the hub's admin-only
+  `POST /control/hub/instances`, with the central's own admin instance key), hands it to the node in the enrollment
+  reply alone, and removes it when the node is revoked; no node reaches a provider directly. OAuth refresh tokens
+  never reach a node.
 - **What the central never holds**: a node's private key, a node's local files outside declared replicas.
 
 ## 4. Control channel and protocol

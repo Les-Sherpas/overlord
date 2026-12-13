@@ -377,6 +377,7 @@ const PROVIDER_ROWS: Readonly<Record<string, true>> = {
   "anthropic429.cooldown_minutes": true,
   "anthropic429.mimic": true,
   "mimic.key": true,
+  "mimic.node_url": true,
   "mimic.url": true,
   "model.fallback": true,
 };

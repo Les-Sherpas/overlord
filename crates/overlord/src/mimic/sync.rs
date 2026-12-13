@@ -1,6 +1,7 @@
 //! Keeping `<agent dir>/models.yml` current: [`sync`] asks Mimic and writes the file; [`MimicPass`] (the boot loop's `mimic`
 //! pass) runs it at the first round, when `mimic.url` or the key changes, and once [`SYNC_EVERY`] has passed; [`boot`] runs
-//! the one-off upgrade and a first write at overlordd's start. A Mimic that cannot be asked leaves the last file.
+//! the one-off upgrade and a first write at overlordd's start. A Mimic that cannot be asked leaves the last file. A node
+//! writes it from the hub its enrollment named instead ([`sync_with`], `crate::node::run`).
 
 use std::time::Duration;
 
@@ -31,13 +32,29 @@ pub enum Outcome {
     Kept(String),
 }
 
+impl std::fmt::Display for Outcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Outcome::NotConfigured => f.write_str("not written: Mimic is not set up"),
+            Outcome::Written(n) => write!(f, "written: {n} models"),
+            Outcome::Unchanged(n) => write!(f, "unchanged: {n} models"),
+            Outcome::Kept(why) => write!(f, "kept: {why}"),
+        }
+    }
+}
+
 /// Ask Mimic for its models and write `models.yml` from them.
 pub async fn sync(env: &Env) -> Outcome {
-    let config = match config::load(env) {
-        Ok(config) => config,
-        Err(MimicError::NotConfigured { .. }) => return Outcome::NotConfigured,
-        Err(e) => return Outcome::Kept(e.report()),
-    };
+    match config::load(env) {
+        Ok(config) => sync_with(env, config).await,
+        Err(MimicError::NotConfigured { .. }) => Outcome::NotConfigured,
+        Err(e) => Outcome::Kept(e.report()),
+    }
+}
+
+/// Ask the Mimic at `config` for its models and write `models.yml` from them, its key read back from
+/// `<state>/mimic-key`, whatever `mimic.url` says.
+pub async fn sync_with(env: &Env, config: MimicConfig) -> Outcome {
     let listed = match Gateway::with(config.clone(), env) {
         Ok(gateway) => gateway.models().await,
         Err(e) => Err(e),

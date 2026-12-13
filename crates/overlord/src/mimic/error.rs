@@ -21,6 +21,10 @@ pub enum MimicError {
         status: u16,
         text: String,
     },
+    /// The hub refused overlordd's key on its instance admin: the key is not one of its admin instance keys.
+    NotAdmin { url: String },
+    /// Mimic at `url` serves no hub instance admin: it is no hub, or older than the instance routes.
+    NoInstanceAdmin { url: String },
 }
 
 impl MimicError {
@@ -50,6 +54,14 @@ impl fmt::Display for MimicError {
             MimicError::NoControl { path } => {
                 write!(f, "Mimic's control API is not on this host: no {path}")
             }
+            MimicError::NotAdmin { url } => write!(
+                f,
+                "Mimic at {url} refused overlord's key for its hub instances: overlord's Mimic key must be an admin instance key of the hub (`proxyd hub instance add <name> --admin` on the server)"
+            ),
+            MimicError::NoInstanceAdmin { url } => write!(
+                f,
+                "Mimic at {url} mints no hub instance keys (no /control/hub/instances): it must be a Mimic hub recent enough to serve them"
+            ),
             MimicError::Status {
                 url,
                 status: 401 | 403,

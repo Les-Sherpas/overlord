@@ -191,6 +191,7 @@ describe("the Models and Roles sections", () => {
     row("anthropic429.mimic", "Models"),
     row("mimic.url", "Models"),
     row("mimic.key", "Models"),
+    row("mimic.node_url", "Models"),
     row("workspace.name", "Sessions", { control: { k: "text" } }),
     row("model.agent.Ann", "Models", { control: { k: "model" } }),
     row("reviewers.pool_size", "Sessions", { control: { k: "number", min: 1 } }),
@@ -201,7 +202,10 @@ describe("the Models and Roles sections", () => {
     const parts = partsOf("Models", inSection("Models"));
     expect(parts.map((p) => [p.title, p.shown.map((s) => s.row.id)])).toEqual([
       [null, ["model.agent.Ann"]],
-      ["Providers", ["model.fallback", "anthropic429.mimic", "mimic.url", "mimic.key"]],
+      [
+        "Providers",
+        ["model.fallback", "anthropic429.mimic", "mimic.url", "mimic.key", "mimic.node_url"],
+      ],
     ]);
   });
 
