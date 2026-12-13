@@ -426,11 +426,14 @@ fn drop_closed(value: &mut Value) {
     }
 }
 
-/// `value` with Vigie's `Scout` section and `cloud` tab named as overlordd answers them, `Scouts` and `integrations`.
+/// `value` with Vigie's `Scout` section, `Prompts` section, `cloud` tab and `prompts` tab named as overlordd answers
+/// them: `Scouts`, `Task prompts`, `integrations` and `sessions` (`config::row`'s Vigie names).
 fn rename_to_overlord_placement(value: &mut Value) {
     match value {
         Value::String(name) if name == "Scout" => *name = "Scouts".to_owned(),
+        Value::String(name) if name == "Prompts" => *name = "Task prompts".to_owned(),
         Value::String(name) if name == "cloud" => *name = "integrations".to_owned(),
+        Value::String(name) if name == "prompts" => *name = "sessions".to_owned(),
         Value::Array(items) => items.iter_mut().for_each(rename_to_overlord_placement),
         Value::Object(map) => map.values_mut().for_each(rename_to_overlord_placement),
         _ => {}

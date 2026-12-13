@@ -15,6 +15,7 @@ import {
   promoteWords,
   readersText,
   roleOfSetting,
+  roleOverridesToFix,
   roleSettings,
   ruleChanges,
   ruleEdit,
@@ -271,5 +272,13 @@ describe("the Roles section's settings rows", () => {
     ]);
     expect(lead.model.map((s) => s.row.id)).toEqual(["workspace.model"]);
     expect(roleSettings(rows, "worker").model).toEqual([]);
+  });
+
+  it("keeps a part's override the parser refuses apart: it belongs to no one role", () => {
+    const broken = { ...row("prompt.common"), control: { k: "prompt" } } satisfies SettingRow;
+    const rows = [row("sessions.mcp.lead"), broken, row("sessions.skills.worker")];
+    expect(roleOverridesToFix(rows).map((s) => s.row.id)).toEqual(["prompt.common"]);
+    expect(roleSettings(rows, "lead").model).toEqual([]);
+    expect(roleOverridesToFix(rows.filter((r) => r !== broken))).toEqual([]);
   });
 });

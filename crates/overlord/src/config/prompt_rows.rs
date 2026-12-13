@@ -1,9 +1,10 @@
-//! `config get`'s Prompts section: one row per default prompt read at each use (`crate::prompts`, `Reach::Live`: the
-//! Voice and the one-shot task prompts). The row's `value` is the text that runs, its `default` the shipped text, so the
-//! page's changed dot and reset work as on any row; an edit is written by `overlord prompt set`, its reset by
-//! `overlord prompt unset`. The prompts a role's sessions read (`Reach::Briefs`) are parts of the roles' stacks, which
-//! Settings → Roles edits through `/api/roles` and `/api/parts`: they have a row here only while they carry an override
-//! the parser refuses (left by migration 87), so it can be read and fixed or reverted.
+//! `config get`'s prompt rows: one row per default prompt read at each use (`crate::prompts`, `Reach::Live`), the
+//! Voice in the Voice section and the one-shot task prompts in Task prompts. The row's `value` is the text that runs,
+//! its `default` the shipped text, so the page's changed dot and reset work as on any row; an edit is written by
+//! `overlord prompt set`, its reset by `overlord prompt unset`. The prompts a role's sessions read (`Reach::Briefs`)
+//! are parts of the roles' stacks, which Settings → Roles edits through `/api/roles` and `/api/parts`: they have a row
+//! here, in the Roles section, only while they carry an override the parser refuses (left by migration 87), so it can
+//! be read and fixed or reverted.
 
 use overlord_core::Error;
 use overlord_db::Db;
@@ -20,12 +21,28 @@ pub fn row_id(id: &str) -> String {
     format!("prompt.{id}")
 }
 
+/// The section a prompt's row is drawn in: the Voice its own, every other prompt read at each use Task prompts, a part
+/// of the roles' stacks Roles.
+fn section_of(prompt: &prompts::PromptState) -> Section {
+    match prompt.reach {
+        Reach::Briefs => Section::Roles,
+        Reach::Live if prompt.id == prompts::voice::PROMPT_ID => Section::Voice,
+        Reach::Live => Section::TaskPrompts,
+    }
+}
+
 pub fn prompt_rows(db: &Db, key: &str) -> Result<Vec<Setting>, Error> {
-    Ok(prompts::list(db, key)?
+    prompts::list(db, key)?
         .into_iter()
         .filter(|p| p.reach == Reach::Live || p.unreadable.is_some())
         .map(|p| {
             let id = row_id(&p.id);
+            let section = section_of(&p);
+            // What uses it and when leads the note: the sentence a phone shows first.
+            let used_by = match prompts::def(&p.id)?.used_by {
+                "" => String::new(),
+                used_by => format!("{used_by} "),
+            };
             let reach = match p.reach {
                 Reach::Live => "Read at each use: the next one runs it.",
                 Reach::Briefs => {
@@ -38,9 +55,9 @@ pub fn prompt_rows(db: &Db, key: &str) -> Result<Vec<Setting>, Error> {
                 (Kind::Template, false) => " A template: keep its required placeholders.",
                 (Kind::Text, _) => "",
             };
-            Setting {
+            Ok(Setting {
                 default: Some(p.default.clone()),
-                note: format!("{}{template} {reach}", p.summary),
+                note: format!("{used_by}{}{template} {reach}", p.summary),
                 // An override the parser refuses says so first: the default runs in its place. The settings row schema is
                 // Vigie's too (`tests::vigie_contract`), so the refusal travels in `warning`, not a field of its own.
                 warning: match (&p.unreadable, p.default_changed) {
@@ -85,16 +102,10 @@ pub fn prompt_rows(db: &Db, key: &str) -> Result<Vec<Setting>, Error> {
                 source: "overlord.db (prompt_overrides); the default ships in the binary".to_owned(),
                 unset: Some(argv(&["prompt", "unset", "--project", key, "--id", &p.id])),
                 value: Some(p.text),
-                ..Setting::new(
-                    &id,
-                    Section::Prompts,
-                    &p.title,
-                    Applies::Live,
-                    Control::Prompt,
-                )
-            }
+                ..Setting::new(&id, section, &p.title, Applies::Live, Control::Prompt)
+            })
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]
@@ -103,23 +114,26 @@ mod tests {
     use overlord_db::testdb;
 
     use super::prompt_rows;
+    use crate::config::row::Section;
+    use crate::prompts;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
 
     const KEY: &str = "/w";
 
     #[test]
-    fn the_rows_are_the_prompts_read_at_each_use_and_no_role_part() {
+    fn the_voice_has_its_own_section_and_the_other_prompts_read_at_each_use_are_task_prompts() {
         let db = testdb();
         init_workspace(&db, KEY, "Ada", 0.0, &WorkspaceFields::default()).unwrap();
         let rows = prompt_rows(&db, KEY).unwrap();
-        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        let placed: Vec<(&str, Section)> =
+            rows.iter().map(|r| (r.id.as_str(), r.section)).collect();
         assert_eq!(
-            ids,
+            placed,
             [
-                "prompt.voice",
-                "prompt.footprint-rank",
-                "prompt.watcher-state",
-                "prompt.chat-titles"
+                ("prompt.voice", Section::Voice),
+                ("prompt.footprint-rank", Section::TaskPrompts),
+                ("prompt.watcher-state", Section::TaskPrompts),
+                ("prompt.chat-titles", Section::TaskPrompts),
             ]
         );
         for row in &rows {
@@ -128,6 +142,22 @@ mod tests {
                     .ends_with("Read at each use: the next one runs it."),
                 "{}: {}",
                 row.id,
+                row.note
+            );
+        }
+    }
+
+    #[test]
+    fn each_row_s_note_opens_with_what_uses_the_prompt_and_when() {
+        let db = testdb();
+        init_workspace(&db, KEY, "Ada", 0.0, &WorkspaceFields::default()).unwrap();
+        for row in prompt_rows(&db, KEY).unwrap() {
+            let id = row.id.strip_prefix("prompt.").unwrap();
+            let used_by = prompts::def(id).unwrap().used_by;
+            assert!(!used_by.is_empty(), "{id} says nothing of what uses it");
+            assert!(
+                row.note.starts_with(&format!("{used_by} ")),
+                "{id}: {}",
                 row.note
             );
         }
@@ -152,7 +182,13 @@ mod tests {
             "{warning}"
         );
         assert!(warning.ends_with("the shipped default runs until you fix it or revert it"));
+        assert_eq!(row.section, Section::Roles);
         assert!(row.note.contains("edited under Roles"), "{}", row.note);
+        assert!(
+            row.note.starts_with("Who the session is"),
+            "a part of the roles' stacks has no used-by line: {}",
+            row.note
+        );
         assert_eq!(row.value.as_deref(), Some(broken));
         assert!(!rows.iter().any(|r| r.id == "prompt.merge"));
     }

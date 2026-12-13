@@ -270,6 +270,15 @@ export function roleSettings(
 }
 
 /**
+ * The Roles section's rows that belong to no one role: the override of a part of the roles' stacks that the parser
+ * refuses, carried over from before parts. The shipped part runs in its place; the row stays until the override is
+ * fixed or reverted, drawn above the roles since a shared part belongs to several.
+ */
+export function roleOverridesToFix(rows: readonly SettingRow[]): Shown[] {
+  return rows.filter((row) => roleOfSetting(row.id) === null).map((row) => ({ row }));
+}
+
+/**
  * A rule as the editor holds it while typed: its text, its examples, and the place picked for it in its part. `place`
  * is null until one is picked: the rule then stays where the part reads it at the save (a new rule goes last), so a
  * draft carried to another part (a fork's copy, whose rules are placed anew) never moves its rule by itself.

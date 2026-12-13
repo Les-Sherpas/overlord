@@ -4,13 +4,20 @@
  * place), Access (what they are allowed and not, name by name: servers, skills, verbs), Model and Final prompt (the
  * text a session of the role reads of Overlord's prompt, each piece labelled). The section's settings rows are drawn in their role's tab; a search
  * that opens one picks its role and tab first. Unsaved text is kept for the whole section, so a role switch or a move
- * to a shared part's page keeps it.
+ * to a shared part's page keeps it. A part's override the parser refuses belongs to no one role: it is drawn above the
+ * roles until it is fixed or reverted.
  */
 import type { GeneratedV1, PartSummaryV1, Profile, RoleV1 } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { useParts, useRoles } from "@overlord/api/prompts/roles";
 import { DraftsContext, useDraftStore } from "@overlord/core/prompts/drafts";
-import { type RoleView, roleName, roleOfSetting, roleSettings } from "@overlord/core/prompts/roles";
+import {
+  type RoleView,
+  roleName,
+  roleOfSetting,
+  roleOverridesToFix,
+  roleSettings,
+} from "@overlord/core/prompts/roles";
 import { isGeneratedPart } from "@overlord/core/prompts/sharedParts";
 import { MainModel } from "@overlord/core/settings/control";
 import type { Group, Shown } from "@overlord/core/settings/rows";
@@ -179,8 +186,19 @@ export function RolesPane({
   const role =
     all.find((r) => showing.kind === "role" && r.role === showing.role) ??
     (showing.kind === "role" ? all[0] : undefined);
+  const overrides = roleOverridesToFix(group.parts.flatMap((p) => p.shown.map((s) => s.row)));
   return (
     <DraftsContext value={drafts}>
+      {overrides.length === 0 ? null : (
+        <section aria-label="Overrides to fix" className="mb-6 flex flex-col gap-2">
+          <h3 className={PART_HEADING}>Overrides to fix</h3>
+          <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
+            Each was written before prompts had parts and does not read as one: the shipped part
+            runs in its place until you fix it or revert it.
+          </p>
+          <PartList project={project} quietAsk={false} shown={overrides} />
+        </section>
+      )}
       <div className="flex flex-col gap-4 md:flex-row md:items-start">
         <nav
           aria-label="Roles and shared parts"

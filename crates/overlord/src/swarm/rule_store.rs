@@ -33,7 +33,7 @@ pub struct RepoRule {
 /// The file a repo rule, and an added one, lives in.
 pub const BRIEF_FILE: &str = "worker.toml";
 
-/// The part whose rules the workspace amends: the worker's (Settings → Prompts → Worker).
+/// The part whose rules the workspace amends: the worker's (Settings → Roles → Worker).
 pub const RULES_PROMPT: &str = "worker";
 
 fn worker_part() -> Result<Part, Error> {

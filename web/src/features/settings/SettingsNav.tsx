@@ -11,6 +11,7 @@ import {
   OWN_TAB,
   PERSONAL_IDS,
   type SettingsSection,
+  TASK_PROMPTS,
 } from "@overlord/core/settings/sections";
 import { cn } from "cn";
 import {
@@ -35,6 +36,7 @@ import {
   type LucideIcon,
   MessageSquareTextIcon,
   PaletteIcon,
+  PenLineIcon,
   PlugIcon,
   PuzzleIcon,
   RadarIcon,
@@ -49,33 +51,35 @@ import type { KeyboardEvent, Ref } from "react";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Kbd } from "@/components/ui/kbd";
 
+/** Each section's icon, by the section's id in the URL. */
 const ICONS: Readonly<Record<string, LucideIcon>> = {
-  Backup: ArchiveIcon,
-  Capacity: GaugeIcon,
-  Experimental: FlaskConicalIcon,
-  Janitor: SparklesIcon,
-  Merge: GitMergeIcon,
-  "MCP servers": ServerIcon,
-  Plugins: PlugIcon,
-  Marketplaces: StoreIcon,
-  Skills: PuzzleIcon,
-  Panel: LayoutDashboardIcon,
-  Prompts: MessageSquareTextIcon,
-  Models: CpuIcon,
-  Roles: UsersRoundIcon,
-  Sessions: BotIcon,
-  Schedules: ClockIcon,
-  Scouts: RadarIcon,
-  Secrets: KeyRoundIcon,
-  Telemetry: ActivityIcon,
-  Upgrade: CircleArrowUpIcon,
-  Vigie: EyeIcon,
-  Vocabulary: LanguagesIcon,
+  backup: ArchiveIcon,
+  capacity: GaugeIcon,
+  experimental: FlaskConicalIcon,
+  janitor: SparklesIcon,
+  merge: GitMergeIcon,
+  "mcp-servers": ServerIcon,
+  plugins: PlugIcon,
+  marketplaces: StoreIcon,
+  skills: PuzzleIcon,
+  panel: LayoutDashboardIcon,
+  [TASK_PROMPTS]: MessageSquareTextIcon,
+  voice: PenLineIcon,
+  models: CpuIcon,
+  roles: UsersRoundIcon,
+  sessions: BotIcon,
+  schedules: ClockIcon,
+  scouts: RadarIcon,
+  secrets: KeyRoundIcon,
+  telemetry: ActivityIcon,
+  upgrade: CircleArrowUpIcon,
+  vigie: EyeIcon,
+  vocabulary: LanguagesIcon,
 };
 
-/** A section's icon: a settings icon for one this map does not name yet. */
-export function sectionIcon(title: string): LucideIcon {
-  return ICONS[title] ?? SquarePenIcon;
+/** The icon of the section with id `id`: a settings icon for one this map does not name yet. */
+export function sectionIcon(id: string): LucideIcon {
+  return ICONS[id] ?? SquarePenIcon;
 }
 
 /** The icon of each entry past the payload's sections, drawn by the page itself. */
@@ -219,7 +223,7 @@ export function SettingsNav({
               count={s.changed}
               current={current === s.id}
               id={s.id}
-              icon={sectionIcon(s.title)}
+              icon={sectionIcon(s.id)}
               key={s.id}
               onPick={() => onPick(s.id)}
               phone={phone}

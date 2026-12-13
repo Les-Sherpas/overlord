@@ -1,6 +1,7 @@
 //! `overlord prompt list|show|set|unset`: the default system prompts overlord ships and the user's overrides of them
-//! (`crate::prompts`, Settings → Prompts). `show` and `list` are open to every caller. `set` and `unset` are the user's
-//! alone (their shell, or their settings page). The three prompts Vigie owns (`reply-draft`, `scout-scan`,
+//! (`crate::prompts`; Settings → Roles, Task prompts and Voice). `show` and `list` are open to every caller. `set` and
+//! `unset` are the user's alone (their shell, or their settings page). The three prompts Vigie owns (`reply-draft`,
+//! `scout-scan`,
 //! `calendar-order`) are read, written and
 //! reverted through `/v1/prompts/{id}`, and refused while Vigie is off.
 

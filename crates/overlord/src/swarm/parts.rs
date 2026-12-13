@@ -1,5 +1,5 @@
 //! The parts a session's stack is built from (`swarm::stack`): the parts the binary ships (the prompts of
-//! `templates/`, Settings → Prompts' session prompts), the parts a workspace makes (`parts`), and each workspace's
+//! `templates/`, the parts of Settings → Roles), the parts a workspace makes (`parts`), and each workspace's
 //! layer over a part (`part_blocks`, `part_rules`; `overlord_core::prompt_layer`), with one `part_revisions` row per
 //! save. Edits are the workspace's (Q1 of the Prompts & Roles study): a layer is read by the sessions of its workspace
 //! alone.
