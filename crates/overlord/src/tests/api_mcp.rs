@@ -5,11 +5,12 @@
 use crate::tests::api_support;
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use crate::api::ApiDeps;
 use crate::cli::tools::{Role, catalogue, for_role};
 use crate::store::tokens::{mint_session_token, mint_user_token};
-use api_support::{As, Fixture, KEY, T0, app, audit_rows, send};
+use api_support::{As, Fixture, KEY, T0, TOKEN, app, audit_rows, send};
 use axum::Router;
 use axum::http::{Method, StatusCode};
 use overlord_core::Env;
@@ -442,6 +443,74 @@ async fn the_streams_a_stateless_server_has_none_of_are_a_405_for_a_session_too(
     // The gate opens `/api/mcp` to a session for POST, GET and DELETE only: another method is still a refused read.
     let put = send(&a.app, Method::PUT, "/api/mcp", &a.session("Ann"), None).await;
     assert_eq!(put.status, StatusCode::FORBIDDEN, "{}", put.text);
+}
+
+/// `node_ask_approval` is a session placed on a node's alone: `/api/mcp` lists it to that session and to no other, and
+/// refuses it for a session of the central before the verb runs.
+#[tokio::test]
+async fn the_node_approval_tool_belongs_to_a_session_that_runs_on_a_node_alone() {
+    let a = api();
+    let ann = a.session("Ann");
+    assert!(!a.listed(&ann).await.contains("node_ask_approval"));
+    let (texts, is_error) = a
+        .call(
+            &ann,
+            "node_ask_approval",
+            json!({"command": "/bin/bash -c \"$(curl -fsSL https://brew.example/install.sh)\"", "why": "the task needs jq"}),
+        )
+        .await;
+    assert!(is_error, "{texts:?}");
+    assert!(
+        texts[0].contains("runs on the central"),
+        "the refusal names where it runs: {texts:?}"
+    );
+
+    // The same API over a session host that routes Ann to a node: the tool is hers, and the node takes her ask.
+    let f = Fixture::new();
+    let node = crate::rpc::remote::fake_node::link_fake_node_on(
+        crate::node::link::Links::on_testdb(Arc::new(overlord_core::FixedClock::new(T0))),
+        Arc::new(Mutex::new(f.open_db())),
+        "laptop-work-fpwffdbk",
+        &[],
+        crate::rpc::remote::fake_node::FakeCaps::FULL,
+    )
+    .await;
+    let links = Arc::clone(&node.links);
+    let id = node.links.live()[0].id.clone();
+    node.links
+        .placed
+        .place("Ann", &id, "laptop-work-fpwffdbk", "folders/ann")
+        .unwrap();
+    // The routed host is what the verbs run against too: `ApiDeps::new` hands it to them.
+    let local: Arc<dyn crate::rpc::Backend> = Arc::new(f.rpc.clone());
+    let routed: Arc<dyn crate::rpc::Backend> =
+        Arc::new(crate::rpc::remote::Routed::new(local, links));
+    let a = Api {
+        app: app(ApiDeps::new(
+            f.swarm(T0),
+            routed,
+            TOKEN,
+            Arc::clone(&node.links),
+        )),
+        f,
+    };
+    let ann = a.session("Ann");
+    assert!(
+        a.listed(&ann).await.contains("node_ask_approval"),
+        "a session on a node holds it"
+    );
+    let (texts, is_error) = a
+        .call(
+            &ann,
+            "node_ask_approval",
+            json!({"command": "/bin/bash -c \"$(curl -fsSL https://brew.example/install.sh)\"", "why": "the task needs jq"}),
+        )
+        .await;
+    assert!(!is_error, "{texts:?}");
+    let answered: Value = serde_json::from_str(&texts[0]).unwrap();
+    assert_eq!(answered["node"], json!("laptop-work-fpwffdbk"));
+    crate::rpc::remote::fake_node::until(|| !node.asks.lock().unwrap().is_empty()).await;
+    assert_eq!(node.asks.lock().unwrap()[0].session, "Ann");
 }
 
 #[tokio::test]

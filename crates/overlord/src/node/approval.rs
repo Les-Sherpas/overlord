@@ -4,6 +4,9 @@
 //!
 //! The flow, one request:
 //!
+//! 0. The session asks with its overlord MCP tool `node_ask_approval`, served by the central (a node session's MCP
+//!    entry reaches the central): the central sends its node an `ask_approval` (`rpc::remote`), which the node makes
+//!    its own request ([`NodeApprovals::ask`]); a refusal there is told to the session.
 //! 1. Node: the session's request ([`NodeApprovals::request`]) becomes an `approval` frame: [`Approval`]'s node,
 //!    command, script digest and why, under a request id the node minted.
 //! 2. Central: [`Approvals`] keeps it as a card while the session is placed on that node (any other is dropped); the
@@ -38,8 +41,8 @@ use std::time::Duration;
 use overlord_core::exec::{Call, Exec};
 use overlord_core::{Clock, Env, Error};
 use overlord_node_proto::{
-    ApprovalBody, ApproveBody, Body, DenyBody, ErrorBody, ErrorCode, FrameId, NodeId, Op, OpBody,
-    Sha256,
+    ApprovalBody, ApproveBody, AskApprovalBody, Body, DenyBody, ErrorBody, ErrorCode, FrameId,
+    NodeId, Op, OpBody, Sha256,
 };
 use sha2::Digest as _;
 
@@ -795,6 +798,36 @@ impl NodeApprovals {
             )));
         }
         Ok(request)
+    }
+
+    /// The central's `ask_approval`: what a session asked through its overlord MCP tool, made a request of this node's
+    /// ([`NodeApprovals::request`]), so the command a card shows is the one this node took from it. What the node
+    /// refuses (a session it does not host, a command or why the card cannot show, too many waiting) is told to the
+    /// session, which waits for an answer: its ask reached no card and nothing will run.
+    pub async fn ask(&self, ask: AskApprovalBody) {
+        let asked = self
+            .request(&ask.session, &ask.command, ask.script_sha256, &ask.why)
+            .await;
+        let refused = match asked {
+            Ok(request) => {
+                tracing::info!("node: {} asked for approval {request}", ask.session);
+                return;
+            }
+            Err(e) => e,
+        };
+        let text = format!(
+            "Your approval request was refused on this node: {}. It reached no card and will not run.\n{}",
+            refused.message(),
+            ask.command
+        );
+        if let Err(e) = self.backend.notify(&ask.session, &text).await {
+            tracing::warn!(
+                "node: tell {} its approval request was refused ({}): {}",
+                ask.session,
+                refused.message(),
+                e.message()
+            );
+        }
     }
 
     /// Refuse the central's frame `of`: an `approval_mismatch` `error` frame, and nothing runs.

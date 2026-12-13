@@ -11,11 +11,12 @@
 use std::sync::{Arc, Mutex};
 
 use overlord_core::Error;
+use overlord_core::clock::FakeClock;
 use overlord_db::testdb;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec, StreamingBehavior};
-use overlord_node_proto::{Body, EventBody, SessionEvent, SpawnBody};
+use overlord_node_proto::{AskApprovalBody, Body, EventBody, SessionEvent, SpawnBody};
 
-use super::fake_node::{link_fake_node_with, until};
+use super::fake_node::{FakeCaps, link_fake_node_on, until};
 use super::{RemoteBackend, Routed};
 use crate::node::link::Links;
 use crate::node::placed::AfterStop;
@@ -36,6 +37,8 @@ struct Rig {
     node: tokio::task::JoinHandle<()>,
     /// What the node sends the central, beside what it plays.
     node_sender: UplinkSender,
+    /// Every approval ask the central sent the node, in order.
+    asks: Arc<Mutex<Vec<AskApprovalBody>>>,
 }
 
 /// A start of `session` with its session layer, as a session's start on this central gives it.
@@ -55,10 +58,25 @@ async fn rig() -> Rig {
     rig_with(1).await
 }
 
-/// A rig whose node says `session_layer` in its `hello`.
+/// A rig whose node says `session_layer` in its `hello` and takes an approval ask.
 async fn rig_with(session_layer: u32) -> Rig {
-    let node =
-        link_fake_node_with(Arc::new(Mutex::new(testdb())), LAPTOP, &[], session_layer).await;
+    rig_with_caps(FakeCaps {
+        session_layer,
+        ask_approval: 1,
+    })
+    .await
+}
+
+/// A rig whose node reports exactly `caps` in its `hello`.
+async fn rig_with_caps(caps: FakeCaps) -> Rig {
+    let node = link_fake_node_on(
+        Links::on_testdb(Arc::new(FakeClock::new(1_000.0))),
+        Arc::new(Mutex::new(testdb())),
+        LAPTOP,
+        &[],
+        caps,
+    )
+    .await;
     let local_rpc = Arc::new(Mutex::new(FakeRpc::new()));
     let routed = Routed::new(
         Arc::new(FakeHost::of(Arc::clone(&local_rpc))),
@@ -71,6 +89,7 @@ async fn rig_with(session_layer: u32) -> Rig {
         routed,
         node: node.task,
         node_sender: node.sender,
+        asks: node.asks,
     }
 }
 
@@ -474,6 +493,77 @@ async fn a_start_without_its_session_layer_never_reaches_the_node_and_the_node_r
     rig.routed.start(&layered("A")).await.unwrap();
     let node_rpc = Arc::clone(&rig.node_rpc);
     until(|| node_rpc.lock().unwrap().calls == ["home A", "start A"]).await;
+    rig.node.abort();
+}
+
+/// `ask_approval`: a session placed on a node has its ask reach it; a session of the central, a parked session and a
+/// node older than the ask are refused, and nothing reaches the node.
+#[tokio::test]
+async fn an_approval_ask_reaches_the_node_only_from_a_session_placed_on_it() {
+    let rig = rig().await;
+    let ask = |session: &str| AskApprovalBody {
+        session: session.to_owned(),
+        command: "sh -c 'apt-get install -y jq'".to_owned(),
+        script_sha256: None,
+        why: "the task needs jq".to_owned(),
+    };
+    let refused = rig.routed.ask_approval(ask("A")).await.unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("runs on the central, not on a node"),
+        "{}",
+        refused.message()
+    );
+    rig.routed.place("A", LAPTOP, "folders/a").await.unwrap();
+    assert_eq!(rig.routed.ask_approval(ask("A")).await.unwrap(), LAPTOP);
+    until(|| !rig.asks.lock().unwrap().is_empty()).await;
+    let reached = rig.asks.lock().unwrap()[0].clone();
+    assert_eq!(reached.session, "A");
+    assert_eq!(reached.command, "sh -c 'apt-get install -y jq'");
+    assert_eq!(reached.why, "the task needs jq");
+
+    // A command or a why the card cannot show is refused here, before the frame leaves.
+    let mut hidden = ask("A");
+    hidden.command = "sh -c 'apt-get install -y jq\u{202e}'".to_owned();
+    let refused = rig.routed.ask_approval(hidden).await.unwrap_err();
+    assert!(
+        refused.message().contains("U+202E"),
+        "{}",
+        refused.message()
+    );
+    assert_eq!(rig.asks.lock().unwrap().len(), 1, "nothing else reached it");
+
+    // A parked session (its node went silent): no frame goes to a node that takes none until it is back.
+    let id = rig.links.node_named(LAPTOP).unwrap().id;
+    rig.links
+        .placed
+        .park_node(&id, crate::node::offline::ParkReason::Silent, 1_001.0);
+    let refused = rig.routed.ask_approval(ask("A")).await.unwrap_err();
+    assert!(
+        refused.message().contains("is parked"),
+        "{}",
+        refused.message()
+    );
+    rig.links.placed.resume_node(&id);
+
+    // A node older than the ask: refused, naming the update, rather than a frame it would refuse as malformed.
+    let old = rig_with_caps(FakeCaps {
+        session_layer: 1,
+        ask_approval: 0,
+    })
+    .await;
+    old.routed.place("A", LAPTOP, "folders/a").await.unwrap();
+    let refused = old.routed.ask_approval(ask("A")).await.unwrap_err();
+    assert!(
+        refused.message().starts_with(&format!(
+            "node {LAPTOP} runs an overlordd that takes no approval ask"
+        )),
+        "{}",
+        refused.message()
+    );
+    assert!(old.asks.lock().unwrap().is_empty(), "nothing reached it");
+    old.node.abort();
     rig.node.abort();
 }
 

@@ -100,6 +100,7 @@ Message types (all typed; failures are typed `error` frames with a code from a c
 | central to node | `send` | deliver an IRC notice or a user message to a session, by session name, through the node's mesh |
 | central to node | `stop` | stop a session at its quiet point or kill it, with a deadline |
 | central to node | `op` | file and process operations on a replica, with its lease epoch: `snapshot`, `restore`, `fetch`, `run` (a command approved by an `approve`) |
+| central to node | `ask_approval` | a node's session asks for a machine change through its overlord MCP tool (`node_ask_approval`): session, exact command, script digest, why; the node makes it a request of its own and answers with its `approval` |
 | node to central | `approval` | a machine change a node's session wants to make: request id, session, exact command, script digest, why |
 | central to node | `approve` / `deny` | the answer to an `approval`, bound to the exact command's SHA-256 |
 | node to central | `event` | session events (state, progress, tool calls, asks), in order per session, with `seq` |
@@ -225,6 +226,14 @@ Invariants:
 - **The guard runs on the node** (`crates/overlord/src/guard/`): the node's overlordd holds the same guard rules,
   pushed as typed `policy` data in `spawn`, so a session on a node cannot do what a session on the central cannot.
   The central's access overlays (`session_access.rs`) are sent as typed data, not rebuilt on the node.
+- **A machine change is asked from the session's own MCP tool.** The session calls `node_ask_approval` (its overlord MCP
+  entry, on the central); the central checks the session is placed on the node and sends it an `ask_approval`, which the
+  node makes a request of its own (`NodeApprovals::request`: the node's own request id, the session's directory), so the
+  command a card shows is the one the node holds. `/api/mcp` lists `node_ask_approval` to a session placed on a node
+  alone, and the central refuses the ask itself for a node whose `hello` lacks `caps.ask_approval` (one older than it,
+  which would refuse the frame's `t`) naming the update to make. What the node refuses reaches the session as a notice,
+  and so do the user's answer and the run's result; the card, the approval and the run are the same as any other
+  machine change (section 9.1).
 - **Models**: every model call goes to Mimic (the central's hub, or a per-node key), never to a provider from the node.
 - **Logs and artifacts** come back as `event` and `artifact` frames; the central stores them by digest. A node keeps its
   own copy until the central acknowledges it, then may delete it.
@@ -236,8 +245,10 @@ Invariants:
 1. The user writes in chat (central). Overlord decides this is a machine change on node `laptop`: explicit target.
 2. The central spawns a sub-agent on `laptop` with the task and the policy. The node's session plans the install and
    proposes the exact command: `/bin/bash -c "$(curl -fsSL …)"`, its SHA-256 of the script, and that it needs `sudo`.
-3. The node sends an `approval` request to the central (typed: node, command, script digest, why). The central shows it
-   in the panel, in the user's chat, as an approval card. Nothing runs before the user approves.
+3. The session asks with its own MCP tool, `node_ask_approval` (its overlord MCP entry, which reaches the central); the
+   central sends its node an `ask_approval` and the node makes it a request of its own. The node then sends an
+   `approval` request to the central (typed: node, command, script digest, why). The central shows it in the panel, in
+   the user's chat, as an approval card. Nothing runs before the user approves.
 4. The user approves the exact command. The central sends `approve` with the command hash. The node runs the command
    only if its hash matches; otherwise it refuses with `approval_mismatch`.
 5. The `sudo` password is not sent. The prompt appears on the laptop itself, in macOS's own dialog (`sudo`'s askpass,

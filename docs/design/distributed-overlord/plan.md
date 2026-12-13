@@ -77,6 +77,9 @@ Dependency legend: `after T1` means the ticket needs T1's types or tables.
 - Depends on: T1, T5.
 - Acceptance: an approved command runs; a changed command with the same request id is refused; a denied request
   never runs; the central never receives a password (a test asserts no frame carries a `password` field).
+- Follow-up, landed once node sessions had the overlord MCP (T4/T5): a node's session asks with its own tool
+  (`node ask-approval` / `node_ask_approval`, the `ask_approval` frame, `caps.ask_approval`), which the central serves
+  and its node makes a request of its own (README section 8).
 
 ## T8. Replicas, leases and snapshots
 

@@ -616,6 +616,7 @@ fn take(shared: &Shared, text: &str, taken_in: &mut u64, inbound: &UnboundedSend
         | Body::Send(_)
         | Body::Stop(_)
         | Body::Op(_)
+        | Body::AskApproval(_)
         | Body::Approve(_)
         | Body::Deny(_) => {
             let seq = frame.seq;

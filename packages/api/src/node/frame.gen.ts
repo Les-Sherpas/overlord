@@ -42,6 +42,10 @@ export type Frame = {
       body: OpBody;
     }
   | {
+      t: "ask_approval";
+      body: AskApprovalBody;
+    }
+  | {
       t: "approval";
       body: ApprovalBody;
     }
@@ -256,6 +260,11 @@ export interface NodeCaps {
    * 0, or absent, from a node older than it, which the central sends no session.
    */
   session_layer?: number;
+  /**
+   * The approval asks' level: 1 when the node takes `ask_approval` frames (its sessions ask for a machine change
+   * through the central); 0, or absent, from a node older than it, which the central sends none.
+   */
+  ask_approval?: number;
 }
 /**
  * The node's machine, as placement reads it.
@@ -420,6 +429,29 @@ export interface GeneratedEntry {
    */
   glob: string;
   kind: GeneratedKind;
+}
+/**
+ * `ask_approval`: what a node's session asked the central for, in its own words: the node checks the session is one
+ * it hosts, mints the request and sends its `approval`; what it refuses, and later the user's answer and the run's
+ * result, reach the session as notices.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "AskApprovalBody".
+ */
+export interface AskApprovalBody {
+  session: string;
+  /**
+   * The exact command line.
+   */
+  command: string;
+  /**
+   * The digest of the script the command fetches and runs, when it does.
+   */
+  script_sha256?: Sha256 | null;
+  /**
+   * Why, for the user.
+   */
+  why: string;
 }
 /**
  * `approval`: a machine change a node's session wants to make, shown to the user before anything runs.

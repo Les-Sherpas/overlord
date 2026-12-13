@@ -41,6 +41,12 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "ask_approval": {
+          "description": "The approval asks' level: 1 when the node takes `ask_approval` frames (its sessions ask for a machine change\nthrough the central); 0, or absent, from a node older than it, which the central sends none.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [

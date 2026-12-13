@@ -141,6 +141,10 @@ pub enum Body {
     Stop(StopBody),
     /// Central to node.
     Op(OpBody),
+    /// Central to node: a node's session asks for a machine change through its overlord MCP tool, served by the
+    /// central; the node makes it a request of its own and answers with its `approval`. Sent only to a node whose
+    /// `hello` names `caps.ask_approval`.
+    AskApproval(AskApprovalBody),
     /// Node to central: a machine change waits for the user's answer.
     Approval(ApprovalBody),
     /// Central to node.
@@ -169,6 +173,7 @@ pub enum FrameType {
     Send,
     Stop,
     Op,
+    AskApproval,
     Approval,
     Approve,
     Deny,
@@ -180,13 +185,14 @@ pub enum FrameType {
 }
 
 impl FrameType {
-    pub const ALL: [FrameType; 14] = [
+    pub const ALL: [FrameType; 15] = [
         FrameType::Hello,
         FrameType::Load,
         FrameType::Spawn,
         FrameType::Send,
         FrameType::Stop,
         FrameType::Op,
+        FrameType::AskApproval,
         FrameType::Approval,
         FrameType::Approve,
         FrameType::Deny,
@@ -206,6 +212,7 @@ impl FrameType {
             FrameType::Send => "send",
             FrameType::Stop => "stop",
             FrameType::Op => "op",
+            FrameType::AskApproval => "ask_approval",
             FrameType::Approval => "approval",
             FrameType::Approve => "approve",
             FrameType::Deny => "deny",
@@ -228,6 +235,7 @@ impl Body {
             Body::Send(_) => FrameType::Send,
             Body::Stop(_) => FrameType::Stop,
             Body::Op(_) => FrameType::Op,
+            Body::AskApproval(_) => FrameType::AskApproval,
             Body::Approval(_) => FrameType::Approval,
             Body::Approve(_) => FrameType::Approve,
             Body::Deny(_) => FrameType::Deny,
@@ -259,6 +267,10 @@ pub struct NodeCaps {
     /// 0, or absent, from a node older than it, which the central sends no session.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub session_layer: u32,
+    /// The approval asks' level: 1 when the node takes `ask_approval` frames (its sessions ask for a machine change
+    /// through the central); 0, or absent, from a node older than it, which the central sends none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ask_approval: u32,
 }
 
 #[allow(
@@ -385,6 +397,20 @@ pub enum Op {
     /// one (`approval_mismatch` otherwise). A `sudo` in it asks for the password in the node's own dialog; the user
     /// cancelling it is answered with `prompt_cancelled`.
     Run { request: String, command: String },
+}
+
+/// `ask_approval`: what a node's session asked the central for, in its own words: the node checks the session is one
+/// it hosts, mints the request and sends its `approval`; what it refuses, and later the user's answer and the run's
+/// result, reach the session as notices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AskApprovalBody {
+    pub session: String,
+    /// The exact command line.
+    pub command: String,
+    /// The digest of the script the command fetches and runs, when it does.
+    pub script_sha256: Option<Sha256>,
+    /// Why, for the user.
+    pub why: String,
 }
 
 /// `approval`: a machine change a node's session wants to make, shown to the user before anything runs.
@@ -620,6 +646,7 @@ pub fn schemas() -> Vec<(String, Value)> {
             FrameType::Send => schemars::schema_for!(SendBody),
             FrameType::Stop => schemars::schema_for!(StopBody),
             FrameType::Op => schemars::schema_for!(OpBody),
+            FrameType::AskApproval => schemars::schema_for!(AskApprovalBody),
             FrameType::Approval => schemars::schema_for!(ApprovalBody),
             FrameType::Approve => schemars::schema_for!(ApproveBody),
             FrameType::Deny => schemars::schema_for!(DenyBody),

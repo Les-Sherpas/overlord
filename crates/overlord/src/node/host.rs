@@ -78,6 +78,7 @@ impl Probe for HostProbe {
             caps: NodeCaps {
                 nodes: 1,
                 session_layer: 1,
+                ask_approval: 1,
             },
             host: HostFacts {
                 os: std::env::consts::OS.to_owned(),

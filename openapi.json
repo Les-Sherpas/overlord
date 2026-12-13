@@ -9837,7 +9837,7 @@
         "tags": [
           "actions"
         ],
-        "summary": "A session's overlord verbs as MCP tools (Streamable HTTP, JSON answers, stateless): one JSON-RPC message per request, initialize, ping, tools/list (the tools of the caller's role) and tools/call (the verb run as the session, its stdout the tool's text). Another caller has no tools.",
+        "summary": "A session's overlord verbs as MCP tools (Streamable HTTP, JSON answers, stateless): one JSON-RPC message per request, initialize, ping, tools/list (the tools of the caller's role, and of a session that runs on a node the ones only it holds) and tools/call (the verb run as the session, its stdout the tool's text). Another caller has no tools.",
         "responses": {
           "200": {
             "description": "The JSON-RPC answer",

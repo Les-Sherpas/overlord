@@ -16,8 +16,9 @@ use overlord_core::{Error, FakeExec};
 use overlord_db::{Db, testdb};
 use overlord_node_proto::enroll::ChallengeOffer;
 use overlord_node_proto::{
-    AckBody, ApprovalBody, ApproveBody, Body, DenyBody, ErrorBody, ErrorCode, Frame, FrameId,
-    HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps, NodeId, Op, OpBody, Sha256, decode,
+    AckBody, ApprovalBody, ApproveBody, AskApprovalBody, Body, DenyBody, ErrorBody, ErrorCode,
+    Frame, FrameId, HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps, NodeId, Op, OpBody, Sha256,
+    decode,
 };
 use serde_json::Value;
 
@@ -755,6 +756,7 @@ impl Probe for LaptopProbe {
             caps: NodeCaps {
                 nodes: 1,
                 session_layer: 1,
+                ask_approval: 1,
             },
             host: HostFacts {
                 os: "macos".to_owned(),
@@ -981,6 +983,161 @@ async fn approved_runs_denied_never_runs_a_mismatch_is_refused_and_no_frame_carr
         .filter(|name| name.to_lowercase().contains("password"))
         .collect();
     assert_eq!(carriers, Vec::<&String>::new());
+    serving.abort();
+}
+
+/// The whole ask path: the central sends the node an `ask_approval` (what `RemoteBackend::ask_approval` does for the
+/// session's `node_ask_approval` tool), the node mints the request, the card shows on the central, the user approves it
+/// and the command runs and reports back; a refused ask reaches the session as a notice.
+#[tokio::test]
+async fn a_session_s_ask_reaches_a_card_and_the_user_s_approval_runs_it() {
+    let db = testdb();
+    let identity = enrolled(&db);
+    let id = identity.node().clone();
+    let clock = FakeClock::new(1_000.0);
+    let links = Links::on_testdb(Arc::new(clock.clone()));
+    let uplink = Uplink::connect(
+        UplinkConfig::new("ws://central.test/node/v1/uplink"),
+        Arc::new(identity),
+        Arc::new(ToCentral {
+            links: Arc::clone(&links),
+            db: Arc::new(Mutex::new(db)),
+            crossed: Arc::new(Mutex::new(Vec::new())),
+        }),
+        Arc::new(LaptopProbe),
+        Arc::new(clock.clone()),
+    );
+    let rpc = Arc::new(Mutex::new(FakeRpc::new()));
+    rpc.lock().unwrap().child("S").cwd = Some(CWD.to_owned());
+    let exec = Arc::new(FakeExec::new().otherwise(Ran::ok("==> Installation successful!\n")));
+    let sessions = NodeSessions::new(
+        Arc::new(FakeHost::of(Arc::clone(&rpc))),
+        std::env::temp_dir(),
+        "https://central.test",
+        Arc::new(uplink.sender()),
+        Arc::new(clock.clone()),
+        Arc::<FakeExec>::clone(&exec),
+        std::env::temp_dir().join("snapshots"),
+        None,
+    );
+    let serving = {
+        let (sessions, clock) = (Arc::clone(&sessions), clock.clone());
+        tokio::spawn(async move {
+            crate::node::run::serve(sessions, uplink, std::future::pending(), &clock).await;
+        })
+    };
+    until("the node is online", || {
+        links.live().first().is_some_and(|node| node.online)
+    })
+    .await;
+    links
+        .placed
+        .place("S", &id, LAPTOP, "folders/setup")
+        .unwrap();
+    let told = || -> Vec<String> {
+        rpc.lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|call| call.starts_with("prompt S "))
+            .cloned()
+            .collect()
+    };
+
+    links
+        .call(
+            &id,
+            Body::AskApproval(AskApprovalBody {
+                session: "S".to_owned(),
+                command: INSTALL.to_owned(),
+                script_sha256: None,
+                why: "Homebrew is not installed".to_owned(),
+            }),
+        )
+        .await
+        .unwrap();
+    until("the ask became a card", || {
+        !links.approvals.list().is_empty()
+    })
+    .await;
+    let card = links.approvals.list().remove(0);
+    assert_eq!(card.session, "S");
+    assert_eq!(card.approval.command, INSTALL);
+    assert_eq!(card.approval.why, "Homebrew is not installed");
+    assert_eq!(card.state, CardState::Pending);
+    assert_eq!(exec.calls().len(), 0, "nothing runs before the approval");
+
+    let approved = decide(
+        &links,
+        &id,
+        &card.request,
+        Decision::Approve {
+            command_sha256: card.command_sha256.clone(),
+        },
+        1_001.0,
+    )
+    .await
+    .unwrap();
+    assert_eq!(approved.state, CardState::Approved);
+    until("the approved command ran and its session heard", || {
+        told().iter().any(|t| t.contains("exited 0"))
+    })
+    .await;
+    assert_eq!(exec.calls().len(), 1);
+
+    // Denied: the session hears it and nothing runs.
+    links
+        .call(
+            &id,
+            Body::AskApproval(AskApprovalBody {
+                session: "S".to_owned(),
+                command: INSTALL.to_owned(),
+                script_sha256: None,
+                why: "Homebrew is not installed".to_owned(),
+            }),
+        )
+        .await
+        .unwrap();
+    until("the second ask became a card", || {
+        links.approvals.list().len() == 2
+    })
+    .await;
+    let second = links.approvals.list().remove(1);
+    let denied = decide(&links, &id, &second.request, Decision::Deny, 1_002.0)
+        .await
+        .unwrap();
+    assert_eq!(denied.state, CardState::Denied);
+    until("the session heard its denial", || {
+        told().iter().any(|t| t.contains("denied"))
+    })
+    .await;
+    assert_eq!(exec.calls().len(), 1, "a denied command never runs");
+
+    // An ask for a session the node does not host: no card, and the session is told.
+    links
+        .call(
+            &id,
+            Body::AskApproval(AskApprovalBody {
+                session: "Ghost".to_owned(),
+                command: INSTALL.to_owned(),
+                script_sha256: None,
+                why: "Homebrew is not installed".to_owned(),
+            }),
+        )
+        .await
+        .unwrap();
+    until("the refused ask reached the session", || {
+        rpc.lock().unwrap().calls.iter().any(|call| {
+            call.starts_with("prompt Ghost ") && call.contains("was refused on this node")
+        })
+    })
+    .await;
+    assert_eq!(
+        links.approvals.list().len(),
+        2,
+        "the refused ask made no third card"
+    );
+    assert_eq!(exec.calls().len(), 1, "nothing else ran");
     serving.abort();
 }
 

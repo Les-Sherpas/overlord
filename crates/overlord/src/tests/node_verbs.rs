@@ -1,12 +1,16 @@
 //! `overlord node enroll|list|revoke` through a verb server (`verb_support`): the main session and the user run them,
-//! any other session is refused.
+//! any other session is refused. `overlord node ask-approval`: a session placed on a node asks it for a machine
+//! change, and a session of the central is refused.
 
 use std::sync::{Arc, Mutex};
 
+use overlord_db::testdb;
 use overlord_testkit::World;
 use serde_json::{Value, json};
 
 use crate::rpc::fake::{FakeHost, FakeRpc};
+use crate::rpc::remote::Routed;
+use crate::rpc::remote::fake_node::{link_fake_node_on, until};
 use crate::store::sessions::{add_node_session, node_sessions};
 use crate::tests::verb_support;
 
@@ -151,6 +155,150 @@ fn a_session_host_that_knows_no_node_refuses_every_node_session_verb_and_lists_n
     );
     let (code, refused) = s.as_session("Ann", &["node", "sessions"]);
     assert_ne!(code, 0, "{refused}");
+}
+
+/// A world whose session host routes a placed session to an in-process node `laptop`, as overlordd's does: what
+/// `overlord node ask-approval` reaches.
+struct NodeSuite {
+    _host: verb_support::Hosted,
+    world: World,
+    node: crate::rpc::remote::fake_node::FakeNode,
+}
+
+impl NodeSuite {
+    async fn new() -> NodeSuite {
+        let world = World::new();
+        let db = Arc::new(Mutex::new(testdb()));
+        let node = link_fake_node_on(
+            crate::node::link::Links::on_testdb(Arc::new(overlord_core::FixedClock::new(1_000.0))),
+            Arc::clone(&db),
+            LAPTOP,
+            &[],
+            crate::rpc::remote::fake_node::FakeCaps::FULL,
+        )
+        .await;
+        let links = Arc::clone(&node.links);
+        let rpc = Arc::new(Mutex::new(FakeRpc::new()));
+        for session in ["Lead", "Ann"] {
+            rpc.lock().unwrap().child(session).cwd = Some("/node/home".to_owned());
+        }
+        let host = verb_support::host(
+            &world.state_dir(),
+            Arc::new(Routed::new(Arc::new(FakeHost::of(Arc::clone(&rpc))), links)),
+        );
+        let s = NodeSuite {
+            _host: host,
+            world,
+            node,
+        };
+        assert_eq!(
+            s.as_session("", &["init", "--project", KEY, "--main", "Lead"])
+                .0,
+            0
+        );
+        let ann = [
+            "session",
+            "add",
+            "--profile",
+            "worker",
+            "--project",
+            KEY,
+            "--name",
+            "Ann",
+        ];
+        assert_eq!(s.as_session("", &ann).0, 0);
+        let db = overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
+            .unwrap();
+        add_node_session(&db, KEY, "Remote", LAPTOP, None, 1.0).unwrap();
+        s.node
+            .links
+            .placed
+            .place(
+                "Remote",
+                &s.node.links.live()[0].id,
+                LAPTOP,
+                "folders/remote",
+            )
+            .unwrap();
+        s
+    }
+
+    /// `overlord <args>` as `session`, or from the user's shell when `session` is empty.
+    fn as_session(&self, session: &str, args: &[&str]) -> (i32, Value) {
+        let mut cli = verb_support::Cli::new(&self.world);
+        cli.args(args).env("OVERLORD_SESSION", session);
+        if !session.is_empty() {
+            cli.env("OVERLORD_KEY", KEY);
+        }
+        let out = cli.run();
+        let value = serde_json::from_str(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}{}", out.stderr, out.stdout));
+        (out.code, value)
+    }
+}
+
+// Two worker threads: the verb blocks its thread on the in-process verb server, and the fake node answers on the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_on_a_node_asks_it_for_an_approval_and_a_session_of_the_central_is_refused() {
+    let s = NodeSuite::new().await;
+    let install = "/bin/bash -c \"$(curl -fsSL https://brew.example/install.sh)\"";
+    let (code, asked) = s.as_session(
+        "Remote",
+        &[
+            "node",
+            "ask-approval",
+            "--command",
+            install,
+            "--why",
+            "Homebrew is not installed",
+        ],
+    );
+    assert_eq!(code, 0, "{asked}");
+    assert_eq!(asked["node"], json!(LAPTOP));
+    assert_eq!(
+        asked["command_sha256"],
+        json!(crate::node::approval::command_sha256(install).as_str())
+    );
+    until(|| !s.node.asks.lock().unwrap().is_empty()).await;
+    let ask = s.node.asks.lock().unwrap()[0].clone();
+    assert_eq!(ask.session, "Remote");
+    assert_eq!(ask.command, install);
+    assert_eq!(ask.why, "Homebrew is not installed");
+    assert_eq!(ask.script_sha256, None);
+
+    // A session the central runs itself: no machine change of its own to ask for.
+    let refused = ["Ann", ""]
+        .into_iter()
+        .map(|session| {
+            s.as_session(
+                session,
+                &[
+                    "node",
+                    "ask-approval",
+                    "--command",
+                    install,
+                    "--why",
+                    "needed",
+                ],
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_ne!(refused[0].0, 0);
+    assert!(
+        refused[0]
+            .1
+            .to_string()
+            .contains("Ann runs on the central, not on a node"),
+        "{:?}",
+        refused[0].1
+    );
+    // The user's shell holds no session identity at all.
+    assert_ne!(refused[1].0, 0, "{:?}", refused[1].1);
+    assert_eq!(
+        s.node.asks.lock().unwrap().len(),
+        1,
+        "only the placed session's ask reached the node"
+    );
 }
 
 #[test]

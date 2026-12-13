@@ -115,6 +115,9 @@ const TRAIN_EDITORS: &[Role] = &[Role::Builder, Role::Orchestrator, Role::Main];
 struct Entry {
     path: &'static str,
     roles: &'static [Role],
+    /// A tool only a session placed on a node holds: `/api/mcp` lists it to that session alone, and refuses it to
+    /// every other (a session of the central, the user's shell).
+    node_only: bool,
     /// The description, for a Vigie leaf only: its verb help is Vigie's own (pinned by `tests/vigie_verbs.rs`). Every
     /// other tool's description is its verb's help, the text `overlord <verb> -h` prints, so the two never diverge.
     about: Option<&'static str>,
@@ -128,6 +131,19 @@ const fn entry(path: &'static str, roles: &'static [Role]) -> Entry {
     Entry {
         path,
         roles,
+        node_only: false,
+        about: None,
+        drop: &[],
+        require: &[],
+    }
+}
+
+/// A row whose tool only a session placed on a node holds.
+const fn node_tool(path: &'static str, roles: &'static [Role]) -> Entry {
+    Entry {
+        path,
+        roles,
+        node_only: true,
         about: None,
         drop: &[],
         require: &[],
@@ -139,6 +155,7 @@ const fn vigie(path: &'static str, roles: &'static [Role], text: &'static str) -
     Entry {
         path,
         roles,
+        node_only: false,
         about: Some(text),
         drop: &[],
         require: &[],
@@ -155,6 +172,7 @@ const fn shaped(
     Entry {
         path,
         roles,
+        node_only: false,
         about: None,
         drop,
         require,
@@ -225,6 +243,7 @@ const TABLE: &[Entry] = &[
     Entry {
         path: "todo add",
         roles: MAIN,
+        node_only: false,
         about: Some(
             "Record a todo for the user from the messages it rests on; returns its id.\n\n`from` is required: one string per message, `;`-separated key=value pairs, `channel` and `id` required (e.g. `channel=slack;id=C0123ABCD:1765012345.123456;permalink=https://acme.slack.com/archives/C0123ABCD/p1765012345123456;sender=Ann;date=2026-12-06T09:30:00Z`); the first one is the todo's source. `title` is one line of at most 60 characters; `text` is the finding in one paragraph, and the same text as another todo's is refused. Main session only. Runs on Vigie: listed only while Vigie is on.",
         ),
@@ -286,6 +305,8 @@ const TABLE: &[Entry] = &[
     entry("node stop", MAIN),
     entry("node choose", MAIN),
     entry("node sessions", MAIN),
+    // A node session's own ask: every role holds it, and only a session placed on a node does.
+    node_tool("node ask-approval", ALL),
     // Settings, schedules, the user's notifications. `stdin` is the CLI's way to keep a secret out of argv.
     entry("config get", MAIN),
     shaped("config set", MAIN, &["stdin"], &["value"]),
@@ -304,6 +325,8 @@ pub struct Tool {
     /// The leaf's path, `pin add`.
     pub path: &'static str,
     pub roles: &'static [Role],
+    /// Only a session placed on a node holds it (`/api/mcp` lists it to that session alone).
+    pub node_only: bool,
     pub description: String,
     /// The options shown, in the leaf's order, with the property each is named by.
     shown: Vec<Shown>,
@@ -540,6 +563,7 @@ fn built(registry: &Registry, row: &Entry) -> Result<Tool, Error> {
         name: tool_name(row.path),
         path: row.path,
         roles: row.roles,
+        node_only: row.node_only,
         description: row.about.map_or_else(|| leaf.help.clone(), str::to_owned),
         shown,
         caller,
@@ -574,10 +598,25 @@ pub fn tools(env: &overlord_core::Env) -> Result<&'static [Tool], Error> {
     Ok(TOOLS.get_or_init(|| built))
 }
 
-/// The tools `role` sees; the to-do, scout and notify tools only while Vigie is on (`vigie`).
+/// The tools `role`'s sessions see on the central; the to-do, scout and notify tools only while Vigie is on
+/// (`vigie`). A [`node_only`](Tool::node_only) tool is not here: a session that runs on a node holds it
+/// ([`for_session`]).
 pub fn for_role(tools: &[Tool], role: Role, vigie: bool) -> impl Iterator<Item = &Tool> {
+    for_session(tools, role, vigie, false)
+}
+
+/// [`for_role`] for a session that runs on a node (`on_node`): it also holds the node-only tools, which no other
+/// session's list carries.
+pub fn for_session(
+    tools: &[Tool],
+    role: Role,
+    vigie: bool,
+    on_node: bool,
+) -> impl Iterator<Item = &Tool> {
     tools.iter().filter(move |t| {
-        t.roles.contains(&role) && (vigie || !crate::vigie::verbs::is_vigie_leaf(t.path))
+        (on_node || !t.node_only)
+            && t.roles.contains(&role)
+            && (vigie || !crate::vigie::verbs::is_vigie_leaf(t.path))
     })
 }
 
@@ -1304,6 +1343,7 @@ mod tests {
         let written_here = super::Entry {
             path: "pin add",
             roles: super::MAIN,
+            node_only: false,
             about: Some("Pin a thing, worded here instead of in the verb's help."),
             drop: &[],
             require: &[],

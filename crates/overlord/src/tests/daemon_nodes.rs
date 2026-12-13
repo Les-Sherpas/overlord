@@ -78,6 +78,7 @@ impl Probe for NodeProbe {
             caps: NodeCaps {
                 nodes: 1,
                 session_layer: 1,
+                ask_approval: 1,
             },
             host: HostFacts {
                 os: "linux".to_owned(),
