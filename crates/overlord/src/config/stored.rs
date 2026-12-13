@@ -1018,7 +1018,7 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |_| "Checks a call ignores".to_owned(),
         note: |_| {
-            "Check names that never keep a slot from being called, comma separated, case-insensitive; `*` stays inside a `/` segment. The default ignores the macOS Woodpecker workflows; empty it to wait on them.".to_owned()
+            "Check names that never keep a slot from being called, comma separated, case-insensitive; `*` stays inside a `/` segment. The default ignores the pull request's macOS release dry run; empty it to wait on it.".to_owned()
         },
         ..plain(
             crate::merge::gh::IGNORED_CHECKS,
@@ -1105,21 +1105,6 @@ pub const STORED: &[StoredSpec] = &[
             StoredKind::Text {
                 fallback: "",
                 check: Some(crate::ci_main::pass::check_repo),
-                empty: Empty::Default,
-            },
-        )
-    },
-    StoredSpec {
-        label: |_| "Main CI watch: Woodpecker server".to_owned(),
-        note: |_| {
-            "The Woodpecker server (`https://ci.example.com`) whose push statuses are read. Its token is the perso secret `WOODPECKER_TOKEN` (Settings → Security): a personal token from Woodpecker's user settings → CLI & API. It acts as its whole user, so make it a dedicated Woodpecker user's with access to this repository only: read to excerpt the failed logs in the fix ticket, push to restart a red pipeline once. Without it a red main opens its ticket unrestarted, with links instead of logs. Empty: no watch.".to_owned()
-        },
-        ..plain(
-            crate::ci_main::pass::WOODPECKER_SETTING,
-            Section::Merge,
-            StoredKind::Text {
-                fallback: "",
-                check: Some(crate::ci_main::pass::check_woodpecker),
                 empty: Empty::Default,
             },
         )

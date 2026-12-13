@@ -1,10 +1,12 @@
-//! What the main-CI watch reads off GitHub: main's newest commits, each with the commit statuses Woodpecker posted on it
-//! (`ci/woodpecker/push/<workflow>`), in one GraphQL call through `gh api`, as the repository's `gh` account (the token
-//! in `env`), never the host's active one. The statuses are where Woodpecker already reports each push pipeline's
-//! verdict, so reading them needs no credential beyond the `gh` account the merge path already uses.
+//! What the main-CI watch reads off GitHub: main's newest commits, each with the check runs GitHub Actions posted on
+//! it (`main / <job>` on main's pushes, `release / <job>` on the release one), in one GraphQL call through `gh api`,
+//! as the repository's `gh` account (the token in `env`), never the host's active one. The check runs are where
+//! Actions already reports each job's verdict, so reading them needs no credential beyond the `gh` account the merge
+//! path already uses.
 
 use overlord_core::Error;
 use overlord_core::exec::Exec;
+use overlord_core::github::RollupItem;
 use overlord_core::json::js_trim;
 use serde::Deserialize;
 
@@ -12,29 +14,32 @@ use crate::date_parse::date_parse;
 use crate::merge::gh::call_with;
 use crate::secrets::store::whole_seconds;
 
-/// The prefix of the commit-status contexts a Woodpecker push pipeline posts, one per workflow.
-pub const PUSH_CONTEXT_PREFIX: &str = "ci/woodpecker/push/";
-/// The prefix of a tag pipeline's statuses (`macos-release`, `linux-homebrew-tap`): they land on the tagged commit,
-/// which is one of main's own.
-pub const TAG_CONTEXT_PREFIX: &str = "ci/woodpecker/tag/";
+/// The prefix of the check-run names main's gate posts, one per job of the `main` workflow.
+pub const MAIN_CHECK_PREFIX: &str = "main / ";
+/// The prefix of the `release` workflow's check runs (`release / please`, `release / macos`, …): they land on the
+/// commit the release was merged or tagged on, which is one of main's own.
+pub const RELEASE_CHECK_PREFIX: &str = "release / ";
+/// The release workflow's gate check: a red one on main's head is main's failure, not a release build's.
+pub const RELEASE_WORKFLOW: &str = "release / please";
 /// Main's commits read a round: the span a ticket can list merges over and look back for the last green pipeline.
 pub const HISTORY: usize = 50;
 
-/// GitHub's state of one commit status.
+/// GitHub's state of one check on a commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckState {
-    /// Woodpecker's pending, running, blocked or created.
+    /// Queued or in progress; a legacy status's pending or expected.
     Pending,
+    /// Succeeded, neutral, or skipped (a job its `if` kept from running on this event).
     Success,
-    /// Woodpecker's failure or declined.
+    /// Failed, timed out, cancelled, action required, stale, or a startup failure.
     Failure,
-    /// Woodpecker's error, killed, canceled or skipped: GitHub has no state to tell them apart.
+    /// A legacy status's error.
     Error,
 }
 
 impl CheckState {
-    /// The GraphQL `StatusState`; `EXPECTED` (a required context not reported yet) is pending.
-    fn parse(state: &str) -> Option<CheckState> {
+    /// A legacy commit status's `state`.
+    fn parse_status(state: &str) -> Option<CheckState> {
         match state {
             "PENDING" | "EXPECTED" => Some(CheckState::Pending),
             "SUCCESS" => Some(CheckState::Success),
@@ -44,51 +49,61 @@ impl CheckState {
         }
     }
 
+    /// A check run's `status` and `conclusion`.
+    fn parse_run(status: &str, conclusion: Option<&str>) -> Option<CheckState> {
+        if status != "COMPLETED" {
+            return Some(CheckState::Pending);
+        }
+        match conclusion? {
+            "SUCCESS" | "NEUTRAL" | "SKIPPED" => Some(CheckState::Success),
+            "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
+            | "STALE" => Some(CheckState::Failure),
+            _ => None,
+        }
+    }
+
     pub fn red(self) -> bool {
         matches!(self, CheckState::Failure | CheckState::Error)
     }
 }
 
-/// A Woodpecker pipeline, as a status's link names it: `<server>/repos/<repo_id>/pipeline/<number>[/<workflow pid>]`.
+/// A GitHub Actions run id, with the attempt its check run shows when the URL names one: a rerun keeps the run id and
+/// posts a higher attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct PipelineRef {
-    pub repo_id: u64,
-    pub number: u64,
+pub struct RunRef {
+    pub run_id: u64,
+    pub attempt: u64,
 }
 
-impl PipelineRef {
-    /// The pipeline a status link names, when the link is on `server` (`https://ci.example`): a link elsewhere names
-    /// no pipeline of ours, and the Woodpecker token is only ever sent to `server`.
-    pub fn parse(link: &str, server: &str) -> Option<PipelineRef> {
-        let path = link.strip_prefix(server.trim_end_matches('/'))?;
-        let mut parts = path.strip_prefix("/repos/")?.split('/');
-        let repo_id = parts.next()?.parse().ok()?;
-        if parts.next()? != "pipeline" {
-            return None;
-        }
-        let number = parts.next()?.parse().ok()?;
-        Some(PipelineRef { repo_id, number })
+impl RunRef {
+    /// The run a check's link names: `https://github.com/<owner>/<repo>/actions/runs/<id>[/attempts/<n>]`. A link
+    /// elsewhere (a legacy status's page) names no run.
+    pub fn parse(link: &str) -> Option<RunRef> {
+        let at = link.find("/actions/runs/")? + "/actions/runs/".len();
+        let rest = &link[at..];
+        let (run_id, rest) = take_digits(rest)?;
+        let attempt = rest
+            .strip_prefix("/attempts/")
+            .and_then(take_digits)
+            .map_or(0, |(n, _)| n);
+        Some(RunRef { run_id, attempt })
     }
 
-    /// The pipeline's page on `server`.
-    pub fn url(self, server: &str) -> String {
-        format!(
-            "{}/repos/{}/pipeline/{}",
-            server.trim_end_matches('/'),
-            self.repo_id,
-            self.number
-        )
+    /// The run's page on `github.com/<repo>`.
+    pub fn url(self, repo: &str) -> String {
+        format!("https://github.com/{repo}/actions/runs/{}", self.run_id)
     }
 }
 
 /// One workflow's status on a commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
-    /// The workflow's name: the context without [`PUSH_CONTEXT_PREFIX`] (`linux-rust`, `linux-web`, `macos-rust`).
+    /// The check's name as GitHub shows it: `main / rust`, `release / please`.
     pub name: String,
     pub state: CheckState,
-    pub pipeline: PipelineRef,
-    /// The workflow's page.
+    /// The Actions run it belongs to; `run_id` 0 when the check is a legacy status whose link names no run.
+    pub run: RunRef,
+    /// The check's page (the run, or the attempt it ran in).
     pub url: String,
 }
 
@@ -102,36 +117,38 @@ pub struct Commit {
     /// When it was committed, epoch seconds; none when GitHub gave no readable date. A squash merge's commit is made
     /// at the merge, so this is when the push happened.
     pub committed_secs: Option<i64>,
-    /// Its Woodpecker push statuses, the newest per workflow; empty when no pipeline reported on it.
+    /// Its gate checks (`main / *` and `release / please`), the newest per job; empty when none reported on it.
     pub checks: Vec<Check>,
-    /// Its Woodpecker tag statuses: the release pipeline of a `vX.Y.Z` tag on this commit. They never count toward
-    /// main's verdict; a red one is told to the main session once.
-    pub tag_checks: Vec<Check>,
+    /// Its release-machinery checks (`release / macos`, `release / deb`, `release / apt`, `release / tap`). They
+    /// never count toward main's verdict; a red one is told to the main session once.
+    pub release_checks: Vec<Check>,
 }
 
 impl Commit {
-    /// The tag workflows that failed on this commit.
-    pub fn failed_tag_checks(&self) -> impl Iterator<Item = &Check> {
-        self.tag_checks.iter().filter(|c| c.state.red())
+    /// The release-machinery checks that failed on this commit.
+    pub fn failed_release_checks(&self) -> impl Iterator<Item = &Check> {
+        self.release_checks.iter().filter(|c| c.state.red())
     }
 }
 
 /// What a commit's checks say together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
-    /// A workflow is still pending: no verdict yet.
+    /// A check is still pending: no verdict yet.
     Running,
     Green,
     Red,
 }
 
-/// The newest Woodpecker pipeline on one commit and its verdict.
+/// A commit's gate checks and their verdict together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
     pub sha: String,
-    /// The highest pipeline its checks name: a restart is a new, higher one.
-    pub pipeline: PipelineRef,
-    /// That pipeline's page.
+    /// The Actions run its checks belong to: the red checks' when any is red (the one a restart targets), else the
+    /// newest. 0 when every check is a legacy status without a run.
+    pub run_id: u64,
+    pub attempt: u64,
+    /// The run's page; empty when there is no run.
     pub url: String,
     pub verdict: Verdict,
     pub checks: Vec<Check>,
@@ -157,7 +174,7 @@ impl Run {
         })
     }
 
-    /// The workflows that are red.
+    /// The checks that are red.
     pub fn red_checks(&self) -> impl Iterator<Item = &Check> {
         self.checks.iter().filter(|c| c.state.red())
     }
@@ -166,7 +183,8 @@ impl Run {
 const HISTORY_QUERY: &str = "query($owner: String!, $name: String!, $branch: String!, $count: Int!) { \
 repository(owner: $owner, name: $name) { ref(qualifiedName: $branch) { target { ... on Commit { \
 history(first: $count) { nodes { oid messageHeadline committedDate author { name } \
-status { contexts { context state targetUrl } } } } } } } } }";
+statusCheckRollup { contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl } \
+... on StatusContext { context state targetUrl } } } } } } } } } }";
 
 #[derive(Deserialize)]
 struct Reply {
@@ -206,7 +224,17 @@ struct CommitJson {
     message_headline: String,
     committed_date: Option<String>,
     author: Option<AuthorJson>,
-    status: Option<StatusJson>,
+    status_check_rollup: Option<RollupJson>,
+}
+
+#[derive(Deserialize)]
+struct RollupJson {
+    contexts: ContextsJson,
+}
+
+#[derive(Deserialize)]
+struct ContextsJson {
+    nodes: Vec<RollupItem>,
 }
 
 #[derive(Deserialize)]
@@ -219,43 +247,12 @@ struct StatusJson {
     contexts: Vec<ContextJson>,
 }
 
-#[derive(Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-struct ContextJson {
-    context: String,
-    state: String,
-    target_url: Option<String>,
-}
-
-/// The Woodpecker check a status is, when it is one: a context under `prefix` linking to a pipeline on `server`.
-fn check(status: ContextJson, prefix: &str, server: &str) -> Option<Check> {
-    let name = status.context.strip_prefix(prefix)?.to_owned();
-    let url = status.target_url?;
-    Some(Check {
-        name,
-        state: CheckState::parse(&status.state)?,
-        pipeline: PipelineRef::parse(&url, server)?,
-        url,
-    })
-}
-
-/// The Woodpecker checks under `prefix` among a commit's statuses.
-fn statuses(status: Option<&StatusJson>, prefix: &str, server: &str) -> Vec<Check> {
-    status.map_or_default(|s| {
-        s.contexts
-            .iter()
-            .filter_map(|status| check(status.clone(), prefix, server))
-            .collect()
-    })
-}
-
-/// Main's newest [`HISTORY`] commits on `repo` (`owner/name`), newest first, with the Woodpecker checks on `server`.
+/// Main's newest [`HISTORY`] commits on `repo` (`owner/name`), newest first, with the Actions checks on them.
 pub async fn main_history(
     exec: &dyn Exec,
     env: &[(String, String)],
     repo: &str,
     branch: &str,
-    server: &str,
 ) -> Result<Vec<Commit>, Error> {
     let (owner, name) = repo
         .split_once('/')
@@ -302,24 +299,31 @@ pub async fn main_history(
         .history
         .nodes
         .into_iter()
-        .map(|c| Commit {
-            sha: c.oid,
-            subject: c.message_headline,
-            author: c.author.and_then(|a| a.name).unwrap_or_default(),
-            committed_secs: c
-                .committed_date
-                .as_deref()
-                .and_then(date_parse)
-                .map(whole_seconds),
-            checks: statuses(c.status.as_ref(), PUSH_CONTEXT_PREFIX, server),
-            tag_checks: statuses(c.status.as_ref(), TAG_CONTEXT_PREFIX, server),
+        .map(|c| {
+            let mut checks = Vec::new();
+            let mut release_checks = Vec::new();
+            for item in c.status_check_rollup.map_or_default(|r| r.contexts.nodes) {
+                match check(item) {
+                    Some(("gate", one)) => checks.push(one),
+                    Some((_, one)) => release_checks.push(one),
+                    None => {}
+                }
+            }
+            Commit {
+                sha: c.oid,
+                subject: c.message_headline,
+                author: c.author.and_then(|a| a.name).unwrap_or_default(),
+                committed_secs: c
+                    .committed_date
+                    .as_deref()
+                    .and_then(date_parse)
+                    .map(whole_seconds),
+                checks,
+                release_checks,
+            }
         })
         .collect())
 }
-
-/// The push workflow that tags a merged release pull request and creates its GitHub Release
-/// (`.woodpecker/linux-release-please.yaml`).
-pub const RELEASE_WORKFLOW: &str = "linux-release-please";
 
 /// The tag a release-please release commit cuts: `chore(main): release 9.0.1 (#1076)` is `v9.0.1`; any other subject
 /// none.
@@ -362,40 +366,27 @@ mod tests {
 
     use super::*;
 
-    const SERVER: &str = "https://ci.example";
-
-    fn status(context: &str, state: &str, url: &str) -> ContextJson {
-        ContextJson {
-            context: context.to_owned(),
-            state: state.to_owned(),
-            target_url: Some(url.to_owned()),
+    fn run_item(name: &str, status: &str, conclusion: Option<&str>, url: &str) -> RollupItem {
+        RollupItem {
+            name: Some(name.to_owned()),
+            status: Some(status.to_owned()),
+            conclusion: conclusion.map(str::to_owned),
+            details_url: Some(url.to_owned()),
+            ..RollupItem::default()
         }
     }
 
-    fn commit(checks: &[(&str, CheckState, u64)]) -> Commit {
-        Commit {
-            sha: "a".repeat(40),
-            subject: String::new(),
-            author: String::new(),
-            committed_secs: None,
-            checks: checks
-                .iter()
-                .map(|(name, state, number)| Check {
-                    name: (*name).to_owned(),
-                    state: *state,
-                    pipeline: PipelineRef {
-                        repo_id: 3,
-                        number: *number,
-                    },
-                    url: format!("{SERVER}/repos/3/pipeline/{number}/1"),
-                })
-                .collect(),
-            tag_checks: Vec::new(),
+    fn status_item(context: &str, state: &str, url: &str) -> RollupItem {
+        RollupItem {
+            context: Some(context.to_owned()),
+            state: Some(state.to_owned()),
+            target_url: Some(url.to_owned()),
+            ..RollupItem::default()
         }
     }
 
     #[test]
-    fn a_status_link_names_its_pipeline_only_on_the_configured_server() {
+    fn a_run_link_names_its_id_and_attempt() {
         assert_eq!(
             PipelineRef::parse("https://ci.example/repos/3/pipeline/9/2", SERVER),
             Some(PipelineRef {
@@ -414,17 +405,11 @@ mod tests {
             })
         );
         assert_eq!(
-            PipelineRef::parse("https://evil.example/repos/3/pipeline/9/2", SERVER),
-            None
+            RunRef::parse("https://ci.example/repos/3/pipeline/9/1"),
+            None,
+            "a legacy status's page names no run"
         );
-        assert_eq!(
-            PipelineRef::parse("https://ci.example/repos/3/builds/9", SERVER),
-            None
-        );
-        assert_eq!(
-            PipelineRef::parse("https://ci.example/repos/x/pipeline/9", SERVER),
-            None
-        );
+        assert_eq!(RunRef::parse("https://github.com/o/r/actions/runs/x"), None);
     }
 
     #[test]
@@ -435,92 +420,122 @@ mod tests {
                 "FAILURE",
                 "https://ci.example/repos/3/pipeline/9/1",
             ),
-            PUSH_CONTEXT_PREFIX,
-            SERVER,
-        )
-        .unwrap();
-        assert_eq!(rust.name, "linux-rust");
-        assert_eq!(rust.state, CheckState::Failure);
-        assert_eq!(
-            rust.pipeline,
-            PipelineRef {
-                repo_id: 3,
-                number: 9
-            }
-        );
-        for (context, url) in [
+            ("rust", run_item("rust", "COMPLETED", Some("FAILURE"), "")),
             (
-                "ci/woodpecker/pr/linux-rust",
-                "https://ci.example/repos/3/pipeline/9/1",
+                "other ci",
+                status_item("other ci", "FAILURE", "https://ci.example/x"),
             ),
-            (
-                "ci/woodpecker/push/linux-rust",
-                "https://evil.example/repos/3/pipeline/9/1",
-            ),
-            ("github/actions", "https://ci.example/repos/3/pipeline/9/1"),
         ] {
-            assert_eq!(
-                check(status(context, "SUCCESS", url), PUSH_CONTEXT_PREFIX, SERVER),
+            assert_eq!(check(item), None, "{name} is not ours");
+        }
+    }
+
+    #[test]
+    fn conclusions_map_to_check_states() {
+        let state = |conclusion: Option<&str>| {
+            check(run_item(
+                "main / rust",
+                "COMPLETED",
+                conclusion,
+                "https://github.com/o/r/actions/runs/9",
+            ))
+            .unwrap()
+            .1
+            .state
+        };
+        assert_eq!(state(Some("SUCCESS")), CheckState::Success);
+        assert_eq!(state(Some("SKIPPED")), CheckState::Success);
+        assert_eq!(state(Some("FAILURE")), CheckState::Failure);
+        assert_eq!(state(Some("TIMED_OUT")), CheckState::Failure);
+        assert_eq!(state(Some("CANCELLED")), CheckState::Failure);
+        assert!(
+            check(run_item(
+                "main / rust",
+                "COMPLETED",
                 None,
-                "{context} {url}"
-            );
+                "https://github.com/o/r/actions/runs/9",
+            ))
+            .is_none(),
+            "a completed run with no conclusion is unreadable"
+        );
+        let running = check(run_item(
+            "main / rust",
+            "IN_PROGRESS",
+            None,
+            "https://github.com/o/r/actions/runs/9",
+        ))
+        .unwrap()
+        .1
+        .state;
+        assert_eq!(running, CheckState::Pending);
+        assert_eq!(
+            check(status_item("ci/woodpecker/push/linux-rust", "SUCCESS", "")).is_some(),
+            false,
+            "a Woodpecker status is not ours any more"
+        );
+    }
+
+    fn commit(checks: Vec<(&str, CheckState, u64)>) -> Commit {
+        Commit {
+            sha: "a".repeat(40),
+            subject: String::new(),
+            author: String::new(),
+            committed_secs: None,
+            checks: checks
+                .iter()
+                .map(|(name, state, run_id)| Check {
+                    name: (*name).to_owned(),
+                    state: *state,
+                    run: RunRef {
+                        run_id: *run_id,
+                        attempt: 1,
+                    },
+                    url: format!("https://github.com/o/r/actions/runs/{run_id}"),
+                })
+                .collect(),
+            release_checks: Vec::new(),
         }
     }
 
     #[test]
     fn the_verdict_is_running_while_any_check_is_pending_then_red_if_any_is_red() {
-        use CheckState::{Error, Failure, Pending, Success};
-        let verdict = |checks: &[(&str, CheckState, u64)]| {
-            Run::of(&commit(checks), SERVER).map(|r| r.verdict)
-        };
-        assert_eq!(verdict(&[]), None, "no status: no run");
-        assert_eq!(
-            verdict(&[("linux-rust", Success, 9), ("linux-web", Success, 9)]),
-            Some(Verdict::Green)
-        );
-        assert_eq!(
-            verdict(&[("linux-rust", Failure, 9), ("linux-web", Success, 9)]),
-            Some(Verdict::Red)
-        );
-        assert_eq!(verdict(&[("linux-rust", Error, 9)]), Some(Verdict::Red));
-        assert_eq!(
-            verdict(&[("linux-rust", Failure, 9), ("linux-web", Pending, 9)]),
-            Some(Verdict::Running)
-        );
-    }
-
-    #[test]
-    fn a_pending_macos_workflow_keeps_a_head_running_that_the_linux_ones_have_greened() {
         use CheckState::{Failure, Pending, Success};
         let verdict = |checks: &[(&str, CheckState, u64)]| {
-            Run::of(&commit(checks), SERVER).map(|r| r.verdict)
+            Run::of(&commit(checks.to_vec()), "o/r").map(|r| r.verdict)
         };
-        let linux = [("linux-rust", Success, 9), ("linux-web", Success, 9)];
+        assert_eq!(verdict(&[]), None, "no check: no run");
         assert_eq!(
-            verdict(&[linux[0], linux[1], ("macos-rust", Pending, 9)]),
-            Some(Verdict::Running)
-        );
-        assert_eq!(
-            verdict(&[linux[0], linux[1], ("macos-rust", Success, 9)]),
+            verdict(&[("main / rust", Success, 9), ("main / web", Success, 9)]),
             Some(Verdict::Green)
         );
         assert_eq!(
-            verdict(&[linux[0], linux[1], ("macos-rust", Failure, 9)]),
+            verdict(&[("main / rust", Failure, 9), ("main / web", Success, 9)]),
             Some(Verdict::Red)
+        );
+        assert_eq!(
+            verdict(&[("main / rust", CheckState::Error, 9)]),
+            Some(Verdict::Red)
+        );
+        assert_eq!(
+            verdict(&[("main / rust", Failure, 9), ("main / web", Pending, 9)]),
+            Some(Verdict::Running)
         );
     }
 
     #[test]
-    fn a_run_is_the_highest_pipeline_its_checks_name() {
-        use CheckState::{Failure, Pending};
-        let run = Run::of(
-            &commit(&[("linux-rust", Pending, 12), ("linux-web", Failure, 9)]),
-            SERVER,
+    fn the_run_is_the_red_checks_when_any_is_red_else_the_newest() {
+        use CheckState::{Failure, Success};
+        let red = Run::of(
+            &commit(vec![
+                ("main / rust", Failure, 12),
+                ("main / web", Failure, 9),
+                ("release / please", Success, 10),
+            ]),
+            "o/r",
         )
         .unwrap();
-        assert_eq!(run.pipeline.number, 12);
-        assert_eq!(run.url, "https://ci.example/repos/3/pipeline/12");
-    }
+        assert_eq!(red.run_id, 12, "the run a restart targets");
+        assert_eq!(red.url, "https://github.com/o/r/actions/runs/12");
 
     #[test]
     fn graphql_states_map_to_check_states() {

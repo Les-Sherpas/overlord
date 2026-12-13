@@ -1,5 +1,5 @@
 //! The fix ticket of a red main: its slug, title and body. Pure text over what the pass collected, so the
-//! excerpt and the lists are tested without GitHub or Woodpecker.
+//! excerpt and the lists are tested without GitHub.
 
 use super::github::{Commit, Run};
 use super::state::FlakyRun;
@@ -17,19 +17,14 @@ const LINE_CHARS: usize = 300;
 const CONTEXT_LINES: usize = 3;
 /// The log's last lines an excerpt that stops before the end closes with.
 const END_LINES: usize = 3;
-/// How the user gives overlordd its Woodpecker token: one line, said wherever a missing token cost the ticket something.
-pub const SET_TOKEN: &str = "Set it in Settings → Security as the perso secret `WOODPECKER_TOKEN` (a Woodpecker \
-     personal token, from Woodpecker's user settings → CLI & API), or `overlord config set --id \
-     secret.perso.WOODPECKER_TOKEN --stdin`.";
-
-/// One failing workflow and the end of its failed step's log.
+/// One failing check and the end of its failed step's log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedJob {
-    /// The workflow (`linux-rust`).
+    /// The check's name as GitHub shows it (`main / rust`).
     pub name: String,
-    /// The workflow's page.
+    /// The check's page.
     pub url: String,
-    /// Its first failed step, when Woodpecker could be asked.
+    /// Its failed step, when Actions could be asked.
     pub step: Option<String>,
     pub excerpt: String,
 }
@@ -175,7 +170,7 @@ pub fn excerpt(log: &str, max: usize) -> String {
 
 fn jobs_section(f: &Failure) -> String {
     if f.jobs.is_empty() {
-        return "No workflow of the pipeline is red any more: read the pipeline page.".to_owned();
+        return "No check of the run is red any more: read the run's page.".to_owned();
     }
     f.jobs
         .iter()
@@ -200,13 +195,13 @@ fn merges_section(since: &Since, failed: &Run) -> String {
         Since::Green { run, merged } => (run, merged),
         Since::NoGreen => {
             return format!(
-                "No green pipeline among main's last {} commits: the whole span is open.",
+                "No green run among main's last {} commits: the whole span is open.",
                 super::github::HISTORY
             );
         }
     };
     let mut lines = vec![format!(
-        "Last green pipeline: {} at {}. Merged since, up to {}:",
+        "Last green run: {} at {}. Merged since, up to {}:",
         run.url,
         short(&run.sha),
         short(&failed.sha)
@@ -235,7 +230,7 @@ fn flaky_section(flaky: &[FlakyRun]) -> String {
         .iter()
         .map(|f| {
             format!(
-                "- {} at {}: {} failed and passed on the restart",
+                "- {} at {}: {} failed and passed on its restart",
                 f.restarted.url,
                 short(&f.sha),
                 plain(&f.restarted.failed.join(", "))
@@ -248,20 +243,18 @@ fn flaky_section(flaky: &[FlakyRun]) -> String {
 /// The ticket's body.
 pub fn body(f: &Failure) -> String {
     let how = if f.restarted {
-        "on its first pipeline and again on its restart".to_owned()
+        "on its first run and again on its restart".to_owned()
     } else {
-        format!(
-            "on its first pipeline, not restarted: overlordd has no Woodpecker token. {SET_TOKEN}"
-        )
+        "on its first run, not restarted: its check links no Actions run".to_owned()
     };
     format!(
-        "Main's full suite on Woodpecker (`just check`'s lints, `just test`, `just web-gate`) failed on `{}`, {how}: \
+        "Main's CI on GitHub Actions (`just check-light`, the linted build, `just test`) failed on `{}`, {how}: \
          {}\n\n\
          Find the root cause and fix it on a new pull request; main stays open for merges meanwhile. If the failure is \
-         a flaky test, fix the flake rather than skipping it. A pipeline that fails once and passes on its restart \
+         a flaky test, fix the flake rather than skipping it. A check that fails once and passes on its restart \
          opens no ticket: it is listed below.\n\n\
-         ## Failing workflows\n\n{}\n\n\
-         ## Merged since the last green pipeline\n\n{}\n\n\
+         ## Failing checks\n\n{}\n\n\
+         ## Merged since the last green run\n\n{}\n\n\
          ## Flaky commits (green on the restart)\n\n{}\n",
         short(&f.run.sha),
         f.run.url,
@@ -273,16 +266,16 @@ pub fn body(f: &Failure) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::github::{PipelineRef, Verdict};
+    use super::super::github::Verdict;
     use super::super::state::Restarted;
     use super::*;
 
     fn run(number: u64, sha: &str) -> Run {
-        let pipeline = PipelineRef { repo_id: 3, number };
         Run {
             sha: sha.to_owned(),
-            pipeline,
-            url: pipeline.url("https://ci.example"),
+            run_id: number,
+            attempt: 1,
+            url: format!("https://github.com/o/r/actions/runs/{number}"),
             verdict: Verdict::Red,
             checks: Vec::new(),
         }
@@ -291,7 +284,7 @@ mod tests {
     fn job(name: &str, step: Option<&str>) -> FailedJob {
         FailedJob {
             name: name.to_owned(),
-            url: "https://ci.example/repos/3/pipeline/7/1".to_owned(),
+            url: "https://github.com/o/r/actions/runs/7".to_owned(),
             step: step.map(str::to_owned),
             excerpt: "test foo ... FAILED".to_owned(),
         }
@@ -304,7 +297,7 @@ mod tests {
             author: "Ada".to_owned(),
             committed_secs: None,
             checks: Vec::new(),
-            tag_checks: Vec::new(),
+            release_checks: Vec::new(),
         }
     }
 
@@ -342,7 +335,7 @@ mod tests {
         log.push("$ bun test scripts".to_owned());
         log.push("bun test v1.3.4".to_owned());
         log.push(
-            "error: ENOENT: no such file or directory, scandir '/woodpecker/src/scripts/fixtures'"
+            "error: ENOENT: no such file or directory, scandir '/home/runner/work/overlord/overlord/scripts/fixtures'"
                 .to_owned(),
         );
         log.push("(fail) gh-app-token > refuses a token without repositories".to_owned());
@@ -360,7 +353,7 @@ mod tests {
         assert_eq!(
             lines.get(3).copied(),
             Some(
-                "error: ENOENT: no such file or directory, scandir '/woodpecker/src/scripts/fixtures'"
+                "error: ENOENT: no such file or directory, scandir '/home/runner/work/overlord/overlord/scripts/fixtures'"
             )
         );
         assert_eq!(
@@ -402,7 +395,7 @@ mod tests {
         let failure = Failure {
             run: run(7, "abcdef0123456789abcdef0123456789abcdef01"),
             restarted: true,
-            jobs: vec![job("linux-rust", Some("test"))],
+            jobs: vec![job("main / rust", Some("test"))],
             since: Since::Green {
                 run: run(5, "1111111222222233333334444444555555566666"),
                 merged: vec![commit(1), commit(2)],
@@ -410,9 +403,10 @@ mod tests {
             flaky: vec![FlakyRun {
                 sha: "2222222333333344444445555555666666677777".to_owned(),
                 restarted: Restarted {
-                    pipeline: 6,
-                    url: "https://ci.example/repos/3/pipeline/6".to_owned(),
-                    failed: vec!["linux-web".to_owned()],
+                    run_id: 6,
+                    attempt: 1,
+                    url: "https://github.com/o/r/actions/runs/6".to_owned(),
+                    failed: vec!["main / web".to_owned()],
                 },
             }],
         };
@@ -420,12 +414,12 @@ mod tests {
         assert_eq!(title(&failure), "main is red at abcdef0: linux-rust failed");
         let text = body(&failure);
         for part in [
-            "on its first pipeline and again on its restart: https://ci.example/repos/3/pipeline/7",
-            "### linux-rust, step `test`\nhttps://ci.example/repos/3/pipeline/7/1",
+            "on its first run and again on its restart: https://github.com/o/r/actions/runs/7",
+            "### main / rust, step `test`\nhttps://github.com/o/r/actions/runs/7",
             "test foo ... FAILED",
-            "Last green pipeline: https://ci.example/repos/3/pipeline/5 at 1111111",
+            "Last green run: https://github.com/o/r/actions/runs/5 at 1111111",
             "- 0000000 fix: change 1 (#1) (Ada)",
-            "pipeline/6 at 2222222: linux-web failed and passed on the restart",
+            "runs/6 at 2222222: main / web failed and passed on its restart",
         ] {
             assert!(text.contains(part), "{part:?} not in\n{text}");
         }
@@ -445,15 +439,8 @@ mod tests {
             "main is red at abcdef0: the pipeline failed"
         );
         let text = body(&failure);
-        for part in [
-            "not restarted: overlordd has no Woodpecker token. Set it in Settings → Security as the perso \
-             secret `WOODPECKER_TOKEN`",
-            "`overlord config set --id secret.perso.WOODPECKER_TOKEN --stdin`",
-        ] {
-            assert!(text.contains(part), "{part:?} not in\n{text}");
-        }
         assert!(
-            text.contains("No workflow of the pipeline is red any more"),
+            text.contains("not restarted: its check links no Actions run"),
             "{text}"
         );
     }
@@ -477,14 +464,14 @@ mod tests {
     fn no_green_commit_and_no_flaky_commit_are_said_so() {
         assert!(
             merges_section(&Since::NoGreen, &run(1, "a"))
-                .contains("No green pipeline among main's last 50 commits")
+                .contains("No green run among main's last 50 commits")
         );
         assert_eq!(flaky_section(&[]), "None noted.");
     }
 
     #[test]
     fn a_template_marker_in_a_log_line_cannot_reach_the_dispatch_body() {
-        let mut failing = job("linux-rust", None);
+        let mut failing = job("main / rust", None);
         failing.excerpt = "expected {{ x }}".to_owned();
         let failure = Failure {
             run: run(7, "abcdef0123456789abcdef0123456789abcdef01"),

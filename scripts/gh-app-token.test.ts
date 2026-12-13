@@ -229,43 +229,45 @@ describe("main", () => {
   });
 });
 
-type Step = { name?: string; commands?: string[]; environment?: Record<string, unknown> };
+type Step = { name?: string; run?: string; env?: Record<string, unknown> };
 
-describe("the pipelines", () => {
+describe("the workflows", () => {
   it("hold the App's key only in mint steps that run the copy of this script checked against its sha256", async () => {
     const script = await readFile(join(ROOT, "scripts/gh-app-token.ts"));
     const sha256 = createHash("sha256").update(script).digest("hex");
-    const folder = join(ROOT, ".woodpecker");
-    const files = (await readdir(folder)).filter((name) => name.endsWith(".yaml"));
+    const folder = join(ROOT, ".github/workflows");
+    const files = (await readdir(folder)).filter((name) => name.endsWith(".yml"));
     const mints: string[] = [];
     for (const file of files) {
-      const pipeline = Bun.YAML.parse(await readFile(join(folder, file), "utf8")) as {
-        steps?: Step[];
+      const workflow = Bun.YAML.parse(await readFile(join(folder, file), "utf8")) as {
+        jobs?: Record<string, { steps?: Step[] }>;
       };
-      for (const step of pipeline.steps ?? []) {
-        const where = `${file}: step "${step.name}"`;
-        const commands = (step.commands ?? []).join("\n");
-        const holdsKey = JSON.stringify(step.environment ?? {}).includes("gh_app_");
-        const runsMinter = commands.includes("gh-app-token.ts");
-        expect({ where, holdsKey }).toEqual({ holdsKey: runsMinter, where });
-        if (!holdsKey) {
-          continue;
+      for (const [job, def] of Object.entries(workflow.jobs ?? {})) {
+        for (const [index, step] of (def.steps ?? []).entries()) {
+          const where = `${file}: job "${job}", step "${step.name ?? index}"`;
+          const run = step.run ?? "";
+          const holdsKey = JSON.stringify(step.env ?? {}).includes("gh_app_");
+          const runsMinter = run.includes("gh-app-token.ts");
+          expect({ where, holdsKey }).toEqual({ holdsKey: runsMinter, where });
+          if (!holdsKey) {
+            continue;
+          }
+          mints.push(where);
+          expect({
+            where,
+            checks: run.includes(`echo "${sha256}  $t/gh-app-token.ts"`),
+          }).toEqual({
+            checks: true,
+            where,
+          });
+          expect({
+            where,
+            isolated: run.includes("env -i ") && run.includes('cd "$t"'),
+          }).toEqual({
+            isolated: true,
+            where,
+          });
         }
-        mints.push(where);
-        expect({
-          where,
-          checks: commands.includes(`echo "${sha256}  $t/gh-app-token.ts"`),
-        }).toEqual({
-          checks: true,
-          where,
-        });
-        expect({
-          where,
-          isolated: commands.includes("env -i ") && commands.includes('cd "$t"'),
-        }).toEqual({
-          isolated: true,
-          where,
-        });
       }
     }
     expect(mints.length).toBeGreaterThan(0);

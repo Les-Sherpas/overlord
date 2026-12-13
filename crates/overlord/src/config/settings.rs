@@ -267,7 +267,6 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
         crate::merge::policy::CONVENTIONAL_OWNERS,
         crate::merge::policy::DEPLOYS,
         crate::ci_main::pass::REPO_SETTING,
-        crate::ci_main::pass::WOODPECKER_SETTING,
         crate::merge::facts::ASYNC_REPOS,
         crate::merge::facts::ASYNC_ALLOW,
         crate::merge::facts::ASYNC_PROTECTED,

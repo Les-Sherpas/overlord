@@ -105,7 +105,7 @@ text = '''
 5. Red CI is yours to chase: no session ever idles with a red check unless {{ MAIN }} told you to hold that one.
    - Overlord tells you each check that fails on a live slot's pull request head, once per head and check:
      `[merge] #<n> CI red <owner/repo>#<pr> head <sha>: <check> <link>`, with the failed step and its log from the first line
-     that says it failed (else its end; read by overlord from Woodpecker; you never need its token) and the same facts as JSON. Message the slot's holder
+     that says it failed (else its end; read by overlord from GitHub Actions) and the same facts as JSON. Message the slot's holder
      at once: `CI RED <owner/repo>#<pr> head <sha>: <check>/<step>: <the last error lines>`, and that fixing it comes
      before anything else.
    - Each turn, `merge_status` (`json: true`): a live slot whose `ci_red` is set on its head is still red. A holder still

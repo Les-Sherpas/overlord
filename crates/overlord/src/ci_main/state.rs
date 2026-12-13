@@ -28,24 +28,28 @@ pub enum Acted {
     ReleaseCut { tag: String },
 }
 
-/// The red pipeline the watch restarted once.
+/// The red run the watch restarted once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Restarted {
-    /// Its number: the restart's verdict is a pipeline above it.
-    pub pipeline: u64,
+    /// Its run id: the restart's verdict is the same run's next attempt.
+    #[serde(default)]
+    pub run_id: u64,
+    /// The attempt the run showed when it was restarted: the restart's verdict is a higher one.
+    #[serde(default)]
+    pub attempt: u64,
     /// Its page.
     pub url: String,
-    /// Its red workflows.
+    /// Its red checks.
     pub failed: Vec<String>,
 }
 
 /// One commit's record.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunNote {
-    /// The highest pipeline the note was written for: what [`State::flaky`] lists by. Notes written before the watch
-    /// read Woodpecker, and a note for a commit no pipeline reported on, have none (0).
+    /// The highest run id the note was written for: what [`State::flaky`] lists by. Notes written before the watch
+    /// read GitHub Actions, and a note for a commit no check reported on, have none (0).
     #[serde(default)]
-    pub pipeline: u64,
+    pub run_id: u64,
     /// When the note was last written, as a count of writes: what [`State::save`] keeps the highest of, so the note
     /// just written is never the one dropped. Notes from before this field have 0 and go first.
     #[serde(default)]
@@ -94,7 +98,7 @@ impl State {
             let mut by_age: Vec<(u64, u64, String)> = self
                 .runs
                 .iter()
-                .map(|(sha, note)| (note.written, note.pipeline, sha.clone()))
+                .map(|(sha, note)| (note.written, note.run_id, sha.clone()))
                 .collect();
             by_age.sort();
             for (_, _, sha) in by_age.iter().take(self.runs.len() - KEEP) {
@@ -119,10 +123,10 @@ impl State {
         self.note(sha).and_then(|n| n.acted.as_ref())
     }
 
-    fn entry(&mut self, sha: &str, pipeline: u64) -> &mut RunNote {
+    fn entry(&mut self, sha: &str, run_id: u64) -> &mut RunNote {
         let written = self.runs.values().map(|n| n.written).max().unwrap_or(0) + 1;
         let note = self.runs.entry(sha.to_owned()).or_default();
-        note.pipeline = note.pipeline.max(pipeline);
+        note.run_id = note.run_id.max(run_id);
         note.written = written;
         note
     }
@@ -144,15 +148,15 @@ impl State {
     }
 
     pub fn set_restarted(&mut self, sha: &str, restarted: Restarted) {
-        let pipeline = restarted.pipeline;
-        self.entry(sha, pipeline).restarted = Some(restarted);
+        let run_id = restarted.run_id;
+        self.entry(sha, run_id).restarted = Some(restarted);
     }
 
-    pub fn set_acted(&mut self, sha: &str, pipeline: u64, acted: Acted) {
-        self.entry(sha, pipeline).acted = Some(acted);
+    pub fn set_acted(&mut self, sha: &str, run_id: u64, acted: Acted) {
+        self.entry(sha, run_id).acted = Some(acted);
     }
 
-    /// The commits noted flaky, highest pipeline first, at most `max`.
+    /// The commits noted flaky, highest run first, at most `max`.
     pub fn flaky(&self, max: usize) -> Vec<FlakyRun> {
         let mut flaky: Vec<(u64, FlakyRun)> = self
             .runs
@@ -160,7 +164,7 @@ impl State {
             .filter(|(_, note)| note.acted == Some(Acted::Flaky))
             .filter_map(|(sha, note)| {
                 Some((
-                    note.pipeline,
+                    note.run_id,
                     FlakyRun {
                         sha: sha.clone(),
                         restarted: note.restarted.clone()?,
@@ -179,11 +183,12 @@ mod tests {
 
     use super::*;
 
-    fn restarted(pipeline: u64) -> Restarted {
+    fn restarted(run_id: u64) -> Restarted {
         Restarted {
-            pipeline,
-            url: format!("https://ci.example/repos/3/pipeline/{pipeline}"),
-            failed: vec!["linux-rust".to_owned()],
+            run_id,
+            attempt: 1,
+            url: format!("https://github.com/o/r/actions/runs/{run_id}"),
+            failed: vec!["main / rust".to_owned()],
         }
     }
 
@@ -204,9 +209,9 @@ mod tests {
         let again = State::load(&path).unwrap();
         assert_eq!(again.restarted("abc"), Some(&restarted(7)));
         assert_eq!(
-            again.note("abc").unwrap().pipeline,
+            again.note("abc").unwrap().run_id,
             8,
-            "the highest pipeline noted"
+            "the highest run noted"
         );
         assert_eq!(
             again.acted("abc"),
@@ -234,29 +239,29 @@ mod tests {
     }
 
     #[test]
-    fn a_file_from_the_actions_watch_loads_and_its_notes_go_first() {
+    fn a_file_from_before_the_run_ids_loads_and_its_notes_go_first() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ci-main.json");
         std::fs::write(
             &path,
-            r#"{"runs": {"20012345678": {"rerun": true, "acted": {"kind": "flaky"}}}}"#,
+            r#"{"runs": {"abc": {"pipeline": 7, "acted": {"kind": "flaky"}}}}"#,
         )
         .unwrap();
         let mut state = State::load(&path).unwrap();
         assert_eq!(state.note("20012345678").unwrap().pipeline, 0);
         assert!(
             state.flaky(5).is_empty(),
-            "an Actions run has no restarted pipeline to list"
+            "a Woodpecker note has no restarted run to list"
         );
         for n in 1..=u64::try_from(KEEP).unwrap() {
             state.set_acted(&format!("sha{n}"), n, Acted::Flaky);
         }
         state.save(&path).unwrap();
-        assert!(State::load(&path).unwrap().note("20012345678").is_none());
+        assert!(State::load(&path).unwrap().note("abc").is_none());
     }
 
     #[test]
-    fn flaky_commits_are_listed_highest_pipeline_first() {
+    fn flaky_commits_are_listed_highest_run_first() {
         let mut state = State::default();
         for n in [4, 9, 6] {
             let sha = format!("sha{n}");

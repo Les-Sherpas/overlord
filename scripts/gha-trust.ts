@@ -1,0 +1,120 @@
+/**
+ * The trust boundary every `.github/workflows/*.yml` keeps, so a public repository can take fork pull requests.
+ * GitHub withholds the repository's secrets from a fork pull request's own runs by itself, so the workflows hold the
+ * rest:
+ *
+ * - No job a pull request can run references a secret (`secrets.*`) or a GitHub App token (the minter,
+ *   `gh-app-token.ts`, `ci-token.sh`, `.ci-tokens/`). The repository's settings keep secrets off `pull_request`;
+ *   this keeps the workflows from asking for one. A job is out of a pull request's reach when its `if` names
+ *   `github.event_name`, so a run that gates on the event can hold secrets.
+ * - Every third-party `uses:` is pinned to a full commit SHA (40 hex digits), and every `container:` or service
+ *   image is digest-pinned (`@sha256:`), so a moved tag cannot swap the code or image a pull request runs.
+ * - A step that mints a GitHub App token (its `run` invokes `gh-app-token.ts`) runs the checked copy: it verifies a
+ *   sha256 (`sha256sum -c` or `shasum -a 256 -c`) and runs the script under `env -i`, so nothing else in the step's
+ *   environment rides along. A step that only spends a minted token (`ci-token.sh`, `.ci-tokens/`) needs no such
+ *   shape; a pull request must reach neither.
+ *
+ * `trustViolations` names each break with its file, job or step, rule and fix; gha-trust.test.ts runs it over made-up
+ * workflows and over the repository's own in the gate.
+ */
+
+const TOKEN_MARKERS = ["gh-app-token.ts", "ci-token.sh", ".ci-tokens"];
+const MINT_MARKER = "gh-app-token.ts";
+const SHA_PINNED_USES = /@[0-9a-f]{40}(?:\s|$|["']|#)/u;
+
+function field(value: unknown, name: string | number): unknown {
+  return typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
+}
+
+function strings(value: unknown): string[] {
+  if (typeof value === "string") {
+    return [value];
+  }
+  return Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
+}
+
+/** A job's steps, in list form (GitHub Actions has no step map). */
+function stepsOf(job: unknown): unknown[] {
+  const steps = field(job, "steps");
+  return Array.isArray(steps) ? steps : [];
+}
+
+/** Whether a pull request can run the job: the workflow takes pull requests and the job's `if` does not name the event. */
+function reachableFromPullRequest(workflow: unknown, job: unknown): boolean {
+  // The `on` key, which YAML may also have parsed as the boolean `true`.
+  const triggers = field(workflow, "on") ?? field(workflow, true);
+  if (field(triggers, "pull_request") === undefined) {
+    return false;
+  }
+  const condition = field(job, "if");
+  return typeof condition !== "string" || !condition.includes("github.event_name");
+}
+
+const SECRET_TEXT = /secrets\.\w/u;
+const SHA_CHECK = /sha256sum -c|shasum -a 256 -c/u;
+
+/** What `job` holds that a fork pull request must not get: a secret, a token, or nothing. */
+function heldOf(job: unknown): string | null {
+  const text = JSON.stringify(job ?? {});
+  if (SECRET_TEXT.test(text)) {
+    return "a secret";
+  }
+  const runs = stepsOf(job).map((step) => String(field(step, "run") ?? ""));
+  const marker = TOKEN_MARKERS.find((name) => runs.some((run) => run.includes(name)));
+  return marker === undefined ? null : `a GitHub App token (${marker})`;
+}
+
+/** Every break of the trust boundary in `workflows` (file name → parsed YAML), one line each. */
+export function trustViolations(workflows: ReadonlyMap<string, unknown>): string[] {
+  const violations: string[] = [];
+  for (const [file, workflow] of workflows) {
+    for (const [name, job] of Object.entries(field(workflow, "jobs") ?? {})) {
+      const where = `${file}: job "${name}"`;
+      if (reachableFromPullRequest(workflow, job)) {
+        const held = heldOf(job);
+        if (held !== null) {
+          violations.push(
+            `${where} can run on pull_request and holds ${held}: an approved fork pull request would get it. Keep the secrets and tokens in jobs whose \`if\` names \`github.event_name\`.`,
+          );
+        }
+      }
+      const steps = stepsOf(job);
+      for (const [index, step] of steps.entries()) {
+        const stepName = String(field(step, "name") ?? `#${index}`);
+        const stepWhere = `${file}: job "${name}", step "${stepName}"`;
+        const uses = String(field(step, "uses") ?? "");
+        if (uses !== "" && !uses.startsWith("./") && !SHA_PINNED_USES.test(uses)) {
+          violations.push(
+            `${stepWhere} uses ${uses}, which is not pinned to a full commit SHA: a moved tag would swap the code a pull request runs. Pin it.`,
+          );
+        }
+        const run = String(field(step, "run") ?? "");
+        if (run.includes(MINT_MARKER)) {
+          if (!run.includes("env -i")) {
+            violations.push(
+              `${stepWhere} mints or spends a GitHub App token outside \`env -i\`: the step's whole environment would ride along. Mint under \`env -i\`.`,
+            );
+          }
+          if (!SHA_CHECK.test(run)) {
+            violations.push(
+              `${stepWhere} mints or spends a GitHub App token without checking the script it runs against its pinned sha256: it must run the checked copy, never a workspace file. Add the \`sha256sum -c\`.`,
+            );
+          }
+        }
+      }
+      const container = field(job, "container");
+      const images: unknown[] = [
+        ...strings(typeof container === "object" ? [field(container, "image")] : []),
+        ...Object.values(field(job, "services") ?? {}).map((service) => field(service, "image")),
+      ];
+      for (const image of images) {
+        if (typeof image === "string" && !image.includes("@sha256:")) {
+          violations.push(
+            `${where} runs the image ${image}, which is not digest-pinned: a moved tag would swap the code a pull request runs. Pin its \`@sha256:\`.`,
+          );
+        }
+      }
+    }
+  }
+  return violations;
+}

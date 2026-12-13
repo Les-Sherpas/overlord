@@ -161,31 +161,33 @@ describe("main", () => {
   });
 });
 
-type Step = { name?: string; image?: string; commands?: string[] };
+type Step = { name?: string; run?: string };
 
-describe("the pipelines", () => {
+describe("the workflows", () => {
   it("run this script only as the copy checked against its sha256, isolated, from a temporary directory", async () => {
     const sha256 = createHash("sha256")
       .update(await readFile(join(ROOT, "scripts/gh-release-asset.ts")))
       .digest("hex");
-    const folder = join(ROOT, ".woodpecker");
+    const folder = join(ROOT, ".github/workflows");
     const uploads: string[] = [];
-    for (const file of (await readdir(folder)).filter((name) => name.endsWith(".yaml"))) {
-      const pipeline = Bun.YAML.parse(await readFile(join(folder, file), "utf8")) as {
-        steps?: Step[];
+    for (const file of (await readdir(folder)).filter((name) => name.endsWith(".yml"))) {
+      const workflow = Bun.YAML.parse(await readFile(join(folder, file), "utf8")) as {
+        jobs?: Record<string, { steps?: Step[] }>;
       };
-      for (const step of pipeline.steps ?? []) {
-        const commands = (step.commands ?? []).join("\n");
-        if (!commands.includes("gh-release-asset.ts")) {
-          continue;
+      for (const [job, def] of Object.entries(workflow.jobs ?? {})) {
+        for (const [index, step] of (def.steps ?? []).entries()) {
+          const run = step.run ?? "";
+          if (!run.includes("gh-release-asset.ts")) {
+            continue;
+          }
+          const where = `${file}: job "${job}", step "${step.name ?? index}"`;
+          uploads.push(where);
+          expect({
+            checked: run.includes(`echo "${sha256}  $t/gh-release-asset.ts"`),
+            isolated: run.includes("env -i ") && run.includes('cd "$t"'),
+            where,
+          }).toEqual({ checked: true, isolated: true, where });
         }
-        const where = `${file}: step "${step.name}"`;
-        uploads.push(where);
-        expect({
-          checked: commands.includes(`echo "${sha256}  $t/gh-release-asset.ts"`),
-          isolated: commands.includes("env -i ") && commands.includes('cd "$t"'),
-          where,
-        }).toEqual({ checked: true, isolated: true, where });
       }
     }
     expect(uploads.length).toBeGreaterThan(0);

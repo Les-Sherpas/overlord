@@ -127,23 +127,20 @@ Code: `packaging/macos/`, `packaging/release/`, `src/upgrade/release.rs`, `src/u
 
 ### Cut a release
 
-Everything runs on Woodpecker (see "Woodpecker CI" below). `.woodpecker/linux-release-please.yaml` runs release-please
-(`release-please-config.json`) on each push to `main`: it opens the release pull request, and merging that tags
-`vX.Y.Z` and creates the GitHub Release; the version is `Cargo.toml`'s `[workspace.package]`, the notes `CHANGELOG.md`.
-The tag's push webhook then starts one pipeline: `.woodpecker/macos-release.yaml` in a Mac VM builds
+GitHub Actions runs it all (`.github/workflows/release.yml`, see "GitHub Actions CI" below). On each push to `main`,
+the `release / please` job runs release-please (`release-please-config.json`): it opens the release pull request, and
+merging that tags `vX.Y.Z` and creates the GitHub Release; the version is `Cargo.toml`'s `[workspace.package]`, the
+notes `CHANGELOG.md`. In the same run, ordered by `needs`: `release / macos` (a macos-15 runner) builds
 `overlord-X.Y.Z-darwin-arm64.tar.gz` and `SHA256SUMS` (`packaging/release/build.sh`; `just release-build <out>`
-locally) and `Overlord-X.Y.Z.zip` (`packaging/macos/build-app.sh`) and attaches them to the release; once it succeeded,
-`.woodpecker/linux-homebrew-tap.yaml` (it `depends_on` it) ships the zip, the tarball and the checksums to the Homebrew tap (`Les-Sherpas/homebrew-tap`), so the tap never runs before the zip is attached. A release that already carries its tarball keeps it: a re-run
-adds only the app. To re-run a failed release or add the app to an older one, Run pipeline on `main` in Woodpecker
-with the variable `TAG=vX.Y.Z` (`DRY_RUN=1` beside it builds and checks without uploading, and prints the tap's cask
-without touching the tap); a manual run without `TAG`, or on another branch, starts none of the build and publish
-workflows. That keeps a manual run started on a feature branch from picking the release steps by accident; it does not
-keep the release secrets from someone with push access. Woodpecker reads a manual run's configuration from the
-selected branch and gives repository secrets by event and image only, so a branch whose `.woodpecker/` is edited (or a
-new workflow that reads the secrets on `manual`), and any pushed `v*.*.*` tag, still get them: push access to this
-repository is the trust boundary, which a tag ruleset or a protected-branch approval would narrow. `DRY_RUN=1` on a
-manual run of `linux-release-please` from `main` prepares the release and takes no action; a manual run on another
-branch does not start it.
+locally) and `Overlord-X.Y.Z.zip` (`packaging/macos/build-app.sh`) and attaches them to the release; once it
+succeeded, `release / deb` builds `overlord_X.Y.Z_amd64.deb` and attaches it, `release / apt` publishes it to
+apt.sherpas.com, and `release / tap` ships the zip, the tarball and the checksums to the Homebrew tap
+(`Les-Sherpas/homebrew-tap`), so the tap never runs before the zip is attached. A release that already carries its
+tarball keeps it: a re-run adds only the app. To re-run a failed release or add the app to an older one, run the
+workflow by hand (`workflow_dispatch`) with `tag=vX.Y.Z` (`dry_run` beside it builds and checks without uploading, and
+prints the tap's cask without touching the tap); the run checks the tag out, so it always builds the tag's own source.
+GitHub withholds the repository secrets from a fork's own runs, so push access to this repository is the trust
+boundary for the release secrets.
 
 ### Upgrade overlord
 
@@ -159,7 +156,7 @@ Update source does: `repository` (the default; the `vX.Y.Z` releases of `Les-She
 `spare-cycles`, the name before the move, reads as it) or
 `homebrew-tap` ("Les-Sherpas Homebrew Tap"). The tap channel reads `Casks/overlord.rb` of `Les-Sherpas/homebrew-tap`
 through the same `gh` and Keychain tokens: the cask's `version` is the release on offer, and its runtime tarball and
-`SHA256SUMS` come from the tap's own `overlord-vX.Y.Z` release (`.woodpecker/linux-homebrew-tap.yaml` copies them there),
+`SHA256SUMS` come from the tap's own `overlord-vX.Y.Z` release (`release / tap` copies them there),
 so it needs read access to the tap only. Both repositories are private: either channel needs a `gh` account or Keychain
 token that is a member of the Les-Sherpas organisation (an account that read only the old `spare-cycles` repository
 fails with `gh could not read …`). `overlord upgrade`, `overlord version`, the advise pass and the web status all
@@ -800,8 +797,8 @@ closed (`cancelled`), a call past its time (`expired`, told to the session and t
 that moved (`head-moved`: the slot is `preparing` again and its review asked again unless the new head keeps the
 patch). Each check that fails on a live slot's pull request head (less `merge.ignored-checks` and a `ci_override`'s
 checks) tells the orchestrator once per head and check, `[merge] #<n> CI red <owner/repo>#<pr> head <sha>: <check>
-<link>`, with the failed step and its log from the first line that says it failed (else its end) read from Woodpecker (`ci-main.woodpecker` and the
-`WOODPECKER_TOKEN` secret, when the link is on that server) and the same facts as JSON (`"notice": "ci-red"`,
+<link>`, with the failed step and its log from the first line that says it failed (else its end) read from GitHub Actions
+(`gh` as the repository's `gh` account) and the same facts as JSON (`"notice": "ci-red"`,
 `"version": 1`); the orchestrator chases the holder. The guard cannot see a rebase: "rebase only once called" is a rule
 of the prompt, not a wall; GitHub's branch protection is the wall. Code: `src/merge/` (`slots.rs`, `pass.rs`,
 `ci_red.rs`), `src/cli/merge.rs`.
@@ -1007,87 +1004,60 @@ A unit test answers the daemon's requests with `serve()` from `packages/api/src/
 route names fails the test. Its `EventSource` is `web/src/test/fakeEventSource.ts`'s, which the test opens, feeds and
 fails; a package test opens a stream through `fakeEventStreams()` (`packages/api/src/testing/fakeEventStream.ts`).
 
-Woodpecker CI (`.woodpecker/`, server ci.sherpas.com, the `Les-Sherpas` forge: this repository's entry and its secrets live there) names every workflow after the OS it runs on, and that name is
-the GitHub commit status context (`ci/woodpecker/<event>/<workflow>`). `linux-*` workflows carry no labels and run on
-the Linux agents; `macos-*` ones carry `backend: local`, `platform: darwin/arm64` and `pool: vm`, which is the
-only way onto the Mac VM pool (each workflow runs in its own macOS VM cloned from a golden image with Xcode and
-deleted after it, as the unprivileged user `ci`; `size: large` takes the bigger slot, `size: small` the smaller one).
-Scripts under `.woodpecker/scripts/` carry the same prefix.
+GitHub Actions CI (`.github/workflows/`, this repository's hosted runners: free minutes on a public repository) names
+every check run after its workflow and job (`pr / rust`, `main / macos`, `release / please`), which is the name
+overlordd's merge gating and main-CI watch read. The Linux gates run on `ubuntu-24.04` runners (the deb build on
+`ubuntu-22.04`: glibc 2.35, older than the servers the deb installs on), the macOS ones on `macos-15`; scripts under
+`scripts/ci/` carry the setup (tools downloaded checksummed, `actions/cache` for the toolchain, cargo's registry and
+bun).
 
-Every pull request runs on Linux: `linux-rust.yaml` runs `just check-light`, the test build with clippy's lints riding
-it (`RUSTC_WORKSPACE_WRAPPER=clippy-driver`, so it checks what `just check`'s workspace clippy does), `just test` and
-`oasdiff breaking` against the `openapi.json` of the merge base with the target branch (only the pull request's own
-changes count); `linux-web.yaml` runs `just web-gate` beside it. A pull request that changes only `web/` and `packages/`
-skips `linux-rust`, one that changes only `crates/` skips `linux-web`, unless it touches a `package.json` or `bun.lock`
-both sides share. Each side's coverage floor fails its gate. `linux-leaks.yaml` runs on every pull request whatever it
-touches: gitleaks over its commits and `scripts/synthetic-data.ts` over its files (AGENTS.md "Test data, screenshots and
-fixtures are synthetic"; `just leaks` locally). Each gate is one GitHub commit status (`ci/woodpecker/pr/linux-rust`,
-`ci/woodpecker/pr/linux-web`, `ci/woodpecker/pr/linux-leaks`; on `main`,
-`ci/woodpecker/push/…`). The toolchain, the tools, cargo's registry and a pool of warm `target/` dirs stay on the agent
-in the `overlord-ci-cache` volume. Runs build at the same time: each claims its own `target/` from the pool, touches its
-checkout's sources so no workspace crate built from another branch counts as fresh, and gives it back at the end
-(`.woodpecker/scripts/linux-target-rust.sh`). The Rust steps run as a non-root uid: the suite has tests a root user
-would pass by accident. GitHub branch protection is not available on this private repository's plan, so GitHub requires
-no check; the merge path reads the statuses on the head. A session merges on its own local gate after the grant's
-rebase and does not wait for these checks; overlord runs none itself.
+Every pull request runs on Linux: `pr.yml`'s `rust` job runs `just check-light`, the test build with clippy's lints
+riding it (`RUSTC_WORKSPACE_WRAPPER=clippy-driver`, so it checks what `just check`'s workspace clippy does), `just
+test` and `oasdiff breaking` against the `openapi.json` of the merge base with the target branch (only the pull
+request's own changes count); its `web` job runs `just web-gate` beside it. A pull request that changes only `web/`
+and `packages/` skips `rust`, one that changes only `crates/` skips `web`, unless it touches a `package.json` or
+`bun.lock` both sides share (the `changes` job computes this from the diff; an empty diff runs every gate). Each
+side's coverage floor fails its gate. The `leaks` job runs on every pull request whatever it touches: gitleaks over
+its commits and `scripts/synthetic-data.ts` over its files (AGENTS.md "Test data, screenshots and fixtures are
+synthetic"; `just leaks` locally). Its `macos` job builds and checks the release packaging without uploading when the
+pull request touches what the release reads (`packaging/release/`, `packaging/macos/`, `Cargo.toml`, `Cargo.lock`,
+`rust-toolchain.toml`, `crates/overlord-app/`, the workflows, `scripts/ci/macos-*`). Superseded pull-request runs
+cancel each other (`concurrency`).
 
-Two more Linux workflows are not part of the pull-request gate: `linux-release-please.yaml` (push to `main`, manual) and
-`linux-homebrew-tap.yaml` (release tag, manual); "Cut a release" above describes both.
-
-The Mac runs two workflows, kept off the per-pull-request path because it has two VM slots. `macos-rust.yaml`
-(`size: small`) builds
-(`CARGO_BUILD_WARNINGS=deny`) and tests the workspace on macOS on each push to `main`. `macos-release.yaml` is the
-release build (`size: large`): on a `vX.Y.Z` tag, a manual run with `TAG`, and a pull request that touches what it reads (`packaging/release/`,
-`packaging/macos/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `crates/overlord-app/`, itself), where it builds and
-checks without uploading. The VM image has no Homebrew, and its rustup under `/opt/rust` is not the workflows':
-`macos-tools.sh` installs a sha256-pinned rustup, the toolchain `rust-toolchain.toml` pins, cargo-nextest and `gh`
-itself. These workflows keep nothing between runs: the toolchain, the tools, cargo's registry and `target/` live under
-the workflow's own fresh `$HOME` (`macos-env.sh`), in a VM deleted after the workflow. A workflow's steps cannot read
-the slot's agent token, and the repository requires approval for pull requests from forks.
-
-Five workflows write to GitHub, and their credentials are Woodpecker repository secrets that no build step receives. The
-GitHub App `les-sherpas-woodpecker-ci` (installed on every Les-Sherpas repository: Contents, Pull requests and Issues
-read-write) is `gh_app_id` and `gh_app_pem` (events `tag`, `manual` and `push`), and only a mint step holds it
-(AGENTS.md "CI"): `linux-release-please`, `linux-release-deb`, `linux-apt`, `macos-release` and `linux-homebrew-tap`
+No workflow holds a personal access token. The GitHub App `les-sherpas-woodpecker-ci` (installed on every
+Les-Sherpas repository: Contents, Pull requests and Issues read-write) is the `gh_app_id` and `gh_app_pem` repository
+secrets, and only a mint step holds them (AGENTS.md "CI"): `release.yml`'s release-please, macOS, deb and tap jobs
 each mint 1 h installation tokens with `scripts/gh-app-token.ts`, each naming its repository and the least permission
-its step needs (reading this repository, writing its release, writing `Les-Sherpas/homebrew-tap`), and hand them to the
-steps that call GitHub as files those steps delete. No personal access token is involved. Woodpecker refuses to compile
-a pipeline in which a step the event reaches names a secret it cannot read: a tag or manual pipeline with either secret
-missing does not compile (`secret "…" not found`), so nothing is built; and a step that names a secret runs on
-`tag`/`manual`/`push` events only, never on a pull request. `linux-release-please` runs on each push to `main` (and by
-hand) as the release-please CLI at the version of the action it replaced, from the lockfile in
-`.woodpecker/release-please/`, so the pull request and the tag it creates start Woodpecker's own pipelines.
+its step needs (reading this repository, writing its release, writing `Les-Sherpas/homebrew-tap`), and hand them to
+the steps that call GitHub as files those steps delete. No personal access token is involved. GitHub withholds
+secrets from a fork pull request's own runs by itself; `scripts/gha-trust.ts` holds the workflows to the rest of the
+boundary (AGENTS.md "CI"). `release / please` runs the release-please CLI at the version of the action it replaced,
+from the lockfile in `scripts/ci/release-please/`, with a token the App mints, so the pull request it opens carries
+CI.
 
-`just lavish-lint` (the overflow measure needs web's chromium and the pinned lavish install from npm) runs by hand and
-inside `just lavish-upgrade-check`: before a pin bump, and after a change to the design block, the lint or the corpus.
+The gates run again on each push to `main`, and post `main / rust`, `main / web` and `main / macos` on main's head;
+main's head is green when every check run on it is, and running while the Mac's is pending (the runner queue keeps it
+running, and no alarm: the fifteen-minute silence below needs no check at all). overlordd reads those check runs once
+a round, with main's last 50 commits, in one `gh api graphql` call as the repository's `gh` account
+(`crates/overlord/src/ci_main`, on the `ci-main.repo` setting, an `owner/name`; only the check runs of the `main /`
+and `release /` workflows count, and the commit statuses the Woodpecker pipelines posted before the migration still
+count; the setting is empty by default, which leaves the watch off, and tickets go to the workspace that holds them).
+Only main's head counts: a red run is restarted once (`gh run rerun --failed`); green on the restart is flaky, opens
+no ticket and is listed in the next ticket's body; red again opens a fix ticket `ci-main-<sha>`, working in the clone
+of `ci-main.repo`, carrying the failing jobs with the end of each failed step's log, the merges since the last green
+run and the flaky commits. A head red only in `release / please`, on a release commit (`chore(main): release X.Y.Z`)
+whose GitHub Release `vX.Y.Z` already exists, is a release cut before its workflow ran: no restart, no ticket. While
+a fix ticket is open, a later failure is told to its session instead of a second ticket; when no ticket can be
+dispatched, the main session is told. A head that still has no check run fifteen minutes after its push (no run
+started: a missed event, Actions off) is told to the main session once, instead of being waited on forever. What was
+done about each commit is kept in `<state>/ci-main.json`. A red head acted on, and a failed release job, also tell
+the orchestrator `[merge] CI red <owner/repo>#main push <sha>: …` (or `<owner/repo> tag <sha>: …`) once, while
+`ci-main.repo` has a live merge slot: a red base holds its calls.
 
-Woodpecker runs the gates again on each push to `main`, and posts `ci/woodpecker/push/linux-rust`,
-`ci/woodpecker/push/linux-web` and `ci/woodpecker/push/macos-rust` on main's head; main's head is green when every
-status on it is, and running while the Mac's is pending (the Mac agent offline keeps it running, and no alarm: the
-fifteen-minute silence below needs no status at all). overlordd reads those statuses once a round, with main's last 50 commits, in one
-`gh api graphql` call as the repository's `gh` account (`crates/overlord/src/ci_main`, on the `ci-main.repo` setting, an `owner/name`; only statuses linking to the
-`ci-main.woodpecker` setting, the Woodpecker server URL, count; both are empty by default, which leaves the watch off, and
-tickets go to the workspace that holds them). Only main's head counts: a red pipeline is restarted once; green on
-the restart is flaky, opens no ticket and is listed in the next ticket's body; red again opens a fix ticket
-`ci-main-<sha>`, working in the clone of `ci-main.repo`, carrying the failing workflows with the end of each failed
-step's log, the merges since the last green pipeline and the flaky commits. A head red only in `linux-release-please`,
-on a release commit (`chore(main): release X.Y.Z`) whose GitHub Release `vX.Y.Z` already exists, is a release cut
-before its pipeline ran: no restart, no ticket. While a fix ticket is open, a later failure is told to its session
-instead of a second ticket; when no ticket can be dispatched, the main session is told. A head that still has no
-Woodpecker status fifteen minutes after its push (no pipeline ran: a missed webhook, a server down) is told to the
-main session once, instead of being waited on forever. What was done about each commit is kept in
-`<state>/ci-main.json`. A red head acted on, and a failed tag pipeline, also tell the orchestrator `[merge] CI red
-<owner/repo>#main push <sha>: …` (or `<owner/repo> tag <sha>: …`) once, while `ci-main.repo` has a live merge slot: a
-red base holds its calls.
+The restart and the logs need no secret of their own: `gh` runs as the repository's `gh` account (and as each
+github.com account overlord is logged in to), which Actions allows. Reading the logs needs read access to the
+repository (and to the merge slots' repositories, whose red checks overlordd reads the same way); the restart needs
+`actions:write`, which the repository's `gh` account has.
 
-The restart and the logs need a Woodpecker personal token (Woodpecker's user settings → CLI & API), stored as the perso
-secret `WOODPECKER_TOKEN`: Settings → Security, or `overlord config set --id secret.perso.WOODPECKER_TOKEN
---stdin`. Reading the logs needs read access to the repository (and to the merge slots' repositories, whose red checks
-overlordd reads the same way), the one restart push access. A personal token acts as its whole user on every repository
-that user sees, so the clean choice is a dedicated Woodpecker user (a bot account of the forge) given access to these
-repositories only. The token is read only when main's head or a slot's head is red and sent only to that server.
-Without it a red head opens its ticket at once, unrestarted, with links instead of log excerpts, and the ticket says how
-to set it.
-
-`linux-release-please` is idempotent: when the merged release pull request's tag already has its GitHub Release (cut
+`release / please` is idempotent: when the merged release pull request's tag already has its GitHub Release (cut
 by hand), its release step logs `release vX.Y.Z already exists, nothing to do` and succeeds.

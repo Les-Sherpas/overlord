@@ -77,21 +77,30 @@ both locally.
 
 # CI
 
-A Woodpecker step that runs repository or third-party code (install, build, test, release-please) never holds the GitHub
-App's key (`gh_app_id`, `gh_app_pem`). Only a mint step holds it: it runs nothing but a copy of `scripts/gh-app-token.ts`
-checked against the sha256 the step pins, in an `env -i` environment, and writes a 1 h token naming its repositories and
-its permissions (`--repo`, `--permission contents=read`, the least the consumer needs) to `$CI_WORKSPACE/.ci-tokens/`;
-the consumer takes it with `.woodpecker/scripts/ci-token.sh`, which deletes the file. The script refuses a token without
+CI runs on GitHub Actions (`.github/workflows/`): `pr.yml` gates every pull request (`pr / rust`, `pr / web`,
+`pr / leaks`, `pr / macos`), `main.yml` gates main (`main / rust`, `main / web`, `main / macos`), and `release.yml`
+cuts a release from main and ships it (`release / please`, then `release / macos`, `release / deb` -> `release / apt`,
+`release / tap`). A pull request whose every changed file matches one gate's paths skips that gate (the `changes` job
+computes them from the diff); `pr / macos`, the release packaging's dry run, is informational (`merge.ignored-checks`
+ignores it by default).
+
+A step that runs repository or third-party code (install, build, test, release-please) never holds the GitHub App's key
+(`gh_app_id`, `gh_app_pem`). Only a mint step holds it: it runs nothing but a copy of `scripts/gh-app-token.ts` checked
+against the sha256 the step pins, in an `env -i` environment, and writes a 1 h token naming its repositories and its
+permissions (`--repo`, `--permission contents=read`, the least the consumer needs) to `$GITHUB_WORKSPACE/.ci-tokens/`;
+the consumer takes it with `scripts/ci/ci-token.sh`, which deletes the file. The script refuses a token without
 repositories or permissions, and any write permission on a `pull_request` event. `scripts/gh-app-token.test.ts` fails
 the gate when a step holds the key otherwise or pins a stale hash: after editing the script, update every pin it names.
 
-Fork pull requests run their own `.woodpecker/` (after a maintainer approves them), and the repository is trusted with
-volumes, so `scripts/woodpecker-trust.ts` holds every pipeline to this boundary (`scripts/woodpecker-trust.test.ts` fails
-the gate on a break): a step a pull request event can run holds no secret and no token; a release workflow (tag, release
-or deployment, or any secret or token in it) mounts no volume, so it builds from nothing rather than from a cache a pull
-request could have written; a pull request step mounts only named volumes. A step that takes a write token after a
-build ran third-party code in its workspace runs only checked copies, never a workspace file: the deb's upload runs
-`scripts/gh-release-asset.ts` the way a mint step runs the minter, and `scripts/gh-release-asset.test.ts` checks its pin.
+GitHub withholds secrets from a fork pull request's own runs, so the workflow-side boundary is narrower than a
+self-hosted one's, and `scripts/gha-trust.ts` holds every workflow to it (`scripts/gha-trust.test.ts` fails the gate on
+a break): no job a pull request can run (its `if` does not name `github.event_name`) references a secret or an App
+token; every third-party `uses:` is pinned to a full commit SHA and every container image to a digest; a step that
+mints a token runs the checked copy of the minter, sha256-checked, under `env -i`. A step that takes a write token
+after a build ran third-party code in its workspace runs only checked copies, never a workspace file: the deb's upload
+runs `scripts/gh-release-asset.ts` the way a mint step runs the minter, and `scripts/gh-release-asset.test.ts` checks
+its pin.
 
-Never approve a fork PR whose diff touches `.woodpecker/`: read it, push it to an internal branch and close the fork PR.
-Approved fork YAML can mount host paths (`trusted.volumes`).
+Never approve a fork PR whose diff touches `.github/workflows/`: read it, push it to an internal branch and close the
+fork PR. (GitHub withholds secrets from the fork's own runs, but an approved fork's workflow edits run on the merge
+commit with the repository's secrets.)

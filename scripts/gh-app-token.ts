@@ -3,8 +3,8 @@
  * installation token of the GitHub App les-sherpas-woodpecker-ci, limited to the named repositories (one owner) and to
  * the named permissions, and writes it to <file> (mode 0600, never an existing file). GitHub would otherwise grant every
  * permission the App holds on every repository it is installed on, so a call without a repository or a permission is
- * refused, and so is a write permission on a pull request event. GH_APP_ID and GH_APP_PEM come from the Woodpecker
- * secrets gh_app_id and gh_app_pem; CI_PIPELINE_EVENT is Woodpecker's.
+ * refused, and so is a write permission on a pull request event. GH_APP_ID and GH_APP_PEM come from the repository
+ * secrets gh_app_id and gh_app_pem; CI_PIPELINE_EVENT is the workflow event.s name.
  *
  * Only a workflow's mint step runs it, from a copy checked against the sha256 the step pins, with nothing else in its
  * environment (AGENTS.md "CI"); gh-app-token.test.ts holds every pipeline to that. Exit 2: a refused call; exit 1:

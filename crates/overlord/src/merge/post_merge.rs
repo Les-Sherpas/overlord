@@ -1,13 +1,13 @@
 //! Push and tag CI after a merge (docs/design/2026-12-12-task-prs, "Push and tag CI on every linked repo"): each slots
 //! round, every repository and base a merge slot merged a link into within [`WINDOW_SECONDS`] has its history read once
-//! (`ci_main::github::main_history`, the Woodpecker statuses of `ci-main.woodpecker`). A push pipeline red on a link's
-//! merge commit, and a tag pipeline red on a commit holding it (that commit or a newer one), is told to the link's
+//! (`ci_main::github::main_history`, the check runs a workspace with `ci-main.repo` watches). A run red on a link's
+//! merge commit, and a release job red on a commit holding it (that commit or a newer one), is told to the link's
 //! holder as `check-red` with `on: push|tag` ([`super::link_notice::tell_post_merge_red`]). When its task is closed or
 //! no live session holds its slot, the orchestrator is told instead ([`super::ci_red::CiRed`], `on: push|tag`) and
 //! escalates to the main session, unless the link merged into `ci-main.repo`'s main ([`ci_main_watches`]), which
 //! `ci_main` already watches.
 //!
-//! Each told (commit, pipeline, check) is logged on the link's slot as [`TOLD`], `<sha> <push|tag> <check>`: once per
+//! Each told (commit, run, check) is logged on the link's slot as [`TOLD`], `<sha> <push|tag> <check>`: once per
 //! recipient, a notice that failed tried again next round.
 
 use std::collections::BTreeMap;
@@ -23,8 +23,7 @@ use super::link_notice::{PostMergeOn, tell_post_merge_red};
 use super::policy::gh_account;
 use super::slots::{event, event_logged, slot_of_no, tell_orchestrator_on};
 use crate::ci_main::github::{Check, Commit, main_history};
-use crate::ci_main::pass::{BRANCH, REPO_SETTING, woodpecker_server};
-use crate::ci_main::woodpecker::WoodpeckerApi;
+use crate::ci_main::pass::{BRANCH, REPO_SETTING};
 use crate::sha::short;
 use crate::store::stored::stored_text;
 use crate::store::task_links::{MergedLink, merged_since};
@@ -66,7 +65,7 @@ pub fn reds_of<'a>(history: &'a [Commit], merge_sha: &str) -> Vec<Red<'a>> {
         })
         .collect();
     for c in history.iter().take(at + 1) {
-        reds.extend(c.failed_tag_checks().map(|check| Red {
+        reds.extend(c.failed_release_checks().map(|check| Red {
             sha: &c.sha,
             on: PostMergeOn::Tag,
             check,
@@ -84,7 +83,8 @@ fn told_detail(red: &Red<'_>) -> String {
 }
 
 /// Whether `ci_main` already watches `repo`'s `base`: `watched` (`ci-main.repo`, lowercased) and its [`BRANCH`]. A
-/// link merged into any other base of that repository is told like any other.
+/// link merged into any other base of that repository is told like any other. (The watch itself is on when
+/// `ci-main.repo` is set: the same setting gates this one.)
 pub fn ci_main_watches(watched: &str, repo: &str, base: &str) -> bool {
     !watched.is_empty() && repo == watched && base == BRANCH
 }
@@ -96,19 +96,18 @@ pub async fn watch_post_merge(
     key: &str,
     now: f64,
 ) -> Result<(), Error> {
-    let (server, links, watched) = {
+    let (watched, links) = {
         let db = s.db();
         (
-            woodpecker_server(&db, key)?,
-            merged_since(&db, key, now - WINDOW_SECONDS)?,
             stored_text(&db, key, REPO_SETTING, "")?
                 .trim()
                 .to_lowercase(),
+            merged_since(&db, key, now - WINDOW_SECONDS)?,
         )
     };
-    let Some(server) = server else {
+    if watched.is_empty() {
         return Ok(());
-    };
+    }
     let mut by_base: BTreeMap<(String, String), Vec<MergedLink>> = BTreeMap::new();
     for l in links.into_iter().filter(|l| !l.base.is_empty()) {
         by_base
@@ -116,13 +115,6 @@ pub async fn watch_post_merge(
             .or_default()
             .push(l);
     }
-    let woodpecker = WoodpeckerApi::open(&s.env, &server, now).unwrap_or_else(|e| {
-        tracing::info!(
-            "overlordd: post-merge CI {key}: Woodpecker token: {}",
-            e.message()
-        );
-        None
-    });
     for ((repo, base), links) in by_base {
         let env = {
             let account = gh_account(&s.db(), key, &repo)?;
@@ -131,11 +123,17 @@ pub async fn watch_post_merge(
                 .await
                 .map_err(Error::internal)?
         };
-        let history = match env {
-            Ok(env) => main_history(exec.as_ref(), &env, &repo, &base, &server).await,
-            Err(e) => Err(e),
+        let env = match env {
+            Ok(env) => env,
+            Err(e) => {
+                tracing::info!(
+                    "overlordd: post-merge CI {key}: {repo}#{base}: {}",
+                    e.message()
+                );
+                continue;
+            }
         };
-        let history = match history {
+        let history = match main_history(exec.as_ref(), &env, &repo, &base).await {
             Ok(history) => history,
             Err(e) => {
                 tracing::info!(
@@ -149,12 +147,12 @@ pub async fn watch_post_merge(
             for red in reds_of(&history, &link.merge_sha) {
                 let told = tell_red(
                     s,
+                    exec,
                     key,
                     link,
                     &red,
                     ci_main_watches(&watched, &repo, &base),
-                    server.as_str(),
-                    woodpecker.as_ref(),
+                    &env,
                     now,
                 )
                 .await;
@@ -180,12 +178,12 @@ pub async fn watch_post_merge(
 )]
 async fn tell_red(
     s: &Swarm,
+    exec: &Arc<dyn Exec>,
     key: &str,
     link: &MergedLink,
     red: &Red<'_>,
     watched_by_ci_main: bool,
-    server: &str,
-    woodpecker: Option<&WoodpeckerApi>,
+    env: &[(String, String)],
     now: f64,
 ) -> Result<(), Error> {
     let detail = told_detail(red);
@@ -199,7 +197,7 @@ async fn tell_red(
         name: red.check.name.clone(),
         url: red.check.url.clone(),
     };
-    let step = failed_step(Some(server), woodpecker, &check).await;
+    let step = failed_step(exec.as_ref(), env, &link.repo, &check).await;
     let holder_told = link.task_open
         && tell_post_merge_red(s, &slot, link.pr, red.sha, red.on, &check, &step).await?;
     if !holder_told && !watched_by_ci_main {
@@ -245,7 +243,7 @@ async fn tell_red(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ci_main::github::{CheckState, PipelineRef};
+    use crate::ci_main::github::{CheckState, RunRef};
 
     fn check(name: &str, state: CheckState) -> Check {
         Check {
@@ -255,41 +253,41 @@ mod tests {
                 repo_id: 1,
                 number: 9,
             },
-            url: format!("https://ci/{name}"),
+            url: format!("https://github.com/o/r/actions/runs/9#{name}"),
         }
     }
 
-    fn commit(sha: &str, checks: Vec<Check>, tag_checks: Vec<Check>) -> Commit {
+    fn commit(sha: &str, checks: Vec<Check>, release_checks: Vec<Check>) -> Commit {
         Commit {
             sha: sha.to_owned(),
             subject: String::new(),
             author: String::new(),
             committed_secs: None,
             checks,
-            tag_checks,
+            release_checks,
         }
     }
 
     #[test]
-    fn a_link_answers_for_its_own_push_pipeline_and_the_tag_pipelines_of_its_commit_and_newer() {
+    fn a_link_answers_for_its_own_run_and_the_release_jobs_of_its_commit_and_newer() {
         let history = [
             commit(
                 "c3",
-                vec![check("linux-rust", CheckState::Failure)],
-                vec![check("release", CheckState::Failure)],
+                vec![check("main / rust", CheckState::Failure)],
+                vec![check("release / macos", CheckState::Failure)],
             ),
             commit(
                 "c2",
                 vec![
-                    check("linux-rust", CheckState::Error),
-                    check("linux-web", CheckState::Success),
+                    check("main / rust", CheckState::Error),
+                    check("main / web", CheckState::Success),
                 ],
                 vec![],
             ),
             commit(
                 "c1",
-                vec![check("linux-rust", CheckState::Failure)],
-                vec![check("release", CheckState::Failure)],
+                vec![check("main / rust", CheckState::Failure)],
+                vec![check("release / macos", CheckState::Failure)],
             ),
         ];
         let reds: Vec<(&str, PostMergeOn, &str)> = reds_of(&history, "c2")
@@ -299,10 +297,10 @@ mod tests {
         assert_eq!(
             reds,
             [
-                ("c2", PostMergeOn::Push, "linux-rust"),
-                ("c3", PostMergeOn::Tag, "release"),
+                ("c2", PostMergeOn::Push, "main / rust"),
+                ("c3", PostMergeOn::Tag, "release / macos"),
             ],
-            "c3's push pipeline is c3's merge's, c1's tag holds no c2"
+            "c3's run is c3's merge's, c1's release job holds no c2"
         );
         assert!(
             reds_of(&history, "c0").is_empty(),
@@ -325,14 +323,14 @@ mod tests {
     }
 
     #[test]
-    fn a_told_red_is_logged_as_its_commit_pipeline_and_check() {
-        let c = check("linux-rust", CheckState::Failure);
+    fn a_told_red_is_logged_as_its_commit_run_and_check() {
+        let c = check("main / rust", CheckState::Failure);
         let red = |on| Red {
             sha: "abc",
             on,
             check: &c,
         };
-        assert_eq!(told_detail(&red(PostMergeOn::Push)), "abc push linux-rust");
-        assert_eq!(told_detail(&red(PostMergeOn::Tag)), "abc tag linux-rust");
+        assert_eq!(told_detail(&red(PostMergeOn::Push)), "abc push main / rust");
+        assert_eq!(told_detail(&red(PostMergeOn::Tag)), "abc tag main / rust");
     }
 }

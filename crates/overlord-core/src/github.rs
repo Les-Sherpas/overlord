@@ -143,8 +143,7 @@ impl RollupItem {
     }
 }
 
-/// One check of a head's CI: its name (a Woodpecker status reads `linux-rust`, not `ci/woodpecker/pr/linux-rust`) and
-/// the page that shows why.
+/// One check of a head's CI: its name (a check run reads `rust`, not `main / rust`) and the page that shows why.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CiCheck {
     pub name: String,
@@ -152,7 +151,7 @@ pub struct CiCheck {
 }
 
 impl CiCheck {
-    /// `linux-rust (https://ci.example/repos/1/pipeline/7)`, or the name alone when it has no page.
+    /// `rust (https://github.com/o/r/actions/runs/7)`, or the name alone when it has no page.
     pub fn describe(&self) -> String {
         if self.url.is_empty() {
             self.name.clone()
@@ -182,7 +181,16 @@ impl Ci {
     }
 }
 
-const WOODPECKER_PREFIXES: [&str; 2] = ["ci/woodpecker/pr/", "ci/woodpecker/push/"];
+/// The prefixes stripped from a check's display name: the CI workflow a check run's name leads with (`main / rust`
+/// reads `rust`), and the Woodpecker ones a status read before the GitHub Actions migration (older pull requests
+/// still show them).
+const CHECK_NAME_PREFIXES: [&str; 5] = [
+    "pr / ",
+    "main / ",
+    "release / ",
+    "ci/woodpecker/pr/",
+    "ci/woodpecker/push/",
+];
 
 fn check_name(item: &RollupItem) -> String {
     let name = item
@@ -191,7 +199,7 @@ fn check_name(item: &RollupItem) -> String {
         .filter(|n| !n.is_empty())
         .or(item.context.as_deref())
         .unwrap_or("unnamed check");
-    WOODPECKER_PREFIXES
+    CHECK_NAME_PREFIXES
         .iter()
         .find_map(|p| name.strip_prefix(p))
         .unwrap_or(name)

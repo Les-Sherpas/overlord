@@ -50,9 +50,10 @@ suite; the integrator verifies once after the last edit.
    one script honouring `PUBLISHED`/`PUBLISH` guards exactly as the steps did.
 9. **Write `.github/workflows/{pr,main,release}.yml`** per spec §1; job and step bodies mirror the
    Woodpecker yamls command-for-command. Third-party `uses:` resolved to full commit SHAs at write
-   time (`GH_TOKEN="$(gh auth token -u loup-peluso)" gh api repos/<owner>/<repo>/commits/<tag>
-   --jq .sha` for actions/checkout, actions/cache, actions/setup-node, Swatinem/rust-cache), tag kept
-   in a trailing comment. Mint steps call `checked-bun.sh` with `GH_APP_ID`/`GH_APP_PEM` from
+   time — `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`, the account's token scoped to that
+   one command only (global AGENTS.md GitHub rule; never the global active account) — for
+   actions/checkout, actions/cache, actions/setup-node, Swatinem/rust-cache; tag kept in a trailing
+   comment. Mint steps call `checked-bun.sh` with `GH_APP_ID`/`GH_APP_PEM` from
    `secrets:`; token files under `.ci-tokens/` consumed by `ci-token.sh`.
    - `pr.yml`: changes → rust/oasdiff/web/leaks/macos per spec §1.1. `leaks`: gitleaks via
      `docker run` of `ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:` + its digest (from

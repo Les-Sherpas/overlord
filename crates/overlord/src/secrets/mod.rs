@@ -93,18 +93,16 @@ pub struct OverlordSecrets {
     pub slack_user_token: SecretRef,
     pub ntfy_token: SecretRef,
     pub otel_headers: SecretRef,
-    pub woodpecker_token: SecretRef,
     pub posthog_token: SecretRef,
 }
 
 impl OverlordSecrets {
     /// Every handle, in the registry's order.
-    pub const fn all(&self) -> [&SecretRef; 5] {
+    pub const fn all(&self) -> [&SecretRef; 4] {
         [
             &self.slack_user_token,
             &self.ntfy_token,
             &self.otel_headers,
-            &self.woodpecker_token,
             &self.posthog_token,
         ]
     }
@@ -119,17 +117,6 @@ pub const OVERLORD_SECRETS: OverlordSecrets = OverlordSecrets {
         consumers: &["overlordd telemetry"],
         applies: Applies::Restart,
         note: "the OTLP exporters' headers (k=v,k=v), read once at overlordd's start: restart overlordd",
-    },
-    woodpecker_token: SecretRef {
-        scope: Scope::Perso,
-        name: "WOODPECKER_TOKEN",
-        consumers: &["ci-main", "merge slots"],
-        applies: Applies::Live,
-        note: "a Woodpecker personal token (Woodpecker's user settings → CLI & API), read when main's head or a merge \
-               slot's pull request head is red: reading the failed steps' logs needs read access to the watched \
-               repository and to the slots' repositories, restarting main's pipeline once needs push. A personal \
-               token acts as its whole user on every repository that user sees, so the clean choice is a dedicated \
-               Woodpecker user (a bot account of the forge) given access to these repositories only",
     },
     posthog_token: SecretRef {
         scope: Scope::Perso,

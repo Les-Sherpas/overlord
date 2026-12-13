@@ -937,7 +937,7 @@ END;",
     &|c: &Connection| ruled_overrides_as_toml(c),
     // 81: a link's checks (docs/design/2026-12-12-task-prs): `task_link_checks` holds every check GitHub shows on a
     // link's current head, by name, with what it says (`pass|fail|pending`), since when it says it, and the failed
-    // step and its log once overlordd read them from Woodpecker; `merge.ignored-checks` applies when a verdict is read,
+    // step and its log once overlordd read them from GitHub Actions; `merge.ignored-checks` applies when a verdict is read,
     // not here. It replaces the slot's own record of its head's checks (`merge_slot.ci_head`, `ci_red`, `ci_pending`,
     // `ci_red_since`: the red ones of a live slot's current head become `fail` rows; what still ran is read again by
     // the next round) and the ticket's verdict (`subjects.pr_checks`). `task_links.merge_sha` is the commit a merged

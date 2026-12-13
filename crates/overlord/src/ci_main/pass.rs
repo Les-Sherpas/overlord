@@ -1,11 +1,10 @@
-//! The boot loop's `ci_main` pass: one read of main's history and its Woodpecker statuses a round, and what main's head
-//! calls for. A red head has its pipeline restarted once; a head green on the restart is noted flaky and opens nothing;
-//! a head still red after the restart opens a fix ticket with the failing workflows, a log excerpt, the merges since the
-//! last green pipeline and the flaky commits. With no Woodpecker token nothing can be restarted, so a red head opens its
-//! ticket at once. While an earlier fix ticket is open, the next failure is told to its session instead of a second
-//! ticket. When no ticket can be dispatched, the main session is told. A head that has no Woodpecker status twenty
-//! minutes after its push is told to the main session once ([`head_is_stale`]). Each commit is acted on once ([`State`]).
-//! A red head acted on, and a failed tag pipeline, also tell the orchestrator `[merge] CI red …`
+//! The boot loop's `ci_main` pass: one read of main's history and its Actions checks a round, and what main's head
+//! calls for. A red head has its run restarted once; a head green on the restart is noted flaky and opens nothing; a
+//! head still red after the restart opens a fix ticket with the failing checks, a log excerpt, the merges since the
+//! last green run and the flaky commits. While an earlier fix ticket is open, the next failure is told to its session
+//! instead of a second ticket. When no ticket can be dispatched, the main session is told. A head that has no check
+//! twenty minutes after its push is told to the main session once ([`head_is_stale`]). Each commit is acted on once
+//! ([`State`]). A red head acted on, and a failed release job, also tell the orchestrator `[merge] CI red …`
 //! ([`crate::merge::ci_red`]) when the watched repository has a live merge slot: a red base holds its calls.
 
 use std::path::Path;
@@ -17,13 +16,13 @@ use overlord_core::github::CiCheck;
 use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 
+use super::actions;
 use super::body::{EXCERPT_LINES, FailedJob, Failure, MAX_JOBS, Since, body, slug, title};
 use super::decide::{Decision, STALE_AFTER_SECS, decide, head_is_stale};
 use super::github::{
     Check, Commit, RELEASE_WORKFLOW, Run, Verdict, main_history, release_exists, release_tag,
 };
 use super::state::{Acted, Restarted, State};
-use super::woodpecker::{WoodpeckerApi, failed_step_log};
 use crate::daemon::boot::Pass;
 use crate::merge::ci_red::{CiRed, RedOn};
 use crate::merge::gh::gh_env;
@@ -39,8 +38,6 @@ use crate::swarm::dispatch::{Dispatch, dispatch};
 /// `ci-main.repo`: the repository (`owner/name`) whose main is watched, in the workspace that stores it; empty: no
 /// watch.
 pub const REPO_SETTING: &str = "ci-main.repo";
-/// `ci-main.woodpecker`: the Woodpecker server whose push statuses are read; empty: no watch.
-pub const WOODPECKER_SETTING: &str = "ci-main.woodpecker";
 pub const BRANCH: &str = "main";
 /// Flaky commits listed in a ticket.
 const MAX_FLAKY: usize = 5;
@@ -51,36 +48,23 @@ pub const SLUG_PREFIX: &str = "ci-main-";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CiConfig {
     pub workspace: String,
+    /// The repository (`owner/name`) whose main's checks are read.
     pub repo: String,
-    /// The Woodpecker server, no trailing slash: only its statuses count, and only it gets the token.
-    pub woodpecker: String,
 }
 
 impl CiConfig {
-    /// What workspace `key` watches (`ci-main.repo` and `ci-main.woodpecker`); `None` while either is empty.
+    /// What workspace `key` watches (`ci-main.repo`); `None` while it is empty.
     pub fn of_workspace(db: &Db, key: &str) -> Result<Option<CiConfig>, Error> {
         let repo = stored_text(db, key, REPO_SETTING, "")?;
         let repo = repo.trim();
-        let Some(woodpecker) = woodpecker_server(db, key)? else {
-            return Ok(None);
-        };
         if repo.is_empty() {
             return Ok(None);
         }
         Ok(Some(CiConfig {
             workspace: key.to_owned(),
             repo: repo.to_owned(),
-            woodpecker,
         }))
     }
-}
-
-/// Workspace `key`'s Woodpecker server (`ci-main.woodpecker`), no trailing slash: the only host the token is sent to;
-/// `None` while it is empty.
-pub fn woodpecker_server(db: &Db, key: &str) -> Result<Option<String>, Error> {
-    let server = stored_text(db, key, WOODPECKER_SETTING, "")?;
-    let server = server.trim().trim_end_matches('/');
-    Ok((!server.is_empty()).then(|| server.to_owned()))
 }
 
 /// Refuses a `ci-main.repo` that is not `owner/name`.
@@ -99,11 +83,6 @@ pub fn check_repo(text: &str) -> Result<(), Error> {
     )))
 }
 
-/// Refuses a `ci-main.woodpecker` that is not an `http(s)` server address.
-pub fn check_woodpecker(text: &str) -> Result<(), Error> {
-    crate::vigie::config::normalize_url(text).map(|_| ())
-}
-
 /// A fix ticket to dispatch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CiTicket {
@@ -120,10 +99,6 @@ pub trait CiHost: Send + Sync + std::fmt::Debug {
     fn dispatch<'a>(&'a self, key: &'a str, ticket: &'a CiTicket) -> BoxFuture<'a, ()>;
 }
 
-/// The Woodpecker API, opened only once main's head is red (the token is a secret read at each use); `None` when the
-/// secret `WOODPECKER_TOKEN` is not set. The real one is [`CiMainPass`]'s.
-pub type OpenWoodpecker<'a> = &'a (dyn Fn() -> Result<Option<WoodpeckerApi>, Error> + Send + Sync);
-
 /// What one pass reads and acts through.
 #[derive(Clone, Copy)]
 pub struct CiDeps<'a> {
@@ -133,14 +108,13 @@ pub struct CiDeps<'a> {
     pub exec: &'a dyn Exec,
     /// `GH_TOKEN` of the repository's account, empty for the host's.
     pub gh_env: &'a [(String, String)],
-    pub woodpecker: OpenWoodpecker<'a>,
     pub config: &'a CiConfig,
     pub state_file: &'a Path,
-    /// Epoch seconds now: how old main's head is when no pipeline reported on it.
+    /// Epoch seconds now: how old main's head is when no check reported on it.
     pub now: f64,
 }
 
-// By hand: `gh_env` holds the account's token, and `woodpecker` is a function.
+// By hand: `gh_env` holds the account's token.
 impl std::fmt::Debug for CiDeps<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CiDeps")
@@ -155,16 +129,16 @@ impl std::fmt::Debug for CiDeps<'_> {
 pub enum CiOutcome {
     Idle,
     Green,
-    /// The head was green on pipeline `n`, the restart of its red one.
+    /// The head was green on the run `id`'s restart of its red one.
     Flaky(u64),
-    /// Red pipeline `n` was restarted.
+    /// The red run `id` was restarted.
     Restarted(u64),
     Ticket(String),
     /// The head failed while ticket `slug` was open: its session was told.
     Appended(String),
     /// No ticket could be dispatched: the main session was told.
     MainTold,
-    /// Main's head `sha` has had no Woodpecker status for [`STALE_AFTER_SECS`]: the main session was told.
+    /// Main's head `sha` has had no check for [`STALE_AFTER_SECS`]: the main session was told.
     Stale(String),
     /// Main's head failed only in the release workflow, and the release `tag` it cuts already exists: no ticket.
     ReleaseCut(String),
@@ -198,19 +172,20 @@ fn open_ticket(db: &Db, workspace: &str) -> Result<Option<OpenTicket>, Error> {
         .optional()?)
 }
 
-/// What the ticket says about the red head `failed` (`history`'s first commit): its failing workflows with their log
+/// What the ticket says about the red head `failed` (`history`'s first commit): its failing checks with their log
 /// ends, the merges since the newest older green commit in `history`, and the commits `state` noted flaky.
-async fn collect(
-    deps: &CiDeps<'_>,
-    woodpecker: Option<&WoodpeckerApi>,
-    history: &[Commit],
-    failed: &Run,
-    state: &State,
-) -> Failure {
+async fn collect(deps: &CiDeps<'_>, history: &[Commit], failed: &Run, state: &State) -> Failure {
     let mut jobs = Vec::new();
     for check in failed.red_checks().take(MAX_JOBS) {
-        let (step, log) =
-            failed_step_log(woodpecker, &check.name, check.pipeline, EXCERPT_LINES).await;
+        let (step, log) = actions::failed_job_log(
+            deps.exec,
+            deps.gh_env,
+            &deps.config.repo,
+            check.run.run_id,
+            &check.name,
+            EXCERPT_LINES,
+        )
+        .await;
         jobs.push(FailedJob {
             name: check.name.clone(),
             url: check.url.clone(),
@@ -219,7 +194,7 @@ async fn collect(
         });
     }
     let green = history.iter().enumerate().skip(1).find_map(|(at, commit)| {
-        Run::of(commit, &deps.config.woodpecker)
+        Run::of(commit, &deps.config.repo)
             .filter(|run| run.verdict == Verdict::Green)
             .map(|run| (at, run))
     });
@@ -239,19 +214,18 @@ async fn collect(
     }
 }
 
-/// A red head, after its restart or with no way to restart it: a ticket, or the open ticket's session told, or the
-/// main session told that no ticket could start. Noted in `state` only once one of the three was done, so a failure
-/// nobody heard of is tried again.
+/// A red head, after its restart or when its check links no run to restart: a ticket, or the open ticket's session
+/// told, or the main session told that no ticket could start. Noted in `state` only once one of the three was done,
+/// so a failure nobody heard of is tried again.
 async fn act_on_failure(
     deps: &CiDeps<'_>,
-    woodpecker: Option<&WoodpeckerApi>,
     history: &[Commit],
     failed: &Run,
     state: &mut State,
 ) -> Result<CiOutcome, Error> {
     let key = deps.config.workspace.as_str();
-    let pipeline = failed.pipeline.number;
-    let failure = collect(deps, woodpecker, history, failed, state).await;
+    let run_id = failed.run_id;
+    let failure = collect(deps, history, failed, state).await;
     let open = open_ticket(&lock(deps.db), key)?;
     if let Some(open) = open {
         let text = format!(
@@ -269,7 +243,7 @@ async fn act_on_failure(
             };
             if let Err(e) = tell(deps.notify, session, &notice).await {
                 tracing::warn!(
-                    "overlordd: ci-main: {session} not told of pipeline {}: {}",
+                    "overlordd: ci-main: {session} not told of run {}: {}",
                     failed.url,
                     e.message()
                 );
@@ -277,7 +251,7 @@ async fn act_on_failure(
         }
         state.set_acted(
             &failed.sha,
-            pipeline,
+            run_id,
             Acted::Appended {
                 slug: open.slug.clone(),
             },
@@ -294,7 +268,7 @@ async fn act_on_failure(
         Ok(()) => {
             state.set_acted(
                 &failed.sha,
-                pipeline,
+                run_id,
                 Acted::Ticket {
                     slug: ticket.slug.clone(),
                 },
@@ -318,19 +292,18 @@ async fn act_on_failure(
         body: &text,
     };
     tell_main(deps.notify, deps.db, key, &notice).await?;
-    state.set_acted(&failed.sha, pipeline, Acted::MainTold { why });
+    state.set_acted(&failed.sha, run_id, Acted::MainTold { why });
     Ok(CiOutcome::MainTold)
 }
 
-/// [`act_on_failure`], then the orchestrator told of each red workflow of `failed` ([`tell_orchestrator_red`]).
+/// [`act_on_failure`], then the orchestrator told of each red check of `failed` ([`tell_orchestrator_red`]).
 async fn act_and_tell(
     deps: &CiDeps<'_>,
-    woodpecker: Option<&WoodpeckerApi>,
     history: &[Commit],
     failed: &Run,
     state: &mut State,
 ) -> Result<CiOutcome, Error> {
-    let outcome = act_on_failure(deps, woodpecker, history, failed, state).await?;
+    let outcome = act_on_failure(deps, history, failed, state).await?;
     let what = match &outcome {
         CiOutcome::Ticket(slug) => format!("overlord opened the fix ticket `{slug}`"),
         CiOutcome::Appended(slug) => format!("overlord told its open fix ticket `{slug}`"),
@@ -346,7 +319,7 @@ async fn act_and_tell(
     };
     let repo = &deps.config.repo;
     let prose = format!(
-        "{repo}#{BRANCH}'s push pipeline is red on {} ({}): {what}. A red base holds its calls: call nothing on \
+        "{repo}#{BRANCH}'s CI is red on {} ({}): {what}. A red base holds its calls: call nothing on \
          {repo}#{BRANCH} but the fix's own slot until a later run on it is green. This is said once for this commit.",
         crate::sha::short(&failed.sha),
         failed.url
@@ -411,15 +384,16 @@ async fn tell_orchestrator_red(
     }
 }
 
-/// A tag pipeline (the release build and the tap) that failed on one of main's commits is told to the main session
-/// once: it posts its status on the tagged commit, never on main's head, and nothing else watches it.
-async fn tell_failed_tag_pipelines(
+/// A release job (`release / macos`, `release / deb`, `release / apt`, `release / tap`) that failed on one of main's
+/// commits is told to the main session once: it runs on the commit the release was merged or tagged on, never on
+/// main's newer head, and nothing else watches it.
+async fn tell_failed_release_jobs(
     deps: &CiDeps<'_>,
     history: &[Commit],
     state: &mut State,
 ) -> Result<(), Error> {
     for commit in history {
-        let failed: Vec<_> = commit.failed_tag_checks().collect();
+        let failed: Vec<_> = commit.failed_release_checks().collect();
         if failed.is_empty() || state.tag_failure_told(&commit.sha) {
             continue;
         }
@@ -429,13 +403,12 @@ async fn tell_failed_tag_pipelines(
             .collect::<Vec<_>>()
             .join("\n");
         let text = format!(
-            "A Woodpecker tag pipeline failed on {} ({}), the commit a release was tagged on:\n{list}\n\
-             Its release is missing what that workflow builds or ships. Read the failed step's log on {}; once the \
-             cause is fixed, Run pipeline on {} with the variable `TAG=vX.Y.Z` rebuilds it. This is said once for \
-             this commit.",
+            "A release job failed on {} ({}), the commit a release was merged or tagged on:\n{list}\n\
+             Its release is missing what that job builds or ships. Read the failed job's log on {}; once the \
+             cause is fixed, run the `release` workflow by hand (`workflow_dispatch`) with `tag=vX.Y.Z` to rebuild \
+             it. This is said once for this commit.",
             crate::sha::short(&commit.sha),
             crate::watch429::ticket::plain(&commit.subject),
-            deps.config.woodpecker,
             deps.config.repo,
         );
         let notice = Notice {
@@ -446,8 +419,8 @@ async fn tell_failed_tag_pipelines(
         };
         tell_main(deps.notify, deps.db, &deps.config.workspace, &notice).await?;
         let prose = format!(
-            "A tag pipeline (a release build) of {} failed on {}: overlord told the main session, which has it \
-             rebuilt. It holds no call. This is said once for this commit.",
+            "A release job of {} failed on {}: overlord told the main session, which has it rebuilt. It holds no \
+             call. This is said once for this commit.",
             deps.config.repo,
             crate::sha::short(&commit.sha),
         );
@@ -458,8 +431,8 @@ async fn tell_failed_tag_pipelines(
     Ok(())
 }
 
-/// The release tag main's red `head` cut, when its only red workflow is [`RELEASE_WORKFLOW`] on a release commit and
-/// that GitHub Release already exists: the release was cut before the pipeline ran (by hand, while the Mac's CI was
+/// The release tag main's red `head` cut, when its only red check is [`RELEASE_WORKFLOW`] on a release commit and
+/// that GitHub Release already exists: the release was cut before the workflow ran (by hand, while Actions was
 /// down), so the release step's duplicate-tag failure is no defect of main.
 async fn already_cut_release(
     deps: &CiDeps<'_>,
@@ -499,19 +472,16 @@ pub async fn ci_main(deps: &CiDeps<'_>) -> Result<CiOutcome, Error> {
     {
         let minutes = STALE_AFTER_SECS / 60;
         let text = format!(
-            "Main's head {} ({}) was pushed over {minutes} minutes ago and Woodpecker ({}) has posted no \
-             `ci/woodpecker/push/*` status on it: no pipeline ran for it, so nothing watches main until the next push. \
-             Look at the push webhook's recent deliveries on {} and at the Woodpecker server; a pipeline can be \
-             started again from {}/repos/<id>. This is said once for this commit.",
+            "Main's head {} ({}) was pushed over {minutes} minutes ago and GitHub Actions has posted no check on \
+             it: no run ran for it, so nothing watches main until the next push. Look at the repository's Actions \
+             runs and its workflow enablement; a run can be started again from the Actions tab. This is said once \
+             for this commit.",
             crate::sha::short(&commit.sha),
             crate::watch429::ticket::plain(&commit.subject),
-            deps.config.woodpecker,
-            deps.config.repo,
-            deps.config.woodpecker,
         );
         let notice = Notice {
             tag: "ci-main",
-            subject: "main's head has no Woodpecker status",
+            subject: "main's head has no check",
             from: OVERLORD,
             body: &text,
         };
@@ -520,7 +490,7 @@ pub async fn ci_main(deps: &CiDeps<'_>) -> Result<CiOutcome, Error> {
         state.save(deps.state_file)?;
         return Ok(CiOutcome::Stale(commit.sha.clone()));
     }
-    tell_failed_tag_pipelines(deps, &history, &mut state).await?;
+    tell_failed_release_jobs(deps, &history, &mut state).await?;
     if let (Some(commit), Some(run)) = (history.first(), head.as_ref())
         && let Some(tag) = already_cut_release(deps, commit, run, &state).await?
     {
@@ -529,11 +499,7 @@ pub async fn ci_main(deps: &CiDeps<'_>) -> Result<CiOutcome, Error> {
             crate::sha::short(&run.sha),
             run.url
         );
-        state.set_acted(
-            &run.sha,
-            run.pipeline.number,
-            Acted::ReleaseCut { tag: tag.clone() },
-        );
+        state.set_acted(&run.sha, run.run_id, Acted::ReleaseCut { tag: tag.clone() });
         state.save(deps.state_file)?;
         return Ok(CiOutcome::ReleaseCut(tag));
     }
@@ -546,32 +512,31 @@ pub async fn ci_main(deps: &CiDeps<'_>) -> Result<CiOutcome, Error> {
                 crate::sha::short(&run.sha),
                 run.url
             );
-            state.set_acted(&run.sha, run.pipeline.number, Acted::Flaky);
-            CiOutcome::Flaky(run.pipeline.number)
+            state.set_acted(&run.sha, run.run_id, Acted::Flaky);
+            CiOutcome::Flaky(run.run_id)
         }
-        Decision::Restart(run) => match (deps.woodpecker)()? {
-            Some(api) => {
-                let new = api.restart(run.pipeline).await?;
-                tracing::info!(
-                    "overlordd: ci-main: {} is red ({}): restarted once as pipeline {new}",
-                    crate::sha::short(&run.sha),
-                    run.url
-                );
-                state.set_restarted(
-                    &run.sha,
-                    Restarted {
-                        pipeline: run.pipeline.number,
-                        url: run.url.clone(),
-                        failed: run.red_checks().map(|c| c.name.clone()).collect(),
-                    },
-                );
-                CiOutcome::Restarted(run.pipeline.number)
-            }
-            None => act_and_tell(deps, None, &history, &run, &mut state).await?,
-        },
-        Decision::Fail(run) => {
-            let woodpecker = (deps.woodpecker)()?;
-            act_and_tell(deps, woodpecker.as_ref(), &history, &run, &mut state).await?
+        Decision::Restart(run) if run.run_id != 0 => {
+            actions::restart(deps.exec, deps.gh_env, &deps.config.repo, run.run_id).await?;
+            tracing::info!(
+                "overlordd: ci-main: {} is red ({}): restarted once (run {})",
+                crate::sha::short(&run.sha),
+                run.url,
+                run.run_id
+            );
+            state.set_restarted(
+                &run.sha,
+                Restarted {
+                    run_id: run.run_id,
+                    attempt: run.attempt,
+                    url: run.url.clone(),
+                    failed: run.red_checks().map(|c| c.name.clone()).collect(),
+                },
+            );
+            CiOutcome::Restarted(run.run_id)
+        }
+        // A head whose red checks link no run cannot be restarted.
+        Decision::Restart(run) | Decision::Fail(run) => {
+            act_and_tell(deps, &history, &run, &mut state).await?
         }
     };
     state.save(deps.state_file)?;
@@ -635,14 +600,12 @@ impl CiMainPass {
             swarm: s,
             exec: Arc::clone(&self.exec),
         };
-        let woodpecker = || WoodpeckerApi::open(&s.env, &config.woodpecker, s.now());
         ci_main(&CiDeps {
             db: &s.db,
             notify: s.notify.as_ref(),
             host: &host,
             exec: self.exec.as_ref(),
             gh_env: &gh_env,
-            woodpecker: &woodpecker,
             config,
             state_file: &state_file,
             now: s.now(),

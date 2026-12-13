@@ -12,19 +12,22 @@
 //! the slot. A restart repeats none, a re-run red again on the same head is not told again, a notice nobody took is
 //! sent next round to that recipient alone, and a new head starts over.
 //!
-//! The notices carry the check's failed step and its log around the first line that says it failed (else its end),
-//! read by overlordd from Woodpecker (`ci-main.woodpecker`, the perso secret `WOODPECKER_TOKEN`) when the check's link is
-//! a pipeline of that server, so no session holds the token. The orchestrator's ends with its facts as JSON ([`CiRed`],
-//! `"notice": "ci-red"`, `"version"` [`NOTICE_VERSION`]), the same fields the header line spells.
+//! The notices carry the check's failed job step and its log around the first line that says it failed (else its
+//! end), read by overlordd from GitHub Actions through `gh` as the repository's `gh` account. The orchestrator's ends
+//! with its facts as JSON ([`CiRed`], `"notice": "ci-red"`, `"version"` [`NOTICE_VERSION`]), the same fields the
+//! header line spells.
 
 use overlord_core::Error;
+use overlord_core::exec::Exec;
 use overlord_core::github::CiCheck;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
+use super::gh::gh_env;
+use super::policy::gh_account;
 use super::slots::{Slot, event, event_logged, tell_orchestrator_on};
-use crate::ci_main::github::PipelineRef;
-use crate::ci_main::pass::woodpecker_server;
-use crate::ci_main::woodpecker::{WoodpeckerApi, failed_step_log};
+use crate::ci_main::actions;
+use crate::ci_main::github::RunRef;
 use crate::sha::{is_sha40, short};
 use crate::swarm::Swarm;
 
@@ -138,22 +141,18 @@ impl FailedStep {
     }
 }
 
-/// `check`'s failed step and at most [`LOG_LINES`] lines of its log around its cause, read from `woodpecker` when the
-/// check's link is a pipeline of `server`; else why it was not read.
+/// `check`'s failed step and at most [`LOG_LINES`] lines of its log around its cause, read from GitHub Actions when
+/// the check's link is a run of `repo` (`owner/name`); else why it was not read.
 pub async fn failed_step(
-    server: Option<&str>,
-    woodpecker: Option<&WoodpeckerApi>,
+    exec: &dyn Exec,
+    env: &[(String, String)],
+    repo: &str,
     check: &CiCheck,
 ) -> FailedStep {
-    let Some(server) = server else {
-        return FailedStep::Unread(
-            "no Woodpecker server is set (`ci-main.woodpecker`).".to_owned(),
-        );
+    let Some(run) = RunRef::parse(&check.url) else {
+        return FailedStep::Unread("its check links no Actions run.".to_owned());
     };
-    let Some(pipeline) = PipelineRef::parse(&check.url, server) else {
-        return FailedStep::Unread(format!("its link is no pipeline of {server}."));
-    };
-    match failed_step_log(woodpecker, &check.name, pipeline, LOG_LINES).await {
+    match actions::failed_job_log(exec, env, repo, run.run_id, &check.name, LOG_LINES).await {
         (Some(step), log) => FailedStep::Read {
             step: format!("{}/{step}", check.name),
             log,
@@ -167,6 +166,7 @@ pub async fn failed_step(
 /// check): [`TOLD`] and [`HOLDER_TOLD`]. A head that is no full sha, or a slot with no pull request, tells nothing.
 pub async fn tell_red_checks(
     s: &Swarm,
+    exec: &Arc<dyn Exec>,
     t: &Slot,
     head: &str,
     red: &[CiCheck],
@@ -193,17 +193,12 @@ pub async fn tell_red_checks(
     if untold.is_empty() {
         return Ok(());
     }
-    let server = woodpecker_server(&s.db(), key)?;
-    let woodpecker = match server.as_deref() {
-        Some(server) => WoodpeckerApi::open(&s.env, server, now).unwrap_or_else(|e| {
-            tracing::info!(
-                "overlordd: slots {key}: {}: Woodpecker token: {}",
-                t.label(),
-                e.message()
-            );
-            None
-        }),
-        None => None,
+    let env = {
+        let account = gh_account(&s.db(), key, &t.repo)?;
+        let reader = Arc::clone(exec);
+        tokio::task::spawn_blocking(move || gh_env(reader.as_ref(), account.as_deref()))
+            .await
+            .map_err(Error::internal)??
     };
     let holder = if t.session.is_empty() {
         String::new()
@@ -211,7 +206,7 @@ pub async fn tell_red_checks(
         format!(", held by {}", t.session)
     };
     for (check, tell_orchestrator, tell_holder) in untold {
-        let step = failed_step(server.as_deref(), woodpecker.as_ref(), check).await;
+        let step = failed_step(exec.as_ref(), &env, &t.repo, check).await;
         if let FailedStep::Read { step, log } = &step {
             let db = s.db();
             if let Some(link) = crate::store::task_links::link_of_slot(&db, key, t.slot_no)? {
@@ -312,15 +307,11 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
-    use overlord_core::Env;
-    use overlord_core::http::{HttpClient, HttpRoute};
-    use overlord_testkit::json_reply;
+    use overlord_core::exec::{FakeExec, Ran};
     use serde_json::json;
 
     const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const SERVER: &str = "https://ci.example";
+    const REPO: &str = "o/r";
 
     fn check(name: &str, url: &str) -> CiCheck {
         CiCheck {
@@ -380,39 +371,25 @@ mod tests {
         assert_eq!(red.subject(), format!("CI red o/r tag {HEAD}: build"));
     }
 
-    /// Woodpecker as the step read asks it: pipeline 9's `linux-rust` failed at `test` (step 42), whose log has
+    /// GitHub Actions as the step read asks it: the run 9's `rust` job failed at its `test` step, whose log has
     /// thirty lines.
-    fn woodpecker() -> WoodpeckerApi {
-        let env = Env::empty().with_http_route(
-            SERVER,
-            HttpRoute::from_fn(|request| {
-                let body = match request.uri().path() {
-                    "/api/repos/1/pipelines/9" => json!({"number": 9, "workflows": [
-                        {"name": "linux-rust", "state": "failure", "children": [
-                            {"id": 41, "name": "clone", "state": "success"},
-                            {"id": 42, "name": "test", "state": "failure"}]}]}),
-                    "/api/repos/1/logs/9/42" => json!(
-                        (1..=30)
-                            .map(
-                                |n| json!({"data": STANDARD.encode(format!("line {n}")), "type": 1})
-                            )
-                            .collect::<Vec<_>>()
-                    ),
-                    _ => return json_reply(404, &[], b"{}".to_vec()),
-                };
-                json_reply(200, &[], body.to_string().into_bytes())
-            }),
-        );
-        WoodpeckerApi {
-            http: HttpClient::new(&env).unwrap(),
-            server: SERVER.to_owned(),
-            token: "t".to_owned(),
-        }
+    fn actions() -> FakeExec {
+        let jobs = json!({"total_count": 1, "jobs": [
+            {"id": 77, "name": "rust", "conclusion": "FAILURE",
+             "steps": [{"name": "test", "conclusion": "failure"}]}]});
+        let log = (1..=30)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        FakeExec::new()
+            .on("actions/runs/9/jobs", Ran::ok(jobs.to_string()))
+            .on("actions/jobs/77/logs", Ran::ok(log))
     }
 
     #[tokio::test]
     async fn the_failed_step_names_its_step_and_keeps_the_end_of_a_log_that_says_no_failure() {
-        let api = woodpecker();
+        let exec = actions();
+        let env: Vec<(String, String)> = Vec::new();
         let text = failed_step(
             Some(SERVER),
             Some(&api),
@@ -427,37 +404,49 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "Failed step `linux-rust/test`, where its log says it failed:\n```\n{lines}\n```"
+                "Failed step `main / rust/test`, where its log says it failed:\n```\n{lines}\n```"
             )
         );
     }
 
     #[tokio::test]
     async fn the_failed_step_says_why_it_was_not_read() {
-        let api = woodpecker();
-        let rust = check("linux-rust", "https://ci.example/repos/1/pipeline/9/2");
-        assert_eq!(
-            failed_step(None, Some(&api), &rust).await.text(),
-            "Its log was not read: no Woodpecker server is set (`ci-main.woodpecker`)."
-        );
+        let exec = actions();
+        let env: Vec<(String, String)> = Vec::new();
         assert_eq!(
             failed_step(
-                Some(SERVER),
-                Some(&api),
-                &check("build", "https://github.com/o/r/actions/runs/1")
+                &exec,
+                &env,
+                REPO,
+                &check("build", "https://ci.example/repos/1/pipeline/9/2")
             )
             .await
             .text(),
-            "Its log was not read: its link is no pipeline of https://ci.example.",
-            "the token never goes to another host"
+            "Its log was not read: its check links no Actions run.",
+            "a legacy status's page is no run of ours"
         );
+        assert_eq!(
+            failed_step(
+                &missing,
+                &env,
+                REPO,
+                &check("main / rust", "https://github.com/o/r/actions/runs/9")
+            )
+            .await
+            .text(),
+            "Its log was not read: (log unavailable: the run lists no failed job for this check)"
+        );
+        let broken = FakeExec::new().on("actions/runs/9/jobs", Ran::code(1).with_err("HTTP 502"));
         assert!(
-            failed_step(Some(SERVER), None, &rust)
-                .await
-                .text()
-                .starts_with(
-                    "Its log was not read: (log unavailable: overlordd has no Woodpecker token."
-                )
+            failed_step(
+                &broken,
+                &env,
+                REPO,
+                &check("main / rust", "https://github.com/o/r/actions/runs/9")
+            )
+            .await
+            .text()
+            .starts_with("Its log was not read: (log unavailable: gh api repos/o/r/actions/runs/9/jobs: HTTP 502")
         );
     }
 }

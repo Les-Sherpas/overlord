@@ -22,7 +22,7 @@ pub struct FailedCheck {
     pub name: String,
     /// Its page; empty when it has none.
     pub url: String,
-    /// Its failed step, `linux-rust/test`, once overlordd read it from Woodpecker.
+    /// Its failed step, `main / rust/test`, once overlordd read it from GitHub Actions.
     #[schema(required = true)]
     pub step: Option<String>,
     /// That step's log around its cause.

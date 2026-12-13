@@ -1,5 +1,5 @@
 //! What main's head means. Only the head counts: an older failure is superseded by the merge after it, and the head's
-//! newest pipeline is the verdict on what main is now.
+//! newest run is the verdict on what main is now.
 
 use super::github::{Commit, Run, Verdict};
 use super::state::State;
@@ -8,27 +8,33 @@ use crate::secrets::store::whole_seconds;
 /// What the pass does about main's head.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
-    /// Nothing to do: no pipeline reported yet, one still running, a restart not reported yet, or already acted on.
+    /// Nothing to do: no check reported yet, one still running, a restart not reported yet, or already acted on.
     Idle,
-    /// Green on its first pipeline, or green on a restart already recorded.
+    /// Green on its first run, or green on a restart already recorded.
     Green,
     /// Red, restarted, green on the restart, not yet recorded: no ticket, noted flaky.
     Flaky(Run),
-    /// Red on its first pipeline: restart it once before calling it red (with no Woodpecker token to restart it with,
-    /// the pass treats it as [`Decision::Fail`]).
+    /// Red on its first run: restart it once before calling it red (with no run id to restart, the pass treats it as
+    /// [`Decision::Fail`]).
     Restart(Run),
     /// Red after the restart: a ticket.
     Fail(Run),
 }
 
-/// The decision for main's head run (`None`: no Woodpecker pipeline reported on it yet).
+/// The decision for main's head run (`None`: no gate check reported on it yet).
 pub fn decide(head: Option<&Run>, state: &State) -> Decision {
     let Some(run) = head else {
         return Decision::Idle;
     };
     let restarted = state.restarted(&run.sha);
     let acted = state.acted(&run.sha).is_some();
-    let after_restart = restarted.is_some_and(|r| run.pipeline.number > r.pipeline);
+    // The restart's verdict: a rerun keeps the run id and posts a higher attempt, so a higher attempt is the restart's.
+    // Attempts GitHub's links do not name (both 0) leave only the verdict to go by: a rerun resets its failed jobs to
+    // pending first, so a red verdict on the same run id is the restart's own.
+    let after_restart = restarted.is_some_and(|r| {
+        (run.attempt > 0 && r.attempt > 0 && run.attempt > r.attempt)
+            || (run.attempt == 0 || r.attempt == 0) && run.run_id == r.run_id && run.run_id != 0
+    });
     match run.verdict {
         Verdict::Green if after_restart && !acted => Decision::Flaky(run.clone()),
         Verdict::Green => Decision::Green,
@@ -39,14 +45,13 @@ pub fn decide(head: Option<&Run>, state: &State) -> Decision {
     }
 }
 
-/// Seconds after a push that Woodpecker has to post its first status on it. A pipeline takes about six minutes
-/// (rust 259 s, web 135 s on an idle agent) and its statuses are posted as soon as the pipeline is created, queued
-/// behind other repositories' runs or not, so a head with none after fifteen minutes has no pipeline: the webhook was
-/// missed or the server is down.
+/// Seconds after a push that GitHub Actions has to post its first check on it. A run takes minutes to finish and its
+/// check runs exist as soon as it starts, so a head with none after fifteen minutes has no run: the push event was
+/// lost or Actions is off.
 pub const STALE_AFTER_SECS: i64 = 15 * 60;
 
-/// Whether main's head has gone [`STALE_AFTER_SECS`] with no Woodpecker status, and the main session was not told yet.
-/// `head_run` is what its statuses say, `now` epoch seconds. A head whose commit date is unknown is never stale.
+/// Whether main's head has gone [`STALE_AFTER_SECS`] with no check at all, and the main session was not told yet.
+/// `head_run` is what its checks say, `now` epoch seconds. A head whose commit date is unknown is never stale.
 pub fn head_is_stale(head: &Commit, head_run: Option<&Run>, state: &State, now: f64) -> bool {
     head_run.is_none()
         && !state.stale_told(&head.sha)
@@ -57,52 +62,50 @@ pub fn head_is_stale(head: &Commit, head_run: Option<&Run>, state: &State, now: 
 
 #[cfg(test)]
 mod tests {
-    use super::super::github::{Check, CheckState, PipelineRef};
+    use super::super::github::{Check, CheckState, RunRef};
     use super::super::state::{Acted, Restarted};
     use super::*;
 
-    fn run(pipeline: u64, verdict: Verdict) -> Run {
+    fn run(run_id: u64, attempt: u64, verdict: Verdict) -> Run {
         let state = match verdict {
             Verdict::Running => CheckState::Pending,
             Verdict::Green => CheckState::Success,
             Verdict::Red => CheckState::Failure,
         };
-        let pipeline = PipelineRef {
-            repo_id: 3,
-            number: pipeline,
-        };
         Run {
             sha: "a".repeat(40),
-            pipeline,
-            url: pipeline.url("https://ci.example"),
+            run_id,
+            attempt,
+            url: format!("https://github.com/o/r/actions/runs/{run_id}"),
             verdict,
             checks: vec![Check {
-                name: "linux-rust".to_owned(),
+                name: "main / rust".to_owned(),
                 state,
-                pipeline,
-                url: format!("{}/1", pipeline.url("https://ci.example")),
+                run: RunRef { run_id, attempt },
+                url: format!("https://github.com/o/r/actions/runs/{run_id}/attempts/{attempt}"),
             }],
         }
     }
 
-    fn restarted_at(pipeline: u64) -> State {
+    fn restarted_at(run_id: u64, attempt: u64) -> State {
         let mut state = State::default();
         state.set_restarted(
             &"a".repeat(40),
             Restarted {
-                pipeline,
+                run_id,
+                attempt,
                 url: String::new(),
-                failed: vec!["linux-rust".to_owned()],
+                failed: vec!["main / rust".to_owned()],
             },
         );
         state
     }
 
     #[test]
-    fn no_pipeline_on_the_head_or_one_still_running_waits() {
+    fn no_check_on_the_head_or_one_still_running_waits() {
         assert_eq!(decide(None, &State::default()), Decision::Idle);
         assert_eq!(
-            decide(Some(&run(9, Verdict::Running)), &State::default()),
+            decide(Some(&run(9, 1, Verdict::Running)), &State::default()),
             Decision::Idle
         );
     }
@@ -110,50 +113,73 @@ mod tests {
     #[test]
     fn green_is_green() {
         assert_eq!(
-            decide(Some(&run(9, Verdict::Green)), &State::default()),
+            decide(Some(&run(9, 1, Verdict::Green)), &State::default()),
             Decision::Green
         );
     }
 
     #[test]
     fn a_red_head_is_restarted_once_before_it_is_called_red() {
-        let red = run(9, Verdict::Red);
+        let red = run(9, 1, Verdict::Red);
         assert_eq!(
             decide(Some(&red), &State::default()),
             Decision::Restart(red.clone())
         );
         assert_eq!(
-            decide(Some(&red), &restarted_at(9)),
+            decide(Some(&red), &restarted_at(9, 1)),
             Decision::Idle,
-            "the restart's pipeline has not reported yet"
+            "the restart has not reported yet"
         );
-        let again = run(10, Verdict::Red);
+        let again = run(9, 2, Verdict::Red);
         assert_eq!(
-            decide(Some(&again), &restarted_at(9)),
+            decide(Some(&again), &restarted_at(9, 1)),
             Decision::Fail(again)
+        );
+        let moved = run(10, 1, Verdict::Red);
+        assert_eq!(
+            decide(Some(&moved), &restarted_at(9, 1)),
+            Decision::Idle,
+            "a different run is a new push, not the restart's verdict"
+        );
+    }
+
+    #[test]
+    fn without_named_attempts_the_same_run_s_verdict_is_the_restart_s() {
+        let red = run(9, 0, Verdict::Red);
+        assert_eq!(
+            decide(Some(&red), &restarted_at(9, 0)),
+            Decision::Fail(red.clone())
+        );
+        let green = run(9, 0, Verdict::Green);
+        assert_eq!(
+            decide(Some(&green), &restarted_at(9, 0)),
+            Decision::Flaky(green.clone())
         );
     }
 
     #[test]
     fn green_on_the_restart_is_flaky_once() {
-        let green = run(10, Verdict::Green);
-        let mut state = restarted_at(9);
+        let green = run(9, 2, Verdict::Green);
+        let mut state = restarted_at(9, 1);
         assert_eq!(decide(Some(&green), &state), Decision::Flaky(green.clone()));
-        state.set_acted(&green.sha, 10, Acted::Flaky);
+        state.set_acted(&green.sha, 9, Acted::Flaky);
         assert_eq!(decide(Some(&green), &state), Decision::Green);
     }
 
     #[test]
     fn a_failure_already_acted_on_is_left_alone() {
-        let mut state = restarted_at(9);
+        let mut state = restarted_at(9, 1);
         state.set_acted(
             &"a".repeat(40),
-            10,
+            9,
             Acted::Ticket {
                 slug: "ci-main-aaaaaaa".to_owned(),
             },
         );
-        assert_eq!(decide(Some(&run(10, Verdict::Red)), &state), Decision::Idle);
+        assert_eq!(
+            decide(Some(&run(9, 2, Verdict::Red)), &state),
+            Decision::Idle
+        );
     }
 
     fn head(committed_secs: Option<i64>) -> Commit {
@@ -163,12 +189,12 @@ mod tests {
             author: String::new(),
             committed_secs,
             checks: Vec::new(),
-            tag_checks: Vec::new(),
+            release_checks: Vec::new(),
         }
     }
 
     #[test]
-    fn a_head_with_no_status_is_stale_only_after_twenty_minutes() {
+    fn a_head_with_no_check_is_stale_only_after_fifteen_minutes() {
         let state = State::default();
         let pushed = 1_000_000;
         assert_eq!(
@@ -181,8 +207,8 @@ mod tests {
     }
 
     #[test]
-    fn a_head_with_any_status_is_never_stale_even_pending_for_hours() {
-        let pending = run(9, Verdict::Running);
+    fn a_head_with_any_check_is_never_stale_even_pending_for_hours() {
+        let pending = run(9, 1, Verdict::Running);
         assert!(!head_is_stale(
             &head(Some(0)),
             Some(&pending),

@@ -1972,8 +1972,8 @@ async fn a_failed_adopt_never_writes_the_new_pull_requests_checks_onto_the_old_l
                 "number": 7, "url": PR, "state": "OPEN", "headRefOid": "4b3097f0", "headRefName": "feat/s",
                 "baseRefName": "main",
                 "statusCheckRollup": [{
-                    "context": "ci/woodpecker/pr/linux-rust", "state": "FAILURE",
-                    "targetUrl": "https://ci.example/repos/1/pipeline/9/linux-rust",
+                    "name": "pr / rust", "status": "COMPLETED", "conclusion": "FAILURE",
+                    "detailsUrl": "https://ci.example/repos/1/pipeline/9",
                 }],
             }])
             .to_string(),
@@ -2403,7 +2403,7 @@ async fn a_merge_notice_its_holder_refused_is_sent_again_next_round_and_then_nev
 }
 
 /// Ann's slot #1 merged `MERGE_REPO#5` into main as [`HEAD_B`] at `merged_at` (its merge already told), its task `fix`
-/// open, and main's history shows `linux-rust` red in the push pipeline of that merge commit.
+/// open, and main's history shows `main / rust` red on that merge commit.
 fn merged_with_red_push_at(fx: &Fx, merged_at: f64) {
     merge_slot(fx, "merged");
     fx.ticket("fix", "Ann", T0, None);
@@ -2413,23 +2413,17 @@ fn merged_with_red_push_at(fx: &Fx, merged_at: f64) {
          INSERT INTO merge_event (workspace, slot_no, ts, kind, detail) VALUES ('{KEY}', 1, {merged_at}, '{}', 'merged');",
         crate::merge::link_notice::SETTLED_TOLD
     ));
-    crate::store::stored::store_value(
-        &fx.db(),
-        KEY,
-        "ci-main.woodpecker",
-        "https://ci.example",
-        T0,
-    )
-    .unwrap();
+    // A repository `ci_main` does not watch: a push red here is the orchestrator's to hear, not its.
+    crate::store::stored::store_value(&fx.db(), KEY, "ci-main.repo", "other/repo", T0).unwrap();
     let history = json!({ "data": { "repository": { "ref": { "target": { "history": { "nodes": [{
         "oid": HEAD_B, "messageHeadline": "fix: x (#5)", "committedDate": "2026-12-12T10:00:00Z",
         "author": { "name": "Ann" },
-        "status": { "contexts": [
-            { "context": "ci/woodpecker/push/linux-rust", "state": "FAILURE",
-              "targetUrl": "https://ci.example/repos/1/pipeline/9/1" },
-            { "context": "ci/woodpecker/push/linux-web", "state": "SUCCESS",
-              "targetUrl": "https://ci.example/repos/1/pipeline/9/2" }
-        ] }
+        "statusCheckRollup": { "contexts": { "nodes": [
+            { "name": "main / rust", "status": "COMPLETED", "conclusion": "FAILURE",
+              "detailsUrl": "https://ci.example/repos/1/pipeline/9/1" },
+            { "name": "main / web", "status": "COMPLETED", "conclusion": "SUCCESS",
+              "detailsUrl": "https://ci.example/repos/1/pipeline/9/2" }
+        ] } }
     }] } } } } } });
     fx.exec.on("history(first:", Ran::ok(history.to_string()));
 }
@@ -2449,10 +2443,10 @@ async fn a_push_pipeline_red_on_a_merge_commit_is_told_to_its_holder_once() {
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(
         told[0].0,
-        "[fix] task link: alice-dev/minutier#5 merged, push CI red: linux-rust"
+        "[fix] task link: alice-dev/minutier#5 merged, push CI red: main / rust"
     );
     for part in [
-        "linux-rust failed in the push pipeline of bbbbbbb on main, after your pull request `alice-dev/minutier#5` (slot #1)",
+        "main / rust failed in the push pipeline of bbbbbbb on main, after your pull request `alice-dev/minutier#5` (slot #1)",
         r#""on":"push""#,
     ] {
         assert!(told[0].1.contains(part), "{part:?} not in\n{}", told[0].1);
@@ -2499,7 +2493,7 @@ async fn a_push_pipeline_red_after_a_closed_tasks_merge_is_told_to_the_orchestra
     assert_eq!(
         head(&orch[0]),
         format!(
-            "[merge] CI red alice-dev/minutier#main push {HEAD_B}: linux-rust https://ci.example/repos/1/pipeline/9/1"
+            "[merge] CI red alice-dev/minutier#main push {HEAD_B}: main / rust https://ci.example/repos/1/pipeline/9/1"
         )
     );
     assert!(body(&orch[0]).contains("its task is closed: tell the main session (`BLOCKED:`)"));
@@ -2700,15 +2694,17 @@ fn open_on(head: &str) -> Ran {
     )
 }
 
-/// `gh pr view` of an open `#5` on `head` whose Woodpecker checks are `checks`, `(workflow, state)` each.
+/// `gh pr view` of an open `#5` on `head` whose checks are `checks`, `(name, state)` each; a `PENDING` state is a
+/// running check. Every `detailsUrl` links off Actions, so no log is read.
 fn open_with_checks(head: &str, checks: &[(&str, &str)]) -> Ran {
     let rollup: Vec<Value> = checks
         .iter()
-        .map(|(workflow, state)| {
+        .map(|(name, state)| {
             json!({
-                "context": format!("ci/woodpecker/pr/{workflow}"),
-                "state": state,
-                "targetUrl": format!("https://ci.example/repos/1/pipeline/9/{workflow}"),
+                "name": name,
+                "status": if *state == "PENDING" { "IN_PROGRESS" } else { "COMPLETED" },
+                "conclusion": (*state != "PENDING").then(|| *state),
+                "detailsUrl": "https://ci.example/repos/1/pipeline/9",
             })
         })
         .collect();
@@ -2739,7 +2735,7 @@ async fn a_ready_slot_whose_head_turns_red_goes_back_to_preparing_and_its_sessio
     let slot = merge_slot_now(&fx);
     assert_eq!(slot.state, SlotState::Preparing);
     assert_eq!(slot.head_sha, HEAD_A, "the head did not move");
-    assert_eq!(slot.note.as_deref(), Some("CI red on aaaaaaa: linux-rust"));
+    assert_eq!(slot.note.as_deref(), Some("CI red on aaaaaaa: rust"));
     assert_eq!(count_events(&fx.db(), KEY, 1, "ci-red").unwrap(), 1);
     let sent = fx.told.sent();
     assert_eq!(
@@ -2751,11 +2747,11 @@ async fn a_ready_slot_whose_head_turns_red_goes_back_to_preparing_and_its_sessio
     assert_eq!(sent[1].0, "Orch");
     assert_eq!(
         head(&sent[0]),
-        "[fix] task link: alice-dev/minutier#5 check red: linux-rust"
+        "[fix] task link: alice-dev/minutier#5 check red: rust"
     );
     assert!(
         body(&sent[0]).starts_with(
-            "linux-rust failed on the head aaaaaaa of your pull request `alice-dev/minutier#5` (slot #1). Fixing it \
+            "rust failed on the head aaaaaaa of your pull request `alice-dev/minutier#5` (slot #1). Fixing it \
              comes before anything else"
         ),
         "{sent:?}"
@@ -2771,12 +2767,12 @@ async fn a_slot_marked_ready_over_its_red_checks_stays_ready_on_that_head() {
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     fx.sql(&format!(
-        "UPDATE merge_slot SET ci_override_head='{HEAD_A}', ci_override_checks='[\"linux-rust\"]' WHERE workspace='{KEY}'"
+        "UPDATE merge_slot SET ci_override_head='{HEAD_A}', ci_override_checks='[\"rust\"]' WHERE workspace='{KEY}'"
     ));
     fx.exec.on("gh auth token", Ran::ok("token"));
     fx.exec.on(
         "gh pr view",
-        open_with_checks(HEAD_A, &[("linux-rust", "FAILURE")]),
+        open_with_checks(HEAD_A, &[("pr / rust", "FAILURE")]),
     );
     let mut pass = SlotsPass::new(fx.exec());
     pass.run(&fx.swarm).await.unwrap();
@@ -2799,7 +2795,7 @@ async fn another_check_turning_red_demotes_a_slot_marked_ready_over_the_first() 
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     fx.sql(&format!(
-        "UPDATE merge_slot SET ci_override_head='{HEAD_A}', ci_override_checks='[\"linux-rust\"]' WHERE workspace='{KEY}'"
+        "UPDATE merge_slot SET ci_override_head='{HEAD_A}', ci_override_checks='[\"rust\"]' WHERE workspace='{KEY}'"
     ));
     fx.exec.on("gh auth token", Ran::ok("token"));
     fx.exec.on(
@@ -2814,7 +2810,7 @@ async fn another_check_turning_red_demotes_a_slot_marked_ready_over_the_first() 
     assert_eq!(slot.state, SlotState::Preparing);
     assert_eq!(
         slot.note.as_deref(),
-        Some("CI red on aaaaaaa: linux-web"),
+        Some("CI red on aaaaaaa: web"),
         "only the check the override did not cover"
     );
 }
@@ -2846,7 +2842,7 @@ fn ci_red_heads(fx: &Fx) -> Vec<String> {
         .collect()
 }
 
-fn ci_red_head(head: &str, workflow: &str) -> String {
+fn ci_red_head(head: &str, check: &str) -> String {
     format!(
         "[merge] #1 CI red {MERGE_REPO}#5 head {head}: {workflow} https://ci.example/repos/1/pipeline/9/{workflow}"
     )
@@ -2876,8 +2872,8 @@ async fn a_check_red_on_a_live_slots_head_tells_the_orchestrator_once_per_head_a
         .unwrap();
     let text = body(&notice);
     for part in [
-        "linux-rust failed on the head aaaaaaa of slot #1 (`alice-dev/minutier#5`, held by Ann). Its holder was told the failure below",
-        "Its log was not read: no Woodpecker server is set (`ci-main.woodpecker`).",
+        "rust failed on the head aaaaaaa of slot #1 (`alice-dev/minutier#5`, held by Ann). Its holder was told the failure below",
+        "Its log was not read: its check links no Actions run.",
         r#""notice":"ci-red","version":1,"on":"pr","slot":1,"pr":5"#,
     ] {
         assert!(text.contains(part), "{part:?} not in\n{text}");
@@ -2902,8 +2898,8 @@ async fn a_check_red_on_a_live_slots_head_tells_the_orchestrator_once_per_head_a
     assert_eq!(ci_red_heads(&fx).len(), 1, "{:?}", ci_red_heads(&fx));
 
     // Another check turning red on that head is told, once.
-    round(&[("linux-rust", "FAILURE"), ("linux-web", "ERROR")], HEAD_A).await;
-    round(&[("linux-rust", "FAILURE"), ("linux-web", "ERROR")], HEAD_A).await;
+    round(&[("pr / rust", "FAILURE"), ("pr / web", "ERROR")], HEAD_A).await;
+    round(&[("pr / rust", "FAILURE"), ("pr / web", "ERROR")], HEAD_A).await;
     assert_eq!(
         ci_red_heads(&fx),
         [
@@ -2913,10 +2909,10 @@ async fn a_check_red_on_a_live_slots_head_tells_the_orchestrator_once_per_head_a
     );
 
     // A new head starts over.
-    round(&[("linux-rust", "FAILURE")], HEAD_B).await;
+    round(&[("pr / rust", "FAILURE")], HEAD_B).await;
     assert_eq!(
         ci_red_heads(&fx).last().unwrap(),
-        &ci_red_head(HEAD_B, "linux-rust")
+        &ci_red_head(HEAD_B, "rust")
     );
     assert_eq!(ci_red_heads(&fx).len(), 3);
     assert_eq!(
@@ -2933,9 +2929,9 @@ async fn a_check_red_on_a_live_slots_head_tells_the_orchestrator_once_per_head_a
     assert_eq!(
         holder,
         [
-            "[fix] task link: alice-dev/minutier#5 check red: linux-rust",
-            "[fix] task link: alice-dev/minutier#5 check red: linux-web",
-            "[fix] task link: alice-dev/minutier#5 check red: linux-rust",
+            "[fix] task link: alice-dev/minutier#5 check red: rust",
+            "[fix] task link: alice-dev/minutier#5 check red: web",
+            "[fix] task link: alice-dev/minutier#5 check red: rust",
         ],
         "its holder hears each (head, check) once too"
     );
@@ -2965,7 +2961,7 @@ async fn with_no_orchestrator_a_red_check_is_told_to_the_main_session_once() {
     fx.exec.on("gh auth token", Ran::ok("token"));
     fx.exec.on(
         "gh pr view",
-        open_with_checks(HEAD_A, &[("linux-rust", "FAILURE")]),
+        open_with_checks(HEAD_A, &[("pr / rust", "FAILURE")]),
     );
     let mut pass = SlotsPass::new(fx.exec());
     pass.run(&fx.swarm).await.unwrap();
@@ -2981,8 +2977,8 @@ async fn with_no_orchestrator_a_red_check_is_told_to_the_main_session_once() {
     assert_eq!(
         head(&sent[0]),
         format!(
-            "[overlord-merge] #1 CI red {MERGE_REPO}#5 head {HEAD_A}: linux-rust \
-             https://ci.example/repos/1/pipeline/9/linux-rust needs you"
+            "[overlord-merge] #1 CI red {MERGE_REPO}#5 head {HEAD_A}: rust \
+             https://ci.example/repos/1/pipeline/9 needs you"
         )
     );
 }
@@ -2994,7 +2990,7 @@ async fn the_slot_pass_records_the_red_checks_and_since_when_until_the_head_is_g
     fx.exec.on("gh auth token", Ran::ok("token"));
     fx.exec.on(
         "gh pr view",
-        open_with_checks(HEAD_A, &[("linux-rust", "FAILURE")]),
+        open_with_checks(HEAD_A, &[("pr / rust", "FAILURE")]),
     );
     fx.at(T0 + 100.0);
     let mut pass = SlotsPass::new(fx.exec());
@@ -3016,7 +3012,7 @@ async fn the_slot_pass_records_the_red_checks_and_since_when_until_the_head_is_g
 
     fx.exec.on(
         "gh pr view",
-        open_with_checks(HEAD_A, &[("linux-rust", "SUCCESS")]),
+        open_with_checks(HEAD_A, &[("pr / rust", "SUCCESS")]),
     );
     fx.at(T0 + 500.0);
     pass.run(&fx.swarm).await.unwrap();
