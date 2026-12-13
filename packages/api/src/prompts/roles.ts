@@ -57,6 +57,31 @@ export function usePart(project: string, id: string, enabled: boolean) {
   return useQuery({ ...readPart({ path: { id }, query: { project } }), enabled });
 }
 
+/**
+ * Part `id` as overlordd answers it now, never the cache, which takes the answer: what a draft is checked against
+ * right before its save, so an edit typed over an older text is caught.
+ */
+export function freshPart(queryClient: QueryClient, project: string, id: string) {
+  return queryClient.fetchQuery({
+    ...readPart({ path: { id }, query: { project } }),
+    staleTime: 0,
+  });
+}
+
+/** Every role's stack as overlordd answers it now, never the cache: where a new shared part goes in each. */
+export function freshRoles(queryClient: QueryClient, project: string) {
+  return queryClient.fetchQuery({ ...readRoles({ query: { project } }), staleTime: 0 });
+}
+
+/**
+ * Every role's stack read anew on demand (`mutateAsync`), with its pending state and error: the last step of a form
+ * that places a new shared part in the stacks.
+ */
+export function useFreshRoles(project: string) {
+  const queryClient = useQueryClient();
+  return useMutation({ mutationFn: () => freshRoles(queryClient, project) });
+}
+
 /** The edits of a part's text: a block set or reset, a rule added, patched or deleted. */
 export type PartEdit = Extract<
   PartChangeV1,

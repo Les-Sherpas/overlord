@@ -94,7 +94,7 @@ function ReaderRow({
                   revision: role.revision,
                   role: role.role,
                 },
-                includeWords(part.title, title, true),
+                () => includeWords(part.title, title, true),
               )
             }
             size="sm"
@@ -111,7 +111,7 @@ function ReaderRow({
               onClick={() =>
                 onStart(
                   { change: { op: "fork", role: role.role }, on: "part", part: part.id },
-                  forkWords(part.title, title),
+                  () => forkWords(part.title, title),
                 )
               }
               size="sm"
@@ -130,7 +130,7 @@ function ReaderRow({
                     revision: role.revision,
                     role: role.role,
                   },
-                  includeWords(part.title, title, false),
+                  () => includeWords(part.title, title, false),
                 )
               }
               size="sm"
@@ -206,9 +206,8 @@ export function SharedPartPage({
           <Button
             disabled={removal.busy}
             onClick={() =>
-              removal.start(
-                { change: { op: "delete" }, on: "part", part: part.id },
-                deleteWords(part.title, part.usedBy.length),
+              removal.start({ change: { op: "delete" }, on: "part", part: part.id }, (p) =>
+                deleteWords(part.title, p.blast.roles.length),
               )
             }
             variant="ghost"

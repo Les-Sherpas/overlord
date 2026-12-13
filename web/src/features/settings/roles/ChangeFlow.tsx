@@ -1,13 +1,13 @@
 import type { Profile } from "@overlord/api/client/types.gen";
 import type { PromptChange, PromptWritten } from "@overlord/api/prompts/roles";
-import { usePromptSave } from "@overlord/core/prompts/promptSave";
+import { type Pending, usePromptSave } from "@overlord/core/prompts/promptSave";
 import { type ConfirmWords, problemText } from "@overlord/core/prompts/roles";
 import { useState } from "react";
 import { Callout } from "../Callout";
 import { ConfirmChange } from "./ConfirmChange";
 
-/** Starts a change under the words its confirm asks with. */
-export type StartChange = (change: PromptChange, asked: ConfirmWords) => void;
+/** Starts a change under the words its confirm asks with, said from its preview (who it reaches). */
+export type StartChange = (change: PromptChange, asked: (pending: Pending) => ConfirmWords) => void;
 
 /**
  * A change of the stacks' shape (a fork, a role reading a part or no longer, a promotion, a deletion): always
@@ -23,7 +23,9 @@ export function useChangeFlow({
   readonly titles: Readonly<Partial<Record<Profile, string>>>;
   readonly onSaved?: (written: PromptWritten) => void;
 }) {
-  const [words, setWords] = useState<ConfirmWords>({ button: "", title: "" });
+  const [words, setWords] = useState<{ readonly of: (pending: Pending) => ConfirmWords }>({
+    of: () => ({ button: "", title: "" }),
+  });
   const flow = usePromptSave({ confirmed: true, onSaved: onSaved ?? (() => undefined), project });
   const said = [
     ...flow.refused.map((p) => problemText(p, titles)),
@@ -50,11 +52,11 @@ export function useChangeFlow({
       onConfirm={(note) => void flow.confirm(note)}
       pending={flow.pending}
       titles={titles}
-      words={() => words}
+      words={words.of}
     />
   );
   const start: StartChange = (change, asked) => {
-    setWords(asked);
+    setWords({ of: asked });
     void flow.save(change);
   };
   return { busy: flow.busy, dialog, pending: flow.pending, problem, start };

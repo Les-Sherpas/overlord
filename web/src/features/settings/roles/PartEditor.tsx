@@ -4,7 +4,8 @@
  * preview's confirm, a shared part's edit through the confirm that names the roles and sessions it reaches. While a
  * shared part's field holds unsaved text, a panel above its Save says who saving changes it for, and offers a fork for
  * the role it is opened in. A part Overlord writes (the peers part) is read-only. Unsaved text lives in the section's
- * drafts (`useDraft`), so it survives a role switch.
+ * drafts (`useDraft`), so it survives a role switch, with the text it was typed over: a draft whose text was saved
+ * since, elsewhere, is not saved over it until its author has read the new text and reapplied the edit.
  */
 import type {
   BlockNameV1,
@@ -19,18 +20,24 @@ import { type PartEdit, usePart } from "@overlord/api/prompts/roles";
 import { useDraft } from "@overlord/core/prompts/drafts";
 import { usePromptSave } from "@overlord/core/prompts/promptSave";
 import {
+  type BlockDraft,
+  draftPlace,
   editWords,
   examplesText,
   firstLine,
   namedRoles,
   newRule,
   originText,
+  pickedPlace,
   placeKey,
   placeOptions,
   problemText,
   type RuleDraft,
+  type RuleEditDraft,
+  ruleBase,
   ruleEdit,
   ruleIdProblem,
+  ruleMoved,
 } from "@overlord/core/prompts/roles";
 import { isGeneratedPart } from "@overlord/core/prompts/sharedParts";
 import { cn } from "cn";
@@ -89,6 +96,40 @@ function SharedPanel({ readers }: { readonly readers: Readers }) {
   );
 }
 
+/**
+ * Said over a draft whose text was saved since it was opened (another tab, another editor): the text now, and the two
+ * ways on. Saving stays off until one is taken, since the draft would put back the text it was typed over.
+ */
+function DraftMoved({
+  current,
+  onReapply,
+  onDrop,
+}: {
+  readonly current: string;
+  readonly onReapply: () => void;
+  readonly onDrop: () => void;
+}) {
+  return (
+    <Callout className="max-w-none" title="Changed since you opened it" tone="fault">
+      <p>
+        This text was saved elsewhere (another tab, or someone else) since you started editing it,
+        and saving yours would replace it. It reads now:
+      </p>
+      <pre className="my-1.5 max-h-48 overflow-auto whitespace-pre-wrap rounded-md border bg-muted p-2 font-mono text-foreground text-xs leading-relaxed">
+        {current.trim() === "" ? "(empty)" : current.trim()}
+      </pre>
+      <div className="flex flex-wrap gap-2">
+        <Button onClick={onReapply} size="sm" variant="outline">
+          Reapply my edit
+        </Button>
+        <Button onClick={onDrop} size="sm" variant="ghost">
+          Drop my edit
+        </Button>
+      </div>
+    </Callout>
+  );
+}
+
 /** One field's save: its flow, its refusal said at the field, and the confirm it opens. */
 function useField({
   project,
@@ -128,11 +169,20 @@ function useField({
       onConfirm={(note) => void flow.confirm(note)}
       pending={flow.pending}
       titles={readers.titles}
-      words={(p) => editWords(part.title, p.blast.confirm.roles.length)}
+      words={(p) => editWords(part.title, p.blast.roles.length)}
     />
   );
   const save = (edit: PartEdit) => void flow.save({ change: edit, on: "part", part: part.id });
-  return { dialog, errorId: said.length === 0 ? undefined : errorId, flow, problem, save };
+  /** Saves a draft over the part as overlordd reads it now; `edit` answers null when the draft's base moved. */
+  const saveDraft = (edit: (now: PartV1) => PartEdit | null) => void flow.saveDraft(part.id, edit);
+  return {
+    dialog,
+    errorId: said.length === 0 ? undefined : errorId,
+    flow,
+    problem,
+    save,
+    saveDraft,
+  };
 }
 
 const BLOCK_LABEL: Readonly<Record<BlockNameV1, string>> = {
@@ -160,8 +210,10 @@ function BlockField({
   readonly readers: Readers;
   readonly readOnly: boolean;
 }) {
-  const [typed, setTyped] = useDraft<string>(part.id, `block:${name}`);
+  const [typed, setTyped] = useDraft<BlockDraft>(part.id, `block:${name}`);
   const field = useField({ onSaved: () => setTyped(null), part, project, readers });
+  const moved = typed !== null && typed.base.template !== block.template;
+  const over = { revision: part.revision, template: block.template };
   const label = BLOCK_LABEL[name];
   const shipped = block.repoTemplate;
   if (readOnly && block.template.trim() === "") {
@@ -176,7 +228,7 @@ function BlockField({
           <Button
             aria-label={`Edit the ${label.toLowerCase()} of ${part.title}`}
             className="ml-auto"
-            onClick={() => setTyped(block.template)}
+            onClick={() => setTyped({ base: over, text: block.template })}
             size="sm"
             variant="outline"
           >
@@ -204,12 +256,19 @@ function BlockField({
             aria-describedby={field.errorId}
             aria-label={`${part.title}: ${label.toLowerCase()}`}
             className={FIELD}
-            onChange={(e) => setTyped(e.target.value)}
+            onChange={(e) => setTyped({ ...typed, text: e.target.value })}
             spellCheck={false}
-            value={typed}
+            value={typed.text}
           />
+          {moved ? (
+            <DraftMoved
+              current={block.template}
+              onDrop={() => setTyped(null)}
+              onReapply={() => setTyped({ ...typed, base: over })}
+            />
+          ) : null}
           {field.problem}
-          {typed === block.template ? null : <SharedPanel readers={readers} />}
+          {typed.text === block.template ? null : <SharedPanel readers={readers} />}
           <div className="flex flex-wrap items-center gap-2">
             {block.edited && shipped !== null ? (
               <Button
@@ -224,8 +283,14 @@ function BlockField({
               Cancel
             </Button>
             <Button
-              disabled={field.flow.busy || typed === block.template}
-              onClick={() => field.save({ block: name, op: "setBlock", text: typed })}
+              disabled={field.flow.busy || moved || typed.text === block.template}
+              onClick={() =>
+                field.saveDraft((now) =>
+                  now[name]?.template === typed.base.template
+                    ? { block: name, op: "setBlock", text: typed.text }
+                    : null,
+                )
+              }
             >
               Save
             </Button>
@@ -286,7 +351,7 @@ function RuleFields({
           onChange={(e) => {
             const picked = places.find((p) => p.key === e.target.value);
             if (picked !== undefined) {
-              setDraft({ ...draft, place: picked.place });
+              setDraft({ ...draft, place: pickedPlace(rule, picked.place) });
             }
           }}
           value={placeKey(draft.place ?? rule?.place ?? { at: "shipped" })}
@@ -410,11 +475,12 @@ function RuleRow({
   readonly offHere: boolean;
   readonly readers: Readers;
 }) {
-  const [draft, setDraft] = useDraft<RuleDraft>(part.id, `rule:${rule.id}`);
+  const [draft, setDraft] = useDraft<RuleEditDraft>(part.id, `rule:${rule.id}`);
   const field = useField({ onSaved: () => setDraft(null), part, project, readers });
   // The switch saves on its own: an open draft of the text stays open across it.
   const toggle = useField({ onSaved: () => undefined, part, project, readers });
-  const edit = draft === null ? null : ruleEdit(rule, draft);
+  const moved = draft !== null && ruleMoved(draft.base, rule);
+  const edit = draft === null || moved ? null : ruleEdit(rule, draft);
   const meta = [
     originText(rule),
     examplesText(rule.examples),
@@ -448,7 +514,14 @@ function RuleRow({
         {draft === null ? (
           <Button
             aria-label={`Edit rule ${rule.id}`}
-            onClick={() => setDraft({ examples: rule.examples, place: null, text: rule.template })}
+            onClick={() =>
+              setDraft({
+                base: ruleBase(rule, part.revision),
+                examples: rule.examples,
+                place: null,
+                text: rule.template,
+              })
+            }
             size="sm"
             variant="outline"
           >
@@ -469,12 +542,19 @@ function RuleRow({
         <>
           <RuleFields
             describedBy={field.errorId}
-            draft={draft}
+            draft={{ ...draft, place: draftPlace(draft, rule) }}
             label={`Rule ${rule.id}`}
             rule={rule}
             rules={rules}
-            setDraft={setDraft}
+            setDraft={(d) => setDraft({ ...d, base: draft.base })}
           />
+          {moved ? (
+            <DraftMoved
+              current={rule.template}
+              onDrop={() => setDraft(null)}
+              onReapply={() => setDraft({ ...draft, base: ruleBase(rule, part.revision) })}
+            />
+          ) : null}
           {rule.repoTemplate !== null && rule.repoTemplate !== draft.text ? (
             <details className="text-xs">
               <summary className="cursor-pointer text-muted-foreground">The shipped text</summary>
@@ -509,7 +589,14 @@ function RuleRow({
             </Button>
             <Button
               disabled={field.flow.busy || edit === null || draft.text.trim() === ""}
-              onClick={() => (edit === null ? undefined : field.save(edit))}
+              onClick={() =>
+                field.saveDraft((now) => {
+                  const fresh = now.rules.find((r) => r.id === rule.id);
+                  return fresh === undefined || ruleMoved(draft.base, fresh)
+                    ? null
+                    : ruleEdit(fresh, draft);
+                })
+              }
             >
               Save
             </Button>

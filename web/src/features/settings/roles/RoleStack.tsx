@@ -101,8 +101,7 @@ function StackRow({
   const generated = part !== undefined && isGeneratedPart(part);
   const optional = part !== undefined && isOptionalShared(part);
   const fork = () =>
-    flow.start(
-      { change: { op: "fork", role: role.role }, on: "part", part: include.part },
+    flow.start({ change: { op: "fork", role: role.role }, on: "part", part: include.part }, () =>
       forkWords(include.title, roleTitle),
     );
   const forked =
@@ -183,7 +182,7 @@ function StackRow({
                           revision: role.revision,
                           role: role.role,
                         },
-                        includeWords(include.title, roleTitle, false),
+                        () => includeWords(include.title, roleTitle, false),
                       )
                     }
                     size="sm"
@@ -321,7 +320,7 @@ function IncludeShared({
                     revision: role.revision,
                     role: role.role,
                   },
-                  includeWords(part.title, roleName(role), true),
+                  () => includeWords(part.title, roleName(role), true),
                 )
           }
           variant="outline"
