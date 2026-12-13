@@ -112,7 +112,8 @@ body, fixtures in `fixtures/`), and from `frame.schema.json` into `packages/api/
 node-schemas` regenerates both, the tests fail on drift, and CI's `scripts/contract-breaking.ts` refuses a breaking
 change to v1 unless `contract/node/v2/` is added. `ErrorCode` (closed): `version_unsupported`, `node_unavailable`,
 `approval_mismatch`, `stale_epoch`, `unknown_type`, `unauthenticated`, `replay`, `malformed` (not JSON, or an envelope
-or body that does not fit its type).
+or body that does not fit its type), `op_failed` (an `op` the node took could not be carried out; added with T8, sent
+only in answer to an `op`, which only a central that knows the code sends).
 
 Rules:
 

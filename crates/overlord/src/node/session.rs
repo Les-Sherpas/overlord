@@ -11,6 +11,9 @@
 //!   abort and a form's answer as the central's own do.
 //! - `stop`: `quiet` waits for the turn to end (the agent settled and holds no form), at most the frame's deadline,
 //!   then stops the child; `kill` stops it at once.
+//! - `op`: refused with `stale_epoch` when an op of a later lease epoch of its replica came first
+//!   ([`EpochFloor`]); a `snapshot` answers the replica's manifest ([`replica::snapshot`]) as `artifact` frames,
+//!   its `git bundle` kept under the node's state dir.
 //!
 //! A session's events are numbered from 1 in this process, its status first: the central starts its count again on
 //! an event 1.
@@ -20,12 +23,17 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use overlord_core::exec::Exec;
 use overlord_core::{Clock, Error};
+use overlord_node_proto::replica::GeneratedEntry;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
 use overlord_node_proto::{
-    Body, EventBody, Frame, SendBody, SendMessage, SessionEvent, SpawnBody, StopBody, StopMode,
+    Body, ErrorCode, EventBody, Frame, FrameId, Op, OpBody, Refusal, SendBody, SendMessage,
+    SessionEvent, SpawnBody, StopBody, StopMode,
 };
 
+use super::lease::EpochFloor;
+use super::replica;
 use super::uplink::{OutboxFull, UplinkSender};
 use crate::rpc::backend::Backend;
 use crate::rpc::watch::WatchFrame;
@@ -59,6 +67,8 @@ struct State {
     spawning: BTreeSet<String>,
     /// How many spawns of each session began.
     spawns_begun: BTreeMap<String, u64>,
+    /// The highest lease epoch of each replica an op came at.
+    epochs: EpochFloor,
 }
 
 /// The node's sessions, run on `backend`, reported on the uplink.
@@ -71,6 +81,12 @@ pub struct NodeSessions {
     central: String,
     uplink: Arc<dyn Outgoing>,
     clock: Arc<dyn Clock>,
+    /// Runs git for a snapshot.
+    exec: Arc<dyn Exec>,
+    /// Where each replica's latest bundle is kept ([`overlord_core::state::StateDir::node_snapshots_dir`]).
+    snapshots: PathBuf,
+    /// Held while a snapshot runs.
+    snapshotting: tokio::sync::Mutex<()>,
     state: Mutex<State>,
 }
 
@@ -81,6 +97,8 @@ impl NodeSessions {
         central: &str,
         uplink: Arc<dyn Outgoing>,
         clock: Arc<dyn Clock>,
+        exec: Arc<dyn Exec>,
+        snapshots: PathBuf,
     ) -> Arc<NodeSessions> {
         Arc::new(NodeSessions {
             backend,
@@ -88,6 +106,9 @@ impl NodeSessions {
             central: central.trim_end_matches('/').to_owned(),
             uplink,
             clock,
+            exec,
+            snapshots,
+            snapshotting: tokio::sync::Mutex::new(()),
             state: Mutex::new(State::default()),
         })
     }
@@ -142,6 +163,7 @@ impl NodeSessions {
                 });
                 Ok(())
             }
+            Body::Op(op) => self.op(frame.id, op),
             _ => Err(Error::refused(format!(
                 "a node does not run {t} frames yet"
             ))),
@@ -151,9 +173,10 @@ impl NodeSessions {
         }
     }
 
-    /// The replica's directory under the home, made when missing. Refused outside the home: an absolute path, a
-    /// `..`, or a symlink on the way (checked before anything is made, so none is made through one).
-    fn replica_dir(&self, replica: &str) -> Result<PathBuf, Error> {
+    /// The replica's directory under the home, made when missing with `make`, else refused. Refused outside the
+    /// home: an absolute path, a `..`, or a symlink on the way (checked before anything is made, so none is made
+    /// through one).
+    fn replica_dir(&self, replica: &str, make: bool) -> Result<PathBuf, Error> {
         let outside = || {
             Error::refused(format!(
                 "replica {replica:?}: a path inside the node's home {}, e.g. folders/notes, with no `..` and no symlink",
@@ -171,11 +194,81 @@ impl NodeSessions {
             match std::fs::symlink_metadata(&dir) {
                 Ok(meta) if meta.file_type().is_symlink() => return Err(outside()),
                 Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(&dir)?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && make => {
+                    std::fs::create_dir(&dir)?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(Error::refused(format!(
+                        "replica {replica:?} is not on this node: {} does not exist",
+                        dir.display()
+                    )));
+                }
                 Err(e) => return Err(e.into()),
             }
         }
         Ok(dir)
+    }
+
+    /// Tell the central its frame was refused.
+    fn refuse(&self, refusal: &Refusal) {
+        if let Err(full) = self.uplink.send(Body::Error(refusal.to_body())) {
+            tracing::warn!("node: a refusal is dropped: {full}");
+        }
+    }
+
+    /// An op of the central's: its epoch checked here, in frame order; a snapshot then runs in a task of its own, so
+    /// a large tree being hashed or bundled holds no other session's frame.
+    fn op(self: &Arc<Self>, of: FrameId, op: OpBody) -> Result<(), Error> {
+        let admitted = self.state().epochs.admit(&op, Some(of.clone()));
+        if let Err(refusal) = admitted {
+            self.refuse(&refusal);
+            return Err(Error::refused(refusal.to_string()));
+        }
+        let kind = match op.op {
+            Op::Snapshot { generated } => {
+                let this = Arc::clone(self);
+                tokio::spawn(async move {
+                    if let Err(e) = this.snapshot(&op.replica, generated).await {
+                        tracing::warn!("node: snapshot {}: {}", op.replica, e.message());
+                        this.refuse(&Refusal {
+                            code: ErrorCode::OpFailed,
+                            of: Some(of),
+                            detail: format!("the snapshot of {}: {}", op.replica, e.message()),
+                        });
+                    }
+                });
+                return Ok(());
+            }
+            Op::Restore { .. } => "restore",
+            Op::Fetch { .. } => "fetch",
+            Op::Run { .. } => "run",
+        };
+        Err(Error::refused(format!(
+            "a node does not run {kind} ops yet"
+        )))
+    }
+
+    /// The replica's manifest, sent as `artifact` frames; its bundles replace the ones kept of the replica. One
+    /// snapshot at a time, so two never write one bundle file.
+    async fn snapshot(&self, replica: &str, generated: Vec<GeneratedEntry>) -> Result<(), Error> {
+        let _one_at_a_time = self.snapshotting.lock().await;
+        let root = self.replica_dir(replica, false)?;
+        let exec = Arc::clone(&self.exec);
+        let bundles = self
+            .snapshots
+            .join(crate::digest::sha256_hex(replica.as_bytes()));
+        let manifest = tokio::task::spawn_blocking(move || {
+            replica::snapshot(exec.as_ref(), &root, &generated, &bundles)
+        })
+        .await
+        .map_err(|e| Error::internal(format!("the snapshot of {replica} stopped: {e}")))??;
+        let bytes = serde_json::to_vec(&manifest).map_err(Error::internal)?;
+        for piece in replica::artifact_pieces(&bytes) {
+            self.uplink
+                .send(Body::Artifact(piece))
+                .map_err(|full| Error::refused(format!("the manifest of {replica}: {full}")))?;
+        }
+        Ok(())
     }
 
     async fn spawn(self: &Arc<Self>, spawn: SpawnBody) -> Result<(), Error> {
@@ -187,7 +280,7 @@ impl NodeSessions {
                 "{session} is stopping on this node: spawn it again once it stopped"
             )));
         }
-        let cwd = match self.replica_dir(&spawn.replica) {
+        let cwd = match self.replica_dir(&spawn.replica, true) {
             Ok(cwd) => cwd,
             Err(e) => {
                 self.emit(

@@ -226,6 +226,7 @@ fn error_codes_are_the_closed_list_the_contract_names() {
         ErrorCode::Unauthenticated,
         ErrorCode::Replay,
         ErrorCode::Malformed,
+        ErrorCode::OpFailed,
     ]
     .into_iter()
     .map(|c| {
@@ -339,4 +340,24 @@ fn a_challenge_s_signed_bytes_name_the_protocol_the_purpose_and_the_node() {
         challenge.signed_bytes(&NodeId("nd_1".to_owned())),
         challenge.signed_bytes(&NodeId("nd_2".to_owned()))
     );
+}
+
+#[test]
+fn a_snapshot_op_from_before_its_generated_list_still_decodes_with_none() {
+    let frame = json!({
+        "v": 1, "id": "01JF7Q8M2X3Y4Z5A6B7C8D9EZZ", "seq": 2, "node": "nd_a", "t": "op",
+        "body": { "replica": "folders/a", "epoch": 1, "op": { "kind": "snapshot" } }
+    });
+    let decoded = decode(&frame.to_string()).unwrap();
+    let Body::Op(op) = &decoded.body else {
+        panic!("{decoded:?} is not an op");
+    };
+    assert_eq!(
+        op.op,
+        Op::Snapshot {
+            generated: Vec::new()
+        }
+    );
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), frame);
+    assert!(validator("op.schema.json").is_valid(&frame["body"]));
 }

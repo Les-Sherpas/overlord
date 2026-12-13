@@ -153,6 +153,7 @@ export type StopMode = "quiet" | "kill";
 export type Op =
   | {
       kind: "snapshot";
+      generated?: GeneratedEntry[];
     }
   | {
       kind: "restore";
@@ -167,6 +168,13 @@ export type Op =
       request: string;
       command: string;
     };
+/**
+ * What a generated path is; every kind stays behind alike, and is rebuilt on the target.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "GeneratedKind".
+ */
+export type GeneratedKind = "build_output" | "dependencies" | "cache";
 /**
  * A SHA-256 digest: 64 lowercase hexadecimal digits.
  *
@@ -198,7 +206,8 @@ export type SessionEvent =
       request: string;
     };
 /**
- * Why a frame was refused. Closed: a new code is a new major.
+ * Why a frame was refused. Closed: a receiver refuses a code it does not know. A code is added only where its
+ * receiver is sure to know it (decision D18): `op_failed` answers an `op`, which only a central that knows it sends.
  *
  * This interface was referenced by `Frame`'s JSON-Schema
  * via the `definition` "ErrorCode".
@@ -211,7 +220,8 @@ export type ErrorCode =
   | "unknown_type"
   | "unauthenticated"
   | "replay"
-  | "malformed";
+  | "malformed"
+  | "op_failed";
 
 /**
  * `hello`: who the node is and what it can do.
@@ -394,6 +404,20 @@ export interface OpBody {
    */
   epoch: number;
   op: Op;
+}
+/**
+ * One entry of `nodes.replica.generated`: a path matching `glob` that git ignores is generated, and stays behind.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "GeneratedEntry".
+ */
+export interface GeneratedEntry {
+  /**
+   * gitignore-like: `*` and `?` match within one name; a trailing `/` matches a directory only; a glob with no
+   * other `/` matches a name at any depth, one with an inner `/` the path from the replica's root.
+   */
+  glob: string;
+  kind: GeneratedKind;
 }
 /**
  * `approval`: a machine change a node's session wants to make, shown to the user before anything runs.

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use overlord_core::clock::SystemClock;
+use overlord_core::exec::RealExec;
 use overlord_core::state::StateDir;
 use overlord_core::{Clock, Env, Error};
 use overlord_node_proto::Frame;
@@ -153,6 +154,8 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         &central,
         Arc::new(uplink.sender()),
         Arc::clone(&clock),
+        Arc::new(RealExec::new(env.clone())),
+        StateDir::resolve(&env)?.node_snapshots_dir(),
     );
     let _ = sessions.set(Arc::clone(&node));
     hosting.resume();
