@@ -263,6 +263,7 @@ const ROLE_ACCESS: RoleAccess = {
       ],
     },
   ],
+  verbsError: null,
 };
 
 const meta = {

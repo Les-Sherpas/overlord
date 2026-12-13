@@ -66,36 +66,44 @@ async fn role_access_read(
     let deps = Arc::clone(&call.deps);
     let exec = deps.seams.skills.exec(&deps.env);
     let key = project.clone();
-    let (servers, skills, verbs, members, saved) = tokio::task::spawn_blocking(move || {
-        let db = deps.db();
-        assert_workspace(&db, &key)?;
-        let servers: Vec<_> = entries(&agent_dir(&deps.env))?
-            .into_iter()
-            .filter(|e| !e.managed)
-            .collect();
-        let skills = crate::skill_sources::states(&deps.env, exec.as_ref()).unwrap_or_else(|e| {
-            tracing::warn!("role access lists no skill: {e}");
-            Vec::new()
-        });
-        let verbs = role_verbs(&deps.env)?;
-        let mut members = sessions(
-            &db,
-            &key,
-            ListOptions {
-                include_retired: false,
-                scope: ListScope::Every,
-                include_main: true,
-            },
-        )?;
-        members.sort_by_key(|s| !s.main);
-        let mut saved: BTreeMap<Profile, Option<String>> = BTreeMap::new();
-        for profile in Profile::ALL {
-            saved.insert(profile, saved_overlay_text(&db, &deps.env, &key, profile)?);
-        }
-        Ok::<_, Error>((servers, skills, verbs, members, saved))
-    })
-    .await
-    .map_err(Error::internal)??;
+    let (servers, skills, verbs, verbs_error, members, saved) =
+        tokio::task::spawn_blocking(move || {
+            let db = deps.db();
+            assert_workspace(&db, &key)?;
+            let servers: Vec<_> = entries(&agent_dir(&deps.env))?
+                .into_iter()
+                .filter(|e| !e.managed)
+                .collect();
+            let skills =
+                crate::skill_sources::states(&deps.env, exec.as_ref()).unwrap_or_else(|e| {
+                    tracing::warn!("role access lists no skill: {e}");
+                    Vec::new()
+                });
+            let (verbs, verbs_error) = match role_verbs(&deps.env) {
+                Ok(verbs) => (verbs, None),
+                Err(e) => {
+                    tracing::warn!("role access lists no verb: {e}");
+                    (Vec::new(), Some(e.to_string()))
+                }
+            };
+            let mut members = sessions(
+                &db,
+                &key,
+                ListOptions {
+                    include_retired: false,
+                    scope: ListScope::Every,
+                    include_main: true,
+                },
+            )?;
+            members.sort_by_key(|s| !s.main);
+            let mut saved: BTreeMap<Profile, Option<String>> = BTreeMap::new();
+            for profile in Profile::ALL {
+                saved.insert(profile, saved_overlay_text(&db, &deps.env, &key, profile)?);
+            }
+            Ok::<_, Error>((servers, skills, verbs, verbs_error, members, saved))
+        })
+        .await
+        .map_err(Error::internal)??;
     let mut running = Vec::new();
     for member in members {
         let reply = call.deps.rpc.status(&member.name).await?;
@@ -126,6 +134,7 @@ async fn role_access_read(
             .collect(),
         skills: skill_names,
         verbs,
+        verbs_error,
         sessions: running,
     })
 }

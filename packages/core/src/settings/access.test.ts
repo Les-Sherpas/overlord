@@ -121,6 +121,7 @@ describe("a role's allowance from its rows and the read", () => {
     skills: ["research", "lint-fix"],
     skillsOff: ["lint-fix"],
     verbs: [{ role: "worker", verbs: [{ name: "subject_note", summary: "Add a note." }] }],
+    verbsError: null,
   };
   const rows = [
     row("sessions.mcp.lead", "slack"),
@@ -147,6 +148,18 @@ describe("a role's allowance from its rows and the read", () => {
       mcp: null,
       skills: null,
       verbs: null,
+      verbsError: null,
     });
+  });
+
+  it("gives no verbs but the read's reason when it could not list them, and the names still", () => {
+    const worker = roleAllowance("worker", rows, {
+      ...read,
+      verbs: [],
+      verbsError: "the catalogue failed",
+    });
+    expect(worker.verbs).toBeNull();
+    expect(worker.verbsError).toBe("the catalogue failed");
+    expect(worker.mcp).toMatchObject({ allowed: ["exa"] });
   });
 });
