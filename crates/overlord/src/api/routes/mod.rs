@@ -1,5 +1,6 @@
 //! Each group's routes, each route with its `#[utoipa::path]`: the router and the document are built together.
 
+pub mod accounts;
 pub mod actions;
 pub mod artifacts;
 pub mod auth;
@@ -38,6 +39,7 @@ use super::Shared;
 pub fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
         .merge(reads::router())
+        .merge(accounts::router())
         .merge(actions::router())
         .merge(artifacts::router())
         .merge(commands::router())

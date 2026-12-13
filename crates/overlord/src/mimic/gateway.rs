@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use overlord_core::Env;
-use overlord_core::http::{HttpClient, encode_uri_component};
+use overlord_core::http::{HttpClient, Reply, encode_uri_component};
 use serde_json::Value;
 
 use super::config::{self, MimicConfig};
@@ -56,6 +56,25 @@ impl Gateway {
 
     pub fn url(&self) -> &str {
         &self.config.url
+    }
+
+    /// `method {url}{path}` with the key and `body` as JSON, its reply whatever the status: only the transport fails it.
+    pub async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        timeout: Duration,
+    ) -> Result<Reply, MimicError> {
+        bearer_send(
+            &self.http,
+            &self.config.url,
+            &self.config.key,
+            (method, path),
+            body,
+            timeout,
+        )
+        .await
     }
 
     /// `GET {url}{path}` with the key, its body as JSON.
@@ -113,6 +132,40 @@ impl Gateway {
     }
 }
 
+/// `method {base}{path}` with `Authorization: Bearer <token>` and `body` as JSON, its reply whatever the status. Errors
+/// name `base`, never the token.
+pub(super) async fn bearer_send(
+    http: &HttpClient,
+    base: &str,
+    token: &str,
+    (method, path): (&str, &str),
+    body: Option<&Value>,
+    timeout: Duration,
+) -> Result<Reply, MimicError> {
+    let url = format!("{base}{path}");
+    let authorization = format!("Bearer {token}");
+    let mut headers = vec![
+        ("authorization", authorization.as_str()),
+        ("accept", "application/json"),
+        ("anthropic-version", ANTHROPIC_VERSION),
+    ];
+    if body.is_some() {
+        headers.push(("content-type", "application/json"));
+    }
+    http.send(
+        method,
+        &url,
+        &headers,
+        body.map(Value::to_string),
+        Some(timeout),
+    )
+    .await
+    .map_err(|e| MimicError::Unreachable {
+        url: base.to_owned(),
+        why: e.to_string(),
+    })
+}
+
 /// `GET {base}{path}` with `Authorization: Bearer <token>`, its body as JSON. Errors name `base`, never the token.
 pub(super) async fn bearer_json(
     http: &HttpClient,
@@ -121,21 +174,11 @@ pub(super) async fn bearer_json(
     path: &str,
     timeout: Duration,
 ) -> Result<Value, MimicError> {
-    let url = format!("{base}{path}");
-    let authorization = format!("Bearer {token}");
-    let headers = [
-        ("authorization", authorization.as_str()),
-        ("accept", "application/json"),
-        ("anthropic-version", ANTHROPIC_VERSION),
-    ];
     let unreachable = |why: String| MimicError::Unreachable {
         url: base.to_owned(),
         why,
     };
-    let reply = http
-        .send("GET", &url, &headers, None, Some(timeout))
-        .await
-        .map_err(|e| unreachable(e.to_string()))?;
+    let reply = bearer_send(http, base, token, ("GET", path), None, timeout).await?;
     if !reply.ok() {
         return Err(MimicError::Status {
             url: base.to_owned(),
@@ -152,6 +195,8 @@ pub(super) async fn bearer_json(
 pub fn http_error(status: u16, body: &str) -> String {
     let parsed: Option<Value> = serde_json::from_str(body).ok();
     let error = parsed.as_ref().map(|v| v.get("error").unwrap_or(v));
+    // proxyd's control routes answer `{"error": "<message>"}`.
+    let bare = error.and_then(Value::as_str).filter(|s| !s.is_empty());
     let text = |key: &str| {
         error
             .and_then(|e| e.get(key))
@@ -168,14 +213,16 @@ pub fn http_error(status: u16, body: &str) -> String {
         }
         .to_owned()
     });
-    let message = text("message").unwrap_or_else(|| {
-        let trimmed = body.trim();
-        if trimmed.is_empty() {
-            "(no body)".to_owned()
-        } else {
-            trimmed.chars().take(300).collect()
-        }
-    });
+    let message = text("message")
+        .or(bare.map(str::to_owned))
+        .unwrap_or_else(|| {
+            let trimmed = body.trim();
+            if trimmed.is_empty() {
+                "(no body)".to_owned()
+            } else {
+                trimmed.chars().take(300).collect()
+            }
+        });
     format!("{status} {kind}: {message}")
 }
 

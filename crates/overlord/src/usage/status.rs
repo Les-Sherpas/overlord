@@ -106,6 +106,32 @@ pub struct Status {
         skip_serializing_if = "Option::is_none"
     )]
     pub usage: Option<Option<Usage>>,
+    /// Every account of the pool, switched off ones included, in Mimic's order: what the account routes name
+    /// (`mimic::accounts`). Absent from a Mimic that does not send it.
+    #[serde(
+        default,
+        deserialize_with = "key::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(nullable = false)]
+    pub accounts: Option<Vec<PoolAccount>>,
+}
+
+/// One account of Mimic's pool, as its account routes name it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolAccount {
+    pub id: String,
+    pub label: String,
+    /// Off: listed with its credential, but Mimic routes nothing to it and reads no usage of it, so it has no row in
+    /// `usage.accounts`. A Mimic older than the switch sends none: every account is on.
+    #[serde(default = "on")]
+    #[schema(required = true)]
+    pub enabled: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 impl Status {
@@ -254,6 +280,15 @@ pub struct Prediction {
     reason = "a key is absent, `null` or a value: three states"
 )]
 pub struct Account {
+    /// Mimic's key of the account: `acct-<id>`, the id of its entry in `accounts`. Absent from a Mimic that does not
+    /// send it.
+    #[serde(
+        default,
+        deserialize_with = "key::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(nullable = false)]
+    pub key: Option<String>,
     #[serde(
         default,
         deserialize_with = "key::nullish",
@@ -381,6 +416,19 @@ impl StatusReader {
         {
             return held.answer.clone();
         }
+        self.ask(&mut held, at_ms).await
+    }
+
+    /// The status read afresh, as after a change to Mimic's accounts, whatever is held. The lock is held across the
+    /// read: asking after dropping the held answer would let the 15 s poll or the stream refill it in between, and the
+    /// answer would then predate the change that asked for it.
+    pub async fn read_fresh(&self, at_ms: f64) -> UsageStatus {
+        let mut held = self.held.lock().await;
+        self.ask(&mut held, at_ms).await
+    }
+
+    /// Asks Mimic and holds the answer; the caller holds the lock.
+    async fn ask(&self, held: &mut Option<Held>, at_ms: f64) -> UsageStatus {
         let answer = UsageStatus {
             at: at_ms,
             status: self.mimic.read().await,

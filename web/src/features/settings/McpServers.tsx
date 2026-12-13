@@ -9,7 +9,6 @@
 import type { McpServer } from "@overlord/api/client/types.gen";
 import {
   EMPTY_MCP_SERVER_FORM,
-  type LoginTarget,
   loginAction,
   type McpServerForm,
   mcpServerBody,
@@ -50,29 +49,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { openLoginTab } from "@/lib/loginTab";
 import { Callout } from "./Callout";
 import { PART_HEADING, ROW_LIST } from "./Row";
-
-/**
- * A login's authorization page opens in a new tab, opened in the click itself so the browser lets it and given its
- * address once overlordd answers. A refused tab leaves the page to this one; the tab keeps no opener, so the
- * authorization page cannot steer this one.
- */
-function openLoginTab(): LoginTarget {
-  const tab = window.open("", "_blank");
-  return {
-    cancel: () => tab?.close(),
-    show: (url) => {
-      if (tab === null) {
-        window.location.assign(url);
-      } else {
-        // Still this origin's blank page, so its opener can be cut.
-        tab.opener = null;
-        tab.location.href = url;
-      }
-    },
-  };
-}
 
 /**
  * Each status dot's look, told apart by shape as well as colour as the tasks' activity dot is: green mounted, red not

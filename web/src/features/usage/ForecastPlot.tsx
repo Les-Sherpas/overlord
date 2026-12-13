@@ -13,7 +13,7 @@ import { memo, useEffect, useId, useRef } from "react";
 const GUTTER = 26;
 const RIGHT = 6;
 export const TOP = 20;
-const PLOT_H = 84;
+const PLOT_H = 140;
 const AXIS_H = 20;
 export const HEIGHT = TOP + PLOT_H + AXIS_H;
 /** Refills closer than this share a chip. */

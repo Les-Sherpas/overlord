@@ -1032,6 +1032,386 @@
         ]
       }
     },
+    "/api/mimic/accounts/sign-in": {
+      "post": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "Start adding an account to Mimic: Anthropic's authorization page to open in a browser, which ends on a page showing a code to paste back (`POST /mimic/accounts/sign-in/finish`). A new start replaces a sign-in Mimic still waits on",
+        "responses": {
+          "200": {
+            "description": "The page to open",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MimicSignIn"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The caller is not the user's web session, or Mimic is not set up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Mimic did not answer, refused overlord's key, or serves no account routes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mimic/accounts/sign-in/finish": {
+      "post": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "Finish adding an account: Mimic exchanges the code Anthropic's page showed for the account's credential and adds it to the pool. A mistyped code leaves the sign-in waiting, so the right one can be pasted without signing in again",
+        "responses": {
+          "200": {
+            "description": "The account is added: the usage status read again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body does not fit, no sign-in is waiting, or Mimic refused the code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The caller is not the user's web session, or Mimic is not set up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Mimic did not answer, refused overlord's key, or serves no account routes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MimicSignInFinish"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/mimic/accounts/{id}": {
+      "delete": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "Remove an account from Mimic, with its credential: Mimic forgets the sign-in, and adding the account back takes a new one",
+        "responses": {
+          "200": {
+            "description": "Removed: the usage status read again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Mimic has no such account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The caller is not the user's web session, or Mimic is not set up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Mimic did not answer, refused overlord's key, or serves no account routes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The account's id in Mimic (`status.accounts[].id`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "Switch a Mimic account on or off. Off, it stays in Mimic with its credential, but Mimic routes nothing to it and reads no usage of it",
+        "responses": {
+          "200": {
+            "description": "Switched: the usage status read again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Mimic has no such account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The caller is not the user's web session, or Mimic is not set up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Mimic did not answer, refused overlord's key, or serves no account routes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The account's id in Mimic (`status.accounts[].id`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MimicAccountChange"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/sessions/{id}/prompt": {
       "post": {
         "tags": [
@@ -16291,6 +16671,10 @@
           "lastError"
         ],
         "properties": {
+          "key": {
+            "type": "string",
+            "description": "Mimic's key of the account: `acct-<id>`, the id of its entry in `accounts`. Absent from a Mimic that does not\nsend it."
+          },
           "label": {
             "type": [
               "string",
@@ -20578,6 +20962,19 @@
           }
         }
       },
+      "MimicAccountChange": {
+        "type": "object",
+        "description": "An account switched on or off in Mimic",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "On: Mimic routes to it and reads its usage. Off: it stays listed with its credential and serves nothing"
+          }
+        }
+      },
       "MimicBody": {
         "type": "object",
         "description": "Mimic's address and key, for the setup to check and keep.",
@@ -20594,6 +20991,40 @@
           "key": {
             "type": "string",
             "maxLength": 512,
+            "minLength": 1
+          }
+        }
+      },
+      "MimicSignIn": {
+        "type": "object",
+        "description": "A Mimic sign-in started: the page to open, where Anthropic shows the code to paste back",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Anthropic's authorization page for a new account"
+          }
+        }
+      },
+      "MimicSignInFinish": {
+        "type": "object",
+        "description": "The code Anthropic's page showed at the end of the sign-in, and the new account's name",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The code as the page shows it, `<code>#<state>`",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "label": {
+            "type": "string",
+            "description": "The new account's name in Mimic (1 to 200 characters); absent: Mimic's default",
+            "maxLength": 200,
             "minLength": 1
           }
         }
@@ -23714,6 +24145,27 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "PoolAccount": {
+        "type": "object",
+        "description": "One account of Mimic's pool, as its account routes name it.",
+        "required": [
+          "id",
+          "label",
+          "enabled"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Off: listed with its credential, but Mimic routes nothing to it and reads no usage of it, so it has no row in\n`usage.accounts`. A Mimic older than the switch sends none: every account is on."
           }
         }
       },
@@ -28319,6 +28771,13 @@
                 "type": "null"
               }
             ]
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PoolAccount"
+            },
+            "description": "Every account of the pool, switched off ones included, in Mimic's order: what the account routes name\n(`mimic::accounts`). Absent from a Mimic that does not send it."
           }
         }
       },
