@@ -17,6 +17,7 @@ import { useOpenTerminal } from "@/features/terminal/useOpenTerminal";
 import { Composer } from "./Composer";
 import { ChatViewItems } from "./ComposerMenus";
 import { useChatDetails } from "./details";
+import { NodeApprovals } from "./NodeApprovalCard";
 import { NotLive } from "./NotLive";
 import { NavigatorToggle } from "./navigator/NavigatorToggle";
 import { Queued } from "./Queued";
@@ -204,6 +205,7 @@ export function SessionChat({
         {/* Below the log: past the navigator's column, which runs down beside them (`--nav-reserve`, set by the navigator). */}
         <div className="flex min-w-0 flex-col gap-3 ps-(--nav-reserve,0px)">
           {needs}
+          <NodeApprovals session={session} />
           <Queued
             deliver={deliver}
             dismiss={dismiss}

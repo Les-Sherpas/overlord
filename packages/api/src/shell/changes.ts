@@ -9,6 +9,7 @@ import { artifactsKey, frameKey } from "../artifacts/api";
 import { sessionStatusQuery } from "../chat/query";
 import { titlesKey } from "../chat/titles";
 import { zStreamChanged } from "../client/zod.gen";
+import { nodeApprovalsQuery } from "../node/approvals";
 import { pluginFramesKey, pluginSettingsKey, pluginsQuery } from "../plugins/query";
 import { processesQuery } from "../processes/query";
 import { mcpServersQuery } from "../settings/mcpServers";
@@ -85,6 +86,8 @@ export function topicKeys(project: string, topic: string): readonly QueryKey[] {
     case "mimic":
       // Mimic coming up or going is also what the setup's preflight waits on; its own print is local (topics.rs).
       return [mimicQuery(project).queryKey, preflightQuery.queryKey];
+    case "node-approvals":
+      return [nodeApprovalsQuery.queryKey];
     default:
       return [];
   }

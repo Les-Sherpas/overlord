@@ -10,8 +10,10 @@
 //! sessions it runs for the central ([`session`]).
 //!
 //! Both: a connection's messages as a channel pair ([`wire`]); what of a replica travels and how its branch comes
-//! back ([`replica`]).
+//! back ([`replica`]); the approvals a machine change waits for ([`approval`]): the central's cards and the user's
+//! decision, the node's hash check and run.
 
+pub mod approval;
 pub mod enroll;
 pub mod host;
 pub mod http;
