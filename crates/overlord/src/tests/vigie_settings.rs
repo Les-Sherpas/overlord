@@ -208,8 +208,8 @@ async fn vigie_s_rows_join_overlord_s_in_the_sections_the_merge_gives_them() {
             ),
             (
                 "prompt.reply-draft",
-                "Prompts",
-                "prompts",
+                "Task prompts",
+                "sessions",
                 "A voice from Vigie"
             ),
         ]
@@ -290,10 +290,10 @@ async fn a_vigie_row_in_a_section_overlord_does_not_know_is_still_refused() {
     assert_eq!(misfit.status, StatusCode::CONFLICT, "{}", misfit.text);
     assert!(
         misfit.text.contains(
-            "Vigie answered what does not fit: unknown variant `Radar`, expected one of `Roles`, `Models`, \
-             `Sessions`, `MCP servers`, `Skills`, `Plugins`, `Marketplaces`, `MCP logins`, `Schedules`, `Capacity`, \
-             `Merge`, `Backup`, \
-             `Secrets`, `Telemetry`, `Vocabulary`, `Upgrade`, `Janitor`, `Panel`, `Prompts`, `Vigie`, `Scouts`, \
+            "Vigie answered what does not fit: unknown variant `Radar`, expected one of `Roles`, `Task prompts`, \
+             `Voice`, `Models`, `Sessions`, `MCP servers`, `Skills`, `Plugins`, `Marketplaces`, `MCP logins`, \
+             `Schedules`, `Capacity`, `Merge`, `Backup`, \
+             `Secrets`, `Telemetry`, `Vocabulary`, `Upgrade`, `Janitor`, `Panel`, `Vigie`, `Scouts`, \
              `Experimental`"
         ),
         "{}",

@@ -19,11 +19,16 @@ use crate::secrets::inventory::KeyStanding;
 /// (`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's
 /// marketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and
 /// `sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there
-/// (`/api/roles`, `/api/parts`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the
-/// sweeper, the watchers, memory).
+/// (`/api/roles`, `/api/parts`). `TaskPrompts` holds the one-shot prompts that belong to no session (Overlord's and,
+/// while Vigie answers, Vigie's), `Voice` the text the `voice` tool serves: both are overridden whole
+/// (`prompt_overrides`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the sweeper, the
+/// watchers, memory).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, ToSchema)]
 pub enum Section {
     Roles,
+    #[serde(rename = "Task prompts")]
+    TaskPrompts,
+    Voice,
     Models,
     Sessions,
     #[serde(rename = "MCP servers")]
@@ -45,7 +50,6 @@ pub enum Section {
     /// Vigie can send this section's rows; overlordd never does (the nightly sweep is gone).
     Janitor,
     Panel,
-    Prompts,
     Vigie,
     Scouts,
     /// The flags of features still being built, each off until it is ready; drawn last, on its own tab.
@@ -54,8 +58,10 @@ pub enum Section {
 
 impl Section {
     /// `SECTIONS`, in order.
-    pub const ALL: [Section; 22] = [
+    pub const ALL: [Section; 23] = [
         Section::Roles,
+        Section::TaskPrompts,
+        Section::Voice,
         Section::Models,
         Section::Sessions,
         Section::McpServers,
@@ -73,7 +79,6 @@ impl Section {
         Section::Upgrade,
         Section::Janitor,
         Section::Panel,
-        Section::Prompts,
         Section::Vigie,
         Section::Scouts,
         Section::Experimental,
@@ -82,6 +87,8 @@ impl Section {
     pub const fn name(self) -> &'static str {
         match self {
             Section::Roles => "Roles",
+            Section::TaskPrompts => "Task prompts",
+            Section::Voice => "Voice",
             Section::Models => "Models",
             Section::Sessions => "Sessions",
             Section::McpServers => "MCP servers",
@@ -99,7 +106,6 @@ impl Section {
             Section::Upgrade => "Upgrade",
             Section::Janitor => "Janitor",
             Section::Panel => "Panel",
-            Section::Prompts => "Prompts",
             Section::Vigie => "Vigie",
             Section::Scouts => "Scouts",
             Section::Experimental => "Experimental",
@@ -111,7 +117,11 @@ impl Section {
 /// `Scouts`, and overlordd always writes `Scouts`.
 const VIGIE_SCOUTS: &str = "Scout";
 
-/// Every section's name, as an unknown one's error lists them; Vigie's `Scout` is left out.
+/// Vigie draws its prompt rows in a section of its own named `Prompts`; overlordd has none, and reads them as
+/// [`Section::TaskPrompts`], the section [`crate::vigie::merge`] draws them in.
+const VIGIE_PROMPTS: &str = "Prompts";
+
+/// Every section's name, as an unknown one's error lists them; Vigie's `Scout` and `Prompts` are left out.
 #[expect(
     clippy::indexing_slicing,
     reason = "a const block cannot iterate; `i` stays below both arrays' length"
@@ -129,8 +139,10 @@ const SECTION_NAMES: [&str; Section::ALL.len()] = {
 impl<'de> Deserialize<'de> for Section {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Section, D::Error> {
         let name = std::borrow::Cow::<'de, str>::deserialize(deserializer)?;
-        if name == VIGIE_SCOUTS {
-            return Ok(Section::Scouts);
+        match name.as_ref() {
+            VIGIE_SCOUTS => return Ok(Section::Scouts),
+            VIGIE_PROMPTS => return Ok(Section::TaskPrompts),
+            _ => {}
         }
         Section::ALL
             .into_iter()
@@ -752,6 +764,8 @@ pub fn is_changed(row: &Setting) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Tab {
+    /// Vigie draws its prompt rows on a `prompts` tab of its own; overlordd draws them in Task prompts, on this one.
+    #[serde(alias = "prompts")]
     Sessions,
     Tools,
     Automation,
@@ -759,7 +773,6 @@ pub enum Tab {
     Security,
     Data,
     Panel,
-    Prompts,
     /// Vigie 0.2.1 has a `cloud` tab of its own; overlordd draws its rows here.
     #[serde(alias = "cloud")]
     Integrations,
@@ -777,13 +790,15 @@ pub struct TabMeta {
 }
 
 /// `TAB_META`, in tab order.
-pub const TAB_META: [TabMeta; 10] = [
+pub const TAB_META: [TabMeta; 9] = [
     TabMeta {
         tab: Tab::Sessions,
         label: "Sessions",
-        lead: "What each role's sessions read, start with and run on, the other models, and how the workspace runs its sessions.",
+        lead: "What each role's sessions read, start with and run on, the prompts that belong to no session, the other models, and how the workspace runs its sessions.",
         groups: &[
             Section::Roles,
+            Section::TaskPrompts,
+            Section::Voice,
             Section::Models,
             Section::Sessions,
             Section::Capacity,
@@ -830,12 +845,6 @@ pub const TAB_META: [TabMeta; 10] = [
         label: "Panel",
         lead: "What the panel shows, and the words the whole workspace speaks.",
         groups: &[Section::Panel, Section::Vocabulary],
-    },
-    TabMeta {
-        tab: Tab::Prompts,
-        label: "Prompts",
-        lead: "The prompts no role's stack holds: the Voice and the one-shot task prompts. Read one, override it, or give its default back. What each role's sessions read is under Roles.",
-        groups: &[Section::Prompts],
     },
     TabMeta {
         tab: Tab::Integrations,

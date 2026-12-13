@@ -400,6 +400,21 @@ export const OldRolesModelsLink: Story = {
   },
 };
 
+/** Task prompts open: the one-shot prompts no session reads, each opening with what reads it and when. */
+export const TaskPrompts: Story = { args: { section: "task-prompts" } };
+
+/** Voice open: the text the `voice` tool serves, overridden here. */
+export const Voice: Story = { args: { section: "voice" } };
+
+/** A link saved while prompts had their own section (`?section=prompts`) opens Task prompts. */
+export const OldPromptsLink: Story = {
+  args: { section: "prompts" },
+  play: async () => {
+    const heading = await screen.findByRole("heading", { level: 2, name: "Task prompts" });
+    await waitFor(() => expect(heading).toBeVisible());
+  },
+};
+
 /** Models with Mimic set up: its address and key among the providers' rows, its card beside them, the choosers kept. */
 export const ModelsWithMimic: Story = {
   args: { section: "models" },

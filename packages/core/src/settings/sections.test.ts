@@ -241,3 +241,55 @@ describe("the Reading pane", () => {
     });
   });
 });
+
+describe("the prompt sections beside Roles", () => {
+  const prompt = (id: string, section: string): SettingRow =>
+    row({ control: { k: "prompt" }, id, label: id, section, tab: "sessions", value: "t" });
+  const data: Settings = {
+    rows: [
+      prompt("prompt.voice", "Voice"),
+      prompt("prompt.watcher-state", "Task prompts"),
+      row({ id: "x", label: "x", section: "Models", tab: "sessions" }),
+    ],
+    sections: ["Roles", "Task prompts", "Voice", "Models"],
+    tabs: [
+      {
+        groups: ["Roles", "Task prompts", "Voice", "Models"],
+        id: "sessions",
+        label: "Sessions",
+        lead: "What each role's sessions read.",
+      },
+    ],
+  };
+  const heading = (current: string) =>
+    paneHeading({
+      current,
+      found: null,
+      said: "",
+      searching: false,
+      sections: settingsSections(data),
+      typed: "",
+    });
+
+  it("lists Task prompts and Voice on the Sessions tab, before Models", () => {
+    expect(settingsSections(data).map((s) => [s.id, s.tab.id])).toEqual([
+      ["task-prompts", "sessions"],
+      ["voice", "sessions"],
+      ["models", "sessions"],
+    ]);
+  });
+
+  it("heads each with a line of its own, where another section of the tab keeps the tab's", () => {
+    expect(heading("task-prompts").lead).toMatch(/^The one-shot prompts no session reads/u);
+    expect(heading("voice").lead).toMatch(/^How you write/u);
+    expect(heading("models").lead).toBe("What each role's sessions read.");
+  });
+
+  it("lands an old link to the Prompts section or tab on Task prompts", () => {
+    expect(currentSectionId("prompts")).toBe("task-prompts");
+    expect(legacyTarget({ q: "voice", tab: "prompts" }, settingsSections(data))).toEqual({
+      q: "voice",
+      section: "task-prompts",
+    });
+  });
+});

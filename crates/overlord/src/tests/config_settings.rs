@@ -201,7 +201,18 @@ fn a_rows_tab_is_the_one_its_section_is_grouped_under_each_section_on_exactly_on
         automation.groups,
         [Section::Schedules, Section::Upgrade, Section::Janitor]
     );
-    assert_eq!(TAB_META.len(), 10);
+    assert_eq!(TAB_META.len(), 9);
+    assert_eq!(
+        TAB_META[0].groups,
+        [
+            Section::Roles,
+            Section::TaskPrompts,
+            Section::Voice,
+            Section::Models,
+            Section::Sessions,
+            Section::Capacity
+        ]
+    );
     assert_eq!(
         TAB_META[1].groups,
         [
@@ -220,10 +231,10 @@ fn a_rows_tab_is_the_one_its_section_is_grouped_under_each_section_on_exactly_on
         tab_of(Section::Scouts),
         Some(crate::config::row::Tab::Integrations)
     );
-    assert_eq!(TAB_META[8].groups, [Section::Vigie, Section::Scouts]);
+    assert_eq!(TAB_META[7].groups, [Section::Vigie, Section::Scouts]);
     assert_eq!(TAB_META[6].groups, [Section::Panel, Section::Vocabulary]);
-    assert_eq!(TAB_META[9].groups, [Section::Experimental]);
-    assert_eq!(TAB_META[9].tab, crate::config::row::Tab::Experimental);
+    assert_eq!(TAB_META[8].groups, [Section::Experimental]);
+    assert_eq!(TAB_META[8].tab, crate::config::row::Tab::Experimental);
     assert!(TAB_META.iter().all(|m| !m.lead.contains("sweep")));
 }
 
@@ -1328,7 +1339,7 @@ fn the_rows_come_in_slot_order_and_a_registered_slot_takes_its_place_with_its_wr
         positions.windows(2).all(|w| w[0] < w[1]),
         "{order:?} at {positions:?}"
     );
-    // The experimental flags are the last rows of all, on the Experimental tab below Prompts.
+    // The experimental flags are the last rows of all, on the Experimental tab, after the prompt rows.
     assert_eq!(all.last(), Some(&"panel.section.progress"));
     // `merge.auto-merge` is `no` until set, takes yes, no or ask, and its unset gives `no` back.
     assert_eq!(ws.row(AUTO_MERGE).value.as_deref(), Some("no"));
@@ -1360,7 +1371,8 @@ fn the_rows_come_in_slot_order_and_a_registered_slot_takes_its_place_with_its_wr
             Section::Vocabulary,
             Section::Upgrade,
             Section::Panel,
-            Section::Prompts,
+            Section::Voice,
+            Section::TaskPrompts,
             Section::Experimental,
         ]
     );

@@ -3,7 +3,8 @@
  * reading order, each opening in place), Access (what they are allowed and not, name by name: servers, skills, verbs),
  * Model and Final prompt
  * (the text a session of the role reads of Overlord's prompt, each piece labelled). The section's
- * settings rows are drawn in their role's tab; a search that opens one picks its role and tab first.
+ * settings rows are drawn in their role's tab; a search that opens one picks its role and tab first. A part's override
+ * the parser refuses belongs to no one role: it is drawn above the roles until it is fixed or reverted.
  */
 import type { PartSummaryV1, Profile, RoleV1 } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
@@ -18,6 +19,7 @@ import {
   roleName,
   roleNames,
   roleOfSetting,
+  roleOverridesToFix,
   roleSettings,
 } from "@overlord/core/prompts/roles";
 import { useStackRemove } from "@overlord/core/prompts/stackRemove";
@@ -355,79 +357,90 @@ export function RolesPane({
   if (role === undefined) {
     return null;
   }
-  const rows = roleSettings(
-    group.parts.flatMap((p) => p.shown.map((s) => s.row)),
-    role.role,
-  );
+  const sectionRows = group.parts.flatMap((p) => p.shown.map((s) => s.row));
+  const rows = roleSettings(sectionRows, role.role);
+  const overrides = roleOverridesToFix(sectionRows);
   const title = roleName(role);
   return (
-    <div className="flex flex-col gap-4 md:flex-row md:items-start">
-      <nav aria-label="Roles" className="md:w-48 md:shrink-0">
-        <h3 className={cn(PART_HEADING, "mb-1.5 max-md:sr-only")}>Roles</h3>
-        <ul className="flex gap-1 overflow-x-auto max-md:pb-1 md:flex-col">
-          {all.map((r) => (
-            <li className="shrink-0" key={r.role}>
-              <button
-                aria-current={r.role === role.role ? "true" : undefined}
-                className={cn(
-                  "flex w-full flex-col items-start rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11",
-                  r.role === role.role &&
-                    "bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-[inset_2px_0_0_var(--primary)] hover:bg-sidebar-accent",
-                )}
-                onClick={() => pick(r.role, view)}
-                type="button"
-              >
-                <span>{roleName(r)}</span>
-                <span className="font-normal text-2xs text-muted-foreground tabular-nums">
-                  {sessionsWord(r.liveSessions.length)}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </nav>
-      <section aria-label={title} className="flex min-w-0 flex-1 flex-col gap-3">
-        <div className="flex flex-wrap items-baseline gap-x-3">
-          <h3 className="font-semibold text-base">{title}</h3>
-          <span className="text-muted-foreground text-xs tabular-nums">
-            {sessionsWord(role.liveSessions.length)}
-            {role.liveSessions.length === 0 ? "" : `: ${role.liveSessions.join(", ")}`}
-          </span>
-        </div>
-        <Tabs onValueChange={(v) => setView(v as View)} value={view}>
-          <TabsList>
-            <TabsTrigger value="prompt">Prompt</TabsTrigger>
-            <TabsTrigger value="access">Access</TabsTrigger>
-            <TabsTrigger value="model">Model</TabsTrigger>
-            <TabsTrigger value="final">Final prompt</TabsTrigger>
-          </TabsList>
-          <TabsContent className="pt-3" keepMounted={true} value="prompt">
-            <RoleStack
-              onFinal={() => setView("final")}
-              parts={byId}
-              project={project}
-              role={role}
-              roles={all}
-            />
-          </TabsContent>
-          <TabsContent className="pt-3" value="access">
-            <RoleAccess onSection={onSection} project={project} role={role} rows={rows.access} />
-          </TabsContent>
-          <TabsContent className="pt-3" value="model">
-            <RoleModel
-              onRole={pick}
-              onSection={onSection}
-              project={project}
-              role={role}
-              roles={all}
-              rows={rows.model}
-            />
-          </TabsContent>
-          <TabsContent className="pt-3" value="final">
-            {view === "final" ? <RoleFinalPrompt profile={role.role} project={project} /> : null}
-          </TabsContent>
-        </Tabs>
-      </section>
-    </div>
+    <>
+      {overrides.length === 0 ? null : (
+        <section aria-label="Overrides to fix" className="mb-6 flex flex-col gap-2">
+          <h3 className={PART_HEADING}>Overrides to fix</h3>
+          <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
+            Each was written before prompts had parts and does not read as one: the shipped part
+            runs in its place until you fix it or revert it.
+          </p>
+          <PartList project={project} quietAsk={false} shown={overrides} />
+        </section>
+      )}
+      <div className="flex flex-col gap-4 md:flex-row md:items-start">
+        <nav aria-label="Roles" className="md:w-48 md:shrink-0">
+          <h3 className={cn(PART_HEADING, "mb-1.5 max-md:sr-only")}>Roles</h3>
+          <ul className="flex gap-1 overflow-x-auto max-md:pb-1 md:flex-col">
+            {all.map((r) => (
+              <li className="shrink-0" key={r.role}>
+                <button
+                  aria-current={r.role === role.role ? "true" : undefined}
+                  className={cn(
+                    "flex w-full flex-col items-start rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11",
+                    r.role === role.role &&
+                      "bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-[inset_2px_0_0_var(--primary)] hover:bg-sidebar-accent",
+                  )}
+                  onClick={() => pick(r.role, view)}
+                  type="button"
+                >
+                  <span>{roleName(r)}</span>
+                  <span className="font-normal text-2xs text-muted-foreground tabular-nums">
+                    {sessionsWord(r.liveSessions.length)}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </nav>
+        <section aria-label={title} className="flex min-w-0 flex-1 flex-col gap-3">
+          <div className="flex flex-wrap items-baseline gap-x-3">
+            <h3 className="font-semibold text-base">{title}</h3>
+            <span className="text-muted-foreground text-xs tabular-nums">
+              {sessionsWord(role.liveSessions.length)}
+              {role.liveSessions.length === 0 ? "" : `: ${role.liveSessions.join(", ")}`}
+            </span>
+          </div>
+          <Tabs onValueChange={(v) => setView(v as View)} value={view}>
+            <TabsList>
+              <TabsTrigger value="prompt">Prompt</TabsTrigger>
+              <TabsTrigger value="access">Access</TabsTrigger>
+              <TabsTrigger value="model">Model</TabsTrigger>
+              <TabsTrigger value="final">Final prompt</TabsTrigger>
+            </TabsList>
+            <TabsContent className="pt-3" keepMounted={true} value="prompt">
+              <RoleStack
+                onFinal={() => setView("final")}
+                parts={byId}
+                project={project}
+                role={role}
+                roles={all}
+              />
+            </TabsContent>
+            <TabsContent className="pt-3" value="access">
+              <RoleAccess onSection={onSection} project={project} role={role} rows={rows.access} />
+            </TabsContent>
+            <TabsContent className="pt-3" value="model">
+              <RoleModel
+                onRole={pick}
+                onSection={onSection}
+                project={project}
+                role={role}
+                roles={all}
+                rows={rows.model}
+              />
+            </TabsContent>
+            <TabsContent className="pt-3" value="final">
+              {view === "final" ? <RoleFinalPrompt profile={role.role} project={project} /> : null}
+            </TabsContent>
+          </Tabs>
+        </section>
+      </div>
+    </>
   );
 }

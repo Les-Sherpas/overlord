@@ -33,10 +33,10 @@ const promptRow = (value: string, o: Partial<Prompt> = {}): SettingRow => ({
   label: "Agent brief",
   note: "The brief every agent starts with.",
   prompt: prompt({ overridden: value !== SHIPPED, ...o }),
-  section: "Prompts",
+  section: "Task prompts",
   set: ["prompt", "set", "--id", "worker", "--text", "{value}"],
   source: "s",
-  tab: "prompts",
+  tab: "sessions",
   unset: ["prompt", "unset", "--id", "worker"],
   value,
   visible: true,
@@ -51,7 +51,7 @@ async function fakeOverlordd(input: RequestInfo | URL, init?: RequestInit): Prom
   const request = new Request(input, init);
   const url = new URL(request.url);
   if (request.method === "GET" && url.pathname === "/api/settings") {
-    const served: Settings = { rows: [], sections: ["Prompts"], tabs: [] };
+    const served: Settings = { rows: [], sections: ["Task prompts"], tabs: [] };
     return Response.json(served);
   }
   if (url.pathname === "/api/settings/prompt.worker") {

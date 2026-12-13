@@ -19,7 +19,7 @@ use crate::swarm::Swarm;
 /// The one pin of a workspace's unreadable prompt overrides.
 pub const PIN_SOURCE: &str = "prompt-overrides";
 
-const LEAD: &str = "The shipped default runs in place of each until you fix the override or revert it to default (Settings → Prompts):";
+const LEAD: &str = "The shipped default runs in place of each until you fix the override or revert it to default (Settings → Roles for a part of a role's prompt, Task prompts or Voice for the others):";
 
 fn units(text: &str) -> usize {
     text.encode_utf16().count()

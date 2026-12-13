@@ -244,6 +244,15 @@ export function roleSettings(
   return { access, model };
 }
 
+/**
+ * The Roles section's rows that belong to no one role: the override of a part of the roles' stacks that the parser
+ * refuses, carried over from before parts. The shipped part runs in its place; the row stays until the override is
+ * fixed or reverted, drawn above the roles since a shared part belongs to several.
+ */
+export function roleOverridesToFix(rows: readonly SettingRow[]): Shown[] {
+  return rows.filter((row) => roleOfSetting(row.id) === null).map((row) => ({ row }));
+}
+
 /** A rule as the editor holds it while typed: its text and its examples. */
 export type RuleDraft = { readonly text: string; readonly examples: readonly ExampleV1[] };
 

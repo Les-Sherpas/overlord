@@ -60,7 +60,10 @@ export function PromptControl({
     <div className="flex flex-wrap items-center justify-between gap-2">
       <span className="text-muted-foreground text-sm">
         {row.changed ? "Overridden" : "Shipped default"}
-        <span className="text-xs"> · {editor.lines} lines</span>
+        <span className="text-xs">
+          {" "}
+          · {editor.lines} {editor.lines === 1 ? "line" : "lines"}
+        </span>
       </span>
       <Button
         aria-describedby={rowIds}
