@@ -7,8 +7,8 @@
 //! transaction. A row lands when some process records the installed pin ([`record_installed`]), not because a given
 //! pass ran.
 
-use overlord_core::Error;
 use overlord_core::state::hhmm;
+use overlord_core::{Env, Error};
 use overlord_db::Db;
 use overlord_db::state::{
     Entity, NewFact, UpgradeBody, append, command_key, installed_key, shadow_of,
@@ -42,8 +42,23 @@ impl Upgrade {
     }
 }
 
-/// How long overlordd announces an automatic upgrade before it fires.
-pub const COUNTDOWN_SECONDS: f64 = 600.0;
+/// How long overlordd announces an automatic upgrade before it fires (`upgrade.countdown-seconds`,
+/// `overlordd.json`): the pin shows the countdown, and the user may cancel it.
+fn countdown(env: &Env) -> f64 {
+    let default = crate::config::daemon::UPGRADE_COUNTDOWN_DEFAULT;
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a whole number of seconds, far below f64's exact range"
+    )]
+    let seconds = crate::config::daemon::daemon_number(
+        env,
+        crate::config::daemon::UPGRADE_COUNTDOWN,
+        default,
+    )
+    .unwrap_or(default) as f64;
+    seconds
+}
 
 const SELECT: &str = "SELECT id, target, by, armed_ts, fire_ts, requested_ts, outcome, outcome_ts, told, installed \
                       FROM upgrades";
@@ -131,9 +146,15 @@ fn next_id(db: &Db) -> Result<i64, Error> {
         })?)
 }
 
-/// overlordd's countdown: an `armed` row firing [`COUNTDOWN_SECONDS`] from now, with the pin installed now. Refused
-/// while another row is open.
-pub fn arm(db: &Db, target: &str, now: f64, installed: Option<&str>) -> Result<Upgrade, Error> {
+/// overlordd's countdown: an `armed` row firing `upgrade.countdown-seconds` from now, with the pin installed now.
+/// Refused while another row is open.
+pub fn arm(
+    db: &Db,
+    env: &Env,
+    target: &str,
+    now: f64,
+    installed: Option<&str>,
+) -> Result<Upgrade, Error> {
     let id = db.tx(|_| -> Result<i64, Error> {
         if let Some(open) = open_upgrade(db)? {
             return Err(Error::refused(format!(
@@ -148,7 +169,7 @@ pub fn arm(db: &Db, target: &str, now: f64, installed: Option<&str>) -> Result<U
             &UpgradeBody::Armed {
                 id: next,
                 target: target.to_owned(),
-                fire_ts: now + COUNTDOWN_SECONDS,
+                fire_ts: now + countdown(env),
                 installed: installed.map(str::to_owned),
             },
             now,
@@ -407,14 +428,14 @@ mod tests {
     #[test]
     fn arms_a_countdown_retargets_it_fires_it_lands_it_on_the_pins_read() {
         let db = world();
-        let armed = arm(&db, A, T0, None).unwrap();
-        assert_eq!(armed.fire_ts, Some(T0 + COUNTDOWN_SECONDS));
+        let armed = arm(&db, &Env::empty(), A, T0, None).unwrap();
+        assert_eq!(armed.fire_ts, Some(T0 + countdown(&Env::empty())));
         assert_eq!(armed.requested_ts, None);
         assert!(retarget(&db, armed.id, B, T0 + 1.0).unwrap());
         assert_eq!(open_upgrade(&db).unwrap().unwrap().target, B);
-        let fired = mark_requested(&db, armed.id, T0 + COUNTDOWN_SECONDS, None).unwrap();
-        assert_eq!(fired.requested_ts, Some(T0 + COUNTDOWN_SECONDS));
-        assert!(!retarget(&db, armed.id, A, T0 + COUNTDOWN_SECONDS + 1.0).unwrap());
+        let fired = mark_requested(&db, armed.id, T0 + countdown(&Env::empty()), None).unwrap();
+        assert_eq!(fired.requested_ts, Some(T0 + countdown(&Env::empty())));
+        assert!(!retarget(&db, armed.id, A, T0 + countdown(&Env::empty()) + 1.0).unwrap());
         let landed = record_installed(&db, Some(B), &|_| true, T0 + 1200.0, "test").unwrap();
         assert_eq!(landed.unwrap().outcome_ts, Some(T0 + 1200.0));
         assert_eq!(open_upgrade(&db).unwrap(), None);
@@ -431,8 +452,12 @@ mod tests {
     #[test]
     fn keeps_one_row_open() {
         let db = world();
-        arm(&db, A, T0, None).unwrap();
-        assert!(arm(&db, B, T0, None).unwrap_err().is_refusal());
+        arm(&db, &Env::empty(), A, T0, None).unwrap();
+        assert!(
+            arm(&db, &Env::empty(), B, T0, None)
+                .unwrap_err()
+                .is_refusal()
+        );
         let now = request_now(&db, B, "user", T0, None).unwrap();
         assert_eq!(now.target, B);
         assert_eq!(now.requested_ts, Some(T0));
@@ -443,7 +468,7 @@ mod tests {
     #[test]
     fn ref_turns_an_armed_row_into_a_request_with_the_given_target() {
         let db = world();
-        let armed = arm(&db, A, T0, None).unwrap();
+        let armed = arm(&db, &Env::empty(), A, T0, None).unwrap();
         let now = request_now(&db, B, "Q", T0 + 5.0, None).unwrap();
         assert_eq!(now.id, armed.id);
         assert_eq!(now.target, B);
@@ -455,13 +480,13 @@ mod tests {
         let db = world();
         let err = cancel(&db, "Q", T0).unwrap_err();
         assert!(err.message().contains("nothing to cancel"));
-        arm(&db, A, T0, None).unwrap();
+        arm(&db, &Env::empty(), A, T0, None).unwrap();
         assert_eq!(
             cancel(&db, "Q", T0 + 1.0).unwrap().outcome.as_deref(),
             Some("cancelled by Q")
         );
         assert_eq!(open_upgrade(&db).unwrap(), None);
-        let id = arm(&db, B, T0, None).unwrap().id;
+        let id = arm(&db, &Env::empty(), B, T0, None).unwrap().id;
         mark_requested(&db, id, T0, None).unwrap();
         let err = cancel(&db, "Q", T0).unwrap_err();
         assert!(err.message().contains("handed to the upgrade job"), "{err}");
@@ -470,7 +495,7 @@ mod tests {
     #[test]
     fn records_what_the_main_was_told() {
         let db = world();
-        let armed = arm(&db, A, T0, None).unwrap();
+        let armed = arm(&db, &Env::empty(), A, T0, None).unwrap();
         mark_told(&db, armed.id, "armed", T0 + 1.0).unwrap();
         assert_eq!(latest(&db).unwrap().unwrap().told.as_deref(), Some("armed"));
     }
@@ -478,7 +503,7 @@ mod tests {
     #[test]
     fn fail_settles_once() {
         let db = world();
-        let id = arm(&db, A, T0, None).unwrap().id;
+        let id = arm(&db, &Env::empty(), A, T0, None).unwrap().id;
         assert!(fail(&db, id, "exit 1", T0, "t").unwrap());
         assert!(!fail(&db, id, "exit 2", T0, "t").unwrap());
         assert_eq!(

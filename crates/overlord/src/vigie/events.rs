@@ -40,8 +40,23 @@ use super::config;
 use super::sign::Refusal;
 use crate::notice::{Notice, Notify, OVERLORD, tell_main};
 
-/// How long `vigie_inbox` keeps a row, in seconds.
-pub const INBOX_KEEP: f64 = 30.0 * 86_400.0;
+/// How long `vigie_inbox` keeps a row, in seconds, from `vigie.inbox-keep-days` (`overlordd.json`): the inbox is
+/// host-wide (no workspace column), so a stored setting per workspace would be a column it does not have.
+pub(crate) fn inbox_keep(env: &Env) -> f64 {
+    let days = crate::config::daemon::daemon_number(
+        env,
+        crate::config::daemon::INBOX_KEEP,
+        crate::config::daemon::INBOX_KEEP_DEFAULT,
+    )
+    .unwrap_or(crate::config::daemon::INBOX_KEEP_DEFAULT);
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a whole number of days, far below f64's exact range"
+    )]
+    let seconds = days as f64 * 86_400.0;
+    seconds
+}
 
 /// The webhook types of §3.3.
 pub const TYPES: [&str; 4] = ["scan.report", "todo.closed", "todos.changed", "ping"];
@@ -204,7 +219,7 @@ pub async fn receive(
         Ok(work) => work,
         Err(refusal) => return refusal,
     };
-    let remembered = remember(&lock(db), &event, now, work);
+    let remembered = remember(&lock(db), env, &event, now, work);
     match remembered {
         Ok(Some(result)) => answer(200, VigieEventTaken::Result(result)),
         // Another delivery of the same id won the race.
@@ -331,14 +346,16 @@ fn known(db: &Db, id: &str) -> Result<Option<String>, Error> {
 /// effect's answer, none when another delivery of this id wrote the row first (then nothing was done here).
 fn remember(
     db: &Db,
+    env: &Env,
     event: &Envelope,
     now: f64,
     work: Work,
 ) -> Result<Option<VigieEventResult>, Error> {
+    let keep = inbox_keep(env);
     db.tx(|conn| {
         conn.execute(
             "DELETE FROM vigie_inbox WHERE received_ts < ?",
-            [now - INBOX_KEEP],
+            [now - keep],
         )?;
         let written = conn.execute(
             "INSERT OR IGNORE INTO vigie_inbox (id, type, received_ts, status, result) VALUES (?, ?, ?, 200, NULL)",

@@ -263,6 +263,7 @@ pub(crate) async fn run_remote(
     let queue = remote_queue(env);
     let key = queue.key.clone();
     let mut deps = RunnerDeps::new(Arc::new(queue), &session, &key, id);
+    deps.clocks = crate::processes::runner::RunClocks::read(env);
     deps.tick = REMOTE_TICK;
     deps.now = now;
     run_process(&deps, params, abort, report).await

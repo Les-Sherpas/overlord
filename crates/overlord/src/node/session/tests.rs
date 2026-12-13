@@ -118,6 +118,7 @@ fn node_with(exec: FakeExec) -> Node {
         home.path().join(".snapshots"),
         home.path().join(".sessions"),
         None,
+        &Env::empty(),
     );
     Node {
         sessions,

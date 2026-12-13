@@ -39,20 +39,22 @@ pub fn decide(head: Option<&Run>, state: &State) -> Decision {
     }
 }
 
-/// Seconds after a push that Woodpecker has to post its first status on it. A pipeline takes about six minutes
-/// (rust 259 s, web 135 s on an idle agent) and its statuses are posted as soon as the pipeline is created, queued
-/// behind other repositories' runs or not, so a head with none after fifteen minutes has no pipeline: the webhook was
-/// missed or the server is down.
-pub const STALE_AFTER_SECS: i64 = 15 * 60;
-
-/// Whether main's head has gone [`STALE_AFTER_SECS`] with no Woodpecker status, and the main session was not told yet.
-/// `head_run` is what its statuses say, `now` epoch seconds. A head whose commit date is unknown is never stale.
-pub fn head_is_stale(head: &Commit, head_run: Option<&Run>, state: &State, now: f64) -> bool {
+/// Whether main's head has gone `stale_after` seconds (`ci-main.stale-after-seconds`, a whole number of seconds) with
+/// no Woodpecker status, and the main session was not told yet. `head_run` is what its statuses say, `now` epoch
+/// seconds; the workspace's value comes from [`CiConfig`](super::pass::CiConfig). A head whose commit date is unknown
+/// is never stale.
+pub fn head_is_stale(
+    head: &Commit,
+    head_run: Option<&Run>,
+    state: &State,
+    now: f64,
+    stale_after: i64,
+) -> bool {
     head_run.is_none()
         && !state.stale_told(&head.sha)
         && head
             .committed_secs
-            .is_some_and(|committed| whole_seconds(now) - committed >= STALE_AFTER_SECS)
+            .is_some_and(|committed| whole_seconds(now) - committed >= stale_after)
 }
 
 #[cfg(test)]
@@ -168,35 +170,50 @@ mod tests {
     }
 
     #[test]
-    fn a_head_with_no_status_is_stale_only_after_twenty_minutes() {
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "whole numbers of seconds"
+    )]
+    fn a_head_with_no_status_is_stale_the_second_its_own_window_ends() {
         let state = State::default();
-        let pushed = 1_000_000;
-        assert_eq!(
-            STALE_AFTER_SECS, 900,
-            "the literals below are pushed + 899 and + 900"
-        );
+        let pushed = 1_000_000_i64;
         let commit = head(Some(pushed));
-        assert!(!head_is_stale(&commit, None, &state, 1_000_899.0));
-        assert!(head_is_stale(&commit, None, &state, 1_000_900.0));
+        let at = |offset: i64| (pushed + offset) as f64;
+        let default = crate::config::stored::CI_STALE_AFTER_SECONDS;
+        assert!(!head_is_stale(
+            &commit,
+            None,
+            &state,
+            at(default - 1),
+            default
+        ));
+        assert!(head_is_stale(&commit, None, &state, at(default), default));
+        // The window the workspace stored, not the default: an hour is an hour.
+        assert!(!head_is_stale(&commit, None, &state, at(3599), 3600));
+        assert!(head_is_stale(&commit, None, &state, at(3600), 3600));
     }
 
     #[test]
     fn a_head_with_any_status_is_never_stale_even_pending_for_hours() {
         let pending = run(9, Verdict::Running);
+        let window = crate::config::stored::CI_STALE_AFTER_SECONDS;
         assert!(!head_is_stale(
             &head(Some(0)),
             Some(&pending),
             &State::default(),
-            1e9
+            1e9,
+            window
         ));
     }
 
     #[test]
     fn a_head_is_stale_once_and_never_when_its_date_is_unknown() {
+        let window = crate::config::stored::CI_STALE_AFTER_SECONDS;
         let mut state = State::default();
-        assert!(!head_is_stale(&head(None), None, &state, 1e9));
-        assert!(head_is_stale(&head(Some(0)), None, &state, 1e9));
+        assert!(!head_is_stale(&head(None), None, &state, 1e9, window));
+        assert!(head_is_stale(&head(Some(0)), None, &state, 1e9, window));
         state.set_stale_told(&"a".repeat(40));
-        assert!(!head_is_stale(&head(Some(0)), None, &state, 1e9));
+        assert!(!head_is_stale(&head(Some(0)), None, &state, 1e9, window));
     }
 }

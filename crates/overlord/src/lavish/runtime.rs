@@ -332,7 +332,7 @@ impl Lavish {
             start: tokio::sync::Mutex::new(()),
             live: Arc::default(),
             handoffs: Arc::default(),
-            capabilities: Capabilities::default(),
+            capabilities: Capabilities::of_env(env),
         }
     }
 

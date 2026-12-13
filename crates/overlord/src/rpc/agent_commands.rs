@@ -5,8 +5,6 @@
 //!
 //! Strict, as zod's `strictObject`: no key beyond the agent's own reaches the child, the request `id` above all.
 
-use std::time::Duration;
-
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
@@ -17,10 +15,6 @@ use overlord_node_proto::session::ImageContent;
 pub const THINKING_LEVELS: [&str; 9] = [
     "inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
 ];
-
-/// How long a summarizing command ([`AgentCommand::summarizing`]) may take: the session's model summarizes, which
-/// outlasts any other command.
-pub const COMPACT_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// One allowlisted agent command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -360,7 +354,7 @@ impl AgentCommand {
     }
 
     /// A `compact`, or a tree navigation that summarizes the branch it leaves: both wait on the model,
-    /// [`COMPACT_TIMEOUT`].
+    /// `rpc.compact-timeout-seconds`.
     pub fn summarizing(&self) -> bool {
         matches!(
             self,

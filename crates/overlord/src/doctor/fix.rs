@@ -17,15 +17,30 @@ use crate::tool_pins::{Kind, LAVISH_LOCK, LAVISH_PACKAGE, Pin};
 use crate::upgrade::release::gh_download;
 use crate::upgrade::runtime::swap_link;
 
-/// A download or an unpack of tens of megabytes on a cold network.
-const STEP_TIMEOUT: Duration = Duration::from_mins(15);
+/// A download or an unpack of tens of megabytes on a cold network: `doctor.step-timeout-seconds`
+/// (`overlordd.json`; `doctor` runs as a bare CLI, holding no workspace to read a stored setting from).
+pub(crate) fn step_timeout(env: &Env) -> Duration {
+    let default = crate::config::daemon::DOCTOR_STEP_TIMEOUT_DEFAULT;
+    let seconds = crate::config::daemon::daemon_number(
+        env,
+        crate::config::daemon::DOCTOR_STEP_TIMEOUT,
+        default,
+    )
+    .unwrap_or(default);
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_sign_loss,
+        reason = "a whole number of seconds, refused below 1 when it is set"
+    )]
+    Duration::from_secs(seconds.max(1) as u64)
+}
 
 /// One command; its stdout, or why it failed (the step's name and the command's last line).
-fn step(exec: &dyn Exec, what: &str, argv: &[&str]) -> Result<String, String> {
+fn step(exec: &dyn Exec, env: &Env, what: &str, argv: &[&str]) -> Result<String, String> {
     run(
         exec,
         what,
-        &Call::new(argv.iter().copied()).timeout(STEP_TIMEOUT),
+        &Call::new(argv.iter().copied()).timeout(step_timeout(env)),
     )
 }
 
@@ -53,11 +68,11 @@ fn s(path: &Path) -> String {
 }
 
 /// The file's sha256 must be the row's.
-fn check_sum(exec: &dyn Exec, pin: &Pin, file: &Path) -> Result<(), String> {
+fn check_sum(exec: &dyn Exec, env: &Env, pin: &Pin, file: &Path) -> Result<(), String> {
     let Some(want) = &pin.checksum else {
         return Err(format!("{} has no sha256 in pins.lock", pin.name));
     };
-    let said = step(exec, "sha256", &["shasum", "-a", "256", &s(file)])?;
+    let said = step(exec, env, "sha256", &["shasum", "-a", "256", &s(file)])?;
     let got = said.split_whitespace().next().unwrap_or("unreadable");
     if got == want {
         Ok(())
@@ -75,7 +90,7 @@ pub fn install(pin: &Pin, env: &Env, exec: &dyn Exec) -> Result<String, String> 
     match pin.kind {
         Kind::Binary => install_binary(pin, &root, env, exec),
         Kind::App => install_app(pin, env, exec),
-        Kind::Toolchain => install_toolchain(pin, &root, exec),
+        Kind::Toolchain => install_toolchain(pin, &root, env, exec),
         Kind::Npm => install_npm(pin, &root, env, exec),
         Kind::GhExtension | Kind::System => {
             Err(format!("{} is not installed by overlord doctor", pin.name))
@@ -142,7 +157,7 @@ fn install_npm(pin: &Pin, root: &Path, env: &Env, exec: &dyn Exec) -> Result<Str
             ])
             .cwd(work.path())
             .env_add("PATH", path)
-            .timeout(STEP_TIMEOUT),
+            .timeout(step_timeout(env)),
         )?;
         let package = work
             .path()
@@ -190,7 +205,13 @@ fn install_npm(pin: &Pin, root: &Path, env: &Env, exec: &dyn Exec) -> Result<Str
 /// read it (a private repository's release); any other URL with curl.
 fn download(url: &str, file: &Path, env: &Env, exec: &dyn Exec) -> Result<(), String> {
     let Some((repo, tag, asset)) = gh_source(url) else {
-        return step(exec, "download", &["curl", "-fsSL", "-o", &s(file), url]).map(drop);
+        return step(
+            exec,
+            env,
+            "download",
+            &["curl", "-fsSL", "-o", &s(file), url],
+        )
+        .map(drop);
     };
     let dir = file
         .parent()
@@ -236,19 +257,21 @@ fn install_binary(pin: &Pin, root: &Path, env: &Env, exec: &dyn Exec) -> Result<
             .map_err(|e| io("tempdir", &e))?;
         let file = work.path().join("download");
         download(&url, &file, env, exec)?;
-        check_sum(exec, pin, &file)?;
+        check_sum(exec, env, pin, &file)?;
         let unpacked = work.path().join("tree");
         std::fs::create_dir_all(&unpacked).map_err(|e| io("mkdir", &e))?;
         let extension = Path::new(&url).extension().and_then(|e| e.to_str());
         if extension == Some("zip") {
             step(
                 exec,
+                env,
                 "unzip",
                 &["unzip", "-q", "-o", &s(&file), "-d", &s(&unpacked)],
             )?;
         } else if matches!(extension, Some("gz" | "tgz")) {
             step(
                 exec,
+                env,
                 "untar",
                 &["tar", "-xzf", &s(&file), "-C", &s(&unpacked)],
             )?;
@@ -328,10 +351,11 @@ fn install_app(pin: &Pin, env: &Env, exec: &dyn Exec) -> Result<String, String> 
     )
     .map_err(|e| e.message().to_owned())?;
     let file = work.path().join(asset);
-    check_sum(exec, pin, &file)?;
+    check_sum(exec, env, pin, &file)?;
     let unpacked = work.path().join("tree");
     step(
         exec,
+        env,
         "unzip",
         &["unzip", "-q", "-o", &s(&file), "-d", &s(&unpacked)],
     )?;
@@ -344,7 +368,7 @@ fn install_app(pin: &Pin, env: &Env, exec: &dyn Exec) -> Result<String, String> 
         let _ = std::fs::remove_dir_all(&aside);
         std::fs::rename(&app, &aside).map_err(|e| io("move the old app aside", &e))?;
     }
-    if let Err(why) = step(exec, "ditto", &["ditto", &s(&built), &s(&app)]) {
+    if let Err(why) = step(exec, env, "ditto", &["ditto", &s(&built), &s(&app)]) {
         // A failed copy leaves the old app where it was.
         let _ = std::fs::remove_dir_all(&app);
         if aside.exists() {
@@ -361,7 +385,7 @@ fn install_app(pin: &Pin, env: &Env, exec: &dyn Exec) -> Result<String, String> 
     ))
 }
 
-fn install_toolchain(pin: &Pin, root: &Path, exec: &dyn Exec) -> Result<String, String> {
+fn install_toolchain(pin: &Pin, root: &Path, env: &Env, exec: &dyn Exec) -> Result<String, String> {
     let linked = root.join("bin").join(&pin.source);
     let rustup = if linked.exists() {
         s(&linked)
@@ -383,7 +407,7 @@ fn install_toolchain(pin: &Pin, root: &Path, exec: &dyn Exec) -> Result<String, 
     for component in &components {
         argv.extend(["-c", component]);
     }
-    step(exec, "rustup", &argv)?;
+    step(exec, env, "rustup", &argv)?;
     Ok(format!(
         "{} {} installed by {}",
         pin.name, pin.version, pin.source

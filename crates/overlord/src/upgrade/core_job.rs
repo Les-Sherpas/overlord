@@ -14,7 +14,7 @@ use overlord_core::{Clock, Env, Exec};
 
 use super::queue::{job_label, launchd_domain};
 use super::run::tail;
-use super::runtime::step;
+use super::runtime::{step, step_timeout};
 
 /// The core job's template, in `packaging/macos/launchagents`.
 pub(super) const TEMPLATE: &str = "io.spare-cycles.overlord.core.plist.in";
@@ -109,24 +109,45 @@ pub(super) async fn reload(
     }
     let domain = launchd_domain();
     let target = format!("{domain}/{}", job_label(env, "core"));
-    let _ = step(launchctl, &["launchctl", "bootout", &target], None, &[]).await;
+    let _ = step(
+        launchctl,
+        &["launchctl", "bootout", &target],
+        None,
+        &[],
+        step_timeout(env),
+    )
+    .await;
     for _ in 0..GONE_TRIES {
-        if step(launchctl, &["launchctl", "print", &target], None, &[])
-            .await
-            .code
+        if step(
+            launchctl,
+            &["launchctl", "print", &target],
+            None,
+            &[],
+            step_timeout(env),
+        )
+        .await
+        .code
             != 0
         {
             break;
         }
         clock.sleep(GONE_INTERVAL).await;
     }
-    let _ = step(launchctl, &["launchctl", "enable", &target], None, &[]).await;
+    let _ = step(
+        launchctl,
+        &["launchctl", "enable", &target],
+        None,
+        &[],
+        step_timeout(env),
+    )
+    .await;
     let path = plist.path.to_string_lossy();
     let ran = step(
         launchctl,
         &["launchctl", "bootstrap", &domain, &path],
         None,
         &[],
+        step_timeout(env),
     )
     .await;
     if ran.code == 0 {

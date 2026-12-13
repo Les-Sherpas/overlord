@@ -32,7 +32,13 @@ const T0: f64 = 1_800_000_000.0;
 /// What a pass that closes nothing returns.
 const NONE: [&str; 0] = [];
 /// `tickets.documentalist_close_after_idle`'s default, in seconds.
-const DOCUMENTALIST_IDLE: f64 = 240.0 * 60.0;
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of minutes"
+)]
+const DOCUMENTALIST_IDLE: f64 =
+    crate::config::stored::DOCUMENTALIST_CLOSE_AFTER_IDLE_MINUTES as f64 * 60.0;
 
 /// The session host: a self-close never asks it anything.
 #[derive(Debug, Default)]

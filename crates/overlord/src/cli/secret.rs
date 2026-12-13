@@ -545,7 +545,15 @@ fn authorize(ctx: &Ctx) -> Result<Output, Error> {
     } else {
         Action::Set
     };
-    let granted = self_service::authorize(ctx.db()?, scope, name, action, "the user", ctx.now)?;
+    let granted = self_service::authorize(
+        ctx.db()?,
+        &ctx.env,
+        scope,
+        name,
+        action,
+        "the user",
+        ctx.now,
+    )?;
     Ok(Output::Json(to_json(granted)?))
 }
 

@@ -258,6 +258,7 @@ pub fn read_status(db: &Db, deps: &PanelDeps) -> Result<UpgradeStatus, Error> {
     let workspace = host_workspace(db, &deps.env, "OVERLORD_UPGRADE_WORKSPACE")?;
     settle_open(
         db,
+        &deps.env,
         deps.last_result.as_ref(),
         pin.version.as_deref(),
         deps.clock.now(),
@@ -382,6 +383,7 @@ pub fn check_now(deps: &PanelDeps, channel: Channel) -> Latest {
 pub fn cancel_now(db: &Db, by: &str, deps: &PanelDeps) -> Result<UpgradeCancelled, Error> {
     cancelled_on(
         db,
+        &deps.env,
         by,
         (deps.pin)().version.as_deref(),
         &deps.last_result,

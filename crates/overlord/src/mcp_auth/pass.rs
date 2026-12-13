@@ -1,17 +1,19 @@
-//! The boot loop's `mcp-logins` pass: every [`CHECK_EVERY_SECONDS`], each HTTP server of `mcp.json` is asked of omp
+//! The boot loop's `mcp-logins` pass: every `mcp-auth.check-every-seconds`, each HTTP server of `mcp.json` is asked of omp
 //! ([`probe`]). omp renews an expiring token when it connects, so a token never lapses between two sessions; a server omp
 //! is refused at for want of a login, and some role of a workspace starts with, is listed in that workspace's one Keep in
 //! mind note ("Apify, Slack logins expired: Log in again", medium), rewritten as the set changes and marked done once the
 //! set is empty. A server omp could not ask (an error) keeps its place in the note it has.
 //!
-//! [`reload_sessions`] is what a completed login runs: every running session told `/mcp reload` once its turn ends, so a
-//! server it mounted without a token (disconnected, no tools) connects with the new one.
+//! [`reload_sessions`] is what a completed login runs: every running session told `/mcp reload` once its turn ends, so
+//! a server it mounted without a token (disconnected, no tools) connects with the new one. Both clocks it runs on
+//! (`mcp-auth.check-every-seconds`, `mcp-auth.reload-limit-seconds`) are host-wide settings.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use overlord_core::exec::Exec;
 use overlord_core::levels::Level;
+use overlord_core::{Env, Error};
 
 use super::probe::{LoginState, ServerState, probe};
 use crate::daemon::boot::Pass;
@@ -21,9 +23,6 @@ use crate::session_access::role_used_servers;
 use crate::session_host::SessionHost;
 use crate::store::workspaces::list_workspaces;
 use crate::swarm::Swarm;
-
-/// How often the pass asks omp about every server.
-pub const CHECK_EVERY_SECONDS: f64 = 900.0;
 
 /// The one pin of a workspace's expired logins.
 const PIN_SOURCE: &str = "mcp-logins";
@@ -142,10 +141,8 @@ impl Pass for McpLoginsPass {
     fn run<'a>(&'a mut self, s: &'a Swarm) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let now = s.now();
-            if self
-                .asked_at
-                .is_some_and(|at| now - at < CHECK_EVERY_SECONDS)
-            {
+            let every = check_every(&s.env)?;
+            if self.asked_at.is_some_and(|at| now - at < every) {
                 return Ok(());
             }
             self.asked_at = Some(now);
@@ -155,15 +152,38 @@ impl Pass for McpLoginsPass {
     }
 }
 
+/// `mcp-auth.check-every-seconds` (`overlordd.json`), the wait between two rounds of asking omp about every server.
+pub(crate) fn check_every(env: &Env) -> Result<f64, Error> {
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a whole number of seconds, far below f64's exact range"
+    )]
+    let seconds = crate::config::daemon::daemon_number(
+        env,
+        crate::config::daemon::MCP_CHECK_EVERY,
+        crate::config::daemon::MCP_CHECK_EVERY_DEFAULT,
+    )? as f64;
+    Ok(seconds)
+}
+
+/// `mcp-auth.reload-limit-seconds` (`overlordd.json`), the longest [`reload_sessions`] waits on one session's turn.
+pub fn reload_limit(env: &Env) -> Result<Duration, Error> {
+    let seconds = crate::config::daemon::daemon_number(
+        env,
+        crate::config::daemon::MCP_RELOAD_LIMIT,
+        crate::config::daemon::MCP_RELOAD_LIMIT_DEFAULT,
+    )?;
+    Ok(Duration::from_secs(seconds.max(1).unsigned_abs()))
+}
+
 /// How often [`reload_sessions`] looks whether a busy session's turn has ended.
 const RELOAD_POLL: Duration = Duration::from_secs(2);
-/// The longest [`reload_sessions`] waits on one session's turn.
-const RELOAD_LIMIT: Duration = Duration::from_mins(30);
 
 /// Tell every running session `/mcp reload` once its turn ends (its `mcp.json` read again, its MCP servers connected
-/// again with what omp holds now), each in a task of its own. A session busy past [`RELOAD_LIMIT`] is left as it is; a
-/// failure is a log line.
-pub async fn reload_sessions(host: Arc<dyn SessionHost>, why: &str) {
+/// again with what omp holds now), each in a task of its own. `limit` is `mcp-auth.reload-limit-seconds`, the
+/// workspace's window: a session busy past it is left as it is; a failure is a log line.
+pub async fn reload_sessions(host: Arc<dyn SessionHost>, why: &str, limit: Duration) {
     let panes = match host.homes().await {
         Ok(homes) => homes.into_keys().collect::<Vec<_>>(),
         Err(e) => {
@@ -195,7 +215,7 @@ pub async fn reload_sessions(host: Arc<dyn SessionHost>, why: &str) {
                         return;
                     }
                 }
-                if started.elapsed() >= RELOAD_LIMIT {
+                if started.elapsed() >= limit {
                     tracing::info!(
                         "overlordd: mcp reload of {pane} after {why}: still busy, left as it is"
                     );

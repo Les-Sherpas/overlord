@@ -35,7 +35,7 @@ use super::queue::{
 };
 use super::release::{self, Release, holds};
 use super::runtime::{
-    InstallOptions, install_release, is_version_dir, running_tree, step, swap_link,
+    InstallOptions, install_release, is_version_dir, running_tree, step, step_timeout, swap_link,
 };
 use super::source::UpgradeSource;
 use super::store::{cancel as cancel_upgrade, fail, record_installed, request_now};
@@ -152,12 +152,13 @@ fn state_path(env: &Env) -> Result<PathBuf, Error> {
 /// is its), so a row the job finished never refuses the verb that follows.
 fn settle(
     db: &Db,
+    env: &Env,
     installed: Option<&str>,
     read_last: &LastFn,
     now: f64,
     by: &str,
 ) -> Result<(), Error> {
-    settle_open(db, read_last.as_ref(), installed, now, by)
+    settle_open(db, env, read_last.as_ref(), installed, now, by)
 }
 
 /// A read of the installed version outside a verb that holds the db (`--check`, `--ref` already installed): recorded
@@ -169,6 +170,7 @@ fn record_pin(deps: &UpgradeDeps, installed: Option<&str>, by: &str) -> Result<(
     let db = open_db(&deps.env)?;
     settle(
         &lock(&db),
+        &deps.env,
         installed,
         &deps.last_result,
         deps.clock.now(),
@@ -192,6 +194,7 @@ pub enum UpgradeCancelled {
 /// finished, or that failed, never blocks the cancel.
 pub fn cancelled_on(
     db: &Db,
+    env: &Env,
     by: &str,
     installed: Option<&str>,
     read_last: &LastFn,
@@ -199,7 +202,7 @@ pub fn cancelled_on(
 ) -> Result<UpgradeCancelled, Error> {
     let who = format!("overlord upgrade --cancel ({by})");
     let before = super::store::open_upgrade(db)?;
-    settle(db, installed, read_last, now, &who)?;
+    settle(db, env, installed, read_last, now, &who)?;
     if let Some(was) = before
         && super::store::open_upgrade(db)?.is_none_or(|o| o.id != was.id)
     {
@@ -225,13 +228,14 @@ pub fn cancelled_on(
 /// [`cancelled_on`] as the CLI prints it.
 pub fn cancel_on(
     db: &Db,
+    env: &Env,
     by: &str,
     installed: Option<&str>,
     read_last: &LastFn,
     now: f64,
 ) -> Result<Value, Error> {
     Ok(serde_json::to_value(cancelled_on(
-        db, by, installed, read_last, now,
+        db, env, by, installed, read_last, now,
     )?)?)
 }
 
@@ -242,6 +246,7 @@ pub async fn cancel_run(deps: &UpgradeDeps) -> Result<Value, Error> {
     let pin = read_pin(&version_file(&deps.env));
     cancel_on(
         &lock(&db),
+        &deps.env,
         &by,
         pin.version.as_deref(),
         &deps.last_result,
@@ -289,7 +294,14 @@ pub async fn request_hand_off(
     let who = format!("overlord upgrade --ref ({by})");
     let row = {
         let db = lock(db);
-        settle(&db, installed, &deps.last_result, deps.clock.now(), &who)?;
+        settle(
+            &db,
+            &deps.env,
+            installed,
+            &deps.last_result,
+            deps.clock.now(),
+            &who,
+        )?;
         request_now(&db, target, by, deps.clock.now(), installed)?
     };
     let handed = match (deps.hand_off)(target.to_owned()).await {
@@ -572,14 +584,16 @@ pub fn real_fetch(root: &Path, exec: Arc<dyn Exec>, env: Env, lock: Option<PathB
                 .map_err(Error::internal)?;
             let (tarball, sums) = {
                 let (exec, into) = (Arc::clone(&exec), dir.path().to_path_buf());
+                let inside = env.clone();
                 tokio::task::spawn_blocking(move || {
-                    let channel = host_channel(&env)?;
-                    release::download(exec.as_ref(), &env, channel, version, &into)
+                    let channel = host_channel(&inside)?;
+                    release::download(exec.as_ref(), &inside, channel, version, &into)
                 })
                 .await
                 .map_err(Error::internal)??
             };
             install_release(InstallOptions {
+                env: &env,
                 root: &root,
                 tarball: &tarball,
                 sums: &sums,
@@ -698,17 +712,18 @@ fn place_job_script(root: &Path, from: Option<&Path>) -> Result<(), Error> {
 
 /// Restart one of this install's jobs; the launchctl failure's words, or `None`.
 async fn kickstart(launchctl: &dyn Exec, env: &Env, name: &str) -> Option<String> {
-    kickstart_label(launchctl, &job_label(env, name)).await
+    kickstart_label(launchctl, env, &job_label(env, name)).await
 }
 
 /// Restart the launchd job `label` of this user's domain; the launchctl failure's words, or `None`.
-async fn kickstart_label(launchctl: &dyn Exec, label: &str) -> Option<String> {
+async fn kickstart_label(launchctl: &dyn Exec, env: &Env, label: &str) -> Option<String> {
     let target = format!("{}/{label}", launchd_domain());
     let ran = step(
         launchctl,
         &["launchctl", "kickstart", "-k", &target],
         None,
         &[],
+        step_timeout(env),
     )
     .await;
     if ran.code == 0 {
@@ -807,7 +822,8 @@ async fn ensure_vigie(
     }
     let gated = matches!(before, VigieSeen::Version(_))
         && pinned_vigie(&f.versions.join(&f.prev)).as_deref() != Some(pinned.as_str());
-    if let Some(kicked) = kickstart_label(deps.launchctl.as_ref(), VIGIE_JOB_LABEL).await {
+    if let Some(kicked) = kickstart_label(deps.launchctl.as_ref(), &deps.env, VIGIE_JOB_LABEL).await
+    {
         return Ok(Some(format!(
             "the Vigie job {VIGIE_JOB_LABEL} did not restart on {pinned} ({kicked})"
         )));
@@ -850,7 +866,7 @@ async fn restore_vigie(f: &Flip, deps: &ApplyDeps) -> String {
             }
         }
     }
-    match kickstart_label(deps.launchctl.as_ref(), VIGIE_JOB_LABEL).await {
+    match kickstart_label(deps.launchctl.as_ref(), &deps.env, VIGIE_JOB_LABEL).await {
         None => format!(", Vigie restarted on {before}"),
         Some(b) => format!(", and the Vigie job did not restart on {before} ({b})"),
     }
@@ -1141,6 +1157,7 @@ pub async fn upgrade_to(request: &str, deps: &ApplyDeps) -> Result<Value, Error>
         &[&bin, "doctor", "--host", "--fix"],
         None,
         &[("OVERLORD_ROOT", &root_s)],
+        step_timeout(&deps.env),
     )
     .await;
     if tools.code != 0 {

@@ -148,7 +148,7 @@ branch does not start it.
 ### Upgrade overlord
 
 The daemon's `upgrade-advise` job (`*/5`) keeps the workspace's one `upgrade` pin on the newest release. It asks GitHub
-at its first pass after a start, then every 15 minutes: with `gh` as each github.com account it is logged in to (the
+at its first pass after a start, then every `upgrade.release-poll-seconds` (15 min): with `gh` as each github.com account it is logged in to (the
 active one first), then with the token in the Keychain item `io.spare-cycles.overlord.github`, which overlord reads
 itself (the item's access list must allow `overlord`, not only `security`). Each call carries its own `GH_TOKEN`;
 `gh`'s state never changes.
@@ -629,7 +629,7 @@ release, a check, a follow-up run). The `prs` pass records its pull requests as 
 `Ticket: <slug>` body line or stack. An idle session on a ticket whose pull requests all merged is nudged toward its
 next step or `subject close`, then the main session is told (`src/supervisor/tickets.rs`); only a documentalist's
 ticket, which has no pull request, closes itself once its session was idle `tickets.documentalist_close_after_idle`
-minutes (`src/swarm/self_close.rs`). A ticket carries no profile, pipeline or step. A worker session lives
+minutes (default 60; `src/swarm/self_close.rs`). A ticket carries no profile, pipeline or step. A worker session lives
 as long as its ticket: `overlord dispatch` with no `--to` spawns a session for it, `--to` names only a session holding
 no open ticket, and the close retires the session (`src/swarm/retire_on_close.rs`); the main session, the orchestrator
 and the reviewers are never retired by it. A ticket has one of two session profiles, picked at dispatch (`overlord dispatch --profile worker|documentalist`, `worker` by default). The `worker` delivers: a worktree and branch, commits, a pull request, a merge slot, a review, a merge. The `documentalist` produces reports, documents, lavish artifacts, research and audits and iterates on them with the user: it runs in a scratch directory under the session's state, reads repositories in place, and its ticket has no worktree, branch or pull request. Its tool set holds no merge verb, its prompt (`documentalist`) puts finding the truth before pleasing the user and tells it to use the `research` and `cite-or-refuse` skills (the Lead and the documentalist load them by default; `sessions.skills.<profile>` denies them to the worker, reviewer, orchestrator and sweeper, and `refine-document`'s pass 2 runs without `cite-or-refuse` for a worker), and the guard refuses `git commit`, `git push`, `git add` outside a scratch area, `gh pr` writes and `gh api` writes with the reason and what to do instead. It is not nudged toward a pull request, and its ticket closes by `subject close` or once its session was idle `tickets.documentalist_close_after_idle` minutes (default 240; `src/swarm/self_close.rs`). To turn its work into a change, the main session dispatches a `worker` ticket with `--follows` naming it. A ticket is never queued behind another, and a follow-up is a new ticket:
@@ -770,7 +770,7 @@ that deploys nothing and that `merge.async_review.repos` names (empty by default
 Such a slot is called `async_review`; its review follows the merge, and a `changes` verdict on it opens a follow-up
 ticket for its session (unassigned, and the main session told, when that session is gone), plus a revert pull request
 when the reviewer marks it `--severe` (`src/merge/followup.rs`). A call lasts
-`merge.ticket-ttl-minutes` (default 45); only the orchestrator calls or extends, and the main session never does.
+`merge.ticket-ttl-minutes` (default 20); only the orchestrator calls or extends, and the main session never does.
 
 **Mass deletions.** A head whose tree deletes the repository is refused at `merge update --ready`, at `merge call` and
 at the called session's `gh pr merge` (the guard asks overlordd, `overlord guard merge-head`, for the head its
@@ -881,6 +881,61 @@ for a passkey session, which writes as the user: the page asks in an Apply/Cance
 **Host-wide settings** (the daemon's job consumers, the backup target, recipient and identity, the OpenTelemetry rows,
 Mimic's address) live in `~/.config/overlord/overlordd.json`, which beats their environment variables. Fix a malformed
 file by hand. Mimic's key lives in `<state>/mimic-key`.
+
+**Timeouts.** The waits, polls, retentions and lifetimes a user may need to tune are the 44 rows below; every other
+timeout is fixed in code. The settings page shows each row with its default and the reason for it. A row read by a workspace pass is stored per
+workspace; a row read where no workspace is at hand (the node daemon, the bare CLI, `doctor`, the guard's
+`run_process` runner, the secrets self-service, the Vigie inbox, the backup pruner, lavish capabilities, the RPC
+compaction, the upgrade job, the MCP-login pass) is host-wide, in `overlordd.json`. Each takes a whole number of 1 or
+more in the unit its id names (`-seconds`, `-minutes`, `-days`, `-ms`; `backup.keep` is seconds: it keeps at most 48
+hourly archives and one daily archive per day it covers). Unset, a row reads its code default.
+
+| Setting | Stored | Default |
+| --- | --- | --- |
+| `supervisor.wait-stall-seconds` | workspace | 2 h |
+| `supervisor.stall.held-ticket-seconds` | workspace | 15 min |
+| `supervisor.ticket-nudge-seconds` | workspace | 3 min |
+| `supervisor.no-turn-seconds` | workspace | 10 min |
+| `supervisor.no-turn-red-seconds` | workspace | 15 min |
+| `supervisor.idle-nudge-minutes` | workspace | 10 min |
+| `supervisor.nudge-window-minutes` | workspace | 15 min |
+| `supervisor.main-wait-remind-minutes` | workspace | 15 min |
+| `supervisor.incident-window-seconds` | workspace | 15 min |
+| `supervisor.stall.hung-session-seconds` | workspace | 15 min |
+| `supervisor.tool-call-grace-seconds` | workspace | 5 min |
+| `supervisor.resume-settle-seconds` | workspace | 10 min |
+| `supervisor.resume-settle-poll-ms` | workspace | 250 ms |
+| `merge.callable-nudge-seconds` | workspace | 10 min |
+| `merge.callable-pin-seconds` | workspace | 15 min |
+| `sweeper.failure-pin-seconds` | workspace | 15 min |
+| `ci-main.stale-after-seconds` | workspace | 15 min |
+| `mcp-auth.check-every-seconds` | `overlordd.json` | 15 min |
+| `mcp-auth.reload-limit-seconds` | `overlordd.json` | 15 min |
+| `reviewers.spawn-backoff-seconds` | workspace | 10 min |
+| `reviewers.starved-backoff-seconds` | workspace | 1 min |
+| `pins.note-ttl-days` | workspace | 1 d |
+| `pins.doc-ttl-days` | workspace | 7 d |
+| `pins.pr-ttl-days` | workspace | 30 d |
+| `watchers.history-days` | workspace | 30 d |
+| `lavish.keep-seconds` | workspace | 30 d |
+| `client.verb-timeout-seconds` | `overlordd.json` | 10 min |
+| `nodes.approval-request-ttl-seconds` | `overlordd.json` | 1 h |
+| `nodes.approval-run-seconds` | `overlordd.json` | 1 h |
+| `doctor.step-timeout-seconds` | `overlordd.json` | 15 min |
+| `upgrade.step-timeout-seconds` | `overlordd.json` | 30 min |
+| `upgrade.download-timeout-seconds` | `overlordd.json` | 15 min |
+| `upgrade.release-poll-seconds` | `overlordd.json` | 15 min |
+| `upgrade.countdown-seconds` | `overlordd.json` | 10 min |
+| `upgrade.no-result-seconds` | `overlordd.json` | 90 min |
+| `processes.queue-wait-seconds` | `overlordd.json` | 15 min |
+| `processes.run-seconds` | `overlordd.json` | 30 min |
+| `processes.run-max-seconds` | `overlordd.json` | 2 h |
+| `secrets.cooldown-seconds` | `overlordd.json` | 15 min |
+| `secrets.authorization-ttl-seconds` | `overlordd.json` | 30 min |
+| `vigie.inbox-keep-days` | `overlordd.json` | 30 d |
+| `backup.keep` | `overlordd.json` | 30 d |
+| `lavish.capability-ttl-seconds` | `overlordd.json` | 12 h |
+| `rpc.compact-timeout-seconds` | `overlordd.json` | 10 min |
 
 **Panel section flags** `panel.section.{roles,pins,todos}` are on by default; the user flips them on the settings page
 (tab Panel), as their own hand, and on the CLI only the main session may (`overlord config set`). Off hides that section

@@ -7,15 +7,36 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use overlord_core::Error;
+use overlord_core::{Env, Error};
 use overlord_db::Db;
 
 use crate::api::auth::base64url;
 use crate::api::auth::sessions::live_session;
 use crate::digest::random_bytes;
 
-/// How long a capability opens: 12 hours.
-pub const TTL: f64 = 43_200.0;
+/// `lavish.capability-ttl-seconds` at its code default, in seconds: how long a capability opens, 12 hours.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a whole number of seconds, far below f64's exact range"
+)]
+pub const TTL: f64 = crate::config::daemon::CAPABILITY_TTL_DEFAULT as f64;
+
+/// `lavish.capability-ttl-seconds` (`overlordd.json`), in seconds: how long a capability opens.
+pub fn ttl(env: &Env) -> f64 {
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a whole number of seconds, far below f64's exact range"
+    )]
+    let seconds = crate::config::daemon::daemon_number(
+        env,
+        crate::config::daemon::CAPABILITY_TTL,
+        crate::config::daemon::CAPABILITY_TTL_DEFAULT,
+    )
+    .unwrap_or(crate::config::daemon::CAPABILITY_TTL_DEFAULT) as f64;
+    seconds
+}
 /// The most capabilities held at once; the oldest go first.
 pub const MAX_HELD: usize = 1024;
 
@@ -34,12 +55,26 @@ struct Entry<G> {
 }
 
 pub struct Capabilities<G> {
+    /// How long a minted capability opens, from `lavish.capability-ttl-seconds`, fixed when the runtime starts.
+    ttl: f64,
     held: Mutex<HashMap<String, Entry<G>>>,
 }
 
+impl<G> Capabilities<G> {
+    /// The capabilities of a runtime built with `env`.
+    pub fn of_env(env: &Env) -> Capabilities<G> {
+        Capabilities {
+            ttl: ttl(env),
+            held: Mutex::default(),
+        }
+    }
+}
+
 impl<G> Default for Capabilities<G> {
+    /// A test's or a probe's: the code default's TTL.
     fn default() -> Self {
         Capabilities {
+            ttl: TTL,
             held: Mutex::default(),
         }
     }
@@ -56,7 +91,7 @@ impl<G: Clone> Capabilities<G> {
     pub fn mint(&self, grant: G, web_session: &str, now: f64) -> Result<String, Error> {
         let cap = base64url(&random_bytes(32)?);
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        held.retain(|_, entry| entry.minted + TTL > now);
+        held.retain(|_, entry| entry.minted + self.ttl > now);
         while held.len() >= MAX_HELD {
             let oldest = held
                 .iter()
@@ -85,7 +120,7 @@ impl<G: Clone> Capabilities<G> {
             let entry = held.get(cap)?;
             (entry.grant.clone(), entry.web_session.clone(), entry.minted)
         };
-        if minted + TTL <= now {
+        if minted + self.ttl <= now {
             return None;
         }
         live_session(db, &session, now).ok().flatten()?;

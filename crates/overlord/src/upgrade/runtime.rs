@@ -18,13 +18,29 @@ use std::time::Duration;
 
 use overlord_core::exec::Call;
 use overlord_core::version::{SemVer, read_pin};
-use overlord_core::{Error, Exec};
+use overlord_core::{Env, Error, Exec};
 use sha2::{Digest as _, Sha256};
 
 use super::release::{digest_of, tarball_name};
 
-/// A step (a bun download) on a cold cache takes minutes.
-const STEP_TIMEOUT: Duration = Duration::from_mins(30);
+/// How long one step may take (`upgrade.step-timeout-seconds`, `overlordd.json`): a bun download on a cold cache takes
+/// minutes, and the upgrade job runs with the daemon's own environment.
+pub fn step_timeout(env: &Env) -> Duration {
+    let default = crate::config::daemon::UPGRADE_STEP_TIMEOUT_DEFAULT;
+    let seconds = crate::config::daemon::daemon_number(
+        env,
+        crate::config::daemon::UPGRADE_STEP_TIMEOUT,
+        default,
+    )
+    .unwrap_or(default);
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_sign_loss,
+        reason = "a whole number of seconds, refused below 1 when it is set"
+    )]
+    Duration::from_secs(seconds.max(1) as u64)
+}
+
 const TAIL_LINES: usize = 20;
 /// A version's own bun: `versions/<sha>/.bun`, the link `bin/bun` reaches through `current`.
 pub const TREE_BUN: &str = ".bun";
@@ -37,8 +53,14 @@ pub struct Ran {
 }
 
 /// One build or launchctl command through `exec`, its output joined as TS's runner joined it.
-pub async fn step(exec: &dyn Exec, argv: &[&str], cwd: Option<&Path>, env: &[(&str, &str)]) -> Ran {
-    let mut call = Call::new(argv.iter().copied()).timeout(STEP_TIMEOUT);
+pub async fn step(
+    exec: &dyn Exec,
+    argv: &[&str],
+    cwd: Option<&Path>,
+    env: &[(&str, &str)],
+    timeout: Duration,
+) -> Ran {
+    let mut call = Call::new(argv.iter().copied()).timeout(timeout);
     if let Some(dir) = cwd {
         call = call.cwd(dir);
     }
@@ -95,8 +117,9 @@ async fn must(
     argv: &[&str],
     cwd: Option<&Path>,
     env: &[(&str, &str)],
+    timeout: Duration,
 ) -> Result<String, Error> {
-    let ran = step(exec, argv, cwd, env).await;
+    let ran = step(exec, argv, cwd, env, timeout).await;
     if ran.code != 0 {
         let last = last_lines(&ran.out, TAIL_LINES);
         let said = if last.is_empty() {
@@ -125,7 +148,12 @@ fn zip_stem(url: &str) -> &str {
 
 /// Step 2. `<root>/bun-<version>/bun` from the lock's row, sha256-checked; kept when present. The archive holds one
 /// top-level directory named after it (`bun-darwin-aarch64/bun`).
-pub async fn ensure_bun(root: &Path, tool: &Tool, exec: &dyn Exec) -> Result<PathBuf, Error> {
+pub async fn ensure_bun(
+    root: &Path,
+    tool: &Tool,
+    exec: &dyn Exec,
+    timeout: Duration,
+) -> Result<PathBuf, Error> {
     let dir = root.join(format!("bun-{}", tool.version));
     let target = dir.join("bun");
     if target.exists() {
@@ -143,9 +171,18 @@ pub async fn ensure_bun(root: &Path, tool: &Tool, exec: &dyn Exec) -> Result<Pat
         &["curl", "-fsSL", "-o", &zip_s, &tool.url],
         None,
         &[],
+        timeout,
     )
     .await?;
-    let summed = must(exec, "sha256", &["shasum", "-a", "256", &zip_s], None, &[]).await?;
+    let summed = must(
+        exec,
+        "sha256",
+        &["shasum", "-a", "256", &zip_s],
+        None,
+        &[],
+        timeout,
+    )
+    .await?;
     let sum = summed.split_whitespace().next();
     if sum != Some(tool.sha256.as_str()) {
         return Err(Error::refused(format!(
@@ -162,6 +199,7 @@ pub async fn ensure_bun(root: &Path, tool: &Tool, exec: &dyn Exec) -> Result<Pat
         &["unzip", "-q", "-o", &zip_s, "-d", &into],
         None,
         &[],
+        timeout,
     )
     .await?;
     let stem = zip_stem(&tool.url);
@@ -191,11 +229,19 @@ pub fn is_version_dir(name: &str) -> bool {
 }
 
 /// The tree's own CLI starts and answers, reading the tree as its install.
-pub async fn smoke(dir: &Path, exec: &dyn Exec) -> Result<(), Error> {
+pub async fn smoke(dir: &Path, exec: &dyn Exec, timeout: Duration) -> Result<(), Error> {
     let dir_s = path_str(dir);
     let env = [("OVERLORD_INSTALL_DIR", dir_s.as_str())];
     let bin = path_str(&dir.join(TREE_OVERLORD));
-    must(exec, "smoke", &[&bin, "version", "--no-fetch"], None, &env).await?;
+    must(
+        exec,
+        "smoke",
+        &[&bin, "version", "--no-fetch"],
+        None,
+        &env,
+        timeout,
+    )
+    .await?;
     Ok(())
 }
 
@@ -352,6 +398,8 @@ fn check_tree(tree: &Path, version: SemVer) -> Result<Option<String>, Error> {
 /// What one install is given.
 #[derive(Debug, Clone, Copy)]
 pub struct InstallOptions<'a> {
+    /// The daemon's environment: `upgrade.step-timeout-seconds` comes from `overlordd.json`, which only it finds.
+    pub env: &'a Env,
     pub root: &'a Path,
     pub tarball: &'a Path,
     pub sums: &'a Path,
@@ -396,7 +444,7 @@ async fn place(
     }
     std::fs::rename(&inner, tmp).map_err(fs_err)?;
     let (commit, bun) = ready_tree(opts, tmp, version, fallback).await?;
-    smoke(tmp, opts.exec).await?;
+    smoke(tmp, opts.exec, step_timeout(opts.env)).await?;
     std::fs::rename(tmp, path).map_err(fs_err)?;
     Ok((commit, bun))
 }
@@ -410,7 +458,7 @@ async fn ready_tree(
 ) -> Result<(Option<String>, PathBuf), Error> {
     let commit = check_tree(dir, version)?;
     let tool = bun_of(dir, fallback)?;
-    let bun = ensure_bun(opts.root, &tool, opts.exec).await?;
+    let bun = ensure_bun(opts.root, &tool, opts.exec, step_timeout(opts.env)).await?;
     link_bun(dir, &tool)?;
     Ok((commit, bun))
 }
@@ -551,7 +599,14 @@ mod tests {
     async fn ensure_bun_places_a_download_whose_sum_matches_the_lock() {
         let root = tempfile::tempdir().unwrap();
         let tools = Toolchain::new(SUM, None);
-        let bun = ensure_bun(root.path(), &bun_tool(), &tools).await.unwrap();
+        let bun = ensure_bun(
+            root.path(),
+            &bun_tool(),
+            &tools,
+            step_timeout(&Env::empty()),
+        )
+        .await
+        .unwrap();
         assert_eq!(bun, root.path().join("bun-1.4.4/bun"));
         assert_eq!(std::fs::read_to_string(&bun).unwrap(), "bun");
         assert_eq!(
@@ -562,7 +617,14 @@ mod tests {
         // Present, it is kept: nothing is downloaded again.
         let again = Toolchain::new(SUM, None);
         assert_eq!(
-            ensure_bun(root.path(), &bun_tool(), &again).await.unwrap(),
+            ensure_bun(
+                root.path(),
+                &bun_tool(),
+                &again,
+                step_timeout(&Env::empty())
+            )
+            .await
+            .unwrap(),
             bun
         );
         assert_eq!(again.programs(), Vec::<String>::new());
@@ -572,9 +634,14 @@ mod tests {
     async fn ensure_bun_refuses_a_download_whose_sum_differs_and_places_nothing() {
         let root = tempfile::tempdir().unwrap();
         let tools = Toolchain::new("bad", None);
-        let err = ensure_bun(root.path(), &bun_tool(), &tools)
-            .await
-            .unwrap_err();
+        let err = ensure_bun(
+            root.path(),
+            &bun_tool(),
+            &tools,
+            step_timeout(&Env::empty()),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
             err.message(),
             format!("sha256: https://x/bun-darwin-aarch64.zip is bad, pins.lock says {SUM}")
@@ -595,6 +662,7 @@ mod tests {
                 root.path(),
                 &bun_tool(),
                 &Toolchain::new(SUM, Some(program)),
+                step_timeout(&Env::empty()),
             )
             .await
             .unwrap_err();
@@ -674,6 +742,7 @@ mod tests {
         let (tarball, sums) = release(dir.path(), "0.4.0", "0.4.0");
         let exec = FakeExec::new().otherwise(Ran::ok(""));
         let done = install_release(InstallOptions {
+            env: &Env::empty(),
             root: root.path(),
             tarball: &tarball,
             sums: &sums,
@@ -723,6 +792,7 @@ mod tests {
         let exec = FakeExec::new().otherwise(Ran::ok(""));
         let (tarball, sums) = release(dir.path(), "0.4.0", "0.3.9");
         let err = install_release(InstallOptions {
+            env: &Env::empty(),
             root: root.path(),
             tarball: &tarball,
             sums: &sums,
@@ -743,6 +813,7 @@ mod tests {
         )
         .unwrap();
         let err = install_release(InstallOptions {
+            env: &Env::empty(),
             root: root.path(),
             tarball: &tarball,
             sums: &sums,
@@ -769,7 +840,9 @@ mod tests {
             FakeExec::new().otherwise(Ran::ok("")),
             FakeExec::new().otherwise(Ran::ok("")),
         );
+        let empty = Env::empty();
         let options = |exec| InstallOptions {
+            env: &empty,
             root: root.path(),
             tarball: &tarball,
             sums: &sums,
@@ -813,6 +886,7 @@ mod tests {
         std::fs::write(src.join("bin/overlord"), "#!/bin/sh\n").unwrap();
         let (tarball, sums) = pack(dir.path(), "0.4.0", &src);
         let err = install_release(InstallOptions {
+            env: &Env::empty(),
             root: root.path(),
             tarball: &tarball,
             sums: &sums,

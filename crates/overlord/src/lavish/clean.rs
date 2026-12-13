@@ -10,23 +10,38 @@ use overlord_db::Db;
 use serde_json::{Map, Value, json};
 
 use super::store::{self, Artifact, ArtifactState};
+use crate::config::stored::{LAVISH_KEEP_SECONDS, LAVISH_KEEP_SETTING};
 use crate::cron::seed::{CronSeed, ensure_host_cron};
 use crate::jobs::{JobDeps, JobHandler, JobPayload, handler};
+use crate::store::stored::stored_int;
 use crate::store::workspaces::host_workspace;
 
 pub const ARTIFACTS_CRON: &str = "artifacts-clean";
 pub const ARTIFACTS_SCHEDULE: &str = "17 4 * * *";
-/// 30 days.
-pub const KEEP_SECONDS: f64 = 2_592_000.0;
-
-/// Delete the rows that ended at least [`KEEP_SECONDS`] before `now`, and the archive folders of the archived ones. A
-/// folder is removed only when it is the row's own, `<state>/artifacts/<slug>/<id>/` holding `index.html`: an `ended`
-/// row still points at the author's own file. A folder that cannot be removed keeps its row, to be tried at the next run.
+/// Delete the rows that ended at least `lavish.keep-seconds` before `now`, and the archive folders of the archived
+/// ones. The setting is per workspace, so each row is weighed against its own. A folder is removed only when it is the
+/// row's own, `<state>/artifacts/<slug>/<id>/` holding `index.html`: an `ended` row still points at the author's own
+/// file. A folder that cannot be removed keeps its row, to be tried at the next run.
 pub fn clean(db: &Db, state: &Path, now: f64) -> Result<Value, Error> {
     let archives = state.join("artifacts");
     let archives = std::fs::canonicalize(&archives).unwrap_or(archives);
     let (mut rows, mut removed) = (0_u64, 0_u64);
-    for artifact in store::ended_before(db, now - KEEP_SECONDS)? {
+    let keeps = keeps(db)?;
+    // The earliest the query may list: no row any workspace still keeps is read.
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a whole number of seconds"
+    )]
+    let earliest = keeps
+        .values()
+        .copied()
+        .fold(LAVISH_KEEP_SECONDS as f64, f64::min);
+    for artifact in store::ended_before(db, now - earliest)? {
+        let keep = keeps.get(&artifact.workspace).copied().unwrap_or(earliest);
+        if artifact.ended_ts.is_some_and(|ended| now - ended < keep) {
+            continue;
+        }
         if let Some(folder) = own_folder(&artifact, &archives) {
             match std::fs::remove_dir_all(folder) {
                 Ok(()) => removed += 1,
@@ -86,6 +101,22 @@ pub async fn artifacts_clean(_p: JobPayload, deps: JobDeps) -> Result<Value, Err
 /// The job table this layer adds.
 pub fn lavish_handlers() -> Vec<(&'static str, JobHandler)> {
     vec![("artifacts.clean", handler(artifacts_clean))]
+}
+
+/// Every workspace's `lavish.keep-seconds`, in seconds: an artifact is weighed against the keep of the workspace that
+/// made it, so a workspace that keeps them longer than another never loses a row to the other's setting.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a stored number of seconds, far below f64's exact range"
+)]
+fn keeps(db: &Db) -> Result<std::collections::BTreeMap<String, f64>, Error> {
+    let mut keeps = std::collections::BTreeMap::new();
+    for key in crate::store::workspaces::workspace_keys(db)? {
+        let keep = stored_int(db, &key, LAVISH_KEEP_SETTING, LAVISH_KEEP_SECONDS)? as f64;
+        keeps.insert(key, keep);
+    }
+    Ok(keeps)
 }
 
 /// overlordd's start: add the daily `artifacts-clean` row to the host workspace (`OVERLORD_ARTIFACTS_WORKSPACE`,

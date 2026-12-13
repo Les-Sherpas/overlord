@@ -50,8 +50,36 @@ use super::link::Links;
 use super::session::Outgoing;
 use crate::rpc::backend::Backend;
 
-/// How long an approved command may run on the node before it is stopped.
-pub const RUN_FOR: Duration = Duration::from_secs(3600);
+/// How long an approved command may run on the node before it is stopped: `nodes.approval-run-seconds`
+/// (`overlordd.json`; the node daemon holds no workspace to read a stored one from).
+pub(crate) fn run_for(env: &Env) -> Duration {
+    duration(
+        env,
+        crate::config::daemon::APPROVAL_RUN,
+        crate::config::daemon::APPROVAL_RUN_DEFAULT,
+    )
+}
+
+/// How long a node keeps a request no answer came for: `nodes.approval-request-ttl-seconds`.
+pub(crate) fn request_ttl(env: &Env) -> Duration {
+    duration(
+        env,
+        crate::config::daemon::APPROVAL_REQUEST_TTL,
+        crate::config::daemon::APPROVAL_REQUEST_TTL_DEFAULT,
+    )
+}
+
+/// The two above as a `Duration`, read from the host's file.
+fn duration(env: &Env, id: &str, default: i64) -> Duration {
+    let seconds = crate::config::daemon::daemon_number(env, id, default).unwrap_or(default);
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_sign_loss,
+        reason = "a whole number of seconds, refused below 1 when it is set"
+    )]
+    Duration::from_secs(seconds.max(1) as u64)
+}
+
 /// How much of each of a run's streams the session's notice carries: the end, where an installer says how it went.
 pub const OUTPUT_TAIL_BYTES: usize = 4000;
 /// Requests a node holds unanswered at once, and open cards the central keeps for one node: past it, the next request
@@ -61,8 +89,6 @@ pub const NODE_REQUESTS_MAX: usize = 64;
 pub const CARDS_MAX: usize = 256;
 /// The longest command a request carries.
 pub const COMMAND_MAX_BYTES: usize = 64 * 1024;
-/// How long a node keeps a request no answer came for: past it, the request is forgotten and never runs.
-pub const REQUEST_TTL: Duration = Duration::from_hours(24);
 /// The longest `why` a request carries, in characters.
 pub const WHY_MAX_CHARS: usize = 2000;
 
@@ -568,7 +594,7 @@ struct NodeRequest {
     cwd: String,
     /// The digest the central's `approve` named, once taken.
     approved: Option<Sha256>,
-    /// When the session asked (epoch seconds): an unanswered request goes after [`REQUEST_TTL`].
+    /// When the session asked (epoch seconds): an unanswered request goes after the node's request TTL.
     asked_ts: f64,
 }
 
@@ -706,6 +732,10 @@ pub struct NodeApprovals {
     clock: Arc<dyn Clock>,
     /// How a `sudo` asks for the password; none: it gets no prompt.
     prompt: Option<PasswordPrompt>,
+    /// `nodes.approval-run-seconds`, resolved once when the node daemon starts: a run past it is stopped.
+    run_for: Duration,
+    /// `nodes.approval-request-ttl-seconds`: a request unanswered past it is forgotten and never runs.
+    request_ttl: Duration,
     requests: Mutex<BTreeMap<String, NodeRequest>>,
 }
 
@@ -716,6 +746,7 @@ impl NodeApprovals {
         exec: Arc<dyn Exec>,
         clock: Arc<dyn Clock>,
         prompt: Option<PasswordPrompt>,
+        env: &Env,
     ) -> NodeApprovals {
         NodeApprovals {
             backend,
@@ -723,6 +754,8 @@ impl NodeApprovals {
             exec,
             clock,
             prompt,
+            run_for: run_for(env),
+            request_ttl: request_ttl(env),
             requests: Mutex::new(BTreeMap::new()),
         }
     }
@@ -733,7 +766,8 @@ impl NodeApprovals {
 
     /// Session `session` asks to run `command`: its request id, once the `approval` frame is queued for the central.
     /// Refused for a session the node does not host, a command or a why the card cannot show as it is, or past
-    /// [`NODE_REQUESTS_MAX`] requests waiting. A request unanswered past [`REQUEST_TTL`] is forgotten first (its
+    /// [`NODE_REQUESTS_MAX`] requests waiting. A request unanswered past `nodes.approval-request-ttl-seconds` is
+    /// forgotten first (its
     /// `approval` may never have reached a card: the central dropped it, or restarted), so stale ones never fill it.
     pub async fn request(
         &self,
@@ -766,7 +800,7 @@ impl NodeApprovals {
         {
             let mut requests = self.requests();
             let now = self.clock.now();
-            requests.retain(|_, waiting| now - waiting.asked_ts < REQUEST_TTL.as_secs_f64());
+            requests.retain(|_, waiting| now - waiting.asked_ts < self.request_ttl.as_secs_f64());
             if requests.len() >= NODE_REQUESTS_MAX {
                 return Err(Error::refused(format!(
                     "{NODE_REQUESTS_MAX} requests of this node wait for the user already"
@@ -940,14 +974,15 @@ impl NodeApprovals {
         }
     }
 
-    /// Run an approved command in its session's directory, with no stdin and at most [`RUN_FOR`], then tell the
+    /// Run an approved command in its session's directory, with no stdin and at most `nodes.approval-run-seconds`,
+    /// then tell the
     /// session how it went: its exit code and the end of its output. With a [`PasswordPrompt`], a `sudo` in it asks
     /// for the password in the node's own dialog; a cancelled dialog is answered to the central (`prompt_cancelled`)
     /// and told to the session. A prompt directory that cannot be made runs nothing (`op_failed`).
     pub async fn execute(&self, run: ApprovedRun) {
         let call = Call::new(["/bin/sh", "-c", run.command.as_str()])
             .cwd(&run.cwd)
-            .timeout(RUN_FOR);
+            .timeout(self.run_for);
         let (call, prompted) = match &self.prompt {
             None => (call, None),
             Some(prompt) => {
@@ -979,7 +1014,7 @@ impl NodeApprovals {
         let cancelled = prompted.as_ref().is_some_and(PromptedRun::cancelled);
         drop(prompted);
         let ended = if ran.timed_out {
-            format!("was stopped after {} s", RUN_FOR.as_secs())
+            format!("was stopped after {} s", self.run_for.as_secs())
         } else {
             format!("exited {}", ran.code)
         };

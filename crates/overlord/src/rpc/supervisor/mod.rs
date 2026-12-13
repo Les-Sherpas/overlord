@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use process::Processes;
 use store::{StoredEntry, exited_mid_turn, orphan_alive, read_store, write_store};
 
-use super::agent_commands::{AgentCommand, COMPACT_TIMEOUT};
+use super::agent_commands::AgentCommand;
 use super::backend::{AskSink, Backend, BoxFuture, WatchStream};
 use super::frames::Protocol;
 use super::protocol::{Foreground, ReadyProtocol, StatusReply};
@@ -121,6 +121,9 @@ pub struct SupervisorOptions {
     /// (a start is refused, a resume or a restart drops its entry) and one running is stopped within [`RECORD_SWEEP`].
     /// `None`: no row is read (a node, which keeps none; the supervisor tests).
     pub records: Option<SessionRecords>,
+    /// `rpc.compact-timeout-seconds` (`overlordd.json`), resolved once here: how long a summarizing command may take.
+    /// The supervisor holds no workspace of its own to read a stored setting from.
+    pub compact_timeout: Duration,
 }
 
 impl std::fmt::Debug for SupervisorOptions {
@@ -1402,10 +1405,10 @@ impl Supervisor {
     }
 
     /// One allowlisted agent command to the running child, answered with its `data`; a summarizing one gets
-    /// [`COMPACT_TIMEOUT`].
+    /// `rpc.compact-timeout-seconds`: the session's model summarizes, which outlasts any other command.
     pub async fn command(&self, session: &str, command: &AgentCommand) -> Result<Value, Error> {
         let timeout = if command.summarizing() {
-            COMPACT_TIMEOUT
+            self.0.opts.compact_timeout
         } else {
             COMMAND_TIMEOUT
         };

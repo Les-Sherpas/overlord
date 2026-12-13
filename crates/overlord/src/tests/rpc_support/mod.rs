@@ -228,6 +228,9 @@ pub fn supervisor(
         access: None,
         tmp_root: Some(fake.root().join("state").join(TMP_ROOT_NAME)),
         records: None,
+        compact_timeout: std::time::Duration::from_secs(
+            crate::config::daemon::COMPACT_TIMEOUT_DEFAULT.unsigned_abs(),
+        ),
     };
     extra(&mut options);
     (Supervisor::new(options), logs, exits)

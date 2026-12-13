@@ -1295,6 +1295,7 @@ fn the_rows_come_in_slot_order_and_a_registered_slot_takes_its_place_with_its_wr
             Section::Roles,
             Section::Models,
             Section::Sessions,
+            Section::McpLogins,
             Section::Schedules,
             Section::Vigie,
             Section::Capacity,
@@ -1517,7 +1518,8 @@ fn while_vigie_is_off_the_integrations_tab_holds_only_overlords_own_vigie_rows()
             "vigie.url",
             "vigie.home",
             "vigie.token",
-            "vigie.webhook-key"
+            "vigie.webhook-key",
+            "vigie.inbox-keep-days"
         ]
     );
     assert!(rows.iter().all(|r| r.section != Section::Scouts));
@@ -1691,4 +1693,249 @@ fn config_set_refuses_a_secret_row_as_read_only_and_stores_nothing() {
         format!("{id} is read-only here ({})", before.source)
     );
     assert_eq!(ws.row(id), before);
+}
+
+// ── the timeout policy ──────────────────────────────────────────────────────────────────────────────────────────────
+
+/// The 24 timeout-policy rows stored per workspace, each with its code default in the unit its id names.
+const TIMEOUT_STORED: [(&str, i64); 24] = {
+    use crate::config::stored::*;
+    [
+        (WAIT_STALL_SETTING, WAIT_STALL_SECONDS),
+        (STALL_HELD_SETTING, STALL_HELD_SECONDS),
+        (TICKET_NUDGE_SETTING, TICKET_NUDGE_SECONDS),
+        (NO_TURN_SETTING, NO_TURN_SECONDS),
+        (NO_TURN_RED_SETTING, NO_TURN_RED_SECONDS),
+        (IDLE_NUDGE_SETTING, IDLE_NUDGE_MINUTES),
+        (NUDGE_WINDOW_SETTING, NUDGE_WINDOW_MINUTES),
+        (MAIN_WAIT_REMIND_SETTING, MAIN_WAIT_REMIND_MINUTES),
+        (INCIDENT_WINDOW_SETTING, INCIDENT_WINDOW_SECONDS),
+        (STALL_HUNG_SESSION_SETTING, STALL_HUNG_SESSION_SECONDS),
+        (TOOL_CALL_GRACE_SETTING, TOOL_CALL_GRACE_SECONDS),
+        (RESUME_SETTLE_SETTING, RESUME_SETTLE_SECONDS),
+        (RESUME_SETTLE_POLL_SETTING, RESUME_SETTLE_POLL_MS),
+        (CALLABLE_NUDGE_SETTING, CALLABLE_NUDGE_SECONDS),
+        (CALLABLE_PIN_SETTING, CALLABLE_PIN_SECONDS),
+        (FAILURE_PIN_EVERY_SETTING, FAILURE_PIN_EVERY_SECONDS),
+        (CI_STALE_AFTER_SETTING, CI_STALE_AFTER_SECONDS),
+        (SPAWN_BACKOFF_SETTING, SPAWN_BACKOFF_SECONDS),
+        (STARVED_BACKOFF_SETTING, STARVED_BACKOFF_SECONDS),
+        (NOTE_TTL_SETTING, NOTE_TTL_DAYS),
+        (DOC_TTL_SETTING, DOC_TTL_DAYS),
+        (PR_TTL_SETTING, PR_TTL_DAYS),
+        (WATCHER_HISTORY_SETTING, WATCHER_HISTORY_DAYS),
+        (LAVISH_KEEP_SETTING, LAVISH_KEEP_SECONDS),
+    ]
+};
+
+/// The 20 host-wide timeout-policy rows (`overlordd.json`), each with its code default in the unit its id names.
+const TIMEOUT_DAEMON: [(&str, i64); 20] = {
+    use crate::config::daemon::*;
+    [
+        (MCP_CHECK_EVERY, MCP_CHECK_EVERY_DEFAULT),
+        (MCP_RELOAD_LIMIT, MCP_RELOAD_LIMIT_DEFAULT),
+        (VERB_TIMEOUT, VERB_TIMEOUT_DEFAULT),
+        (APPROVAL_REQUEST_TTL, APPROVAL_REQUEST_TTL_DEFAULT),
+        (APPROVAL_RUN, APPROVAL_RUN_DEFAULT),
+        (DOCTOR_STEP_TIMEOUT, DOCTOR_STEP_TIMEOUT_DEFAULT),
+        (UPGRADE_STEP_TIMEOUT, UPGRADE_STEP_TIMEOUT_DEFAULT),
+        (UPGRADE_DOWNLOAD_TIMEOUT, UPGRADE_DOWNLOAD_TIMEOUT_DEFAULT),
+        (RELEASE_POLL, RELEASE_POLL_DEFAULT),
+        (UPGRADE_COUNTDOWN, UPGRADE_COUNTDOWN_DEFAULT),
+        (UPGRADE_NO_RESULT, UPGRADE_NO_RESULT_DEFAULT),
+        (QUEUE_WAIT, QUEUE_WAIT_DEFAULT),
+        (RUN, RUN_DEFAULT),
+        (RUN_MAX, RUN_MAX_DEFAULT),
+        (SECRET_COOLDOWN, SECRET_COOLDOWN_DEFAULT),
+        (SECRET_AUTHORIZATION_TTL, SECRET_AUTHORIZATION_TTL_DEFAULT),
+        (INBOX_KEEP, INBOX_KEEP_DEFAULT),
+        (BACKUP_KEEP, BACKUP_KEEP_DEFAULT),
+        (CAPABILITY_TTL, CAPABILITY_TTL_DEFAULT),
+        (COMPACT_TIMEOUT, COMPACT_TIMEOUT_DEFAULT),
+    ]
+};
+
+/// What a test sets a timeout row to: its default plus 7, so no reader can pass by returning the default.
+fn timeout_changed(default: i64) -> i64 {
+    default + 7
+}
+
+fn whole(n: i64) -> f64 {
+    f64::from(i32::try_from(n).unwrap())
+}
+
+fn whole_secs(d: std::time::Duration) -> f64 {
+    f64::from(u32::try_from(d.as_secs()).unwrap())
+}
+
+#[test]
+fn every_timeout_row_shows_its_code_default_refuses_less_than_one_and_reads_back_what_is_set() {
+    let ws = Ws::new();
+    for (id, default) in TIMEOUT_STORED.into_iter().chain(TIMEOUT_DAEMON) {
+        let shown = default.to_string();
+        assert_eq!(
+            ws.row(id).default.as_deref(),
+            Some(shown.as_str()),
+            "{id}'s default"
+        );
+        for bad in ["0", "-3", "x"] {
+            assert!(ws.set(id, bad).is_err(), "{id} took {bad:?}");
+        }
+        let changed = timeout_changed(default).to_string();
+        ws.set(id, &changed).unwrap();
+        assert_eq!(
+            ws.row(id).value.as_deref(),
+            Some(changed.as_str()),
+            "{id} once set"
+        );
+    }
+    for (id, default) in TIMEOUT_STORED {
+        assert_eq!(
+            crate::store::stored::stored_int(&ws.db, KEY, id, default).unwrap(),
+            timeout_changed(default),
+            "{id}"
+        );
+    }
+    for (id, default) in TIMEOUT_DAEMON {
+        assert_eq!(
+            crate::config::daemon::daemon_number(ws.env(), id, default).unwrap(),
+            timeout_changed(default),
+            "{id}"
+        );
+    }
+}
+
+/// Each stored row's reader, in the unit the row's id names.
+fn stored_timeout_readings(ws: &Ws) -> Vec<(&'static str, f64)> {
+    use crate::config::stored::*;
+    let clocks = crate::swarm::reconcile::Clocks::read(&ws.db, KEY).unwrap();
+    let hung = crate::swarm::hung::HungClocks::read(&ws.db, KEY).unwrap();
+    let callable = crate::merge::callable::CallableClocks::read(&ws.db, KEY).unwrap();
+    let settle = crate::swarm::restart::Settle::read(&ws.db, KEY).unwrap();
+    let pins = crate::pins::Lifetimes::read(&ws.db, KEY).unwrap();
+    vec![
+        (STALL_HELD_SETTING, clocks.stall),
+        (WAIT_STALL_SETTING, clocks.wait_stall),
+        (TICKET_NUDGE_SETTING, clocks.nudge),
+        (NO_TURN_SETTING, clocks.no_turn),
+        (NO_TURN_RED_SETTING, clocks.no_turn_red),
+        (TOOL_CALL_GRACE_SETTING, hung.tool_call_grace),
+        (STALL_HUNG_SESSION_SETTING, hung.stall),
+        (CALLABLE_NUDGE_SETTING, callable.nudge),
+        (CALLABLE_PIN_SETTING, callable.pin),
+        (
+            RESUME_SETTLE_POLL_SETTING,
+            f64::from(u32::try_from(settle.poll.as_millis()).unwrap()),
+        ),
+        (RESUME_SETTLE_SETTING, whole_secs(settle.limit)),
+        (NOTE_TTL_SETTING, whole(pins.note) / 86_400.0),
+        (DOC_TTL_SETTING, whole(pins.doc) / 86_400.0),
+        (PR_TTL_SETTING, whole(pins.pr) / 86_400.0),
+    ]
+}
+
+#[test]
+fn the_stored_timeout_readers_take_the_workspace_value_over_their_code_default() {
+    let ws = Ws::new();
+    let default_of = |id: &str| TIMEOUT_STORED.iter().find(|(i, _)| *i == id).unwrap().1;
+    for (id, read) in stored_timeout_readings(&ws) {
+        assert_eq!(read, whole(default_of(id)), "{id} unset");
+        ws.set(id, &timeout_changed(default_of(id)).to_string())
+            .unwrap();
+    }
+    for (id, read) in stored_timeout_readings(&ws) {
+        assert_eq!(read, whole(timeout_changed(default_of(id))), "{id} set");
+    }
+}
+
+/// Each host-wide row's reader, in the unit the row's id names.
+fn daemon_timeout_readings(env: &Env) -> Vec<(&'static str, f64)> {
+    use crate::config::daemon::*;
+    let run = crate::processes::runner::RunClocks::read(env);
+    vec![
+        (MCP_CHECK_EVERY, crate::mcp_auth::check_every(env).unwrap()),
+        (
+            MCP_RELOAD_LIMIT,
+            whole_secs(crate::mcp_auth::reload_limit(env).unwrap()),
+        ),
+        (VERB_TIMEOUT, whole_secs(crate::client::verb_timeout(env))),
+        (
+            APPROVAL_REQUEST_TTL,
+            whole_secs(crate::node::approval::request_ttl(env)),
+        ),
+        (
+            APPROVAL_RUN,
+            whole_secs(crate::node::approval::run_for(env)),
+        ),
+        (
+            DOCTOR_STEP_TIMEOUT,
+            whole_secs(crate::doctor::fix::step_timeout(env)),
+        ),
+        (
+            UPGRADE_STEP_TIMEOUT,
+            whole_secs(crate::upgrade::runtime::step_timeout(env)),
+        ),
+        (
+            UPGRADE_DOWNLOAD_TIMEOUT,
+            whole_secs(crate::upgrade::release::download_timeout(env)),
+        ),
+        (UPGRADE_NO_RESULT, crate::upgrade::advise::no_result(env)),
+        (QUEUE_WAIT, run.queued_s),
+        (RUN, run.run_s),
+        (RUN_MAX, run.max_s),
+        (
+            SECRET_COOLDOWN,
+            whole(crate::secrets::self_service::cooldown(env)),
+        ),
+        (
+            SECRET_AUTHORIZATION_TTL,
+            whole(crate::secrets::self_service::authorization_ttl(env)),
+        ),
+        (INBOX_KEEP, crate::vigie::events::inbox_keep(env) / 86_400.0),
+        (CAPABILITY_TTL, crate::lavish::capability::ttl(env)),
+    ]
+}
+
+#[test]
+fn the_host_wide_timeout_readers_take_overlordd_json_over_their_code_default() {
+    let ws = Ws::new();
+    let default_of = |id: &str| TIMEOUT_DAEMON.iter().find(|(i, _)| *i == id).unwrap().1;
+    for (id, read) in daemon_timeout_readings(ws.env()) {
+        assert_eq!(read, whole(default_of(id)), "{id} unset");
+        ws.set(id, &timeout_changed(default_of(id)).to_string())
+            .unwrap();
+    }
+    for (id, read) in daemon_timeout_readings(ws.env()) {
+        assert_eq!(read, whole(timeout_changed(default_of(id))), "{id} set");
+    }
+}
+
+#[test]
+fn backup_keep_keeps_two_days_of_hourlies_at_most_and_one_daily_per_day_it_covers() {
+    use crate::backup::naming::Retention;
+    let ws = Ws::new();
+    assert_eq!(
+        crate::backup::retention(ws.env()),
+        Retention {
+            hourly: 48,
+            daily: 30
+        }
+    );
+    ws.set(crate::config::daemon::BACKUP_KEEP, "259200")
+        .unwrap();
+    assert_eq!(
+        crate::backup::retention(ws.env()),
+        Retention {
+            hourly: 48,
+            daily: 3
+        }
+    );
+    ws.set(crate::config::daemon::BACKUP_KEEP, "7200").unwrap();
+    assert_eq!(
+        crate::backup::retention(ws.env()),
+        Retention {
+            hourly: 2,
+            daily: 1
+        }
+    );
 }

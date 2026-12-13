@@ -368,7 +368,7 @@ async fn fires_at_its_fire_time() {
     let (_log, logs) = capture();
     let a = Advise::new();
     a.released(NEWEST);
-    arm(&a.db(), NEWEST, T0 - 1200.0, Some(INSTALLED)).unwrap();
+    arm(&a.db(), &Env::empty(), NEWEST, T0 - 1200.0, Some(INSTALLED)).unwrap();
     a.pass(Some(INSTALLED), None).await;
     assert!(
         logs.text()
@@ -389,7 +389,7 @@ async fn reports_the_jobs_failure_once_and_offers_the_retry() {
     let (_log, logs) = capture();
     let a = Advise::new();
     a.released(NEWEST);
-    let row = arm(&a.db(), NEWEST, T0 - 1200.0, None).unwrap();
+    let row = arm(&a.db(), &Env::empty(), NEWEST, T0 - 1200.0, None).unwrap();
     mark_requested(&a.db(), row.id, T0 - 900.0, None).unwrap();
     let last = LastResult {
         ts: 1_800_000_000 - 800,
@@ -439,7 +439,7 @@ async fn lands_the_open_row_from_the_jobs_exit_0_after_the_request() {
     let (_log, logs) = capture();
     let a = Advise::new();
     a.released(NEWEST);
-    let row = arm(&a.db(), NEWEST, T0 - 1200.0, None).unwrap();
+    let row = arm(&a.db(), &Env::empty(), NEWEST, T0 - 1200.0, None).unwrap();
     mark_requested(&a.db(), row.id, T0 - 900.0, None).unwrap();
     store_value(&a.db(), KEY, "upgrade.auto", "off", T0).unwrap();
     // An exit 0 from before the request is another run's: it settles nothing.
@@ -474,7 +474,7 @@ async fn lands_rewrites_every_workspaces_briefs_once_and_closes_the_pin() {
     let (_log, logs) = capture();
     let a = Advise::new();
     a.released(NEWEST);
-    let row = arm(&a.db(), NEWEST, T0 - 1200.0, None).unwrap();
+    let row = arm(&a.db(), &Env::empty(), NEWEST, T0 - 1200.0, None).unwrap();
     mark_requested(&a.db(), row.id, T0 - 900.0, None).unwrap();
     let running = PinInput {
         title: "running".into(),
@@ -538,7 +538,7 @@ async fn with_upgrade_auto_off_or_unset_only_the_advice_pin() {
 async fn never_rearms_a_cancelled_release_and_a_newer_one_does() {
     let a = Advise::new();
     a.released(NEWEST);
-    arm(&a.db(), NEWEST, T0 - 1200.0, None).unwrap();
+    arm(&a.db(), &Env::empty(), NEWEST, T0 - 1200.0, None).unwrap();
     cancel(&a.db(), "Q", T0 - 1100.0).unwrap();
     a.pass(Some(INSTALLED), None).await;
     assert_eq!(open_upgrade(&a.db()).unwrap(), None);
@@ -599,7 +599,7 @@ async fn a_fired_upgrade_the_job_never_answers_fails_once_its_silence_runs_out()
     let (_log, logs) = capture();
     let a = Advise::new();
     a.released(NEWEST);
-    let row = arm(&a.db(), NEWEST, T0 - 1200.0, None).unwrap();
+    let row = arm(&a.db(), &Env::empty(), NEWEST, T0 - 1200.0, None).unwrap();
     mark_requested(&a.db(), row.id, T0 - 900.0, None).unwrap();
     a.pass_at(Some(INSTALLED), None, T0 - 900.0 + NO_RESULT_SECONDS)
         .await;
@@ -625,7 +625,7 @@ async fn a_firing_the_job_does_not_take_fails_its_row_with_the_reason() {
     let (_log, logs) = capture();
     let a = Advise::new();
     a.released(NEWEST);
-    let row = arm(&a.db(), NEWEST, T0 - 1200.0, Some(INSTALLED)).unwrap();
+    let row = arm(&a.db(), &Env::empty(), NEWEST, T0 - 1200.0, Some(INSTALLED)).unwrap();
     let mut deps = a.deps(Some(INSTALLED), None, T0);
     deps.hand_off = Arc::new(|_request: String| {
         Box::pin(std::future::ready(Ok(Handoff::NotTaken(
@@ -649,7 +649,7 @@ async fn a_firing_the_job_does_not_take_fails_its_row_with_the_reason() {
 async fn a_hand_off_that_errors_fails_the_row_with_the_error_and_the_next_firing_retries() {
     let a = Advise::new();
     a.released(NEWEST);
-    let row = arm(&a.db(), NEWEST, T0 - 1200.0, Some(INSTALLED)).unwrap();
+    let row = arm(&a.db(), &Env::empty(), NEWEST, T0 - 1200.0, Some(INSTALLED)).unwrap();
     let mut deps = a.deps(Some(INSTALLED), None, T0);
     deps.hand_off = Arc::new(|_request: String| {
         Box::pin(std::future::ready(Err(Error::refused(
@@ -938,7 +938,7 @@ fn is_current_at_the_newest_release_and_follows_the_open_row() {
         UpgradeState::Current
     );
     keep_latest(&p.state, Some(NEWEST), T0);
-    let armed = arm(&p.db(), NEWEST, T0, Some(INSTALLED)).unwrap();
+    let armed = arm(&p.db(), &Env::empty(), NEWEST, T0, Some(INSTALLED)).unwrap();
     let s = read_status(&p.db(), &p.deps(INSTALLED)).unwrap();
     assert_eq!(
         (s.state, s.target.as_deref()),
@@ -961,7 +961,9 @@ fn is_current_at_the_newest_release_and_follows_the_open_row() {
 #[test]
 fn settles_a_running_upgrade_as_soon_as_its_end_is_known() {
     let p = Panel::new(NEWEST);
-    let id = arm(&p.db(), NEWEST, T0, Some(INSTALLED)).unwrap().id;
+    let id = arm(&p.db(), &Env::empty(), NEWEST, T0, Some(INSTALLED))
+        .unwrap()
+        .id;
     mark_requested(&p.db(), id, T0 + 600.0, Some(INSTALLED)).unwrap();
     // The new overlordd answers from the target before the job writes its result: the pin is the install.
     let s = read_status(&p.db(), &p.deps(NEWEST)).unwrap();
@@ -975,7 +977,9 @@ fn settles_a_running_upgrade_as_soon_as_its_end_is_known() {
     );
 
     keep_latest(&p.state, Some("0.5.0"), T0 + 650.0);
-    let id = arm(&p.db(), "0.5.0", T0 + 700.0, Some(NEWEST)).unwrap().id;
+    let id = arm(&p.db(), &Env::empty(), "0.5.0", T0 + 700.0, Some(NEWEST))
+        .unwrap()
+        .id;
     mark_requested(&p.db(), id, T0 + 800.0, Some(NEWEST)).unwrap();
     let last = LastResult {
         ts: 1_800_000_900,
@@ -992,7 +996,7 @@ fn settles_a_running_upgrade_as_soon_as_its_end_is_known() {
 #[test]
 fn a_cancelled_countdown_reads_available_and_no_check_yet_unknown() {
     let p = Panel::new(NEWEST);
-    arm(&p.db(), NEWEST, T0, Some(INSTALLED)).unwrap();
+    arm(&p.db(), &Env::empty(), NEWEST, T0, Some(INSTALLED)).unwrap();
     cancel(&p.db(), "user", T0 + 1.0).unwrap();
     let s = read_status(&p.db(), &p.deps(INSTALLED)).unwrap();
     assert_eq!(s.state, UpgradeState::Available);
@@ -1011,7 +1015,7 @@ async fn upgrade_now_hands_the_newest_release_and_refuses_a_current_or_running_o
     let err = p.upgrade_now(NEWEST, &p.deps(NEWEST)).await.unwrap_err();
     assert!(err.message().contains("nothing to upgrade to"), "{err}");
     // An armed countdown fires now, with its own row.
-    let armed = arm(&p.db(), NEWEST, T0, Some(INSTALLED)).unwrap();
+    let armed = arm(&p.db(), &Env::empty(), NEWEST, T0, Some(INSTALLED)).unwrap();
     let out = p.upgrade_now(NEWEST, &p.deps(INSTALLED)).await.unwrap();
     assert_eq!(
         (out["action"].as_str(), out["target"].as_str()),
@@ -1052,7 +1056,7 @@ async fn a_job_that_does_not_take_the_request_fails_the_row_and_asks_a_person() 
 #[test]
 fn cancel_now_cancels_an_armed_countdown_and_refuses_with_none() {
     let p = Panel::new(NEWEST);
-    arm(&p.db(), NEWEST, T0, Some(INSTALLED)).unwrap();
+    arm(&p.db(), &Env::empty(), NEWEST, T0, Some(INSTALLED)).unwrap();
     assert_eq!(
         cancel_now(&p.db(), "web:user", &p.deps(INSTALLED)).unwrap(),
         crate::upgrade::run::UpgradeCancelled::Cancelled {

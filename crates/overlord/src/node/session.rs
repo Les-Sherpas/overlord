@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use overlord_core::exec::Exec;
-use overlord_core::{Clock, Error};
+use overlord_core::{Clock, Env, Error};
 use overlord_node_proto::replica::GeneratedEntry;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
 use overlord_node_proto::{
@@ -126,7 +126,7 @@ impl NodeSessions {
     /// transcript.
     #[allow(
         clippy::too_many_arguments,
-        reason = "the node's host, home, central, uplink, clock, runner, snapshot dir, sessions root and password prompt"
+        reason = "the node's host, home, central, uplink, clock, runner, snapshot dir, sessions root, password prompt and environment"
     )]
     pub fn new(
         backend: Arc<dyn Backend>,
@@ -138,6 +138,7 @@ impl NodeSessions {
         snapshots: PathBuf,
         sessions_root: PathBuf,
         prompt: Option<PasswordPrompt>,
+        env: &Env,
     ) -> Arc<NodeSessions> {
         let approvals = NodeApprovals::new(
             Arc::clone(&backend),
@@ -145,6 +146,7 @@ impl NodeSessions {
             Arc::clone(&exec),
             Arc::clone(&clock),
             prompt,
+            env,
         );
         Arc::new(NodeSessions {
             backend,

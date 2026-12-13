@@ -10,6 +10,7 @@
 //! child" (translated on `pin add`, the same gate, in `tests/it/workspace_verbs.rs`).
 
 use crate::tests::verb_support;
+use overlord_core::Env;
 
 use std::sync::{Arc, Mutex};
 
@@ -262,7 +263,16 @@ fn authorize(s: &Suite, name: &str, action: Action) {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs_f64();
-    self_service::authorize(&s.db(), Scope::Perso, name, action, "the user", now).unwrap();
+    self_service::authorize(
+        &s.db(),
+        &Env::empty(),
+        Scope::Perso,
+        name,
+        action,
+        "the user",
+        now,
+    )
+    .unwrap();
 }
 
 fn stored(s: &Suite, name: &str) -> bool {
