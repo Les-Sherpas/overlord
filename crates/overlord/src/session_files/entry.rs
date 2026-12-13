@@ -542,6 +542,105 @@ mod tests {
         })
     }
 
+    /// A message the session sent another agent, as omp records `write agent://<pid>`: its result carries the mesh's
+    /// typed send record.
+    fn sent(stamp: &str, to_label: &str, outcome: &str) -> Value {
+        json!({
+            "message": {
+                "content": [{"text": "Delivered.", "type": "text"}],
+                "details": {"message": {
+                    "from": "Main", "op": "send", "receipts": [{"outcome": outcome, "to": "4242"}],
+                    "to": "4242", "toLabel": to_label,
+                }},
+                "isError": false,
+                "role": "toolResult",
+                "toolCallId": "w",
+                "toolName": "write",
+            },
+            "timestamp": stamp,
+            "type": "message",
+        })
+    }
+
+    fn received(stamp: &str, from_label: &str, message: &str) -> Value {
+        json!({
+            "customType": "irc:incoming",
+            "details": {"from": "4242", "fromLabel": from_label, "id": "x", "message": message},
+            "timestamp": stamp,
+            "type": "custom_message",
+        })
+    }
+
+    #[test]
+    fn irc_traffic_reads_every_message_a_session_received_and_sent_whole_file() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("s.jsonl");
+        assert_eq!(irc_traffic(&path), IrcTraffic::default());
+        // A `write` of a file (no send record), an undelivered send and a half-written line read nothing; the question
+        // that matters can sit far above the 256 KiB tail, behind large tool results.
+        let mut lines = vec![
+            received("2026-11-23T09:00:00Z", "Lead", "go ahead"),
+            sent("2026-11-23T09:01:00Z", "Lead", "woken"),
+            json!({
+                "message": {"content": [{"text": "Wrote.", "type": "text"}], "details": {},
+                            "role": "toolResult", "toolName": "write"},
+                "timestamp": "2026-11-23T09:02:00Z", "type": "message",
+            }),
+            sent("2026-11-23T09:03:00Z", "Lead", "refused"),
+            sent("2026-11-23T09:04:00Z", "Bob", "woken"),
+            json!({"type": "message", "timestamp": "2026-11-23T09:05:00Z",
+                   "message": {"role": "toolResult", "toolName": "read", "details": {}}}),
+        ];
+        for i in 0..200 {
+            lines.push(json!({
+                "message": {"content": [{"text": "x".repeat(4096), "type": "text"}], "role": "toolResult",
+                            "toolName": "read"},
+                "timestamp": format!("2026-11-23T09:0{}-{i:03}Z", 5 + i % 3), "type": "message",
+            }));
+        }
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n{}",
+                lines
+                    .iter()
+                    .map(Value::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                "{\"type\":\"mess"
+            ),
+        )
+        .unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() > TAIL_BYTES);
+        assert_eq!(
+            irc_messages_after(&path, 0.0),
+            Vec::new(),
+            "the tail reader does not reach it: only the whole-file read does"
+        );
+        let traffic = irc_traffic(&path);
+        assert_eq!(
+            traffic
+                .received
+                .iter()
+                .map(|m| (m.ts, m.from_label.as_str(), m.message.as_str()))
+                .collect::<Vec<_>>(),
+            [(ts("2026-11-23T09:00:00Z"), "Lead", "go ahead")],
+            "a whole-file read finds it behind the tail"
+        );
+        assert_eq!(
+            traffic
+                .sent
+                .iter()
+                .map(|s| (s.ts, s.to_label.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (ts("2026-11-23T09:01:00Z"), "Lead"),
+                (ts("2026-11-23T09:04:00Z"), "Bob"),
+            ],
+            "a refused receipt and a plain file write are no message sent"
+        );
+    }
+
     #[test]
     fn newest_worktree_names_a_whole_path_only() {
         let dir = TempDir::new().unwrap();
