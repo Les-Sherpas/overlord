@@ -564,7 +564,21 @@ async fn read_node(
     name: &str,
     file: &str,
 ) -> Result<Copy, Error> {
-    let mut inbox = deps.links.transfer_inbox(session, id);
+    let mut inbox = deps.links.transfer_inbox(session, id)?;
+    let gathered = gather(deps, session, id, name, file, &mut inbox).await;
+    deps.links.transfer_done(session);
+    gathered
+}
+
+/// `read_node`'s frames, with `inbox` registered: every exit drops it in the caller.
+async fn gather(
+    deps: &MoveDeps,
+    session: &str,
+    id: &NodeId,
+    name: &str,
+    file: &str,
+    inbox: &mut UnboundedReceiver<SessionBody>,
+) -> Result<Copy, Error> {
     deps.links
         .call(
             id,
@@ -576,7 +590,7 @@ async fn read_node(
             ),
         )
         .await?;
-    let (dir, files) = match answer(&mut inbox, session, name).await? {
+    let (dir, files) = match answer(inbox, session, name).await? {
         SessionOp::Manifest { dir, files } => (dir, files),
         SessionOp::Done { detail, .. } => {
             return Err(Error::refused(format!(
@@ -588,7 +602,7 @@ async fn read_node(
     };
     let mut gathered = Gathered::new(&dir, files)?;
     loop {
-        match answer(&mut inbox, session, name).await? {
+        match answer(inbox, session, name).await? {
             SessionOp::Piece {
                 path, offset, data, ..
             } => gathered.piece(&path, offset, &data)?,
@@ -726,7 +740,21 @@ async fn put_node(
     name: &str,
     copy: &Copy,
 ) -> Result<(String, String), Error> {
-    let mut inbox = deps.links.transfer_inbox(session, id);
+    let mut inbox = deps.links.transfer_inbox(session, id)?;
+    let answered = put_into(deps, session, id, name, copy, &mut inbox).await;
+    deps.links.transfer_done(session);
+    answered
+}
+
+/// `put_node`'s frames, with `inbox` registered: every exit drops it in the caller.
+async fn put_into(
+    deps: &MoveDeps,
+    session: &str,
+    id: &NodeId,
+    name: &str,
+    copy: &Copy,
+    inbox: &mut UnboundedReceiver<SessionBody>,
+) -> Result<(String, String), Error> {
     let put = SessionOp::Put {
         dir: copy.tree.dir.clone(),
         files: copy.tree.files.clone(),
@@ -747,7 +775,7 @@ async fn put_node(
             }
         }
     }
-    match answer(&mut inbox, session, name).await {
+    match answer(inbox, session, name).await {
         Ok(SessionOp::Done {
             have: true,
             file: Some(file),

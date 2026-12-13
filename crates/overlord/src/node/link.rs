@@ -451,13 +451,25 @@ impl Links {
     /// Run a node's end of a transcript transfer: every `session` frame of `session`'s first. The inbox is taken
     /// before the first frame leaves, so no answer of the node's can arrive before anyone listens for it; it ends when
     /// the node's connection does, so a transfer never waits on a node that went away.
-    pub fn transfer_inbox(&self, session: &str, node: &NodeId) -> UnboundedReceiver<SessionBody> {
-        let (tx, rx) = unbounded_channel();
-        self.transfers
+    /// Refused while an earlier transfer of the same session is still running: a second one would take the frames
+    /// the first waits on, and both would drive the same session's move at once.
+    pub fn transfer_inbox(
+        &self,
+        session: &str,
+        node: &NodeId,
+    ) -> Result<UnboundedReceiver<SessionBody>, Error> {
+        let mut transfers = self
+            .transfers
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(session.to_owned(), (node.clone(), tx));
-        rx
+            .unwrap_or_else(PoisonError::into_inner);
+        if transfers.contains_key(session) {
+            return Err(Error::refused(format!(
+                "{session} is already moving: a transfer of its transcript is under way"
+            )));
+        }
+        let (tx, rx) = unbounded_channel();
+        transfers.insert(session.to_owned(), (node.clone(), tx));
+        Ok(rx)
     }
 
     /// `session`'s transfer is over: its inbox is dropped, so a late frame of the node's is logged and dropped.

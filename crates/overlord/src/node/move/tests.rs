@@ -589,6 +589,28 @@ async fn a_node_is_stopped_before_its_transcript_is_read_and_a_read_that_fails_r
     assert_eq!(rig.lease_holder(), Some(Holder::Node(rig.id(LAPTOP))));
 }
 
+#[tokio::test]
+async fn a_second_transfer_of_a_moving_session_is_refused_rather_than_taking_its_frames() {
+    let rig = Rig::new();
+    let _laptop = rig.node(LAPTOP).await;
+    let id = rig.id(LAPTOP);
+    let _first = rig
+        .links
+        .transfer_inbox("S", &id)
+        .expect("the first transfer registers");
+
+    let refused = rig.links.transfer_inbox("S", &id).unwrap_err();
+    assert!(
+        refused.message().contains("S is already moving"),
+        "a second move would take the frames the first waits on: {refused:?}"
+    );
+
+    rig.links.transfer_done("S");
+    rig.links
+        .transfer_inbox("S", &id)
+        .expect("once the first is over, the next registers");
+}
+
 #[test]
 fn an_answer_out_of_turn_names_what_came() {
     let refused = out_of_turn(
