@@ -75,6 +75,13 @@ pub type LogFn = Arc<dyn Fn(&str) + Send + Sync>;
 pub type AccessOverlays =
     Arc<dyn Fn(&BTreeMap<String, String>) -> Result<Option<Vec<String>>, Error> + Send + Sync>;
 
+/// Whether the db still holds `(workspace, name)` as a live session (`crate::store::sessions::is_member`), which
+/// [`Supervisor::load_stored`] asks of every stored entry before it starts it. A store entry outlives its row: a
+/// standing spawn renames the row in place (`crate::store::sessions::record_standing`), a user retires one, and a
+/// child resumed on such an entry has no identity any verb answers (`crate::store::tokens::token_owner`). `None`:
+/// every stored entry is a session and is resumed as stored (the supervisor tests, a node, which has no db).
+pub type SessionsLive = Arc<dyn Fn(&str, &str) -> Result<bool, Error> + Send + Sync>;
+
 /// How a [`Supervisor`] runs its children.
 pub struct SupervisorOptions {
     /// The environment every child starts from (its spec's `env` added).
@@ -101,6 +108,9 @@ pub struct SupervisorOptions {
     /// The root of the sessions' private temp directories ([`tmpdir`]): each child gets its own as `TMPDIR`, `TMP` and
     /// `TEMP`, removed when its session closes. `None`: children keep the supervisor's (the supervisor tests).
     pub tmp_root: Option<PathBuf>,
+    /// Whether a stored entry's session is still a live row ([`SessionsLive`]): [`Supervisor::load_stored`] drops and
+    /// logs the ones it is not. `None`: every stored entry is resumed (the supervisor tests, a node).
+    pub sessions_live: Option<SessionsLive>,
 }
 
 impl std::fmt::Debug for SupervisorOptions {
@@ -399,6 +409,12 @@ impl Supervisor {
     /// (at most [`ORPHAN_TIMEOUT`] each, all at once), so one session never has two agent processes. Returns the
     /// sessions to [`Supervisor::resume`]: those with something to start on. A home whose session was never started
     /// stays a home.
+    ///
+    /// An entry is kept only while it still names a live session ([`SessionsLive`]): one whose row is gone or retired is
+    /// dropped, with a log line naming it and its session file, and never starts a child. Two entries naming one row
+    /// ([`crate::bind::stored_identity`]) start one child between them: the first keeps the row's name, the second is
+    /// dropped the same way. Both are the guard that closes the case the index cannot see ([`SINGLETON_PROFILES`]): a
+    /// row the db no longer holds, beside a store entry that does.
     pub async fn load_stored(&self) -> Vec<String> {
         let Some(path) = self.0.opts.store.clone() else {
             return Vec::new();
@@ -416,6 +432,23 @@ impl Supervisor {
             }
         }
         while reaps.join_next().await.is_some() {}
+        // The rows this load already keeps, so the second of two entries naming one row is dropped rather than resumed
+        // beside the first: a `Tick` would start it eventually, refused only on the name. Read outside the state lock:
+        // the predicate is a db query, and the lock is never held across a call out.
+        let mut claimed: BTreeSet<(String, String)> = BTreeSet::new();
+        let kept: BTreeMap<String, StoredEntry> = kept
+            .into_iter()
+            .filter(|(session, stored)| {
+                let Some(why) = self.dropped(session, stored, &mut claimed) else {
+                    return true;
+                };
+                self.log(&format!(
+                    "rpc: {session} is not resumed: {why} ({})",
+                    stored.session.as_deref().unwrap_or("no session file")
+                ));
+                false
+            })
+            .collect();
         let mut to_start = Vec::new();
         let mut state = self.lock();
         for (session, stored) in kept {
@@ -439,6 +472,48 @@ impl Supervisor {
         drop(state);
         self.changed();
         to_start
+    }
+
+    /// Why `session`'s stored entry is not kept this load, or `None` when it is. A db that cannot be read is a log
+    /// line and a keep, never a session silently lost.
+    ///
+    /// The row `session` names is claimed here whatever the db answers, so one row starts at most one child: a first
+    /// entry claims it and a second naming the same row is refused ([`Self::load_stored`]). That holds on the
+    /// unreadable-db path too — a keep there is a keep of the row, not of a second child beside the first.
+    fn dropped(
+        &self,
+        session: &str,
+        stored: &StoredEntry,
+        claimed: &mut BTreeSet<(String, String)>,
+    ) -> Option<String> {
+        let Some(identity) = crate::bind::stored_identity(&stored.spec.env) else {
+            // A home the host keeps before its first start names no session: nothing to resume, and not a ghost.
+            return None;
+        };
+        let claimed_now = claimed.insert((identity.workspace.clone(), identity.session.clone()));
+        let unread = match &self.0.opts.sessions_live {
+            Some(live) => match live(&identity.workspace, &identity.session) {
+                Ok(true) => None,
+                Ok(false) => {
+                    return Some(format!(
+                        "no live row for {} in {}",
+                        identity.session, identity.workspace
+                    ));
+                }
+                Err(e) => Some(e),
+            },
+            None => None,
+        };
+        if !claimed_now {
+            return Some(format!("its row is already loaded as {}", identity.session));
+        }
+        // Kept: only now is "resumed as stored" true of it.
+        if let Some(e) = unread {
+            self.log(&format!(
+                "rpc: {session}: its row not read, resumed as stored: {e}"
+            ));
+        }
+        None
     }
 
     /// Start the loaded sessions again on their sessions (`--resume`, then `resume` when the turn was unfinished). One

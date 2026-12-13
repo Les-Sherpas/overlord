@@ -1184,6 +1184,29 @@ END;",
     // of the whole table (5 155 rows live). The index is new, so nothing reads it otherwise, and nothing about it is
     // near a query plan that has to keep working.
     &|c: &Connection| c.execute_batch(CLIENT_TOKENS_BY_SESSION),
+    // 97: `sessions_instance` (step 24) widened to every singleton profile ([`SINGLETON_PROFILES`]), so a second live
+    // orchestrator, sweeper or triager of a workspace, or a second live reviewer of a slot, fails the insert instead of
+    // running beside the first: two children once ran as one workspace's orchestrator, the second started from a store
+    // entry whose row the first had renamed away (`overlord::rpc::supervisor`). A `worker` stays out deliberately: many
+    // live workers is the point. Rows already sharing an instance are retired first, keeping the greatest
+    // `(created_ts, name)` of their instance, so the step cannot fail an install that already has one; the greatest row
+    // is retired by nothing (`EXISTS` needs a live greater one), so it survives whatever order the walk takes.
+    &|c: &Connection| {
+        c.execute_batch(&format!(
+            "DROP INDEX IF EXISTS sessions_instance;
+             UPDATE sessions AS s SET retired_ts = {NOW_SQL}
+              WHERE s.retired_ts IS NULL
+                AND s.profile IN {SINGLETON_PROFILES}
+                AND EXISTS (SELECT 1 FROM sessions w
+                             WHERE w.workspace = s.workspace
+                               AND w.profile = s.profile
+                               AND COALESCE(w.instance, '') = COALESCE(s.instance, '')
+                               AND w.retired_ts IS NULL
+                               AND (w.created_ts, w.name) > (s.created_ts, s.name));
+             CREATE UNIQUE INDEX sessions_instance ON sessions(workspace, profile, COALESCE(instance, ''))
+               WHERE retired_ts IS NULL AND profile IN {SINGLETON_PROFILES};"
+        ))
+    },
 ];
 
 /// Step 96's index: a session's tokens by the workspace and the name it was minted under.
@@ -2645,6 +2668,12 @@ pub const SESSIONS_MAIN: &str =
 pub const SESSIONS_INSTANCE: &str =
     "CREATE UNIQUE INDEX sessions_instance ON sessions(workspace, profile, COALESCE(instance, ''))
     WHERE retired_ts IS NULL AND profile IN ('scout','triager','reviewer')";
+
+/// The profiles overlord keeps at most one live session of per workspace (step 97), `sessions_instance` widened over
+/// step 24's three: the orchestrator and the sweeper run one per workspace (`overlord::orchestrator::keep`), and a
+/// second live row of either is what let two children host one workspace's orchestrator at once. Step 24's own list
+/// stands: it is the index a shipped release installs.
+const SINGLETON_PROFILES: &str = "('scout','triager','reviewer','orchestrator','sweeper')";
 
 /// Step 24's rows: the lead, then the standing roles (scouts, triagers, reviewers), then the agents, the order the
 /// lookup of a name by role followed, so a name two of them held keeps the row that lookup found. A scout's own

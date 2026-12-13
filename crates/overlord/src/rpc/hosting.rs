@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 use super::backend::{AskSink, Backend};
 use super::on_runtime::OnRuntime;
 use super::supervisor::process::{OsProcesses, Processes};
-use super::supervisor::{AccessOverlays, LogFn, Supervisor, SupervisorOptions};
+use super::supervisor::{AccessOverlays, LogFn, SessionsLive, Supervisor, SupervisorOptions};
 use crate::mesh::Mesh;
 use crate::omp::daemon_dir;
 use crate::session_access::overlays_for_spawn;
@@ -50,6 +50,9 @@ pub struct HostingOptions {
     pub processes: Arc<dyn Processes>,
     /// The children's access overlays, rebuilt at each start on a stored spec; `None`: the stored ones stand.
     pub access: Option<AccessOverlays>,
+    /// Whether a stored entry's session is still a live row ([`SessionsLive`]); `None`: every stored entry is resumed
+    /// (a node, which has no db).
+    pub sessions_live: Option<SessionsLive>,
 }
 
 impl std::fmt::Debug for HostingOptions {
@@ -64,14 +67,24 @@ impl std::fmt::Debug for HostingOptions {
 
 impl HostingOptions {
     /// overlordd's: the state dir's store, the system clock, an `info` event per log line, the forms its children raise
-    /// kept on `db` ([`StoreAsks`]), and each resumed child's access rebuilt from the settings on `access_db`, a handle
-    /// of its own (the supervisor asks it under its state lock, so it shares no lock with anything else).
-    pub fn for_daemon(env: &Env, db: Db, access_db: Db) -> Result<HostingOptions, Error> {
+    /// kept on `db` ([`StoreAsks`]), each resumed child's access rebuilt from the settings on `access_db`, and the
+    /// session rows on `sessions_db`, each a handle of its own (the supervisor asks the last two under its state lock,
+    /// so neither shares a lock with anything else).
+    pub fn for_daemon(
+        env: &Env,
+        db: Db,
+        access_db: Db,
+        sessions_db: Db,
+    ) -> Result<HostingOptions, Error> {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let access_db = Mutex::new(access_db);
         let access_env = env.clone();
         let access: AccessOverlays = Arc::new(move |spawn_env| {
             overlays_for_spawn(&lock(&access_db), &access_env, spawn_env)
+        });
+        let sessions_db = Mutex::new(sessions_db);
+        let sessions_live: SessionsLive = Arc::new(move |workspace, session| {
+            crate::store::sessions::is_member(&lock(&sessions_db), workspace, session)
         });
         Ok(HostingOptions {
             store: StateDir::resolve(env)?.session_host_store(),
@@ -81,12 +94,14 @@ impl HostingOptions {
             log: Arc::new(|line: &str| tracing::info!("{line}")),
             processes: Arc::new(OsProcesses),
             access: Some(access),
+            sessions_live: Some(sessions_live),
         })
     }
 
     /// A node's (`overlord daemon --node`): the node's state dir's store, the system clock, an `info` event per log
     /// line, and no db: a form a child raises is cancelled at once (the node has no ask store; carrying forms to the
-    /// central is a later layer), and each child keeps the access its spec stored.
+    /// central is a later layer), each child keeps the access its spec stored, and every stored entry is resumed (the
+    /// nodes' sessions are the central's rows, which a node does not hold).
     pub fn for_node(env: &Env) -> Result<HostingOptions, Error> {
         Ok(HostingOptions {
             store: StateDir::resolve(env)?.session_host_store(),
@@ -96,6 +111,7 @@ impl HostingOptions {
             log: Arc::new(|line: &str| tracing::info!("{line}")),
             processes: Arc::new(OsProcesses),
             access: None,
+            sessions_live: None,
         })
     }
 }
@@ -157,6 +173,7 @@ impl Hosting {
             on_exit: None,
             access: opts.access,
             tmp_root,
+            sessions_live: opts.sessions_live,
         });
         let to_resume = supervisor.load_stored().await;
         let rpc: Arc<dyn Backend> = Arc::new(OnRuntime::new(

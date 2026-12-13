@@ -94,6 +94,7 @@ fn options(
         log,
         processes: fake.processes.clone(),
         access: None,
+        sessions_live: None,
     }
 }
 
@@ -761,7 +762,8 @@ async fn overlordd_hosting_keeps_a_mains_form_for_the_user_to_answer() {
     )
     .unwrap();
     let mut options =
-        HostingOptions::for_daemon(&fake.env, state_db(&fake), state_db(&fake)).unwrap();
+        HostingOptions::for_daemon(&fake.env, state_db(&fake), state_db(&fake), state_db(&fake))
+            .unwrap();
     options.processes = fake.processes.clone();
     let overlordd = Hosting::load(options).await.unwrap();
     overlordd.resume();
@@ -817,10 +819,17 @@ async fn a_resumed_session_starts_with_the_access_saved_since_its_first_launch_n
  {
     let fake = Fake::new();
     let db = state_db(&fake);
-    init_workspace(&db, "/test", "Main", T0, &WorkspaceFields::default()).unwrap();
+    // The row the hosted session runs as: a store entry whose row is gone is dropped at the load, so a fixture that
+    // never wrote one has nothing to resume.
+    init_workspace(&db, "/test", SESSION, T0, &WorkspaceFields::default()).unwrap();
     let boot_daemon = || async {
-        let mut options =
-            HostingOptions::for_daemon(&fake.env, state_db(&fake), state_db(&fake)).unwrap();
+        let mut options = HostingOptions::for_daemon(
+            &fake.env,
+            state_db(&fake),
+            state_db(&fake),
+            state_db(&fake),
+        )
+        .unwrap();
         options.processes = fake.processes.clone();
         let overlordd = Hosting::load(options).await.unwrap();
         overlordd.resume();

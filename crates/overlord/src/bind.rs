@@ -22,6 +22,19 @@ pub fn session_identity(env: &Env) -> Option<SessionIdentity> {
     })
 }
 
+/// The identity a *stored* spawn environment names, the two variables of [`session_identity`] read out of a session
+/// host's `session-host.json` entry ([`crate::rpc::supervisor::store::StoredEntry`]); `None` for an entry that names no
+/// session, which is a home the host keeps before its first start. The two variables are the session's own: its row is
+/// found by them, never by the store's key, which a standing spawn renames in place
+/// (`crate::store::sessions::record_standing`).
+pub fn stored_identity(env: &BTreeMap<String, String>) -> Option<SessionIdentity> {
+    let get = |name: &str| env.get(name).filter(|value| !value.is_empty()).cloned();
+    Some(SessionIdentity {
+        session: get("OVERLORD_SESSION")?,
+        workspace: get("OVERLORD_KEY")?,
+    })
+}
+
 /// The environment every session starts with: its [`session_layer`], and how it reaches overlordd (`OVERLORD_URL`).
 pub fn session_env(
     name: &str,
@@ -131,9 +144,36 @@ pub fn overlord_url(env: &Env) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{missing_layer, node_session_env, overlord_url, session_env, session_layer};
+    use super::{
+        missing_layer, node_session_env, overlord_url, session_env, session_layer, stored_identity,
+    };
     use crate::profile::Profile;
     use overlord_core::Env;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn a_stored_entry_names_its_session_and_workspace_or_nothing_at_all() {
+        let named = BTreeMap::from([
+            ("OVERLORD_SESSION".to_owned(), "Ann".to_owned()),
+            ("OVERLORD_KEY".to_owned(), "/w".to_owned()),
+            ("OVERLORD_PROFILE".to_owned(), "worker".to_owned()),
+        ]);
+        let identity = stored_identity(&named).unwrap();
+        assert_eq!(
+            (identity.session.as_str(), identity.workspace.as_str()),
+            ("Ann", "/w")
+        );
+        // A home the host keeps before its first start: no name, so nothing to look a row up by. An empty value is
+        // missing, as it is in `session_identity`.
+        for missing in ["OVERLORD_SESSION", "OVERLORD_KEY"] {
+            let mut partial = named.clone();
+            partial.remove(missing);
+            assert!(stored_identity(&partial).is_none(), "without {missing}");
+            let mut empty = named.clone();
+            empty.insert(missing.to_owned(), String::new());
+            assert!(stored_identity(&empty).is_none(), "{missing} empty");
+        }
+    }
 
     #[test]
     fn overlord_url_has_no_trailing_slash_for_the_mcp_entry_appends_a_path() {
