@@ -226,8 +226,11 @@ impl NodeSessions {
                 // uplink's order is kept and a second frame never races the first.
                 let sends = UplinkSends(Arc::clone(&self.uplink));
                 self.transfers.take(&self.sessions_root, &sends, session);
+<<<<<<< HEAD
                 Ok(())
             }
+=======
+>>>>>>> 8a54bef9 (fix(nodes): stop a node's session before reading its transcript)
                 Ok(())
             }
             Body::Approve(approve) => {

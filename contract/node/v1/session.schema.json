@@ -21,16 +21,20 @@
       "description": "One step of a transcript transfer. Each file travels as the manifest that names its digest and size, then one\n[`SessionOp::Piece`] per chunk, so no message ever carries a whole transcript. `dir` is the bucket omp keeps a\nsession in (`-srv-app-a1b2c3`, one path component), so the transcript lands in the destination's own sessions root\nunder the same name and neither side ever names a path on the other machine.",
       "oneOf": [
         {
-          "description": "Caller to holder: send me your copy of this session's transcript.",
+          "description": "Caller to holder: send me your copy of this session's transcript. `file` is the session file as the holder's\nown status reported it, before the caller stopped the session: by the time this frame arrives the holder's\nchild is gone, so the frame carries the path rather than the holder asking a stopped session for one.",
           "type": "object",
           "properties": {
             "kind": {
               "type": "string",
               "const": "read"
+            },
+            "file": {
+              "type": "string"
             }
           },
           "required": [
-            "kind"
+            "kind",
+            "file"
           ]
         },
         {

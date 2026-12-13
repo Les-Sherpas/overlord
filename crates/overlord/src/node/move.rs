@@ -541,21 +541,40 @@ async fn take(
             }
         }
         Place::Node { id, name } => {
-            let read = read_node(deps, session, id, name).await;
-            deps.links.transfer_done(session);
-            let copy = read?;
+            // Stopped first, as on this machine: a child that still runs can write its session file while the copy
+            // reads it, and the copy is what the new holder resumes. A read that fails after the stop goes through
+            // `back`, which starts the session again there rather than leaving it down.
             deps.rpc.stop_for_relaunch(session).await?;
             wait_stopped(deps, session, name).await?;
-            Ok(copy)
+            let read = read_node(deps, session, id, name, file).await;
+            deps.links.transfer_done(session);
+            match read {
+                Ok(copy) => Ok(copy),
+                Err(e) => Err(back(deps, session, from, replica, file, e, None).await),
+            }
         }
     }
 }
 
 /// Ask node `id` for `session`'s transcript and gather its answer.
-async fn read_node(deps: &MoveDeps, session: &str, id: &NodeId, name: &str) -> Result<Copy, Error> {
+async fn read_node(
+    deps: &MoveDeps,
+    session: &str,
+    id: &NodeId,
+    name: &str,
+    file: &str,
+) -> Result<Copy, Error> {
     let mut inbox = deps.links.transfer_inbox(session, id);
     deps.links
-        .call(id, session_frame(session, SessionOp::Read))
+        .call(
+            id,
+            session_frame(
+                session,
+                SessionOp::Read {
+                    file: file.to_owned(),
+                },
+            ),
+        )
         .await?;
     let (dir, files) = match answer(&mut inbox, session, name).await? {
         SessionOp::Manifest { dir, files } => (dir, files),
@@ -791,7 +810,7 @@ async fn answer(
 
 fn out_of_turn(name: &str, op: &SessionOp) -> Error {
     let kind = match op {
-        SessionOp::Read => "read",
+        SessionOp::Read { .. } => "read",
         SessionOp::Manifest { .. } => "manifest",
         SessionOp::Put { .. } => "put",
         SessionOp::Piece { .. } => "piece",

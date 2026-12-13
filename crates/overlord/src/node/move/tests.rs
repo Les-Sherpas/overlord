@@ -563,6 +563,32 @@ async fn a_restore_that_fails_on_the_new_holder_leaves_the_session_running_where
     assert_eq!(rig.lease_holder(), None);
 }
 
+#[tokio::test]
+async fn a_node_is_stopped_before_its_transcript_is_read_and_a_read_that_fails_restarts_it() {
+    let rig = Rig::new();
+    let laptop = rig.node(LAPTOP).await;
+    let file = rig.node_session(&laptop, LAPTOP).await;
+    // The transcript the node's status names is gone by the time the read arrives: the node must answer that, not
+    // read a live child's file while the child still writes it.
+    std::fs::remove_file(&file).unwrap();
+
+    let refused = move_session(&rig.deps, "S", &Target::Central)
+        .await
+        .unwrap_err();
+
+    assert!(refused.message().contains("did not move"), "{refused:?}");
+    assert!(
+        refused.message().contains("runs on laptop-work-"),
+        "the session runs on the node it was already placed on: {refused:?}"
+    );
+    let placed = rig.links.placed.get("S").expect("still placed on the node");
+    assert!(
+        placed.status.as_ref().is_some_and(|s| s.running),
+        "the read failed after the stop: the session is started again there, not left down"
+    );
+    assert_eq!(rig.lease_holder(), Some(Holder::Node(rig.id(LAPTOP))));
+}
+
 #[test]
 fn an_answer_out_of_turn_names_what_came() {
     let refused = out_of_turn(

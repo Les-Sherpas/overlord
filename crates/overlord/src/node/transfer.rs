@@ -22,7 +22,6 @@ use overlord_core::Error;
 use overlord_node_proto::{Body, SessionBody, SessionOp};
 
 use super::transcript::{self, Receiver, Tree};
-use crate::rpc::backend::Backend;
 
 /// What a holder does with the frames it sends: its uplink, or a list in a test.
 pub trait Sends: Send + Sync + std::fmt::Debug {
@@ -46,17 +45,10 @@ impl Transfers {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Take one `session` frame of a caller's. `root` is this holder's sessions root; `backend` its session host,
-    /// which says where a session's own file is.
-    pub async fn take(
-        &self,
-        root: &Path,
-        backend: &dyn Backend,
-        sends: &dyn Sends,
-        body: SessionBody,
-    ) {
+    /// Take one `session` frame of a caller's. `root` is this holder's sessions root.
+    pub fn take(&self, root: &Path, sends: &dyn Sends, body: SessionBody) {
         let session = body.session.clone();
-        if let Err(e) = self.run(root, backend, sends, body).await {
+        if let Err(e) = self.run(root, sends, body) {
             tracing::warn!("node: the session transfer of {session}: {}", e.message());
             // A transfer that failed is over: what it held is dropped here, so it never waits on a caller that
             // already has its `done` and the memory is gone with the bytes.
@@ -79,15 +71,9 @@ impl Transfers {
         }
     }
 
-    async fn run(
-        &self,
-        root: &Path,
-        backend: &dyn Backend,
-        sends: &dyn Sends,
-        body: SessionBody,
-    ) -> Result<(), Error> {
+    fn run(&self, root: &Path, sends: &dyn Sends, body: SessionBody) -> Result<(), Error> {
         match body.op {
-            SessionOp::Read => self.read(root, backend, sends, &body.session).await,
+            SessionOp::Read { file } => Self::read(root, sends, &body.session, &file),
             SessionOp::Put { dir, files } => {
                 let receiver = Receiver::new(root, &dir, files)?;
                 self.receivers().insert(body.session, receiver);
@@ -134,24 +120,10 @@ impl Transfers {
         }
     }
 
-    async fn read(
-        &self,
-        root: &Path,
-        backend: &dyn Backend,
-        sends: &dyn Sends,
-        session: &str,
-    ) -> Result<(), Error> {
-        let file = backend
-            .status(session)
-            .await?
-            .status
-            .and_then(|status| status.session)
-            .ok_or_else(|| {
-                Error::refused(format!(
-                    "{session} runs on no child of this holder, so it holds no transcript of it to send"
-                ))
-            })?;
-        let tree = transcript::read_of_file(root, Path::new(&file))?;
+    fn read(root: &Path, sends: &dyn Sends, session: &str, file: &str) -> Result<(), Error> {
+        // The file the caller names, not one derived from a child: the caller read it off this holder's status and
+        // then stopped the session, so by the time this frame arrives there is no child to ask.
+        let tree = transcript::read_of_file(root, Path::new(file))?;
         let answer = |op: SessionOp| {
             sends.send(Body::Session(SessionBody {
                 session: session.to_owned(),

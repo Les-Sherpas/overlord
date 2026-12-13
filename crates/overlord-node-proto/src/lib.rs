@@ -189,7 +189,7 @@ pub enum FrameType {
 }
 
 impl FrameType {
-    pub const ALL: [FrameType; 15] = [
+    pub const ALL: [FrameType; 16] = [
         FrameType::Hello,
         FrameType::Load,
         FrameType::Spawn,
@@ -506,8 +506,10 @@ pub struct SessionBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SessionOp {
-    /// Caller to holder: send me your copy of this session's transcript.
-    Read,
+    /// Caller to holder: send me your copy of this session's transcript. `file` is the session file as the holder's
+    /// own status reported it, before the caller stopped the session: by the time this frame arrives the holder's
+    /// child is gone, so the frame carries the path rather than the holder asking a stopped session for one.
+    Read { file: String },
     /// Holder to caller: what my copy holds, its pieces following.
     Manifest {
         dir: String,

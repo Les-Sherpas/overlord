@@ -1,14 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use overlord_core::Error;
 use overlord_node_proto::{Body, SessionBody, SessionOp};
 
 use super::{Sends, Transfers};
 use crate::node::transcript::{bytes_of, pieces, read_of_file};
-use crate::rpc::fake::{FakeHost, FakeRpc};
 
 const BUCKET: &str = "--home-folders-s--";
 const FILE: &str = "2026-12-13T06-15-12-238Z_s.jsonl";
@@ -65,17 +64,14 @@ fn done(ops: &[SessionOp]) -> (bool, Option<String>, Option<String>, Option<Stri
 async fn a_read_answers_the_manifest_every_piece_then_done_with_the_digest() {
     let root = tempfile::tempdir().unwrap();
     let file = write_session(root.path());
-    let rpc = Arc::new(Mutex::new(FakeRpc::new()));
-    rpc.lock().unwrap().child("S").session = Some(file.to_string_lossy().into_owned());
     let sent = Sent::default();
-    Transfers::new()
-        .take(
-            root.path(),
-            &FakeHost::of(rpc),
-            &sent,
-            frame(SessionOp::Read),
-        )
-        .await;
+    Transfers::new().take(
+        root.path(),
+        &sent,
+        frame(SessionOp::Read {
+            file: file.to_string_lossy().into_owned(),
+        }),
+    );
     let ops = sent.ops();
     let tree = read_of_file(root.path(), &file).unwrap();
     assert_eq!(
@@ -93,27 +89,35 @@ async fn a_read_answers_the_manifest_every_piece_then_done_with_the_digest() {
 }
 
 #[tokio::test]
-async fn a_read_of_a_session_this_holder_does_not_run_answers_why() {
+async fn a_read_of_a_file_this_holder_does_not_hold_answers_why() {
     let root = tempfile::tempdir().unwrap();
     let sent = Sent::default();
-    Transfers::new()
-        .take(root.path(), &FakeHost::new(), &sent, frame(SessionOp::Read))
-        .await;
+    Transfers::new().take(
+        root.path(),
+        &sent,
+        frame(SessionOp::Read {
+            file: root
+                .path()
+                .join("--w--/gone.jsonl")
+                .to_string_lossy()
+                .into_owned(),
+        }),
+    );
     let (have, _, _, detail) = done(&sent.ops());
     assert!(!have);
-    assert!(detail.unwrap().contains("runs on no child of this holder"));
+    assert!(detail.unwrap_or_default().contains("gone.jsonl"));
 }
 
 #[tokio::test]
 async fn a_put_lands_under_this_holder_s_root_and_answers_its_file_and_digest() {
     let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let tree = read_of_file(from.path(), &write_session(from.path())).unwrap();
-    let (transfers, host, sent) = (Transfers::new(), FakeHost::new(), Sent::default());
+    let (transfers, sent) = (Transfers::new(), Sent::default());
     let put = SessionOp::Put {
         dir: tree.dir.clone(),
         files: tree.files.clone(),
     };
-    transfers.take(to.path(), &host, &sent, frame(put)).await;
+    transfers.take(to.path(), &sent, frame(put));
     for file in &tree.files {
         for piece in pieces(
             &file.path,
@@ -123,7 +127,7 @@ async fn a_put_lands_under_this_holder_s_root_and_answers_its_file_and_digest() 
                 sent.ops().is_empty(),
                 "nothing answered before the last piece"
             );
-            transfers.take(to.path(), &host, &sent, frame(piece)).await;
+            transfers.take(to.path(), &sent, frame(piece));
         }
     }
     let (have, file, digest, _) = done(&sent.ops());
@@ -141,9 +145,9 @@ async fn a_put_lands_under_this_holder_s_root_and_answers_its_file_and_digest() 
 async fn a_piece_before_its_put_or_with_other_bytes_is_answered_not_taken() {
     let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let tree = read_of_file(from.path(), &write_session(from.path())).unwrap();
-    let (transfers, host, sent) = (Transfers::new(), FakeHost::new(), Sent::default());
+    let (transfers, sent) = (Transfers::new(), Sent::default());
     let first = pieces(FILE, &bytes_of(from.path(), &tree, FILE).unwrap()).remove(0);
-    transfers.take(to.path(), &host, &sent, frame(first)).await;
+    transfers.take(to.path(), &sent, frame(first));
     let (have, _, _, detail) = done(&sent.ops());
     assert!(!have);
     assert!(detail.unwrap().contains("before the `put`"));
@@ -152,7 +156,7 @@ async fn a_piece_before_its_put_or_with_other_bytes_is_answered_not_taken() {
         dir: tree.dir.clone(),
         files: tree.files.clone(),
     };
-    transfers.take(to.path(), &host, &sent, frame(put)).await;
+    transfers.take(to.path(), &sent, frame(put));
     let SessionOp::Piece {
         path,
         sha256,
@@ -169,7 +173,7 @@ async fn a_piece_before_its_put_or_with_other_bytes_is_answered_not_taken() {
         offset: 0,
         data: "eA==".to_owned(),
     };
-    transfers.take(to.path(), &host, &sent, frame(forged)).await;
+    transfers.take(to.path(), &sent, frame(forged));
     let (have, _, _, detail) = done(&sent.ops());
     assert!(!have);
     assert!(detail.unwrap().contains("the manifest"));
@@ -177,7 +181,7 @@ async fn a_piece_before_its_put_or_with_other_bytes_is_answered_not_taken() {
 
     // The transfer is over: the next piece is answered "before the `put`", the receiver it held being dropped.
     let again = pieces(FILE, &bytes_of(from.path(), &tree, FILE).unwrap()).remove(0);
-    transfers.take(to.path(), &host, &sent, frame(again)).await;
+    transfers.take(to.path(), &sent, frame(again));
     let (have, _, _, detail) = done(&sent.ops());
     assert!(!have);
     assert!(
@@ -193,27 +197,24 @@ async fn a_piece_before_its_put_or_with_other_bytes_is_answered_not_taken() {
 async fn an_abort_drops_what_the_transfer_held() {
     let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let tree = read_of_file(from.path(), &write_session(from.path())).unwrap();
-    let (transfers, host, sent) = (Transfers::new(), FakeHost::new(), Sent::default());
+    let (transfers, sent) = (Transfers::new(), Sent::default());
     let put = SessionOp::Put {
         dir: tree.dir.clone(),
         files: tree.files.clone(),
     };
-    transfers.take(to.path(), &host, &sent, frame(put)).await;
+    transfers.take(to.path(), &sent, frame(put));
     let first = pieces(FILE, &bytes_of(from.path(), &tree, FILE).unwrap()).remove(0);
-    transfers.take(to.path(), &host, &sent, frame(first)).await;
-    transfers
-        .take(
-            to.path(),
-            &host,
-            &sent,
-            frame(SessionOp::Abort {
-                why: "the caller gave up".to_owned(),
-            }),
-        )
-        .await;
+    transfers.take(to.path(), &sent, frame(first));
+    transfers.take(
+        to.path(),
+        &sent,
+        frame(SessionOp::Abort {
+            why: "the caller gave up".to_owned(),
+        }),
+    );
     assert!(sent.ops().is_empty(), "an abort is answered with nothing");
     let again = pieces(FILE, &bytes_of(from.path(), &tree, FILE).unwrap()).remove(0);
-    transfers.take(to.path(), &host, &sent, frame(again)).await;
+    transfers.take(to.path(), &sent, frame(again));
     let (have, _, _, detail) = done(&sent.ops());
     assert!(!have);
     assert!(
@@ -235,9 +236,7 @@ async fn a_manifest_or_done_from_the_caller_is_refused() {
         digest: None,
         detail: None,
     };
-    Transfers::new()
-        .take(root.path(), &FakeHost::new(), &sent, frame(wrong))
-        .await;
+    Transfers::new().take(root.path(), &sent, frame(wrong));
     let (have, _, _, detail) = done(&sent.ops());
     assert!(!have);
     assert!(detail.unwrap().contains("never the other way"));
