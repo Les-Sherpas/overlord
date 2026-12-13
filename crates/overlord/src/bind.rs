@@ -22,6 +22,19 @@ pub fn session_identity(env: &Env) -> Option<SessionIdentity> {
     })
 }
 
+/// The identity a *stored* spawn environment names, the two variables of [`session_identity`] read out of a session
+/// host's `session-host.json` entry ([`crate::rpc::supervisor::store::StoredEntry`]); `None` for an entry that names no
+/// session, which is a home the host keeps before its first start. The two variables are the session's own: its row is
+/// found by them, never by the store's key, which a standing spawn renames in place
+/// (`crate::store::sessions::record_standing`).
+pub fn stored_identity(env: &BTreeMap<String, String>) -> Option<SessionIdentity> {
+    let get = |name: &str| env.get(name).filter(|value| !value.is_empty()).cloned();
+    Some(SessionIdentity {
+        session: get("OVERLORD_SESSION")?,
+        workspace: get("OVERLORD_KEY")?,
+    })
+}
+
 /// The environment every session starts with: its [`session_layer`], and how it reaches overlordd (`OVERLORD_URL`).
 pub fn session_env(
     name: &str,
@@ -131,7 +144,9 @@ pub fn overlord_url(env: &Env) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{missing_layer, node_session_env, overlord_url, session_env, session_layer};
+    use super::{
+        missing_layer, node_session_env, overlord_url, session_env, session_layer, stored_identity,
+    };
     use crate::profile::Profile;
     use overlord_core::Env;
 

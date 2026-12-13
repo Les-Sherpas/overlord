@@ -493,7 +493,13 @@ async fn serve(
     }
     // Built before the children are loaded, so a failure leaves nothing to stop.
     let hooks: Arc<dyn Hooks> = Arc::new(MemoryHooks::of(&env)?);
-    let hosting = Hosting::load(HostingOptions::for_daemon(&env, open_db()?, open_db()?)?).await?;
+    let hosting = Hosting::load(HostingOptions::for_daemon(
+        &env,
+        open_db()?,
+        open_db()?,
+        open_db()?,
+    )?)
+    .await?;
     let ran: Result<(), Error> = async {
         let rt = runtime(&env, &clock, &open_db, hooks, Arc::clone(&hosting.rpc))?;
         // The scheduler's own handle, as TS's `start` connects one.

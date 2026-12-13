@@ -6,7 +6,7 @@
 
 use crate::tests::rpc_support as support;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,13 +15,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::mesh::{Irc, RecordingIrc};
 use crate::rpc::agent_commands::{AgentCommand, QueuedMessageQueue};
 use crate::rpc::on_runtime::OnRuntime;
-use crate::rpc::supervisor::store::read_store;
+use crate::rpc::supervisor::store::{StoredEntry, read_store, write_store};
 use crate::rpc::supervisor::tmpdir::{ORPHAN_AGE, ROOT_NAME as TMP_ROOT_NAME};
-use crate::rpc::supervisor::{QUIET_BOUND, QUIET_EVENTS, RESTART_CAP, STABLE_SECONDS};
+use crate::rpc::supervisor::{
+    QUIET_BOUND, QUIET_EVENTS, RESTART_CAP, STABLE_SECONDS, SessionsLive,
+};
 use crate::rpc::{Backend, StatusReply, Supervisor, WatchFrame, WatchStream};
 use crate::tests::fake_agent::script::{Assistant, Block, BlockKind, On, Script, Tool, Turn};
 use overlord_core::{Error, FakeClock};
-use overlord_node_proto::session::AskReply;
+use overlord_node_proto::session::{AskReply, SpawnSpec};
 use rustix::process::Signal;
 use serde_json::{Value, json};
 use support::{
@@ -625,6 +627,130 @@ async fn overlordd_stopping_keeps_its_sessions_tmpdirs_and_its_next_start_reaps_
         "{:?}",
         logs.lines()
     );
+}
+
+/// The rows a supervisor test's `sessions_live` answers live for.
+fn live_rows(pairs: &[(&str, &str)]) -> SessionsLive {
+    let live: BTreeSet<(String, String)> = pairs
+        .iter()
+        .map(|(workspace, session)| ((*workspace).to_owned(), (*session).to_owned()))
+        .collect();
+    Arc::new(move |workspace, session| {
+        Ok(live.contains(&(workspace.to_owned(), session.to_owned())))
+    })
+}
+
+/// Until the fake recorded `want` children's argv: a spawned child's thread records it a moment after `resume` returns,
+/// so a test that counts starts waits here rather than reading the record too early.
+async fn until_argvs(fake: &Fake, want: usize) {
+    for _ in 0..2000 {
+        if argvs(fake).len() >= want {
+            return;
+        }
+        tokio::task::yield_now().await;
+        tokio::time::sleep(ms(1)).await;
+    }
+    panic!("the fake never ran {want} children: {:?}", recorded(fake));
+}
+
+/// One hand-written store entry naming `session` in `workspace`, resumable on the fake's session file.
+fn entry(fake: &Fake, session: &str, workspace: &str) -> StoredEntry {
+    let mut spec = SpawnSpec::blank(session);
+    spec.cwd = Some(fake.root().to_string_lossy().into_owned());
+    spec.restore = Some(fake.session_text());
+    spec.env = BTreeMap::from([
+        ("OVERLORD_SESSION".to_owned(), session.to_owned()),
+        ("OVERLORD_KEY".to_owned(), workspace.to_owned()),
+    ]);
+    StoredEntry {
+        label: "probe".to_owned(),
+        pid: None,
+        session: Some(fake.session_text()),
+        spec,
+    }
+}
+
+/// A store entry whose row is gone or retired is never resumed: it is the ghost of the ticket, a store entry outliving
+/// the row a standing spawn renamed away, and its log line names the session and its session file.
+#[tokio::test]
+async fn load_stored_drops_and_logs_a_session_whose_row_is_gone_and_never_starts_it() {
+    let fake = Fake::new();
+    let store = fake.root().join("session-host.json");
+    write_store(
+        &store,
+        &BTreeMap::from([
+            ("LiveAgent".to_owned(), entry(&fake, "LiveAgent", "/w")),
+            ("GhostAgent".to_owned(), entry(&fake, "GhostAgent", "/w")),
+        ]),
+    )
+    .unwrap();
+    let (sup, logs, _) = supervisor(&fake, &clock(), |o| {
+        o.store = Some(store.clone());
+        o.sessions_live = Some(live_rows(&[("/w", "LiveAgent")]));
+    });
+    let to_start = sup.load_stored().await;
+    assert_eq!(to_start, ["LiveAgent"]);
+    assert_eq!(
+        sup.homes()
+            .await
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["LiveAgent"]
+    );
+    assert_eq!(
+        logs.lines(),
+        [format!(
+            "rpc: GhostAgent is not resumed: no live row for GhostAgent in /w ({})",
+            fake.session_text()
+        )]
+    );
+    // Only the live entry holds an entry: the dropped one starts no child even when resumed by name.
+    sup.resume(&to_start);
+    until_argvs(&fake, 1).await;
+    sup.resume(&["GhostAgent".to_owned()]);
+    assert_eq!(argvs(&fake).len(), 1);
+    sup.shutdown().await;
+}
+
+/// Two store entries naming one live row start one child between them: the load keeps the first and drops the second
+/// with a log line, so the row never hosts two agents.
+#[tokio::test]
+async fn load_stored_starts_one_child_for_two_entries_naming_one_row() {
+    let fake = Fake::new();
+    let store = fake.root().join("session-host.json");
+    // The store's key is not the row's name: both entries name the same session, and one of them is keyed by the name
+    // a standing spawn has since renamed away.
+    write_store(
+        &store,
+        &BTreeMap::from([
+            ("GhostKey".to_owned(), entry(&fake, "SharedAgent", "/w")),
+            ("SharedAgent".to_owned(), entry(&fake, "SharedAgent", "/w")),
+        ]),
+    )
+    .unwrap();
+    let (sup, logs, _) = supervisor(&fake, &clock(), |o| {
+        o.store = Some(store.clone());
+        o.sessions_live = Some(live_rows(&[("/w", "SharedAgent")]));
+    });
+    let to_start = sup.load_stored().await;
+    // `BTreeMap` walks the keys in order: `GhostKey` is the first and keeps the row.
+    assert_eq!(to_start, ["GhostKey"]);
+    assert_eq!(sup.homes().await.unwrap().len(), 1);
+    assert_eq!(
+        logs.lines(),
+        [format!(
+            "rpc: SharedAgent is not resumed: its row is already loaded as SharedAgent ({})",
+            fake.session_text()
+        )]
+    );
+    // One child, whichever entry the load kept, and a resume of the dropped name starts nothing.
+    sup.resume(&to_start);
+    until_argvs(&fake, 1).await;
+    sup.resume(&["SharedAgent".to_owned()]);
+    assert_eq!(argvs(&fake).len(), 1);
+    sup.shutdown().await;
 }
 
 #[tokio::test]

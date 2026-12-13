@@ -227,6 +227,7 @@ pub fn supervisor(
         on_exit: Some(exits.hook()),
         access: None,
         tmp_root: Some(fake.root().join("state").join(TMP_ROOT_NAME)),
+        sessions_live: None,
     };
     extra(&mut options);
     (Supervisor::new(options), logs, exits)
