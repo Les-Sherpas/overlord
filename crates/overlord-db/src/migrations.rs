@@ -1743,12 +1743,13 @@ fn constraint_gaps_step(c: &Connection) -> rusqlite::Result<()> {
     cron_schedule_parts(c)?;
     cron_changes_parts(c)?;
     c.execute_batch("ALTER TABLE watchers RENAME COLUMN session TO session_file")?;
-    // `sessions_main` is step 24's own text; `sessions_instance` is step 97's widened form (see
-    // [`CONSTRAINT_GAP_INDEXES`]).
+    // `sessions_main` is step 24's own text; `sessions_instance` is step 97's widened form; `sessions_live_instance` is
+    // step 100's, which a later shipped step created on the table this rebuilds (see [`CONSTRAINT_GAP_INDEXES`]).
     c.execute_batch(&format!(
         "{SESSIONS_MAIN};\n\
          CREATE UNIQUE INDEX sessions_instance ON sessions(workspace, profile, COALESCE(instance, ''))\n\
            WHERE retired_ts IS NULL AND profile IN {SINGLETON_PROFILES};\n\
+         {SESSIONS_LIVE_INSTANCE}\n\
          {CONSTRAINT_GAP_INDEXES}"
     ))?;
     edit_table_sql(c, "facts", FACTS_BODY_BEFORE, FACTS_BODY_AFTER, 102)
