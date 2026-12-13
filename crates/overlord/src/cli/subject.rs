@@ -241,7 +241,14 @@ async fn live_files(
 }
 
 /// `session`'s wait on `slug`, declared on every `--on` fact; a PR named without its repo is the worktree's own repo's.
-fn declare(ctx: &Ctx, db: &Db, key: &str, slug: &str, session: &str) -> Result<Output, Error> {
+fn declare(
+    ctx: &Ctx,
+    db: &Db,
+    key: &str,
+    slug: &str,
+    session: &str,
+    live: &std::collections::BTreeMap<String, String>,
+) -> Result<Output, Error> {
     let worktree = record_of(db, key, slug)?.worktree;
     let own = worktree
         .as_deref()
