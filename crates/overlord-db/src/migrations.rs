@@ -1165,7 +1165,30 @@ END;",
     // revoked); `node_abandoned`, the sessions the user failed while their node slept, until their child is stopped
     // there; `node_frames`, the highest `seq` up to which the central took every frame of a node.
     &|c: &Connection| c.execute_batch(NODE_PLACEMENTS),
+    // 95: every live session token whose session has no row any more is revoked: the leaves of the rename that did not
+    // carry them (the F2 incident, 15 rows, 7 of them live), which `token_owner` can never resolve again — it proves
+    // its session by a `sessions` row, so the agent behind the token is locked out of every verb. A rename carries
+    // them now (`overlord::store::sessions::rename_session`), so no new one appears; this converges the installs that
+    // already hold them. A session that is merely retired still has its row and keeps its token: that is a deliberate
+    // retire, not an orphan, and the token row is history either way (never deleted).
+    &|c: &Connection| {
+        c.execute_batch(
+            "UPDATE client_tokens SET revoked_ts = CAST(strftime('%s', 'now') AS REAL)
+              WHERE kind = 'session' AND revoked_ts IS NULL
+                AND NOT EXISTS (SELECT 1 FROM sessions s
+                                 WHERE s.workspace = client_tokens.workspace AND s.name = client_tokens.session);",
+        )
+    },
+    // 96: `client_tokens` is read by session and workspace (`retire_session_tokens`, and the rename's repair of the
+    // table), never by the hash key those readers come in with: `client_tokens_by_session` gives them a range instead
+    // of the whole table (5 155 rows live). The index is new, so nothing reads it otherwise, and nothing about it is
+    // near a query plan that has to keep working.
+    &|c: &Connection| c.execute_batch(CLIENT_TOKENS_BY_SESSION),
 ];
+
+/// Step 96's index: a session's tokens by the workspace and the name it was minted under.
+const CLIENT_TOKENS_BY_SESSION: &str =
+    "CREATE INDEX client_tokens_by_session ON client_tokens (workspace, session);";
 
 /// Step 94's tables. A park is all four `parked_*` columns or none.
 const NODE_PLACEMENTS: &str = "

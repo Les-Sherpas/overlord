@@ -184,6 +184,42 @@ fn a_copy_db_with_no_seed_flag_reports_seeded_null_and_leaves_rows_unseeded() {
     assert_eq!(got["shadow"]["liveOnly"], serde_json::json!(["upgrade:1"]));
 }
 
+/// A live session token whose session has no row is named, with the day it was minted and where; a token of a session
+/// whose row is merely retired is not one — retiring a session is deliberate — and neither is a revoked token.
+#[test]
+fn names_the_live_session_tokens_whose_session_has_no_row() {
+    let world = World::new();
+    let (copy, db) = copy_of(&world);
+    db.conn()
+        .execute(
+            "INSERT INTO sessions (workspace, name, profile, main, created_ts, retired_ts)
+               VALUES ('/g/w', 'Retired', 'worker', 0, ?1, ?1)",
+            [T0],
+        )
+        .unwrap();
+    for (hash, session, revoked) in [
+        ("live", "Lead", false),
+        ("orphan", "TangledGauss", false),
+        ("orphan-revoked", "StickyTharp", true),
+        ("retired", "Retired", false),
+    ] {
+        db.conn()
+            .execute(
+                "INSERT INTO client_tokens (hash, kind, workspace, session, created_ts, revoked_ts)
+                 VALUES (?1, 'session', '/g/w', ?2, ?3, CASE WHEN ?4 THEN ?3 END)",
+                rusqlite::params![hash, session, T0, revoked],
+            )
+            .unwrap();
+    }
+    drop(db);
+    let got = json(&run(&world, &["--db", copy.to_str().unwrap()]));
+    assert_eq!(got["orphanedTokens"]["count"], 1);
+    assert_eq!(
+        got["orphanedTokens"]["sessions"],
+        serde_json::json!([format!("TangledGauss {T0}")])
+    );
+}
+
 #[test]
 fn bare_doctor_is_a_usage_error_naming_the_missing_option() {
     let world = World::new();

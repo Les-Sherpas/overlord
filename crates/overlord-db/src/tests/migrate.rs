@@ -3934,3 +3934,78 @@ fn step_94_keeps_the_central_s_placements_and_refuses_half_a_park() {
         assert!(c.execute(refused, []).is_err(), "{refused}");
     }
 }
+
+/// Step 95 revokes the live session tokens whose session has no row, and only those: a token of a session whose row is
+/// merely retired keeps it (that is a deliberate retire, not an orphan), a user's token is another kind, an already
+/// revoked one keeps its timestamp, and a name another workspace holds a row for is not an orphan. Step 96 adds the
+/// index `retire_session_tokens` and the rename's repair of the table read by session and workspace.
+#[test]
+fn step_95_revokes_the_live_session_tokens_a_missing_session_left_and_step_96_indexes_them() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..94]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0), ('/other', 0, 0);
+         INSERT INTO sessions (workspace, name, profile, main, created_ts, retired_ts)
+           VALUES ('/w', 'Live', 'worker', 0, 0, NULL), ('/w', 'Retired', 'worker', 0, 0, 5),
+                  ('/other', 'Gone', 'worker', 0, 0, NULL);
+         INSERT INTO client_tokens (hash, kind, workspace, session, created_ts) VALUES
+           ('live', 'session', '/w', 'Live', 1),
+           ('gone', 'session', '/w', 'Gone', 2),
+           ('gone-again', 'session', '/w', 'Gone', 3),
+           ('retired', 'session', '/w', 'Retired', 4),
+           ('elsewhere', 'session', '/other', 'Gone', 5),
+           ('user', 'loup', NULL, NULL, 6);
+         UPDATE client_tokens SET revoked_ts = 9 WHERE hash = 'gone-again';",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    let rows = |sql: &str| -> Vec<String> {
+        c.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert_eq!(
+        rows(
+            "SELECT hash || ' ' || CASE WHEN revoked_ts IS NULL THEN 'live' ELSE 'revoked' END
+               FROM client_tokens ORDER BY hash"
+        ),
+        [
+            "elsewhere live",
+            "gone revoked",
+            "gone-again revoked",
+            "live live",
+            "retired live",
+            "user live",
+        ],
+        "only the live tokens of a name their own workspace has no `sessions` row for are revoked; the retired \
+         session's and the user's are left, the same name live in another workspace proves it, and the already revoked \
+         one keeps the timestamp it had"
+    );
+    assert_eq!(
+        rows(
+            "SELECT name FROM sqlite_master WHERE type='index' AND name='client_tokens_by_session'"
+        ),
+        ["client_tokens_by_session"]
+    );
+    let revoked = |hash: &str| -> f64 {
+        c.query_row(
+            "SELECT revoked_ts FROM client_tokens WHERE hash=?",
+            [hash],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        revoked("gone-again"),
+        9.0,
+        "an earlier revoke is not restamped"
+    );
+    assert!(
+        revoked("gone") > 1_600_000_000.0,
+        "the step stamps the clock it ran on ({}), not the test's",
+        revoked("gone")
+    );
+}

@@ -11,13 +11,14 @@ use crate::store::sessions::by_instance;
 use crate::store::sessions::{
     GONE_SECONDS, ListOptions, ListScope, NewSession, SCALE_IN_MINUTES, add_session, add_worker,
     find_session, list_sessions, live_session_file_of, main_name, pane_gone, read_session,
-    record_pane_read, retire_worker, session_file_of, session_load, set_session_file,
-    workspace_of_main,
+    record_pane_read, record_standing, retire_worker, session_file_of, session_load,
+    set_session_file, workspace_of_main,
 };
 use crate::store::stored::{
     forget_value, is_stored, store_value, stored_choice, stored_int, stored_text,
     stored_with_prefix,
 };
+use crate::store::tokens::{TokenOwner, mint_session_token, token_owner};
 use crate::store::workspaces::{
     WorkspaceFields, host_workspace, init_workspace, is_stopped, list_workspaces, read_workspace,
     rename_workspace, workspace_json, workspace_label,
@@ -129,6 +130,7 @@ fn renaming_the_main_session_moves_tickets_and_live_slots_and_frees_a_worker_hol
             rusqlite::params![KEY, T0],
         )
         .unwrap();
+    let held_by_lead = mint_session_token(&db, KEY, "Lead", T0).unwrap();
     init_workspace(&db, KEY, "Bob", T0 + 10.0, &WorkspaceFields::default()).unwrap();
     let held: Vec<(String, Option<String>)> = db
         .conn()
@@ -165,6 +167,85 @@ fn renaming_the_main_session_moves_tickets_and_live_slots_and_frees_a_worker_hol
         .query_row("SELECT driver FROM merge_train", [], |r| r.get(0))
         .unwrap();
     assert_eq!(driver, "Bob", "a train it declared follows the name");
+    assert_eq!(
+        token_owner(&db, &held_by_lead).unwrap(),
+        Some(TokenOwner::Session {
+            workspace: KEY.to_owned(),
+            session: "Bob".to_owned()
+        }),
+        "the token proves the same agent, under the name it now has"
+    );
+}
+
+/// F3: the standing renamer moves what names the session before renaming it, as the lead's does. Without that the
+/// ticket's foreign key refuses the whole rename (`FOREIGN KEY constraint failed`), and the token would name a session
+/// no row holds, which [`token_owner`] resolves to nobody: the agent's next call is a 401.
+#[test]
+fn a_standing_rename_moves_the_tickets_the_live_slots_and_the_tokens_of_the_name_it_replaces() {
+    let db = base_db();
+    standing(&db, "Rex", T0);
+    subject(&db, "t1", Some("Rex"), T0, None);
+    db.conn()
+        .execute(
+            "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, state, ordered_ts, updated_ts)
+             VALUES (?1, 1, 'acme/app', 'main', 't1', 'Rex', 'ready', ?2, ?2)",
+            rusqlite::params![KEY, T0],
+        )
+        .unwrap();
+    let held = mint_session_token(&db, KEY, "Rex", T0).unwrap();
+
+    standing(&db, "Rae", T0 + 10.0);
+
+    assert_eq!(read_session(&db, KEY, "Rex").unwrap(), None);
+    assert_eq!(
+        read_session(&db, KEY, "Rae").unwrap().unwrap().instance,
+        Some("1".to_owned())
+    );
+    let held_by: Vec<(String, Option<String>)> = db
+        .conn()
+        .prepare("SELECT slug, session FROM subjects")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(held_by, [("t1".to_owned(), Some("Rae".to_owned()))]);
+    let slot: String = db
+        .conn()
+        .query_row("SELECT session FROM merge_slot WHERE slot_no=1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(slot, "Rae", "a live slot follows the name");
+    assert_eq!(
+        token_owner(&db, &held).unwrap(),
+        Some(TokenOwner::Session {
+            workspace: KEY.to_owned(),
+            session: "Rae".to_owned()
+        }),
+        "the token proves the same agent, under the name it now has"
+    );
+}
+
+/// Spawn the reviewer for instance `1` under `name`, as `spawn` records a standing profile.
+fn standing(db: &Db, name: &str, now: f64) {
+    db.tx(|conn| {
+        record_standing(
+            conn,
+            KEY,
+            Profile::Reviewer,
+            Some("1"),
+            &NewSession {
+                name,
+                profile: Some(Profile::Reviewer),
+                instance: Some("1"),
+                pane: Some("p1"),
+                ..NewSession::default()
+            },
+            now,
+        )
+    })
+    .unwrap();
 }
 
 #[test]
