@@ -60,6 +60,29 @@ pub fn mimic_config(env: &Env, identity: &NodeIdentity) -> Result<MimicConfig, E
     Ok(MimicConfig { url, key })
 }
 
+/// Refused when the agent dir's `models.yml` is another Overlord's: its `mimic` provider reads a key other than this
+/// state dir's `<state>/mimic-key` (a standalone overlordd sharing the agent dir, which rewrites the file from its own
+/// Mimic as the node rewrites it from the central's hub). A node needs an agent dir of its own as well as a state dir.
+pub fn check_agent_dir(env: &Env) -> Result<(), Error> {
+    let file = crate::mimic::models_yml::file(env);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(Error::internal(format!("{}: {e}", file.display()))),
+    };
+    let own = crate::mimic::models_yml::key_command(&mimic_settings::key_file(env)?);
+    match crate::mimic::models_yml::legacy_mimic(&text) {
+        Some(other) if other.api_key.as_deref() != Some(own.as_str()) => {
+            Err(Error::refused(format!(
+                "{} is another Overlord's: its Mimic provider ({}) reads another key than this state dir's, and both would rewrite it; run the node with an agent dir of its own (OVERLORD_AGENT_DIR) as well as a state dir of its own (OVERLORD_STATE_DIR)",
+                file.display(),
+                other.base_url
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Write the node's `models.yml` from `mimic` every [`SYNC_EVERY`] after `last`, the first write's outcome; an outcome
 /// is logged when it differs from the one before.
 async fn keep_models(env: Env, mimic: MimicConfig, clock: Arc<dyn Clock>, mut last: Outcome) {
@@ -94,6 +117,7 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     // Two TLS providers are built in; the uplink's client takes this one.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let identity = identity_for(&env, central)?;
+    check_agent_dir(&env)?;
     let mimic = mimic_config(&env, &identity)?;
     let home = node_home(&env)?;
     std::fs::create_dir_all(&home)?;

@@ -218,10 +218,11 @@ pub async fn join(
     let key_file = crate::mimic::config::key_file(env)?;
     if key_file.exists() {
         return Err(Error::refused(format!(
-            "{} already holds a Mimic key (this state dir is a standalone Overlord's, or a node's enrolled before): a node keeps its own hub key there, so enroll it in a state dir of its own (OVERLORD_STATE_DIR)",
+            "{} already holds a Mimic key (this state dir is a standalone Overlord's, or a node's enrolled before): a node keeps its own hub key there and writes its own models.yml, so enroll it with a state dir (OVERLORD_STATE_DIR) and an agent dir (OVERLORD_AGENT_DIR) of its own",
             key_file.display()
         )));
     }
+    super::run::check_agent_dir(env)?;
     uplink_url(central)?;
     let pkcs8 = generate_key()?;
     let request = EnrollRequest {
@@ -247,9 +248,14 @@ pub async fn join(
             reply.status, reply.body
         )));
     }
-    // The reply carries the node's hub key: a reply that does not parse is never echoed.
-    let reply: EnrollReply = serde_json::from_str(&reply.body)
-        .map_err(|e| Error::refused(format!("{url} answered no enrollment reply: {e}")))?;
+    // The reply carries the node's hub key: what does not parse is never echoed, and a serde error quotes values.
+    let reply: EnrollReply = serde_json::from_str(&reply.body).map_err(|e| {
+        Error::refused(format!(
+            "{url} answered no enrollment reply (line {}, column {})",
+            e.line(),
+            e.column()
+        ))
+    })?;
     let Some(mimic) = reply.mimic else {
         return Err(Error::refused(format!(
             "{url} enrolled node {} but gave it no Mimic hub key: that central is older than nodes' hub keys; upgrade it, revoke the node there (`overlord node revoke <name>`) and enroll again",

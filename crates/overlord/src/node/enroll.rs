@@ -61,8 +61,8 @@ fn code_hash(code: &str) -> String {
 
 /// A new one-time code for the node `name`, valid [`CODE_TTL_SECONDS`] from `now`. A name still waiting for its node
 /// gets a new code in place of its earlier one, which stops redeeming; an enrolled name is refused until revoked, and
-/// so is a name whose revoked node's Mimic hub instance is not removed yet: `overlord node revoke <name>` retries that
-/// removal, which a new node of the same name would otherwise take over.
+/// so is a name whose revoked node's Mimic hub instance, minted by this central (named after its id), is not removed
+/// yet: `overlord node revoke <name>` retries that removal, which a new node of the same name would otherwise take over.
 pub fn issue(db: &Db, name: &str, now: f64) -> Result<EnrollCode, Error> {
     check_name(name)?;
     let code = format!("{CODE_PREFIX}{}", URL_SAFE_NO_PAD.encode(random_bytes(32)?));
@@ -72,7 +72,7 @@ pub fn issue(db: &Db, name: &str, now: f64) -> Result<EnrollCode, Error> {
         let unremoved: Option<(String, String)> = conn
             .query_row(
                 "SELECT id, mimic_instance FROM nodes
-                 WHERE name=?1 AND revoked_ts IS NOT NULL AND mimic_instance IS NOT NULL LIMIT 1",
+                 WHERE name=?1 AND revoked_ts IS NOT NULL AND mimic_instance = id LIMIT 1",
                 [name],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )

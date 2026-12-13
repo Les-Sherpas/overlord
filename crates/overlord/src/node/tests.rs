@@ -198,11 +198,6 @@ fn a_revoked_node_never_verifies_and_its_name_enrolls_again_under_a_new_id() {
         "a revoked node whose hub instance stays answers again, so its removal can be retried"
     );
     assert_eq!(list(&db).unwrap()[0].revoked_ts, Some(200.0));
-    let blocked = refusal(issue(&db, LAPTOP, 201.5));
-    assert!(
-        blocked.contains("not removed yet") && blocked.contains("overlord node revoke"),
-        "a new node never takes over a name whose old hub key still works: {blocked}"
-    );
     forget_mimic_instance(&db, &id).unwrap();
     assert_eq!(list(&db).unwrap()[0].mimic_instance, None);
     let again = refusal(revoke(&db, LAPTOP, 202.0));
@@ -211,6 +206,38 @@ fn a_revoked_node_never_verifies_and_its_name_enrolls_again_under_a_new_id() {
     assert_ne!(new_id, id);
     assert!(verify(&db, &new_id, &asked, &new_key.answer(&new_id, &asked)).unwrap());
     assert!(!verify(&db, &id, &asked, &new_key.answer(&id, &asked)).unwrap());
+}
+
+#[test]
+fn a_name_whose_minted_hub_instance_stays_gets_no_new_code_and_a_user_named_one_never_blocks() {
+    let db = testdb();
+    let code = issue(&db, LAPTOP, 100.0).unwrap();
+    let key = NodeKey::new().public();
+    let id = pending(&db, &code.code, &key, 101.0).unwrap().id;
+    redeem(&db, &code.code, &key, &id.0, 101.0).unwrap();
+    revoke(&db, LAPTOP, 200.0).unwrap();
+    let blocked = refusal(issue(&db, LAPTOP, 201.0));
+    assert!(
+        blocked.contains("not removed yet") && blocked.contains("overlord node revoke"),
+        "a new node never takes over a name whose old hub key still works: {blocked}"
+    );
+    forget_mimic_instance(&db, &id).unwrap();
+    issue(&db, LAPTOP, 202.0).unwrap();
+
+    let (_, _) = enrolled(&db, "build-box");
+    revoke(&db, "build-box", 300.0).unwrap();
+    assert_eq!(
+        list(&db)
+            .unwrap()
+            .into_iter()
+            .find(|n| n.name == "build-box")
+            .unwrap()
+            .mimic_instance
+            .as_deref(),
+        Some("hub-instance"),
+        "an instance a user named before nodes got their own key"
+    );
+    issue(&db, "build-box", 301.0).unwrap();
 }
 
 #[test]
@@ -324,11 +351,18 @@ mod identity {
 
     use super::super::enroll::{issue, redeem};
     use super::super::identity::{NodeIdentity, generate_key, join, uplink_url};
-    use super::super::run::{identity_for, mimic_config, node_home};
+    use super::super::run::{check_agent_dir, identity_for, mimic_config, node_home};
     use super::LAPTOP;
 
     const CENTRAL: &str = "https://central.test";
     const HUB_KEY: &str = "sk-hub-node-test";
+
+    /// A node machine's environment: its state dir is `dir`, its agent dir `dir/agent`, never this host's.
+    fn node_env(dir: &std::path::Path) -> Env {
+        Env::for_tests()
+            .with("OVERLORD_STATE_DIR", dir.to_str().unwrap())
+            .with("OVERLORD_AGENT_DIR", dir.join("agent").to_str().unwrap())
+    }
 
     /// The central's `/node/v1/enroll`, in process: the registry redeems the code as the route does, and the reply
     /// names the Mimic hub at `hub` with [`HUB_KEY`], or, without `hub`, no hub at all, as an older central does.
@@ -368,7 +402,7 @@ mod identity {
     async fn join_enrolls_with_a_fresh_key_and_writes_a_private_identity_the_central_verifies() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node-identity.json");
-        let env = Env::for_tests().with("OVERLORD_STATE_DIR", dir.path().to_str().unwrap());
+        let env = node_env(dir.path());
         let db = Arc::new(Mutex::new(testdb()));
         central_route(&env, &db, Some("https://mimic.test/"));
         let code = issue(&db.lock().unwrap(), LAPTOP, 100.0).unwrap();
@@ -443,7 +477,7 @@ mod identity {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("node-identity.json");
-            let env = Env::for_tests().with("OVERLORD_STATE_DIR", dir.path().to_str().unwrap());
+            let env = node_env(dir.path());
             let db = Arc::new(Mutex::new(testdb()));
             central_route(&env, &db, hub);
             let code = issue(&db.lock().unwrap(), LAPTOP, 100.0).unwrap();
@@ -458,7 +492,7 @@ mod identity {
     async fn a_state_dir_that_holds_a_mimic_key_is_refused_before_its_code_is_redeemed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node-identity.json");
-        let env = Env::for_tests().with("OVERLORD_STATE_DIR", dir.path().to_str().unwrap());
+        let env = node_env(dir.path());
         std::fs::write(dir.path().join("mimic-key"), "sk-standalone-own\n").unwrap();
         let db = Arc::new(Mutex::new(testdb()));
         central_route(&env, &db, Some("https://mimic.test"));
@@ -485,7 +519,7 @@ mod identity {
     fn an_identity_enrolled_before_hub_keys_or_without_its_key_has_no_mimic_and_names_enrolling_again()
      {
         let dir = tempfile::tempdir().unwrap();
-        let env = Env::for_tests().with("OVERLORD_STATE_DIR", dir.path().to_str().unwrap());
+        let env = node_env(dir.path());
         let path = dir.path().join("node-identity.json");
         let old = NodeIdentity::new(
             CENTRAL,
@@ -512,6 +546,46 @@ mod identity {
             "{}",
             refused.message()
         );
+    }
+
+    #[tokio::test]
+    async fn an_agent_dir_whose_models_another_overlord_writes_is_refused_before_the_code_is_redeemed()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node-identity.json");
+        let env = node_env(dir.path());
+        let models = || dir.path().join("agent/models.yml");
+        std::fs::create_dir_all(dir.path().join("agent")).unwrap();
+        let standalone = dir.path().join("standalone-state/mimic-key");
+        std::fs::write(
+            models(),
+            crate::mimic::models_yml::render("http://localhost:8787", &standalone, &[]),
+        )
+        .unwrap();
+        let db = Arc::new(Mutex::new(testdb()));
+        central_route(&env, &db, Some("https://mimic.test"));
+        let code = issue(&db.lock().unwrap(), LAPTOP, 100.0).unwrap();
+        let refused = join(&env, &path, CENTRAL, &code.code).await.unwrap_err();
+        assert!(
+            refused.message().contains("OVERLORD_AGENT_DIR"),
+            "{}",
+            refused.message()
+        );
+        assert!(check_agent_dir(&env).is_err());
+        let nodes = super::super::registry::list(&db.lock().unwrap()).unwrap();
+        assert_eq!(nodes[0].state, super::super::registry::NodeState::Pending);
+
+        // The node's own models.yml, or none, is its to write.
+        let own = dir.path().join("mimic-key");
+        std::fs::write(
+            models(),
+            crate::mimic::models_yml::render("https://mimic.test", &own, &[]),
+        )
+        .unwrap();
+        check_agent_dir(&env).unwrap();
+        std::fs::remove_file(models()).unwrap();
+        check_agent_dir(&env).unwrap();
+        join(&env, &path, CENTRAL, &code.code).await.unwrap();
     }
 
     #[test]

@@ -49,10 +49,15 @@ pub fn file(env: &Env) -> PathBuf {
     models_file(env)
 }
 
+/// The `apiKey` the file gives the `mimic` provider: the command that reads the key back from `key_file`.
+pub fn key_command(key_file: &Path) -> String {
+    format!("!cat {}", shell::quote(&key_file.to_string_lossy()))
+}
+
 /// The file's text: `models` under the `mimic` provider at `url`, its key read back from `key_file`. `auth: apiKey` is
 /// omp's plain API-key shaping for a custom `anthropic-messages` provider (`omp://models.md`).
 pub fn render(url: &str, key_file: &Path, models: &[ModelInfo]) -> String {
-    let key_command = format!("!cat {}", shell::quote(&key_file.to_string_lossy()));
+    let key_command = key_command(key_file);
     let mut out = format!(
         "{HEADER}\nproviders:\n  {PROVIDER}:\n    baseUrl: {}\n    api: anthropic-messages\n    auth: apiKey\n    apiKey: {}\n    models:\n",
         yaml_quoted(url),

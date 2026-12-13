@@ -80,9 +80,14 @@ impl HubAdmin {
         if status != 201 {
             return Err(self.refusal(status, &text));
         }
+        // A 201 carries the key, and a serde error quotes values: only where it failed is said.
         let minted: Minted = serde_json::from_str(&text).map_err(|e| MimicError::Unreachable {
             url: self.config.url.clone(),
-            why: format!("POST {INSTANCES} answered no instance: {e}"),
+            why: format!(
+                "POST {INSTANCES} answered no instance (line {}, column {})",
+                e.line(),
+                e.column()
+            ),
         })?;
         if minted.name != name {
             return Err(MimicError::Unreachable {
