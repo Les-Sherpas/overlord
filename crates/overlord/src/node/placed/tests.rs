@@ -344,3 +344,21 @@ fn a_revoked_node_s_sessions_are_parked_for_good_and_never_placed_again_until_fa
     let refused = placed.choose("B", OfflineChoice::Wait).unwrap_err();
     assert!(refused.message().contains("not parked"), "{refused:?}");
 }
+
+#[test]
+fn a_session_failed_on_two_sleeping_nodes_in_turn_is_stopped_on_both() {
+    let placed = PlacedSessions::default();
+    let other = NodeId("nd_box".to_owned());
+    placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
+    placed.park_node(&laptop(), ParkReason::Silent, 5.0);
+    placed.choose("A", OfflineChoice::Fail).unwrap();
+    placed.place("A", &other, "box", "folders/a").unwrap();
+    placed.park_node(&other, ParkReason::Silent, 6.0);
+    placed.choose("A", OfflineChoice::Fail).unwrap();
+    assert_eq!(
+        placed.abandoned(),
+        [("A".to_owned(), other.clone()), ("A".to_owned(), laptop())]
+    );
+    placed.stopped_abandoned("A", &other);
+    assert_eq!(placed.abandoned(), [("A".to_owned(), laptop())]);
+}

@@ -159,49 +159,80 @@ fn open_tickets(db: &Db, session: &str) -> Result<Vec<(String, String)>, Error> 
     Ok(rows)
 }
 
-/// Every open ticket `session` holds waits on `node:<node>`: the fact joins its wait set (a set released already is
-/// done and replaced), unheld. The slugs whose set gained it.
+/// Every open ticket `session` holds waits on `node:<node>`: the fact joins its wait set, unheld. Rows of a session that
+/// no longer holds the ticket go first, as the waits pass drops them (the primary key has no session: such a row would
+/// refuse the fact). A set released and told is done and replaced; one released but not told yet is left for the
+/// waits pass to tell. A ticket whose write fails is logged and skipped, so one ticket never stops the pass. The slugs
+/// whose set gained the fact.
 pub fn wait_on_node(db: &Db, session: &str, node: &str, now: f64) -> Result<Vec<String>, Error> {
     let mut declared = Vec::new();
     for (key, slug) in open_tickets(db, session)? {
-        let added = db.tx(|conn| -> Result<bool, Error> {
-            conn.execute(
-                "DELETE FROM waits WHERE workspace=?1 AND slug=?2 AND session=?3
-                   AND EXISTS (SELECT 1 FROM waits r WHERE r.workspace=?1 AND r.slug=?2 AND r.session=?3
-                               AND r.released_ts IS NOT NULL)",
-                rusqlite::params![key, slug, session],
-            )?;
-            let kept = conn.execute(
-                "UPDATE waits SET held_ts=NULL, evidence=NULL, checked_ts=NULL
-                  WHERE workspace=? AND slug=? AND session=? AND kind=? AND target=?",
-                rusqlite::params![key, slug, session, WAIT_KIND, node],
-            )?;
-            if kept > 0 {
-                return Ok(false);
-            }
-            conn.execute(
-                "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES (?,?,?,?,?,?)",
-                rusqlite::params![key, slug, session, WAIT_KIND, node, now],
-            )?;
-            crate::store::history::append(
-                conn,
-                &key,
-                &slug,
-                &wait_declared_entry(
-                    now,
-                    WAIT_KIND,
-                    node,
-                    OVERLORD,
-                    format!("wait:{WAIT_KIND}:{node}:{now}"),
-                ),
-            )?;
-            Ok(true)
-        })?;
-        if added {
-            declared.push(slug);
+        match db.tx(|conn| wait_one_on_node(conn, &key, &slug, session, node, now)) {
+            Ok(true) => declared.push(slug),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(
+                "nodes: {key} {slug}: its wait on node {node} not set: {}",
+                e.message()
+            ),
         }
     }
     Ok(declared)
+}
+
+/// One ticket of [`wait_on_node`]: whether its set gained `node:<node>`.
+fn wait_one_on_node(
+    conn: &rusqlite::Connection,
+    key: &str,
+    slug: &str,
+    session: &str,
+    node: &str,
+    now: f64,
+) -> Result<bool, Error> {
+    conn.execute(
+        "DELETE FROM waits WHERE workspace=? AND slug=? AND session<>?",
+        rusqlite::params![key, slug, session],
+    )?;
+    let (released, untold): (bool, bool) = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM waits WHERE workspace=?1 AND slug=?2 AND released_ts IS NOT NULL),
+                EXISTS (SELECT 1 FROM waits WHERE workspace=?1 AND slug=?2 AND released_ts IS NOT NULL
+                        AND woken_ts IS NULL)",
+        rusqlite::params![key, slug],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if untold {
+        return Ok(false);
+    }
+    if released {
+        conn.execute(
+            "DELETE FROM waits WHERE workspace=? AND slug=?",
+            rusqlite::params![key, slug],
+        )?;
+    }
+    let kept = conn.execute(
+        "UPDATE waits SET held_ts=NULL, evidence=NULL, checked_ts=NULL
+          WHERE workspace=? AND slug=? AND kind=? AND target=?",
+        rusqlite::params![key, slug, WAIT_KIND, node],
+    )?;
+    if kept > 0 {
+        return Ok(false);
+    }
+    conn.execute(
+        "INSERT INTO waits (workspace, slug, session, kind, target, declared_ts) VALUES (?,?,?,?,?,?)",
+        rusqlite::params![key, slug, session, WAIT_KIND, node, now],
+    )?;
+    crate::store::history::append(
+        conn,
+        key,
+        slug,
+        &wait_declared_entry(
+            now,
+            WAIT_KIND,
+            node,
+            OVERLORD,
+            format!("wait:{WAIT_KIND}:{node}:{now}"),
+        ),
+    )?;
+    Ok(true)
 }
 
 /// Hold every unheld `node:<name>` fact of an open ticket for which `back(name, session)` says the node is back for
@@ -288,6 +319,7 @@ pub struct Settled {
 /// the nodes back. A failed stop is tried again at the next look.
 pub async fn settle(links: &Links, db: &Mutex<Db>, now: f64) -> Result<Settled, Error> {
     let placed: &PlacedSessions = &links.placed;
+    unlink_revoked(links, db)?;
     let look = sweep(now, &links.live(), &placed.all(), &placed.abandoned());
     let mut out = Settled::default();
     for node in &look.park {
@@ -297,15 +329,23 @@ pub async fn settle(links: &Links, db: &Mutex<Db>, now: f64) -> Result<Settled, 
     for node in &look.resume {
         out.resumed.extend(placed.resume_node(node));
     }
-    for (node, session) in look.stop_abandoned {
-        let stop = Body::Stop(StopBody {
-            session: session.clone(),
-            mode: StopMode::Kill,
-            deadline_secs: 0,
+    // At once, not one after the other: each waits up to `CALL_WITHIN` for a node that does not answer.
+    let stops = look
+        .stop_abandoned
+        .into_iter()
+        .map(|(node, session)| async move {
+            let stop = Body::Stop(StopBody {
+                session: session.clone(),
+                mode: StopMode::Kill,
+                deadline_secs: 0,
+            });
+            let sent = links.call(&node, stop).await;
+            (node, session, sent)
         });
-        match links.call(&node, stop).await {
+    for (node, session, sent) in futures_util::future::join_all(stops).await {
+        match sent {
             Ok(()) => {
-                placed.stopped_abandoned(&session);
+                placed.stopped_abandoned(&session, &node);
                 out.stopped.push(session);
             }
             Err(e) => tracing::info!(
@@ -324,6 +364,32 @@ pub async fn settle(links: &Links, db: &Mutex<Db>, now: f64) -> Result<Settled, 
             && placed.get(session).is_none_or(|p| p.parked.is_none())
     })?;
     Ok(out)
+}
+
+/// Unlink every node with a session placed on it that the registry no longer holds live: revoked while it was away
+/// (its uplink, the other place a revocation is read, is down), its sessions are parked for good.
+fn unlink_revoked(links: &Links, db: &Mutex<Db>) -> Result<(), Error> {
+    let nodes: BTreeSet<NodeId> = links
+        .placed
+        .all()
+        .into_iter()
+        .filter(|p| p.parked.is_none_or(|k| k.reason != ParkReason::Revoked))
+        .map(|p| p.node)
+        .collect();
+    let revoked: Vec<NodeId> = {
+        let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut revoked = Vec::new();
+        for node in nodes {
+            if !super::registry::is_live(&db, &node)? {
+                revoked.push(node);
+            }
+        }
+        revoked
+    };
+    for node in &revoked {
+        links.unlink(node);
+    }
+    Ok(())
 }
 
 /// The boot loop's `nodes` pass: [`settle`] on the daemon's uplinks, before the waits pass releases what it held.

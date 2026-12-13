@@ -19,7 +19,7 @@
 //! What watches a session ([`PlacedSessions::watch`]) gets a `hello`, then each agent event as it comes, then a `reset`
 //! when the session's child stops or changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use overlord_core::Error;
@@ -114,8 +114,9 @@ pub struct PlacedView {
 #[derive(Debug, Default)]
 pub struct PlacedSessions {
     sessions: Mutex<BTreeMap<String, Placed>>,
-    /// Sessions the user failed while their node slept, with that node: their child is stopped once it is back.
-    abandoned: Mutex<BTreeMap<String, NodeId>>,
+    /// Sessions the user failed while their node slept, each with that node: their child there is stopped once it is
+    /// back. One session may be failed on several nodes in turn.
+    abandoned: Mutex<BTreeSet<(String, NodeId)>>,
 }
 
 impl PlacedSessions {
@@ -123,7 +124,7 @@ impl PlacedSessions {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn abandoned_map(&self) -> MutexGuard<'_, BTreeMap<String, NodeId>> {
+    fn abandoned_set(&self) -> MutexGuard<'_, BTreeSet<(String, NodeId)>> {
         self.abandoned
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -177,7 +178,10 @@ impl PlacedSessions {
                 return Err(Error::refused(why));
             }
         }
-        if self.abandoned_map().get(session) == Some(node) {
+        if self
+            .abandoned_set()
+            .contains(&(session.to_owned(), node.clone()))
+        {
             return Err(Error::refused(format!(
                 "session {session} was failed while node {node_name} slept: its child there is stopped once the node is back, then it may be placed on it again"
             )));
@@ -258,7 +262,7 @@ impl PlacedSessions {
         }
         drop(sessions);
         if reason == ParkReason::Revoked {
-            self.abandoned_map().retain(|_, on| on != node);
+            self.abandoned_set().retain(|(_, on)| on != node);
         }
         parked
     }
@@ -313,25 +317,23 @@ impl PlacedSessions {
                 }
                 drop(sessions);
                 if silent {
-                    self.abandoned_map()
-                        .insert(session.to_owned(), view.node.clone());
+                    self.abandoned_set()
+                        .insert((session.to_owned(), view.node.clone()));
                 }
                 Ok(view)
             }
         }
     }
 
-    /// The sessions failed while their node slept, with that node.
+    /// The sessions failed while their node slept, each with that node.
     pub fn abandoned(&self) -> Vec<(String, NodeId)> {
-        self.abandoned_map()
-            .iter()
-            .map(|(session, node)| (session.clone(), node.clone()))
-            .collect()
+        self.abandoned_set().iter().cloned().collect()
     }
 
-    /// The failed `session`'s child is stopped on its node.
-    pub fn stopped_abandoned(&self, session: &str) {
-        self.abandoned_map().remove(session);
+    /// The failed `session`'s child is stopped on `node`.
+    pub fn stopped_abandoned(&self, session: &str, node: &NodeId) {
+        self.abandoned_set()
+            .remove(&(session.to_owned(), node.clone()));
     }
 
     /// The central sends `session`'s node a stop: until the node reports the child not running, the session is

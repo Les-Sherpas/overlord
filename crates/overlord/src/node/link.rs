@@ -480,26 +480,49 @@ impl Links {
             );
         }
         let db = db.lock().unwrap_or_else(PoisonError::into_inner);
-        let known = registry::verify(&db, &answer.node, challenge, &answer.signature)
-            .ok()
-            .filter(|ok| *ok)
-            .and_then(|_| registry::node_name(&db, &answer.node).ok().flatten());
-        drop(db);
-        if let Some(name) = known {
-            return Some((answer.node, name));
-        }
-        tracing::warn!(
-            "node {}: its answer to the challenge was refused",
-            answer.node.0
+        let known = registry::verify(&db, &answer.node, challenge, &answer.signature).and_then(
+            |verified| {
+                Ok(if verified {
+                    registry::node_name(&db, &answer.node)?
+                } else {
+                    None
+                })
+            },
         );
-        refuse(
-            answer.node,
-            refusal(
-                ErrorCode::Unauthenticated,
-                None,
-                "no key of an enrolled node signed this challenge: the node is unknown, revoked, or answered with another key",
-            ),
-        )
+        drop(db);
+        match known {
+            Ok(Some(name)) => Some((answer.node, name)),
+            // The node's key could not be read: not a refusal of the node, which the node would take as final.
+            Err(e) => {
+                tracing::warn!(
+                    "node {}: its key could not be checked: {}",
+                    answer.node.0,
+                    e.message()
+                );
+                refuse(
+                    answer.node,
+                    refusal(
+                        ErrorCode::NodeUnavailable,
+                        None,
+                        "the central could not read the node registry now: try again",
+                    ),
+                )
+            }
+            Ok(None) => {
+                tracing::warn!(
+                    "node {}: its answer to the challenge was refused",
+                    answer.node.0
+                );
+                refuse(
+                    answer.node,
+                    refusal(
+                        ErrorCode::Unauthenticated,
+                        None,
+                        "no key of an enrolled node signed this challenge: the node is unknown, revoked, or answered with another key",
+                    ),
+                )
+            }
+        }
     }
 
     /// One message of `node`'s connection `generation`.
