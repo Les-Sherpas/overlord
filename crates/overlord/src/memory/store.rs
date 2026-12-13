@@ -127,7 +127,7 @@ pub fn sync(
 ///
 /// Nothing else is touched: `subject`, `note`, `pin` and `retain` docs are the curated records a recall is for, and
 /// the whole of what `browse::undeletable` protects. No rule here reads `embedding` — the delete is one indexed range
-/// walk on `(workspace, source, ts)` (step 95), never a vector load.
+/// walk on `(workspace, source, ts)` (`memory_docs_by_source_ts`), never a vector load.
 pub fn prune(db: &Db, key: &str, session_docs_max: usize) -> Result<usize, Error> {
     let limit = i64::try_from(session_docs_max).unwrap_or(i64::MAX);
     Ok(db.conn().execute(

@@ -21,7 +21,7 @@ pub struct AuditEntry {
     pub detail: Option<String>,
 }
 
-/// Drop the audit rows older than [`AUDIT_DAYS`], returning how many went. Step 95's `web_audit_ts` index makes this a
+/// Drop the audit rows older than [`AUDIT_DAYS`], returning how many went. The `web_audit_ts` index makes this a
 /// range delete; nothing reads the table by anything but `id` (the panel reads the newest rows), so no other index is
 /// needed.
 pub fn prune(db: &Db, now: f64) -> Result<usize, Error> {

@@ -12,8 +12,8 @@
 //!   stays, so the panel keeps the story's start, its milestone count and its "jump to start".
 //!
 //! The `artifacts-clean` cron row (`17 4 * * *`) fires the `artifacts.clean` job, which runs this pass beside the
-//! artifact clean: one daily maintenance slot, no fifth scheduler, no new `ScheduleSlot`, no new job action. Step 95
-//! adds the indexes each rule deletes through, so none of the four scans its table.
+//! artifact clean: one daily maintenance slot, no fifth scheduler, no new `ScheduleSlot`, no new job action. The
+//! migration that ships it adds the indexes each rule deletes through, so none of the four scans its table.
 
 use overlord_core::Error;
 use overlord_db::Db;
