@@ -4305,7 +4305,10 @@ fn step_100_lowercases_every_repository_slug_and_merges_the_two_spellings_each_k
 
     // The kept row of each merged pair is the newer one, deterministically.
     assert_eq!(
-        count(&c, "SELECT COUNT(*) FROM merge_slot WHERE repo = 'acme/one' AND pr = 1"),
+        count(
+            &c,
+            "SELECT COUNT(*) FROM merge_slot WHERE repo = 'acme/one' AND pr = 1"
+        ),
         1,
         "merge_slot_pr's pair is one row"
     );
@@ -4327,7 +4330,10 @@ fn step_100_lowercases_every_repository_slug_and_merges_the_two_spellings_each_k
     );
     // The `WITHOUT ROWID` grants have no rowid: the newest `granted_ts` is the row kept.
     assert_eq!(
-        count(&c, "SELECT COUNT(*) FROM admin_merge_grant WHERE repo = 'acme/six'"),
+        count(
+            &c,
+            "SELECT COUNT(*) FROM admin_merge_grant WHERE repo = 'acme/six'"
+        ),
         1,
         "admin_merge_grant keeps its newest row"
     );
@@ -4340,7 +4346,10 @@ fn step_100_lowercases_every_repository_slug_and_merges_the_two_spellings_each_k
         "protected_push_grant keeps its newest row"
     );
     assert_eq!(
-        count(&c, "SELECT COUNT(*) FROM merge_head_facts WHERE repo = 'acme/eight' AND patch_id = 'new'"),
+        count(
+            &c,
+            "SELECT COUNT(*) FROM merge_head_facts WHERE repo = 'acme/eight' AND patch_id = 'new'"
+        ),
         1,
         "merge_head_facts keeps its newest row"
     );
