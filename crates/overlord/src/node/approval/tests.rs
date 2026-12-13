@@ -295,9 +295,11 @@ async fn the_node_takes_approve_deny_and_run_frames_off_its_uplink() {
     let sessions = NodeSessions::new(
         Arc::new(FakeHost::of(Arc::clone(&rpc))),
         std::env::temp_dir(),
+        "https://central.test",
         Arc::<Sent>::clone(&sent),
         Arc::new(FakeClock::new(1_000.0)),
         Arc::<FakeExec>::clone(&exec),
+        std::env::temp_dir().join("snapshots"),
     );
     let request = sessions
         .approvals()
@@ -693,9 +695,16 @@ async fn a_decision_names_a_pending_card_and_the_digest_it_shows() {
 
 /// `LAPTOP` enrolled with a fresh key: its identity, as `node join` writes it.
 fn enrolled(db: &Db) -> NodeIdentity {
-    let code = issue(db, LAPTOP, None, 100.0).unwrap();
+    let code = issue(db, LAPTOP, 100.0).unwrap();
     let pkcs8 = generate_key().unwrap();
-    let node = redeem(db, &code.code, &public_key(&pkcs8).unwrap(), 101.0).unwrap();
+    let node = redeem(
+        db,
+        &code.code,
+        &public_key(&pkcs8).unwrap(),
+        "laptop",
+        101.0,
+    )
+    .unwrap();
     NodeIdentity::new("http://central.test", node, &pkcs8).unwrap()
 }
 
@@ -738,7 +747,10 @@ impl Probe for LaptopProbe {
     fn hello(&self) -> HelloBody {
         HelloBody {
             majors: vec![MAJOR],
-            caps: NodeCaps { nodes: 1 },
+            caps: NodeCaps {
+                nodes: 1,
+                session_layer: 1,
+            },
             host: HostFacts {
                 os: "macos".to_owned(),
                 arch: "aarch64".to_owned(),
@@ -811,9 +823,11 @@ async fn approved_runs_denied_never_runs_a_mismatch_is_refused_and_no_frame_carr
     let sessions = NodeSessions::new(
         Arc::new(FakeHost::of(Arc::clone(&rpc))),
         std::env::temp_dir(),
+        "https://central.test",
         Arc::new(uplink.sender()),
         Arc::new(clock.clone()),
         Arc::<FakeExec>::clone(&exec),
+        std::env::temp_dir().join("snapshots"),
     );
     let serving = {
         let (sessions, clock) = (Arc::clone(&sessions), clock.clone());
