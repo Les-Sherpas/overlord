@@ -590,7 +590,9 @@ describe("groupRows", () => {
         call: { id, name: "write" },
         key: KEY,
         role: "tool",
-        sent: { ...to, text: "Done." },
+        ...("pid" in to
+          ? { sent: { pid: to.pid, text: "Done." } }
+          : { sent_named: { name: to.name, text: "Done." } }),
         text: "write: agent://x",
       });
     const [group] = groups(
@@ -1381,9 +1383,13 @@ describe("messageEntries", () => {
       role: "assistant",
       timestamp: AT,
     });
-    expect(writes.map((e) => [e.text, e.sent])).toEqual([
-      ["write: agent://75372", { pid: 75372, text: "Done." }],
-      ["write: agent://ReviewOverlord52", { name: "ReviewOverlord52", text: "Review it." }],
+    expect(writes.map((e) => [e.text, e.sent, e.sent_named])).toEqual([
+      ["write: agent://75372", { pid: 75372, text: "Done." }, undefined],
+      [
+        "write: agent://ReviewOverlord52",
+        undefined,
+        { name: "ReviewOverlord52", text: "Review it." },
+      ],
     ]);
   });
 

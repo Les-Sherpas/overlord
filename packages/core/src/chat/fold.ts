@@ -121,7 +121,7 @@ function callRow({
     name: call.name,
     result: result?.text ?? run?.result ?? null,
     run,
-    sent: entry.sent ?? ircSentOf(call.name, run?.args),
+    sent: entry.sent ?? entry.sent_named ?? ircSentOf(call.name, run?.args),
   };
 }
 
@@ -948,7 +948,7 @@ function toolEntries(
         ...base,
         call: { id: b.id ?? "", name: b.name ?? "" },
         role: "tool",
-        ...(sent === null ? {} : { sent }),
+        ...(sent === null ? {} : "pid" in sent ? { sent } : { sent_named: sent }),
         text: line,
       });
     }

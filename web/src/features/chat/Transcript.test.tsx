@@ -189,6 +189,28 @@ describe("a session's IRC lines", () => {
     ).toBeDefined();
     expect(log.textContent).not.toMatch(/75372|\bme\b|write/u);
   });
+
+  it("draw a message sent by name as the same line, its recipient the name it was sent to", async () => {
+    const log = await renderTranscript([
+      entry({
+        at: AT,
+        call: { id: "w1", name: "write" },
+        role: "tool",
+        sent_named: { name: "ReviewOverlord52", text: "Review #58, please." },
+        text: "write: agent://ReviewOverlord52",
+      }),
+      entry({ at: AT + 1_000, call: { id: "w1", name: "write" }, role: "result", text: "ok" }),
+    ]);
+    await userEvent
+      .setup()
+      .click(within(log).getByRole("button", { name: /Messaged ReviewOverlord52/u }));
+    expect(
+      await within(log).findByRole("button", {
+        name: "Message from SpongyTesla to ReviewOverlord52: Review #58, please.",
+      }),
+    ).toBeDefined();
+    expect(log.textContent).not.toMatch(/write/u);
+  });
 });
 
 describe("the groups of thinking and calls", () => {

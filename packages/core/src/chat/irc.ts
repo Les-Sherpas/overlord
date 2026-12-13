@@ -1,10 +1,12 @@
 import type { TranscriptEntry } from "@overlord/api/events";
 
 /**
- * A message a session sent another agent over omp's IRC: by the pid of the omp it went to (`agent://<pid>`), or by the
- * name it was addressed with (`agent://<name>`).
+ * A message a session sent another agent over omp's IRC: by the pid of the omp it went to (`agent://<pid>`, an entry's
+ * `sent`), or by the name it was addressed with (`agent://<name>`, an entry's `sent_named`).
  */
-export type IrcSent = NonNullable<TranscriptEntry["sent"]>;
+export type IrcSent =
+  | NonNullable<TranscriptEntry["sent"]>
+  | NonNullable<TranscriptEntry["sent_named"]>;
 
 /** Whom an IRC message went to: the pid of an omp, or an agent's name as the sender wrote it. */
 export type IrcTo = { readonly pid: number } | { readonly name: string };

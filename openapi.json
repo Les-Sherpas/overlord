@@ -19238,42 +19238,39 @@
         }
       },
       "IrcSent": {
-        "oneOf": [
-          {
-            "type": "object",
-            "required": [
-              "pid",
-              "text"
-            ],
-            "properties": {
-              "pid": {
-                "type": "integer",
-                "minimum": 0,
-                "description": "The omp child the message went to; a session holds it while it runs (`pid` of its summary)."
-              },
-              "text": {
-                "type": "string"
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "name",
-              "text"
-            ],
-            "properties": {
-              "name": {
-                "type": "string",
-                "description": "The agent the message went to by name: a session's name, or a subagent's id."
-              },
-              "text": {
-                "type": "string"
-              }
-            }
-          }
+        "type": "object",
+        "description": "A message a session sent another agent over omp's IRC: a `write` to `agent://<pid>`, with the words it sent.",
+        "required": [
+          "pid",
+          "text"
         ],
-        "description": "A message a session sent another agent over omp's IRC, with the words it sent: a `write` to `agent://<pid>`\ncarries the pid, one to `agent://<name>` the name as written."
+        "properties": {
+          "pid": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The omp child the message went to; a session holds it while it runs (`pid` of its summary)."
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "IrcSentNamed": {
+        "type": "object",
+        "description": "A message a session sent another agent over omp's IRC by name: a `write` to `agent://<name>`, with the words it sent.",
+        "required": [
+          "name",
+          "text"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The agent the message went to, as the sender named it: a session's name, or a subagent's id."
+          },
+          "text": {
+            "type": "string"
+          }
+        }
       },
       "JobView": {
         "type": "object",
@@ -25932,6 +25929,10 @@
                     "$ref": "#/components/schemas/IrcSent",
                     "description": "The message a [`Role::Tool`] entry's `write` call sent over IRC, with its recipient's pid: the tool line keeps\nonly the address, so the words ride here, typed."
                   },
+                  "sent_named": {
+                    "$ref": "#/components/schemas/IrcSentNamed",
+                    "description": "The message a [`Role::Tool`] entry's `write` call sent over IRC to `agent://<name>`, with that name; `sent`\nholds one sent to a pid."
+                  },
                   "text": {
                     "type": "string"
                   },
@@ -30180,6 +30181,10 @@
           "sent": {
             "$ref": "#/components/schemas/IrcSent",
             "description": "The message a [`Role::Tool`] entry's `write` call sent over IRC, with its recipient's pid: the tool line keeps\nonly the address, so the words ride here, typed."
+          },
+          "sent_named": {
+            "$ref": "#/components/schemas/IrcSentNamed",
+            "description": "The message a [`Role::Tool`] entry's `write` call sent over IRC to `agent://<name>`, with that name; `sent`\nholds one sent to a pid."
           },
           "text": {
             "type": "string"
