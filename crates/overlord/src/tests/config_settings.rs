@@ -1836,6 +1836,60 @@ fn every_timeout_row_shows_its_code_default_refuses_less_than_one_and_reads_back
     }
 }
 
+#[test]
+fn resetting_a_timeout_row_reads_its_code_default_again() {
+    let ws = Ws::new();
+    let default_of = |id: &str| {
+        TIMEOUT_STORED
+            .iter()
+            .chain(TIMEOUT_DAEMON.iter())
+            .find(|(i, _)| *i == id)
+            .unwrap()
+            .1
+    };
+    for id in [
+        "ci-main.stale-after-seconds",
+        "upgrade.release-poll-seconds",
+    ] {
+        let default = default_of(id);
+        ws.set(id, &timeout_changed(default).to_string()).unwrap();
+        ws.unset(id).unwrap();
+        assert_eq!(
+            ws.row(id).value.as_deref(),
+            Some(default.to_string().as_str()),
+            "{id} after reset"
+        );
+    }
+    // A stored row reads through to its reader again, not only the page.
+    assert_eq!(
+        crate::store::stored::stored_int(
+            &ws.db,
+            KEY,
+            "ci-main.stale-after-seconds",
+            crate::config::stored::CI_STALE_AFTER_SECONDS
+        )
+        .unwrap(),
+        crate::config::stored::CI_STALE_AFTER_SECONDS
+    );
+    // A host-wide row too: what the daemon would read is the default again.
+    assert_eq!(
+        crate::config::daemon::daemon_number(
+            ws.env(),
+            crate::config::daemon::RELEASE_POLL,
+            crate::config::daemon::RELEASE_POLL_DEFAULT
+        )
+        .unwrap(),
+        crate::config::daemon::RELEASE_POLL_DEFAULT
+    );
+    assert_eq!(
+        ws.row("ci-main.stale-after-seconds").source,
+        format!(
+            "settings table (unset: default {})",
+            crate::config::stored::CI_STALE_AFTER_SECONDS
+        )
+    );
+}
+
 /// Each stored row's reader, in the unit the row's id names.
 fn stored_timeout_readings(ws: &Ws) -> Vec<(&'static str, f64)> {
     use crate::config::stored::*;
