@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { trustViolations } from "./woodpecker-trust.ts";
 
 const CACHE = "overlord-ci-cache:/cache";
-const SECRET = { GH_APP_PEM: { from_secret: "gh_app_pem" } };
+const SECRET = { SESAME_HANDLE: { from_secret: "sesame_client" } };
 
 function check(pipelines: Record<string, unknown>): string[] {
   return trustViolations(new Map(Object.entries(pipelines)));

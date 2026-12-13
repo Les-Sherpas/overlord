@@ -1045,16 +1045,17 @@ itself. These workflows keep nothing between runs: the toolchain, the tools, car
 the workflow's own fresh `$HOME` (`macos-env.sh`), in a VM deleted after the workflow. A workflow's steps cannot read
 the slot's agent token, and the repository requires approval for pull requests from forks.
 
-Five workflows write to GitHub, and their credentials are Woodpecker repository secrets that no build step receives. The
-GitHub App `les-sherpas-woodpecker-ci` (installed on every Les-Sherpas repository: Contents, Pull requests and Issues
-read-write) is `gh_app_id` and `gh_app_pem` (events `tag`, `manual` and `push`), and only a mint step holds it
-(AGENTS.md "CI"): `linux-release-please`, `linux-release-deb`, `linux-apt`, `macos-release` and `linux-homebrew-tap`
-each mint 1 h installation tokens with `scripts/gh-app-token.ts`, each naming its repository and the least permission
-its step needs (reading this repository, writing its release, writing `Les-Sherpas/homebrew-tap`), and hand them to the
-steps that call GitHub as files those steps delete. No personal access token is involved. Woodpecker refuses to compile
-a pipeline in which a step the event reaches names a secret it cannot read: a tag or manual pipeline with either secret
-missing does not compile (`secret "…" not found`), so nothing is built; and a step that names a secret runs on
-`tag`/`manual`/`push` events only, never on a pull request. `linux-release-please` runs on each push to `main` (and by
+Five workflows write to GitHub or publish, and their credentials come from the credential broker through one Woodpecker
+repository secret that no build step receives, `sesame_client` (events `push`, `tag` and `manual`). Only a mint step
+holds it (AGENTS.md "CI"): `linux-release-please`, `linux-release-deb`, `linux-apt`, `macos-release` and
+`linux-homebrew-tap` each mint with sesame 1 h installation tokens of the GitHub App `les-sherpas-woodpecker-ci`, one per
+repository with the least permission its step needs (reading this repository, writing its release, writing
+`Les-Sherpas/homebrew-tap`; Contents, Pull requests and Issues read-write for release-please), and `linux-apt` also the
+role apt-publisher's AWS credentials and the apt signing key; the mint step hands them to the steps that use them as
+files those steps delete. No personal access token is involved. Woodpecker refuses to compile a pipeline in which a
+step the event reaches names a secret it cannot read: a tag or manual pipeline without `sesame_client` does not compile
+(`secret "…" not found`), so nothing is built; and a step that names it runs on `push`/`tag`/`manual` events only, never
+on a pull request. `linux-release-please` runs on each push to `main` (and by
 hand) as the release-please CLI at the version of the action it replaced, from the lockfile in
 `.woodpecker/release-please/`, so the pull request and the tag it creates start Woodpecker's own pipelines.
 

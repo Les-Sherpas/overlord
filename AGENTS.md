@@ -77,13 +77,14 @@ both locally.
 
 # CI
 
-A Woodpecker step that runs repository or third-party code (install, build, test, release-please) never holds the GitHub
-App's key (`gh_app_id`, `gh_app_pem`). Only a mint step holds it: it runs nothing but a copy of `scripts/gh-app-token.ts`
-checked against the sha256 the step pins, in an `env -i` environment, and writes a 1 h token naming its repositories and
-its permissions (`--repo`, `--permission contents=read`, the least the consumer needs) to `$CI_WORKSPACE/.ci-tokens/`;
-the consumer takes it with `.woodpecker/scripts/ci-token.sh`, which deletes the file. The script refuses a token without
-repositories or permissions, and any write permission on a `pull_request` event. `scripts/gh-app-token.test.ts` fails
-the gate when a step holds the key otherwise or pins a stale hash: after editing the script, update every pin it names.
+A Woodpecker step that runs repository or third-party code (install, build, test, release-please) never holds the
+credential broker's handle (`sesame_client`). Only a mint step holds it: it runs nothing but sesame, the binary of the
+digest-pinned image `ghcr.io/les-sherpas/sesame` (on the Mac VM pool, the VM image's `/usr/local/bin/sesame`), and writes each
+credential its consumer needs to `$CI_WORKSPACE/.ci-tokens/`: a 1 h token for one repository with the least permissions
+(`sesame mint <repo> --perm contents=read`), a role's AWS credentials (`sesame aws <role> --export`) or a stored value
+(`sesame get <name>`). The consumer takes it with `.woodpecker/scripts/ci-token.sh`, which deletes the file. The broker
+refuses what this repository's registry entry does not grant, and the handle has no `pull_request` event.
+`scripts/ci-sesame.test.ts` fails the gate when a step holds the handle otherwise or the sesame image is not pinned by digest.
 
 Fork pull requests run their own `.woodpecker/` (after a maintainer approves them), and the repository is trusted with
 volumes, so `scripts/woodpecker-trust.ts` holds every pipeline to this boundary (`scripts/woodpecker-trust.test.ts` fails

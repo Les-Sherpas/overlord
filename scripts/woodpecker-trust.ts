@@ -27,7 +27,7 @@ const EVENTS = [
 type Event = (typeof EVENTS)[number];
 
 const RELEASE_EVENTS: readonly Event[] = ["tag", "release", "deployment"];
-const TOKEN_MARKERS = ["gh-app-token.ts", "ci-token.sh", ".ci-tokens"];
+const TOKEN_MARKERS = ["/usr/local/bin/sesame", "ci-token.sh", ".ci-tokens"];
 const NAMED_VOLUME = /^[A-Za-z0-9][A-Za-z0-9_.-]*:/u;
 
 function field(value: unknown, name: string): unknown {

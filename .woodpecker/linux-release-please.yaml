@@ -6,8 +6,8 @@
 # The release-please CLI, at the version googleapis/release-please-action v5.0.0 pinned (17.6.0) with the lockfile in
 # .woodpecker/release-please/, and in the action's order: the release of the merged pull request first, then the next
 # release pull request. It acts as the GitHub App les-sherpas-woodpecker-ci through one token per step, Contents, Pull
-# requests and Issues read-write on this repository only, which the mint step writes from the gh_app_id and gh_app_pem
-# secrets (the release steps never hold the key: AGENTS.md "CI"), so the pull request it opens and the tag it pushes
+# requests and Issues read-write on this repository only, which the mint step writes with sesame from the sesame_client
+# secret (the release steps never hold the handle: AGENTS.md "CI"), so the pull request it opens and the tag it pushes
 # start Woodpecker's own pipelines, which a GITHUB_TOKEN's would not. Runs on each push to main (two pushes in a row can overlap on the two
 # Linux agents; the second finds what the first did, as the action's concurrency group made it) and by hand from main: a
 # manual run with DRY_RUN=1 prepares everything and takes no action. A manual run needs no TAG, so it is gated on the
@@ -23,11 +23,10 @@ when:
     repo: Les-Sherpas/overlord
 
 variables:
-  - &github_app
-    GH_APP_ID:
-      from_secret: gh_app_id
-    GH_APP_PEM:
-      from_secret: gh_app_pem
+  - &broker
+    SESAME_URL: http://172.17.0.1:1055
+    SESAME_HANDLE:
+      from_secret: sesame_client
 
 steps:
   - name: install release-please
@@ -36,19 +35,16 @@ steps:
       - npm ci --ignore-scripts --prefix .woodpecker/release-please
 
   - name: mint the tokens
-    image: 'oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4'
-    environment: *github_app
+    image: ghcr.io/les-sherpas/sesame@sha256:079106a3c0a67341c0f320b150f67b3090f470ff0231f0321cc2e94d54afed2c
+    environment: *broker
     commands:
       - |
         set -eu
-        t=$(mktemp -d)
-        cp scripts/gh-app-token.ts "$t/"
-        echo "731d1dfb685f24c2ac45c1301c3a7caea49a0c5e191b201047b319aea455f30e  $t/gh-app-token.ts" | sha256sum -c -
-        cd "$t"
-        mint() { env -i HOME="$t" PATH=/usr/local/bin:/usr/bin:/bin GH_APP_ID="$GH_APP_ID" GH_APP_PEM="$GH_APP_PEM" CI_PIPELINE_EVENT="$CI_PIPELINE_EVENT" bun gh-app-token.ts "$@"; }
+        umask 077
+        mkdir -p "$CI_WORKSPACE/.ci-tokens"
         for command in github-release release-pr; do
-          mint --repo "$CI_REPO" --permission contents=write --permission pull_requests=write --permission issues=write \
-            --out "$CI_WORKSPACE/.ci-tokens/release-please-$command"
+          /usr/local/bin/sesame mint "$CI_REPO" --perm contents=write --perm pull_requests=write --perm issues=write \
+            > "$CI_WORKSPACE/.ci-tokens/release-please-$command"
         done
 
   - name: release the merged release pull request
