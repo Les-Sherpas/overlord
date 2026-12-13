@@ -67,9 +67,15 @@ impl std::fmt::Debug for HostingOptions {
 
 impl HostingOptions {
     /// overlordd's: the state dir's store, the system clock, an `info` event per log line, the forms its children raise
-    /// kept on `db` ([`StoreAsks`]), and each resumed child's access rebuilt from the settings on `access_db`, a handle
-    /// of its own (the supervisor asks it under its state lock, so it shares no lock with anything else).
-    pub fn for_daemon(env: &Env, db: Db, access_db: Db) -> Result<HostingOptions, Error> {
+    /// kept on `db` ([`StoreAsks`]), each resumed child's access rebuilt from the settings on `access_db`, and the
+    /// session rows on `sessions_db`, each a handle of its own (the supervisor asks the last two under its state lock,
+    /// so neither shares a lock with anything else).
+    pub fn for_daemon(
+        env: &Env,
+        db: Db,
+        access_db: Db,
+        sessions_db: Db,
+    ) -> Result<HostingOptions, Error> {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let access_db = Mutex::new(access_db);
         let access_env = env.clone();

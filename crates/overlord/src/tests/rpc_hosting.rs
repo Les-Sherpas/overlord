@@ -762,7 +762,8 @@ async fn overlordd_hosting_keeps_a_mains_form_for_the_user_to_answer() {
     )
     .unwrap();
     let mut options =
-        HostingOptions::for_daemon(&fake.env, state_db(&fake), state_db(&fake)).unwrap();
+        HostingOptions::for_daemon(&fake.env, state_db(&fake), state_db(&fake), state_db(&fake))
+            .unwrap();
     options.processes = fake.processes.clone();
     let overlordd = Hosting::load(options).await.unwrap();
     overlordd.resume();

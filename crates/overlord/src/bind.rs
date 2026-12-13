@@ -151,6 +151,30 @@ mod tests {
     use overlord_core::Env;
 
     #[test]
+    fn a_stored_entry_names_its_session_and_workspace_or_nothing_at_all() {
+        let named = BTreeMap::from([
+            ("OVERLORD_SESSION".to_owned(), "Ann".to_owned()),
+            ("OVERLORD_KEY".to_owned(), "/w".to_owned()),
+            ("OVERLORD_PROFILE".to_owned(), "worker".to_owned()),
+        ]);
+        let identity = stored_identity(&named).unwrap();
+        assert_eq!(
+            (identity.session.as_str(), identity.workspace.as_str()),
+            ("Ann", "/w")
+        );
+        // A home the host keeps before its first start: no name, so nothing to look a row up by. An empty value is
+        // missing, as it is in `session_identity`.
+        for missing in ["OVERLORD_SESSION", "OVERLORD_KEY"] {
+            let mut partial = named.clone();
+            partial.remove(missing);
+            assert!(stored_identity(&partial).is_none(), "without {missing}");
+            let mut empty = named.clone();
+            empty.insert(missing.to_owned(), String::new());
+            assert!(stored_identity(&empty).is_none(), "{missing} empty");
+        }
+    }
+
+    #[test]
     fn overlord_url_has_no_trailing_slash_for_the_mcp_entry_appends_a_path() {
         let named = Env::empty().with("OVERLORD_URL", "https://overlord.example//");
         assert_eq!(overlord_url(&named), "https://overlord.example");
