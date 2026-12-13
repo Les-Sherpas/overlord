@@ -1029,6 +1029,7 @@ async fn a_session_s_ask_reaches_a_card_and_the_user_s_approval_runs_it() {
         std::env::temp_dir().join("snapshots"),
         std::env::temp_dir().join("sessions"),
         None,
+        &Env::empty(),
     );
     let serving = {
         let (sessions, clock) = (Arc::clone(&sessions), clock.clone());
