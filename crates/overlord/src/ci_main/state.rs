@@ -58,7 +58,7 @@ pub struct RunNote {
     pub restarted: Option<Restarted>,
     #[serde(default)]
     pub acted: Option<Acted>,
-    /// The main session was told this commit has no Woodpecker status.
+    /// The main session was told this commit posted no check at all within the stale window.
     #[serde(default)]
     pub stale_told: bool,
     /// The main session was told a tag pipeline on this commit failed.
@@ -255,7 +255,7 @@ mod tests {
         );
         assert!(
             state.flaky(5).is_empty(),
-            "a Woodpecker note has no restarted run to list"
+            "a stale note has no restarted run to list"
         );
         for n in 1..=u64::try_from(KEEP).unwrap() {
             state.set_acted(&format!("sha{n}"), n, Acted::Flaky);

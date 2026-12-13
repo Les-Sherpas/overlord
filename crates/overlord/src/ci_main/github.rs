@@ -294,9 +294,9 @@ fn check(item: RollupItem) -> Option<(&'static str, Check)> {
         run_id: 0,
         attempt: 0,
     });
-    // Gate: main's own jobs, plus the release workflow's release-please (a push check in Woodpecker, so a red one on
-    // main's head was main's failure and still is). Release machinery: the release build and the tap, told to the
-    // main session instead of gating.
+    // Gate: main's own jobs, plus the release workflow's release-please job (main's release machinery used to gate
+    // there, so a red release-please on main's head is still main's failure). Release machinery: the release build and
+    // the tap, told to the main session instead of gating.
     let gate = name.starts_with(MAIN_CHECK_PREFIX) || name == RELEASE_WORKFLOW;
     if !gate && !name.starts_with(RELEASE_CHECK_PREFIX) {
         return None;

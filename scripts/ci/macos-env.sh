@@ -1,8 +1,7 @@
-# Sourced by every step of .github/workflows/release.yml and main.yml (macos-15 runners). These workflows run unchanged
-# on any macos-15 runner, so they read and write nothing outside the
-# workflow's own $HOME, which the runner makes fresh for each job: the rustup toolchain, cargo's registry, the
-# pinned tools and target/ are fetched and built by each run, checked against rust-toolchain.toml's pin, the pinned
-# checksums and Cargo.lock. Nothing an earlier workflow wrote is ever used.
+# Sourced by every step of .github/workflows/release.yml, main.yml and pr.yml (macos-15 runners). The rustup toolchain,
+# cargo's registry, the pinned tools and target/ live under $HOME/cache, carried between runs by the workflow's
+# actions/cache step and checked against rust-toolchain.toml's pin, the pinned checksums and Cargo.lock; a run still
+# rebuilds whatever the cache does not carry, and one workflow never reads another's cache.
 export MACOS_CACHE="$HOME/cache"
 export RUSTUP_HOME="$MACOS_CACHE/rustup"
 export CARGO_HOME="$MACOS_CACHE/cargo"

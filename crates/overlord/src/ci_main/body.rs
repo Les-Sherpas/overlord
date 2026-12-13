@@ -32,7 +32,7 @@ pub struct FailedJob {
 /// What main had before it went red.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Since {
-    /// The newest older commit green on Woodpecker, and the commits after it up to the red head, oldest first.
+    /// The newest older commit green on CI, and the commits after it up to the red head, oldest first.
     Green { run: Run, merged: Vec<Commit> },
     /// No green commit among main's history read.
     NoGreen,
