@@ -48,6 +48,26 @@ const SETTINGS: Settings = {
     ]),
     // A part's override the parser refuses, carried over from before parts: it belongs to no one role.
     row({
+      applies: "live",
+      control: { k: "prompt" },
+      default: '[[rule]]\nid = "session"\n',
+      id: "prompt.common",
+      label: "Common prompt",
+      note: "Who the session is. A part of the roles' prompts, edited under Roles.",
+      prompt: {
+        defaultChanged: false,
+        kind: "template",
+        overridden: true,
+        placeholders: [],
+        required: [],
+        setTs: null,
+        words: [],
+      },
+      value: '[[rule]]\nid = "only"\n</rule>\n',
+      warning:
+        "this override does not parse (line 3): the shipped default runs until you fix it or revert it",
+    }),
+    row({
       control: { k: "model" },
       id: "model.fallback",
       label: "Fallback model",

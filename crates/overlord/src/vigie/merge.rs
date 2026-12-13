@@ -436,6 +436,34 @@ mod tests {
     }
 
     #[test]
+    fn each_of_vigie_s_prompts_written_in_its_own_prompts_section_lands_in_task_prompts() {
+        for prompt in PROMPTS {
+            let id = format!("prompt.{prompt}");
+            // Vigie names its section `Prompts` and its tab `prompts`; overlordd has neither.
+            let written = serde_json::json!({
+                "id": id, "section": "Prompts", "label": prompt, "value": "text", "source": "vigie",
+                "applies": "live", "note": "", "control": {"k": "prompt"}, "tab": "prompts",
+                "changed": false, "visible": true,
+            });
+            let read: SettingRow = serde_json::from_value(written).unwrap();
+            assert_eq!(
+                (read.row.section, read.tab),
+                (Section::TaskPrompts, Tab::Sessions)
+            );
+            let merged = merge(Vec::new(), Some(vec![read]), "/w");
+            let drawn = serde_json::to_value(&merged[0]).unwrap();
+            assert_eq!(
+                (&drawn["section"], &drawn["tab"]),
+                (
+                    &serde_json::json!("Task prompts"),
+                    &serde_json::json!("sessions")
+                ),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
     fn vigie_s_typed_argv_name_the_workspace_too() {
         let mut one = row("scout.source.slack", Section::Scouts, Tab::Integrations, "");
         one.row.set = Some(vec!["config".into(), "set".into(), "--value".into()]);

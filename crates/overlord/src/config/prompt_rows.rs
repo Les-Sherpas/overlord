@@ -125,7 +125,8 @@ mod tests {
         let db = testdb();
         init_workspace(&db, KEY, "Ada", 0.0, &WorkspaceFields::default()).unwrap();
         let rows = prompt_rows(&db, KEY).unwrap();
-        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        let placed: Vec<(&str, Section)> =
+            rows.iter().map(|r| (r.id.as_str(), r.section)).collect();
         assert_eq!(
             placed,
             [

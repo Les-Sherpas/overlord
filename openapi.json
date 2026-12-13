@@ -25953,9 +25953,11 @@
           },
           "section": {
             "type": "string",
-            "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there\n(`/api/roles`, `/api/parts`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the\nsweeper, the watchers, memory).",
+            "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there\n(`/api/roles`, `/api/parts`). `TaskPrompts` holds the one-shot prompts that belong to no session (Overlord's and,\nwhile Vigie answers, Vigie's), `Voice` the text the `voice` tool serves: both are overridden whole\n(`prompt_overrides`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the sweeper, the\nwatchers, memory).",
             "enum": [
               "Roles",
+              "Task prompts",
+              "Voice",
               "Models",
               "Sessions",
               "MCP servers",
@@ -25973,7 +25975,6 @@
               "Upgrade",
               "Janitor",
               "Panel",
-              "Prompts",
               "Vigie",
               "Scouts",
               "Experimental"
@@ -26289,7 +26290,6 @@
                   "security",
                   "data",
                   "panel",
-                  "prompts",
                   "integrations",
                   "experimental"
                 ]
@@ -26323,9 +26323,11 @@
             "type": "array",
             "items": {
               "type": "string",
-              "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there\n(`/api/roles`, `/api/parts`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the\nsweeper, the watchers, memory).",
+              "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there\n(`/api/roles`, `/api/parts`). `TaskPrompts` holds the one-shot prompts that belong to no session (Overlord's and,\nwhile Vigie answers, Vigie's), `Voice` the text the `voice` tool serves: both are overridden whole\n(`prompt_overrides`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the sweeper, the\nwatchers, memory).",
               "enum": [
                 "Roles",
+                "Task prompts",
+                "Voice",
                 "Models",
                 "Sessions",
                 "MCP servers",
@@ -26343,7 +26345,6 @@
                 "Upgrade",
                 "Janitor",
                 "Panel",
-                "Prompts",
                 "Vigie",
                 "Scouts",
                 "Experimental"
@@ -26378,7 +26379,6 @@
               "security",
               "data",
               "panel",
-              "prompts",
               "integrations",
               "experimental"
             ]
@@ -26393,9 +26393,11 @@
             "type": "array",
             "items": {
               "type": "string",
-              "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there\n(`/api/roles`, `/api/parts`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the\nsweeper, the watchers, memory).",
+              "description": "The page's sections, in the order it draws them. `Panel` holds the panel's own rows (its folds, its interval) and\nthe stored settings only the panel reads, the plugins' kill switch `plugins.enabled` among them. `McpServers`,\n`Skills`, `Plugins` and `Marketplaces` hold no row: the page draws the agent dir's MCP servers and skills there\n(`/api/mcp-servers`, `/api/skills`, with the logins of `/api/mcp-auth/*`), omp's plugins (`/api/plugins`) and omp's\nmarketplaces (`/api/plugins/marketplaces`). `Roles` holds what is set per role: each profile's `sessions.mcp.*` and\n`sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there\n(`/api/roles`, `/api/parts`). `TaskPrompts` holds the one-shot prompts that belong to no session (Overlord's and,\nwhile Vigie answers, Vigie's), `Voice` the text the `voice` tool serves: both are overridden whole\n(`prompt_overrides`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the sweeper, the\nwatchers, memory).",
               "enum": [
                 "Roles",
+                "Task prompts",
+                "Voice",
                 "Models",
                 "Sessions",
                 "MCP servers",
@@ -26413,7 +26415,6 @@
                 "Upgrade",
                 "Janitor",
                 "Panel",
-                "Prompts",
                 "Vigie",
                 "Scouts",
                 "Experimental"

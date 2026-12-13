@@ -202,6 +202,10 @@ export function paneHeading({
   return {
     alert: shown?.alert,
     heading: shown?.title ?? own?.title ?? "Settings",
-    lead: shown?.tab.lead ?? own?.lead ?? "",
+    lead:
+      (shown === undefined ? undefined : SECTION_LEADS[shown.id]) ??
+      shown?.tab.lead ??
+      own?.lead ??
+      "",
   };
 }

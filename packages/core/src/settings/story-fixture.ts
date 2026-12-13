@@ -51,6 +51,74 @@ const sealed: NonNullable<SettingRow["sealed"]> = {
   usedBy: [{ active: true, applies: "live", consumer: "merge pass", note: "", via: "overlord" }],
 };
 
+/** A prompt read at each use, as overlordd draws it: its note opens with what reads it and when. */
+const prompt = (
+  o: Pick<SettingRow, "id" | "label" | "section" | "note"> & {
+    readonly shipped: string;
+    readonly value?: string;
+    readonly kind?: "text" | "template";
+  },
+): SettingRow =>
+  row({
+    changed: o.value !== undefined && o.value !== o.shipped,
+    control: { k: "prompt" },
+    default: o.shipped,
+    id: o.id,
+    label: o.label,
+    note: o.note,
+    prompt: {
+      defaultChanged: false,
+      kind: o.kind ?? "text",
+      overridden: o.value !== undefined && o.value !== o.shipped,
+      placeholders:
+        o.kind === "template"
+          ? [{ name: "TURNS", what: "the conversation's turns since the last run, one per line" }]
+          : [],
+      required: o.kind === "template" ? ["TURNS"] : [],
+      setTs: null,
+      words: [],
+    },
+    section: o.section,
+    source: "overlord.db (prompt_overrides); the default ships in the binary",
+    tab: "sessions",
+    value: o.value ?? o.shipped,
+  });
+
+const PROMPT_ROWS: SettingRow[] = [
+  prompt({
+    id: "prompt.voice",
+    label: "Voice",
+    note: "Read by the `voice` tool, which every session calls before it speaks, writes or drafts in the user's name, and sent to Vigie with each reply draft it writes. How the user writes: tone, language, formality, sign-off, what never to say. Read at each use: the next one runs it.",
+    section: "Voice",
+    shipped: "Write plainly, in the language of the message you answer.\nNo greeting, no sign-off.",
+    value:
+      "Write plainly, in the language of the message you answer.\nNo greeting, no sign-off.\nNever promise a date.",
+  }),
+  prompt({
+    id: "prompt.footprint-rank",
+    label: "Command footprint",
+    note: "Read by the processing queue's footprint analysis, when a repository's command-defining files changed since they were last ranked. The prompt that ranks a repository's commands by the CPU and RAM they take. Read at each use: the next one runs it.",
+    section: "Task prompts",
+    shipped:
+      "You rank the commands a repository defines by how much CPU and RAM running them takes.",
+  }),
+  prompt({
+    id: "prompt.watcher-state",
+    kind: "template",
+    label: "Watcher state",
+    note: "Read by each ticket's watcher while a session is on the ticket, at every run (every 30 s by default). The stored state, the new turns, and the fields of the ticket state the watcher answers. A template: keep its required placeholders. Read at each use: the next one runs it.",
+    section: "Task prompts",
+    shipped: "The turns since your last run:\n{{ TURNS }}",
+  }),
+  prompt({
+    id: "prompt.reply-draft",
+    label: "Reply drafting",
+    note: "The prompt that drafts a suggested reply to a to-do's message: the user's voice, the conversation and how many options to write.",
+    section: "Task prompts",
+    shipped: "Draft a reply to the message below, in the user's voice.",
+  }),
+];
+
 export const STORY_SETTINGS: Settings = {
   rows: [
     ...cron("artifacts-clean", "17 4 * * *", "artifacts.clean"),
