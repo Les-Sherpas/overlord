@@ -3903,6 +3903,7 @@ fn step_93_moves_every_role_model_into_role_models_with_its_effort_apart() {
         ),
         0
     );
+}
 
 /// Step 94: a session placed on a node, its park, the sessions failed while their node slept and each node's frames
 /// taken have their tables; a park is all of its columns or none.
