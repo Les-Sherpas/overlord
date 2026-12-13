@@ -25,10 +25,10 @@ use crate::node::registry::revoke;
 const REPLICA: &str = "worktrees/brew";
 
 fn enrolled(db: &Db, name: &str) -> NodeId {
-    let code = issue(db, name, None, 100.0).unwrap();
+    let code = issue(db, name, 100.0).unwrap();
     let key = Ed25519KeyPair::generate().unwrap();
     let public = NodePublicKey(URL_SAFE_NO_PAD.encode(key.public_key().as_ref()));
-    redeem(db, &code.code, &public, 101.0).unwrap()
+    redeem(db, &code.code, &public, &format!("hub-{name}"), 101.0).unwrap()
 }
 
 fn refused(result: Result<impl std::fmt::Debug, LeaseError>) -> LeaseRefusal {
