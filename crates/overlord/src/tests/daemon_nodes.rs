@@ -75,7 +75,10 @@ impl Probe for NodeProbe {
     fn hello(&self) -> HelloBody {
         HelloBody {
             majors: vec![MAJOR],
-            caps: NodeCaps { nodes: 1 },
+            caps: NodeCaps {
+                nodes: 1,
+                session_layer: 1,
+            },
             host: HostFacts {
                 os: "linux".to_owned(),
                 arch: "x86_64".to_owned(),

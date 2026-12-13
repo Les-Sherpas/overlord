@@ -35,6 +35,12 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "session_layer": {
+          "description": "The session layer's level: 1 when the node binds `OVERLORD_URL` to the central's URL for each session it\nspawns (the central's `spawn` then carries the session's token: docs/design/distributed-overlord README §8);\n0, or absent, from a node older than it, which the central sends no session.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [

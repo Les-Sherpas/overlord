@@ -32,7 +32,10 @@ const LAPTOP: &str = "laptop-work-fpwffdbk";
 fn hello(majors: Vec<u32>) -> HelloBody {
     HelloBody {
         majors,
-        caps: NodeCaps { nodes: 1 },
+        caps: NodeCaps {
+            nodes: 1,
+            session_layer: 1,
+        },
         host: HostFacts {
             os: "macos".to_owned(),
             arch: "aarch64".to_owned(),

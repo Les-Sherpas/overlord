@@ -238,6 +238,12 @@ export interface NodeCaps {
    * The node feature's level: 1.
    */
   nodes: number;
+  /**
+   * The session layer's level: 1 when the node binds `OVERLORD_URL` to the central's URL for each session it
+   * spawns (the central's `spawn` then carries the session's token: docs/design/distributed-overlord README §8);
+   * 0, or absent, from a node older than it, which the central sends no session.
+   */
+  session_layer?: number;
 }
 /**
  * The node's machine, as placement reads it.

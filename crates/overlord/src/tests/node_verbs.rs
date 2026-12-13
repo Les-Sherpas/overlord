@@ -7,6 +7,7 @@ use overlord_testkit::World;
 use serde_json::{Value, json};
 
 use crate::rpc::fake::{FakeHost, FakeRpc};
+use crate::store::sessions::{add_node_session, node_sessions};
 use crate::tests::verb_support;
 
 const KEY: &str = "/test/workspace";
@@ -135,14 +136,43 @@ fn a_session_host_that_knows_no_node_refuses_every_node_session_verb_and_lists_n
             .contains("Ann is already a live session of /test/workspace"),
         "{refused}"
     );
-    for args in [
-        &["node", "send", "Ann", "hi"][..],
-        &["node", "stop", "Ann"][..],
-    ] {
-        let (code, refused) = s.as_session("Lead", args);
-        assert_ne!(code, 0, "{args:?}");
-        assert!(refused.to_string().contains("runs on no node"), "{refused}");
-    }
+    let (code, refused) = s.as_session("Lead", &["node", "send", "Ann", "hi"]);
+    assert_ne!(code, 0);
+    assert!(refused.to_string().contains("runs on no node"), "{refused}");
+    let (code, refused) = s.as_session("Lead", &["node", "stop", "Ann"]);
+    assert_ne!(code, 0);
+    assert!(
+        refused
+            .to_string()
+            .contains("Ann is no node session of /test/workspace"),
+        "{refused}"
+    );
     let (code, refused) = s.as_session("Ann", &["node", "sessions"]);
     assert_ne!(code, 0, "{refused}");
+}
+
+#[test]
+fn node_stop_ends_only_a_node_session_of_the_caller_s_workspace() {
+    let s = Suite::new();
+    assert_eq!(
+        s.as_session("", &["init", "--project", "/test/b", "--main", "Bea"])
+            .0,
+        0
+    );
+    let db =
+        overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env).unwrap();
+    add_node_session(&db, "/test/b", "Remote", LAPTOP, None, 1.0).unwrap();
+    let (code, refused) = s.as_session("Lead", &["node", "stop", "Remote"]);
+    assert_ne!(code, 0);
+    assert!(
+        refused
+            .to_string()
+            .contains("Remote is no node session of /test/workspace"),
+        "{refused}"
+    );
+    assert_eq!(
+        node_sessions(&db, "/test/b").unwrap().len(),
+        1,
+        "the other workspace's node session stays live"
+    );
 }

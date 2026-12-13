@@ -428,9 +428,15 @@ async fn a_start_hands_the_session_a_token_that_replaces_its_earlier_one() {
 #[tokio::test]
 async fn restore_never_starts_a_node_s_session_here_and_its_token_keeps_proving_it() {
     let f = Fixture::new(|db| {
-        session(db, "Remote", Some("Remote"));
-        crate::store::sessions::set_session_node(db, KEY, "Remote", "laptop-work-fpwffdbk")
-            .unwrap();
+        crate::store::sessions::add_node_session(
+            db,
+            KEY,
+            "Remote",
+            "laptop-work-fpwffdbk",
+            None,
+            T0,
+        )
+        .unwrap();
     });
     f.rpc.lock().unwrap().child("Lead");
     let held = mint_session_token(&f.swarm.db(), KEY, "Remote", 1.0).unwrap();

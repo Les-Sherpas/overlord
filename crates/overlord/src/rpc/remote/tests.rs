@@ -51,14 +51,20 @@ impl Dial for ToCentral {
     }
 }
 
+/// The fake node's `hello` and `load`: its session layer's level as `hello` says it.
 #[derive(Debug)]
-struct NodeProbe;
+struct NodeProbe {
+    session_layer: u32,
+}
 
 impl Probe for NodeProbe {
     fn hello(&self) -> HelloBody {
         HelloBody {
             majors: vec![MAJOR],
-            caps: NodeCaps { nodes: 1 },
+            caps: NodeCaps {
+                nodes: 1,
+                session_layer: self.session_layer,
+            },
             host: HostFacts {
                 os: "macos".to_owned(),
                 arch: "aarch64".to_owned(),
@@ -192,6 +198,11 @@ fn layered(session: &str) -> SpawnSpec {
 }
 
 async fn rig() -> Rig {
+    rig_with(1).await
+}
+
+/// A rig whose node says `session_layer` in its `hello`.
+async fn rig_with(session_layer: u32) -> Rig {
     let db = testdb();
     let code = issue(&db, LAPTOP, None, 100.0).unwrap();
     let pkcs8 = generate_key().unwrap();
@@ -206,7 +217,7 @@ async fn rig() -> Rig {
             links: Arc::clone(&links),
             db: Arc::new(Mutex::new(db)),
         }),
-        Arc::new(NodeProbe),
+        Arc::new(NodeProbe { session_layer }),
         Arc::new(clock),
     );
     let node_rpc = Arc::new(Mutex::new(FakeRpc::new()));
@@ -629,5 +640,25 @@ async fn a_start_without_its_session_layer_never_reaches_the_node_and_the_node_r
     rig.routed.start(&layered("A")).await.unwrap();
     let node_rpc = Arc::clone(&rig.node_rpc);
     until(|| node_rpc.lock().unwrap().calls == ["home A", "start A"]).await;
+    rig.node.abort();
+}
+
+#[tokio::test]
+async fn a_node_older_than_the_session_layer_is_sent_no_session_token() {
+    let rig = rig_with(0).await;
+    rig.routed.place("A", LAPTOP, "folders/a").await.unwrap();
+    rig.routed.home("A", "/w", "a").await.unwrap();
+    let refused = rig.routed.start(&layered("A")).await.unwrap_err();
+    assert!(
+        refused.message().starts_with(&format!(
+            "node {LAPTOP} predates the session layer: it would not bind OVERLORD_URL"
+        )),
+        "{}",
+        refused.message()
+    );
+    assert!(
+        rig.node_rpc.lock().unwrap().calls.is_empty(),
+        "no spawn, so no token, reached the node"
+    );
     rig.node.abort();
 }

@@ -186,6 +186,17 @@ impl Backend for RemoteBackend {
                     status.pid.unwrap_or_default()
                 )));
             }
+            let older = self.links.live().into_iter().any(|n| {
+                n.id == placed.node && n.hello.as_ref().is_some_and(|h| h.caps.session_layer < 1)
+            });
+            if older {
+                return Err(Error::refused(format!(
+                    "node {} predates the session layer: it would not bind OVERLORD_URL for {session}, whose merge guard \
+                     and overlord MCP entry would then send its token to the node's own loopback; upgrade the node's \
+                     overlord to this central's release",
+                    placed.node_name
+                )));
+            }
             let spec = SpawnSpec {
                 cwd: None,
                 env: crate::bind::node_session_env(session, &spec.env)?,
