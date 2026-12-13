@@ -1138,3 +1138,82 @@ async fn a_role_whose_prompt_does_not_render_leaves_the_roles_list_whole() {
         ["mcpInstructions", "tools", "fixed", "peers"]
     );
 }
+
+/// A stack naming a part the workspace no longer has (a shipped part a release renamed) leaves the roles list whole: the
+/// entry is listed missing, the role's prompt says why it does not render, and a stack without the entry saves.
+#[tokio::test]
+async fn a_stack_naming_a_missing_part_lists_it_missing_and_saves_without_it() {
+    let a = api();
+    let left = json!([{ "part": "common" }, { "part": "merge" }, { "part": "peers" }, { "part": "sweeper" }]);
+    let mut stale = left.as_array().unwrap().clone();
+    stale.insert(
+        2,
+        json!({ "part": "retired-part", "disabledRules": ["gate"] }),
+    );
+    a.f.open_db()
+        .conn()
+        .execute(
+            "INSERT INTO role_stacks (workspace, role, includes, base_hash, set_ts) VALUES (?, 'sweeper', ?, NULL, ?)",
+            rusqlite::params![KEY, Value::Array(stale).to_string(), T0],
+        )
+        .unwrap();
+
+    let roles = a.get("/roles").await;
+    let roles = roles["roles"].as_array().unwrap();
+    assert_eq!(roles.len(), 6);
+    let sweeper = roles.iter().find(|r| r["role"] == "sweeper").unwrap();
+    assert_eq!(
+        sweeper["stack"][2],
+        json!({ "state": "missing", "part": "retired-part", "position": 3, "disabledRules": ["gate"] })
+    );
+    assert_eq!(sweeper["stack"][3]["state"], json!("present"));
+    assert_eq!(sweeper["stack"][3]["title"], json!("Peers"));
+    assert_eq!(sweeper["stack"][3]["position"], json!(4));
+    assert!(
+        sweeper["promptError"]
+            .as_str()
+            .unwrap()
+            .contains("retired-part"),
+        "{}",
+        sweeper["promptError"]
+    );
+    for role in roles.iter().filter(|r| r["role"] != "sweeper") {
+        assert!(role["promptError"].is_null(), "{role}");
+        assert!(
+            role["stack"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|i| i["state"] == "present"),
+            "{role}"
+        );
+    }
+
+    let blast = a
+        .ok(
+            Method::POST,
+            "/roles/sweeper/stack/preview",
+            Some(json!({ "includes": left })),
+        )
+        .await;
+    assert!(blast["problems"].as_array().unwrap().is_empty(), "{blast}");
+    a.ok(
+        Method::PUT,
+        "/roles/sweeper/stack",
+        Some(json!({ "includes": left, "confirm": blast["confirm"] })),
+    )
+    .await;
+    let roles = a.get("/roles").await;
+    let sweeper = roles["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["role"] == "sweeper")
+        .unwrap()
+        .clone();
+    assert!(sweeper["promptError"].is_null(), "{sweeper}");
+    assert_eq!(
+        ids(&sweeper["stack"], "part"),
+        ["common", "merge", "peers", "sweeper"]
+    );
+}
