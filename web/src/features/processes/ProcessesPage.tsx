@@ -1,4 +1,3 @@
-import { Meter as MeterPrimitive } from "@base-ui/react/meter";
 import type {
   Axis,
   ModelOverrideView,
@@ -6,9 +5,9 @@ import type {
   ProcessesView,
 } from "@overlord/api/client/types.gen";
 import { NO_VOCAB } from "@overlord/api/vocab";
-import { type PanelLink, sessionLink } from "@overlord/core/panel/context";
+import { type PanelLink, sessionLink, ticketLink } from "@overlord/core/panel/context";
 import { MIB_PER_GIB, MILLICORES_PER_CORE, poolMeter, SOURCE } from "@overlord/core/processes/pool";
-import { queueCounts } from "@overlord/core/processes/queue";
+import { queueCounts, queueState, queueWords } from "@overlord/core/processes/queue";
 import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
@@ -19,7 +18,7 @@ import { PageHeader } from "@/features/shell/PageHeader";
 import { useDataTable } from "@/features/table/DataTable";
 import { TableEmpty } from "@/features/table/TableEmpty";
 import { WorkspacePage } from "@/features/workspace/Page";
-import { followInApp } from "@/lib/links";
+import { followInApp, type InAppLink } from "@/lib/links";
 import { processColumns } from "./columns";
 
 /** The Processes page's view with nothing in its URL: running first, then the queue in its order. */
@@ -29,6 +28,26 @@ export const PROCESSES_VIEW: View = {
   q: "",
   sort: [{ desc: false, id: "place" }],
 };
+
+/** One line of a meter's breakdown: a term and its figure, the sums in bold. */
+function BreakdownRow({
+  label,
+  value,
+  strong = false,
+}: {
+  readonly label: string;
+  readonly value: string;
+  readonly strong?: boolean;
+}) {
+  return (
+    <>
+      <dt className={cn(strong ? "border-t pt-0.5 font-medium" : "text-muted-foreground")}>
+        {label}
+      </dt>
+      <dd className={cn("text-right", strong && "border-t pt-0.5 font-medium")}>{value}</dd>
+    </>
+  );
+}
 
 /**
  * One axis of the pool, compact enough for the strip under the page header: what the Mac holds (measured when it can be,
@@ -48,7 +67,7 @@ function Meter({
   readonly unit: number;
   readonly word: string;
 }) {
-  const meter = poolMeter(axis, unit, word);
+  const meter = poolMeter(axis, unit);
   return (
     <div className="flex min-w-32 flex-1 flex-col gap-1 sm:w-48 sm:flex-none">
       <Popover>
@@ -65,30 +84,49 @@ function Meter({
             {label}
           </span>
           <span className="text-muted-foreground tabular-nums underline decoration-subtle-foreground decoration-dotted underline-offset-2">
-            <span className="font-medium text-foreground">{meter.inUse}</span> {word} in use
+            <span className="font-medium text-foreground">{meter.inUse}</span> of {meter.usable}{" "}
+            {word}
+            <span className="max-sm:sr-only"> in use</span>
           </span>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-72 text-xs">
-          <PopoverTitle className="text-xs">{label}</PopoverTitle>
-          <p className="text-muted-foreground">{meter.breakdown}</p>
+          <PopoverTitle className="text-xs">
+            {label}: {meter.inUse} of {meter.usable} {word} in use
+          </PopoverTitle>
+          <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 tabular-nums">
+            {meter.parts.map((row) => (
+              <BreakdownRow key={row.label} {...row} />
+            ))}
+            <BreakdownRow label="In use" strong={true} value={meter.inUse} />
+            {meter.budget.map((row) => (
+              <BreakdownRow key={row.label} {...row} />
+            ))}
+            <BreakdownRow label="Usable by agents" strong={true} value={meter.usable} />
+            <BreakdownRow label="Left for builds" value={meter.left} />
+          </dl>
+          {meter.note === null ? null : <p className="text-muted-foreground">{meter.note}</p>}
         </PopoverContent>
       </Popover>
-      <MeterPrimitive.Root
-        aria-label={`${label}: ${meter.inUse} of ${meter.usable} ${word} in use`}
+      {/* A native meter for a screen reader (Base UI's appends a hidden "x" that one reads out as the meter's content);
+          the bar is drawn beside it, hidden from the reader. */}
+      <meter
+        aria-label={label}
+        aria-valuetext={`${meter.inUse} of ${meter.usable} ${word} in use`}
+        className="sr-only"
         max={meter.max}
         min={0}
-        value={meter.value}
-      >
-        <MeterPrimitive.Track className="block h-1.5 overflow-hidden rounded-[1px] bg-muted">
-          <MeterPrimitive.Indicator
-            className={cn("block h-full rounded-[1px]", meter.over ? "bg-warn" : "bg-primary")}
-            style={{ width: `${meter.share * 100}%` }}
-          />
-        </MeterPrimitive.Track>
-      </MeterPrimitive.Root>
+        value={Math.min(meter.value, meter.max)}
+      />
+      <div aria-hidden="true" className="block h-1.5 overflow-hidden rounded-[1px] bg-muted">
+        <div
+          className={cn("block h-full rounded-[1px]", meter.over ? "bg-warn" : "bg-primary")}
+          style={{ width: `${meter.share * 100}%` }}
+        />
+      </div>
       {/* A phone's meter is too narrow for the whole phrase on one line: what the budget is for stays for a screen reader. */}
       <span className="text-2xs text-muted-foreground tabular-nums">
-        {meter.left} {word} left<span className="max-sm:sr-only"> for builds</span>
+        {meter.left}
+        <span className="max-sm:sr-only"> {word}</span> left for builds
       </span>
     </div>
   );
@@ -127,10 +165,27 @@ export function ProcessesPage({
   /** The sessions on the provider fallback right now, by name: the queue says so under the one that asked. */
   readonly fallbacks?: ReadonlyMap<string, ModelOverrideView>;
 }) {
-  const { running, queued, longRunning } = queueCounts(data.entries);
+  const { running, queued, services, untracked } = queueCounts(data.entries);
+  const words = queueWords(queueState(data.entries, data.held, now));
   const any = data.entries.length > 0;
+  // The session that asked, when it is this workspace's: its chat is the one place a process leads to.
+  const chatOf = (r: ProcessEntry): InAppLink | null => {
+    if (r.session === null || r.workspace !== project) {
+      return null;
+    }
+    const link = sessionLink(r.session, project);
+    return { follow: () => open(link), href: hrefOf(link) };
+  };
+  // The ticket the process runs for, when it is this workspace's: its panel beside the Tasks table, as a Tasks row opens it.
+  const taskOf = (r: ProcessEntry): InAppLink | null => {
+    if (r.ticket === null || r.workspace !== project) {
+      return null;
+    }
+    const link = ticketLink(r.ticket.slug, project);
+    return { follow: () => open(link), href: hrefOf(link) };
+  };
   const list = useDataTable({
-    columns: processColumns(now, project, { cancel, fallbacks, force, untrack }),
+    columns: processColumns(now, project, { cancel, chatOf, fallbacks, force, taskOf, untrack }),
     // The page's own order is no change of the reader's: the View button stays unlit on it.
     defaultSort: PROCESSES_VIEW.sort,
     // On a phone the Filter button folds into View, so the title fits beside the toolbar.
@@ -151,14 +206,8 @@ export function ProcessesPage({
     onView,
     rowId: (r) => r.id,
     // The session that asked, when it is this workspace's: its chat is the one place a process leads to.
-    rowHint: (r) => (r.session !== null && r.workspace === project ? "Open its chat" : null),
-    rowLink: (r) => {
-      if (r.session === null || r.workspace !== project) {
-        return null;
-      }
-      const link = sessionLink(r.session, project);
-      return { follow: () => open(link), href: hrefOf(link) };
-    },
+    rowHint: (r) => (chatOf(r) === null ? null : "Open its chat"),
+    rowLink: chatOf,
     rows: data.entries,
     searchLabel: "/ search processes",
     view,
@@ -199,11 +248,20 @@ export function ProcessesPage({
           aria-label="Processing pool"
           className="flex flex-wrap items-end gap-x-6 gap-y-3 rounded-lg border bg-card px-4 py-3 sm:gap-x-8"
         >
-          <p className="flex basis-full flex-col gap-0.5 text-sm sm:basis-auto sm:min-w-44">
-            <span className="font-medium">
-              {running} running · {queued} queued
-              {longRunning > 0 ? ` · ${longRunning} long-running` : ""}
-            </span>
+          <div className="flex basis-full flex-col gap-0.5 text-sm sm:basis-auto sm:min-w-44">
+            <p className="flex flex-col gap-0.5" role="status">
+              <span className="font-medium">
+                {running} running · {queued} queued
+                {services > 0 ? ` · ${services} ${services === 1 ? "service" : "services"}` : ""}
+                {untracked > 0 ? ` · ${untracked} uncounted` : ""}
+              </span>
+              {words.held === null ? null : (
+                <span className="text-xs font-medium text-warn">{words.held}</span>
+              )}
+            </p>
+            {words.head === null ? null : (
+              <span className="text-xs text-muted-foreground">{words.head}</span>
+            )}
             <span className="text-xs text-muted-foreground">
               {data.sessions} {word(NO_VOCAB, "session", { count: data.sessions })} working
             </span>
@@ -216,7 +274,7 @@ export function ProcessesPage({
             >
               {SOURCE[data.source]}
             </span>
-          </p>
+          </div>
           <Meter axis={data.cpu} label="CPU" unit={MILLICORES_PER_CORE} word="cores" />
           <Meter axis={data.ram} label="Memory" unit={MIB_PER_GIB} word="GiB" />
         </section>

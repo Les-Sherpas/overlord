@@ -119,6 +119,32 @@ pub struct Axis {
     pub total: u64,
 }
 
+/// The pool axis the head of the queue is short on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldAxis {
+    Cpu,
+    Ram,
+}
+
+/// Why the first tracked entry still waiting does not start, as the pass decides it: nothing tracked behind it starts
+/// either (the tracked queue is FIFO).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Held {
+    /// Its price is more than the pool has left on `axis` (millicores or MiB) while something of the queue runs: it
+    /// starts when enough ends.
+    Room {
+        id: String,
+        #[schema(inline)]
+        axis: HeldAxis,
+        needs: u64,
+        left: u64,
+    },
+    /// Whether its session belongs to its workspace could not be read this pass: it waits, and every entry behind it.
+    Unread { id: String },
+}
+
 /// The queue: the pool, then running processes and the queue in admission order.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ProcessesView {
@@ -128,6 +154,8 @@ pub struct ProcessesView {
     /// The queue admits by the pool: on, and the host's capacity known.
     pub enabled: bool,
     pub entries: Vec<ProcessEntry>,
+    /// Why the head of the queue waits; none when nothing tracked waits or the next pass starts it.
+    pub held: Option<Held>,
     /// MiB.
     pub ram: Axis,
     /// Where the pool's numbers come from.
@@ -167,6 +195,8 @@ struct QueuePlan {
     waiting: Vec<Waiting>,
     /// The head of `waiting` that fits the pool, with the admit each would get.
     admissions: Vec<Running>,
+    /// Why the first tracked entry the admissions leave waits.
+    held: Option<Held>,
 }
 
 /// Admit what fits, write the heartbeat, and return the queue.
@@ -291,7 +321,7 @@ fn plan_queue(deps: &PassDeps<'_>) -> QueuePlan {
             .then_with(|| locale_cmp(&a.id, &b.id))
     });
     let on = deps.enabled && deps.capacity.is_some();
-    let admissions = admissions_of(deps, on, &running, &waiting);
+    let (admissions, held) = admissions_of(deps, on, &running, &waiting);
     QueuePlan {
         stale,
         foreign,
@@ -307,21 +337,23 @@ fn plan_queue(deps: &PassDeps<'_>) -> QueuePlan {
         services,
         waiting,
         admissions,
+        held,
     }
 }
 
-/// The head of `waiting` that fits the pool beside what runs, each with the admit it would get.
+/// The head of `waiting` that fits the pool beside what runs, each with the admit it would get, and why the first
+/// tracked entry left waits.
 fn admissions_of(
     deps: &PassDeps<'_>,
     on: bool,
     running: &[Running],
     waiting: &[Waiting],
-) -> Vec<Running> {
+) -> (Vec<Running>, Option<Held>) {
     let mut pool = pool_of(deps, running);
     let mut admissions = Vec::new();
-    // Whether a tracked entry ahead already waited for the pool: the tracked run is FIFO, so every later tracked
-    // entry waits behind it too, while a later untracked entry still starts at once.
-    let mut tracked_blocked = false;
+    // Why a tracked entry ahead already waited for the pool: the tracked run is FIFO, so every later tracked entry
+    // waits behind it too, while a later untracked entry still starts at once.
+    let mut blocked: Option<Held> = None;
     for Waiting {
         listed,
         priced,
@@ -331,6 +363,9 @@ fn admissions_of(
         let untracked = listed.untracked.is_some();
         let price = cost(priced.load);
         if *held {
+            blocked.get_or_insert_with(|| Held::Unread {
+                id: listed.id.clone(),
+            });
             break;
         }
         if untracked {
@@ -345,8 +380,11 @@ fn admissions_of(
             });
             continue;
         }
-        if tracked_blocked || (on && !pool.fits(price)) {
-            tracked_blocked = true;
+        if blocked.is_some() {
+            continue;
+        }
+        if on && !pool.fits(price) {
+            blocked = Some(short_of(&pool, price, &listed.id));
             continue;
         }
         pool.hold(price, 0.0);
@@ -359,7 +397,24 @@ fn admissions_of(
             },
         });
     }
-    admissions
+    (admissions, blocked)
+}
+
+/// Why `pool` does not fit a process of `price`: the first axis it is short on (CPU before memory), what it needs
+/// there and what is left. Only for a price [`Pool::fits`] refused.
+fn short_of(pool: &Pool, price: Res, id: &str) -> Held {
+    let left = pool.left();
+    let (axis, needs, left) = if price.cpu > left.cpu {
+        (HeldAxis::Cpu, price.cpu, left.cpu)
+    } else {
+        (HeldAxis::Ram, price.ram, left.ram)
+    };
+    Held::Room {
+        id: id.to_owned(),
+        axis,
+        needs,
+        left,
+    }
 }
 
 /// Carry `plan` out; returns how many admissions were written, stopping at the first write that fails.
@@ -524,6 +579,7 @@ fn view_of(deps: &PassDeps<'_>, plan: QueuePlan, admitted: usize) -> ProcessesVi
         cpu: axis(|r| r.cpu),
         enabled: plan.on,
         entries,
+        held: plan.held,
         ram: axis(|r| r.ram),
         source: deps.host.source(),
     }
@@ -543,7 +599,9 @@ mod tests {
     use std::path::Path;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use super::{PassDeps, ProcessEntry, RankRequest, locale_cmp, process_pass, process_view};
+    use super::{
+        Held, HeldAxis, PassDeps, ProcessEntry, RankRequest, locale_cmp, process_pass, process_view,
+    };
     use crate::processes::files::{
         Admit, Heartbeat, Request, Untrack, list_requests, read_heartbeat, write_admit,
         write_cancel, write_done, write_request, write_untrack,
@@ -652,6 +710,65 @@ mod tests {
                 ("c".into(), false, 1)
             ]
         );
+    }
+
+    #[test]
+    fn the_view_says_which_entry_holds_the_queue_on_which_axis_by_the_pass_s_own_check() {
+        let dir = tempfile::tempdir().unwrap();
+        ask(dir.path(), "a", "bun test", 1.0);
+        ask(dir.path(), "b", "cargo build", 2.0);
+        ask(dir.path(), "c", "biome check", 3.0);
+        // Two heavies take 8 of the 8.5 cores the budget leaves: the light `c` needs 1 core, 0.5 is left.
+        let held = Some(Held::Room {
+            id: "c".into(),
+            axis: HeldAxis::Cpu,
+            needs: 1000,
+            left: 500,
+        });
+        assert_eq!(process_pass(&world(dir.path())).held, held);
+        assert_eq!(process_view(&world(dir.path())).held, held);
+
+        // Plenty of cores, 12 GiB of memory to spend: the second heavy is short on memory alone.
+        let dir = tempfile::tempdir().unwrap();
+        ask(dir.path(), "a", "bun test", 1.0);
+        ask(dir.path(), "b", "bun test", 2.0);
+        let view = process_pass(&PassDeps {
+            capacity: Some(Res {
+                cpu: 32_000,
+                ram: 16_384,
+            }),
+            ..world(dir.path())
+        });
+        assert_eq!(
+            view.held,
+            Some(Held::Room {
+                id: "b".into(),
+                axis: HeldAxis::Ram,
+                needs: 8192,
+                left: 4096,
+            })
+        );
+        assert_eq!(view.ram.left, 4096);
+    }
+
+    #[test]
+    fn nothing_holds_the_queue_when_everything_fits_or_the_queue_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        ask(dir.path(), "a", "bun test", 1.0);
+        assert_eq!(process_pass(&world(dir.path())).held, None);
+        // Read-only, the head the next pass admits is not held either.
+        ask(dir.path(), "b", "biome check", 2.0);
+        assert_eq!(process_view(&world(dir.path())).held, None);
+
+        let dir = tempfile::tempdir().unwrap();
+        ask(dir.path(), "a", "bun test", 1.0);
+        ask(dir.path(), "b", "bun test", 2.0);
+        let off = process_pass(&PassDeps {
+            capacity: Some(SMALL),
+            enabled: false,
+            ..world(dir.path())
+        });
+        assert_eq!(off.held, None);
     }
 
     #[test]
@@ -878,10 +995,16 @@ mod tests {
         ask(dir.path(), "running", "bun test", 1.0);
         admit(dir.path(), "running", 2.0, Load::Heavy);
         ask(dir.path(), "waiting", "ls", 3.0);
-        process_pass(&PassDeps {
+        let view = process_pass(&PassDeps {
             known: &unread,
             ..world(dir.path())
         });
+        assert_eq!(
+            view.held,
+            Some(Held::Unread {
+                id: "waiting".into()
+            })
+        );
         let listed = list_requests(dir.path()).requests;
         assert!(listed.iter().all(|r| !r.cancelled), "{listed:?}");
         assert_eq!(admitted_ids(dir.path()), ["running"]);

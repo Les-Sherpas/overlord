@@ -62,6 +62,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { useHotkeys } from "react-hotkeys-hook";
 import {
   AnimatedItem,
@@ -539,11 +540,12 @@ function FilteredLine<T extends RowData>({
  * The toolbar's two widths, read off its own container: from `@3xl` (768px of toolbar) every control is drawn in
  * full; under it every control is a borderless icon, each a 44px target on touch, and search is one of them until it
  * opens. On touch a folded icon is drawn 36px wide and its target widened to 44px by an invisible band of 4px each
- * side, over the gap to its neighbour, so the icons and a page title fit a 320px phone. A page's own tools use it too,
- * so they fold the same way.
+ * side; a margin of 3px each side, with the bar's 2px gap, keeps two neighbours 44px apart, so neither band covers the
+ * other's, and the icons and a page title still fit a 320px phone. The band starts inside the button's 1px transparent
+ * border, so it reaches 5px past the padding edge. A page's own tools use it too, so they fold the same way.
  */
 export const COMPACT_ICON =
-  "relative @max-3xl/toolbar:size-header-control @max-3xl/toolbar:gap-0 @max-3xl/toolbar:px-0 @max-3xl/toolbar:border-transparent @max-3xl/toolbar:bg-transparent @max-3xl/toolbar:shadow-none pointer-coarse:@max-3xl/toolbar:w-9 pointer-coarse:@max-3xl/toolbar:after:absolute pointer-coarse:@max-3xl/toolbar:after:-inset-x-1 pointer-coarse:@max-3xl/toolbar:after:inset-y-0";
+  "relative @max-3xl/toolbar:size-header-control @max-3xl/toolbar:gap-0 @max-3xl/toolbar:px-0 @max-3xl/toolbar:border-transparent @max-3xl/toolbar:bg-transparent @max-3xl/toolbar:shadow-none pointer-coarse:@max-3xl/toolbar:mx-[3px] pointer-coarse:@max-3xl/toolbar:w-9 pointer-coarse:@max-3xl/toolbar:after:absolute pointer-coarse:@max-3xl/toolbar:after:-inset-x-[5px] pointer-coarse:@max-3xl/toolbar:after:inset-y-0";
 
 /**
  * A page tool that can step aside: drawn as a header button (the label from `@3xl`, an icon under it) where the toolbar
@@ -623,9 +625,10 @@ const BESIDE_SEARCH = "@max-3xl/toolbar:group-data-[search=open]/bar:hidden";
 
 /**
  * The search box: `/` focuses it from anywhere on the page; Escape clears it, and on an empty box leaves it. On a touch
- * screen the label drops its leading `/`, a key there is no keyboard to press. Compact, it is a magnifier icon until
+ * screen the label drops its leading `/`, a key there is no keyboard to press. Compact, it is a magnifier button until
  * opened; open, it takes the whole row, and on a phone the page title steps aside for it, until it is closed
- * or left empty. The field stays focusable while folded, so `/` and Tab still reach it and open it.
+ * or left empty. Folded, the field is not drawn at all, so neither Tab nor a screen reader lands on a field no one can
+ * see: the magnifier is the way in for the keyboard as for the finger, and `/` opens the bar before it focuses the field.
  */
 function Search({
   value,
@@ -643,32 +646,36 @@ function Search({
 }) {
   const [typed, type, clear] = useSettledText(value, settle ? SETTLE_MS : 0, onChange);
   const box = useRef<HTMLInputElement>(null);
+  const magnifier = useRef<HTMLButtonElement>(null);
+  // The bar opens before the field takes the focus: folded, the field is not drawn, and a phone raises its keyboard
+  // only for a focus given in the tap itself.
+  const openAndFocus = () => {
+    flushSync(() => onOpen(true));
+    box.current?.focus();
+  };
   // `/` focuses the search from anywhere on the page, under `pageKey`'s rules.
   usePageKeys("/", (event) => {
     event.preventDefault();
-    box.current?.focus();
+    openAndFocus();
   });
   const coarse = useMediaQuery("(pointer: coarse)");
   // The `/` hint only while `/` works, which the owner may have turned off; a phone's placeholder has no use for it.
   const slash = useSingleKeys();
   return (
     <>
-      {/* The pointer's way in; the keyboard's is the field itself, so this one stays out of the tab order. */}
+      {/* Drawn only on a compact bar while the search is folded: the way in there, for the pointer and the keyboard. */}
       <Button
-        aria-hidden="true"
+        aria-label="Search"
         className={cn("@3xl/toolbar:hidden group-data-[search=open]/bar:hidden", COMPACT_ICON)}
-        onClick={() => {
-          onOpen(true);
-          box.current?.focus();
-        }}
+        onClick={openAndFocus}
+        ref={magnifier}
         size="icon-header"
-        tabIndex={-1}
         variant="ghost"
       >
         <SearchIcon />
       </Button>
       <div
-        className="relative flex min-w-0 flex-1 items-center @3xl/toolbar:w-64 @3xl/toolbar:min-w-32 @3xl/toolbar:shrink @max-3xl/toolbar:group-data-[search=closed]/bar:sr-only"
+        className="relative flex min-w-0 flex-1 items-center @3xl/toolbar:w-64 @3xl/toolbar:min-w-32 @3xl/toolbar:shrink @max-3xl/toolbar:group-data-[search=closed]/bar:hidden"
         data-slot="list-search"
       >
         <SearchIcon
@@ -690,10 +697,17 @@ function Search({
             if (e.key !== "Escape") {
               return;
             }
-            if (typed === "") {
-              e.currentTarget.blur();
-            } else {
+            if (typed !== "") {
               clear();
+              return;
+            }
+            // Leaving an empty box folds a compact bar: the focus goes back to the magnifier that stands for it, where
+            // one is drawn, so the keyboard keeps its place.
+            const field = e.currentTarget;
+            flushSync(() => onOpen(false));
+            magnifier.current?.focus();
+            if (document.activeElement === field) {
+              field.blur();
             }
           }}
           placeholder={searchPlaceholder(label, slash, coarse)}
@@ -731,7 +745,8 @@ function Search({
  * The bar above the table, drawn in the page header's one line: search, the active filters as chips, Filter (every
  * filterable column, the chosen values checked), the row count named, the page's tools, and View: Sort (the page's own
  * order first, then each column on screen up and down, on every screen, the one sort a phone has with no header row),
- * Group by and the columns menu, which offers a column empty in every row (`empty`) unchecked and disabled, saying so.
+ * Group by and the columns menu, once it holds a choice, which offers a column empty in every row (`empty`) unchecked
+ * and disabled, saying so.
  * Compact, the chips and the count step out and Filter and View become icons, Filter badged with how many filters hold.
  * The count is said aloud through a status of its own once it rests, never on every keystroke or poll.
  */
@@ -756,6 +771,7 @@ function Toolbar<T extends RowData>({
   secondary,
   selectAll,
   filterInView,
+  primary,
 }: {
   readonly table: ListTable<T>;
   readonly view: View;
@@ -785,6 +801,8 @@ function Toolbar<T extends RowData>({
   readonly selectAll: { readonly count: number; readonly run: () => void } | undefined;
   /** A phone's Filter is a submenu of View, the header line having room for one icon fewer. */
   readonly filterInView: boolean;
+  /** The column whose cell names the row and carries its link. */
+  readonly primary: string | undefined;
 }) {
   const setFilter = (id: string, values: string[]) => onView(setColumnFilter(view, id, values));
   const filterable = table.getAllLeafColumns().filter((c) => c.columnDef.meta?.filter);
@@ -899,8 +917,16 @@ function Toolbar<T extends RowData>({
   useHeldWidth(box, bar, phone && !open);
   const menuTools = phone ? secondary : [];
   const barTools = phone ? [] : secondary;
+  // Columns says what a reader can change: two columns or more besides the row's own (the primary, which names the
+  // row), or one hidden to bring back. A lone column to hide is no choice worth a section on a phone's short sheet.
+  // Held while the menu is open, so a tick never takes the section away under the finger.
+  const columnsNow =
+    hideable.filter((c) => c.id !== primary && !empty.includes(c.id)).length > 1 ||
+    hideable.some((c) => !c.getIsVisible() && !empty.includes(c.id));
+  const [columnsHeld, setColumnsHeld] = useState<boolean | null>(null);
+  const columns = (columnsHeld ?? columnsNow) ? hideable : [];
   const viewSections =
-    sortable.length > 0 || groups.length > 0 || hideable.length > 0 || widths !== undefined;
+    sortable.length > 0 || groups.length > 0 || columns.length > 0 || widths !== undefined;
   return (
     <div className="@container/toolbar w-full min-w-0" ref={box}>
       <div
@@ -975,7 +1001,7 @@ function Toolbar<T extends RowData>({
           menuTools.length === 0 &&
           selectAll === undefined &&
           !menuFilter ? null : (
-            <DropdownMenu>
+            <DropdownMenu onOpenChange={(on) => setColumnsHeld(on ? columnsNow : null)}>
               <DropdownMenuTrigger render={viewTrigger} />
               <DropdownMenuContent align="end" className="min-w-44">
                 {menuTools.length === 0 && selectAll === undefined && !menuFilter ? null : (
@@ -1038,7 +1064,7 @@ function Toolbar<T extends RowData>({
                   </DropdownMenuGroup>
                 )}
                 {sortable.length === 0 ||
-                (groups.length === 0 && hideable.length === 0 && widths === undefined) ? null : (
+                (groups.length === 0 && columns.length === 0 && widths === undefined) ? null : (
                   <DropdownMenuSeparator />
                 )}
                 {groups.length === 0 ? null : (
@@ -1059,13 +1085,13 @@ function Toolbar<T extends RowData>({
                     </DropdownMenuRadioGroup>
                   </DropdownMenuGroup>
                 )}
-                {groups.length === 0 || (hideable.length === 0 && widths === undefined) ? null : (
+                {groups.length === 0 || (columns.length === 0 && widths === undefined) ? null : (
                   <DropdownMenuSeparator />
                 )}
-                {hideable.length === 0 ? null : (
+                {columns.length === 0 ? null : (
                   <DropdownMenuGroup>
                     <DropdownMenuLabel>Columns</DropdownMenuLabel>
-                    {hideable.map((c) => {
+                    {columns.map((c) => {
                       const blankColumn = empty.includes(c.id);
                       return (
                         <DropdownMenuCheckboxItem
@@ -1086,7 +1112,7 @@ function Toolbar<T extends RowData>({
                 )}
                 {widths === undefined ? null : (
                   <>
-                    {hideable.length === 0 ? null : <DropdownMenuSeparator />}
+                    {columns.length === 0 ? null : <DropdownMenuSeparator />}
                     <DropdownMenuItem disabled={!widths.held} onClick={widths.reset}>
                       <RotateCcwIcon /> Reset column widths
                     </DropdownMenuItem>
@@ -1427,6 +1453,7 @@ export function useDataTable<T extends RowData>({
       {...(remote?.count === undefined ? {} : { countText: remote.count })}
       secondary={secondaryTools?.(onScreen.map((r) => r.original)) ?? []}
       filterInView={filterInView}
+      primary={primary}
       selectAll={
         selectable && phone && bulk !== undefined && !allOn && onScreen.length > 0
           ? { count: onScreen.length, run: () => selection.pickAll(true) }
@@ -1734,14 +1761,20 @@ function GroupRow<T extends RowData>({
   );
 }
 
-/** The link in a row's primary cell. */
+/**
+ * The link in a row's primary cell. Its `::before` spans the whole cell (the cell is its positioned box), padding and a
+ * phone's second line included, so a finger anywhere on the row's text block lands on the link. The row's other
+ * controls stay out of its reach: the checkbox and actions have cells of their own, and a control on the second line
+ * is drawn over the band.
+ */
 const PRIMARY =
-  "block w-full min-w-0 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
+  "block w-full min-w-0 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 before:absolute before:inset-0 before:content-[''] [&>*]:relative";
 
 /**
  * A row's action as a real link around its primary cell: a plain click follows it in the app, a modified one is the
  * browser's. Enter and Space both follow it. The cell's own text
- * names it; `hint` only describes it, so a screen reader still hears what the cell shows.
+ * names it; `hint` only describes it, so a screen reader still hears what the cell shows. The text sits over the
+ * link's stretched band, so a pointer resting on it still reaches what it says on hover (a `title`).
  */
 function PrimaryControl({
   link,
@@ -1912,7 +1945,12 @@ function BodyRow<T extends RowData>({
       ) : null}
       {row.getVisibleCells().map((cell) => (
         <td
-          className={cn("min-w-0 px-3 py-2 align-middle", cell.column.columnDef.meta?.className)}
+          className={cn(
+            "min-w-0 px-3 py-2 align-middle",
+            // The box the row link's band stretches over.
+            link !== null && cell.column.id === primary && "relative",
+            cell.column.columnDef.meta?.className,
+          )}
           key={cell.id}
         >
           {/* A grouped column's cell draws nothing (its group row says it); one that says more than the group's value keeps it. */}
@@ -1936,7 +1974,14 @@ function BodyRow<T extends RowData>({
             <CellContent cell={cell} />
           )}
           {cell.column.id === primary && second.length > 0 ? (
-            <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            <span
+              className={cn(
+                "mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground",
+                // Over the row link's band: its words let a tap through to the link, its own controls take theirs.
+                link !== null &&
+                  "pointer-events-none relative [&_:is(a,button,input,select,textarea,[role=button])]:pointer-events-auto",
+              )}
+            >
               {second.map(({ cell: c, drawn }) => (
                 <span className="inline-flex min-w-0 items-center" key={c.id}>
                   {foldLabelOf(c.column, row.original) === undefined ? (

@@ -104,6 +104,7 @@ const QUEUE: ProcessesView = {
       workspace: PROJECT,
     },
   ],
+  held: null,
   ram: AXIS,
   sessions: 1,
   source: "measured",

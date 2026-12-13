@@ -119,6 +119,7 @@ beforeEach(() => {
         cpu: axis,
         enabled: processesOn,
         entries: [],
+        held: null,
         ram: axis,
         source: "declared" as const,
       };

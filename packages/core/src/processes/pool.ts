@@ -4,20 +4,54 @@ import type { Axis, ProcessesView } from "@overlord/api/client/types.gen";
 export const MILLICORES_PER_CORE = 1000;
 export const MIB_PER_GIB = 1024;
 
-/** `n / unit` with one decimal at most: `9.5`, `12`. */
-function tenths(n: number, unit: number): string {
-  const v = Math.round((n / unit) * 10) / 10;
-  return Number.isInteger(v) ? String(v) : v.toFixed(1);
+/** `tenths / 10` with one decimal at most: `9.5`, `12`. */
+function said(tenths: number): string {
+  return Number.isInteger(tenths / 10) ? String(tenths / 10) : (tenths / 10).toFixed(1);
 }
 
-/** Where the pool's numbers come from, under the counts: measured, or declared loads only and why. */
+/** `n / unit` in whole tenths. */
+function tenthsOf(n: number, unit: number): number {
+  return Math.round((n / unit) * 10);
+}
+
+/** Room left, `n / unit` with one decimal at most, rounded down: never said larger than it is (3.95 cores is 3.9). */
+export function leftSaid(n: number, unit: number): string {
+  return said(Math.floor((n * 10) / unit));
+}
+
+/** A price, `n / unit` with one decimal at most, rounded up: never said smaller than it is. */
+export function needSaid(n: number, unit: number): string {
+  return said(Math.ceil((n * 10) / unit));
+}
+
+/**
+ * `values / unit` in whole tenths that add up to the tenths of their sum: each is rounded down, then the tenths short of
+ * the rounded sum go to the largest remainders, so a list of parts and its total never disagree on screen.
+ */
+function tenthsSumming(values: readonly number[], unit: number): number[] {
+  const exact = values.map((v) => (v / unit) * 10);
+  const down = exact.map(Math.floor);
+  const short = Math.round(exact.reduce((a, b) => a + b, 0)) - down.reduce((a, b) => a + b, 0);
+  const byRemainder = exact
+    .map((v, i) => ({ i, rest: v - Math.floor(v) }))
+    .sort((a, b) => b.rest - a.rest || a.i - b.i);
+  for (const { i } of byRemainder.slice(0, Math.max(0, short))) {
+    down[i] = (down[i] ?? 0) + 1;
+  }
+  return down;
+}
+
+/** Where the pool's numbers come from, under the counts: measured, or estimated from each command's load and why. */
 export const SOURCE: Record<ProcessesView["source"], string> = {
-  declared: "Declared loads only",
+  declared: "Estimated from each command's load",
   measured: "Measured on this Mac",
-  unsampled: "Mac's load unread: declared loads only",
+  unsampled: "Can't read the Mac's load: figures are estimates",
 };
 
-/** One axis of the pool as a meter draws it: its figures in `word`'s units, the filled share and the hover breakdown. */
+/** One line of a meter's breakdown: what it counts, and its figure in the meter's units. */
+export type PoolRow = { readonly label: string; readonly value: string };
+
+/** One axis of the pool as a meter draws it: its figures in `word`'s units, the filled share and the breakdown. */
 export type PoolMeter = {
   readonly inUse: string;
   readonly usable: string;
@@ -29,36 +63,48 @@ export type PoolMeter = {
   readonly value: number;
   /** Whether what runs exceeds what the Mac leaves usable. */
   readonly over: boolean;
-  /** What the Mac holds (measured when it can be), against what it has beside macOS's reserve, and the room left. */
-  readonly breakdown: string;
+  /** What is in use, part by part: the parts add up to `inUse`. */
+  readonly parts: readonly PoolRow[];
+  /** The Mac's total, then what is kept free for macOS (negative): the two add up to `usable`. */
+  readonly budget: readonly PoolRow[];
+  /** Why `inUse` can run ahead of the Mac's own reading, said when the Mac is measured. */
+  readonly note: string | null;
 };
 
 /**
- * What the Mac holds (measured when it can be, each process counted once), against what it has beside macOS's reserve,
- * and the room left for builds. `unit` is how many of the axis's own units (millicores, MiB) make one of `word`'s.
+ * What the Mac holds (measured when it can be, each process counted once), part by part, against what it has beside
+ * macOS's reserve, and the room left for builds. `unit` is how many of the axis's own units (millicores, MiB) make one
+ * of the meter's.
  */
-export function poolMeter(axis: Axis, unit: number, word: string): PoolMeter {
+export function poolMeter(axis: Axis, unit: number): PoolMeter {
   const usable = Math.max(0, axis.total - axis.reserve);
   const inUse = axis.sessions + axis.builds + axis.other;
-  const parts = [
-    `${tenths(axis.total, unit)} ${word} on this Mac`,
-    ...(axis.measured === null
-      ? []
-      : [`${tenths(axis.measured, unit)} measured in use (builds just started count in full)`]),
-    `${tenths(axis.reserve, unit)} kept for macOS`,
-    `${tenths(axis.other, unit)} the rest of the Mac: macOS, apps, work outside the queue`,
-    `${tenths(axis.sessions, unit)} held by working agents`,
-    `${tenths(axis.builds, unit)} the queue's builds`,
-    `${tenths(axis.left, unit)} left for builds`,
-  ];
+  const [sessions = 0, builds = 0, other = 0] = tenthsSumming(
+    [axis.sessions, axis.builds, axis.other],
+    unit,
+  );
+  const total = tenthsOf(axis.total, unit);
+  const usableTenths = tenthsOf(usable, unit);
   return {
-    breakdown: parts.join(" · "),
-    inUse: tenths(inUse, unit),
-    left: tenths(axis.left, unit),
+    budget: [
+      { label: "On this Mac", value: said(total) },
+      { label: "Kept free for macOS", value: `−${said(total - usableTenths)}` },
+    ],
+    inUse: said(sessions + builds + other),
+    left: leftSaid(axis.left, unit),
     max: Math.max(usable, inUse, 1),
+    note:
+      axis.measured === null
+        ? null
+        : "A build that just started counts in full until the Mac's reading catches up.",
     over: inUse > usable,
+    parts: [
+      { label: "Agents working", value: said(sessions) },
+      { label: "Builds from the queue", value: said(builds) },
+      { label: "Other apps and the system", value: said(other) },
+    ],
     share: usable <= 0 ? 1 : Math.min(1, inUse / usable),
-    usable: tenths(usable, unit),
+    usable: said(usableTenths),
     value: inUse,
   };
 }

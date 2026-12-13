@@ -484,6 +484,21 @@ describe("DataTable on a phone, and View's Sort", () => {
     ]);
   });
 
+  it("leaves out of Sort a column that does not sort", async () => {
+    vi.stubGlobal("innerWidth", 390);
+    renderTable({
+      columns: COLUMNS.map((c) => (c.id === "status" ? { ...c, enableSorting: false } : c)),
+    });
+    await userEvent.click(screen.getByRole("button", { name: "View" }));
+    expect((await screen.findAllByRole("menuitemradio")).map((r) => r.textContent)).toEqual([
+      "Default",
+      "Title ascending",
+      "Title descending",
+      "Progress ascending",
+      "Progress descending",
+    ]);
+  });
+
   it("shows a column's `foldLabel` before its value on the second line, said by the row when it is a function", () => {
     vi.stubGlobal("innerWidth", 390);
     renderTable({
@@ -496,6 +511,57 @@ describe("DataTable on a phone, and View's Sort", () => {
     expect(screen.getByRole("link", { name: "Fix the login" }).closest("td")?.textContent).toBe(
       "Fix the loginStatus: workinga done 40%",
     );
+  });
+});
+
+describe("DataTable's columns menu", () => {
+  /** The row's own column and one other: one column to hide at most. */
+  function renderTwo(defaultHidden: readonly string[] = []) {
+    render(
+      <DataTable
+        columns={COLUMNS.filter((c) => c.id === "title" || c.id === "status")}
+        defaultHidden={defaultHidden}
+        empty={EMPTY}
+        groups={[]}
+        label="Things"
+        name="things"
+        noun={(n) => (n === 1 ? "thing" : "things")}
+        onView={() => undefined}
+        rowId={(r) => r.id}
+        rows={ROWS}
+        searchLabel="/ search things"
+        view={VIEW}
+      />,
+    );
+  }
+
+  it("leaves the section out when it would offer one column besides the row's own", async () => {
+    vi.stubGlobal("innerWidth", 1024);
+    renderTwo();
+    await userEvent.click(screen.getByRole("button", { name: "View" }));
+    await screen.findAllByRole("menuitemradio");
+    expect(screen.queryByRole("menuitemcheckbox")).toBeNull();
+    expect(screen.queryByText("Columns")).toBeNull();
+  });
+
+  it("offers a lone column the reader cannot see, and keeps it while the menu is open", async () => {
+    vi.stubGlobal("innerWidth", 1024);
+    renderTwo(["status"]);
+    expect(headers()).toEqual(["Title"]);
+    await userEvent.click(screen.getByRole("button", { name: "View" }));
+    const status = await screen.findByRole("menuitemcheckbox", { name: "Status" });
+    expect(status.getAttribute("aria-checked")).toBe("false");
+    await userEvent.click(status);
+    expect(headers()).toEqual(["Title", "Status"]);
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "Status" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    // Shown again, it is no choice worth the section the next time the menu opens.
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: "View" }));
+    await screen.findAllByRole("menuitemradio");
+    expect(screen.queryByRole("menuitemcheckbox")).toBeNull();
   });
 });
 
@@ -623,10 +689,9 @@ describe("DataTable search buttons", () => {
   it("opens the bar and focuses the field from the magnifier, and closes, empties and lets go from Close search", async () => {
     render(<Searchable />);
     const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Search" });
-    const magnifier = bar()?.querySelector<HTMLElement>('button[aria-hidden="true"]');
-    if (!magnifier) {
-      throw new Error("the search has no magnifier");
-    }
+    // The keyboard's way in as much as the pointer's: a folded field is not drawn, so the magnifier is a tab stop.
+    const magnifier = within(bar() as HTMLElement).getByRole("button", { name: "Search" });
+    expect(magnifier.tabIndex).toBe(0);
     expect(bar()?.dataset["search"]).toBe("closed");
     fireEvent.click(magnifier);
     expect(bar()?.dataset["search"]).toBe("open");
@@ -653,6 +718,17 @@ describe("DataTable search buttons", () => {
     fireEvent.change(field, { target: { value: "" } });
     fireEvent.blur(field);
     expect(bar()?.dataset["search"]).toBe("closed");
+  });
+
+  it("folds an empty search on Escape and hands the focus back to the magnifier", () => {
+    render(<Searchable />);
+    const magnifier = within(bar() as HTMLElement).getByRole("button", { name: "Search" });
+    fireEvent.click(magnifier);
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Search" });
+    expect(document.activeElement).toBe(field);
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(bar()?.dataset["search"]).toBe("closed");
+    expect(document.activeElement).toBe(magnifier);
   });
 });
 

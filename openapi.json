@@ -18607,6 +18607,68 @@
           "in_progress"
         ]
       },
+      "Held": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Its price is more than the pool has left on `axis` (millicores or MiB) while something of the queue runs: it\nstarts when enough ends.",
+            "required": [
+              "id",
+              "axis",
+              "needs",
+              "left",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "axis": {
+                "type": "string",
+                "description": "The pool axis the head of the queue is short on.",
+                "enum": [
+                  "cpu",
+                  "ram"
+                ]
+              },
+              "needs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "left": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "room"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Whether its session belongs to its workspace could not be read this pass: it waits, and every entry behind it.",
+            "required": [
+              "id",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "unread"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Why the first tracked entry still waiting does not start, as the pass decides it: nothing tracked behind it starts\neither (the tracked queue is FIFO)."
+      },
       "HelloType": {
         "type": "string",
         "description": "The `type` of an overlordd frame that opens a stream.",
@@ -23758,10 +23820,15 @@
             ],
             "description": "A session's head ticket in a process's workspace.",
             "required": [
+              "slug",
               "id",
               "title"
             ],
             "properties": {
+              "slug": {
+                "type": "string",
+                "description": "The ticket's key: what the Tasks page opens it by."
+              },
               "id": {
                 "type": [
                   "string",
@@ -23839,6 +23906,7 @@
           "cpu",
           "ram",
           "entries",
+          "held",
           "source"
         ],
         "properties": {
@@ -23860,6 +23928,17 @@
             "items": {
               "$ref": "#/components/schemas/ProcessEntry"
             }
+          },
+          "held": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Held",
+                "description": "Why the head of the queue waits, by the pass's own check; none when nothing tracked waits or the next pass\nstarts it."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "source": {
             "type": "string",

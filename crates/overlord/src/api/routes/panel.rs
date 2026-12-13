@@ -353,6 +353,7 @@ fn held_ticket(
         .into_iter()
         .next()
         .map(|t| schema::ProcessEntryTicket {
+            slug: t.slug,
             id: t.id,
             title: t.title,
         })
@@ -1525,6 +1526,7 @@ pub(crate) fn processes_view(
         cpu: view.cpu,
         ram: view.ram,
         entries,
+        held: view.held,
         source: view.source,
     })
 }
