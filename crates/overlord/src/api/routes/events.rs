@@ -10,7 +10,7 @@ use crate::api::auth::sessions::live_session;
 use crate::api::events::{Alive, EventsOptions, events_from, open_events};
 use crate::api::session_tree::live_branch;
 use crate::api::transcript::{
-    EntryCursor, Transcript, decode_cursor, read_transcript_file, transcript_of,
+    EntryCursor, Transcript, decode_cursor, read_transcript_file, transcript_before, transcript_of,
 };
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -210,6 +210,26 @@ async fn session_transcript(
         }
         None => None,
     };
+    let before = match before.as_deref() {
+        Some(text) => Some(
+            decode_cursor(text)
+                .filter(|c| c.held == 0)
+                .ok_or_else(|| refused_at(TRANSCRIPT_BEFORE, Some("before")))?,
+        ),
+        None => None,
+    };
+    if let Some(before) = before {
+        if after.is_some() {
+            return Err(refused_at(TRANSCRIPT_BOTH, None));
+        }
+        let (_, session, internal) =
+            transcript_source(&call.deps, &name, project.as_deref()).await?;
+        let page =
+            tokio::task::spawn_blocking(move || transcript_before(&session, &before, internal))
+                .await
+                .map_err(Error::internal)?;
+        return ok(page);
+    }
     ok(read_transcript(&call.deps, &name, project.as_deref(), after.as_ref()).await?)
 }
 

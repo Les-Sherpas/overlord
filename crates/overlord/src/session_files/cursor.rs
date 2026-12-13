@@ -313,7 +313,9 @@ mod tests {
     use serde_json::json;
     use tempfile::TempDir;
 
-    use super::{FIRST_WINDOW, MAX_READ, ReadResult, len64, read_session};
+    use super::{
+        Cursor, FIRST_WINDOW, MAX_READ, ReadResult, len64, read_session, read_session_before,
+    };
 
     fn line(id: &str, role: &str, text: &str) -> String {
         json!({
@@ -445,6 +447,97 @@ mod tests {
         .unwrap();
         let read = read_session(&session, None).unwrap();
         assert_eq!(ids_lines(&read), [("z".to_owned(), 3)]);
+    }
+
+    #[test]
+    fn pages_back_from_the_tail_window_to_the_first_line_each_page_ending_where_the_later_one_starts()
+     {
+        let (_dir, session) = setup();
+        let window = usize::try_from(FIRST_WINDOW).unwrap();
+        let filler = line("f0", "user", &"x".repeat(1000));
+        let count = (window * 5 / 2).div_ceil(filler.len());
+        let lines: Vec<String> = (0..count)
+            .map(|i| line(&format!("f{i}"), "user", &"x".repeat(1000)))
+            .collect();
+        std::fs::write(&session, format!("{}\n", lines.join("\n"))).unwrap();
+        let mut page = read_session(&session, None).unwrap();
+        let mut pages = 1;
+        let mut read = ids_lines(&page);
+        while page.start.offset > 0 {
+            let earlier = read_session_before(&session, &page.start).unwrap();
+            assert_eq!(earlier.reset, None);
+            assert_eq!(
+                (earlier.next.offset, earlier.next.line),
+                (page.start.offset, page.start.line)
+            );
+            read.splice(0..0, ids_lines(&earlier));
+            page = earlier;
+            pages += 1;
+        }
+        let every: Vec<(String, u64)> = (0..count)
+            .map(|i| (format!("f{i}"), len64(i + 1)))
+            .collect();
+        assert_eq!(read, every);
+        assert_eq!(pages, 3);
+    }
+
+    #[test]
+    fn a_page_ending_at_a_line_longer_than_the_window_is_that_line_alone() {
+        let (_dir, session) = setup();
+        let window = usize::try_from(FIRST_WINDOW).unwrap();
+        std::fs::write(
+            &session,
+            format!(
+                "{}\n{}\n{}\n",
+                line("a", "user", "one"),
+                line("b", "assistant", &"x".repeat(2 * window)),
+                line("z", "user", "last")
+            ),
+        )
+        .unwrap();
+        let tail = read_session(&session, None).unwrap();
+        assert_eq!(ids_lines(&tail), [("z".to_owned(), 3)]);
+        let long = read_session_before(&session, &tail.start).unwrap();
+        assert_eq!(ids_lines(&long), [("b".to_owned(), 2)]);
+        let first = read_session_before(&session, &long.start).unwrap();
+        assert_eq!(ids_lines(&first), [("a".to_owned(), 1)]);
+        assert_eq!(first.start.offset, 0);
+    }
+
+    #[test]
+    fn a_page_cannot_end_inside_a_line_or_past_the_end_and_says_why() {
+        let (_dir, session) = setup();
+        let a = line("a", "user", "one");
+        std::fs::write(&session, format!("{a}\n{}\n", line("b", "user", "two"))).unwrap();
+        let inside = Cursor {
+            offset: 3,
+            line: 0,
+            entry: None,
+        };
+        let read = read_session_before(&session, &inside).unwrap();
+        assert_eq!(ids(&read), Vec::<String>::new());
+        assert_eq!(read.reset.as_deref(), Some("byte 3 does not start a line"));
+        let past = Cursor {
+            offset: 10_000,
+            line: 5,
+            entry: None,
+        };
+        let read = read_session_before(&session, &past).unwrap();
+        assert_eq!(ids(&read), Vec::<String>::new());
+        assert!(
+            read.reset
+                .unwrap()
+                .starts_with("file shrank below the cursor")
+        );
+        let after_a = Cursor {
+            offset: len64(a.len() + 1),
+            line: 1,
+            entry: None,
+        };
+        assert_eq!(
+            ids_lines(&read_session_before(&session, &after_a).unwrap()),
+            [("a".to_owned(), 1)]
+        );
     }
 
     #[test]

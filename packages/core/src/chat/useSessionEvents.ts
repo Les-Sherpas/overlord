@@ -82,8 +82,14 @@ function reduce(state: Session, action: Action): Session {
         };
       }
       return {
-        chat: initial(action.entries),
-        outbox: carry(state.outbox, unseen(state.chat, action.entries)),
+        chat: initial(read.entries),
+        outbox,
+        page: {
+          above: read.above,
+          before: read.before,
+          dropped: action.dropped,
+          lines: read.lines,
+        },
       };
     }
     case "earlier":

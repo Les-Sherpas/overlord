@@ -1010,6 +1010,13 @@ fn walk_up(
     (path, None)
 }
 
+/// `read` with only the lines of `path` (and the lines without an id, the header among them).
+fn keep_on(mut read: ReadResult, path: &HashSet<String>) -> ReadResult {
+    read.entries
+        .retain(|line| line.id.as_deref().is_none_or(|id| path.contains(id)) || is_header(line));
+    read
+}
+
 /// `read` without the lines of branches the conversation left: a rewind keeps them in the file, the conversation does
 /// not show them. A leaf before the tail window reads the whole file to find its branch. With the branch's first entry
 /// above the lines read, where the page above them picks it up.

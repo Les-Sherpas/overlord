@@ -144,6 +144,35 @@ type TranscriptProps = {
   readonly loadEarlier: () => void;
 };
 
+/**
+ * The top of a log that does not hold the whole conversation: the way to the page above, and why the log was read again
+ * when the session file was rewritten under it.
+ */
+function Earlier({ history, load }: { readonly history: History; readonly load: () => void }) {
+  return (
+    <div className="flex flex-col items-center gap-2 text-center text-muted-foreground text-sm">
+      {history.dropped === null ? null : (
+        <p>
+          The session file changed, so the conversation was read again from its latest messages.
+        </p>
+      )}
+      {history.more ? (
+        <Button
+          disabled={history.loading}
+          onClick={load}
+          size="sm"
+          title={`${history.above} lines of the session above`}
+          variant="outline"
+        >
+          <ArrowUpIcon aria-hidden="true" data-icon="inline-start" />
+          {history.loading ? "Loading earlier messages…" : "Load earlier messages"}
+        </Button>
+      ) : null}
+      {history.error === null ? null : <p>Earlier messages didn't load: {history.error}</p>}
+    </div>
+  );
+}
+
 /** What every row of the log reads: which rows are open, and how its IRC lines name their two ends. */
 function RowContexts({
   children,

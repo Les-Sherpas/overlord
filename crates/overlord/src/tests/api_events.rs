@@ -1656,6 +1656,123 @@ async fn an_rpc_sessions_transcript_reads_from_its_live_session() {
     );
 }
 
+/// A conversation longer than three first windows: the root `u0`, an answer `x1` the agent left (written first), then
+/// the kept branch `m1` … `mN` from `u0`, each line about 2 KB.
+fn long_forked_session(f: &Fixture) -> (String, usize) {
+    let pad = "x".repeat(2_000);
+    let message = |id: &str, parent: Option<&str>| {
+        line(&json!({
+            "id": id, "parentId": parent, "type": "message",
+            "message": { "content": format!("{id} {pad}"), "role": "user", "timestamp": 1 },
+        }))
+    };
+    let count = usize::try_from(3 * crate::session_files::cursor::FIRST_WINDOW).unwrap() / 2_000;
+    let mut text = message("u0", None) + &message("x1", Some("u0"));
+    for i in 1..=count {
+        let parent = if i == 1 {
+            "u0".to_owned()
+        } else {
+            format!("m{}", i - 1)
+        };
+        text += &message(&format!("m{i}"), Some(&parent));
+    }
+    let file = f.world.root().join("long.jsonl");
+    fs::write(&file, text).unwrap();
+    (file.to_str().unwrap().to_owned(), count)
+}
+
+fn drawn_ids(transcript: &Value) -> Vec<String> {
+    drawn_texts(transcript)
+        .iter()
+        .map(|t| t.split(' ').next().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_long_transcript_reads_its_latest_page_then_each_page_above_to_its_first_message_on_its_branch()
+ {
+    let f = Fixture::new();
+    let (file, count) = long_forked_session(&f);
+    f.rpc
+        .0
+        .lock()
+        .unwrap()
+        .children
+        .insert("Ann".into(), Some(running(&file)));
+    let api = app(f.deps());
+    let latest = get(&api, "/api/sessions/Ann/transcript").await;
+    assert_eq!(latest.status, StatusCode::OK, "{}", latest.text);
+    let latest = latest.json();
+    let lines = u64::try_from(count + 2).unwrap();
+    assert_eq!(latest["lines"], json!(lines));
+    assert!(latest["above"].as_u64().unwrap() > 0);
+    let mut drawn = drawn_ids(&latest);
+    assert_eq!(drawn.last().unwrap(), &format!("m{count}"));
+    let mut page = latest;
+    let mut pages = 1;
+    while let Some(before) = page["before"].as_str() {
+        let above = get(
+            &api,
+            &format!("/api/sessions/Ann/transcript?before={before}"),
+        )
+        .await;
+        assert_eq!(above.status, StatusCode::OK, "{}", above.text);
+        page = above.json();
+        assert_eq!(page["reset"], json!(null));
+        drawn.splice(0..0, drawn_ids(&page));
+        pages += 1;
+    }
+    assert_eq!(page["above"], json!(0));
+    assert!(pages >= 3, "{pages} pages");
+    let kept: Vec<String> = std::iter::once("u0".to_owned())
+        .chain((1..=count).map(|i| format!("m{i}")))
+        .collect();
+    assert_eq!(drawn, kept);
+    // What came since the latest read continues it, with no page above.
+    let next = get(&api, "/api/sessions/Ann/transcript").await.json()["next"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let since = get(&api, &format!("/api/sessions/Ann/transcript?after={next}"))
+        .await
+        .json();
+    assert_eq!(since["entries"], json!([]));
+    assert_eq!(since["before"], json!(null));
+    assert_eq!(since["lines"], json!(lines));
+}
+
+#[tokio::test]
+async fn a_transcript_read_refuses_a_before_it_did_not_hand_out_or_given_with_after() {
+    let f = Fixture::new();
+    let file = cid_session(&f);
+    f.rpc
+        .0
+        .lock()
+        .unwrap()
+        .children
+        .insert("Ann".into(), Some(running(&file)));
+    let api = app(f.deps());
+    let junk = get(&api, "/api/sessions/Ann/transcript?before=junk").await;
+    assert_eq!(junk.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        junk.error(),
+        "✖ before is not a cursor this API handed out\n  → at before"
+    );
+    let both = get(
+        &api,
+        "/api/sessions/Ann/transcript?before=10:1:1&after=10:1:1",
+    )
+    .await;
+    assert_eq!(both.status, StatusCode::BAD_REQUEST);
+    assert_eq!(both.error(), "✖ before and after cannot be given together");
+    // A `before` inside a line the file now holds no longer fits: nothing is read, and the answer says why.
+    let inside = get(&api, "/api/sessions/Ann/transcript?before=3:0:")
+        .await
+        .json();
+    assert_eq!(inside["entries"], json!([]));
+    assert_eq!(inside["reset"], json!("byte 3 does not start a line"));
+}
+
 #[tokio::test]
 async fn a_stopped_sessions_transcript_reads_from_its_recorded_session() {
     let f = Fixture::new();

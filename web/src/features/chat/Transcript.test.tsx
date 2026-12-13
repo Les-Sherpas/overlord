@@ -197,6 +197,83 @@ function Details() {
   );
 }
 
+describe("a log that holds only the latest part of the conversation", () => {
+  it("offers the page above, and reads it when asked", async () => {
+    const loadEarlier = vi.fn();
+    await renderTranscript(
+      ENTRIES,
+      { ...HELD_WHOLE, above: 900, lines: 1_000, more: true },
+      loadEarlier,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    expect(loadEarlier).toHaveBeenCalledOnce();
+  });
+
+  it("is no empty conversation while a page above it may hold messages", async () => {
+    await renderTranscript([], { ...HELD_WHOLE, above: 900, lines: 1_000, more: true });
+    expect(screen.queryByText("No messages yet")).toBeNull();
+    expect(screen.getByRole("button", { name: "Load earlier messages" })).toBeTruthy();
+  });
+
+  it("says it was read again when the session file changed under it, and why the page above did not load", async () => {
+    await renderTranscript(ENTRIES, {
+      ...HELD_WHOLE,
+      dropped: "entry e2 is no longer before byte 20",
+      error: "overlordd is down",
+      more: true,
+    });
+    expect(
+      screen.getByText(
+        "The session file changed, so the conversation was read again from its latest messages.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Earlier messages didn't load: overlordd is down")).toBeTruthy();
+  });
+
+  it("says it was read again when the session file changed, even with nothing left to ask for", async () => {
+    await renderTranscript(ENTRIES, {
+      ...HELD_WHOLE,
+      dropped: "the file shrank below the cursor (2 < 20)",
+    });
+    expect(screen.getByText(/The session file changed/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load earlier messages" })).toBeNull();
+  });
+
+  it("draws nothing above a conversation it holds whole", async () => {
+    await renderTranscript();
+    expect(screen.queryByRole("button", { name: "Load earlier messages" })).toBeNull();
+  });
+
+  it("keeps the row the reader was looking at where it was when a page lands above", async () => {
+    // The page above is 300 px of rows: every row moves down by that much, and the log takes it out of its scroll.
+    landing = 0;
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      const key = (this as HTMLElement).dataset["navKey"];
+      return new DOMRect(0, key === undefined ? 0 : 100 + landing, 0, key === undefined ? 0 : 40);
+    });
+    const root = createRootRoute();
+    const page = createRoute({ component: Landing, getParentRoute: () => root, path: "/" });
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <RouterProvider
+          router={createRouter({
+            history: createMemoryHistory({ initialEntries: ["/"] }),
+            routeTree: root.addChildren([page]),
+          })}
+        />
+      </QueryClientProvider>,
+    );
+    const log = await screen.findByRole("log");
+    await userEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    expect(log.scrollTop).toBe(300);
+    rect.mockRestore();
+  });
+});
+
 describe("a session's IRC lines", () => {
   it("name both ends by session, and a recipient's pid by the session that holds it, never `me` or a number", async () => {
     const log = await renderTranscript([

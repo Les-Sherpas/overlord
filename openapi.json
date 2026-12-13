@@ -3324,10 +3324,10 @@
         "tags": [
           "reads"
         ],
-        "summary": "The session's transcript after `after` ([`transcript_source`]).",
+        "summary": "The session's transcript after `after`, or the page above `before` ([`transcript_source`]).",
         "responses": {
           "200": {
-            "description": "The session's transcript after the given cursor",
+            "description": "The session's transcript after the given cursor, its latest page without one, or the page above `before`",
             "content": {
               "application/json": {
                 "schema": {
@@ -3387,6 +3387,14 @@
           },
           {
             "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
             "in": "query",
             "required": false,
             "schema": {
@@ -30245,7 +30253,10 @@
         "required": [
           "entries",
           "next",
+          "before",
           "reset",
+          "above",
+          "lines",
           "session"
         ],
         "properties": {
@@ -30259,12 +30270,29 @@
             "type": "string",
             "description": "Pass back as `after` to read only what came since."
           },
+          "before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass back as `before` to read the page above this one; `None` when this page starts at the top of the session\nfile, and on a read that continues an `after`."
+          },
           "reset": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Why the given `after` was dropped (the file was rewritten under it); `None` when it was used as is."
+            "description": "Why the given `after` or `before` was dropped (the file was rewritten under it); `None` when it was used as is."
+          },
+          "above": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Lines of the session file above this read's first line."
+          },
+          "lines": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Lines of the session file up to `next`: the whole file's, for a read that reached its end."
           },
           "session": {
             "type": "string"

@@ -147,6 +147,177 @@ describe("useSessionEvents", () => {
     expect(result.current.loaded).toBe(true);
   });
 
+  it("joins again after a reset by reading only what came after the last entry it holds, keeping what it drew", async () => {
+    const calls = serve({
+      "GET /api/sessions/:id/transcript": ({ query }) =>
+        query["after"] === undefined
+          ? { ...PAGE, entries: [said(1), said(2)], lines: 2, next: "20:2:e2" }
+          : { ...PAGE, entries: [said(4)], lines: 4, next: "40:4:e4" },
+    });
+    const { result } = renderHook(() => useSessionEvents("Ann", "workspace"));
+    await waitFor(() => expect(streams.all).toHaveLength(1));
+    expect(streams.all[0]?.url).toContain("after=20%3A2%3Ae2");
+    // The stream's catch-up read sends one more persisted entry: the next read starts after it.
+    act(() => streams.all[0]?.emit("entry", JSON.stringify(said(3)), "30:3:e3"));
+    act(() =>
+      streams.all[0]?.emit("overlord", JSON.stringify({ reason: "lagged", type: "reset" })),
+    );
+    await waitFor(() => expect(streams.all).toHaveLength(2), { timeout: 3_000 });
+    expect(calls.map((c) => c.query["after"])).toEqual([undefined, "30:3:e3"]);
+    expect(texts(result.current.state.entries)).toEqual([
+      "message 1",
+      "message 2",
+      "message 3",
+      "message 4",
+    ]);
+    expect(streams.all[1]?.url).toContain("after=40%3A4%3Ae4");
+    expect(result.current.history.lines).toBe(4);
+    expect(result.current.history.dropped).toBeNull();
+  });
+
+  it("does not draw twice an entry the read repeats from the stream, and keeps the turn running", async () => {
+    serve({
+      "GET /api/sessions/:id/transcript": ({ query }) =>
+        query["after"] === undefined
+          ? { ...PAGE, entries: [said(1)], next: "10:1:e1" }
+          : { ...PAGE, entries: [said(2), said(2)], next: "20:2:e2" },
+    });
+    const { result } = renderHook(() => useSessionEvents("Ann", "workspace"));
+    await waitFor(() => expect(streams.all).toHaveLength(1));
+    act(() => streams.all[0]?.emit("entry", JSON.stringify(said(2)), "20:2:e2"));
+    act(() => streams.all[0]?.emit("agent", JSON.stringify({ type: "agent_start" })));
+    act(() =>
+      streams.all[0]?.emit("overlord", JSON.stringify({ reason: "lagged", type: "reset" })),
+    );
+    await waitFor(() => expect(streams.all).toHaveLength(2), { timeout: 3_000 });
+    expect(texts(result.current.state.entries)).toEqual(["message 1", "message 2"]);
+    expect(result.current.state.busy).toBe(true);
+  });
+
+  it("joins again after a stream that closed for good without dropping what it drew", async () => {
+    serve({
+      "GET /api/sessions/:id/transcript": ({ query }) =>
+        query["after"] === undefined
+          ? { ...PAGE, entries: [said(1)], next: "10:1:e1" }
+          : { ...PAGE, entries: [said(2)], next: "20:2:e2" },
+    });
+    const { result } = renderHook(() => useSessionEvents("Ann", "workspace", true));
+    await waitFor(() => expect(streams.all).toHaveLength(1));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    act(() => streams.all[0]?.fail(true));
+    await act(() => vi.advanceTimersByTimeAsync(3_100));
+    await vi.waitFor(() => expect(streams.all).toHaveLength(2));
+    expect(texts(result.current.state.entries)).toEqual(["message 1", "message 2"]);
+  });
+
+  it("reads the latest page again when the session file was rewritten under its cursor, and says why", async () => {
+    serve({
+      "GET /api/sessions/:id/transcript": ({ query }) =>
+        query["after"] === undefined
+          ? { ...PAGE, entries: [said(1), said(2)], next: "20:2:e2" }
+          : {
+              ...PAGE,
+              above: 40,
+              before: "900:40:e8",
+              entries: [said(9)],
+              lines: 41,
+              next: "990:41:e9",
+              reset: "entry e2 is no longer before byte 20",
+            },
+    });
+    const { result } = renderHook(() => useSessionEvents("Ann", "workspace"));
+    await waitFor(() => expect(streams.all).toHaveLength(1));
+    act(() =>
+      streams.all[0]?.emit("overlord", JSON.stringify({ reason: "lagged", type: "reset" })),
+    );
+    await waitFor(() => expect(texts(result.current.state.entries)).toEqual(["message 9"]), {
+      timeout: 3_000,
+    });
+    expect(result.current.history).toMatchObject({
+      above: 40,
+      dropped: "entry e2 is no longer before byte 20",
+      lines: 41,
+      more: true,
+    });
+  });
+
+  it("draws the page above first on load earlier, page after page, until the file's start", async () => {
+    const calls = serve({
+      "GET /api/sessions/:id/transcript": ({ query }) => {
+        switch (query["before"]) {
+          case undefined:
+            return { ...PAGE, above: 20, before: "200:20:e2", entries: [said(3)], lines: 30 };
+          case "200:20:e2":
+            return { ...PAGE, above: 10, before: "100:10:e1", entries: [said(2)], lines: 20 };
+          default:
+            return { ...PAGE, entries: [said(1)], lines: 10 };
+        }
+      },
+    });
+    const { result } = renderHook(() => useSessionEvents("Ann", "workspace"));
+    await waitFor(() => expect(result.current.state.entries).toHaveLength(1));
+    expect(result.current.history).toMatchObject({ above: 20, lines: 30, more: true });
+    act(() => result.current.loadEarlier());
+    expect(result.current.history.loading).toBe(true);
+    await waitFor(() => expect(result.current.state.entries).toHaveLength(2));
+    act(() => result.current.loadEarlier());
+    await waitFor(() => expect(result.current.state.entries).toHaveLength(3));
+    expect(texts(result.current.state.entries)).toEqual(["message 1", "message 2", "message 3"]);
+    // The file's total stays the latest read's: a page above says only where it starts.
+    expect(result.current.history).toMatchObject({
+      above: 0,
+      lines: 30,
+      loading: false,
+      more: false,
+    });
+    expect(calls.map((c) => c.query["before"])).toEqual([undefined, "200:20:e2", "100:10:e1"]);
+    act(() => result.current.loadEarlier());
+    expect(calls).toHaveLength(3);
+  });
+
+  it("says why the page above did not load, and keeps the conversation", async () => {
+    serve({
+      "GET /api/sessions/:id/transcript": ({ query }) =>
+        query["before"] === undefined
+          ? { ...PAGE, above: 5, before: "50:5:e1", entries: [said(2)], lines: 6 }
+          : Response.json({ error: "overlordd is down" }, { status: 500 }),
+    });
+    const { result } = renderHook(() => useSessionEvents("Ann", "workspace"));
+    await waitFor(() => expect(result.current.state.entries).toHaveLength(1));
+    act(() => result.current.loadEarlier());
+    await waitFor(() => expect(result.current.history.error).toBe("overlordd is down"));
+    expect(result.current.history).toMatchObject({ loading: false, more: true });
+    expect(texts(result.current.state.entries)).toEqual(["message 2"]);
+  });
+
+  it("reads the latest page again when the page above no longer fits the rewritten file", async () => {
+    let rewritten = false;
+    const calls = serve({
+      "GET /api/sessions/:id/transcript": ({ query }) => {
+        if (query["before"] !== undefined) {
+          rewritten = true;
+          return { ...PAGE, reset: "byte 50 does not start a line" };
+        }
+        return rewritten
+          ? { ...PAGE, entries: [said(7)], next: "70:1:e7" }
+          : { ...PAGE, above: 5, before: "50:5:e1", entries: [said(2)], lines: 6 };
+      },
+    });
+    const { result } = renderHook(() => useSessionEvents("Ann", "workspace"));
+    await waitFor(() => expect(result.current.state.entries).toHaveLength(1));
+    act(() => result.current.loadEarlier());
+    await waitFor(() => expect(texts(result.current.state.entries)).toEqual(["message 7"]));
+    expect(calls.map((c) => c.query["after"] ?? c.query["before"] ?? "latest")).toEqual([
+      "latest",
+      "50:5:e1",
+      "latest",
+    ]);
+    expect(result.current.history).toMatchObject({
+      dropped: "byte 50 does not start a line",
+      more: false,
+    });
+  });
+
   it("waits longer before each join that a reset ends at once, so a stream that keeps resetting is not reread in a loop", async () => {
     renderHook(() => useSessionEvents("Ann", "workspace"));
     await waitFor(() => expect(streams.all).toHaveLength(1));
