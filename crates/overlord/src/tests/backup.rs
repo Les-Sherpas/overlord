@@ -964,6 +964,9 @@ fn a_target_with_no_workspace_named_is_a_problem_naming_the_setting() {
     assert_eq!(problem.cause, BackupScheduleCause::WorkspaceUnset);
     assert!(
         problem.why.contains("backup.workspace is unset")
+            && problem
+                .why
+                .contains("overlord config set --id backup.workspace"),
         "{}",
         problem.why
     );
