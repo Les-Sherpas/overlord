@@ -266,9 +266,11 @@ describe("the signed-in shell", () => {
     renderShell("/test/workspace");
     expect(await screen.findByText("the page")).toBeTruthy();
     expect(screen.queryByRole("contentinfo")).toBeNull();
-    const trigger = screen.getAllByRole("button", { name: "Toggle sidebar" })[0];
-    if (trigger === undefined) throw new Error("no sidebar trigger");
-    await user.click(trigger);
+    await user.click(
+      within(screen.getByRole("navigation", { name: "Sections" })).getByRole("button", {
+        name: "More",
+      }),
+    );
     const sheet = await screen.findByRole("dialog");
     expect(
       await within(sheet).findByRole("button", { name: /^overlord: Connected\. Actions$/u }),
@@ -541,9 +543,11 @@ describe("the signed-in shell", () => {
     const user = userEvent.setup();
     renderShell("/test/workspace");
     expect(await screen.findByText("the page")).toBeTruthy();
-    const trigger = screen.getAllByRole("button", { name: "Toggle sidebar" })[0];
-    if (trigger === undefined) throw new Error("no sidebar trigger");
-    await user.click(trigger);
+    await user.click(
+      within(screen.getByRole("navigation", { name: "Sections" })).getByRole("button", {
+        name: "More",
+      }),
+    );
     const sheet = await screen.findByRole("dialog");
     await user.click(within(sheet).getByRole("link", { name: /^Tasks/u }));
     expect(screen.queryByRole("dialog")).toBeNull();
