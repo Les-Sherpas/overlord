@@ -1,6 +1,7 @@
 /**
  * Settings → Roles: the roles in a list beside the role picked, its tabs Prompt (the parts its sessions read, in
- * reading order, each opening in place), Access (the MCP servers and skills they start with), Model and Final prompt
+ * reading order, each opening in place), Access (what they are allowed and not, name by name: servers, skills, verbs),
+ * Model and Final prompt
  * (the text a session of the role reads of Overlord's prompt, each piece labelled). The section's
  * settings rows are drawn in their role's tab; a search that opens one picks its role and tab first. A part's override
  * the parser refuses belongs to no one role: it is drawn above the roles until it is fixed or reverted.
@@ -32,10 +33,10 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RoleFinalPrompt } from "@/features/prompts/RoleFinalPrompt";
 import { Callout } from "../Callout";
-import { RoleAccessSummary } from "../RoleAccessSummary";
 import { PART_HEADING, ROW_LIST } from "../Row";
 import { PartList } from "../SectionPane";
 import { PartEditor, type Readers } from "./PartEditor";
+import { RoleAccess } from "./RoleAccess";
 
 /** A row a search opens: its id, and a count that tells two openings of the same row apart. */
 export type Reveal = { readonly row: string; readonly n: number };
@@ -421,9 +422,8 @@ export function RolesPane({
                 roles={all}
               />
             </TabsContent>
-            <TabsContent className="flex flex-col gap-4 pt-3" value="access">
-              <RoleAccessSummary project={project} rows={rows.access.map((s) => s.row)} />
-              <PartList project={project} quietAsk={false} shown={rows.access} />
+            <TabsContent className="pt-3" value="access">
+              <RoleAccess onSection={onSection} project={project} role={role} rows={rows.access} />
             </TabsContent>
             <TabsContent className="pt-3" value="model">
               <RoleModel

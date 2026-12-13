@@ -1234,7 +1234,7 @@ async fn role_access_lists_the_installed_names_and_says_which_running_session_aw
     std::fs::create_dir_all(&agent).unwrap();
     std::fs::write(
         agent.join("mcp.json"),
-        r#"{"mcpServers":{"exa":{"command":"x"},"slack":{"url":"https://s.example/mcp"}}}"#,
+        r#"{"mcpServers":{"exa":{"command":"x"},"slack":{"url":"https://s.example/mcp","enabled":false}}}"#,
     )
     .unwrap();
     let lead = overlay_for(&a.f.open_db(), &a.env, KEY, Profile::Lead).unwrap();
@@ -1244,6 +1244,39 @@ async fn role_access_lists_the_installed_names_and_says_which_running_session_aw
 
     let read = a.role_access().await;
     assert_eq!(read["servers"], json!(["exa", "slack"]));
+    assert_eq!(read["serversOff"], json!(["slack"]), "off in mcp.json");
+    let verbs = read["verbs"].as_array().unwrap();
+    assert_eq!(
+        verbs
+            .iter()
+            .map(|v| v["role"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        Profile::ALL.map(Profile::name),
+        "one entry per role"
+    );
+    let verbs_of = |role: &str| -> Vec<&str> {
+        verbs.iter().find(|v| v["role"] == role).unwrap()["verbs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["name"].as_str().unwrap())
+            .collect()
+    };
+    assert!(verbs_of("worker").contains(&"merge_order"));
+    assert!(verbs_of("worker").contains(&"subject_note"));
+    assert!(
+        !verbs_of("reviewer").contains(&"merge_order"),
+        "a reviewer never orders"
+    );
+    assert!(!verbs_of("documentalist").contains(&"merge_order"));
+    assert!(verbs_of("orchestrator").contains(&"merge_plan"));
+    let summary = &verbs[1]["verbs"][0]["summary"];
+    assert!(
+        summary
+            .as_str()
+            .is_some_and(|s| !s.is_empty() && !s.contains('\n')),
+        "one line: {summary}"
+    );
     assert_eq!(
         read["sessions"],
         json!([

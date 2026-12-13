@@ -220,6 +220,21 @@ async fn a_skill_turned_off_stays_listed_off_until_turned_on() {
         "listed off, with what the catalog says of it"
     );
     assert_eq!(skill_named(&listed, "from-pack")["enabled"], true);
+    let access = get(
+        &app,
+        &format!(
+            "/api/role-access?project={}",
+            api_support::KEY.replace('/', "%2F")
+        ),
+    )
+    .await
+    .json();
+    assert_eq!(
+        access["skills"],
+        json!(["from-pack", "lint-fix", "npx-only"]),
+        "a role may still name it"
+    );
+    assert_eq!(access["skillsOff"], json!(["npx-only"]));
 
     let unknown = post(
         &app,

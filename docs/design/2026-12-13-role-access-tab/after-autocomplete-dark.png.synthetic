@@ -1,0 +1,1 @@
+Captured from Storybook (web/src/features/settings/SettingsPage.stories.tsx, story Roles), served by the fake overlordd with the invented roles, sessions (Ann, Bob, Cy), servers, skills and verbs of packages/api/src/testing/roles.ts, the ROLE_ACCESS fixture of that story file and packages/core/src/settings/story-fixture.ts. No real session, host, person or workspace.

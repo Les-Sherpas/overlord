@@ -1,7 +1,8 @@
-//! What the Role access page reads besides its rows (`GET /role-access`): the names a role may list (the servers of
-//! `mcp.json`, the skills omp lists), read without a server's login
-//! probe, so the page never waits on one, and each running session of the workspace with whether it runs the access its role has saved now. A session
-//! reads its access at its start ([`crate::session_access`]): a running one keeps what it started with until then.
+//! What a role's Access tab reads besides its rows (`GET /role-access`): the names a role may list (the servers of
+//! `mcp.json`, the skills omp lists) with the ones turned off for every role, read without a server's login probe, so
+//! the tab never waits on one; each role's overlord verbs, which the role fixes; and each running session of the
+//! workspace with whether it runs the access its role has saved now. A session reads its access at its start
+//! ([`crate::session_access`]): a running one keeps what it started with until then.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,24 +16,44 @@ use crate::api::extract::Query;
 use crate::api::gate::read;
 use crate::api::schema::{self, Project};
 use crate::api::{ApiError, Call, Reply, Shared, ok};
+use crate::cli::tools::{for_role, tools};
 use crate::mcp_servers::entries;
 use crate::profile::Profile;
 use crate::session_access::{access_profile, runs_saved_access, saved_overlay_text};
 use crate::store::sessions::{ListOptions, ListScope, sessions};
 use crate::store::workspaces::assert_workspace;
+use crate::swarm::assembly::tool_role;
 
 pub fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new().routes(read().on(routes!(role_access_read)))
 }
 
-/// The servers and skills a role's access may name, and each running session of the workspace with whether it started with the access its role has saved now (false: it gets it at its next start)
+/// The overlord verbs each role's sessions see, as Overlord's MCP server lists them to a session of the role.
+fn role_verbs(env: &overlord_core::Env) -> Result<Vec<schema::RoleVerbs>, Error> {
+    let catalogue = tools(env)?;
+    let vigie = crate::vigie::config::enabled(env)?;
+    Ok(Profile::ALL
+        .into_iter()
+        .map(|role| schema::RoleVerbs {
+            role,
+            verbs: for_role(catalogue, tool_role(role), vigie)
+                .map(|t| schema::RoleVerb {
+                    name: t.name.clone(),
+                    summary: t.description.lines().next().unwrap_or_default().to_owned(),
+                })
+                .collect(),
+        })
+        .collect())
+}
+
+/// The servers and skills a role's access may name and those turned off for every role, each role's overlord verbs, and each running session of the workspace with whether it started with the access its role has saved now (false: it gets it at its next start)
 #[utoipa::path(
     get,
     path = "/role-access",
     tag = "settings",
     params(Project),
     responses(
-        (status = 200, description = "The names, and the running sessions", body = schema::RoleAccess),
+        (status = 200, description = "The names, the verbs, and the running sessions", body = schema::RoleAccess),
         (status = 400, description = "The query does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 409, description = "No such workspace, or mcp.json is not JSON", body = schema::Error)
@@ -45,19 +66,18 @@ async fn role_access_read(
     let deps = Arc::clone(&call.deps);
     let exec = deps.seams.skills.exec(&deps.env);
     let key = project.clone();
-    let (servers, skills, members, saved) = tokio::task::spawn_blocking(move || {
+    let (servers, skills, verbs, members, saved) = tokio::task::spawn_blocking(move || {
         let db = deps.db();
         assert_workspace(&db, &key)?;
-        let servers: Vec<String> = entries(&agent_dir(&deps.env))?
+        let servers: Vec<_> = entries(&agent_dir(&deps.env))?
             .into_iter()
             .filter(|e| !e.managed)
-            .map(|e| e.name)
             .collect();
-        let skills = crate::skill_sources::known_skill_names(&deps.env, exec.as_ref())
-            .unwrap_or_else(|e| {
-                tracing::warn!("role access lists no skill: {e}");
-                Vec::new()
-            });
+        let skills = crate::skill_sources::states(&deps.env, exec.as_ref()).unwrap_or_else(|e| {
+            tracing::warn!("role access lists no skill: {e}");
+            Vec::new()
+        });
+        let verbs = role_verbs(&deps.env)?;
         let mut members = sessions(
             &db,
             &key,
@@ -72,7 +92,7 @@ async fn role_access_read(
         for profile in Profile::ALL {
             saved.insert(profile, saved_overlay_text(&db, &deps.env, &key, profile)?);
         }
-        Ok::<_, Error>((servers, skills, members, saved))
+        Ok::<_, Error>((servers, skills, verbs, members, saved))
     })
     .await
     .map_err(Error::internal)??;
@@ -90,9 +110,22 @@ async fn role_access_read(
             current,
         });
     }
+    let mut skill_names: Vec<String> = skills.iter().map(|s| s.name.clone()).collect();
+    skill_names.dedup();
     ok(schema::RoleAccess {
-        servers,
-        skills,
+        servers_off: servers
+            .iter()
+            .filter(|e| !e.enabled)
+            .map(|e| e.name.clone())
+            .collect(),
+        servers: servers.into_iter().map(|e| e.name).collect(),
+        skills_off: skills
+            .into_iter()
+            .filter(|s| !s.enabled)
+            .map(|s| s.name)
+            .collect(),
+        skills: skill_names,
+        verbs,
         sessions: running,
     })
 }

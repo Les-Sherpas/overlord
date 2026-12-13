@@ -13361,10 +13361,10 @@
         "tags": [
           "settings"
         ],
-        "summary": "The servers and skills a role's access may name, and each running session of the workspace with whether it started with the access its role has saved now (false: it gets it at its next start)",
+        "summary": "The servers and skills a role's access may name and those turned off for every role, each role's overlord verbs, and each running session of the workspace with whether it started with the access its role has saved now (false: it gets it at its next start)",
         "responses": {
           "200": {
-            "description": "The names, and the running sessions",
+            "description": "The names, the verbs, and the running sessions",
             "content": {
               "application/json": {
                 "schema": {
@@ -24241,7 +24241,10 @@
         "description": "What the roles' access is read against, and where each running session of the workspace stands",
         "required": [
           "servers",
+          "serversOff",
           "skills",
+          "skillsOff",
+          "verbs",
           "sessions"
         ],
         "properties": {
@@ -24252,12 +24255,33 @@
             },
             "description": "The MCP servers of mcp.json a role may name, Overlord's own left out (always loaded)"
           },
+          "serversOff": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The servers of `servers` turned off in mcp.json: no role starts with them, whatever its access says"
+          },
           "skills": {
             "type": "array",
             "items": {
               "type": "string"
             },
             "description": "The skills a role may name: every skill omp lists, turned off ones included"
+          },
+          "skillsOff": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The skills of `skills` turned off (Settings → Skills): no role starts with them, whatever its access says"
+          },
+          "verbs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoleVerbs"
+            },
+            "description": "Each role's overlord verbs, in `Profile` order: the tools of Overlord's MCP server its sessions see (the to-do,\nscout and notify ones only while Vigie is on). The role fixes them; no setting changes them"
           },
           "sessions": {
             "type": "array",
@@ -24375,6 +24399,43 @@
               "null"
             ],
             "description": "Why the role's prompt does not render now (a workspace text breaks it); null when it renders"
+          }
+        }
+      },
+      "RoleVerb": {
+        "type": "object",
+        "description": "One overlord verb as a tool: its name and the first line of its description",
+        "required": [
+          "name",
+          "summary"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The tool's name, `subject_note`"
+          },
+          "summary": {
+            "type": "string"
+          }
+        }
+      },
+      "RoleVerbs": {
+        "type": "object",
+        "description": "The overlord verbs a role's sessions call as tools",
+        "required": [
+          "role",
+          "verbs"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Profile"
+          },
+          "verbs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoleVerb"
+            },
+            "description": "In the order Overlord's MCP server lists them"
           }
         }
       },
