@@ -1,4 +1,9 @@
-import type { SessionStatus, Snapshot, TableTicket } from "@overlord/api/client/types.gen";
+import type {
+  SessionNode,
+  SessionStatus,
+  Snapshot,
+  TableTicket,
+} from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
 import { sessionNodes } from "../node/sessionNode";
 import { capitalise } from "../text";

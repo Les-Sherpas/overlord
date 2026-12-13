@@ -36,6 +36,7 @@ import { DockRow } from "@/features/dock/DockRow";
 import { followInApp, type InAppLink } from "@/lib/links";
 import { AskChip } from "./AskChip";
 import { ActivityLabel } from "./activity";
+import { NodeLine } from "./NodeBadge";
 import { NowLine } from "./NowLine";
 import { ConfidenceInfo, ProgressBar } from "./progress";
 import { TaskMenu } from "./TaskMenu";

@@ -1163,3 +1163,37 @@ describe("the Tasks page under a live update", () => {
     expect(table().querySelectorAll("[data-changed]")).toHaveLength(1);
   });
 });
+
+/** A node that answers, as overlordd reports it on a node session (`HomeView.node`). */
+const LAPTOP = {
+  load_at: "2027-01-15T08:00:08Z",
+  load_average: 0.42,
+  name: "laptop-work",
+  online: true,
+  parked: null,
+  parked_since: null,
+};
+
+describe("a node session on the Tasks page", () => {
+  it("wears its node's badge beside its task's title; a task run on this machine wears none", () => {
+    renderPanel(withStatus("Ann", { node: LAPTOP }));
+    const badge = within(rowOf("Fix the login redirect"))
+      .getByText("laptop-work")
+      .closest("[data-slot=node-badge]");
+    expect(badge?.getAttribute("data-state")).toBe("online");
+    expect(badge?.textContent).toBe("Runs on node laptop-work");
+    expect(rowOf("Bust the asset cache").querySelector("[data-slot=node-badge]")).toBeNull();
+  });
+
+  it("reads node asleep once its node went silent and parked it, in neutral text", () => {
+    renderPanel(
+      withStatus("Ann", {
+        node: { ...LAPTOP, online: false, parked: "silent", parked_since: "2027-01-15T08:00:10Z" },
+      }),
+    );
+    const badge = rowOf("Fix the login redirect").querySelector("[data-slot=node-badge]");
+    expect(badge?.getAttribute("data-state")).toBe("asleep");
+    expect(within(badge as HTMLElement).getByText("node asleep")).toBeTruthy();
+    expect(badge?.outerHTML).not.toMatch(/text-(warn|destructive|danger)/u);
+  });
+});

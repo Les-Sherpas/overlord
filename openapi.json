@@ -18598,6 +18598,17 @@
           "pane_gone": {
             "type": "boolean",
             "description": "Whether the host knows no such home."
+          },
+          "node": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SessionNode",
+                "description": "The node it runs on (its badge, whether that node answers, why it is parked, its last `load`); absent for a\nsession this machine runs."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -20894,6 +20905,14 @@
             }
           }
         }
+      },
+      "ParkReason": {
+        "type": "string",
+        "description": "Why a placed session is parked.",
+        "enum": [
+          "silent",
+          "revoked"
+        ]
       },
       "PartChangeV1": {
         "oneOf": [
@@ -25769,6 +25788,60 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "SessionNode": {
+        "type": "object",
+        "description": "The node a session runs on, as the central last heard from it: its badge, whether it answers, why its session is\nparked, and its last `load`. A session this machine runs has none.",
+        "required": [
+          "name",
+          "online",
+          "parked",
+          "parked_since",
+          "load_at",
+          "load_average"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The node's name (`laptop-work-fpwffdbk`): the session's node badge."
+          },
+          "online": {
+            "type": "boolean",
+            "description": "Connected, with a `load` within 45 s (`node::link::LOAD_STALE`)."
+          },
+          "parked": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ParkReason",
+                "description": "Why the session is parked: its node went silent (it resumes once the node is back) or was revoked (it never\nresumes); null while it is not parked."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parked_since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the session was parked (ISO 8601); null while it is not."
+          },
+          "load_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the node's last `load` came (ISO 8601); null before its first since the central started."
+          },
+          "load_average": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "The one-minute load average that `load` reported."
           }
         }
       },

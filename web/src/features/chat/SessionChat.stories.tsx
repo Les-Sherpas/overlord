@@ -68,6 +68,14 @@ const meta = {
       "GET /api/sessions/Ann/transcript": {
         entries: [
           {
+            at: START,
+            id: null,
+            key: "user:1",
+            role: "user",
+            text: "Fix the login redirect.",
+            ts: null,
+          },
+          {
             at: START + 60_000,
             id: null,
             key: "assistant:1",

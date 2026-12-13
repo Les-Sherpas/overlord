@@ -461,8 +461,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::{
-        Launch, PaneSession, RpcHost, SessionHost, SessionPane, agent_pid, argv_model,
-        pane_session, status_word,
+        Launch, PaneSession, RpcHost, SessionHost, SessionNode, SessionPane, agent_pid, argv_model,
+        pane_session, session_node, status_word,
     };
     use crate::node::link::LiveNode;
     use crate::node::offline::{OfflineChoice, ParkReason, Parked};
