@@ -211,6 +211,9 @@ async fn work_on_held(
         minutes(now - nudged)
     );
     let taken = take_back_silent(&locked(db), key, request, now, &why)?;
+    // The clock is per assignment, like the idle one: the take-back dispatch hands the same request id to another
+    // reviewer, which must start its own window rather than inherit the wedge of the one it replaced.
+    memory.working_since.remove(&request.id);
     if taken != SilentTakeBack::Moved {
         out.push(format!("{reviewer}: {what} taken back, no verdict"));
     }

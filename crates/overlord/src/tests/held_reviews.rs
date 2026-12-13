@@ -454,12 +454,12 @@ async fn a_working_reviewer_is_nudged_once_past_the_window_and_its_review_taken_
     );
     // Past it: one nudge, naming the head and the tool, and the request stays with Sam.
     let out = work_tick(&fx, &mut memory, T0 + WORK + 1.0, "working", None).await;
-    assert_eq!(out, [format!("Sam: nudged for {REPO}#1 h1")]);
+    assert_eq!(out, [format!("Sam: nudged for {STORED}#1 h1")]);
     let nudge = fx.told_to("Sam");
     assert_eq!(nudge.len(), 1);
     assert_eq!(
         head(&nudge[0]),
-        "[s1] review held: Les-Sherpas/overlord#1 h1"
+        "[s1] review held: les-sherpas/overlord#1 h1"
     );
     let said = body(&nudge[0]);
     assert!(said.contains("review_verdict"), "{said}");
@@ -470,7 +470,7 @@ async fn a_working_reviewer_is_nudged_once_past_the_window_and_its_review_taken_
     assert_eq!(fx.held(), (RequestState::Assigned, Some("Sam".to_owned())));
     // At work a window past its nudge: taken back, Sam passed over, Lead told once.
     let out = work_tick(&fx, &mut memory, T0 + 2.0 * WORK + 2.0, "working", None).await;
-    assert_eq!(out, [format!("Sam: {REPO}#1 h1 taken back, no verdict")]);
+    assert_eq!(out, [format!("Sam: {STORED}#1 h1 taken back, no verdict")]);
     assert_eq!(fx.held(), (RequestState::Waiting, None));
     assert_eq!(fx.told_to("Lead").len(), 1);
 }
@@ -485,7 +485,7 @@ async fn a_working_nudge_never_fires_again_and_a_verdict_settles_the_request() {
     );
     assert_eq!(
         work_tick(&fx, &mut memory, T0 + WORK + 1.0, "working", None).await,
-        [format!("Sam: nudged for {REPO}#1 h1")]
+        [format!("Sam: nudged for {STORED}#1 h1")]
     );
     // Still at work inside the second window: never a second nudge.
     assert_eq!(
@@ -529,7 +529,7 @@ async fn an_idle_nudge_is_never_replaced_less_than_a_working_window_after_the_tu
     fx.tick(T0, &mut memory).await;
     assert_eq!(
         fx.tick(T0 + WINDOW + 1.0, &mut memory).await,
-        [format!("Sam: nudged for {REPO}#1 h1")]
+        [format!("Sam: nudged for {STORED}#1 h1")]
     );
     // Sam goes back to work: the nudge is already stored, but the working clock starts at the sighting, so a minute at
     // work is not a window and the review is not taken back the moment the pane reads working.
@@ -549,7 +549,7 @@ async fn an_idle_nudge_is_never_replaced_less_than_a_working_window_after_the_tu
             None
         )
         .await,
-        [format!("Sam: {REPO}#1 h1 taken back, no verdict")]
+        [format!("Sam: {STORED}#1 h1 taken back, no verdict")]
     );
     assert_eq!(fx.told_to("Sam").len(), 1, "never a second nudge");
 }
@@ -574,7 +574,55 @@ async fn the_working_nudge_comes_from_the_working_setting_not_the_idle_one() {
     // plays no part here.
     assert_eq!(
         work_tick(&fx, &mut memory, T0 + 11.0 * MIN, "working", None).await,
-        [format!("Sam: nudged for {REPO}#1 h1")]
+        [format!("Sam: nudged for {STORED}#1 h1")]
+    );
+}
+
+#[tokio::test]
+async fn a_working_clock_never_follows_the_review_to_the_next_reviewer() {
+    let fx = Fx::new();
+    let mut memory = PoolMemory::default();
+    // Sam wedges at work past its window and is nudged.
+    assert_eq!(
+        work_tick(&fx, &mut memory, T0, "working", None).await,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        work_tick(&fx, &mut memory, T0 + WORK + 1.0, "working", None).await,
+        [format!("Sam: nudged for {STORED}#1 h1")]
+    );
+    // A window after the nudge the review is taken back and the queue hands it to Rex.
+    assert_eq!(
+        work_tick(&fx, &mut memory, T0 + 2.0 * WORK + 2.0, "working", None).await,
+        [format!("Sam: {STORED}#1 h1 taken back, no verdict")]
+    );
+    assert_eq!(
+        assign(&fx.db.lock().unwrap(), KEY, T0 + 2.0 * WORK + 3.0)
+            .unwrap()
+            .iter()
+            .map(|a| a.reviewer.as_str())
+            .collect::<Vec<_>>(),
+        ["Rex"]
+    );
+    // Rex reads working one minute in: Sam's sighting is gone with the take-back, so Rex starts its own window and
+    // draws nothing — never a nudge carrying Sam's wedge as Rex's own work.
+    assert!(
+        memory.working_since.is_empty(),
+        "{:?}",
+        memory.working_since
+    );
+    fx.panes.set("Rex", "working");
+    assert_eq!(
+        fx.tick(T0 + 2.0 * WORK + 3.0 + MIN, &mut memory).await,
+        Vec::<String>::new(),
+        "Rex has been at work one minute, not a window"
+    );
+    assert!(fx.told_to("Rex").is_empty());
+    // Rex's own window later nudges it, on Rex's clock.
+    assert_eq!(
+        fx.tick(T0 + 2.0 * WORK + 3.0 + WORK + MIN, &mut memory)
+            .await,
+        [format!("Rex: nudged for {STORED}#1 h1")]
     );
 }
 
@@ -591,7 +639,7 @@ async fn only_the_review_a_working_reviewer_reached_first_is_judged() {
     );
     assert_eq!(
         work_tick(&fx, &mut memory, T0 + WORK + 1.0, "working", None).await,
-        [format!("Sam: nudged for {REPO}#1 h1")],
+        [format!("Sam: nudged for {STORED}#1 h1")],
         "one line, for the review Sam began"
     );
     assert_eq!(fx.held_by_sam(), ["h1", "h2"]);
