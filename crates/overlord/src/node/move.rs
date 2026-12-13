@@ -552,17 +552,26 @@ async fn take(
             }
         }
         Place::Node { id, name } => {
+            // The transfer is registered before anything stops: a move refused a transfer (another one carries the
+            // session) has stopped nothing and must not restart anything, and the registration is held for the read.
+            let mut inbox = match deps.links.transfer_inbox(session, id) {
+                Ok(inbox) => inbox,
+                // Refused a transfer (another move carries this session): stopped nothing, restarts nothing.
+                Err(e) => return Err(e),
+            };
             // Stopped first, as on this machine: a child that still runs can write its session file while the copy
-            // reads it, and the copy is what the new holder resumes. The stop, the wait for it and the read all go
-            // through `back`: past the stop there is nothing left to give back but a restart on the same holder, and a
-            // wait that times out leaves the session stopped there, so it is started again rather than left down.
+            // reads it, and the copy is what the new holder resumes. Past the stop there is nothing left to give back
+            // but a restart on the same holder, so the stop, the wait for it and the read all go through `back`: a
+            // wait that times out leaves the session stopped there, and it is started again rather than left down.
             let read = match deps.rpc.stop_for_relaunch(session).await {
                 Ok(_) => match wait_stopped(deps, session, name).await {
-                    Ok(()) => read_node(deps, session, id, name, file).await,
+                    Ok(()) => gather(deps, session, id, name, file, &mut inbox).await,
                     Err(e) => Err(e),
                 },
                 Err(e) => Err(e),
             };
+            // This move's own registration, released however the read ended.
+            deps.links.transfer_done(session);
             match read {
                 Ok(copy) => Ok(copy),
                 Err(e) => Err(back(deps, session, from, replica, file, e, None).await),
@@ -571,21 +580,7 @@ async fn take(
     }
 }
 
-/// Ask node `id` for `session`'s transcript and gather its answer.
-async fn read_node(
-    deps: &MoveDeps,
-    session: &str,
-    id: &NodeId,
-    name: &str,
-    file: &str,
-) -> Result<Copy, Error> {
-    let mut inbox = deps.links.transfer_inbox(session, id)?;
-    let gathered = gather(deps, session, id, name, file, &mut inbox).await;
-    deps.links.transfer_done(session);
-    gathered
-}
-
-/// `read_node`'s frames, with `inbox` registered: every exit drops it in the caller.
+/// Ask node `id` for `session`'s transcript and gather its answer, over the transfer `inbox` already registered.
 async fn gather(
     deps: &MoveDeps,
     session: &str,
@@ -750,11 +745,9 @@ async fn land(
                 .ok_or_else(|| Error::internal("a written transcript holds no session file"))?;
             Ok((file.to_string_lossy().into_owned(), tree.digest()))
         }
-        Place::Node { id, name } => {
-            let put = put_node(deps, session, id, name, copy).await;
-            deps.links.transfer_done(session);
-            put
-        }
+        // `put_node` releases the transfer it registered, and only one it registered: a refused registration left
+        // another move's inbox in place, so a release here would close the transfer this move declined to join.
+        Place::Node { id, name } => put_node(deps, session, id, name, copy).await,
     }
 }
 
@@ -766,7 +759,12 @@ async fn put_node(
     name: &str,
     copy: &Copy,
 ) -> Result<(String, String), Error> {
-    let mut inbox = deps.links.transfer_inbox(session, id)?;
+    // Registered here, so released here: a registration refused (another move carries the session) releases nothing,
+    // since the inbox it was refused belongs to that move.
+    let mut inbox = match deps.links.transfer_inbox(session, id) {
+        Ok(inbox) => inbox,
+        Err(e) => return Err(e),
+    };
     let answered = put_into(deps, session, id, name, copy, &mut inbox).await;
     deps.links.transfer_done(session);
     answered

@@ -20,6 +20,7 @@ use overlord_core::clock::FakeClock;
 use overlord_db::{Db, testdb};
 use overlord_node_proto::session::SpawnSpec;
 use overlord_node_proto::{NodeId, SessionFile, SessionOp};
+use tokio::sync::mpsc::error::TryRecvError;
 
 use super::{
     Gathered, Launches, MOVES, MoveDeps, Moved, OnMove, Place, Target, move_session, out_of_turn,
@@ -594,7 +595,7 @@ async fn a_second_transfer_of_a_moving_session_is_refused_rather_than_taking_its
     let rig = Rig::new();
     let _laptop = rig.node(LAPTOP).await;
     let id = rig.id(LAPTOP);
-    let _first = rig
+    let mut first = rig
         .links
         .transfer_inbox("S", &id)
         .expect("the first transfer registers");
@@ -605,7 +606,18 @@ async fn a_second_transfer_of_a_moving_session_is_refused_rather_than_taking_its
         "a second move would take the frames the first waits on: {refused:?}"
     );
 
+    // The refused caller released nothing: the first move's channel is still open, so its next answer arrives
+    // instead of looking like the node's connection ending.
+    assert!(
+        matches!(first.try_recv(), Err(TryRecvError::Empty)),
+        "the refused second transfer must not close the first's inbox"
+    );
+
     rig.links.transfer_done("S");
+    assert!(
+        matches!(first.try_recv(), Err(TryRecvError::Disconnected)),
+        "the first's own release closes it"
+    );
     rig.links
         .transfer_inbox("S", &id)
         .expect("once the first is over, the next registers");
