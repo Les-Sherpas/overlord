@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use super::channel::{Channel, TAP_CASK, cask_version};
 
 /// How old the cached newest release may grow before the advise pass asks GitHub again.
-pub const POLL_SECONDS: f64 = 6.0 * 3600.0;
+pub const POLL_SECONDS: f64 = 15.0 * 60.0;
 /// The Keychain item holding a GitHub token that reads the repository, for a Mac whose `gh` cannot.
 pub const KEYCHAIN_SERVICE: &str = "io.spare-cycles.overlord.github";
 /// The checksums asset every release carries beside its tarball.
