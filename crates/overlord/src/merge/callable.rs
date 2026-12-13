@@ -353,7 +353,7 @@ fn base_has_call(db: &Db, key: &str, t: &Slot) -> Result<bool, Error> {
     Ok(db
         .conn()
         .query_row(
-            "SELECT 1 FROM merge_slot WHERE workspace=?1 AND lower(repo)=lower(?2) AND base=?3 AND state='called'
+            "SELECT 1 FROM merge_slot WHERE workspace=?1 AND repo=lower(?2) AND base=?3 AND state='called'
              AND slot_no<>?4 LIMIT 1",
             params![key, t.repo, t.base, t.slot_no],
             |_| Ok(()),
@@ -372,7 +372,7 @@ fn base_freed_ts(db: &Db, key: &str, t: &Slot) -> Result<Option<f64>, Error> {
     Ok(db.conn().query_row(
         &format!(
             "SELECT MAX(e.ts) FROM merge_event e JOIN merge_slot s ON s.workspace=e.workspace AND s.slot_no=e.slot_no
-             WHERE e.workspace=?1 AND lower(s.repo)=lower(?2) AND s.base=?3 AND s.called_ts IS NOT NULL
+             WHERE e.workspace=?1 AND s.repo=lower(?2) AND s.base=?3 AND s.called_ts IS NOT NULL
              AND e.kind IN ({kinds})"
         ),
         params![key, t.repo, t.base],

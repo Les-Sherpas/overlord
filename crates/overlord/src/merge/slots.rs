@@ -315,7 +315,7 @@ pub fn slot_of_pr(db: &Db, key: &str, repo: &str, pr: i64) -> Result<Option<Slot
         .query_row(
             &format!(
                 "SELECT {COLUMNS} FROM merge_slot
-                 WHERE workspace=?1 AND lower(repo)=lower(?2) AND pr=?3
+                 WHERE workspace=?1 AND repo=lower(?2) AND pr=?3
                    AND state IN ('preparing','ready','called','expired')
                  ORDER BY slot_no LIMIT 1"
             ),
@@ -332,7 +332,7 @@ pub fn newest_slot_of_pr(db: &Db, key: &str, repo: &str, pr: i64) -> Result<Opti
         .query_row(
             &format!(
                 "SELECT {COLUMNS} FROM merge_slot
-                 WHERE workspace=?1 AND lower(repo)=lower(?2) AND pr=?3 ORDER BY slot_no DESC LIMIT 1"
+                 WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 ORDER BY slot_no DESC LIMIT 1"
             ),
             params![key, repo, pr],
             slot_row,
@@ -708,7 +708,7 @@ pub struct NewVerdict<'a> {
 pub fn record_verdict(db: &Db, key: &str, v: &NewVerdict<'_>, now: f64) -> Result<Review, Error> {
     db.atomically(|| -> Result<(), Error> {
         db.conn().execute(
-            "INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, note, ts, severe) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            "INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, note, ts, severe) VALUES (?1,lower(?2),?3,?4,?5,?6,?7,?8,?9)",
             params![key, v.repo, v.pr, v.sha, v.reviewer, v.verdict.as_str(), v.note, now, v.severe],
         )?;
         let id = db.conn().last_insert_rowid();
@@ -751,7 +751,7 @@ pub fn verdict_on(
         .conn()
         .query_row(
             "SELECT sha, reviewer, verdict, note, ts, severe FROM merge_reviews
-             WHERE workspace=?1 AND lower(repo)=lower(?2) AND pr=?3 AND sha=?4
+             WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND sha=?4
              ORDER BY ts DESC, id DESC LIMIT 1",
             params![key, repo, pr, sha],
             |row| {
@@ -1054,9 +1054,9 @@ pub fn order(db: &Db, key: &str, o: &NewOrder<'_>, now: f64) -> Result<Slot, Err
             |r| r.get(0),
         )?;
         db.conn().execute(
-            "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha, state, areas, size,
+             "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha, state, areas, size,
                                      eta_minutes, depends, note, ordered_ts, updated_ts, phase_ts, default_base)
-             VALUES (?1,?2,?3,?4,?5,?6,NULL,'','ordered',?7,?8,?9,?10,?11,?12,?12,?12,?13)",
+             VALUES (?1,?2,lower(?3),?4,?5,?6,NULL,'','ordered',?7,?8,?9,?10,?11,?12,?12,?12,?13)",
             params![
                 key,
                 next,
@@ -1647,7 +1647,7 @@ pub fn low_risk_head(db: &Db, key: &str, s: &Slot) -> Result<bool, Error> {
 fn base_disjoint(db: &Db, key: &str, s: &Slot, depends: bool) -> Result<(), Error> {
     let others = slots_where(
         db,
-        "workspace=?1 AND lower(repo)=lower(?2) AND base=?3 AND state='called' AND slot_no<>?4",
+        "workspace=?1 AND repo=lower(?2) AND base=?3 AND state='called' AND slot_no<>?4",
         &[&key, &s.repo, &s.base, &s.slot_no],
     )?;
     let Some(first) = others.first() else {

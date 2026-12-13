@@ -77,7 +77,7 @@ pub fn stage(db: &Db, key: &str, slug: &str) -> Result<Stage, Error> {
                                ON e.workspace=q.workspace AND e.slot_no=q.slot_no
                               WHERE q.workspace=s.workspace AND q.slug=s.slug AND e.kind='granted')
                   OR EXISTS (SELECT 1 FROM merge_slot q JOIN merge_reviews r
-                               ON r.workspace=q.workspace AND lower(r.repo)=lower(q.repo)
+                               ON r.workspace=q.workspace AND r.repo=q.repo
                               AND r.pr=q.pr AND r.sha=q.head_sha
                               WHERE q.workspace=s.workspace AND q.slug=s.slug AND r.verdict='approved') THEN 2
                 WHEN EXISTS (SELECT 1 FROM task_links p WHERE p.workspace=s.workspace AND p.slug=s.slug AND p.pr IS NOT NULL)

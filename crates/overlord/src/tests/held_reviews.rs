@@ -32,6 +32,8 @@ use crate::tests::slot_support::{ReadySlot, ready_slot};
 
 const KEY: &str = "/test/held";
 const REPO: &str = "Les-Sherpas/overlord";
+/// The slug as the db stores it (migration step 95): every notice quoting a stored slot, link or request names it so.
+const STORED: &str = "les-sherpas/overlord";
 const T0: f64 = 1_800_000_000.0;
 const MIN: f64 = 60.0;
 const WINDOW: f64 = 3.0 * MIN;
@@ -223,12 +225,12 @@ async fn an_idle_reviewer_is_nudged_once_past_the_window_and_the_verdict_settles
     );
     // Past it: one nudge, naming the head and the tool.
     let out = fx.tick(T0 + WINDOW + 1.0, &mut memory).await;
-    assert_eq!(out, [format!("Sam: nudged for {REPO}#1 h1")]);
+    assert_eq!(out, [format!("Sam: nudged for {STORED}#1 h1")]);
     let nudge = fx.told_to("Sam");
     assert_eq!(nudge.len(), 1);
     assert_eq!(
         head(&nudge[0]),
-        "[s1] review held: Les-Sherpas/overlord#1 h1"
+        "[s1] review held: les-sherpas/overlord#1 h1"
     );
     assert!(
         body(&nudge[0]).contains("review_verdict"),
@@ -272,7 +274,7 @@ async fn a_nudge_whose_send_failed_is_retried_on_the_next_pass() {
     fx.told.refuse(None);
     assert_eq!(
         fx.tick(T0 + WINDOW + 2.0, &mut memory).await,
-        [format!("Sam: nudged for {REPO}#1 h1")]
+        [format!("Sam: nudged for {STORED}#1 h1")]
     );
 }
 
@@ -285,13 +287,13 @@ async fn a_second_window_still_idle_takes_the_review_back_hands_it_on_and_tells_
     fx.tick(T0 + WINDOW + 1.0, &mut memory).await;
     // Still idle a window after the nudge: taken back, Sam passed over, Lead told.
     let out = fx.tick(T0 + 2.0 * WINDOW + 2.0, &mut memory).await;
-    assert_eq!(out, [format!("Sam: {REPO}#1 h1 taken back, no verdict")]);
+    assert_eq!(out, [format!("Sam: {STORED}#1 h1 taken back, no verdict")]);
     assert_eq!(fx.held(), (RequestState::Waiting, None));
     let told = fx.told_to("Lead");
     assert_eq!(told.len(), 1);
     assert_eq!(
         head(&told[0]),
-        "[reviewers] review taken back from Sam: Les-Sherpas/overlord#1 h1"
+        "[reviewers] review taken back from Sam: les-sherpas/overlord#1 h1"
     );
     // The queue hands it to Rex, never back to Sam: Sam is passed over while Rex lives.
     let assigned = assign(&fx.db.lock().unwrap(), KEY, T0 + 2.0 * WINDOW + 3.0).unwrap();
@@ -310,7 +312,7 @@ async fn a_second_window_still_idle_takes_the_review_back_hands_it_on_and_tells_
     );
     assert_eq!(
         fx.tick(T0 + 5.0 * WINDOW, &mut memory).await,
-        [format!("Rex: nudged for {REPO}#1 h1")]
+        [format!("Rex: nudged for {STORED}#1 h1")]
     );
 }
 
@@ -348,10 +350,10 @@ async fn a_reviewer_passed_over_twice_in_a_row_is_taken_back_once_and_told_once(
     fx.tick(T0 + 4.0 * WINDOW, &mut memory).await;
     assert_eq!(
         fx.tick(T0 + 5.0 * WINDOW, &mut memory).await,
-        [format!("Sam: nudged for {REPO}#1 h1")]
+        [format!("Sam: nudged for {STORED}#1 h1")]
     );
     let out = fx.tick(T0 + 6.0 * WINDOW + 1.0, &mut memory).await;
-    assert_eq!(out, [format!("Sam: {REPO}#1 h1 taken back, no verdict")]);
+    assert_eq!(out, [format!("Sam: {STORED}#1 h1 taken back, no verdict")]);
     assert_eq!(fx.told_to("Lead").len(), 1);
     assert_eq!(fx.held(), (RequestState::Waiting, None));
 }
@@ -381,7 +383,7 @@ async fn a_working_reviewer_is_never_nudged_and_its_idle_clock_restarts_after_th
     assert_eq!(
         fx.tick(T0 + 11.0 * WINDOW + WINDOW + 1.0, &mut memory)
             .await,
-        [format!("Sam: nudged for {REPO}#1 h1")]
+        [format!("Sam: nudged for {STORED}#1 h1")]
     );
 }
 
@@ -442,7 +444,7 @@ async fn pass(fx: &Fx, now: f64, state: LiveState) -> Vec<String> {
 async fn a_reviewer_working_past_the_limit_on_one_review_is_told_once_and_escalated_once() {
     let fx = Fx::new();
     let told = pass(&fx, T0 + 31.0 * MIN, LiveState::Working).await;
-    assert_eq!(told, [format!("stalled {REPO}#1 h1")]);
+    assert_eq!(told, [format!("stalled {STORED}#1 h1")]);
     let sent = fx.told_to("Lead");
     assert_eq!(sent.len(), 1);
     assert!(head(&sent[0]).contains("stalled review"), "{}", sent[0].1);
@@ -462,7 +464,7 @@ async fn a_reviewer_working_past_the_limit_on_one_review_is_told_once_and_escala
     let later = T0 + 95.0 * MIN;
     assert_eq!(
         pass(&fx, later, LiveState::Working).await,
-        [format!("stalled-again {REPO}#1 h1")]
+        [format!("stalled-again {STORED}#1 h1")]
     );
     assert_eq!(fx.told_to("Lead").len(), 2);
     assert!(
@@ -500,7 +502,7 @@ async fn the_working_limit_comes_from_the_reviewer_setting() {
     )
     .unwrap();
     let told = pass(&fx, T0 + 11.0 * MIN, LiveState::Working).await;
-    assert_eq!(told, [format!("stalled {REPO}#1 h1")]);
+    assert_eq!(told, [format!("stalled {STORED}#1 h1")]);
 }
 
 #[tokio::test]
@@ -522,7 +524,7 @@ async fn the_idle_window_comes_from_the_reviewer_setting_and_a_stopped_workspace
     );
     assert_eq!(
         fx.tick(T0 + 10.0 * MIN + 1.0, &mut memory).await,
-        [format!("Sam: nudged for {REPO}#1 h1")]
+        [format!("Sam: nudged for {STORED}#1 h1")]
     );
     // Stopped: the pass neither nudges nor takes back, whatever the clock.
     let fx2 = Fx::new();
@@ -552,7 +554,7 @@ async fn the_nudge_carries_the_repo_pr_sha_and_the_verdict_tool() {
     fx.tick(T0 + WINDOW + 1.0, &mut memory).await;
     let nudge = &fx.told_to("Sam")[0];
     for wanted in [
-        "`repo` `Les-Sherpas/overlord`",
+        "`repo` `les-sherpas/overlord`",
         "`pr` 1",
         "`sha` `h1`",
         "`review_verdict`",
@@ -595,7 +597,7 @@ async fn a_reviewer_holding_nothing_is_never_nudged() {
     fx.tick(T0, &mut memory).await;
     assert_eq!(
         fx.tick(T0 + WINDOW + 1.0, &mut memory).await,
-        [format!("Sam: nudged for {REPO}#1 h1")],
+        [format!("Sam: nudged for {STORED}#1 h1")],
         "only Sam's nudge"
     );
     assert!(fx.told_to("Rex").is_empty());
@@ -773,7 +775,7 @@ async fn a_nudged_reviewer_that_works_then_idles_again_is_taken_back_after_one_m
     fx.tick(T0 + 11.0 * WINDOW, &mut memory).await;
     assert_eq!(
         fx.tick(T0 + 12.0 * WINDOW + 1.0, &mut memory).await,
-        [format!("Sam: {REPO}#1 h1 taken back, no verdict")],
+        [format!("Sam: {STORED}#1 h1 taken back, no verdict")],
         "its one nudge was already spent: no second warning"
     );
     assert_eq!(fx.told_to("Sam").len(), 1);
@@ -794,7 +796,7 @@ async fn a_restart_with_the_nudge_already_stored_never_nudges_twice() {
     );
     assert_eq!(
         fx.tick(T0 + 6.0 * WINDOW + 1.0, &mut after_restart).await,
-        [format!("Sam: {REPO}#1 h1 taken back, no verdict")]
+        [format!("Sam: {STORED}#1 h1 taken back, no verdict")]
     );
     assert_eq!(fx.told_to("Sam").len(), 1, "never a second nudge");
 }
@@ -837,7 +839,7 @@ async fn a_take_back_whose_notice_to_the_main_session_failed_is_told_once_the_se
     fx.tick(T0 + WINDOW + 1.0, &mut memory).await;
     fx.told.refuse(Some("no agent"));
     let out = fx.tick(T0 + 2.0 * WINDOW + 2.0, &mut memory).await;
-    assert_eq!(out, [format!("Sam: {REPO}#1 h1 taken back, no verdict")]);
+    assert_eq!(out, [format!("Sam: {STORED}#1 h1 taken back, no verdict")]);
     assert!(fx.told_to("Lead").is_empty(), "the send was refused");
     assert_eq!(memory.untold.len(), 1);
     fx.told.refuse(None);
@@ -873,7 +875,7 @@ async fn a_reviewer_holding_two_reviews_is_reported_working_on_the_first_only_fr
     assert_eq!(fx.held_by_sam(), ["h1", "h2"], "PR 2 is queued on Sam");
     // Sam works PR 1 for 31 minutes: PR 1 is reported, PR 2 (assigned at once, not begun) is not.
     let told = pass(&fx, T0 + 31.0 * MIN, LiveState::Working).await;
-    assert_eq!(told, [format!("stalled {REPO}#1 h1")]);
+    assert_eq!(told, [format!("stalled {STORED}#1 h1")]);
     // PR 1 closes at minute 35: PR 2's clock starts then, not at its assignment.
     fx.db
         .lock()
@@ -891,7 +893,7 @@ async fn a_reviewer_holding_two_reviews_is_reported_working_on_the_first_only_fr
     );
     assert_eq!(
         pass(&fx, T0 + 66.0 * MIN, LiveState::Working).await,
-        [format!("stalled {REPO}#2 h2")],
+        [format!("stalled {STORED}#2 h2")],
         "30 minutes past minute 35"
     );
 }

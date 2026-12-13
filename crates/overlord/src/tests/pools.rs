@@ -41,6 +41,8 @@ use serde_json::{Value, json};
 
 const T0: f64 = 1_800_000_000.0;
 const REPO: &str = "Les-Sherpas/overlord";
+/// The slug as the db stores it (migration step 95): a notice quoting a stored request names it so.
+const STORED: &str = "les-sherpas/overlord";
 
 /// An empty list, shown whole on failure.
 #[track_caller]
@@ -407,7 +409,7 @@ async fn a_pane_gone_on_two_ticks_has_its_review_taken_back_and_its_slot_respawn
     assert_eq!(
         out,
         [
-            format!("1 Old: pane gone, {REPO}#1 h1 back in the queue"),
+            format!("1 Old: pane gone, {STORED}#1 h1 back in the queue"),
             "1: spawned R1x0".to_owned()
         ]
     );
@@ -584,7 +586,7 @@ fn shows_a_reviewing_slot_and_the_waiting_requests_oldest_first() {
     assign(&db, POOL_KEY, T0 + 1.0).unwrap();
     let view = serde_json::to_value(pool_view(&db, POOL_KEY, T0 + 100.0).unwrap()).unwrap();
     assert_eq!(view["reviewers"][0]["state"], "reviewing");
-    assert_eq!(view["reviewers"][0]["reviewing"], format!("{REPO}#1 h1"));
+    assert_eq!(view["reviewers"][0]["reviewing"], format!("{STORED}#1 h1"));
     assert_eq!(view["reviewers"][0]["idle_since"], Value::Null);
     assert_eq!(view["waiting"], json!([]));
     // Assigned at `T0 + 1`, it has held the review a minute when the pool is read at `T0 + 61`.
@@ -652,13 +654,13 @@ fn shows_each_waiting_request_oldest_first_with_its_kind_pin_age_and_what_it_ask
                 &json!("merge"),
                 &Value::Null,
                 &json!(iso(Some(T0 + 20.0))),
-                &json!(format!("{REPO}#2 h2"))
+                &json!(format!("{STORED}#2 h2"))
             ),
             (
                 &json!("merge"),
                 &json!("Zed"),
                 &json!(iso(Some(T0 + 30.0))),
-                &json!(format!("{REPO}#3 h2"))
+                &json!(format!("{STORED}#3 h2"))
             ),
         ]
     );

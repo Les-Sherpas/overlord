@@ -653,8 +653,10 @@ fn a_pr_condition_reads_the_queue_then_github_every_five_minutes() {
         .unwrap();
     db.conn()
         .execute(
+            // The column holds the slug as the code writes it (lowercased, step 95); the pin names it mixed case, so
+            // this still proves the read matches case-insensitively.
             "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts, updated_ts)
-             VALUES (?, 1, 'LES-Sherpas/Overlord', 'main', 687, 's', 'Ann', 'h', 'merged', ?, ?)",
+             VALUES (?, 1, 'les-sherpas/overlord', 'main', 687, 's', 'Ann', 'h', 'merged', ?, ?)",
             rusqlite::params![KEY, T0, T0],
         )
         .unwrap();
@@ -1201,7 +1203,8 @@ fn the_open_list_leaves_out_at_once_a_pin_whose_end_holds_and_the_pass_then_mark
             [T0 + 2.0],
         )
         .unwrap();
-    ticket_pr(&db, "t-one", "les-sherpas/OVERLORD", 50, "merged");
+    ticket_pr(&db, "t-one", "les-sherpas/overlord", 50, "merged");
+
     assert_eq!(open(T0 + 60.0), ["job", "kept"]);
     assert_eq!(
         pins.list(false).unwrap().len(),

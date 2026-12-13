@@ -173,6 +173,8 @@ mod tests {
 
     const KEY: &str = "/test/workspace";
     const REPO: &str = "Les-Sherpas/overlord";
+    /// The slug as the db stores it (migration step 95): a notice quoting a stored request names it so.
+    const STORED: &str = "les-sherpas/overlord";
     const T0: f64 = 1_800_000_000.0;
 
     fn add_reviewer(db: &Db, session: &str, idle: f64, slot: &str) {
@@ -352,7 +354,7 @@ mod tests {
         let sent = dispatch_reviews(&Mutex::new(db), KEY, &notify, T0 + 40.0)
             .await
             .unwrap();
-        assert_eq!(sent, vec![format!("{REPO}#3 h3 → Sam")]);
+        assert_eq!(sent, vec![format!("{STORED}#3 h3 → Sam")]);
         assert_eq!(
             *notify.sent.lock().unwrap(),
             [(
@@ -379,7 +381,7 @@ mod tests {
         assert_eq!(assigned_labels(&db3, T0 + 10.0), vec!["1 → Rex"]);
         assert_eq!(
             take_back_from(&db3, KEY, "Rex", T0 + 20.0, "Rex's pane is gone").unwrap(),
-            vec![format!("{REPO}#1 h1")]
+            vec![format!("{STORED}#1 h1")]
         );
         assert_eq!(
             slot_of_pr(&db3, KEY, REPO, 1).unwrap().unwrap().reviewer,
@@ -549,8 +551,8 @@ mod tests {
         assert_eq!(
             sent,
             [
-                format!("{KEY}: {REPO}#1 h1 → Rex"),
-                format!("{LATER}: {REPO}#7 h7 → Zed"),
+                format!("{KEY}: {STORED}#1 h1 → Rex"),
+                format!("{LATER}: {STORED}#7 h7 → Zed"),
             ]
         );
         assert_eq!(notify.sent.lock().unwrap().len(), 2);
@@ -570,7 +572,7 @@ mod tests {
             .unwrap();
         later_workspace(&db);
         let sent = dispatch_all(&Mutex::new(db), &RecordingNotify::default(), T0 + 10.0).await;
-        assert_eq!(sent, [format!("{LATER}: {REPO}#7 h7 → Zed")]);
+        assert_eq!(sent, [format!("{LATER}: {STORED}#7 h7 → Zed")]);
     }
 
     #[tokio::test]
@@ -629,7 +631,7 @@ mod tests {
             )
         );
         assert!(
-            newer.body.contains(&format!("({REPO}#1 h1)")),
+            newer.body.contains(&format!("({STORED}#1 h1)")),
             "{}",
             newer.body
         );
@@ -680,7 +682,7 @@ mod tests {
         let at_five = dispatch_reviews(&db, KEY, &notify, asked_at + 300.0)
             .await
             .unwrap();
-        assert_eq!(at_five, [format!("{REPO}#3 h3: waited 5 min")]);
+        assert_eq!(at_five, [format!("{STORED}#3 h3: waited 5 min")]);
         assert_eq!(
             main_notices(&notify),
             [format!(
@@ -713,7 +715,7 @@ mod tests {
         let told = dispatch_reviews(&db, KEY, &notify, T0 + 3.0 + 180.0)
             .await
             .unwrap();
-        assert_eq!(told, [format!("{REPO}#3 h3: waited 3 min")]);
+        assert_eq!(told, [format!("{STORED}#3 h3: waited 3 min")]);
         assert_eq!(main_notices(&notify).len(), 1);
     }
 
@@ -741,7 +743,7 @@ mod tests {
         let rex = view.reviewers.iter().find(|r| r.session == "Rex").unwrap();
         assert_eq!(
             rex.reviewing.as_deref(),
-            Some(format!("{REPO}#1 h1, {REPO}#2 h2").as_str())
+            Some(format!("{STORED}#1 h1, {STORED}#2 h2").as_str())
         );
         let back = take_back_from(&db, KEY, "Rex", T0 + 40.0, "pane gone").unwrap();
         assert_eq!(back.len(), 2);
@@ -764,7 +766,7 @@ mod tests {
         let told = dispatch_reviews(&db, KEY, &notify, T0 + 2.0 + 300.0)
             .await
             .unwrap();
-        assert_eq!(told, [format!("{REPO}#2 h2: waited 5 min")]);
+        assert_eq!(told, [format!("{STORED}#2 h2: waited 5 min")]);
         let requeued = T0 + 3600.0;
         {
             let db = db.lock().unwrap();
@@ -780,6 +782,6 @@ mod tests {
         let at_five = dispatch_reviews(&db, KEY, &notify, requeued + 300.0)
             .await
             .unwrap();
-        assert_eq!(at_five, [format!("{REPO}#1 h1: waited 5 min")]);
+        assert_eq!(at_five, [format!("{STORED}#1 h1: waited 5 min")]);
     }
 }

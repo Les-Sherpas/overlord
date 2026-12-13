@@ -185,7 +185,7 @@ fn changed_lines(db: &Db, key: &str, slug: &str) -> Result<Option<i64>, Error> {
         .conn()
         .query_row(
             "SELECT MAX(h.changed_lines) FROM merge_slot q JOIN merge_head_facts h
-               ON h.workspace=q.workspace AND lower(h.repo)=lower(q.repo) AND h.pr=q.pr
+               ON h.workspace=q.workspace AND h.repo=q.repo AND h.pr=q.pr
               WHERE q.workspace=?1 AND q.slug=?2",
             [key, slug],
             |r| r.get::<_, Option<i64>>(0),

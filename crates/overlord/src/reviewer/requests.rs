@@ -146,8 +146,8 @@ pub fn open_merge_request(
 ) -> Result<Option<ReviewRequest>, Error> {
     let sql = format!(
         "SELECT {COLUMNS} FROM review_requests
-         WHERE workspace=?1 AND kind='merge' AND repo=?2 AND pr=?3 AND sha=?4 AND state != 'closed'
-         ORDER BY id LIMIT 1"
+        WHERE workspace=?1 AND kind='merge' AND repo=lower(?2) AND pr=?3 AND sha=?4 AND state != 'closed'
+        ORDER BY id LIMIT 1"
     );
     Ok(db
         .conn()
@@ -211,7 +211,7 @@ fn owner_of(
     let verdicted: Option<i64> = db
         .conn()
         .query_row(
-            "SELECT id FROM merge_reviews WHERE workspace=?1 AND lower(repo)=lower(?2) AND pr=?3 AND reviewer=?4 AND ts >= ?5 LIMIT 1",
+            "SELECT id FROM merge_reviews WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND reviewer=?4 AND ts >= ?5 LIMIT 1",
             params![key, repo, pr, reviewer, taken],
             |r| r.get(0),
         )
@@ -232,7 +232,7 @@ pub fn pin_for(
         .conn()
         .query_row(
             "SELECT reviewer, pinned, assigned_ts FROM review_requests
-             WHERE workspace=?1 AND kind='merge' AND repo=?2 AND pr=?3
+             WHERE workspace=?1 AND kind='merge' AND repo=lower(?2) AND pr=?3
              ORDER BY id DESC LIMIT 1",
             params![key, repo, pr],
             |r| {
@@ -304,7 +304,7 @@ pub fn request_merge(
         db.conn().execute(
             "INSERT INTO review_requests
              (workspace, kind, slug, repo, pr, sha, author, pinned, seq, subject, body, created_ts)
-             VALUES (?1, 'merge', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             VALUES (?1, 'merge', ?2, lower(?3), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 key,
                 r.slug,
@@ -337,7 +337,7 @@ fn open_requests_of_pr(
 ) -> Result<Vec<ReviewRequest>, Error> {
     let sql = format!(
         "SELECT {COLUMNS} FROM review_requests
-         WHERE workspace=?1 AND kind='merge' AND repo=?2 AND pr=?3 AND state != 'closed'
+         WHERE workspace=?1 AND kind='merge' AND repo=lower(?2) AND pr=?3 AND state != 'closed'
          ORDER BY seq, id"
     );
     let mut stmt = db.conn().prepare(&sql)?;

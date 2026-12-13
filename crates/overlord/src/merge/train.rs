@@ -150,7 +150,7 @@ pub fn carried_slots_of_train(db: &Db, key: &str, train_id: i64) -> Result<Vec<i
 pub fn members_of(db: &Db, key: &str, repo: &str, train_pr: i64) -> Result<Vec<Member>, Error> {
     let mut stmt = db.conn().prepare(&format!(
         "SELECT {MEMBER_COLUMNS} FROM {MEMBER_FROM}
-         WHERE m.workspace=?1 AND lower(m.repo)=lower(?2) AND t.train_pr=?3 AND m.ended_ts IS NULL ORDER BY m.pos"
+         WHERE m.workspace=?1 AND m.repo=lower(?2) AND t.train_pr=?3 AND m.ended_ts IS NULL ORDER BY m.pos"
     ))?;
     let rows = stmt
         .query_map(params![key, repo, train_pr], member_of)?
@@ -461,7 +461,7 @@ pub fn register_carried(
         )?;
         db.conn().execute(
             "INSERT INTO merge_train_member (workspace, repo, train_id, slot_no, pos, head_sha, added_ts)
-             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+             VALUES (?1,lower(?2),?3,?4,?5,?6,?7)",
             params![key, train.repo, train.id, s.slot_no, pos, s.head_sha, now],
         )?;
         event(
@@ -1008,7 +1008,7 @@ pub fn train_of_pr(db: &Db, key: &str, repo: &str, pr: i64) -> Result<Option<Tra
         .query_row(
             &format!(
                 "SELECT {TRAIN_COLUMNS} FROM merge_train
-                 WHERE workspace=?1 AND lower(repo)=lower(?2) AND train_pr=?3"
+                 WHERE workspace=?1 AND repo=lower(?2) AND train_pr=?3"
             ),
             params![key, repo, pr],
             train_row,
@@ -1064,7 +1064,7 @@ pub fn assembling_of(
         .query_row(
             &format!(
                 "SELECT {TRAIN_COLUMNS} FROM merge_train
-                 WHERE workspace=?1 AND lower(repo)=lower(?2) AND base=?3 AND driver=?4 AND state='assembling'"
+                 WHERE workspace=?1 AND repo=lower(?2) AND base=?3 AND driver=?4 AND state='assembling'"
             ),
             params![key, repo, base, driver],
             train_row,
@@ -1118,7 +1118,7 @@ pub fn train_of_slot(db: &Db, key: &str, slot: &Slot, now: f64) -> Result<Train,
     }
     db.conn().execute(
         "INSERT INTO merge_train (workspace, repo, base, driver, state, train_pr, slot_no, created_ts, updated_ts)
-         VALUES (?1,?2,?3,?4,'live',?5,?6,?7,?7)",
+         VALUES (?1,lower(?2),?3,?4,'live',?5,?6,?7,?7)",
         params![key, slot.repo, slot.base, slot.session, slot.pr, slot.slot_no, now],
     )?;
     let id = db.conn().last_insert_rowid();
@@ -1163,7 +1163,7 @@ pub fn attach_in(
     let declared = assembling_of(db, key, repo, base, session)?;
     let adopted = db.conn().execute(
         "UPDATE merge_train SET state='live', train_pr=?1, slot_no=?2, updated_ts=?3
-         WHERE workspace=?4 AND lower(repo)=lower(?5) AND base=?6 AND driver=?7 AND state='assembling'",
+         WHERE workspace=?4 AND repo=lower(?5) AND base=?6 AND driver=?7 AND state='assembling'",
         params![pr, slot_no, now, key, repo, base, session],
     )?;
     if adopted > 0 {
@@ -1236,7 +1236,7 @@ fn is_train_candidate(db: &Db, key: &str, from: &str, slot: &Slot) -> Result<boo
                     EXISTS (SELECT 1 FROM task_links l
                              WHERE l.workspace=s.workspace AND l.slot_no=s.slot_no AND l.branch='train/' || s.slug)
                FROM merge_slot s
-              WHERE s.workspace=?1 AND lower(s.repo)=lower(?2) AND s.base=?3 AND (s.session=?4 OR s.slug=?5)
+              WHERE s.workspace=?1 AND s.repo=lower(?2) AND s.base=?3 AND (s.session=?4 OR s.slug=?5)
                 AND s.state IN ('ordered','preparing','ready','called','expired')
                 AND NOT EXISTS (SELECT 1 FROM merge_train_member m
                                  WHERE m.workspace=s.workspace AND m.slot_no=s.slot_no AND m.ended_ts IS NULL)
@@ -1323,7 +1323,7 @@ pub fn declare_train(
         }
         db.conn().execute(
             "INSERT INTO merge_train (workspace, repo, base, driver, state, train_pr, created_ts, updated_ts, note)
-             VALUES (?1,?2,?3,?4,'assembling',NULL,?5,?5,?6)",
+             VALUES (?1,lower(?2),?3,?4,'assembling',NULL,?5,?5,?6)",
             params![key, repo, base, driver, now, note],
         )?;
         let id = db.conn().last_insert_rowid();

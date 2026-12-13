@@ -146,7 +146,7 @@ fn a_mass_deletion_the_main_session_allows_is_marked_ready_called_and_merged() {
     assert_eq!(allowed.code, 0, "{}{}", allowed.out, allowed.err);
     assert!(
         s.told_to(ANN).iter().any(|t| t.contains(
-            "Lead allowed slot #1 (Alice-Dev/minutier#10) to land a mass deletion, on the user's word: the user: this \
+            "Lead allowed slot #1 (alice-dev/minutier#10) to land a mass deletion, on the user's word: the user: this \
              repository moves elsewhere."
         )),
         "{:?}",

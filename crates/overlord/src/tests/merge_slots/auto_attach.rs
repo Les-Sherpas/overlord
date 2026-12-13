@@ -105,7 +105,7 @@ async fn the_open_pull_request_of_a_slots_branch_attaches_itself_and_its_session
     assert_eq!(ann.len(), 1, "{sent:?}");
     assert!(
         body(&ann[0]).starts_with(&format!(
-            "overlord attached `{REPO}#10` on 1111111 to slot #1: it is the open pull request of branch `feat/fix-one`."
+            "overlord attached `{STORED}#10` on 1111111 to slot #1: it is the open pull request of branch `feat/fix-one`."
         )),
         "{}",
         ann[0].1
@@ -131,7 +131,8 @@ async fn a_refused_attach_is_told_once_per_reason_the_link_waits_and_the_fix_att
     assert_eq!(ann.len(), 1, "{sent:?}");
     assert!(
         body(&ann[0]).starts_with(&format!(
-            "overlord found `{REPO}#10` on branch `feat/fix-one` but cannot attach it to slot #1: "
+            "overlord found `{STORED}#10` on branch `feat/fix-one` but cannot attach it to slot #1: "
+
         )) && body(&ann[0]).contains("retitle it"),
         "{}",
         ann[0].1

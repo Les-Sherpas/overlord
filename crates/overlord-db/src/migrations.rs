@@ -1230,6 +1230,15 @@ END;",
     // transport and a queue, exactly as `cron_changes` carries a row change: a drained row is deleted.
     // `published_ts` is the producer's own clock.
     &|c: &Connection| c.execute_batch(DAEMON_EVENTS),
+    // 100: `repo` is stored lowercased in every table that keys a GitHub repository, so the reads that compare it
+    // case-insensitively (`repo=lower(?)`) use the indexes built on it instead of scanning the workspace's rows
+    // ([`REPO_SLUGS`]). Six of those tables carry a UNIQUE or PRIMARY KEY naming `repo`, and two spellings of one
+    // repository are two rows no such key forbids until both are lowercased, at which point the bare `UPDATE` fails
+    // and the step rolls back — so each keeps one row per key first ([`REPO_HEAD_FACTS_DEDUP`] for `merge_head_facts`,
+    // [`REPO_KEY_DEDUP`] for the rest). `merge_event` gains the index its 17 readers filter by
+    // ([`MERGE_EVENT_SLOT`]), and `sessions` the live-instance lookup the standing profiles read by
+    // ([`SESSIONS_LIVE_INSTANCE`]).
+    &|c: &Connection| repo_case_step(c),
 ];
 
 /// Step 96's index: a session's tokens by the workspace and the name it was minted under.
@@ -1245,6 +1254,107 @@ const DAEMON_EVENTS: &str = "
         event TEXT NOT NULL,
         published_ts REAL NOT NULL
     );";
+/// The tables whose `repo` names a GitHub repository (`owner/name`), the value every read compares case-insensitively
+/// and every index on the column keys. `subjects.repo` and `footprint_*.repo` are **not** here: they hold directories
+/// on disk (`/var/lib/overlord/perso/overlord`), whose case is the filesystem's.
+const REPO_SLUGS: &str = "
+    UPDATE merge_slot SET repo = lower(repo);
+    UPDATE merge_reviews SET repo = lower(repo);
+    UPDATE review_requests SET repo = lower(repo);
+    UPDATE merge_head_facts SET repo = lower(repo);
+    UPDATE merge_train SET repo = lower(repo);
+    UPDATE merge_train_member SET repo = lower(repo);
+    UPDATE task_links SET repo = lower(repo);
+    UPDATE admin_merge_grant SET repo = lower(repo);
+    UPDATE admin_merge_event SET repo = lower(repo);
+    UPDATE protected_push_grant SET repo = lower(repo);
+    UPDATE protected_push_event SET repo = lower(repo);";
+
+/// One row per `(workspace, repo, pr, sha)`, the newest kept: the 5 pairs two spellings of one repository left behind
+/// are otherwise refused by `merge_head_facts`' primary key once its `repo` is lowercased. Ties break on `rowid`, so
+/// the step is deterministic whatever the timestamps are.
+const REPO_HEAD_FACTS_DEDUP: &str = "
+    DELETE FROM merge_head_facts
+     WHERE EXISTS (SELECT 1 FROM merge_head_facts g
+                    WHERE g.workspace = merge_head_facts.workspace
+                      AND lower(g.repo) = lower(merge_head_facts.repo)
+                      AND g.pr = merge_head_facts.pr AND g.sha = merge_head_facts.sha
+                      AND (g.ts > merge_head_facts.ts
+                           OR (g.ts = merge_head_facts.ts AND g.rowid > merge_head_facts.rowid)));";
+
+/// One `DELETE` per UNIQUE or PRIMARY KEY that names `repo`, beside [`REPO_HEAD_FACTS_DEDUP`]: two spellings of one
+/// repository are two rows no key forbids until both are lowercased, so each table keeps one row per key first. Every
+/// statement mirrors one constraint — the same columns, the same partial predicate — and keeps the greatest `rowid`;
+/// the two `WITHOUT ROWID` grant tables, which have none, keep the greatest `(granted_ts, repo)` instead. The
+/// predicate is repeated on the row `g` too: a row the constraint does not cover (`merge_slot`'s `merged`, say) shares
+/// no key with the kept one, so it is never dropped. Deterministic whatever the insertion order, and it can only ever
+/// drop the row the constraint itself would have refused.
+const REPO_KEY_DEDUP: &str = "
+    DELETE FROM merge_slot
+     WHERE (pr IS NOT NULL AND state IN ('preparing','ready','called','expired'))
+       AND EXISTS (SELECT 1 FROM merge_slot g
+                    WHERE g.workspace = merge_slot.workspace AND lower(g.repo) = lower(merge_slot.repo)
+                      AND g.pr = merge_slot.pr
+                      AND (g.pr IS NOT NULL AND g.state IN ('preparing','ready','called','expired'))
+                      AND g.rowid > merge_slot.rowid);
+    DELETE FROM merge_train
+     WHERE train_pr IS NOT NULL
+       AND EXISTS (SELECT 1 FROM merge_train g
+                    WHERE g.workspace = merge_train.workspace AND lower(g.repo) = lower(merge_train.repo)
+                      AND g.train_pr = merge_train.train_pr
+                      AND g.train_pr IS NOT NULL
+                      AND g.rowid > merge_train.rowid);
+    DELETE FROM merge_train
+     WHERE state = 'assembling'
+       AND EXISTS (SELECT 1 FROM merge_train g
+                    WHERE g.workspace = merge_train.workspace AND lower(g.repo) = lower(merge_train.repo)
+                      AND g.base = merge_train.base AND g.driver = merge_train.driver
+                      AND g.state = 'assembling'
+                      AND g.rowid > merge_train.rowid);
+    DELETE FROM task_links
+     WHERE pr IS NOT NULL
+       AND EXISTS (SELECT 1 FROM task_links g
+                    WHERE g.workspace = task_links.workspace AND lower(g.repo) = lower(task_links.repo)
+                      AND g.pr = task_links.pr
+                      AND g.pr IS NOT NULL
+                      AND g.rowid > task_links.rowid);
+    DELETE FROM admin_merge_grant
+     WHERE EXISTS (SELECT 1 FROM admin_merge_grant g
+                    WHERE g.workspace = admin_merge_grant.workspace AND lower(g.repo) = lower(admin_merge_grant.repo)
+                      AND g.pr = admin_merge_grant.pr AND g.session = admin_merge_grant.session
+                      AND (g.granted_ts > admin_merge_grant.granted_ts
+                           OR (g.granted_ts = admin_merge_grant.granted_ts
+                               AND g.repo COLLATE BINARY > admin_merge_grant.repo COLLATE BINARY)));
+    DELETE FROM protected_push_grant
+     WHERE EXISTS (SELECT 1 FROM protected_push_grant g
+                    WHERE g.workspace = protected_push_grant.workspace
+                      AND lower(g.repo) = lower(protected_push_grant.repo)
+                      AND g.branch = protected_push_grant.branch AND g.session = protected_push_grant.session
+                      AND (g.granted_ts > protected_push_grant.granted_ts
+                           OR (g.granted_ts = protected_push_grant.granted_ts
+                               AND g.repo COLLATE BINARY > protected_push_grant.repo COLLATE BINARY)));";
+
+/// `merge_event` by its slot: all 17 readers lead with `(workspace, slot_no)` and most add `kind`. The slot alone is
+/// the index's last column, so the id-range folds (`telemetry::pass`) keep rowid order and need no sort.
+const MERGE_EVENT_SLOT: &str = "CREATE INDEX merge_event_slot ON merge_event (workspace, slot_no);";
+
+/// The live session of a `(workspace, profile, instance)`: what `store::sessions`' `standing_sessions`, `by_instance`
+/// and `record_standing` look up. `sessions_instance` cannot serve them — step 97 widened its predicate to every
+/// singleton profile ([`SINGLETON_PROFILES`]), but it stays a literal `profile IN (…)` list the planner cannot prove a
+/// bound `profile=?` belongs to (`INDEXED BY sessions_instance` on such a read is `no query solution`), so it keeps its
+/// uniqueness role alone and this index its lookup one.
+const SESSIONS_LIVE_INSTANCE: &str = "CREATE INDEX sessions_live_instance ON sessions (workspace, profile, instance) WHERE retired_ts IS NULL;";
+
+/// Step 100's changes, in the order they must run: the duplicate rows every repo-keyed table holds go before the
+/// lowercasing that would collide them, the rest is independent.
+fn repo_case_step(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(REPO_HEAD_FACTS_DEDUP)?;
+    c.execute_batch(REPO_KEY_DEDUP)?;
+    c.execute_batch(REPO_SLUGS)?;
+    c.execute_batch(MERGE_EVENT_SLOT)?;
+    c.execute_batch(SESSIONS_LIVE_INSTANCE)?;
+    Ok(())
+}
 
 /// Step 94's tables. A park is all four `parked_*` columns or none.
 const NODE_PLACEMENTS: &str = "

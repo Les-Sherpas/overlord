@@ -630,12 +630,12 @@ fn pr_settled(db: &Db, key: &str, repo: &str, number: i64) -> Result<bool, Error
         .conn()
         .query_row(
             "SELECT 1 WHERE EXISTS (
-               SELECT 1 FROM merge_slot q WHERE q.workspace=?1 AND lower(q.repo)=lower(?2) AND q.pr=?3
+               SELECT 1 FROM merge_slot q WHERE q.workspace=?1 AND q.repo=lower(?2) AND q.pr=?3
                  AND (q.state='merged' OR (q.state='cancelled' AND EXISTS (
                    SELECT 1 FROM merge_event e WHERE e.workspace=q.workspace AND e.slot_no=q.slot_no
                       AND e.kind='closed-outside'))))
              OR EXISTS (
-               SELECT 1 FROM task_links p WHERE p.workspace=?1 AND lower(p.repo)=lower(?2) AND p.pr=?3
+               SELECT 1 FROM task_links p WHERE p.workspace=?1 AND p.repo=lower(?2) AND p.pr=?3
                  AND p.state IN ('merged','closed'))",
             rusqlite::params![key, repo, number],
             |_| Ok(()),

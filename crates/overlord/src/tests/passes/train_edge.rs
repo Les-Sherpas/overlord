@@ -130,7 +130,9 @@ async fn a_repo_with_no_github_accounts_entry_closes_nothing_and_leaves_its_carr
     train_of_two(&fx, "called");
     crate::store::stored::forget_value(&fx.db(), KEY, "github.accounts").unwrap();
     fx.sql(
-        "UPDATE merge_slot SET repo='Acme/app'; UPDATE merge_train_member SET repo='Acme/app'; UPDATE merge_train SET repo='Acme/app'",
+        // The stored spelling (step 95); the reads below name it `Acme/app`, so they still prove case-insensitive
+        // matching.
+        "UPDATE merge_slot SET repo='acme/app'; UPDATE merge_train_member SET repo='acme/app'; UPDATE merge_train SET repo='acme/app'",
     );
     on_pr(&fx, 30, "MERGED", HEAD_A, Some("m30"));
     on_pr(&fx, 5, "OPEN", HEAD_A, None);

@@ -26,7 +26,7 @@ fn a_train_carries_only_pull_requests_whose_sessions_ordered_a_slot_for_them() {
     assert_eq!(unknown.code, 1, "{}", unknown.out);
     assert!(
         unknown.error().contains(&format!(
-            "{REPO}#13 has no slot: a train carries slots whose sessions ordered them"
+            "{STORED}#13 has no slot: a train carries slots whose sessions ordered them"
         )),
         "{}",
         unknown.out
@@ -47,7 +47,7 @@ fn a_cancelled_slot_is_not_carried_by_a_train() {
     let slot = s.order("fix-two", &[]).slot();
     let train = s.attach(slot, 20);
     assert!(
-        train.error().contains(&format!("{REPO}#10 has no slot")),
+        train.error().contains(&format!("{STORED}#10 has no slot")),
         "{}",
         train.out
     );

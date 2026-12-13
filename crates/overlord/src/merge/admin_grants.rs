@@ -97,7 +97,7 @@ fn positive(pr: i64) -> Result<(), Error> {
 fn read_grants(db: &Db, key: &str, repo: Option<&str>) -> Result<Vec<Grant>, Error> {
     let mut stmt = db.conn().prepare(
         "SELECT repo, pr, session, level, granted_by, granted_ts, expires_ts FROM admin_merge_grant
-          WHERE workspace=?1 AND (?2 IS NULL OR lower(repo)=lower(?2)) ORDER BY repo, pr, session",
+          WHERE workspace=?1 AND (?2 IS NULL OR repo=lower(?2)) ORDER BY repo, pr, session",
     )?;
     let rows = stmt
         .query_map(params![key, repo], |r| {
@@ -206,7 +206,7 @@ pub fn grant(
     db.atomically(|| -> Result<(), Error> {
         db.conn().execute(
             "INSERT INTO admin_merge_grant (workspace, repo, pr, session, level, granted_by, granted_ts, expires_ts)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+             VALUES (?1,lower(?2),?3,?4,?5,?6,?7,?8)
              ON CONFLICT(workspace, repo, pr, session) DO UPDATE SET
                level=excluded.level, granted_by=excluded.granted_by, granted_ts=excluded.granted_ts,
                expires_ts=excluded.expires_ts",
@@ -300,7 +300,7 @@ pub fn revoke(
         for g in &ended {
             db.conn().execute(
                 "DELETE FROM admin_merge_grant
-                  WHERE workspace=?1 AND lower(repo)=lower(?2) AND pr=?3 AND session=?4",
+                  WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND session=?4",
                 params![key, repo, g.pr, g.session],
             )?;
             let id = event(
@@ -358,7 +358,7 @@ pub fn record_merge(
     db.atomically(|| -> Result<(), Error> {
         db.conn().execute(
             "DELETE FROM admin_merge_grant
-              WHERE workspace=?1 AND lower(repo)=lower(?2) AND pr=?3 AND session=?4",
+              WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND session=?4",
             params![key, repo, pr, session],
         )?;
         let id = event(
@@ -401,7 +401,7 @@ fn event(
 ) -> Result<i64, Error> {
     db.conn().execute(
         "INSERT INTO admin_merge_event (workspace, repo, pr, session, kind, detail, ts)
-         VALUES (?1,?2,?3,?4,?5,?6,?7)",
+         VALUES (?1,lower(?2),?3,?4,?5,?6,?7)",
         params![key, repo, pr, what.by, what.kind, detail, then],
     )?;
     Ok(db.conn().last_insert_rowid())
