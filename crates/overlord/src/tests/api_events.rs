@@ -537,7 +537,10 @@ fn a_file_agent_has_not_written_yet_reads_as_an_empty_conversation_from_its_star
     let t = read(&absent, None, false);
     assert_eq!(
         serde_json::to_value(&t).unwrap(),
-        json!({ "entries": [], "next": "0:0:", "reset": null, "session": absent.to_str().unwrap() })
+        json!({
+            "entries": [], "next": "0:0:", "before": null, "reset": null, "above": 0, "lines": 0,
+            "session": absent.to_str().unwrap(),
+        })
     );
     assert_eq!(read(&absent, Some(&cursor("0:0:")), false).reset, None);
 }

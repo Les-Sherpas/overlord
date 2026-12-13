@@ -1,5 +1,6 @@
 import type { TranscriptEntry } from "@overlord/api/events";
 import { initial } from "@overlord/core/chat/fold";
+import { HELD_WHOLE } from "@overlord/core/chat/useSessionEvents";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useEffect, useState } from "react";
 import { expect, fn, userEvent, waitFor } from "storybook/test";
@@ -83,6 +84,8 @@ const meta = {
     details: false,
     dismiss: fn(),
     empty: "Write below to start the conversation.",
+    history: HELD_WHOLE,
+    loadEarlier: fn(),
     loading: false,
     project: "/test/workspace",
     resend: fn(),

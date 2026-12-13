@@ -3,8 +3,8 @@ import type { PromptBody, Transcript } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import type { SessionEventFrame, TranscriptEntry } from "@overlord/api/events";
 import type { EventStream } from "@overlord/api/platform";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { type ChatState, fold, initial, liveEntries } from "./fold";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { type ChatState, fold, initial, liveEntries, prepend, resync } from "./fold";
 import {
   begin as addSent,
   carry,
@@ -18,11 +18,35 @@ import {
   settle as settleSent,
 } from "./outbox";
 
-/** The conversation, and what the user sent that it has not echoed yet. */
-type Session = { readonly chat: ChatState; readonly outbox: Outbox };
+/** Where the conversation the page holds sits in the session file, and the way to the part above it. */
+type Page = {
+  /** The `before` that reads the page above; null once the page holds the file's first line. */
+  readonly before: string | null;
+  /** Lines of the session file above the first line held. */
+  readonly above: number;
+  /** Lines of the session file as last read. */
+  readonly lines: number;
+  /** Why the last join dropped what the page held (the session file was rewritten under it); null when it did not. */
+  readonly dropped: string | null;
+};
+
+/** The conversation, what the user sent that it has not echoed yet, and where the conversation sits in its file. */
+type Session = { readonly chat: ChatState; readonly outbox: Outbox; readonly page: Page };
 
 type Action =
-  | { readonly type: "join"; readonly entries: readonly TranscriptEntry[] }
+  /**
+   * A transcript read: everything the page holds when it asked for its latest page or the file was rewritten under its
+   * cursor, else what came after the cursor, drawn after what the page holds.
+   */
+  | {
+      readonly type: "join";
+      readonly read: Transcript;
+      readonly append: boolean;
+      /** Why what the page held was dropped: the file was rewritten under its cursor. */
+      readonly dropped: string | null;
+    }
+  /** The page above what the page holds, drawn first. */
+  | { readonly type: "earlier"; readonly read: Transcript }
   /** Another session: nothing of the last one stays. */
   | { readonly type: "leave" }
   /** A frame, stamped as it arrived: the reducer reads no clock. */
@@ -31,8 +55,10 @@ type Action =
   | { readonly type: "settle"; readonly cid: string; readonly error: string | null }
   | { readonly type: "retry" | "dismiss"; readonly cid: string };
 
+const NO_PAGE: Page = { above: 0, before: null, dropped: null, lines: 0 };
+
 function start(): Session {
-  return { chat: initial([]), outbox: EMPTY };
+  return { chat: initial([]), outbox: EMPTY, page: NO_PAGE };
 }
 
 /** The entries of a read the page had not drawn: neither in its transcript nor streaming. */
@@ -45,13 +71,35 @@ function reduce(state: Session, action: Action): Session {
   switch (action.type) {
     case "leave":
       return start();
-    case "join":
+    case "join": {
+      const { read } = action;
+      const outbox = carry(state.outbox, unseen(state.chat, read.entries));
+      if (action.append) {
+        return {
+          chat: resync(state.chat, read.entries),
+          outbox,
+          page: { ...state.page, lines: read.lines },
+        };
+      }
       return {
         chat: initial(action.entries),
         outbox: carry(state.outbox, unseen(state.chat, action.entries)),
       };
+    }
+    case "earlier":
+      return {
+        ...state,
+        chat: prepend(state.chat, action.read.entries),
+        page: {
+          ...state.page,
+          above: action.read.above,
+          before: action.read.before,
+          dropped: null,
+        },
+      };
     case "frame":
       return {
+        ...state,
         chat: fold(state.chat, action.frame, action.at),
         outbox: claim(state.outbox, action.frame),
       };
@@ -78,8 +126,37 @@ const RESET_STABLE_MS = 10_000;
 /** Wait before joining again after the transcript read failed or the stream closed for good (a session restarting). */
 const FAILED_REJOIN_MS = 3_000;
 
+/** How much of the conversation the page holds, and the way to the rest. */
+export type History = {
+  /** Lines of the session file above the first line held: 0 once the page holds its start. */
+  readonly above: number;
+  /** Lines of the session file. */
+  readonly lines: number;
+  /** A page above can be read. */
+  readonly more: boolean;
+  /** The page above is being read. */
+  readonly loading: boolean;
+  /** Why the page above could not be read; null when it was, or was not asked for. */
+  readonly error: string | null;
+  /** Why the conversation was read again from its latest page, dropping what was held above it; null when it was not. */
+  readonly dropped: string | null;
+};
+
+/** A conversation the page holds whole: nothing above it, nothing being read. */
+export const HELD_WHOLE: History = {
+  above: 0,
+  dropped: null,
+  error: null,
+  lines: 0,
+  loading: false,
+  more: false,
+};
+
 type SessionEvents = {
   readonly state: ChatState;
+  readonly history: History;
+  /** Reads the page above what the page holds and draws it first. */
+  readonly loadEarlier: () => void;
   /** What the user sent that the conversation has not echoed yet, in the order sent. */
   readonly sent: readonly Sent[];
   /** Draws `body` as sent, in flight; its id. */
@@ -105,9 +182,11 @@ type SessionEvents = {
 };
 
 /**
- * One session's conversation, kept live: the transcript read, then one event stream joined to it with `after=<next>`,
- * every frame folded through `fold`. A dropped connection resumes from the last event id (the transport sends
- * `Last-Event-ID`); a `reset`, or a stream that closed for good, reads the transcript again and joins anew.
+ * One session's conversation, kept live: the transcript's latest page read, then one event stream joined to it with
+ * `after=<next>`, every frame folded through `fold`. A dropped connection resumes from the last event id (the transport
+ * sends `Last-Event-ID`); a `reset`, or a stream that closed for good, reads what the session wrote after the last entry
+ * the page holds and joins anew, so nothing drawn goes. Only a session file rewritten under that cursor, or a `reload`
+ * after a rewind, reads the latest page again in place of what was held. `loadEarlier` reads the page above.
  * `running` is the session's process as its status reads (undefined until read): while it is known not to run, a failed
  * read or a lost stream waits for it to run again instead of retrying every few seconds.
  */
@@ -116,7 +195,7 @@ export function useSessionEvents(
   project: string,
   running?: boolean,
 ): SessionEvents {
-  const [{ chat: state, outbox }, dispatch] = useReducer(reduce, undefined, start);
+  const [{ chat: state, outbox, page }, dispatch] = useReducer(reduce, undefined, start);
   const sends = useRef(0);
   const begin = useCallback((body: PromptBody): string => {
     sends.current += 1;
@@ -139,6 +218,18 @@ export function useSessionEvents(
   const wake = useRef<() => void>(() => undefined);
   const reloadNow = useRef<() => void>(() => undefined);
   const reload = useCallback(() => reloadNow.current(), []);
+  const [earlierBusy, setEarlierBusy] = useState(false);
+  const [earlierError, setEarlierError] = useState<string | null>(null);
+  const earlierNow = useRef<(before: string) => void>(() => undefined);
+  /** The `before` the page holds: what `loadEarlier` reads the page above from. */
+  const before = useRef<string | null>(page.before);
+  before.current = page.before;
+  const loadEarlier = useCallback(() => {
+    const cursor = before.current;
+    if (cursor !== null) {
+      earlierNow.current(cursor);
+    }
+  }, []);
 
   useEffect(() => {
     // Another session starts blank: nothing of the last one shows while this one is read.
@@ -147,7 +238,19 @@ export function useSessionEvents(
     setError(null);
     setUnrecorded(false);
     setLoaded(false);
+    setEarlierBusy(false);
+    setEarlierError(null);
     let source: EventStream | null = null;
+    /**
+     * The cursor after the last entry the page holds: the last `entry` frame's id, else the last read's `next`; null
+     * until a read, and after a rewind, when the next read is the latest page again.
+     */
+    let held: string | null = null;
+    /** Reads that replaced what the page held: a page above read before the latest one no longer fits it. */
+    let replaced = 0;
+    let earlier = false;
+    /** Why a page above found the file rewritten under what the page holds: the next read says so. */
+    let rewritten: string | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
     let parked = false;
@@ -183,9 +286,10 @@ export function useSessionEvents(
       joins += 1;
       const mine = joins;
       const stale = (): boolean => stopped || mine !== joins;
+      const after = held;
       let transcript: Transcript;
       try {
-        const read = await readTranscript(session, project);
+        const read = await readTranscript(session, project, after === null ? {} : { after });
         if (read === null) {
           if (!stale()) {
             setError(null);
@@ -209,7 +313,13 @@ export function useSessionEvents(
       setError(null);
       setUnrecorded(false);
       setLoaded(true);
-      dispatch({ entries: transcript.entries, type: "join" });
+      const append = after !== null && transcript.reset === null;
+      if (!append) {
+        replaced += 1;
+      }
+      dispatch({ append, dropped: transcript.reset ?? rewritten, read: transcript, type: "join" });
+      rewritten = null;
+      held = transcript.next;
       joinedAt = Date.now();
       source = joinSessionStream(session, project, transcript.next, {
         onError: (closed) => {
@@ -221,6 +331,9 @@ export function useSessionEvents(
         },
         onFrame: (frame) => {
           dispatch({ at: Date.now(), frame, type: "frame" });
+          if (frame.event === "entry") {
+            held = frame.id;
+          }
           if (frame.event === "overlord" && frame.data.type === "reset") {
             resets = Date.now() - joinedAt < RESET_STABLE_MS ? resets + 1 : 1;
             rejoin(Math.min(RESET_REJOIN_MS * 2 ** (resets - 1), RESET_REJOIN_MAX_MS));
@@ -239,13 +352,52 @@ export function useSessionEvents(
     reloadNow.current = () => {
       parked = false;
       resets = 0;
+      held = null;
       rejoin(0);
+    };
+    earlierNow.current = (cursor: string) => {
+      if (earlier) {
+        return;
+      }
+      earlier = true;
+      const mine = replaced;
+      setEarlierBusy(true);
+      setEarlierError(null);
+      const done = (): boolean => {
+        earlier = false;
+        if (stopped) {
+          return false;
+        }
+        setEarlierBusy(false);
+        return mine === replaced;
+      };
+      readTranscript(session, project, { before: cursor }).then(
+        (read) => {
+          if (!done() || read === null) {
+            return;
+          }
+          if (read.reset === null) {
+            dispatch({ read, type: "earlier" });
+          } else {
+            // The file was rewritten under what the page holds: read its latest page again.
+            rewritten = read.reset;
+            held = null;
+            rejoin(0);
+          }
+        },
+        (thrown: unknown) => {
+          if (done()) {
+            setEarlierError(messageOf(thrown));
+          }
+        },
+      );
     };
     void join();
     return () => {
       stopped = true;
       wake.current = () => undefined;
       reloadNow.current = () => undefined;
+      earlierNow.current = () => undefined;
       clearTimeout(timer);
       source?.close();
     };
@@ -258,11 +410,25 @@ export function useSessionEvents(
     }
   }, [running]);
 
+  const history = useMemo(
+    (): History => ({
+      above: page.above,
+      dropped: page.dropped,
+      error: earlierError,
+      lines: page.lines,
+      loading: earlierBusy,
+      more: page.before !== null,
+    }),
+    [page, earlierBusy, earlierError],
+  );
+
   return {
     begin,
     connected,
     dismiss,
     error,
+    history,
+    loadEarlier,
     loaded,
     reload,
     resend,

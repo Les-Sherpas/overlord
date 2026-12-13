@@ -48,6 +48,8 @@ pub struct ReadResult {
     pub next: Cursor,
     /// Why the recorded cursor was dropped; `None` when it was used as is (or there was none).
     pub reset: Option<String>,
+    /// Where the read began: the cursor it was given, or the tail window's start when it had none or dropped it.
+    pub start: Cursor,
 }
 
 /// How far back a first read of a session starts: its recent history, never hours of a long-lived main session.
@@ -110,6 +112,20 @@ fn still_there(file: &File, cursor: &Cursor) -> io::Result<bool> {
     }
     let text = body.get(start.map_or(0, |s| s + 1)..).unwrap_or_default();
     Ok(id_of(as_entry(&String::from_utf8_lossy(text)).as_ref()).as_deref() == Some(entry))
+}
+
+/// The offset just after the last newline before `before`; 0 when there is none.
+fn line_start(file: &File, before: u64) -> io::Result<u64> {
+    let mut to = before;
+    while to > 0 {
+        let from = to.saturating_sub(MAX_READ);
+        let chunk = read_at(file, from, to - from)?;
+        if let Some(nl) = chunk.iter().rposition(|&b| b == NL) {
+            return Ok(from + len64(nl) + 1);
+        }
+        to = from;
+    }
+    Ok(0)
 }
 
 /// The offset just after the newline ending the line that holds `from`; `None` when that line has none yet.
@@ -178,14 +194,21 @@ fn read_open(file: &File, size: u64, cursor: Option<&Cursor>) -> io::Result<Read
         buf = read_at(file, at.offset, whole - at.offset)?;
     }
     let end = buf.iter().rposition(|&b| b == NL).map_or(0, |end| end + 1);
+    let (entries, next) = lines_from(buf.get(..end).unwrap_or_default(), &at);
+    Ok(ReadResult {
+        entries,
+        next,
+        reset,
+        start: at,
+    })
+}
+
+/// The whole lines of `buf`, read from the file at `at`, and the cursor after the last of them.
+fn lines_from(buf: &[u8], at: &Cursor) -> (Vec<ReadEntry>, Cursor) {
     let mut entries = Vec::new();
     let mut next = at.clone();
     let mut start = 0;
-    for piece in buf
-        .get(..end)
-        .unwrap_or_default()
-        .split_inclusive(|&b| b == NL)
-    {
+    for piece in buf.split_inclusive(|&b| b == NL) {
         let nl = start + piece.len() - 1;
         let text = String::from_utf8_lossy(piece.get(..piece.len() - 1).unwrap_or_default());
         let entry = if text.trim().is_empty() {
@@ -208,11 +231,70 @@ fn read_open(file: &File, size: u64, cursor: Option<&Cursor>) -> io::Result<Read
         }
         start = nl + 1;
     }
+    (entries, next)
+}
+
+/// The page of whole lines that ends at `end`, a cursor a read started at: the [`FIRST_WINDOW`] before it, moved to
+/// the start of a whole line, or the one line ending there when that line alone is longer. A page that cannot end at
+/// `end` (the file shrank below it, or it does not start a line) reads nothing and says why in `reset`. `None` when the
+/// file cannot be read.
+pub fn read_session_before(path: &Path, end: &Cursor) -> Option<ReadResult> {
+    let size = std::fs::metadata(path).ok()?.len();
+    let file = File::open(path).ok()?;
+    read_open_before(&file, size, end).ok()
+}
+
+#[expect(
+    clippy::naive_bytecount,
+    reason = "a newline count per page; not worth the bytecount dependency"
+)]
+fn read_open_before(file: &File, size: u64, end: &Cursor) -> io::Result<ReadResult> {
+    let misfit = if end.offset > size {
+        Some(format!(
+            "file shrank below the cursor ({size} < {})",
+            end.offset
+        ))
+    } else if end.offset > 0 && read_at(file, end.offset - 1, 1)? != [NL] {
+        Some(format!("byte {} does not start a line", end.offset))
+    } else {
+        None
+    };
+    if let Some(reason) = misfit {
+        return Ok(ReadResult {
+            entries: Vec::new(),
+            next: Cursor::default(),
+            reset: Some(reason),
+            start: Cursor::default(),
+        });
+    }
+    let offset = page_start(file, end.offset)?;
+    let buf = read_at(file, offset, end.offset - offset)?;
+    let start = Cursor {
+        offset,
+        line: end
+            .line
+            .saturating_sub(len64(buf.iter().filter(|&&b| b == NL).count())),
+        entry: None,
+    };
+    let (entries, next) = lines_from(&buf, &start);
     Ok(ReadResult {
         entries,
         next,
-        reset,
+        reset: None,
+        start,
     })
+}
+
+/// Where the page ending at `end` starts: [`FIRST_WINDOW`] before it, at the start of the next whole line, or at the
+/// start of the line ending at `end` when no other line starts in the window.
+fn page_start(file: &File, end: u64) -> io::Result<u64> {
+    if end <= FIRST_WINDOW {
+        return Ok(0);
+    }
+    match line_end(file, end - FIRST_WINDOW, end)? {
+        Some(at) if at < end => Ok(at),
+        _ => line_start(file, end - 1),
+    }
 }
 
 #[cfg(test)]

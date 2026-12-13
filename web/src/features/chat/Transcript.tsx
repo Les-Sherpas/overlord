@@ -3,6 +3,7 @@ import type { ChatState, Spoken, ToolGroup, Turn } from "@overlord/core/chat/fol
 import { type IrcNames, IrcNamesContext, useIrcNames } from "@overlord/core/chat/ircNames";
 import { type OpenRows, OpenRowsContext, openRows } from "@overlord/core/chat/openRows";
 import type { Sent } from "@overlord/core/chat/outbox";
+import type { History } from "@overlord/core/chat/useSessionEvents";
 import { useTranscriptModel } from "@overlord/core/chat/useTranscriptModel";
 import type { Act } from "@overlord/core/panel/actions";
 import {
@@ -12,10 +13,10 @@ import {
   MOTION_FAST_S,
 } from "@overlord/core/tokens/motion";
 import { cn } from "cn";
-import { ArrowDownIcon, ArrowUpToLineIcon, MessagesSquareIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpIcon, ArrowUpToLineIcon, MessagesSquareIcon } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import type { ReactNode } from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useReading } from "@/features/reading/reading";
@@ -137,6 +138,10 @@ type TranscriptProps = {
   readonly act: (a: Act) => void;
   /** How many messages the user has sent from this chat: each new one brings the view back to the end, following it. */
   readonly sends: number;
+  /** How much of the conversation the log holds, and the way to the rest. */
+  readonly history: History;
+  /** Reads the page above what the log holds. */
+  readonly loadEarlier: () => void;
 };
 
 /** What every row of the log reads: which rows are open, and how its IRC lines name their two ends. */
@@ -177,10 +182,18 @@ export function Transcript({
   asks,
   act,
   sends,
+  history,
+  loadEarlier,
 }: TranscriptProps) {
   const { hidden, outcomes, pendingByCall, streaming, turns } = useTranscriptModel(state, asks);
-  // An empty log reads as an empty conversation only once the transcript has been read; before that any absence is a wait.
-  const blank = turns.length === 0 && sent.length === 0;
+  // An empty log reads as an empty conversation only once the transcript has been read, and its start is held; before
+  // that any absence is a wait.
+  const blank = turns.length === 0 && sent.length === 0 && !history.more;
+  const top = history.more || history.dropped !== null || history.error !== null;
+  const held = useMemo(
+    () => ({ above: history.above, lines: history.lines }),
+    [history.above, history.lines],
+  );
   // Rows the user opened or closed themself, at every depth, under the `details` they were chosen with: flipping it forgets them all.
   const open = useMemo(() => openRows(details), [details]);
   // IRC lines name this session and the workspace's others, never "me" or a pid.
@@ -253,6 +266,37 @@ export function Transcript({
   // The navigator's own button, bottom left, while the pane is too narrow for its column: room kept for it too.
   const [navButton, setNavButton] = useState(false);
   const padded = floating || navButton;
+  // The row the reader sees at the top when they ask for the page above, and where: it stays there once the page lands
+  // above it.
+  const kept = useRef<{ readonly key: string; readonly top: number } | null>(null);
+  const earlier = () => {
+    const log = view.current;
+    const row = content.current?.querySelector<HTMLElement>("[data-nav-key]");
+    const key = row?.dataset["navKey"];
+    if (log !== null && row != null && key !== undefined) {
+      kept.current = {
+        key,
+        top: row.getBoundingClientRect().top - log.getBoundingClientRect().top,
+      };
+    }
+    loadEarlier();
+  };
+  const above = history.above;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a page above landing is what moves the rows, and only `above` says it landed.
+  useLayoutEffect(() => {
+    const log = view.current;
+    const was = kept.current;
+    if (log === null || was === null) {
+      return;
+    }
+    kept.current = null;
+    const row = [...log.querySelectorAll<HTMLElement>("[data-nav-key]")].find(
+      (one) => one.dataset["navKey"] === was.key,
+    );
+    if (row !== undefined) {
+      log.scrollTop += row.getBoundingClientRect().top - log.getBoundingClientRect().top - was.top;
+    }
+  }, [above]);
 
   return (
     <RowContexts irc={irc} open={open}>
@@ -288,6 +332,7 @@ export function Transcript({
             ref={content}
             role="none"
           >
+            {top && !loading ? <Earlier history={history} load={earlier} /> : null}
             {blank && loading ? (
               <div
                 aria-busy="true"
@@ -342,6 +387,7 @@ export function Transcript({
             <Navigator
               fluid={width === "fluid"}
               frame={frame}
+              held={held}
               key="navigator"
               session={session}
               hidden={hidden}

@@ -7,6 +7,29 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSessionEvents } from "./useSessionEvents";
 
+/** A transcript read of a session file the page holds whole. */
+const PAGE = {
+  above: 0,
+  before: null,
+  entries: [],
+  lines: 0,
+  next: "0",
+  reset: null,
+  session: "/sessions/ann.jsonl",
+};
+
+/** The user's message `n`, as the transcript draws it. */
+const said = (n: number) => ({
+  at: n,
+  id: `e${n}`,
+  key: `user:${n}`,
+  role: "user",
+  text: `message ${n}`,
+  ts: null,
+});
+
+const texts = (entries: readonly { readonly text: string }[]) => entries.map((e) => e.text);
+
 let streams = fakeEventStreams();
 
 beforeEach(() => {
@@ -15,6 +38,9 @@ beforeEach(() => {
   serve({
     "GET /api/sessions/:id/transcript": () => ({
       entries: [],
+      above: 0,
+      before: null,
+      lines: 0,
       next: "0",
       reset: null,
       session: "/sessions/ann.jsonl",
@@ -68,6 +94,9 @@ describe("useSessionEvents", () => {
     serve({
       "GET /api/sessions/:id/transcript": () => ({
         entries: held,
+        above: 0,
+        before: null,
+        lines: 0,
         next: "0",
         reset: null,
         session: "/sessions/ann.jsonl",
@@ -100,6 +129,9 @@ describe("useSessionEvents", () => {
     serve({
       "GET /api/sessions/:id/transcript": () => ({
         entries: held,
+        above: 0,
+        before: null,
+        lines: 0,
         next: "0",
         reset: null,
         session: "/sessions/ann.jsonl",
@@ -166,6 +198,9 @@ describe("useSessionEvents", () => {
     const unrecorded = (): Response => Response.json({ error: "no transcript" }, { status: 404 });
     const transcript = {
       entries: [],
+      above: 0,
+      before: null,
+      lines: 0,
       next: "0",
       reset: null,
       session: "/sessions/ann.jsonl",
@@ -213,7 +248,7 @@ describe("useSessionEvents", () => {
       "GET /api/sessions/:id/transcript": () =>
         failing
           ? Response.json({ error: "overlordd is down" }, { status: 500 })
-          : { entries: [], next: "0", reset: null, session: "/sessions/ann.jsonl" },
+          : { ...PAGE, entries: [] },
     });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const { result } = renderHook(() => useSessionEvents("Ann", "workspace", true));
@@ -230,6 +265,9 @@ describe("useSessionEvents", () => {
     const calls = serve({
       "GET /api/sessions/:id/transcript": () => ({
         entries: [],
+        above: 0,
+        before: null,
+        lines: 0,
         next: "0",
         reset: null,
         session: "/sessions/ann.jsonl",
@@ -258,7 +296,7 @@ describe("useSessionEvents", () => {
     serve({
       "GET /api/sessions/:id/transcript": ({ params }) =>
         params["id"] === "Ann"
-          ? { entries: [entry], next: "1", reset: null, session: "/sessions/ann.jsonl" }
+          ? { ...PAGE, entries: [entry], next: "1" }
           : Response.json({ error: "no transcript" }, { status: 404 }),
     });
     const { result, rerender } = renderHook(

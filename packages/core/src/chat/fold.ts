@@ -468,6 +468,33 @@ export function initial(entries: readonly TranscriptEntry[]): ChatState {
   };
 }
 
+/**
+ * `state` with `entries`, what the session wrote after the last entry it holds, drawn after: nothing already drawn is
+ * touched, and a message the stream drew live goes once all of its persisted entries are in (`foldEntry`'s rule, with
+ * the read as the origin), so the re-join that reads what the stream missed keeps `busy`, the queue and the prediction.
+ */
+export function resync(state: ChatState, entries: readonly TranscriptEntry[]): ChatState {
+  let at = state;
+  for (const entry of entries) {
+    at = foldEntry(at, HISTORY, entry);
+  }
+  return at;
+}
+
+/** `state` with `entries`, a page read above the conversation it holds, drawn first: the transcript read's own. */
+export function prepend(state: ChatState, entries: readonly TranscriptEntry[]): ChatState {
+  if (entries.length === 0) {
+    return state;
+  }
+  const origins = new Map(state.origins);
+  for (const e of entries) {
+    if (e.key !== null) {
+      origins.set(e.key, HISTORY);
+    }
+  }
+  return { ...state, entries: [...entries, ...state.entries], origins };
+}
+
 /** `state` after `frame`, which arrived `at` (epoch ms): a turn that starts starts then. */
 export function fold(state: ChatState, frame: SessionEventFrame, at: number): ChatState {
   switch (frame.event) {
