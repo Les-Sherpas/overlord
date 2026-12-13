@@ -640,6 +640,12 @@ fn live_rows(pairs: &[(&str, &str)]) -> SessionsLive {
     })
 }
 
+/// The rows a supervisor test's `sessions_live` cannot answer: every read fails, as it does on a db the supervisor
+/// cannot reach.
+fn unreadable_rows() -> SessionsLive {
+    Arc::new(|_, _| Err(Error::internal("db locked")))
+}
+
 /// Until the fake recorded `want` children's argv: a spawned child's thread records it a moment after `resume` returns,
 /// so a test that counts starts waits here rather than reading the record too early.
 async fn until_argvs(fake: &Fake, want: usize) {
@@ -749,6 +755,45 @@ async fn load_stored_starts_one_child_for_two_entries_naming_one_row() {
     sup.resume(&to_start);
     until_argvs(&fake, 1).await;
     sup.resume(&["SharedAgent".to_owned()]);
+    assert_eq!(argvs(&fake).len(), 1);
+    sup.shutdown().await;
+}
+
+/// A db the load cannot read keeps an entry — a session is never silently lost — but still one child per row: the row
+/// is claimed whatever the read answered, so the second of two entries naming it starts nothing.
+#[tokio::test]
+async fn load_stored_keeps_an_entry_whose_row_cannot_be_read_and_still_starts_one_row_once() {
+    let fake = Fake::new();
+    let store = fake.root().join("session-host.json");
+    write_store(
+        &store,
+        &BTreeMap::from([
+            ("GhostKey".to_owned(), entry(&fake, "SharedAgent", "/w")),
+            ("SharedAgent".to_owned(), entry(&fake, "SharedAgent", "/w")),
+        ]),
+    )
+    .unwrap();
+    let (sup, logs, _) = supervisor(&fake, &clock(), |o| {
+        o.store = Some(store.clone());
+        o.sessions_live = Some(unreadable_rows());
+    });
+    let to_start = sup.load_stored().await;
+    // Neither entry is dropped for its row: both stay, the second refused only for naming a row already loaded.
+    assert_eq!(to_start, ["GhostKey"]);
+    assert_eq!(sup.homes().await.unwrap().len(), 1);
+    assert_eq!(
+        logs.lines(),
+        [
+            "rpc: GhostKey: its row not read, resumed as stored: db locked".to_owned(),
+            format!(
+                "rpc: SharedAgent is not resumed: its row is already loaded as SharedAgent ({})",
+                fake.session_text()
+            ),
+        ]
+    );
+    sup.resume(&to_start);
+    sup.resume(&["SharedAgent".to_owned()]);
+    until_argvs(&fake, 1).await;
     assert_eq!(argvs(&fake).len(), 1);
     sup.shutdown().await;
 }

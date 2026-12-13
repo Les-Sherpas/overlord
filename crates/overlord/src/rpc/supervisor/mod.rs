@@ -474,9 +474,12 @@ impl Supervisor {
         to_start
     }
 
-    /// Why `session`'s stored entry is not kept this load, or `None` when it is. The row it names is added to
-    /// `claimed` when the entry passes, so the second of two entries naming one row is refused here; a db that cannot
-    /// be read is a log line and a keep, never a session silently lost.
+    /// Why `session`'s stored entry is not kept this load, or `None` when it is. A db that cannot be read is a log
+    /// line and a keep, never a session silently lost.
+    ///
+    /// The row `session` names is claimed here whatever the db answers, so one row starts at most one child: a first
+    /// entry claims it and a second naming the same row is refused ([`Self::load_stored`]). That holds on the
+    /// unreadable-db path too — a keep there is a keep of the row, not of a second child beside the first.
     fn dropped(
         &self,
         session: &str,
@@ -487,25 +490,30 @@ impl Supervisor {
             // A home the host keeps before its first start names no session: nothing to resume, and not a ghost.
             return None;
         };
-        if let Some(live) = &self.0.opts.sessions_live {
-            match live(&identity.workspace, &identity.session) {
-                Ok(true) => {}
+        let claimed_now = claimed.insert((identity.workspace.clone(), identity.session.clone()));
+        let unread = match &self.0.opts.sessions_live {
+            Some(live) => match live(&identity.workspace, &identity.session) {
+                Ok(true) => None,
                 Ok(false) => {
                     return Some(format!(
                         "no live row for {} in {}",
                         identity.session, identity.workspace
                     ));
                 }
-                Err(e) => {
-                    self.log(&format!(
-                        "rpc: {session}: its row not read, resumed as stored: {e}"
-                    ));
-                    return None;
-                }
-            }
+                Err(e) => Some(e),
+            },
+            None => None,
+        };
+        if !claimed_now {
+            return Some(format!("its row is already loaded as {}", identity.session));
         }
-        let claimed_now = claimed.insert((identity.workspace, identity.session.clone()));
-        (!claimed_now).then(|| format!("its row is already loaded as {}", identity.session))
+        // Kept: only now is "resumed as stored" true of it.
+        if let Some(e) = unread {
+            self.log(&format!(
+                "rpc: {session}: its row not read, resumed as stored: {e}"
+            ));
+        }
+        None
     }
 
     /// Start the loaded sessions again on their sessions (`--resume`, then `resume` when the turn was unfinished). One
