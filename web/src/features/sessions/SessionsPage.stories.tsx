@@ -1,6 +1,7 @@
 import type { Snapshot } from "@overlord/api/client/types.gen";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
+import { SUMMARY_SPLIT_KEY } from "@overlord/core/sessions/summarySplit";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useEffect, useState } from "react";
 import { expect, fn, userEvent, within } from "storybook/test";
@@ -856,6 +857,86 @@ export const TicketPanelHistoryDark: Story = {
 export const TicketPanelHistoryNarrow: Story = {
   args: { initial: "fix-login" },
   globals: { viewport: { value: "mobile1" } },
+};
+
+/** `fix-login` with the long summary and its pull request: more facts than the summary's 45% holds. */
+const SPLIT_SNAPSHOT: Snapshot = snapshotOf({
+  ...fixture,
+  table: {
+    ...fixture.table,
+    subjects: fixture.table.subjects.map((s) =>
+      s.slug === "fix-login" && s.watcher?.state != null
+        ? {
+            ...s,
+            links: LINKS_BY_SLUG[s.slug] ?? [],
+            watcher: { ...s.watcher, state: { ...s.watcher.state, summary: LONG_SUMMARY } },
+          }
+        : s,
+    ),
+  },
+});
+
+/** The split stories open on the summary's own height: no height a story before chose. */
+const splitStory = {
+  args: { initial: "fix-login", snapshot: SPLIT_SNAPSHOT },
+  beforeEach: () => window.localStorage.removeItem(SUMMARY_SPLIT_KEY),
+  parameters: { api: { "GET /api/tickets/fix-login/history": LONG_HISTORY } },
+} satisfies Story;
+
+/**
+ * The summary on the card, the history on the sidebar surface below a full rule, the handle on that rule. The summary
+ * fits its content up to 45% of the panel and fades at the bottom where it is cut.
+ */
+export const TicketPanelSplit: Story = {
+  ...splitStory,
+  play: async ({ canvasElement }) => {
+    const panel = await within(canvasElement).findByRole("complementary", { name: "Side panel" });
+    const handle = await within(panel).findByRole("separator", { name: "Resize the summary" });
+    await expect(within(panel).getByTestId("summary-fade")).toBeVisible();
+    await expect(handle.getAttribute("aria-valuenow")).toBe("45");
+  },
+};
+
+/** The split in the dark. */
+export const TicketPanelSplitDark: Story = { ...splitStory, globals: { theme: "dark" } };
+
+/** The handle from the keyboard: ↓ grows the summary a step, Home and End take it to either end, kept for a reload. */
+export const TicketPanelSplitKeys: Story = {
+  ...splitStory,
+  play: async ({ canvasElement }) => {
+    const panel = await within(canvasElement).findByRole("complementary", { name: "Side panel" });
+    const handle = await within(panel).findByRole("separator", { name: "Resize the summary" });
+    const px = () => Number.parseInt(handle.getAttribute("aria-valuetext") ?? "", 10);
+    handle.focus();
+    const before = px();
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    await expect(px()).toBe(before + 32);
+    await userEvent.keyboard("{Home}");
+    await expect(px()).toBe(96);
+    await userEvent.keyboard("{End}");
+    await expect(handle.getAttribute("aria-valuenow")).toBe(handle.getAttribute("aria-valuemax"));
+    await expect(window.localStorage.getItem(SUMMARY_SPLIT_KEY)).toBe(
+      JSON.stringify({ summary: px() }),
+    );
+  },
+};
+
+/** On a phone: one scroller, no handle; the History band sticks to the top once scrolled to. */
+export const TicketPanelSplitOnAPhone: Story = {
+  ...splitStory,
+  globals: { viewport: { value: "mobile1" } },
+  play: async ({ canvasElement }) => {
+    const body = within(canvasElement.ownerDocument.body);
+    const list = await body.findByRole("region", { name: /History/u });
+    await within(list).findByText(/^Milestone 5/u);
+    await expect(body.queryByRole("separator", { name: "Resize the summary" })).toBeNull();
+    const scroller = list.closest("[data-slot=ticket-scroller]") as HTMLElement;
+    const band = scroller.querySelector("[data-slot=history-band]") as HTMLElement;
+    scroller.scrollTop = scroller.scrollHeight / 2;
+    await expect(
+      Math.abs(band.getBoundingClientRect().top - scroller.getBoundingClientRect().top),
+    ).toBeLessThan(1);
+  },
 };
 
 /** The panel docked at its narrowest: the state line cuts, the header zone wraps. */
