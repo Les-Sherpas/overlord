@@ -15704,6 +15704,144 @@
         }
       }
     },
+    "/api/parts/{id}/rules/{rule}/restore": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The rule reads as revision `rev` had it, the rest of the part as it is, saved as a new revision: a rule of the workspace's own written since is deleted, a repo rule unedited then reads as shipped",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartWrittenV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The workspace has no part of this id, the part no such revision, or no such rule then or now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or the part moved since the preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused: a prose part has no rules, or a problem it brings to a role's stack",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "rule",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreBodyV1"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/vigie/events": {
       "post": {
         "tags": [
@@ -20643,6 +20781,28 @@
           {
             "type": "object",
             "required": [
+              "rule",
+              "rev",
+              "op"
+            ],
+            "properties": {
+              "rule": {
+                "type": "string"
+              },
+              "rev": {
+                "type": "integer"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "restoreRule"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
               "op"
             ],
             "properties": {
@@ -24164,7 +24324,11 @@
           "by",
           "note",
           "ts",
-          "source"
+          "source",
+          "header",
+          "footer",
+          "body",
+          "rules"
         ],
         "properties": {
           "rev": {
@@ -24187,6 +24351,34 @@
           "source": {
             "type": "string",
             "description": "The part as that revision reads over today's shipped text: a ruled part's TOML, a prose part's text"
+          },
+          "header": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A ruled part's header as that revision reads it, a template; null for a prose part"
+          },
+          "footer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A ruled part's footer as that revision reads it, a template; null for a prose part"
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A prose part's text as that revision reads it, a template; null for a ruled part"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RuleV1"
+            },
+            "description": "A ruled part's rules as that revision reads them, switched-off ones included, in reading order; empty for a\nprose part. What a rule's history compares and restores."
           }
         }
       },

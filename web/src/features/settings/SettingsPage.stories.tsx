@@ -16,6 +16,7 @@ import {
   PARTS,
   ROLES,
   ROLES_WITH_MISSING_PART,
+  WORKER_REVISIONS,
 } from "@overlord/api/testing/roles";
 import { STORY_SETTINGS } from "@overlord/core/settings/story-fixture";
 import type { Meta, StoryObj } from "@storybook/react-vite";
@@ -310,6 +311,7 @@ const meta = {
       ...Object.fromEntries(
         Object.entries(PART_TEXTS).map(([id, text]) => [`GET /api/parts/${id}`, text]),
       ),
+      "GET /api/parts/worker/revisions": WORKER_REVISIONS,
       "POST /api/parts/common/preview": blastOf("common", "voice"),
       "GET /api/roles/worker/assembly": SAMPLE_ASSEMBLY,
     },
@@ -357,6 +359,44 @@ export const RolesWorkerOpen: Story = {
     const parts = await screen.findByRole("list", { name: "Parts a worker reads" });
     await userEvent.click(within(parts).getByRole("button", { name: /^\d+\s*Worker/u }));
     await screen.findByRole("list", { name: "Rules of Worker" });
+  },
+};
+
+/** Opens the worker's own part in a worker's stack, read from the history fixture. */
+async function openWorkerPart() {
+  const roles = await screen.findByRole("list", { name: "Roles" });
+  await userEvent.click(within(roles).getByRole("button", { name: /^Worker/u }));
+  const parts = await screen.findByRole("list", { name: "Parts a worker reads" });
+  await userEvent.click(within(parts).getByRole("button", { name: /^\d+\s*Worker/u }));
+}
+
+const HISTORY_API = {
+  "POST /api/parts/worker/preview": blastOf("worker", "ticket"),
+};
+
+/** The worker part's history open: its saves newest first, the save before now against the text now. */
+export const RolesPartHistory: Story = {
+  args: { section: "roles" },
+  parameters: { api: HISTORY_API },
+  play: async () => {
+    await openWorkerPart();
+    await userEvent.click(await screen.findByRole("button", { name: "Worker history" }));
+    await screen.findByRole("region", { name: "Revision 2 against now" });
+  },
+};
+
+/** Rule `ticket`'s history open on its earlier wording, its restore waiting for the confirm. */
+export const RolesRuleHistoryRestore: Story = {
+  args: { section: "roles" },
+  parameters: { api: HISTORY_API },
+  play: async () => {
+    await openWorkerPart();
+    await userEvent.click(await screen.findByRole("button", { name: "Rule ticket history" }));
+    const history = await screen.findByRole("region", { name: "History of rule ticket" });
+    const saves = await within(history).findByRole("list", { name: "Saves of rule ticket" });
+    await userEvent.click(within(saves).getAllByRole("button")[1] as HTMLElement);
+    await userEvent.click(within(history).getByRole("button", { name: "Restore revision 2" }));
+    await screen.findByRole("dialog", { name: "Restore rule ticket of “Worker” to revision 2?" });
   },
 };
 

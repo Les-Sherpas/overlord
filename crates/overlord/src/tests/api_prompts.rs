@@ -598,6 +598,142 @@ async fn every_save_is_a_revision_and_restore_and_reset_are_revisions_too() {
     );
 }
 
+/// Each revision carries its part block by block and rule by rule, a switched-off rule included, so a rule's history
+/// can be read and restored from it; a prose part's revision carries its text.
+#[tokio::test]
+async fn a_revision_carries_its_header_footer_and_every_rule_or_its_prose_text() {
+    let a = api();
+    let readers = json!(["worker", "reviewer", "orchestrator", "sweeper"]);
+    a.ok(
+        Method::PUT,
+        "/parts/merge/rules/slot-ready",
+        Some(
+            json!({ "text": "Ready once green.", "confirm": { "revision": 0, "roles": readers } }),
+        ),
+    )
+    .await;
+    a.ok(
+        Method::PUT,
+        "/parts/merge/rules/slot-ready",
+        Some(json!({ "active": false, "confirm": { "revision": 1, "roles": readers } })),
+    )
+    .await;
+    let history = a.get("/parts/merge/revisions").await;
+    let revisions = history["revisions"].as_array().unwrap();
+    let ready = |rev: usize| {
+        revisions[rev]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == json!("slot-ready"))
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(ready(0)["template"], json!("Ready once green."));
+    assert_eq!(ready(0)["active"], json!(true));
+    assert_eq!(ready(0)["edited"], json!(true));
+    assert_eq!(ready(1)["template"], json!("Ready once green."));
+    assert_eq!(ready(1)["active"], json!(false));
+    assert_eq!(
+        revisions[1]["header"],
+        a.get("/parts/merge").await["header"]["template"]
+    );
+    assert_eq!(revisions[1]["body"], json!(null));
+    assert!(revisions[1]["footer"].is_string());
+
+    a.ok(
+        Method::PUT,
+        "/parts/lead-personality/blocks/body",
+        Some(json!({ "text": "Be brief.", "confirm": { "revision": 0, "roles": ["lead"] } })),
+    )
+    .await;
+    let prose = a.get("/parts/lead-personality/revisions").await;
+    assert_eq!(prose["revisions"][0]["body"], json!("Be brief."));
+    assert_eq!(prose["revisions"][0]["header"], json!(null));
+    assert_eq!(prose["revisions"][0]["rules"], json!([]));
+}
+
+/// A rule restored from a revision takes back its text and switch as they were then, and leaves the part's other
+/// edits; a rule of the workspace's own written after that revision is deleted by it; a rule neither then nor now is 404.
+#[tokio::test]
+async fn a_rule_restored_from_a_revision_changes_that_rule_alone() {
+    let a = api();
+    let readers = json!(["worker", "reviewer", "orchestrator", "sweeper"]);
+    let confirm = |revision: i64| json!({ "revision": revision, "roles": readers });
+    a.ok(
+        Method::PUT,
+        "/parts/merge/rules/slot-ready",
+        Some(json!({ "text": "Ready once green.", "confirm": confirm(0) })),
+    )
+    .await;
+    a.ok(
+        Method::PUT,
+        "/parts/merge/rules/slot-ready",
+        Some(json!({ "text": "Ready later.", "active": false, "confirm": confirm(1) })),
+    )
+    .await;
+    a.ok(
+        Method::PUT,
+        "/parts/merge/blocks/header",
+        Some(json!({ "text": "Kept header.", "confirm": confirm(2) })),
+    )
+    .await;
+    a.ok(
+        Method::POST,
+        "/parts/merge/rules",
+        Some(json!({ "id": "late-rule", "text": "Written last.", "confirm": confirm(3) })),
+    )
+    .await;
+    let restored = a
+        .ok(
+            Method::POST,
+            "/parts/merge/rules/slot-ready/restore",
+            Some(json!({ "rev": 1, "confirm": confirm(4) })),
+        )
+        .await;
+    assert_eq!(restored["revision"], json!(5));
+    let part = a.get("/parts/merge").await;
+    let rule = |id: &str| {
+        part["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == json!(id))
+            .cloned()
+    };
+    let ready = rule("slot-ready").unwrap();
+    assert_eq!(ready["template"], json!("Ready once green."));
+    assert_eq!(ready["active"], json!(true));
+    assert_eq!(part["header"]["template"], json!("Kept header."));
+    assert!(rule("late-rule").is_some());
+    assert_eq!(
+        a.get("/parts/merge/revisions").await["revisions"][4]["note"],
+        json!("restore of rule slot-ready from revision 1")
+    );
+
+    a.ok(
+        Method::POST,
+        "/parts/merge/rules/late-rule/restore",
+        Some(json!({ "rev": 3, "confirm": confirm(5) })),
+    )
+    .await;
+    assert!(
+        a.get("/parts/merge").await["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["id"] != json!("late-rule"))
+    );
+    let missing = a
+        .call(
+            Method::POST,
+            "/parts/merge/rules/never-was/restore",
+            Some(json!({ "rev": 1, "confirm": confirm(6) })),
+        )
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.text);
+}
+
 /// A role's stack switches a rule of the common prompt off for that role alone, never the identity rule, and goes back
 /// to the shipped stack on reset.
 #[tokio::test]

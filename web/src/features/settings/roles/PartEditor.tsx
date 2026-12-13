@@ -16,8 +16,9 @@ import type {
   RuleV1,
 } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
-import { type PartEdit, usePart } from "@overlord/api/prompts/roles";
+import { type PartEdit, usePart, useRevisions } from "@overlord/api/prompts/roles";
 import { useDraft } from "@overlord/core/prompts/drafts";
+import { rulesWithHistory } from "@overlord/core/prompts/history";
 import { usePromptSave } from "@overlord/core/prompts/promptSave";
 import {
   type BlockDraft,
@@ -41,7 +42,7 @@ import {
 } from "@overlord/core/prompts/roles";
 import { isGeneratedPart } from "@overlord/core/prompts/sharedParts";
 import { cn } from "cn";
-import { useId } from "react";
+import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NATIVE_SELECT } from "@/components/ui/native-select";
@@ -49,6 +50,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Callout } from "../Callout";
 import { ConfirmChange } from "./ConfirmChange";
+import { PartHistoryBar, RuleHistory } from "./PartHistory";
 
 /** Who a part's save reaches, as its editor says it before the save: the roles reading it and their sessions. */
 export type Readers = {
@@ -456,9 +458,9 @@ function GeneratedRuleRow({
 }
 
 /**
- * One rule: its switch, id, where it comes from, its examples and its first line, with Edit; open, its editor. A
- * shipped rule is switched off, never deleted; an edited one can take the shipped text back; the workspace's own can be
- * deleted.
+ * One rule: its switch, id, where it comes from, its examples and its first line, with Edit, and History when a save
+ * changed it; open, its editor. A shipped rule is switched off, never deleted; an edited one can take the shipped text
+ * back; the workspace's own can be deleted.
  */
 function RuleRow({
   project,
@@ -466,6 +468,7 @@ function RuleRow({
   rule,
   rules,
   offHere,
+  changed,
   readers,
 }: {
   readonly project: string;
@@ -473,6 +476,8 @@ function RuleRow({
   readonly rule: RuleV1;
   readonly rules: readonly RuleV1[];
   readonly offHere: boolean;
+  /** A save of the part changed this rule: it has a history to open. */
+  readonly changed: boolean;
   readonly readers: Readers;
 }) {
   const [draft, setDraft] = useDraft<RuleEditDraft>(part.id, `rule:${rule.id}`);
@@ -481,6 +486,7 @@ function RuleRow({
   const toggle = useField({ onSaved: () => undefined, part, project, readers });
   const moved = draft !== null && ruleMoved(draft.base, rule);
   const edit = draft === null || moved ? null : ruleEdit(rule, draft);
+  const [history, setHistory] = useState(false);
   const meta = [
     originText(rule),
     examplesText(rule.examples),
@@ -511,24 +517,40 @@ function RuleRow({
             </span>
           ) : null}
         </div>
-        {draft === null ? (
-          <Button
-            aria-label={`Edit rule ${rule.id}`}
-            onClick={() =>
-              setDraft({
-                base: ruleBase(rule, part.revision),
-                examples: rule.examples,
-                place: null,
-                text: rule.template,
-              })
-            }
-            size="sm"
-            variant="outline"
-          >
-            Edit
-          </Button>
-        ) : null}
+        <div className="flex shrink-0 gap-1">
+          {changed ? (
+            <Button
+              aria-expanded={history}
+              aria-label={`Rule ${rule.id} history`}
+              onClick={() => setHistory(!history)}
+              size="sm"
+              variant="ghost"
+            >
+              History
+            </Button>
+          ) : null}
+          {draft === null ? (
+            <Button
+              aria-label={`Edit rule ${rule.id}`}
+              onClick={() =>
+                setDraft({
+                  base: ruleBase(rule, part.revision),
+                  examples: rule.examples,
+                  place: null,
+                  text: rule.template,
+                })
+              }
+              size="sm"
+              variant="outline"
+            >
+              Edit
+            </Button>
+          ) : null}
+        </div>
       </div>
+      {history ? (
+        <RuleHistory part={part} project={project} rule={rule} titles={readers.titles} />
+      ) : null}
       {rule.baseMoved ? (
         <Callout className="max-w-none" title="The shipped text changed" tone="note">
           This rule was edited here before its shipped text changed. Compare them, then save again
@@ -706,6 +728,8 @@ export function PartEditor({
   readonly readers: Readers;
 }) {
   const read = usePart(project, id, true);
+  // Read once the part is known to have saves: it tells which rules have a history, and the histories open on it.
+  const saves = useRevisions(project, id, (read.data?.part.revision ?? 0) > 0);
   if (read.isError) {
     return (
       <p className="px-4 py-3 text-muted-foreground text-sm">Not read: {messageOf(read.error)}</p>
@@ -717,20 +741,29 @@ export function PartEditor({
   }
   const summary = part.part;
   const readOnly = isGeneratedPart(summary);
+  const history =
+    readOnly || summary.revision === 0 ? null : (
+      <PartHistoryBar part={part} project={project} titles={readers.titles} />
+    );
+  const changed = rulesWithHistory(saves.data?.revisions ?? []);
   if (part.body !== null) {
     return (
-      <BlockField
-        block={part.body}
-        name="body"
-        part={summary}
-        project={project}
-        readers={readers}
-        readOnly={readOnly}
-      />
+      <div className="flex flex-col divide-y">
+        {history}
+        <BlockField
+          block={part.body}
+          name="body"
+          part={summary}
+          project={project}
+          readers={readers}
+          readOnly={readOnly}
+        />
+      </div>
     );
   }
   return (
     <div className="flex flex-col divide-y">
+      {history}
       {readOnly ? (
         <p className="px-4 py-3 text-muted-foreground text-xs">
           Overlord writes this part for each session: it is read here, never edited.
@@ -753,6 +786,7 @@ export function PartEditor({
         {part.rules.map((rule) =>
           rule.generated === null ? (
             <RuleRow
+              changed={changed.has(rule.id)}
               key={rule.id}
               offHere={off.includes(rule.id)}
               part={summary}

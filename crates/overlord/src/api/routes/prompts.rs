@@ -12,7 +12,7 @@ use axum::http::StatusCode;
 
 use overlord_core::Error;
 use overlord_core::prompt_doc::{Example, ExampleKind};
-use overlord_core::prompt_layer::{Layer, Origin, Place, RuleWhen, apply, apply_prose};
+use overlord_core::prompt_layer::{Origin, Place, RuleWhen, apply, apply_prose};
 use overlord_core::template::{Values, render};
 use overlord_db::Db;
 use utoipa_axum::router::OpenApiRouter;
@@ -37,7 +37,7 @@ use crate::swarm::part_edit::{
     create_part, find_part, preview_part_op, preview_stack, run_part_op, run_stack_op,
 };
 use crate::swarm::parts::{
-    Kind, Part, RuleView, Scope, base_moved, block_hash, effective_doc, effective_prose,
+    Kind, Part, Revision, RuleView, Scope, base_moved, block_hash, effective_doc, effective_prose,
     forked_from, load_layer, part, part_revision, repo_parts, revisions, rule_places_peers,
     rule_views, workspace_parts,
 };
@@ -96,6 +96,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .routes(read().on(routes!(revisions_read)))
         .routes(audited("part.restore", Target::Param("id")).on(routes!(part_restore)))
         .routes(audited("part.reset", Target::Param("id")).on(routes!(part_reset)))
+        .routes(audited("part.rule.restore", Target::Params(rule_target)).on(routes!(rule_restore)))
 }
 
 fn block_target(params: Params<'_>) -> String {
@@ -701,6 +702,7 @@ fn part_op(change: schema::PartChangeV1) -> PartOp {
         },
         C::DeleteRule { rule } => PartOp::DeleteRule { rule },
         C::Restore { rev } => PartOp::Restore { rev },
+        C::RestoreRule { rule, rev } => PartOp::RestoreRule { rule, rev },
         C::Reset => PartOp::Reset,
         C::Fork { role } => PartOp::Fork { role },
         C::Promote {
@@ -1448,11 +1450,39 @@ async fn part_fork(
     .await
 }
 
-/// A revision's part as it reads over today's shipped text.
-fn revision_source(p: &Part, layer: &Layer) -> Result<String, Error> {
-    Ok(match p.kind {
-        Kind::Ruled => apply(&p.shipped_doc()?, layer).to_toml()?,
-        Kind::Prose => apply_prose(p.shipped.unwrap_or_default(), layer),
+/// One revision of part `p` as it reads over today's shipped text: whole (`source`), and block by block and rule by
+/// rule, its rules rendered with `values`.
+fn revision_v1(p: &Part, r: Revision, values: &Values) -> Result<schema::RevisionV1, Error> {
+    let (source, header, footer, body, rules) = match p.kind {
+        Kind::Ruled => {
+            let doc = apply(&p.shipped_doc()?, &r.layer);
+            let rules = rule_views(p, &r.layer)?
+                .iter()
+                .map(|v| rule_v1(p, v, values))
+                .collect();
+            (
+                doc.to_toml()?,
+                Some(doc.header),
+                Some(doc.footer),
+                None,
+                rules,
+            )
+        }
+        Kind::Prose => {
+            let body = apply_prose(p.shipped.unwrap_or_default(), &r.layer);
+            (body.clone(), None, None, Some(body), Vec::new())
+        }
+    };
+    Ok(schema::RevisionV1 {
+        rev: r.rev,
+        by: r.by,
+        note: r.note,
+        ts: r.ts,
+        source,
+        header,
+        footer,
+        body,
+        rules,
     })
 }
 
@@ -1477,17 +1507,10 @@ async fn revisions_read(
     let db = call.deps.db();
     assert_workspace(&db, &project)?;
     let p = find_part(&db, &project, &id)?;
+    let values = part_values(&db, &project, &p)?;
     let revisions = revisions(&db, &project, &id)?
         .into_iter()
-        .map(|r| {
-            Ok(schema::RevisionV1 {
-                source: revision_source(&p, &r.layer)?,
-                rev: r.rev,
-                by: r.by,
-                note: r.note,
-                ts: r.ts,
-            })
-        })
+        .map(|r| revision_v1(&p, r, &values))
         .collect::<Result<_, Error>>()?;
     ok(schema::RevisionsV1 {
         part: p.id,
@@ -1555,4 +1578,42 @@ async fn part_reset(
     Json(body): Json<schema::ConfirmBodyV1>,
 ) -> Result<Reply, ApiError> {
     part_write(&call, &project, &id, PartOp::Reset, body.confirm, body.note).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/parts/{id}/rules/{rule}/restore",
+    tag = "settings",
+    params(("id" = String, Path, min_length = 1), ("rule" = String, Path, min_length = 1), Project),
+    request_body(content = schema::RestoreBodyV1),
+    responses(
+        (status = 200, description = "The rule reads as revision `rev` had it, the rest of the part as it is, saved as a new revision: a rule of the workspace's own written since is deleted, a repo rule unedited then reads as shipped", body = schema::PartWrittenV1),
+        (status = 400, description = "The body, the path or the query does not fit", body = schema::Error),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 404, description = "The workspace has no part of this id, the part no such revision, or no such rule then or now", body = schema::Error),
+        (status = 409, description = "No such workspace, or the part moved since the preview", body = schema::Error),
+        (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
+        (status = 422, description = "Refused: a prose part has no rules, or a problem it brings to a role's stack", body = schema::Error),
+        (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
+    )
+)]
+async fn rule_restore(
+    call: Call,
+    Query(Project { project }): Query<Project>,
+    Path(RulePath { id, rule }): Path<RulePath>,
+    Json(body): Json<schema::RestoreBodyV1>,
+) -> Result<Reply, ApiError> {
+    part_write(
+        &call,
+        &project,
+        &id,
+        PartOp::RestoreRule {
+            rule,
+            rev: body.rev,
+        },
+        body.confirm,
+        body.note,
+    )
+    .await
 }

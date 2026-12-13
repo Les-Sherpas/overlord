@@ -6,6 +6,7 @@
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   getApiPartsByIdQueryKey,
+  getApiPartsByIdRevisionsQueryKey,
   getApiPartsQueryKey,
   getApiRolesQueryKey,
 } from "../client/@tanstack/react-query.gen";
@@ -15,11 +16,15 @@ import {
   deleteApiPartsByIdRulesByRule,
   getApiParts,
   getApiPartsById,
+  getApiPartsByIdRevisions,
   getApiRoles,
   postApiParts,
   postApiPartsByIdFork,
   postApiPartsByIdPreview,
+  postApiPartsByIdReset,
+  postApiPartsByIdRestore,
   postApiPartsByIdRules,
+  postApiPartsByIdRulesByRuleRestore,
   postApiRolesByRoleStackPreview,
   putApiPartsByIdBlocksByBlock,
   putApiPartsByIdRulesByRule,
@@ -41,6 +46,7 @@ import { sdkQuery } from "../query";
 const readRoles = sdkQuery(getApiRoles, getApiRolesQueryKey);
 const readParts = sdkQuery(getApiParts, getApiPartsQueryKey);
 const readPart = sdkQuery(getApiPartsById, getApiPartsByIdQueryKey);
+const readRevisions = sdkQuery(getApiPartsByIdRevisions, getApiPartsByIdRevisionsQueryKey);
 
 /** Every role with its stack of parts in reading order and its sessions. */
 export function useRoles(project: string) {
@@ -55,6 +61,11 @@ export function useParts(project: string) {
 /** One part's text: a ruled part's header, rules and footer, a prose part's body. */
 export function usePart(project: string, id: string, enabled: boolean) {
   return useQuery({ ...readPart({ path: { id }, query: { project } }), enabled });
+}
+
+/** Every save of a part, oldest first, each block by block and rule by rule as it reads over today's shipped text. */
+export function useRevisions(project: string, id: string, enabled: boolean) {
+  return useQuery({ ...readRevisions({ path: { id }, query: { project } }), enabled });
 }
 
 /**
@@ -88,10 +99,16 @@ export type PartEdit = Extract<
   { readonly op: "setBlock" | "resetBlock" | "addRule" | "editRule" | "deleteRule" }
 >;
 
-/** An op on a part Settings → Roles makes: an edit of its text, a fork for a role, a promotion, its deletion. */
+/**
+ * An op on a part Settings → Roles makes: an edit of its text, a fork for a role, a promotion, its deletion, and from
+ * its history a restore of the part or of one rule, or the shipped part again.
+ */
 export type PartChange =
   | PartEdit
-  | Extract<PartChangeV1, { readonly op: "fork" | "promote" | "delete" }>;
+  | Extract<
+      PartChangeV1,
+      { readonly op: "fork" | "promote" | "delete" | "restore" | "restoreRule" | "reset" }
+    >;
 
 /**
  * A change previewed then written: an op on part `part`, or role `role`'s stack set to `includes`, built over the
@@ -110,10 +127,10 @@ export type PromptChange =
 /** What a write answers: the part it is about (a fork's or a promotion's new one), or the role whose stack it set. */
 export type PromptWritten = PartWrittenV1 | StackWrittenV1;
 
-/** Reads the roles, the parts and every part again: one write can change the counts and text of any of them. */
+/** Reads the roles, the parts, every part and its history again: one write can change any of them. */
 export async function invalidatePrompts(queryClient: QueryClient): Promise<void> {
   await Promise.all(
-    ["getApiRoles", "getApiParts", "getApiPartsById"].map((_id) =>
+    ["getApiRoles", "getApiParts", "getApiPartsById", "getApiPartsByIdRevisions"].map((_id) =>
       queryClient.invalidateQueries({ queryKey: [{ _id }] }),
     ),
   );
@@ -240,6 +257,33 @@ async function writePartChange({
     case "delete":
       return (
         await deleteApiPartsById({
+          body: { confirm, ...said },
+          path: { id },
+          query,
+          throwOnError: true,
+        })
+      ).data;
+    case "restore":
+      return (
+        await postApiPartsByIdRestore({
+          body: { confirm, rev: op.rev, ...said },
+          path: { id },
+          query,
+          throwOnError: true,
+        })
+      ).data;
+    case "restoreRule":
+      return (
+        await postApiPartsByIdRulesByRuleRestore({
+          body: { confirm, rev: op.rev, ...said },
+          path: { id, rule: op.rule },
+          query,
+          throwOnError: true,
+        })
+      ).data;
+    case "reset":
+      return (
+        await postApiPartsByIdReset({
           body: { confirm, ...said },
           path: { id },
           query,

@@ -11,6 +11,8 @@ import type {
   PartSummaryV1,
   PartV1,
   Profile,
+  RevisionsV1,
+  RevisionV1,
   RoleV1,
   RuleV1,
 } from "../client/types.gen";
@@ -286,6 +288,64 @@ export const PART_TEXTS: Readonly<Record<string, PartV1>> = Object.fromEntries(
     } satisfies PartV1,
   ]),
 );
+
+/** A save of the worker part at `rev`, with its rules as `rules` holds them. */
+function workerRevision(
+  rev: number,
+  by: string,
+  note: string | null,
+  rules: readonly RuleV1[],
+): RevisionV1 {
+  return {
+    body: null,
+    by,
+    footer: "A task reaches you as a prompt: start it.",
+    header: "",
+    note,
+    rev,
+    rules: [...rules],
+    source: "",
+    ts: 1_796_000_000 + rev * 3_600,
+  };
+}
+
+const WORKER_NOW = RULES.worker as readonly RuleV1[];
+
+/** The worker's rules now, with rule `ticket` reading `template` (its shipped text, unedited, when null). */
+function withTicket(template: string | null): RuleV1[] {
+  return WORKER_NOW.map((r) =>
+    r.id === "ticket"
+      ? { ...r, edited: template !== null, template: template ?? r.repoTemplate ?? r.template }
+      : r,
+  );
+}
+
+const followUpsOn = (rules: readonly RuleV1[]) =>
+  rules.map((r) => (r.id === "follow-ups" ? { ...r, active: true } : r));
+
+/**
+ * The worker part's saves, oldest first, as `GET /api/parts/worker/revisions` answers them: the migration carried the
+ * workspace's rule `red-ci` over, then `ticket` was edited, then edited again with `follow-ups` switched off, which is
+ * the text now.
+ */
+export const WORKER_REVISIONS: RevisionsV1 = {
+  part: "worker",
+  revisions: [
+    workerRevision(
+      1,
+      "migration",
+      "carried over from the earlier rules",
+      followUpsOn(withTicket(null)),
+    ),
+    workerRevision(
+      2,
+      "user",
+      "Notes are part of the task",
+      followUpsOn(withTicket("Do your task fully, and keep notes.")),
+    ),
+    workerRevision(3, "user", null, WORKER_NOW),
+  ],
+};
 
 function include(id: string, role: Profile): IncludeV1 {
   const seed = SEEDS.find((s) => s.id === id) as PartSeed;
