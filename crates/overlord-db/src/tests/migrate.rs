@@ -9,6 +9,8 @@
     clippy::indexing_slicing
 )]
 
+use std::path::Path;
+
 use crate::{Db, MIGRATIONS, SCHEMA, SCHEMA_VERSION, Step, migrate, testdb};
 use overlord_core::Env;
 use rusqlite::{Connection, OptionalExtension as _};
@@ -29,6 +31,36 @@ const REBUILD_PARENT: &str = "
     DROP TABLE parent;
     ALTER TABLE parent_new RENAME TO parent;
 ";
+
+/// A file db a test migrates on, `synchronous=OFF` as `Db::open` leaves every test's db (`unsynced_in_tests`). A chain
+/// commits once per step, up to `MIGRATIONS`' 80, and at SQLite's default `FULL` every commit fsyncs; the two tests
+/// that migrate a db and then a fresh one commit ~160 times. Under llvm-cov on a loaded CI host that fsync per commit
+/// is what nextest's 60 s kill caught, where the chain itself takes well under a second. The db dies with the test's
+/// temp dir: nothing to keep.
+fn file_db(path: &Path) -> Connection {
+    let conn = Connection::open(path).unwrap();
+    conn.pragma_update(None, "synchronous", "OFF").unwrap();
+    conn
+}
+
+/// The test's file db is the one a chain may cost seconds on, and only `file_db` sets that: a plain `Connection`
+/// keeps SQLite's `FULL`, whose fsync per commit is what a long chain pays for. Pinned because re-inlining
+/// `Connection::open` in a test would look harmless and bring the CI timeout back.
+#[test]
+fn a_test_file_db_skips_the_fsync_a_plain_connection_keeps() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let sync = |c: &Connection| -> i64 {
+        c.pragma_query_value(None, "synchronous", |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(sync(&file_db(&path)), 0, "file_db turns the fsync off");
+    assert_eq!(
+        sync(&Connection::open(&path).unwrap()),
+        2,
+        "SQLite's own default is FULL"
+    );
+}
 
 /// Explicit both ways: the bundled SQLite turns foreign keys on by default (`SQLITE_DEFAULT_FOREIGN_KEYS=1`).
 fn enforcing() -> Connection {
@@ -207,7 +239,7 @@ fn a_current_db_runs_nothing_and_keeps_foreign_keys_on() {
 fn a_current_db_migrates_while_another_connection_writes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("current.db");
-    let conn = Connection::open(&path).unwrap();
+    let conn = file_db(&path);
     let steps: [Step<'_>; 1] = [&|c: &Connection| c.execute_batch(PARENT_CHILD)];
     migrate(&conn, &steps).unwrap();
     let writer = Connection::open(&path).unwrap();
@@ -224,7 +256,7 @@ fn a_current_db_migrates_while_another_connection_writes() {
 fn db_open_brings_a_step_one_db_to_the_schema_version() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.db");
-    let raw = Connection::open(&path).unwrap();
+    let raw = file_db(&path);
     raw.execute_batch(SCHEMA).unwrap();
     raw.pragma_update(None, "user_version", 1).unwrap();
     drop(raw);
@@ -242,7 +274,7 @@ fn db_open_brings_a_step_one_db_to_the_schema_version() {
 fn db_open_clears_the_empty_models_a_reset_stored() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.db");
-    let raw = Connection::open(&path).unwrap();
+    let raw = file_db(&path);
     raw.execute_batch(SCHEMA).unwrap();
     raw.execute_batch(
         "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 0, 0);
@@ -275,7 +307,7 @@ fn db_open_moves_overlords_rows_to_its_new_repository() {
     const NEW: &str = "Les-Sherpas/overlord";
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.db");
-    let raw = Connection::open(&path).unwrap();
+    let raw = file_db(&path);
     // A db every step before this one built.
     migrate(&raw, &MIGRATIONS[..3]).unwrap();
     raw.execute_batch(
@@ -372,7 +404,7 @@ fn step_25_moves_overlords_rows_back_to_spare_cycles() {
     const NEW: &str = "spare-cycles/overlord";
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.db");
-    let raw = Connection::open(&path).unwrap();
+    let raw = file_db(&path);
     // A db every step before this one built.
     migrate(&raw, &MIGRATIONS[..24]).unwrap();
     raw.execute_batch(
@@ -619,7 +651,7 @@ fn migration_11_drops_main_do_skill_and_the_waiting_prompts_skill() {
 fn migration_12_admits_noise_and_keeps_the_todos_and_their_search() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.db");
-    let conn = Connection::open(&path).unwrap();
+    let conn = file_db(&path);
     migrate(&conn, &MIGRATIONS[..11]).unwrap();
     conn.execute_batch(
         "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 1.0, 1.0);
@@ -629,7 +661,7 @@ fn migration_12_admits_noise_and_keeps_the_todos_and_their_search() {
     .unwrap();
     let refused = conn.execute("UPDATE todos SET state='noise' WHERE id='A'", []);
     assert!(refused.is_err(), "before step 12 the CHECK refuses noise");
-    let other = Connection::open(&path).unwrap();
+    let other = file_db(&path);
     assert_eq!(count(&other, "SELECT count(*) FROM todos"), 1);
     migrate(&conn, &MIGRATIONS[..12]).unwrap();
     assert_eq!(version(&conn), 12);
@@ -1184,7 +1216,7 @@ fn step_24_keeps_a_rebuilt_tables_sequence() {
 fn step_24_backs_up_a_db_with_data_first() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.db");
-    let conn = Connection::open(&path).unwrap();
+    let conn = file_db(&path);
     migrate(&conn, &MIGRATIONS[..23]).unwrap();
     conn.execute_batch(
         "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 1.0, 1.0);",
@@ -1199,7 +1231,7 @@ fn step_24_backs_up_a_db_with_data_first() {
     );
 
     let fresh = dir.path().join("fresh.db");
-    migrate(&Connection::open(&fresh).unwrap(), MIGRATIONS).unwrap();
+    migrate(&file_db(&fresh), MIGRATIONS).unwrap();
     assert!(!dir.path().join("fresh.db.v23.bak").exists());
 }
 
@@ -2122,7 +2154,7 @@ fn step_47_runs_on_a_db_that_never_held_a_todo_and_a_second_run_changes_nothing(
 fn step_47_backs_up_a_db_with_data_first() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.db");
-    let conn = Connection::open(&path).unwrap();
+    let conn = file_db(&path);
     migrate(&conn, &MIGRATIONS[..46]).unwrap();
     conn.execute_batch(BEFORE_47).unwrap();
     migrate(&conn, MIGRATIONS).unwrap();
@@ -2135,7 +2167,7 @@ fn step_47_backs_up_a_db_with_data_first() {
     assert_eq!(count(&conn, "SELECT count(*) FROM prompt_overrides"), 1);
 
     let fresh = dir.path().join("fresh.db");
-    migrate(&Connection::open(&fresh).unwrap(), MIGRATIONS).unwrap();
+    migrate(&file_db(&fresh), MIGRATIONS).unwrap();
     assert!(!dir.path().join("fresh.db.v46.bak").exists());
     migrate(&conn, MIGRATIONS).unwrap();
     assert!(!dir.path().join("state.db.v47.bak").exists());
@@ -2657,7 +2689,7 @@ fn step_63_adds_the_admin_merge_grants_one_per_session_and_refuses_an_unknown_le
 #[test]
 fn step_64_moves_overlord_and_mimic_rows_to_les_sherpas() {
     let dir = tempfile::tempdir().unwrap();
-    let raw = Connection::open(dir.path().join("state.db")).unwrap();
+    let raw = file_db(&dir.path().join("state.db"));
     migrate(&raw, &MIGRATIONS[..63]).unwrap();
     raw.execute_batch(
         "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
@@ -2736,7 +2768,7 @@ fn step_64_moves_overlord_and_mimic_rows_to_les_sherpas() {
 #[test]
 fn step_68_moves_oh_my_pi_lane_and_drops_its_account_override() {
     let dir = tempfile::tempdir().unwrap();
-    let raw = Connection::open(dir.path().join("state.db")).unwrap();
+    let raw = file_db(&dir.path().join("state.db"));
     migrate(&raw, &MIGRATIONS[..67]).unwrap();
     raw.execute_batch(
         "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
