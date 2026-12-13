@@ -768,7 +768,7 @@ async fn overlordd_hosting_keeps_a_mains_form_for_the_user_to_answer() {
         state_db(&fake),
         state_db(&fake),
         state_db(&fake),
-        Arc::new(DaemonEvents::new()),
+        DaemonEvents::new(),
     )
     .unwrap();
     options.processes = fake.processes.clone();
@@ -835,7 +835,7 @@ async fn a_resumed_session_starts_with_the_access_saved_since_its_first_launch_n
             state_db(&fake),
             state_db(&fake),
             state_db(&fake),
-            Arc::new(DaemonEvents::new()),
+            DaemonEvents::new(),
         )
         .unwrap();
         options.processes = fake.processes.clone();
