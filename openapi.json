@@ -954,6 +954,84 @@
         ]
       }
     },
+    "/api/sessions/{id}/last-request": {
+      "get": {
+        "tags": [
+          "reads"
+        ],
+        "responses": {
+          "200": {
+            "description": "The last request Mimic logged for the session's conversation: the model and effort that served it and the provider that answered (with `mimic/auto*`, Mimic's choice)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LastRequest"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The session is not running, its agent did not say its conversation, or Mimic failed to answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
     "/api/mimic/accounts/sign-in": {
       "post": {
         "tags": [
@@ -992,7 +1070,7 @@
             }
           },
           "409": {
-            "description": "Mimic is not set up",
+            "description": "The caller is not the user's web session, or Mimic is not set up",
             "content": {
               "application/json": {
                 "schema": {
@@ -1072,7 +1150,7 @@
             }
           },
           "409": {
-            "description": "Mimic is not set up",
+            "description": "The caller is not the user's web session, or Mimic is not set up",
             "content": {
               "application/json": {
                 "schema": {
@@ -1172,7 +1250,7 @@
             }
           },
           "409": {
-            "description": "Mimic is not set up",
+            "description": "The caller is not the user's web session, or Mimic is not set up",
             "content": {
               "application/json": {
                 "schema": {
@@ -1271,7 +1349,7 @@
             }
           },
           "409": {
-            "description": "Mimic is not set up",
+            "description": "The caller is not the user's web session, or Mimic is not set up",
             "content": {
               "application/json": {
                 "schema": {
@@ -3626,10 +3704,10 @@
         "tags": [
           "reads"
         ],
-        "summary": "The session's transcript after `after` ([`transcript_source`]).",
+        "summary": "The session's transcript after `after`, or the page above `before` ([`transcript_source`]).",
         "responses": {
           "200": {
-            "description": "The session's transcript after the given cursor",
+            "description": "The session's transcript after the given cursor, its latest page without one, or the page above `before`",
             "content": {
               "application/json": {
                 "schema": {
@@ -3689,6 +3767,14 @@
           },
           {
             "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
             "in": "query",
             "required": false,
             "schema": {
@@ -10217,7 +10303,7 @@
         "tags": [
           "actions"
         ],
-        "summary": "A session's overlord verbs as MCP tools (Streamable HTTP, JSON answers, stateless): one JSON-RPC message per request, initialize, ping, tools/list (the tools of the caller's role) and tools/call (the verb run as the session, its stdout the tool's text). Another caller has no tools.",
+        "summary": "A session's overlord verbs as MCP tools (Streamable HTTP, JSON answers, stateless): one JSON-RPC message per request, initialize, ping, tools/list (the tools of the caller's role, and of a session that runs on a node the ones only it holds) and tools/call (the verb run as the session, its stdout the tool's text). Another caller has no tools.",
         "responses": {
           "200": {
             "description": "The JSON-RPC answer",
@@ -19639,6 +19725,23 @@
           }
         }
       },
+      "IrcSentNamed": {
+        "type": "object",
+        "description": "A message a session sent another agent over omp's IRC by name: a `write` to `agent://<name>`, with the words it sent.",
+        "required": [
+          "name",
+          "text"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The agent the message went to, as the sender named it: a session's name, or a subagent's id."
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
       "JobView": {
         "type": "object",
         "description": "A scheduled job the workspace runs: its last end and run state.",
@@ -19730,6 +19833,26 @@
           },
           "retryAt": {
             "$ref": "#/components/schemas/Num"
+          }
+        }
+      },
+      "LastRequest": {
+        "type": "object",
+        "description": "`GET /sessions/{id}/last-request`'s answer.",
+        "required": [
+          "request"
+        ],
+        "properties": {
+          "request": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ServedRequest",
+                "description": "Null when Mimic is not set up, does not serve `/requests`, or logged no request of the conversation yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -21210,6 +21333,14 @@
           }
         },
         "additionalProperties": false
+      },
+      "NoRecord": {
+        "type": "string",
+        "description": "Why a child of `name` in `key` must not run: its `sessions` row is gone (deleted, or renamed to another session in\nplace) or retired. Its token proves nothing then ([`is_member`]): every verb it calls answers 401.",
+        "enum": [
+          "absent",
+          "retired"
+        ]
       },
       "NodeApproval": {
         "type": "object",
@@ -26237,6 +26368,59 @@
           }
         }
       },
+      "ServedRequest": {
+        "type": "object",
+        "description": "One request as Mimic logged it, cut to what serving it says.",
+        "required": [
+          "at",
+          "callerModel",
+          "targetModel",
+          "targetEffort",
+          "provider",
+          "cohort"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "description": "When Mimic logged it, ISO 8601."
+          },
+          "callerModel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model the caller asked for (`auto`, `claude-opus-5-5`, …)."
+          },
+          "targetModel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model that served it."
+          },
+          "targetEffort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The effort it was served at; null when the served model takes none."
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`Anthropic` for Mimic's account pool, else the fallback provider that served it."
+          },
+          "cohort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The auto router's cohort (`routed`, `control`, `shadow`); null when the router logged no decision."
+          }
+        }
+      },
       "ServerState": {
         "type": "object",
         "description": "One HTTP server of `mcp.json` and where it stands.",
@@ -26363,6 +26547,10 @@
                   "sent": {
                     "$ref": "#/components/schemas/IrcSent",
                     "description": "The message a [`Role::Tool`] entry's `write` call sent over IRC, with its recipient's pid: the tool line keeps\nonly the address, so the words ride here, typed."
+                  },
+                  "sent_named": {
+                    "$ref": "#/components/schemas/IrcSentNamed",
+                    "description": "The message a [`Role::Tool`] entry's `write` call sent over IRC to `agent://<name>`, with that name; `sent`\nholds one sent to a pid."
                   },
                   "text": {
                     "type": "string"
@@ -28812,6 +29000,16 @@
               "$ref": "#/components/schemas/StatusSession"
             }
           },
+          "unrecorded": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/UnrecordedSession"
+            },
+            "description": "The homes the session host holds for sessions of this workspace it has no live row for, which no part of the\nsession map below names (an older overlordd or a half-removed session): the anomaly shows here, without reading\nthe db. Absent while every home has a live row."
+          },
           "scouts": {
             "type": [
               "array",
@@ -30532,7 +30730,10 @@
         "required": [
           "entries",
           "next",
+          "before",
           "reset",
+          "above",
+          "lines",
           "session"
         ],
         "properties": {
@@ -30546,12 +30747,29 @@
             "type": "string",
             "description": "Pass back as `after` to read only what came since."
           },
+          "before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass back as `before` to read the page above this one; `None` when this page starts at the top of the session\nfile, and on a read that continues an `after`."
+          },
           "reset": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Why the given `after` was dropped (the file was rewritten under it); `None` when it was used as is."
+            "description": "Why the given `after` or `before` was dropped (the file was rewritten under it); `None` when it was used as is."
+          },
+          "above": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Lines of the session file above this read's first line."
+          },
+          "lines": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Lines of the session file up to `next`: the whole file's, for a read that reached its end."
           },
           "session": {
             "type": "string"
@@ -30619,6 +30837,10 @@
           "sent": {
             "$ref": "#/components/schemas/IrcSent",
             "description": "The message a [`Role::Tool`] entry's `write` call sent over IRC, with its recipient's pid: the tool line keeps\nonly the address, so the words ride here, typed."
+          },
+          "sent_named": {
+            "$ref": "#/components/schemas/IrcSentNamed",
+            "description": "The message a [`Role::Tool`] entry's `write` call sent over IRC to `agent://<name>`, with that name; `sent`\nholds one sent to a pid."
           },
           "text": {
             "type": "string"
@@ -30776,6 +30998,30 @@
         "enum": [
           true
         ]
+      },
+      "UnrecordedSession": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/HomeView"
+          },
+          {
+            "type": "object",
+            "required": [
+              "name",
+              "reason"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/NoRecord",
+                "description": "Why it has no record: `absent` (its row was deleted, or renamed to another session in place) or `retired`."
+              }
+            }
+          }
+        ],
+        "description": "A session the session host holds a home for whose workspace has no live `sessions` row: nothing of the workspace's\nlists it, so `status` names it here instead of hiding it. Its child ran once (a session token was issued for it in\nthis workspace), and whoever removed the row did not stop it: it keeps its own view of the workspace and every verb\nit calls answers 401. overlordd stops its child and drops the home on the next tick."
       },
       "UntilKind": {
         "type": "string",

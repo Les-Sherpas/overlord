@@ -258,3 +258,47 @@ async fn without_mimic_every_change_is_a_conflict_to_set_it_up() {
         answer.text
     );
 }
+
+/// A bearer token, an agent's or the CLI's, changes nothing: it is refused before Mimic is reached, so an agent holding
+/// `OVERLORD_TOKEN` cannot add an Anthropic account, switch one off or remove one with its credential.
+#[tokio::test]
+async fn a_bearer_token_changes_nothing_however_mimic_is_set_up() {
+    let (api, pool) = api(&[("1", "Work")]);
+    for (method, path, body) in [
+        (Method::POST, "/mimic/accounts/sign-in", None),
+        (
+            Method::POST,
+            "/mimic/accounts/sign-in/finish",
+            Some(json!({"code": "abc#state-1"})),
+        ),
+        (
+            Method::PATCH,
+            "/mimic/accounts/1",
+            Some(json!({"enabled": false})),
+        ),
+        (Method::DELETE, "/mimic/accounts/1", None),
+    ] {
+        let answer = send(
+            &api.app,
+            method.clone(),
+            &format!("/api{path}"),
+            &As::Bearer,
+            body.map(|b| b.to_string()).as_deref(),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::CONFLICT, "{method} {path}");
+        assert!(
+            answer.error().contains("only the user's web session"),
+            "{method} {path}: {}",
+            answer.text
+        );
+        // Audited as refused, and Mimic was never asked.
+        let (_, _, outcome) = api.last_audit();
+        assert_ne!(outcome, "ok", "{method} {path}");
+        assert_eq!(
+            pool.accounts(),
+            vec![account("1", "Work", true)],
+            "{method} {path}"
+        );
+    }
+}
