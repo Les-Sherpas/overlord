@@ -32,6 +32,36 @@ const REBUILD_PARENT: &str = "
     ALTER TABLE parent_new RENAME TO parent;
 ";
 
+/// A file db a test migrates on, `synchronous=OFF` as `Db::open` leaves every test's db (`unsynced_in_tests`). A chain
+/// commits once per step, up to `MIGRATIONS`' 80, and at SQLite's default `FULL` every commit fsyncs; the two tests
+/// that migrate a db and then a fresh one commit ~160 times. Under llvm-cov on a loaded CI host that fsync per commit
+/// is what nextest's 60 s kill caught, where the chain itself takes well under a second. The db dies with the test's
+/// temp dir: nothing to keep.
+fn file_db(path: &Path) -> Connection {
+    let conn = Connection::open(path).unwrap();
+    conn.pragma_update(None, "synchronous", "OFF").unwrap();
+    conn
+}
+
+/// The test's file db is the one a chain may cost seconds on, and only `file_db` sets that: a plain `Connection`
+/// keeps SQLite's `FULL`, whose fsync per commit is what a long chain pays for. Pinned because re-inlining
+/// `Connection::open` in a test would look harmless and bring the CI timeout back.
+#[test]
+fn a_test_file_db_skips_the_fsync_a_plain_connection_keeps() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let sync = |c: &Connection| -> i64 {
+        c.pragma_query_value(None, "synchronous", |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(sync(&file_db(&path)), 0, "file_db turns the fsync off");
+    assert_eq!(
+        sync(&Connection::open(&path).unwrap()),
+        2,
+        "SQLite's own default is FULL"
+    );
+}
+
 /// Explicit both ways: the bundled SQLite turns foreign keys on by default (`SQLITE_DEFAULT_FOREIGN_KEYS=1`).
 fn enforcing() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
