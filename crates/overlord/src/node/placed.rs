@@ -295,6 +295,28 @@ impl PlacedSessions {
         }
     }
 
+    /// Forget `session`'s placement when its spawn never reached a child: refused while the node reports its child
+    /// running, while a stop is under way and while it is parked, where a child may run on the node. Nothing to do when
+    /// it is not placed.
+    pub fn unplace(&self, session: &str) -> Result<(), Error> {
+        let mut sessions = self.sessions();
+        let Some(placed) = sessions.get(session) else {
+            return Ok(());
+        };
+        let on = &placed.node_name;
+        if placed.status.as_ref().is_some_and(|s| s.running)
+            || placed.stopping.is_some()
+            || placed.parked.is_some()
+        {
+            return Err(Error::refused(format!(
+                "session {session}'s child may run on node {on}: `overlord node stop {session}` ends it"
+            )));
+        }
+        self.write(|c| store::delete(c, session))?;
+        sessions.remove(session);
+        Ok(())
+    }
+
     /// Park every session placed on `node`, for `reason`, at `now`: the sessions parked now. A session parked already
     /// keeps its park, but a revocation turns a silent park into a revoked one. A revoked node's watchers are reset,
     /// and its abandoned sessions dropped: it never comes back to stop them.

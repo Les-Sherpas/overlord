@@ -495,3 +495,36 @@ fn a_session_failed_while_asleep_is_abandoned_before_a_placement_on_its_node_can
     assert_eq!(placed.get("A"), None);
     assert_eq!(placed.abandoned(), [("A".to_owned(), laptop())]);
 }
+
+/// A spawn that never reached a child (its home or its `spawn` refused) takes its placement back, row included; one
+/// whose child may run on the node keeps it.
+#[test]
+fn a_placement_whose_spawn_never_reached_a_child_is_taken_back_and_one_that_may_run_is_kept() {
+    let db = Arc::new(Mutex::new(testdb()));
+    let placed = reloaded(&db);
+    placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
+    placed.not_started("A");
+    placed.unplace("A").unwrap();
+    assert_eq!(placed.get("A"), None);
+    assert_eq!(reloaded(&db).get("A"), None, "its row went with it");
+    placed.unplace("A").unwrap();
+
+    placed.place("B", &laptop(), "laptop", "folders/b").unwrap();
+    placed.event(
+        &laptop(),
+        "laptop",
+        EventBody {
+            session: "B".to_owned(),
+            seq: 1,
+            event: SessionEvent::Status {
+                status: status(7, true),
+            },
+        },
+    );
+    let refused = placed.unplace("B").unwrap_err();
+    assert!(refused.message().contains("may run"), "{refused:?}");
+    placed.place("C", &laptop(), "laptop", "folders/c").unwrap();
+    placed.park_node(&laptop(), ParkReason::Silent, 5.0);
+    assert!(placed.unplace("C").is_err(), "parked: its child may run");
+    assert!(placed.get("B").is_some() && placed.get("C").is_some());
+}

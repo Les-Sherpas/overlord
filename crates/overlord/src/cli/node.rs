@@ -63,23 +63,29 @@ async fn spawn_verb(ctx: Ctx) -> Result<Output, Error> {
         ctx.args.str("model"),
         ctx.now,
     )?;
-    let placed = async {
-        rpc.place(session, node, &replica).await?;
-        rpc.home(session, &replica, session).await
-    }
-    .await;
-    // The error, and whether the child surely never started: a placement or home refused, or the node's refusal of
-    // the `spawn` (any other start failure leaves the spawn possibly under way: `RemoteBackend::start`).
-    let started = match placed {
-        Err(e) => Err((e, true)),
-        Ok(()) => rpc.start(&spec).await.map_err(|e| {
-            let refused = matches!(e, Error::Refused { .. });
-            (e, refused)
-        }),
+    // The error, whether this call placed the session, and whether its child surely never started: a placement or home
+    // refused, or the node's refusal of the `spawn` (any other start failure leaves the spawn possibly under way:
+    // `RemoteBackend::start`).
+    let started = match rpc.place(session, node, &replica).await {
+        Err(e) => Err((e, false, true)),
+        Ok(()) => match rpc.home(session, &replica, session).await {
+            Err(e) => Err((e, true, true)),
+            Ok(()) => rpc.start(&spec).await.map_err(|e| {
+                let refused = matches!(e, Error::Refused { .. });
+                (e, true, refused)
+            }),
+        },
     };
-    if let Err((e, never_started)) = started {
+    if let Err((e, placed, never_started)) = started {
         if never_started {
             retire_node_session(ctx.db()?, key, session, ctx.now)?;
+            // The placement this call made goes with the row: no restart reads back a session that never ran.
+            if placed && let Err(left) = rpc.unplace(session).await {
+                tracing::warn!(
+                    "node spawn {session}: its placement kept: {}",
+                    left.message()
+                );
+            }
         }
         return Err(e);
     }
