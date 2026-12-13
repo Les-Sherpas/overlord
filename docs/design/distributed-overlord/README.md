@@ -106,6 +106,7 @@ Message types (all typed; failures are typed `error` frames with a code from a c
 | node to central | `event` | session events (state, progress, tool calls, asks), in order per session, with `seq` |
 | node to central | `artifact` | a bundle or file the central asked for, by digest |
 | node to central | `ask` | a form the node's session raises, delivered as the existing ask |
+| both | `session` | a session's transcript for a move (section 7): central `read`, node `manifest` + `piece`s; central `put` + `piece`s; node `done { have, file, digest }`. Paths relative to the holder's own sessions root; a node whose `hello` lacks `caps.session_move` is sent none |
 | both | `ack` / `error` | `ack { through }`: every frame of the peer up to that envelope `seq` is taken. `error { code, of }`: a frame refused, with a code from the closed `ErrorCode` |
 
 The schemas are generated from the Rust types into `contract/node/v1/` (`frame.schema.json`, one `<t>.schema.json` per
@@ -194,16 +195,24 @@ Invariants:
 
 ## 7. Session and process movement
 
-- **Session files move; transcripts follow.** The omp session file and its subagent transcripts (the session directory)
-  are copied with the replica snapshot at a quiet point. The new holder opens the file with `open_session`; the
-  recorded cwd is re-rooted by omp's existing missing-directory move, so no omp change is needed.
-- **Live sessions stop at a quiet point, then resume.** A session never moves while streaming. `stop` waits for the
-  turn to end (omp's `resume` after abort is not used: a turn ends and the session is idle), snapshots, then the new
-  holder resumes it.
-- **Processes**: omp daemon units (dev servers, watchers, long test runs) do not move. Each unit's spec declares
-  `on_move: restart | stop | none`. The default is `restart`: the unit starts again on the new holder; a unit whose
-  output is needed by a running session is listed in the move's notice. A process the user started by hand is
-  never moved.
+- **Session files move; transcripts follow.** `overlord node move <session> --to <node|central>`
+  (`crates/overlord/src/node/move.rs`) copies the omp session file and everything under the directory beside it (its
+  subagent transcripts, spills, blobs) over `session` frames, relative to each holder's own sessions root, and checks
+  the copy by the tree's digest on the new holder. The new holder resumes the file with `--resume`
+  (`SpawnSpec.restore`); the recorded cwd is re-rooted by omp's existing missing-directory move, so no omp change is
+  needed. `omp session pack|unpack` is not used: `unpack` answers the file it wrote as text on stdout, which a typed
+  channel cannot carry. The replica's files are not part of the move: the session runs on the replica the new holder
+  has (made empty when it has none).
+- **Live sessions stop at a quiet point, then resume.** A session never moves while streaming: the move waits for its
+  turn to end (at most 900 s, never aborting it), stops it, copies the transcript, hands the replica's lease over, and
+  starts it on the new holder. Everything that can be refused is refused before the stop; a copy or a start that fails
+  gives the lease back and starts the session again where it was, on its own transcript. A parked session does not
+  move: the transcript is read off its holder.
+- **Processes**: services (`run_process` with `service: true`) do not move. Each declares
+  `on_move: restart | stop | none` (`run_process`'s `on_move`, kept on its queue record). The default is `restart`:
+  the service is ended and the moved session is told to start it again on the new holder; `stop` ends it, `none` leaves
+  it running. A node's own services are the node's: a move off a node ends none of them. omp's daemon units have no
+  move policy or move event; that is proposed to omp. A process the user started by hand is never moved.
 
 ## 8. Sessions on a node, as any other agent
 

@@ -43,6 +43,8 @@ pub struct Params {
     pub port: Option<u16>,
     /// The ticket the service serves, when the caller resolved its session's head ticket.
     pub ticket: Option<String>,
+    /// What becomes of the service when its session moves to another machine: `restart`, `stop` or `none`.
+    pub on_move: Option<String>,
 }
 
 /// What a call answers.
@@ -343,6 +345,7 @@ fn run_service(deps: &RunnerDeps, params: &Params) -> Outcome {
             service: true,
             ticket: params.ticket.clone(),
             workspace: deps.workspace.clone(),
+            on_move: params.on_move.clone(),
         },
     );
     if !recorded {
@@ -410,6 +413,7 @@ async fn queued(
             service: false,
             ticket: None,
             workspace: deps.workspace.clone(),
+            on_move: None,
         },
     );
     if !recorded {
@@ -631,6 +635,7 @@ mod tests {
             service: false,
             port: None,
             ticket: None,
+            on_move: None,
         };
         run_process(&deps(s, id), &params, None, None).await
     }
@@ -667,6 +672,7 @@ mod tests {
             service: false,
             port: None,
             ticket: None,
+            on_move: None,
         };
         let out = run_process(&deps(&s, "e.r2"), &params, Some(&abort), None).await;
         assert_eq!(

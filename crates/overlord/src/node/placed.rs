@@ -379,7 +379,8 @@ impl PlacedSessions {
     }
 
     /// The user's choice for the parked `session`: the placement after it. Wait keeps it parked (refused for a
-    /// revoked node, which never comes back); move is refused until session move (plan T9) exists; fail forgets the
+    /// revoked node, which never comes back); move is refused, as a move reads the transcript off its node
+    /// ([`super::r#move`]), which is away; fail forgets the
     /// placement, and on a silent node lists the session until its child is stopped there: both before the sessions
     /// are let go, so no placement on that node slips in between.
     pub fn choose(&self, session: &str, choice: OfflineChoice) -> Result<PlacedView, Error> {
@@ -395,7 +396,7 @@ impl PlacedSessions {
         };
         match choice {
             OfflineChoice::Move => Err(Error::refused(format!(
-                "rpc {session} cannot move off node {on} yet: session move (plan T9) is not built; choose wait or fail"
+                "rpc {session} cannot move off node {on} while it is away: a move reads its transcript off the node. Choose wait, then `overlord node move {session} --to <node or central>` once node {on} is back; or fail"
             ))),
             OfflineChoice::Wait if park.reason == ParkReason::Revoked => Err(Error::refused(
                 format!("node {on} was revoked: rpc {session} never resumes; choose fail"),

@@ -476,7 +476,10 @@ async fn a_session_failed_while_its_node_sleeps_is_stopped_there_once_it_is_back
         .placed
         .choose("S", OfflineChoice::Move)
         .unwrap_err();
-    assert!(refused.message().contains("plan T9"), "{refused:?}");
+    assert!(
+        refused.message().contains("while it is away"),
+        "{refused:?}"
+    );
     central
         .links
         .placed
@@ -837,6 +840,7 @@ fn hello_body() -> HelloBody {
             nodes: 1,
             session_layer: 1,
             ask_approval: 1,
+            session_move: 2,
         },
         host: HostFacts {
             os: "macos".to_owned(),

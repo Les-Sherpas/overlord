@@ -47,6 +47,12 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "session_move": {
+          "description": "The session move's level: 2 when the node takes the `session` frame, so a session's transcript may be read from\nand written to it (docs/design/distributed-overlord README section 7, plan T9); 0, or absent, from a node older\nthan the frame, which would refuse it `malformed`, and no session is ever moved to or off it. Level 1 named no\nfile in its `read`, so a central would ask a stopped session where its transcript is and the move would fail\nhalf way: a pair below 2 is refused before anything stops.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [

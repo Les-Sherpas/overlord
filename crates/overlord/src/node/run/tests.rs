@@ -100,6 +100,7 @@ async fn a_stop_during_a_spawn_that_never_starts_ends_the_node_at_once_and_the_p
         Arc::new(clock.clone()),
         Arc::new(FakeExec::new()),
         home.path().join("snapshots"),
+        home.path().join("sessions"),
         None,
     );
     let (frames, frames_rx) = unbounded_channel();

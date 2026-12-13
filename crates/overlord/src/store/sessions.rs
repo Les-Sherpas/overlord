@@ -222,8 +222,9 @@ pub struct NewSession<'a> {
     pub model: Option<&'a str>,
 }
 
-/// Record that session `name` of `key` runs on the node named `node`: placed there at its spawn.
-pub fn set_session_node(db: &Db, key: &str, name: &str, node: &str) -> Result<(), Error> {
+/// Record where session `name` of `key` runs: the node named `node` (placed there at its spawn, or moved there), or
+/// this machine (`None`, moved back). Restore starts only a session of this machine ([`node_sessions`]).
+pub fn set_session_node(db: &Db, key: &str, name: &str, node: Option<&str>) -> Result<(), Error> {
     db.conn().execute(
         "UPDATE sessions SET node=? WHERE workspace=? AND name=?",
         rusqlite::params![node, key, name],

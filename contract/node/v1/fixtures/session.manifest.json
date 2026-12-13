@@ -1,0 +1,26 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E20",
+  "seq": 20,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "session",
+  "body": {
+    "session": "BrewInstaller",
+    "op": {
+      "kind": "manifest",
+      "dir": "--Users-ada-.overlord-home-folders-brew--",
+      "files": [
+        {
+          "path": "2026-12-13T06-15-12-238Z_0c1d2e3f.jsonl",
+          "size": 19,
+          "sha256": "bbf17a394090fe27ad2158fe1c4d7d1f65dca04fb45d7392465880ba28916774"
+        },
+        {
+          "path": "2026-12-13T06-15-12-238Z_0c1d2e3f/0-Scout.jsonl",
+          "size": 20,
+          "sha256": "1313782bdff0668e865ff172301899401fa0e261f6baf31f708dc7a33869cbf0"
+        }
+      ]
+    }
+  }
+}

@@ -162,6 +162,9 @@ impl Queue for RemoteQueue {
         if request.service {
             more.push("--service".to_owned());
         }
+        if let Some(on_move) = &request.on_move {
+            more.extend(["--on-move".to_owned(), on_move.clone()]);
+        }
         self.run("queue-request", Some(id), &more, Duration::ZERO)
             .is_some()
     }

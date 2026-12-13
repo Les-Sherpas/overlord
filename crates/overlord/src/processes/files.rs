@@ -57,6 +57,10 @@ pub struct Request {
     #[serde(default)]
     pub ticket: Option<String>,
     pub workspace: String,
+    /// What becomes of the service when its session moves to another machine (`restart`, `stop` or `none`, as
+    /// `node::r#move::OnMove` reads it); none declared is `restart`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_move: Option<String>,
 }
 
 /// The price the pass charged, and when it admitted.
@@ -393,6 +397,7 @@ mod tests {
             service: false,
             ticket: None,
             workspace: "/test/x".to_owned(),
+            on_move: None,
         }
     }
 

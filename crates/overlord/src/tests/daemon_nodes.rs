@@ -79,6 +79,7 @@ impl Probe for NodeProbe {
                 nodes: 1,
                 session_layer: 1,
                 ask_approval: 1,
+                session_move: 2,
             },
             host: HostFacts {
                 os: "linux".to_owned(),
