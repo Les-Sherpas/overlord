@@ -103,6 +103,11 @@ fn orphaned_tokens(db: &Db) -> Result<Vec<String>, Error> {
         .conn()
         .prepare(ORPHANED_TOKENS)?
         .query_map([], |r| {
+            Ok(format!(
+                "{} {}",
+                r.get::<_, String>(0)?,
+                r.get::<_, f64>(1)?
+            ))
         })?
         .collect::<rusqlite::Result<_>>()?)
 }
