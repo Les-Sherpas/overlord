@@ -1105,7 +1105,7 @@ mod tests {
             })
         );
         assert_eq!(count("common").map(|c| c.total), Some(3));
-        assert_eq!(count("reviewer").map(|c| c.total), Some(5));
+        assert_eq!(count("reviewer").map(|c| c.total), Some(6));
         assert_eq!(count("delivery-basics").map(|c| c.total), Some(3));
         assert_eq!(count("lead-personality"), None);
         assert_eq!(count("voice"), None);

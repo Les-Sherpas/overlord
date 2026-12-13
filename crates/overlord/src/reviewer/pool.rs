@@ -4,8 +4,8 @@
 //! one once its review closes). A reviewer starts on the reviewer role's model (`role_models`); a change of it reaches
 //! the reviewers spawned after, never a live one. A spawn that fails waits `reviewers.spawn-backoff-seconds` before the next try: each try picks a session name. A
 //! stopped workspace is left alone. The daemon's `reviewers` pass ([`ReviewersPass`]) keeps every pool, then hands the
-//! waiting requests out (`dispatch_all`); between the two, a reviewer idle on a review with no verdict is nudged, then
-//! replaced (`held`).
+//! waiting requests out (`dispatch_all`); between the two, a reviewer idle on a review with no verdict — or one still
+//! at work on it past `reviewers.working-held-minutes` — is nudged, then replaced (`held`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -51,6 +51,9 @@ pub struct PoolMemory {
     pub failed: HashMap<String, f64>,
     /// Since when each assigned request's reviewer has read idle without a verdict, by request id ([`super::held`]).
     pub idle_since: HashMap<i64, f64>,
+    /// Since when each assigned request's reviewer has read *working* on it, by request id ([`super::held`]): a
+    /// reviewer stuck mid-turn never reads idle, so this is the only clock that catches it.
+    pub working_since: HashMap<i64, f64>,
     /// Take-backs whose notice to the main session has not been delivered yet, retried each pass until it is.
     pub untold: Vec<super::held::UntoldTakeBack>,
 }

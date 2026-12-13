@@ -864,9 +864,10 @@ pub async fn check(d: &StagnationDeps<'_>) -> Result<Vec<String>, Error> {
 }
 
 /// A standing session that holds a request and works on it past `reviewers.working-held-minutes`: the reviewer is
-/// told to the main session once per held request, and once more past the escalation, like a stalled ticket. Its
-/// session is mid-turn, so it is never nudged (an idle reviewer is the pool's: `reviewer::held`). Answers `<kind>
-/// <request>` per notice sent.
+/// told to the main session once per held request, and once more past the escalation, like a stalled ticket. The pool
+/// weighs it too, on the same setting (`reviewer::held`): a window after the report it is nudged to record its
+/// verdict, and a window after that the review is taken back, so a long turn ends in a verdict either way. Answers
+/// `<kind> <request>` per notice sent.
 async fn check_held_reviews(
     d: &StagnationDeps<'_>,
     thresholds: &Thresholds,

@@ -1,7 +1,8 @@
 //! A reviewer that holds a review and says nothing: idle on it with no verdict, it is nudged once past
 //! `reviewers.idle-held-minutes`, then the request is taken back and handed to another reviewer, and the main session
-//! is told once; a verdict in between settles it and neither happens. `reviewer::held` for the idle pass,
-//! `supervisor::stagnation` for a reviewer working too long on one review.
+//! is told once; a verdict in between settles it and neither happens. The same two steps run for a reviewer read as
+//! working, on `reviewers.working-held-minutes`, since a wedged one never reads idle. `reviewer::held` for both,
+//! `supervisor::stagnation` for the report a long turn draws.
 #![allow(clippy::assert_is_empty)]
 
 use std::collections::BTreeMap;
@@ -37,6 +38,8 @@ const STORED: &str = "les-sherpas/overlord";
 const T0: f64 = 1_800_000_000.0;
 const MIN: f64 = 60.0;
 const WINDOW: f64 = 3.0 * MIN;
+/// `reviewers.working-held-minutes` by default: the window the working step waits before it nudges.
+const WORK: f64 = 30.0 * MIN;
 
 /// The session host: one home per reviewer, its status what the test set.
 #[derive(Debug, Default)]
@@ -359,30 +362,30 @@ async fn a_reviewer_passed_over_twice_in_a_row_is_taken_back_once_and_told_once(
 }
 
 #[tokio::test]
-async fn a_working_reviewer_is_never_nudged_and_its_idle_clock_restarts_after_the_turn() {
+async fn an_idle_clock_restarts_after_the_turn_and_a_turn_under_the_working_window_draws_nothing() {
     let fx = Fx::new();
     let mut memory = PoolMemory::default();
+    // At work for 25 minutes: under `reviewers.working-held-minutes` (30), so the working step draws nothing.
     fx.panes.set("Sam", "working");
     assert_eq!(
-        fx.tick(T0 + 10.0 * WINDOW, &mut memory).await,
+        fx.tick(T0 + 25.0 * MIN, &mut memory).await,
         Vec::<String>::new()
     );
     assert!(fx.told_to("Sam").is_empty());
     assert!(memory.idle_since.is_empty(), "{:?}", memory.idle_since);
-    // Its turn ends at T0+11 windows: the window counts from then, not from the assignment.
+    // Its turn ends at minute 25: the idle window counts from then, not from the assignment.
     fx.panes.set("Sam", "idle");
     assert_eq!(
-        fx.tick(T0 + 11.0 * WINDOW, &mut memory).await,
+        fx.tick(T0 + 25.0 * MIN, &mut memory).await,
         Vec::<String>::new()
     );
     assert_eq!(
-        fx.tick(T0 + 11.0 * WINDOW + 2.0 * MIN, &mut memory).await,
+        fx.tick(T0 + 25.0 * MIN + 2.0 * MIN, &mut memory).await,
         Vec::<String>::new(),
         "under a window from the turn's end"
     );
     assert_eq!(
-        fx.tick(T0 + 11.0 * WINDOW + WINDOW + 1.0, &mut memory)
-            .await,
+        fx.tick(T0 + 25.0 * MIN + WINDOW + 1.0, &mut memory).await,
         [format!("Sam: nudged for {STORED}#1 h1")]
     );
 }
@@ -406,6 +409,192 @@ async fn a_reviewer_never_seen_idle_through_the_host_is_left_alone() {
         Vec::<String>::new()
     );
     assert!(fx.told.sent().is_empty());
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// a reviewer at work on one review, past `reviewers.working-held-minutes`
+// ---------------------------------------------------------------------------------------------------------------
+
+/// One tick with the reviewer read as `state` and, when `nudged`, its request already carrying a nudge at that time.
+async fn work_tick(
+    fx: &Fx,
+    memory: &mut PoolMemory,
+    at: f64,
+    state: &str,
+    nudged: Option<f64>,
+) -> Vec<String> {
+    fx.panes.set("Sam", state);
+    if let Some(ts) = nudged {
+        fx.db
+            .lock()
+            .unwrap()
+            .conn()
+            .execute(
+                "UPDATE review_requests SET nudged_ts=?1 WHERE workspace=? AND reviewer='Sam'",
+                rusqlite::params![ts, KEY],
+            )
+            .unwrap();
+    }
+    fx.tick(at, memory).await
+}
+
+#[tokio::test]
+async fn a_working_reviewer_is_nudged_once_past_the_window_and_its_review_taken_back_a_window_later()
+ {
+    let fx = Fx::new();
+    let mut memory = PoolMemory::default();
+    // First sighting at T0: the clock starts there, and nothing moves inside the window.
+    assert_eq!(
+        work_tick(&fx, &mut memory, T0, "working", None).await,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        work_tick(&fx, &mut memory, T0 + WORK - 1.0, "working", None).await,
+        Vec::<String>::new()
+    );
+    // Past it: one nudge, naming the head and the tool, and the request stays with Sam.
+    let out = work_tick(&fx, &mut memory, T0 + WORK + 1.0, "working", None).await;
+    assert_eq!(out, [format!("Sam: nudged for {REPO}#1 h1")]);
+    let nudge = fx.told_to("Sam");
+    assert_eq!(nudge.len(), 1);
+    assert_eq!(
+        head(&nudge[0]),
+        "[s1] review held: Les-Sherpas/overlord#1 h1"
+    );
+    let said = body(&nudge[0]);
+    assert!(said.contains("review_verdict"), "{said}");
+    assert!(
+        said.contains("proc://"),
+        "the nudge names how to kill a stuck child: {said}"
+    );
+    assert_eq!(fx.held(), (RequestState::Assigned, Some("Sam".to_owned())));
+    // At work a window past its nudge: taken back, Sam passed over, Lead told once.
+    let out = work_tick(&fx, &mut memory, T0 + 2.0 * WORK + 2.0, "working", None).await;
+    assert_eq!(out, [format!("Sam: {REPO}#1 h1 taken back, no verdict")]);
+    assert_eq!(fx.held(), (RequestState::Waiting, None));
+    assert_eq!(fx.told_to("Lead").len(), 1);
+}
+
+#[tokio::test]
+async fn a_working_nudge_never_fires_again_and_a_verdict_settles_the_request() {
+    let fx = Fx::new();
+    let mut memory = PoolMemory::default();
+    assert_eq!(
+        work_tick(&fx, &mut memory, T0, "working", None).await,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        work_tick(&fx, &mut memory, T0 + WORK + 1.0, "working", None).await,
+        [format!("Sam: nudged for {REPO}#1 h1")]
+    );
+    // Still at work inside the second window: never a second nudge.
+    assert_eq!(
+        work_tick(&fx, &mut memory, T0 + WORK + 2.0 * MIN, "working", None).await,
+        Vec::<String>::new()
+    );
+    assert_eq!(fx.told_to("Sam").len(), 1);
+    // A verdict in that window closes the request: nothing is taken back and Lead is never told.
+    record_verdict(
+        &fx.db.lock().unwrap(),
+        KEY,
+        &NewVerdict {
+            severe: false,
+            repo: REPO,
+            pr: 1,
+            sha: "h1",
+            reviewer: "Sam",
+            verdict: Verdict::Approved,
+            note: "ok",
+        },
+        T0 + WORK + 3.0 * MIN,
+    )
+    .unwrap();
+    assert_eq!(
+        work_tick(&fx, &mut memory, T0 + 2.0 * WORK + 1.0, "working", None).await,
+        Vec::<String>::new()
+    );
+    assert!(
+        open_requests(&fx.db.lock().unwrap(), KEY)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(fx.told_to("Lead").is_empty());
+}
+
+#[tokio::test]
+async fn an_idle_nudge_is_never_replaced_less_than_a_working_window_after_the_turn_resumes() {
+    let fx = Fx::new();
+    let mut memory = PoolMemory::default();
+    // Idle through its own window: nudged.
+    fx.tick(T0, &mut memory).await;
+    assert_eq!(
+        fx.tick(T0 + WINDOW + 1.0, &mut memory).await,
+        [format!("Sam: nudged for {REPO}#1 h1")]
+    );
+    // Sam goes back to work: the nudge is already stored, but the working clock starts at the sighting, so a minute at
+    // work is not a window and the review is not taken back the moment the pane reads working.
+    assert_eq!(
+        work_tick(&fx, &mut memory, T0 + WINDOW + 2.0 * MIN, "working", None).await,
+        Vec::<String>::new(),
+        "a minute at work, not a window"
+    );
+    assert_eq!(fx.held(), (RequestState::Assigned, Some("Sam".to_owned())));
+    // A full working window after the sighting: the review goes back, the nudge already spent.
+    assert_eq!(
+        work_tick(
+            &fx,
+            &mut memory,
+            T0 + WINDOW + 2.0 * MIN + WORK + 1.0,
+            "working",
+            None
+        )
+        .await,
+        [format!("Sam: {REPO}#1 h1 taken back, no verdict")]
+    );
+    assert_eq!(fx.told_to("Sam").len(), 1, "never a second nudge");
+}
+
+#[tokio::test]
+async fn the_working_nudge_comes_from_the_working_setting_not_the_idle_one() {
+    let fx = Fx::new();
+    store_value(
+        &fx.db.lock().unwrap(),
+        KEY,
+        "reviewers.working-held-minutes",
+        "10",
+        T0,
+    )
+    .unwrap();
+    let mut memory = PoolMemory::default();
+    assert_eq!(
+        work_tick(&fx, &mut memory, T0, "working", None).await,
+        Vec::<String>::new()
+    );
+    // 10 minutes at work is past the working setting (10) and nowhere near its default (30); the idle window (3)
+    // plays no part here.
+    assert_eq!(
+        work_tick(&fx, &mut memory, T0 + 11.0 * MIN, "working", None).await,
+        [format!("Sam: nudged for {REPO}#1 h1")]
+    );
+}
+
+#[tokio::test]
+async fn only_the_review_a_working_reviewer_reached_first_is_judged() {
+    let fx = Fx::new();
+    fx.add_pinned_second_request();
+    assert_eq!(fx.held_by_sam(), ["h1", "h2"], "PR 2 is queued on Sam");
+    let mut memory = PoolMemory::default();
+    // Sam works PR 1 past the window: only PR 1 is nudged; PR 2 (assigned at once, not begun) draws nothing.
+    assert_eq!(
+        work_tick(&fx, &mut memory, T0, "working", None).await,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        work_tick(&fx, &mut memory, T0 + WORK + 1.0, "working", None).await,
+        [format!("Sam: nudged for {REPO}#1 h1")],
+        "one line, for the review Sam began"
+    );
+    assert_eq!(fx.held_by_sam(), ["h1", "h2"]);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -805,15 +994,13 @@ async fn a_restart_with_the_nudge_already_stored_never_nudges_twice() {
 async fn a_blocked_missing_or_unanswering_host_pane_never_starts_the_clock() {
     let fx = Fx::new();
     let mut memory = PoolMemory::default();
-    for state in ["blocked", "working"] {
-        fx.panes.set("Sam", state);
-        fx.tick(T0, &mut memory).await;
-        assert_eq!(
-            fx.tick(T0 + 10.0 * WINDOW, &mut memory).await,
-            Vec::<String>::new(),
-            "{state}"
-        );
-    }
+    // A blocked reviewer is neither idle nor working: it is left entirely alone.
+    fx.panes.set("Sam", "blocked");
+    fx.tick(T0, &mut memory).await;
+    assert_eq!(
+        fx.tick(T0 + 10.0 * WINDOW, &mut memory).await,
+        Vec::<String>::new()
+    );
     fx.panes.forget("Sam");
     assert_eq!(
         fx.tick(T0 + 20.0 * WINDOW, &mut memory).await,
@@ -828,6 +1015,11 @@ async fn a_blocked_missing_or_unanswering_host_pane_never_starts_the_clock() {
         "an unanswering host"
     );
     assert!(memory.idle_since.is_empty(), "{:?}", memory.idle_since);
+    assert!(
+        memory.working_since.is_empty(),
+        "{:?}",
+        memory.working_since
+    );
     assert!(fx.told.sent().is_empty());
 }
 

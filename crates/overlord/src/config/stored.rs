@@ -699,14 +699,15 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |v| {
             format!(
-                "{} working on one review: minutes before the report",
+                "{} working on one review: minutes before the nudge",
                 word(v, TermId::Reviewer, Say::case(WordCase::Title))
             )
         },
         note: |v| {
             format!(
-                "{} still on one review this long is reported to the {} once, and again after the delay of \"Stalled: minutes before the one reminder\".",
+                "{} still on one review this long is told to record its verdict, and reported to the {} once, and again after the delay of \"Stalled: minutes before the one reminder\". After the same time again with still no verdict, the review returns to the queue and the {} is told once.",
                 a_word(v, TermId::Reviewer, true),
+                word(v, TermId::MainSession, Say::ONE),
                 word(v, TermId::MainSession, Say::ONE)
             )
         },
