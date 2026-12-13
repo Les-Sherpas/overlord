@@ -734,6 +734,112 @@ async fn a_rule_restored_from_a_revision_changes_that_rule_alone() {
     assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.text);
 }
 
+/// A rule restored from a revision takes back its examples, its flag and its place as they were then.
+#[tokio::test]
+async fn a_rule_restored_from_a_revision_takes_back_its_examples_flag_and_place() {
+    let a = api();
+    let readers = json!(["worker", "reviewer", "orchestrator", "sweeper"]);
+    let confirm = |revision: i64| json!({ "revision": revision, "roles": readers });
+    a.ok(
+        Method::PUT,
+        "/parts/merge/rules/slot-ready",
+        Some(json!({
+            "examples": [{ "kind": "pass", "text": "Green, then ready." }],
+            "when": "userUnnamed",
+            "place": { "at": "first" },
+            "confirm": confirm(0),
+        })),
+    )
+    .await;
+    a.ok(
+        Method::PUT,
+        "/parts/merge/rules/slot-ready",
+        Some(json!({
+            "examples": [{ "kind": "fail", "text": "Ready while red." }],
+            "when": "always",
+            "place": { "at": "after", "rule": "slot-attach" },
+            "confirm": confirm(1),
+        })),
+    )
+    .await;
+    let later = a.rule("merge", "slot-ready").await;
+    assert_eq!(later["when"], json!("always"));
+    assert_eq!(
+        later["place"],
+        json!({ "at": "after", "rule": "slot-attach" })
+    );
+    a.ok(
+        Method::POST,
+        "/parts/merge/rules/slot-ready/restore",
+        Some(json!({ "rev": 1, "confirm": confirm(2) })),
+    )
+    .await;
+    let ready = a.rule("merge", "slot-ready").await;
+    assert_eq!(
+        ready["examples"],
+        json!([{ "kind": "pass", "text": "Green, then ready." }])
+    );
+    assert_eq!(ready["when"], json!("userUnnamed"));
+    assert_eq!(ready["place"], json!({ "at": "first" }));
+    let order = ids(&a.get("/parts/merge").await["rules"], "id");
+    assert_eq!(order[0], "slot-ready", "{order:?}");
+}
+
+/// A rule restore is refused as any write is: a revision the part never had is 404, a prose part (no rules) is 422,
+/// and nothing is saved.
+#[tokio::test]
+async fn a_rule_restore_from_a_missing_revision_is_404_and_on_a_prose_part_422() {
+    let a = api();
+    let readers = json!(["worker", "reviewer", "orchestrator", "sweeper"]);
+    a.ok(
+        Method::PUT,
+        "/parts/merge/rules/slot-ready",
+        Some(
+            json!({ "text": "Ready once green.", "confirm": { "revision": 0, "roles": readers } }),
+        ),
+    )
+    .await;
+    let missing = a
+        .call(
+            Method::POST,
+            "/parts/merge/rules/slot-ready/restore",
+            Some(json!({ "rev": 9, "confirm": { "revision": 1, "roles": readers } })),
+        )
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.text);
+    assert!(
+        missing.error().contains("has no revision 9"),
+        "{}",
+        missing.error()
+    );
+    assert_eq!(a.get("/parts/merge").await["part"]["revision"], json!(1));
+
+    a.ok(
+        Method::PUT,
+        "/parts/lead-personality/blocks/body",
+        Some(json!({ "text": "Be brief.", "confirm": { "revision": 0, "roles": ["lead"] } })),
+    )
+    .await;
+    let prose = a
+        .call(
+            Method::POST,
+            "/parts/lead-personality/rules/any-rule/restore",
+            Some(json!({ "rev": 1, "confirm": { "revision": 1, "roles": ["lead"] } })),
+        )
+        .await;
+    assert_eq!(
+        prose.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        prose.text
+    );
+    assert!(prose.error().contains("is prose"), "{}", prose.error());
+    assert_eq!(
+        a.get("/parts/lead-personality").await["part"]["revision"],
+        json!(1)
+    );
+}
+
 /// A role's stack switches a rule of the common prompt off for that role alone, never the identity rule, and goes back
 /// to the shipped stack on reset.
 #[tokio::test]
@@ -1233,6 +1339,48 @@ async fn a_peers_edit_saved_before_stays_until_deleted_and_no_restore_brings_it_
         restored.error()
     );
     assert_eq!(a.get("/parts/peers").await["part"]["revision"], json!(3));
+}
+
+/// A rule restore that would bring back a peers edit deleted since is refused like a whole-part restore, and saves
+/// nothing.
+#[tokio::test]
+async fn a_rule_restore_never_brings_a_deleted_peers_edit_back() {
+    let a = api();
+    legacy_peers_edit(&a);
+    let confirm = |revision: i64| {
+        json!({
+            "revision": revision,
+            "roles": ["worker", "documentalist", "reviewer", "orchestrator", "sweeper"],
+        })
+    };
+    a.ok(
+        Method::DELETE,
+        "/parts/peers/rules/peers",
+        Some(json!({ "confirm": confirm(1) })),
+    )
+    .await;
+    let restored = a
+        .call(
+            Method::POST,
+            "/parts/peers/rules/peers/restore",
+            Some(json!({ "rev": 1, "confirm": confirm(2) })),
+        )
+        .await;
+    assert_eq!(
+        restored.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        restored.text
+    );
+    assert!(
+        restored
+            .error()
+            .contains("holds overlord's generated peers text"),
+        "{}",
+        restored.error()
+    );
+    assert_eq!(a.get("/parts/peers").await["part"]["revision"], json!(2));
+    assert!(!a.assembly("worker").await.contains("Old edit."));
 }
 
 /// One role whose prompt does not render (a workspace text written around the checks) leaves the roles list whole: that

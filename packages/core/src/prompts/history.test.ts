@@ -92,6 +92,26 @@ describe("a part's text and a rule's, as history compares them", () => {
     expect(ruleText(undefined)).toBe("");
   });
 
+  it("writes where a moved rule is read, so a save that only moved it differs from now", () => {
+    const rule = worker.rules.find((r) => r.id === "ticket") as PartV1["rules"][number];
+    const moved = { ...rule, place: { at: "after" as const, rule: "ask" } };
+    expect(ruleText(rule)).not.toContain("(read");
+    expect(ruleText({ ...rule, place: { at: "first" } }).endsWith("\n(read first)")).toBe(true);
+    expect(lineDiff(ruleText(moved), ruleText(rule)).filter((l) => l.kind !== "same")).toEqual([
+      { kind: "removed", text: "(read right after rule ask)" },
+    ]);
+    const save = {
+      ...at(3),
+      rev: 4,
+      rules: at(3).rules.map((r) => (r.id === "ticket" ? moved : r)),
+    };
+    expect(ruleHistory([at(3), save], "ticket")[0]).toMatchObject({
+      change: "edited",
+      newest: true,
+    });
+    expect(ruleHistory([at(3), save], "ticket")[0]?.revision.rev).toBe(4);
+  });
+
   it("reads the newest save as the part now: no line differs", () => {
     const now = partText(docOfPart(worker));
     expect(lineDiff(partText(at(3)), now).every((l) => l.kind === "same")).toBe(true);

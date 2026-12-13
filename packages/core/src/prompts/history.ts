@@ -4,7 +4,6 @@
  * from the typed revisions (`header`, `footer`, `body`, `rules`), never from the TOML `source`.
  */
 import type { PartV1, RevisionV1, RuleV1 } from "@overlord/api/client/types.gen";
-import { placeKey } from "./roles";
 
 /** One line of a diff: kept, or only in the later text (`added`), or only in the earlier one (`removed`). */
 export type DiffLine = { readonly kind: "same" | "added" | "removed"; readonly text: string };
@@ -126,9 +125,21 @@ export function docOfPart(part: PartV1): PartDoc {
   };
 }
 
+/** Where a rule is read: nothing for its default place (a shipped rule's own, last for a rule of the workspace's own). */
+function placeText(place: RuleV1["place"]): string[] {
+  switch (place.at) {
+    case "shipped":
+      return [];
+    case "first":
+      return ["(read first)"];
+    case "after":
+      return [`(read right after rule ${place.rule})`];
+  }
+}
+
 /**
- * A rule as its history compares it: its body, then each example as the prompt writes it, then whether it is off and
- * when it applies. Empty for a rule the part does not hold.
+ * A rule as its history compares it: its body, then each example as the prompt writes it, then whether it is off, when
+ * it applies and where it is read. Empty for a rule the part does not hold.
  */
 export function ruleText(rule: RuleV1 | undefined): string {
   if (rule === undefined) {
@@ -139,6 +150,7 @@ export function ruleText(rule: RuleV1 | undefined): string {
     ...rule.examples.map((e) => `<example kind="${e.kind}">${e.text.trim()}</example>`),
     ...(rule.active ? [] : ["(switched off)"]),
     ...(rule.when === "userUnnamed" ? ["(only while the user has no name)"] : []),
+    ...placeText(rule.place),
   ].join("\n");
 }
 
@@ -167,16 +179,11 @@ export function ruleOf(doc: PartDoc, id: string): RuleV1 | undefined {
   return doc.rules.find((r) => r.id === id);
 }
 
-/** What makes a rule differ from one save to the next: its text, examples, switch and flag, and its place. */
-function ruleState(rule: RuleV1 | undefined): string {
-  return rule === undefined ? "" : `${ruleText(rule)}\n@${placeKey(rule.place)}`;
-}
-
 /** Whether `after` differs from `before` by its switch alone: a save that turned the rule on or off and nothing else. */
 function switchedOnly(before: RuleV1, after: RuleV1): boolean {
   return (
     before.active !== after.active &&
-    ruleState({ ...before, active: after.active }) === ruleState(after)
+    ruleText({ ...before, active: after.active }) === ruleText(after)
   );
 }
 
@@ -201,7 +208,7 @@ export function changeOf(before: PartDoc | null, after: PartDoc): string {
       said.push(`${rule.id} added`);
     } else if (switchedOnly(was, rule)) {
       said.push(`${rule.id} switched ${rule.active ? "on" : "off"}`);
-    } else if (ruleState(was) !== ruleState(rule)) {
+    } else if (ruleText(was) !== ruleText(rule)) {
       said.push(`${rule.id} edited`);
     }
   }
@@ -249,7 +256,7 @@ export function ruleHistory(revisions: readonly RevisionV1[], id: string): Histo
       change = "added";
     } else if (before !== undefined && now === undefined) {
       change = "deleted";
-    } else if (before !== undefined && now !== undefined && ruleState(before) !== ruleState(now)) {
+    } else if (before !== undefined && now !== undefined && ruleText(before) !== ruleText(now)) {
       change = switchedOnly(before, now)
         ? `switched ${now.active ? "on" : "off"}`
         : now.origin === "workspace" || now.edited
