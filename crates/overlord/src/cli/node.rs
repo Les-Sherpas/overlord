@@ -299,17 +299,22 @@ async fn move_verb(mut ctx: Ctx) -> Result<Output, Error> {
         kill: Arc::new(crate::processes::host::kill_group),
         clock: Arc::clone(&ctx.clock),
     };
-    let moved = move_session(&deps, &session, &target).await?;
+    let moved = move_session(&deps, &session, &target).await;
+    // One token was issued per start the move tried: the destination's, and `back`'s restart where the move failed.
+    // The last is the one the session runs on now; the rest must stop proving it, or a start that never happened
+    // leaves a live credential behind -- and so does a failed move, whose earlier token is not reached by the
+    // success path's retirement.
     let db = launches.db.lock().unwrap_or_else(PoisonError::into_inner);
-    record_file(&db, &key, &session, &target, Some(&moved.file))?;
-    if let Some(token) = launches
+    let tokens = launches
         .tokens
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .last()
-    {
+        .clone();
+    if let Some(token) = tokens.last() {
         retire_session_tokens(&db, &key, &session, token, ctx.now)?;
     }
+    let moved = moved?;
+    record_file(&db, &key, &session, &target, Some(&moved.file))?;
     Ok(Output::Json(json!({
         "session": moved.session,
         "from": moved.from,
@@ -510,6 +515,7 @@ mod tests {
     use crate::store::sessions::{NewSession, add_session, node_sessions, retire_node_session};
     use crate::store::tokens::{TokenOwner, retire_session_tokens, token_owner};
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
+    use overlord_node_proto::NodeId;
 
     const KEY: &str = "/test/w";
     const LAPTOP: &str = "laptop-work-fpwffdbk";
@@ -606,6 +612,57 @@ mod tests {
             )
             .unwrap();
         assert_eq!(reserved, 1, "the name is reserved for good");
+    }
+
+    #[test]
+    fn a_move_that_fails_retires_every_token_it_minted_but_the_last() {
+        let db = testdb();
+        init_workspace(&db, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
+        add_session(
+            &db,
+            KEY,
+            NewSession {
+                name: "Remote",
+                profile: Some(Profile::Worker),
+                ..NewSession::default()
+            },
+            1.0,
+        )
+        .unwrap();
+        let launches = RowLaunches {
+            db: Mutex::new(db),
+            key: KEY.to_owned(),
+            now: 5.0,
+            tokens: Mutex::new(Vec::new()),
+        };
+
+        // What a failed move leaves: a token for the destination's start, then one for `back`'s restart here.
+        let on_node = Place::Node {
+            id: NodeId("nd_7kq2m4x9w3r8t5v1c6b0n2h4jd".to_owned()),
+            name: LAPTOP.to_owned(),
+        };
+        let destination = launches.launch("Remote", &on_node).unwrap();
+        let restart = launches.launch("Remote", &Place::Central).unwrap();
+        let tokens = launches.tokens.lock().unwrap().clone();
+        assert_eq!(tokens.len(), 2, "one per start the move tried");
+        let _ = (destination, restart);
+
+        // The retirement the verb runs whatever the move's outcome: the last token is the session's, the first is not.
+        let db = launches.db.lock().unwrap();
+        retire_session_tokens(&db, KEY, "Remote", tokens.last().unwrap(), 5.0).unwrap();
+        let first = tokens.first().unwrap();
+        assert_eq!(
+            token_owner(&db, first).unwrap(),
+            None,
+            "the destination's token must not outlive the failed start"
+        );
+        assert_eq!(
+            token_owner(&db, tokens.last().unwrap()).unwrap(),
+            Some(TokenOwner::Session {
+                workspace: KEY.to_owned(),
+                session: "Remote".to_owned(),
+            })
+        );
     }
 
     #[test]
