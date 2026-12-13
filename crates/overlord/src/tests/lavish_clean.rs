@@ -87,6 +87,11 @@ fn folder(file: &Path) -> &Path {
     file.parent().unwrap()
 }
 
+/// The retention counts `clean` reports beside the artifact ones.
+fn retention(out: &serde_json::Value) -> serde_json::Value {
+    out["retention"].clone()
+}
+
 #[test]
 fn clean_deletes_what_ended_thirty_days_ago_and_only_the_archive_folders_it_made() {
     let rig = rig();
@@ -133,7 +138,12 @@ fn clean_deletes_what_ended_thirty_days_ago_and_only_the_archive_folders_it_made
 
     let out = clean(&db, &rig.state, NOW).unwrap();
 
-    assert_eq!(out, json!({ "rows": 6, "archives": 2 }));
+    assert_eq!(
+        retention(&out),
+        json!({ "memory_docs": 0, "web_audit": 0, "watcher_history": 0, "ticket_history": 0 })
+    );
+    assert_eq!(out["rows"], 6);
+    assert_eq!(out["archives"], 2);
     assert_eq!(ids(&db), ["art-bbbbbbbb", "art-dddddddd"]);
     assert!(
         !folder(&gone).exists() && !folder(&boundary).exists(),
@@ -170,7 +180,8 @@ fn an_archive_folder_that_cannot_be_removed_keeps_its_row_for_the_next_day() {
     );
     let out = clean(&db, &rig.state, NOW).unwrap();
     std::fs::set_permissions(folder(&stuck), std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(out, json!({ "rows": 1, "archives": 0 }));
+    assert_eq!(out["rows"], 1);
+    assert_eq!(out["archives"], 0);
     assert_eq!(ids(&db), ["art-gggggggg"]);
     assert!(stuck.exists());
 }
@@ -193,12 +204,14 @@ async fn the_job_cleans_on_the_injected_clock_through_its_own_db_handle() {
     let early = artifacts_clean(Map::new(), deps(T0 + 29.0 * DAY))
         .await
         .unwrap();
-    assert_eq!(early, json!({ "rows": 0, "archives": 0 }));
+    assert_eq!(early["rows"], 0);
+    assert_eq!(early["archives"], 0);
     assert!(file.exists());
     let late = artifacts_clean(Map::new(), deps(T0 + 30.0 * DAY))
         .await
         .unwrap();
-    assert_eq!(late, json!({ "rows": 1, "archives": 1 }));
+    assert_eq!(late["rows"], 1);
+    assert_eq!(late["archives"], 1);
     assert!(!folder(&file).exists());
     assert_eq!(ids(&db), Vec::<String>::new());
 }

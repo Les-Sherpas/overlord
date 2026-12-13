@@ -55,6 +55,21 @@ pub struct HistoryPage {
     pub head: Option<i64>,
 }
 
+/// Drop every **routine** entry past the newest `per_ticket` of its ticket, returning how many went. Milestone entries
+/// are never touched, so a ticket's story keeps its start, its notes, its merges and its close; a routine run (a
+/// watcher summary revision, a merge-queue event, a wait released) is the churn a long ticket accumulates. The
+/// append-only trigger refuses `UPDATE`, so this deletes and nothing else.
+pub fn prune_routine(db: &Db, per_ticket: i64) -> Result<usize, Error> {
+    Ok(db.conn().execute(
+        "DELETE FROM ticket_history WHERE tier='routine' AND id IN (
+            SELECT id FROM (
+                SELECT id, ROW_NUMBER() OVER (PARTITION BY workspace, slug ORDER BY ts DESC, id DESC) AS rank
+                  FROM ticket_history WHERE tier='routine')
+             WHERE rank > ?)",
+        [per_ticket],
+    )?)
+}
+
 fn cursor(ts: f64, id: i64) -> String {
     format!("{ts}:{id}")
 }

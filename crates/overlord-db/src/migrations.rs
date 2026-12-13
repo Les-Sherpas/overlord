@@ -1239,6 +1239,11 @@ END;",
     // ([`MERGE_EVENT_SLOT`]), and `sessions` the live-instance lookup the standing profiles read by
     // ([`SESSIONS_LIVE_INSTANCE`]).
     &|c: &Connection| repo_case_step(c),
+    // 101: the three indexes the daily retention pass (`overlord::retention`, run by the `artifacts.clean` job) needs to
+    // delete by age or by rank without scanning the whole table: `watcher_history` and `web_audit` by `ts` (their
+    // windows are ranges), and `memory_docs` by `(workspace, source, ts)`, which serves both the per-workspace session
+    // cap's `ORDER BY ts DESC` walk and the sync's prefix lookups.
+    &|c: &Connection| c.execute_batch(RETENTION_INDEXES),
 ];
 
 /// Step 96's index: a session's tokens by the workspace and the name it was minted under.
@@ -1355,6 +1360,13 @@ fn repo_case_step(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch(SESSIONS_LIVE_INSTANCE)?;
     Ok(())
 }
+
+/// Step 101's indexes: one per table the daily retention pass bounds. Nothing else changes.
+const RETENTION_INDEXES: &str = "
+    CREATE INDEX watcher_history_ts ON watcher_history (ts);
+    CREATE INDEX web_audit_ts ON web_audit (ts);
+    CREATE INDEX memory_docs_by_source_ts ON memory_docs (workspace, source, ts);
+";
 
 /// Step 94's tables. A park is all four `parked_*` columns or none.
 const NODE_PLACEMENTS: &str = "
