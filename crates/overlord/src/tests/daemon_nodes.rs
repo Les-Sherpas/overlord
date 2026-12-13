@@ -134,9 +134,16 @@ async fn a_node_linked_through_the_apis_uplink_route_is_online_in_the_session_ho
     });
 
     let db = fixture.open_db();
-    let code = issue(&db, LAPTOP, None, T0).unwrap();
+    let code = issue(&db, LAPTOP, T0).unwrap();
     let pkcs8 = generate_key().unwrap();
-    let node = redeem(&db, &code.code, &public_key(&pkcs8).unwrap(), T0 + 1.0).unwrap();
+    let node = redeem(
+        &db,
+        &code.code,
+        &public_key(&pkcs8).unwrap(),
+        "hub-instance",
+        T0 + 1.0,
+    )
+    .unwrap();
     let mut uplink = Uplink::connect(
         UplinkConfig::new("ws://127.0.0.1:7380/node/v1/uplink"),
         Arc::new(NodeIdentity::new(CENTRAL, node, &pkcs8).unwrap()),

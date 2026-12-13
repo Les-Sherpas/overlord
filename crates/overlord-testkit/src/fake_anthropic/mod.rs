@@ -4,7 +4,9 @@
 //! `GET /v1/models` (paged), recording every request's headers and body. [`FakeAnthropic::write_models_yml`] points a
 //! provider of an agent dir's `models.yml` at it; the same server is a fake Mimic: it serves `GET /status` and
 //! `GET /requests` from a script, can require a key, and [`FakeAnthropic::mimic_env`] builds the `Env` of an overlordd
-//! that talks to it.
+//! that talks to it. [`FakeAnthropic::serve_hub_instances`] makes it a fake Mimic hub too: its instance admin
+//! (`POST /control/hub/instances`, `DELETE /control/hub/instances/{name}`) for one admin key, whose minted keys the
+//! gateway then takes until they are removed.
 
 mod sse;
 
@@ -102,6 +104,21 @@ struct State {
     requests_body: Option<Value>,
     /// When some, a request must carry it (`authorization: Bearer …` or `x-api-key`) or is answered 401.
     required_key: Option<String>,
+    /// The hub's instance admin, once [`FakeAnthropic::serve_hub_instances`] serves it; none: those routes 404.
+    hub: Option<Hub>,
+}
+
+/// A fake Mimic hub's instances.
+#[derive(Debug)]
+struct Hub {
+    /// The key the instance routes take; any other is answered 401 with `x-mimic-hub-refused: 1`.
+    admin_key: String,
+    /// Each instance's key, by name.
+    instances: BTreeMap<String, String>,
+    /// How many keys it minted, so each is new.
+    minted: u32,
+    /// What the instance routes answer instead: an error status.
+    error: Option<u16>,
 }
 
 /// The fake; it answers every environment that shares the network it was served on.
@@ -145,6 +162,7 @@ impl FakeAnthropic {
             status: None,
             requests_body: None,
             required_key: None,
+            hub: None,
         }));
         let serving = Arc::clone(&state);
         env.http_routes().serve(
@@ -218,6 +236,34 @@ impl FakeAnthropic {
     /// Every route answers 401 unless the request carries `key`.
     pub fn require_key(&self, key: &str) {
         self.state().required_key = Some(key.to_owned());
+    }
+
+    /// Serve a Mimic hub's instance admin for `admin_key`: `POST /control/hub/instances {name}` mints a key
+    /// (`201 {name, key}`, `409` for a name taken), `DELETE /control/hub/instances/{name}` removes it (`204`, `404` with
+    /// an `error` for a name it does not hold). While an instance holds its key, the gateway takes that key as it takes
+    /// [`FakeAnthropic::require_key`]'s.
+    pub fn serve_hub_instances(&self, admin_key: &str) {
+        self.state().hub = Some(Hub {
+            admin_key: admin_key.to_owned(),
+            instances: BTreeMap::new(),
+            minted: 0,
+            error: None,
+        });
+    }
+
+    /// The instance routes answer `status` when some, as they should when none.
+    pub fn fail_hub_instances(&self, status: Option<u16>) {
+        if let Some(hub) = self.state().hub.as_mut() {
+            hub.error = status;
+        }
+    }
+
+    /// The hub's instances, by name, with their keys.
+    pub fn hub_instances(&self) -> BTreeMap<String, String> {
+        self.state()
+            .hub
+            .as_ref()
+            .map_or_else(BTreeMap::new, |hub| hub.instances.clone())
     }
 
     /// The `Env` of a test overlordd whose Mimic is this fake, on the network the fake is served on: `mimic.url` in an `overlordd.json` of `dir`, the key
@@ -315,14 +361,29 @@ fn answer(
     let recorded = record(request);
     let lock = || state.lock().unwrap_or_else(PoisonError::into_inner);
     lock().requests.push(recorded.clone());
-    let refused = lock()
-        .required_key
-        .as_deref()
-        .is_some_and(|key| !carries(&recorded, key));
+    let route = recorded
+        .path
+        .split('?')
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    if route.starts_with("/control/hub/instances") {
+        return Some(hub_answer(&mut lock(), &recorded, &route));
+    }
+    let refused = {
+        let state = lock();
+        state.required_key.as_deref().is_some_and(|key| {
+            !carries(&recorded, key)
+                && !state
+                    .hub
+                    .as_ref()
+                    .is_some_and(|hub| hub.instances.values().any(|k| carries(&recorded, k)))
+        })
+    };
     if refused {
         return Some(failure(401, "authentication_error", "invalid x-api-key"));
     }
-    let route = recorded.path.split('?').next().unwrap_or_default();
+    let route = route.as_str();
     if recorded.method == "GET" && matches!(route, "/status" | "/requests") {
         let body = {
             let state = lock();
@@ -391,6 +452,53 @@ fn answer(
         }
         Reply::SseError { kind, message } => Some(failure(500, &kind, &message)),
         Reply::Stall => None,
+    }
+}
+
+/// The hub's instance admin, as Mimic's `/control/hub/instances` routes answer (Mimic #197): 404 with no body while
+/// not served, 403 for one of its instance keys that is not the admin key, 401 (and `x-mimic-hub-refused: 1`) for a key
+/// it does not know.
+fn hub_answer(state: &mut State, recorded: &Recorded, route: &str) -> http::Response<Vec<u8>> {
+    let Some(hub) = state.hub.as_mut() else {
+        return reply(404, &[], "");
+    };
+    if !carries(recorded, &hub.admin_key) {
+        if hub.instances.values().any(|key| carries(recorded, key)) {
+            let body = json!({"error": "this instance key is not an admin key"});
+            return reply(403, &[], &body.to_string());
+        }
+        return reply(401, &[("x-mimic-hub-refused", "1")], "");
+    }
+    if let Some(status) = hub.error {
+        return reply(status, &[], &json!({"error": "the hub failed"}).to_string());
+    }
+    let refused =
+        |status: u16, error: String| reply(status, &[], &json!({"error": error}).to_string());
+    match (
+        recorded.method.as_str(),
+        route.strip_prefix("/control/hub/instances"),
+    ) {
+        ("POST", Some("")) => {
+            let Some(name) = recorded.body.get("name").and_then(Value::as_str) else {
+                return refused(422, "missing field `name`".to_owned());
+            };
+            if hub.instances.contains_key(name) {
+                return refused(409, format!("an instance named {name:?} already exists"));
+            }
+            hub.minted += 1;
+            let key = format!("sk-hub-fake-{}", hub.minted);
+            hub.instances.insert(name.to_owned(), key.clone());
+            reply(201, &[], &json!({"name": name, "key": key}).to_string())
+        }
+        ("DELETE", Some(rest)) if rest.len() > 1 && rest.starts_with('/') => {
+            let name = rest.get(1..).unwrap_or_default();
+            if hub.instances.remove(name).is_some() {
+                reply(204, &[], "")
+            } else {
+                refused(404, format!("no instance named {name:?}"))
+            }
+        }
+        _ => reply(404, &[], ""),
     }
 }
 

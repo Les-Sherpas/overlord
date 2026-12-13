@@ -1,10 +1,11 @@
 //! A node's identity, on the node's own disk (docs/design/distributed-overlord, decision D1): the central it enrolled
-//! with, the id the central gave it, and the Ed25519 key pair it generated. The private key never leaves this file
-//! (0600, `node-identity.json` in the state dir); the central holds the public key alone.
+//! with, the id the central gave it, the Ed25519 key pair it generated, and the central's Mimic hub its model calls go
+//! to (decision N6). The private key never leaves this file (0600, `node-identity.json` in the state dir); the central
+//! holds the public key alone. The node's hub key is `<state>/mimic-key` (0600), which its `models.yml` reads.
 //!
 //! [`join`] enrolls: it generates the key pair, redeems the one-time code at the central's `/node/v1/enroll` with the
-//! public key, and writes the identity. [`NodeIdentity::answer`] signs the challenge the central offers on each
-//! connection.
+//! public key, and writes the hub key and the identity. [`NodeIdentity::answer`] signs the challenge the central offers
+//! on each connection.
 
 use std::path::Path;
 
@@ -29,6 +30,10 @@ struct Stored {
     node: NodeId,
     /// The key pair as PKCS#8 v2, base64url without padding.
     pkcs8: String,
+    /// The central's Mimic hub, as its enrollment reply named it; absent from an identity enrolled before nodes got
+    /// their own hub key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mimic_url: Option<String>,
 }
 
 /// A node's enrolled identity.
@@ -37,6 +42,7 @@ pub struct NodeIdentity {
     node: NodeId,
     key: Ed25519KeyPair,
     pkcs8: String,
+    mimic_url: Option<String>,
 }
 
 /// The central and the node, never the key.
@@ -45,12 +51,13 @@ impl std::fmt::Debug for NodeIdentity {
         f.debug_struct("NodeIdentity")
             .field("central", &self.central)
             .field("node", &self.node)
+            .field("mimic_url", &self.mimic_url)
             .finish_non_exhaustive()
     }
 }
 
 impl NodeIdentity {
-    /// `node` at `central`, proved by the PKCS#8 key pair `pkcs8`.
+    /// `node` at `central`, proved by the PKCS#8 key pair `pkcs8`, with no Mimic hub yet ([`NodeIdentity::with_mimic_url`]).
     pub fn new(central: &str, node: NodeId, pkcs8: &[u8]) -> Result<NodeIdentity, Error> {
         let key = Ed25519KeyPair::from_pkcs8(pkcs8).map_err(|e| {
             Error::refused(format!("node key: not an Ed25519 PKCS#8 key pair: {e}"))
@@ -60,7 +67,15 @@ impl NodeIdentity {
             node,
             key,
             pkcs8: URL_SAFE_NO_PAD.encode(pkcs8),
+            mimic_url: None,
         })
+    }
+
+    /// This identity, its model calls going to the Mimic hub at `url`.
+    #[must_use]
+    pub fn with_mimic_url(mut self, url: String) -> NodeIdentity {
+        self.mimic_url = Some(url);
+        self
     }
 
     /// The identity `path` holds, or a refusal naming `node join`.
@@ -76,7 +91,11 @@ impl NodeIdentity {
         let pkcs8 = URL_SAFE_NO_PAD.decode(&stored.pkcs8).map_err(|e| {
             Error::refused(format!("{}: its key is not base64url: {e}", path.display()))
         })?;
-        NodeIdentity::new(&stored.central, stored.node, &pkcs8)
+        let identity = NodeIdentity::new(&stored.central, stored.node, &pkcs8)?;
+        Ok(match stored.mimic_url {
+            Some(url) => identity.with_mimic_url(url),
+            None => identity,
+        })
     }
 
     /// Write the identity to `path`, 0600.
@@ -85,6 +104,7 @@ impl NodeIdentity {
             central: self.central.clone(),
             node: self.node.clone(),
             pkcs8: self.pkcs8.clone(),
+            mimic_url: self.mimic_url.clone(),
         };
         let text = serde_json::to_string_pretty(&stored).map_err(Error::internal)?;
         write_private(path, format!("{text}\n").as_bytes())
@@ -97,6 +117,17 @@ impl NodeIdentity {
 
     pub fn node(&self) -> &NodeId {
         &self.node
+    }
+
+    /// The central's Mimic hub, where this node's model calls go; refused for an identity enrolled before nodes got
+    /// their own hub key, which must enroll again.
+    pub fn mimic_url(&self) -> Result<&str, Error> {
+        self.mimic_url.as_deref().ok_or_else(|| {
+            Error::refused(format!(
+                "node {} enrolled with {} before nodes got their own Mimic hub key, so it has none: revoke it on the central (`overlord node revoke <name>`), remove this machine's node identity and enroll it again",
+                self.node.0, self.central
+            ))
+        })
     }
 
     /// The answer to the central's challenge: this node's signature over its signed bytes.
@@ -168,8 +199,10 @@ pub fn public_key(pkcs8: &[u8]) -> Result<NodePublicKey, Error> {
 }
 
 /// Enroll this machine as a node of `central` with the one-time `code` the central issued: a fresh key pair, redeemed
-/// at `POST <central>/node/v1/enroll` (through `env`'s HTTP routes), written to `path`. Refused when `path` already
-/// holds an identity: one enrollment per state dir.
+/// at `POST <central>/node/v1/enroll` (through `env`'s HTTP routes); the node's Mimic hub key the reply carries written
+/// to `<state>/mimic-key` (0600), then the identity with the hub's address to `path`. Refused when `path` already holds
+/// an identity: one enrollment per state dir; and when `<state>/mimic-key` already holds a key (this state dir is a
+/// standalone Overlord's, whose Mimic key is shown once and would be lost), before any code is redeemed.
 pub async fn join(
     env: &Env,
     path: &Path,
@@ -182,6 +215,14 @@ pub async fn join(
             path.display()
         )));
     }
+    let key_file = crate::mimic::config::key_file(env)?;
+    if key_file.exists() {
+        return Err(Error::refused(format!(
+            "{} already holds a Mimic key (this state dir is a standalone Overlord's, or a node's enrolled before): a node keeps its own hub key there and writes its own models.yml, so enroll it with a state dir (OVERLORD_STATE_DIR) and an agent dir (OVERLORD_AGENT_DIR) of its own",
+            key_file.display()
+        )));
+    }
+    super::run::check_agent_dir(env)?;
     uplink_url(central)?;
     let pkcs8 = generate_key()?;
     let request = EnrollRequest {
@@ -207,13 +248,29 @@ pub async fn join(
             reply.status, reply.body
         )));
     }
+    // The reply carries the node's hub key: what does not parse is never echoed, and a serde error quotes values.
     let reply: EnrollReply = serde_json::from_str(&reply.body).map_err(|e| {
         Error::refused(format!(
-            "{url} answered no enrollment reply: {e}: {}",
-            reply.body
+            "{url} answered no enrollment reply (line {}, column {})",
+            e.line(),
+            e.column()
         ))
     })?;
-    let identity = NodeIdentity::new(central, reply.node, &pkcs8)?;
+    let Some(mimic) = reply.mimic else {
+        return Err(Error::refused(format!(
+            "{url} enrolled node {} but gave it no Mimic hub key: that central is older than nodes' hub keys; upgrade it, revoke the node there (`overlord node revoke <name>`) and enroll again",
+            reply.node.0
+        )));
+    };
+    let hub = crate::mimic::config::normalize_url(&mimic.url).map_err(|e| {
+        Error::refused(format!(
+            "{url} enrolled node {} but named no usable Mimic hub: {}",
+            reply.node.0,
+            e.message()
+        ))
+    })?;
+    crate::mimic::config::write_key(env, &mimic.key)?;
+    let identity = NodeIdentity::new(central, reply.node, &pkcs8)?.with_mimic_url(hub);
     identity.save(path)?;
     Ok(identity)
 }

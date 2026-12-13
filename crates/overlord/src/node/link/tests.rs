@@ -22,7 +22,7 @@ use overlord_node_proto::{
 use super::{ANSWER_MAX_BYTES, HANDSHAKES_MAX, LIVE_CHECK, LOAD_STALE, Links, TAKEN_AHEAD_MAX};
 use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
-use crate::node::registry::revoke;
+use crate::node::registry::{forget_mimic_instance, revoke};
 use crate::node::uplink::{Dial, Probe, Uplink, UplinkConfig};
 use crate::node::wire::Wire;
 use crate::rpc::backend::BoxFuture;
@@ -59,9 +59,16 @@ fn load() -> LoadBody {
 
 /// `LAPTOP` enrolled with a fresh key: its identity, as `node join` writes it.
 fn enrolled(db: &Db) -> NodeIdentity {
-    let code = issue(db, LAPTOP, None, 100.0).unwrap();
+    let code = issue(db, LAPTOP, 100.0).unwrap();
     let pkcs8 = generate_key().unwrap();
-    let node = redeem(db, &code.code, &public_key(&pkcs8).unwrap(), 101.0).unwrap();
+    let node = redeem(
+        db,
+        &code.code,
+        &public_key(&pkcs8).unwrap(),
+        "hub-instance",
+        101.0,
+    )
+    .unwrap();
     NodeIdentity::new("http://central.test", node, &pkcs8).unwrap()
 }
 
@@ -262,7 +269,9 @@ async fn a_revoked_node_is_cut_and_forgotten_with_its_sessions_and_takes_no_more
 async fn a_node_enrolled_again_under_a_revoked_name_is_the_one_the_name_reaches() {
     let (central, revoked) = central();
     let mut old = online(&central, &revoked).await;
-    revoke(&central.db.lock().unwrap(), LAPTOP, 200.0).unwrap();
+    let gone = revoke(&central.db.lock().unwrap(), LAPTOP, 200.0).unwrap();
+    // As `node revoke` does once the hub removed the node's instance.
+    forget_mimic_instance(&central.db.lock().unwrap(), &gone.id).unwrap();
     let again = enrolled(&central.db.lock().unwrap());
     assert_ne!(again.node(), revoked.node());
     let _new = online(&central, &again).await;

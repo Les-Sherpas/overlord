@@ -1,9 +1,10 @@
-//! `overlord node enroll|list|revoke`: the central's node registry ([`crate::node`]), for the main session and the
-//! user; `overlord node spawn|send|stop|sessions`: a session on a node, through overlordd's session host
-//! ([`crate::rpc::remote`]), recorded as a worker of the workspace and started with its own session token so it runs
-//! under the Overlord extensions and the merge guard and has the `overlord` MCP tools; `overlord node join`: this
-//! machine enrolls as a node of a central.
+//! `overlord node enroll|list|revoke`: the central's node registry ([`crate::node`]) and each node's Mimic hub key
+//! ([`crate::mimic::node_keys`]), for the main session and the user; `overlord node spawn|send|stop|sessions`: a session
+//! on a node, through overlordd's session host ([`crate::rpc::remote`]), recorded as a worker of the workspace and
+//! started with its own session token so it runs under the Overlord extensions and the merge guard and has the
+//! `overlord` MCP tools; `overlord node join`: this machine enrolls as a node of a central.
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use overlord_core::Error;
@@ -13,7 +14,9 @@ use overlord_node_proto::session::{SpawnSpec, StreamingBehavior};
 use serde_json::{Value, json};
 
 use super::{Ctx, Handler, Output, Registry};
+use crate::mimic::{node_keys, sync};
 use crate::node::identity::join;
+use crate::node::run::mimic_config;
 use crate::node::{enroll, registry};
 use crate::profile::Profile;
 use crate::session_host::status_word;
@@ -28,7 +31,7 @@ const READY_POLL: Duration = Duration::from_secs(1);
 pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("node enroll", Handler::sync(|ctx| enroll_verb(&ctx)))?;
     registry.set("node list", Handler::sync(|ctx| list_verb(&ctx)))?;
-    registry.set("node revoke", Handler::sync(|ctx| revoke_verb(&ctx)))?;
+    registry.set("node revoke", Handler::async_fn(revoke_verb))?;
     registry.set("node spawn", Handler::async_fn(spawn_verb))?;
     registry.set("node send", Handler::async_fn(send_verb))?;
     registry.set("node stop", Handler::async_fn(stop_verb))?;
@@ -190,22 +193,29 @@ async fn sessions_verb(ctx: Ctx) -> Result<Output, Error> {
     Ok(Output::Json(Value::Array(rows)))
 }
 
+/// Enroll this machine, then write its `models.yml` from the central's Mimic hub with the key the enrollment gave it: a
+/// hub that does not answer yet leaves that to the node's start, which writes it again.
 async fn join_verb(ctx: Ctx) -> Result<Output, Error> {
     let central = ctx.required("central")?;
     let code = ctx.required("code")?;
     let path = StateDir::resolve(&ctx.env)?.node_identity_file();
     let identity = join(&ctx.env, &path, central, code).await?;
+    let mimic = mimic_config(&ctx.env, &identity)?;
+    let hub = mimic.url.clone();
+    let models = sync::sync_with(&ctx.env, mimic).await;
     Ok(Output::Json(json!({
         "node": identity.node(),
         "central": identity.central(),
         "identity": path,
+        "mimic": hub,
+        "models": models.to_string(),
         "run": format!("overlord daemon --node {}", identity.central()),
     })))
 }
 
 fn enroll_verb(ctx: &Ctx) -> Result<Output, Error> {
     let name = ctx.required("name")?;
-    let code = enroll::issue(ctx.db()?, name, ctx.args.str("mimic-instance"), ctx.now)?;
+    let code = enroll::issue(ctx.db()?, name, ctx.now)?;
     Ok(Output::Json(json!({
         "node": name,
         "code": code.code,
@@ -239,15 +249,25 @@ fn list_verb(ctx: &Ctx) -> Result<Output, Error> {
     Ok(Output::Json(Value::Array(rows)))
 }
 
-/// Revoke the node in the registry, and with overlordd's session host cut its uplink now (else overlordd cuts it
-/// within [`crate::node::link::LIVE_CHECK`]).
-fn revoke_verb(ctx: &Ctx) -> Result<Output, Error> {
-    let name = ctx.required("name")?;
-    let id = registry::revoke(ctx.db()?, name, ctx.now)?;
+/// Revoke the node in the registry, with overlordd's session host cut its uplink now (else overlordd cuts it within
+/// [`crate::node::link::LIVE_CHECK`]), then remove its Mimic hub instance ([`node_keys::revoke_key`]).
+async fn revoke_verb(mut ctx: Ctx) -> Result<Output, Error> {
+    let name = ctx.required("name")?.to_owned();
+    let db = Mutex::new(ctx.take_db()?);
+    let revoked = registry::revoke(
+        &db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        &name,
+        ctx.now,
+    )?;
     if let Some(rpc) = &ctx.rpc {
-        rpc.unlink(&id);
+        rpc.unlink(&revoked.id);
     }
-    Ok(Output::Json(json!({ "revoked": name, "id": id })))
+    let removed = node_keys::revoke_key(&db, &ctx.env, &name, &revoked).await?;
+    Ok(Output::Json(json!({
+        "revoked": name,
+        "id": revoked.id,
+        "mimic_instance": removed,
+    })))
 }
 
 #[cfg(test)]

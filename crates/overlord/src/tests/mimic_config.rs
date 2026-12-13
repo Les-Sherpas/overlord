@@ -203,17 +203,44 @@ fn mimic_settings_are_the_main_sessions_and_the_key_is_a_secret_file() {
 }
 
 #[test]
-fn settings_list_mimics_address_and_key_first_in_the_models_section() {
+fn settings_list_mimics_address_and_key_first_in_the_models_section_then_its_address_for_nodes() {
     let f = crate::tests::api_support::Fixture::new();
-    let rows =
-        crate::config::settings::settings(&f.open_db(), &f.env, crate::tests::api_support::KEY)
-            .unwrap();
-    let ids: Vec<&str> = rows
-        .iter()
-        .filter(|r| r.section == crate::config::row::Section::Models)
-        .map(|r| r.id.as_str())
-        .collect();
-    assert_eq!(&ids[..2], ["mimic.url", "mimic.key"], "{ids:?}");
+    let models = |env: &overlord_core::Env| -> Vec<crate::config::row::Setting> {
+        crate::config::settings::settings(&f.open_db(), env, crate::tests::api_support::KEY)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.section == crate::config::row::Section::Models)
+            .collect()
+    };
+    let rows = models(&f.env);
+    let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(
+        &ids[..3],
+        ["mimic.url", "mimic.key", "mimic.node_url"],
+        "{ids:?}"
+    );
+
+    write_daemon_row(
+        &f.env,
+        daemon_spec("mimic.node_url").unwrap(),
+        "https://mimic.example.ts.net/",
+    )
+    .unwrap();
+    let rows = models(&f.env);
+    let node_url = rows.iter().find(|r| r.id == "mimic.node_url").unwrap();
+    assert_eq!(
+        serde_json::to_value(node_url).unwrap()["value"],
+        serde_json::json!("https://mimic.example.ts.net"),
+        "{node_url:?}"
+    );
+    assert!(main_only("mimic.node_url").is_some());
+    let refused =
+        write_daemon_row(&f.env, daemon_spec("mimic.node_url").unwrap(), "localhost").unwrap_err();
+    assert!(
+        refused.message().contains("mimic.node_url"),
+        "{}",
+        refused.message()
+    );
 }
 
 #[test]

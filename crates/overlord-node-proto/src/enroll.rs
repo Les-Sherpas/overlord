@@ -1,7 +1,8 @@
 //! Enrollment and identity, before any frame (docs/design/distributed-overlord/README.md section 3, decision D1): a
 //! node redeems the one-time code the central issued with the Ed25519 public key it generated ([`EnrollRequest`],
-//! answered by [`EnrollReply`]), then proves itself on every connection by signing the central's [`Challenge`]
-//! ([`Challenge::signed_bytes`]). Every binary value is base64url without padding.
+//! answered by [`EnrollReply`], which carries the node's own Mimic hub key, decision N6), then proves itself on every
+//! connection by signing the central's [`Challenge`] ([`Challenge::signed_bytes`]). Every binary value is base64url
+//! without padding.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -43,13 +44,6 @@ pub struct EnrollRequest {
     pub public_key: NodePublicKey,
 }
 
-/// The central's answer to an [`EnrollRequest`] it accepted: the id the node is known by from now on.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(title = "overlord-node/1 enroll reply")]
-pub struct EnrollReply {
-    pub node: NodeId,
-}
-
 /// The first message of an uplink, central to node, before any frame: the challenge the node signs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(title = "overlord-node/1 challenge offer")]
@@ -58,6 +52,37 @@ pub struct ChallengeOffer {
     #[schemars(range(min = 1, max = 1))]
     pub v: u32,
     pub challenge: Challenge,
+}
+
+/// The central's answer to an [`EnrollRequest`] it accepted: the id the node is known by from now on, and where its
+/// model calls go.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(title = "overlord-node/1 enroll reply")]
+pub struct EnrollReply {
+    pub node: NodeId,
+    /// The node's own Mimic hub key. Absent from the reply of a central older than nodes' hub keys (a minor addition
+    /// to v1): a node that needs it refuses such a reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mimic: Option<MimicGrant>,
+}
+
+/// The server's Mimic hub as this node reaches it, and the hub instance key minted for this node alone at its
+/// enrollment (decision N6). The node's omp sends every model call there with that key, never to a provider; the key
+/// stops working when the central revokes the node. Shown once: the central keeps no copy. `Debug` leaves the key out.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MimicGrant {
+    /// The hub's base URL, without a trailing `/` (`https://mimic.example.ts.net`).
+    pub url: String,
+    /// The node's hub instance key.
+    pub key: String,
+}
+
+impl std::fmt::Debug for MimicGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MimicGrant")
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The node's answer to a [`ChallengeOffer`]: who it says it is, and its signature over
