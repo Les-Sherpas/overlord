@@ -1,8 +1,8 @@
 //! A fake Mimic pool for the account tests: its accounts, a sign-in it waits on, its `/status`, and its account routes
-//! (`POST /oauth/start`, `POST /oauth/finish`, `PATCH|DELETE /accounts/{id}`) as proxyd answers them, under `/control`
-//! as a hub's network router serves them, or at the root as the control API on its own host does. Every request must
-//! carry the pool's key; a hub refuses another with `401` and `x-mimic-hub-refused: 1`. Answered in process on its own
-//! origin of a test's network.
+//! (`POST /oauth/start`, `POST /oauth/finish`, `PATCH|DELETE /accounts/{id}`, `PUT /accounts/order`) as proxyd answers
+//! them, under `/control` as a hub's network router serves them, or at the root as the control API on its own host
+//! does. Every request must carry the pool's key; a hub refuses another with `401` and `x-mimic-hub-refused: 1`.
+//! Answered in process on its own origin of a test's network.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -231,6 +231,12 @@ fn answer(
             };
             match method.as_str() {
                 "PATCH" => {
+                    if let Some(label) = body["label"].as_str() {
+                        if label.trim().is_empty() {
+                            return refused(400, "an account needs a name");
+                        }
+                        st.accounts[at].label = label.trim().to_owned();
+                    }
                     if let Some(enabled) = body["enabled"].as_bool() {
                         st.accounts[at].enabled = enabled;
                     }

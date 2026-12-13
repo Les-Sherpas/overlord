@@ -6,7 +6,14 @@ use serde_json::json;
 
 use super::mimic_pool_support::{FakePool, POOL_KEY, PoolAccount, wired_pool};
 use crate::mimic::MimicError;
-use crate::mimic::accounts::{Accounts, AccountsError};
+use crate::mimic::accounts::{AccountChange, Accounts, AccountsError};
+
+fn switch(enabled: bool) -> AccountChange {
+    AccountChange {
+        enabled: Some(enabled),
+        label: None,
+    }
+}
 
 fn world() -> World {
     let world = World::new();
@@ -43,10 +50,23 @@ async fn on_a_hub_every_change_goes_under_control_with_the_instance_key() {
     let accounts = Accounts::of(&world.env).unwrap();
 
     sign_in(&pool, &accounts, Some("Spare")).await;
-    accounts.set_enabled("1", false).await.unwrap();
+    accounts.change("1", &switch(false)).await.unwrap();
     assert_eq!(
         pool.accounts(),
         vec![account("1", "Work", false), account("n2", "Spare", true)]
+    );
+    let rename = AccountChange {
+        enabled: None,
+        label: Some("Backup".to_owned()),
+    };
+    accounts.change("n2", &rename).await.unwrap();
+    accounts
+        .reorder(&["n2".to_owned(), "1".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(
+        pool.accounts(),
+        vec![account("n2", "Backup", true), account("1", "Work", false)]
     );
     accounts.remove("n2").await.unwrap();
     assert_eq!(pool.accounts(), vec![account("1", "Work", false)]);
@@ -66,6 +86,8 @@ async fn on_a_hub_every_change_goes_under_control_with_the_instance_key() {
             ("POST", "/control/oauth/start"),
             ("POST", "/control/oauth/finish"),
             ("PATCH", "/control/accounts/1"),
+            ("PATCH", "/control/accounts/n2"),
+            ("PUT", "/control/accounts/order"),
             ("DELETE", "/control/accounts/n2"),
         ]
     );
@@ -74,7 +96,10 @@ async fn on_a_hub_every_change_goes_under_control_with_the_instance_key() {
         finish.body,
         json!({"code": "pasted-code#state-1", "label": "Spare"})
     );
+    // Only the fields that change reach Mimic: a switch carries no name, a rename no switch.
     assert_eq!(pool.requests()[2].body, json!({"enabled": false}));
+    assert_eq!(pool.requests()[3].body, json!({"label": "Backup"}));
+    assert_eq!(pool.requests()[4].body, json!({"ids": ["n2", "1"]}));
 }
 
 #[tokio::test]
@@ -120,7 +145,7 @@ async fn mimics_refusals_come_back_in_its_own_words_with_their_status() {
         wrong_state.to_string(),
         "Mimic: the pasted state does not match this sign-in"
     );
-    let unknown = accounts.set_enabled("42", true).await.unwrap_err();
+    let unknown = accounts.change("42", &switch(true)).await.unwrap_err();
     assert_eq!(
         unknown,
         AccountsError::Refused {
@@ -132,6 +157,11 @@ async fn mimics_refusals_come_back_in_its_own_words_with_their_status() {
         accounts.remove("42").await.unwrap_err(),
         AccountsError::Refused { status: 404, .. }
     ));
+    let partial = accounts.reorder(&["1".to_owned(), "42".to_owned()]).await;
+    assert_eq!(
+        partial.unwrap_err().to_string(),
+        "Mimic: the order must name every account once"
+    );
     assert_eq!(pool.accounts(), vec![account("1", "Work", true)]);
 }
 
@@ -141,7 +171,7 @@ async fn a_mimic_without_account_routes_is_named_as_such() {
     let pool = wired_pool(&world.env, "/control", &[("1", "Work")]);
     pool.serve_no_routes();
     let accounts = Accounts::of(&world.env).unwrap();
-    let error = accounts.set_enabled("1", false).await.unwrap_err();
+    let error = accounts.change("1", &switch(false)).await.unwrap_err();
     assert_eq!(error, AccountsError::NoRoutes { url: pool.url() });
     assert!(
         error.to_string().contains("serves no account routes"),

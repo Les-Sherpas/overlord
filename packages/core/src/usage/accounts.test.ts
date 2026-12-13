@@ -1,6 +1,6 @@
 import type { UsageStatus } from "@overlord/api/client/types.gen";
 import { describe, expect, it } from "vitest";
-import { accountRows, signInCodeError } from "./accounts";
+import { accountRows, arrangedRows, movedTo, signInCodeError } from "./accounts";
 import type { UsageAccount } from "./useUsage";
 
 const usage = (key: string | undefined, label: string | null): UsageAccount => ({

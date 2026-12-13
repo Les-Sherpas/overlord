@@ -1,6 +1,7 @@
 //! Mimic's accounts, changed from the Usage panel through Mimic's own account routes ([`crate::mimic::accounts`]): a
-//! sign-in started and finished with the code Anthropic's page shows, an account switched on or off, an account removed
-//! with its credential. Each change answers the usage status read afresh, so the panel shows it at once.
+//! sign-in started and finished with the code Anthropic's page shows, an account switched on or off or renamed, an
+//! account removed with its credential, the accounts put in a new order. Each change answers the usage status read
+//! afresh, so the panel shows it at once. Names and order stay Mimic's: overlordd keeps no copy.
 
 use axum::http::StatusCode;
 use serde::Deserialize;
@@ -12,7 +13,7 @@ use crate::api::gate::audited;
 use crate::api::routes::reads::status_reader;
 use crate::api::{ApiError, Call, Reply, Shared, Target, ok, schema};
 use crate::mimic::MimicError;
-use crate::mimic::accounts::{Accounts, AccountsError};
+use crate::mimic::accounts::{AccountChange, Accounts, AccountsError};
 use crate::usage::status::UsageStatus;
 
 pub fn router() -> OpenApiRouter<Shared> {
@@ -22,6 +23,7 @@ pub fn router() -> OpenApiRouter<Shared> {
             audited("mimic-account.sign-in-finish", Target::Fixed("mimic"))
                 .on(routes!(sign_in_finish)),
         )
+        .routes(audited("mimic-account.order", Target::Fixed("mimic")).on(routes!(account_order)))
         .routes(audited("mimic-account.change", Target::Param("id")).on(routes!(account_change)))
         .routes(audited("mimic-account.remove", Target::Param("id")).on(routes!(account_remove)))
 }
@@ -102,7 +104,7 @@ async fn sign_in_finish(
     ok(fresh_usage(&call).await?)
 }
 
-/// Switch a Mimic account on or off. Off, it stays in Mimic with its credential, but Mimic routes nothing to it and reads no usage of it
+/// Switch a Mimic account on or off, or rename it. Off, it stays in Mimic with its credential, but Mimic routes nothing to it and reads no usage of it
 #[utoipa::path(
     patch,
     path = "/mimic/accounts/{id}",
@@ -110,8 +112,8 @@ async fn sign_in_finish(
     params(("id" = String, Path, description = "The account's id in Mimic (`status.accounts[].id`)")),
     request_body(content = schema::MimicAccountChange),
     responses(
-        (status = 200, description = "Switched: the usage status read again", body = UsageStatus),
-        (status = 400, description = "The body does not fit", body = schema::Error),
+        (status = 200, description = "Changed: the usage status read again", body = UsageStatus),
+        (status = 400, description = "The body does not fit, or Mimic refused the change (a blank name)", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "Mimic has no such account", body = schema::Error),
@@ -126,8 +128,38 @@ async fn account_change(
     Path(AccountId { id }): Path<AccountId>,
     Json(body): Json<schema::MimicAccountChange>,
 ) -> Result<Reply, ApiError> {
-    call.user_only("only the user's web session switches a Mimic account on or off")?;
-    accounts(&call)?.set_enabled(&id, body.enabled).await?;
+    call.user_only("only the user's web session changes a Mimic account")?;
+    let change = AccountChange {
+        enabled: body.enabled,
+        label: body.label.map(|label| label.trim().to_owned()),
+    };
+    accounts(&call)?.change(&id, &change).await?;
+    ok(fresh_usage(&call).await?)
+}
+
+/// Put Mimic's accounts in a new order, every account once: the order the panel lists them in and Mimic's round-robin rotates in (its planner ignores it)
+#[utoipa::path(
+    put,
+    path = "/mimic/accounts/order",
+    tag = "usage",
+    request_body(content = schema::MimicAccountOrder),
+    responses(
+        (status = 200, description = "Reordered: the usage status read again", body = UsageStatus),
+        (status = 400, description = "The body does not fit, or the list does not name every account once", body = schema::Error),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 409, description = "The caller is not the user's web session, or Mimic is not set up", body = schema::Error),
+        (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
+        (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error),
+        (status = 502, description = "Mimic did not answer, refused overlord's key, or serves no account routes", body = schema::Error)
+    )
+)]
+async fn account_order(
+    call: Call,
+    Json(body): Json<schema::MimicAccountOrder>,
+) -> Result<Reply, ApiError> {
+    call.user_only("only the user's web session reorders Mimic's accounts")?;
+    accounts(&call)?.reorder(&body.ids).await?;
     ok(fresh_usage(&call).await?)
 }
 

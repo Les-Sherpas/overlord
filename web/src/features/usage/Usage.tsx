@@ -1,15 +1,33 @@
 import type { UsageStatus } from "@overlord/api/client/types.gen";
 import {
+  accountIds,
   accountRows,
+  arrangedRows,
+  dropIndex,
   type MimicAccountRow,
   type MimicAccounts,
+  movedTo,
   useMimicAccounts,
 } from "@overlord/core/usage/accounts";
 import { forecastOfStatus } from "@overlord/core/usage/forecast";
 import { useUsage, windowText } from "@overlord/core/usage/useUsage";
 import { cn } from "cn";
-import { ChevronUpIcon, CloudOffIcon, GaugeIcon, PlusIcon, Trash2Icon } from "lucide-react";
-import { useMemo, useState } from "react";
+import {
+  ChevronUpIcon,
+  CloudOffIcon,
+  GaugeIcon,
+  GripVerticalIcon,
+  PlusIcon,
+  Trash2Icon,
+} from "lucide-react";
+import {
+  type KeyboardEvent,
+  type PointerEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -38,9 +56,88 @@ import { UsageForecast } from "./UsageForecast";
 import { gaugeTone, UsageLine } from "./UsageLine";
 
 /**
- * One account on two lines at every width, so rows stay aligned: its name with what is wrong with it (stale, failing
- * to refresh) and its controls on the right, then what each window has left and its reset, the 7-day one in its gauge
- * tone (red when little is left). An account that is off says so instead. Controls only for an account Mimic names.
+ * An account's name, renamed in place: a click turns it into a field, Enter or leaving it saves, Escape puts the name
+ * back. The field is the row's own state, so a refresh of the list leaves a name being typed alone.
+ */
+function AccountName({
+  row,
+  onRename,
+}: {
+  readonly row: MimicAccountRow;
+  readonly onRename: ((label: string) => void) | null;
+}) {
+  const [editing, setEditing] = useState(false);
+  // Enter, Escape and the blur that follows the field's removal end one edit once.
+  const ended = useRef(false);
+  const tone = !row.enabled && "text-muted-foreground";
+  if (onRename === null) {
+    return <span className={cn("min-w-0 flex-1 truncate font-medium", tone)}>{row.label}</span>;
+  }
+  const end = (save: boolean, value: string) => {
+    if (ended.current) {
+      return;
+    }
+    ended.current = true;
+    setEditing(false);
+    if (save) {
+      onRename(value);
+    }
+  };
+  return editing ? (
+    <Input
+      aria-label={`Name of ${row.label}`}
+      autoComplete="off"
+      autoFocus
+      className="h-6 flex-1 px-1.5 text-xs"
+      defaultValue={row.label}
+      maxLength={200}
+      onBlur={(e) => end(true, e.currentTarget.value)}
+      onFocus={(e) => e.currentTarget.select()}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          end(true, e.currentTarget.value);
+        } else if (e.key === "Escape") {
+          // The popover around the list closes on Escape too: this one only ends the edit.
+          e.stopPropagation();
+          end(false, "");
+        }
+      }}
+      spellCheck={false}
+    />
+  ) : (
+    <button
+      aria-label={`Rename ${row.label}`}
+      className={cn(
+        "min-w-0 flex-1 cursor-text truncate rounded-sm text-left font-medium underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+        tone,
+      )}
+      onClick={() => {
+        ended.current = false;
+        setEditing(true);
+      }}
+      title="Rename"
+      type="button"
+    >
+      {row.label}
+    </button>
+  );
+}
+
+/** How a row is moved: dragged by its handle, or the handle focused and moved with the arrow keys. */
+interface RowMove {
+  readonly onPointerDown: (e: PointerEvent<HTMLButtonElement>) => void;
+  readonly onPointerMove: (e: PointerEvent<HTMLButtonElement>) => void;
+  readonly onPointerUp: () => void;
+  readonly onPointerCancel: () => void;
+  readonly onKeyDown: (e: KeyboardEvent<HTMLButtonElement>) => void;
+}
+
+/**
+ * One account on two lines at every width, so rows stay aligned: its handle, its name with what is wrong with it
+ * (stale, failing to refresh) and its controls on the right, then what each window has left and its reset, the 7-day
+ * one in its gauge tone (red when little is left). An account that is off says so instead. Controls only for an account
+ * Mimic names; a handle only while there are two to order.
  */
 function AccountRow({
   row,
@@ -48,6 +145,9 @@ function AccountRow({
   hot,
   onHot,
   busy,
+  dragging,
+  move,
+  onRename,
   onEnabled,
   onRemove,
 }: {
@@ -56,6 +156,9 @@ function AccountRow({
   readonly hot: boolean;
   readonly onHot: (on: boolean) => void;
   readonly busy: boolean;
+  readonly dragging: boolean;
+  readonly move: RowMove | null;
+  readonly onRename: ((label: string) => void) | null;
   readonly onEnabled: (enabled: boolean) => void;
   readonly onRemove: () => void;
 }) {
@@ -64,20 +167,35 @@ function AccountRow({
   const seven = usage === null ? null : windowText("7d", usage.sevenDay, now);
   return (
     <li
-      className={cn("flex flex-col gap-0.5 rounded-sm px-1.5 py-1.5", hot && "bg-accent")}
+      className={cn(
+        "flex flex-col gap-0.5 rounded-sm px-1.5 py-1.5",
+        (hot || dragging) && "bg-accent",
+      )}
+      data-account-id={row.id ?? undefined}
+      data-dragging={dragging ? "true" : undefined}
       data-hot={hot ? "true" : undefined}
       onPointerEnter={() => onHot(true)}
       onPointerLeave={() => onHot(false)}
     >
       <span className="flex items-center gap-2">
-        <span
-          className={cn(
-            "min-w-0 flex-1 truncate font-medium",
-            !row.enabled && "text-muted-foreground",
-          )}
-        >
-          {row.label}
-        </span>
+        {move === null ? null : (
+          <Button
+            aria-label={`Move ${row.label}`}
+            className="cursor-grab touch-none active:cursor-grabbing"
+            data-move-handle={row.id ?? undefined}
+            onKeyDown={move.onKeyDown}
+            onPointerCancel={move.onPointerCancel}
+            onPointerDown={move.onPointerDown}
+            onPointerMove={move.onPointerMove}
+            onPointerUp={move.onPointerUp}
+            size="icon-xs"
+            title="Drag to reorder, or use the arrow keys"
+            variant="ghost"
+          >
+            <GripVerticalIcon aria-hidden="true" />
+          </Button>
+        )}
+        <AccountName onRename={onRename} row={row} />
         {usage?.stale ? <span className="shrink-0 text-warn">stale</span> : null}
         {usage === null || usage.lastError === null ? null : (
           <span className="shrink-0 text-destructive">refresh failing</span>
@@ -136,7 +254,85 @@ function Details({
   readonly accounts: MimicAccounts;
   readonly onRemove: (row: MimicAccountRow) => void;
 }) {
-  const rows = useMemo(() => accountRows(answer.status), [answer.status]);
+  const read = useMemo(() => accountRows(answer.status), [answer.status]);
+  // A row being dragged: the order it would drop into, over Mimic's, so a refresh meanwhile cannot snap it back.
+  const [drag, setDrag] = useState<{
+    readonly id: string;
+    readonly order: readonly string[];
+  } | null>(null);
+  const rows = arrangedRows(read, drag?.order ?? accounts.order, accounts.labels);
+  const ids = accountIds(rows);
+  const list = useRef<HTMLUListElement>(null);
+  // The handle a key moved: its row is moved in the page, which drops the focus; it gets it back once the row is drawn.
+  const keyMoved = useRef<string | null>(null);
+  const [moved, setMoved] = useState("");
+  // Every draw: the one after a key's move (the move and its announcement are one update) finds the ref set.
+  useLayoutEffect(() => {
+    const id = keyMoved.current;
+    if (id === null) {
+      return;
+    }
+    keyMoved.current = null;
+    const handle = [
+      ...(list.current?.querySelectorAll<HTMLElement>("[data-move-handle]") ?? []),
+    ].find((el) => el.dataset.moveHandle === id);
+    if (handle !== undefined && handle !== document.activeElement) {
+      handle.focus();
+    }
+  });
+  const moveOf = (row: MimicAccountRow): RowMove | null => {
+    const { id } = row;
+    if (id === null || ids.length < 2) {
+      return null;
+    }
+    return {
+      onKeyDown: (e) => {
+        const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+        if (step === undefined) {
+          return;
+        }
+        e.preventDefault();
+        const next = movedTo(ids, id, ids.indexOf(id) + step);
+        if (next !== ids) {
+          keyMoved.current = id;
+          setMoved(`${row.label} moved to ${next.indexOf(id) + 1} of ${next.length}.`);
+          accounts.reorder(next);
+        }
+      },
+      onPointerCancel: () => setDrag(null),
+      onPointerDown: (e) => {
+        if (e.button !== 0) {
+          return;
+        }
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setDrag({ id, order: ids });
+      },
+      onPointerMove: (e) => {
+        if (drag?.id !== id) {
+          return;
+        }
+        const others = [
+          ...(list.current?.querySelectorAll<HTMLElement>("li[data-account-id]") ?? []),
+        ]
+          .filter((li) => li.dataset.accountId !== id)
+          .map((li) => li.getBoundingClientRect());
+        const next = movedTo(drag.order, id, dropIndex(e.clientY, others));
+        if (next !== drag.order) {
+          setDrag({ id, order: next });
+        }
+      },
+      onPointerUp: () => {
+        if (drag?.id !== id) {
+          return;
+        }
+        setDrag(null);
+        const before = accountIds(arrangedRows(read, accounts.order, accounts.labels));
+        if (drag.order.join("\n") !== before.join("\n")) {
+          accounts.reorder(drag.order);
+        }
+      },
+    };
+  };
   const forecast = useMemo(() => forecastOfStatus(answer.status, now), [answer.status, now]);
   // The account the list hovers lights its refills in the chart; the refills under the chart's cursor light theirs here.
   const [rowHot, setRowHot] = useState<number | null>(null);
@@ -180,26 +376,38 @@ function Details({
           aria-labelledby="usage-accounts"
           className="-mx-1.5 max-h-56 min-h-16 shrink divide-y overflow-y-auto overscroll-contain text-xs"
           data-testid="usage-accounts"
+          ref={list}
         >
           {rows.map((row) => (
             <AccountRow
               busy={accounts.busy}
+              dragging={drag !== null && drag.id === row.id}
               hot={
                 row.usageIndex !== null &&
                 (rowHot === row.usageIndex || chartHot.includes(row.usageIndex))
               }
               key={row.key}
+              move={moveOf(row)}
               now={now}
               onEnabled={(enabled) => row.id !== null && accounts.setEnabled(row.id, enabled)}
               onHot={(on) => setRowHot(on ? row.usageIndex : null)}
               onRemove={() => onRemove(row)}
+              onRename={
+                row.id === null
+                  ? null
+                  : (label) => row.id !== null && accounts.rename(row.id, row.label, label)
+              }
               row={row}
             />
           ))}
         </ul>
       )}
+      <span aria-live="polite" className="sr-only">
+        {moved}
+      </span>
       <p className="text-xs text-muted-foreground">
         Figures from Mimic, as its status line shows them, read every 15 s.
+        {ids.length < 2 ? null : " Mimic's round-robin takes the accounts in this order."}
       </p>
     </>
   );
