@@ -3,9 +3,11 @@
 //! session on a node, through overlordd's session host ([`crate::rpc::remote`]), recorded as a worker of the workspace
 //! and started with its own session token so it runs under the Overlord extensions and the merge guard and has the
 //! `overlord` MCP tools; `overlord node ask-approval`: a node session asks the user for a machine change; `overlord
-//! node join`: this machine enrolls as a node of a central.
+//! node move`: a session moved between this machine and a node, or between nodes, at its quiet point
+//! ([`crate::node::r#move`]); `overlord node join`: this machine enrolls as a node of a central.
 
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use overlord_core::Error;
@@ -20,12 +22,16 @@ use crate::caller::{Gate, require_session};
 use crate::mimic::{node_keys, sync};
 use crate::node::approval::command_sha256;
 use crate::node::identity::join;
+use crate::node::r#move::{Launches, MoveDeps, Place, Target, move_session};
 use crate::node::offline::{OfflineChoice, drop_waits};
-use crate::node::run::mimic_config;
+use crate::node::run::{mimic_config, node_home};
 use crate::node::{enroll, registry};
 use crate::profile::Profile;
 use crate::session_host::status_word;
-use crate::store::sessions::{add_node_session, node_sessions, retire_node_session};
+use crate::store::sessions::{
+    add_node_session, node_sessions, read_session, retire_node_session, set_session_file,
+    set_session_node,
+};
 use crate::store::tokens::{issue_session_token, retire_session_tokens};
 use crate::swarm::names::reserve;
 
@@ -41,6 +47,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("node send", Handler::async_fn(send_verb))?;
     registry.set("node stop", Handler::async_fn(stop_verb))?;
     registry.set("node choose", Handler::async_fn(choose_verb))?;
+    registry.set("node move", Handler::async_fn(move_verb))?;
     registry.set("node sessions", Handler::async_fn(sessions_verb))?;
     registry.set("node ask-approval", Handler::async_fn(ask_approval_verb))?;
     registry.set("node join", Handler::async_fn(join_verb))
@@ -251,6 +258,128 @@ async fn choose_verb(ctx: Ctx) -> Result<Output, Error> {
     })))
 }
 
+/// Move a session of the caller's workspace to `--to` (a node's name, or `central`) at its quiet point: its transcript
+/// copied and proved by digest, the replica's lease handed over, the session started there on its transcript, its
+/// services stopped, kept or ended for a restart as each declares. The main session is refused: it drives the
+/// workspace from this machine.
+async fn move_verb(mut ctx: Ctx) -> Result<Output, Error> {
+    let session = ctx.required("session")?.to_owned();
+    let target = Target::parse(ctx.required("to")?)?;
+    let key = ctx.key()?.to_owned();
+    let rpc = ctx.rpc()?;
+    let links = rpc.links().ok_or_else(|| {
+        Error::Unavailable(
+            "no node uplinks in this process: the verb runs on overlordd, through POST /api/verb"
+                .to_owned(),
+        )
+    })?;
+    let db = ctx.take_db()?;
+    match read_session(&db, &key, &session)? {
+        Some(row) if row.retired_ts.is_none() && row.main => {
+            return Err(Error::refused(format!(
+                "{session} is the main session of {key}: it drives the workspace from this machine and does not move"
+            )));
+        }
+        Some(row) if row.retired_ts.is_none() => {}
+        _ => {
+            return Err(Error::refused(format!(
+                "{session} is no live session of {key}: `overlord session list`"
+            )));
+        }
+    }
+    let launches = Arc::new(RowLaunches {
+        db: Mutex::new(db),
+        key: key.clone(),
+        now: ctx.now,
+        tokens: Mutex::new(Vec::new()),
+    });
+    let launching: Arc<dyn Launches> = launches.clone();
+    let deps = MoveDeps {
+        db: links.db(),
+        links,
+        rpc,
+        sessions_root: overlord_core::version::agent_dir(&ctx.env).join("sessions"),
+        roots: vec![
+            (node_home(&ctx.env)?, PathBuf::new()),
+            (
+                crate::swarm::worktree::worktrees_root(&ctx.env)?,
+                PathBuf::from("worktrees"),
+            ),
+        ],
+        processes: crate::processes::files::processes_dir(StateDir::resolve(&ctx.env)?.path()),
+        launches: launching,
+        kill: Arc::new(crate::processes::host::kill_group),
+        clock: Arc::clone(&ctx.clock),
+    };
+    let moved = move_session(&deps, &session, &target).await?;
+    let db = launches.db.lock().unwrap_or_else(PoisonError::into_inner);
+    if target == Target::Central {
+        set_session_file(&db, &key, &session, Some(&moved.file))?;
+    }
+    if let Some(token) = launches
+        .tokens
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .last()
+    {
+        retire_session_tokens(&db, &key, &session, token, ctx.now)?;
+    }
+    Ok(Output::Json(json!({
+        "session": moved.session,
+        "from": moved.from,
+        "to": moved.to,
+        "replica": moved.replica,
+        "digest": moved.digest,
+        "files": moved.files,
+        "file": moved.file,
+        "waited_s": moved.waited_s,
+        "services": {
+            "stopped": moved.stopped,
+            "kept": moved.kept,
+            "restart": moved.restart,
+        },
+    })))
+}
+
+/// What a moved session starts with: its row's profile and model, its session layer with a token issued for that start
+/// (the node completes it with the central's URL), and its row saying where it runs now. On a node a session runs with
+/// its session layer only, as `node spawn` starts one: the central's system prompt files are paths on the central.
+struct RowLaunches {
+    db: Mutex<Db>,
+    key: String,
+    now: f64,
+    /// Every token issued, the last the one the session runs on.
+    tokens: Mutex<Vec<String>>,
+}
+
+impl Launches for RowLaunches {
+    fn launch(&self, session: &str, on: &Place) -> Result<SpawnSpec, Error> {
+        let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+        let row = read_session(&db, &self.key, session)?
+            .ok_or_else(|| Error::refused(format!("{session} is no session of {}", self.key)))?;
+        let profile = row.profile.unwrap_or(Profile::Worker);
+        let model = match row.model {
+            Some(model) => Some(model),
+            None => crate::role_models::launch_model(&db, &self.key, profile)?,
+        };
+        let node = match on {
+            Place::Central => None,
+            Place::Node { name, .. } => Some(name.as_str()),
+        };
+        set_session_node(&db, &self.key, session, node)?;
+        let token = issue_session_token(&db, &self.key, session, self.now)?;
+        let mut spec = SpawnSpec::blank(session);
+        spec.label = Some(session.to_owned());
+        spec.model = model;
+        spec.env = crate::bind::session_layer(session, Some(profile), false, &self.key, &token);
+        self.tokens
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(token);
+        Ok(spec)
+    }
+}
+
 /// Every session placed on a node: its node, its status word, its pid and its session file.
 async fn sessions_verb(ctx: Ctx) -> Result<Output, Error> {
     let rpc = ctx.rpc()?;
@@ -356,7 +485,10 @@ async fn revoke_verb(mut ctx: Ctx) -> Result<Output, Error> {
 mod tests {
     use overlord_db::testdb;
 
-    use super::node_session_spec;
+    use std::sync::Mutex;
+
+    use super::{RowLaunches, node_session_spec};
+    use crate::node::r#move::{Launches, Place};
     use crate::profile::Profile;
     use crate::store::sessions::{NewSession, add_session, node_sessions, retire_node_session};
     use crate::store::tokens::{TokenOwner, retire_session_tokens, token_owner};
@@ -457,6 +589,48 @@ mod tests {
             )
             .unwrap();
         assert_eq!(reserved, 1, "the name is reserved for good");
+    }
+
+    #[test]
+    fn a_moved_session_starts_on_its_row_s_model_with_a_fresh_token_and_its_row_says_where_it_runs()
+    {
+        let db = testdb();
+        init_workspace(&db, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
+        node_session_spec(&db, KEY, LAPTOP, "Remote", Some("p/m"), 1.0).unwrap();
+        let launches = RowLaunches {
+            db: Mutex::new(db),
+            key: KEY.to_owned(),
+            now: 2.0,
+            tokens: Mutex::new(Vec::new()),
+        };
+
+        let spec = launches.launch("Remote", &Place::Central).unwrap();
+        let token = launches.tokens.lock().unwrap().last().unwrap().clone();
+        assert_eq!(spec.model.as_deref(), Some("p/m"));
+        assert_eq!(
+            spec.env,
+            crate::bind::session_layer("Remote", Some(Profile::Worker), false, KEY, &token)
+        );
+        let db = launches.db.lock().unwrap();
+        assert!(
+            node_sessions(&db, KEY).unwrap().is_empty(),
+            "it runs here now"
+        );
+        assert!(token_owner(&db, &token).unwrap().is_some());
+        drop(db);
+
+        let node = Place::Node {
+            id: overlord_node_proto::NodeId("n-desk".to_owned()),
+            name: "desk".to_owned(),
+        };
+        launches.launch("Remote", &node).unwrap();
+        assert_eq!(
+            node_sessions(&launches.db.lock().unwrap(), KEY).unwrap(),
+            [("Remote".to_owned(), "desk".to_owned())].into()
+        );
+        assert_eq!(launches.tokens.lock().unwrap().len(), 2);
+        let refused = launches.launch("Nobody", &node).unwrap_err();
+        assert!(refused.message().contains("is no session of"), "{refused}");
     }
 
     #[test]

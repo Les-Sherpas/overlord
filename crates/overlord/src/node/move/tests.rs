@@ -1,0 +1,718 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+//! Moves between this machine's fake session host and in-process fake nodes ([`crate::rpc::remote::fake_node`]) that
+//! run the node's own transfer code against temp sessions roots. No socket, no process, no real home.
+
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use overlord_core::Clock;
+use overlord_core::clock::FakeClock;
+use overlord_db::{Db, testdb};
+use overlord_node_proto::session::SpawnSpec;
+use overlord_node_proto::{NodeId, SessionFile, SessionOp};
+
+use super::{
+    Gathered, Launches, MoveDeps, Moved, OnMove, Place, Target, move_session, out_of_turn,
+    replica_path,
+};
+use crate::node::lease::{self, Holder};
+use crate::node::link::Links;
+use crate::node::offline::ParkReason;
+use crate::node::transcript::read_of_file;
+use crate::processes::files::{Request, write_request};
+use crate::profile::Profile;
+use crate::rpc::backend::Backend;
+use crate::rpc::fake::{FakeHost, FakeRpc};
+use crate::rpc::remote::Routed;
+use crate::rpc::remote::fake_node::{FakeNode, link_fake_node_to, until};
+
+const LAPTOP: &str = "laptop-work-fpwffdbk";
+const DESK: &str = "desk-home-q2m7";
+const REPLICA: &str = "folders/S";
+
+const BUCKET: &str = "--home-folders-S--";
+const FILE: &str = "2026-12-13T06-15-12-238Z_01a26e0a.jsonl";
+
+/// A clock whose sleep passes at once, its time moved on by the sleep, and lets every other task run: a move's poll
+/// loop runs at the pace of the fake node.
+#[derive(Debug, Clone)]
+struct Ticking(FakeClock);
+
+impl Clock for Ticking {
+    fn now(&self) -> f64 {
+        self.0.now()
+    }
+
+    fn monotonic(&self) -> Duration {
+        self.0.monotonic()
+    }
+
+    fn sleep(&self, d: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        self.0.advance(d);
+        Box::pin(async {
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+        })
+    }
+}
+
+/// The launches a move asked for, each answered with the session's layer.
+#[derive(Debug, Default)]
+struct Script(Mutex<Vec<(String, String)>>);
+
+impl Launches for Script {
+    fn launch(&self, session: &str, on: &Place) -> Result<SpawnSpec, overlord_core::Error> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((session.to_owned(), on.name().to_owned()));
+        let mut spec = SpawnSpec::blank(session);
+        spec.label = Some(session.to_owned());
+        spec.env = crate::bind::session_layer(
+            session,
+            Some(Profile::Worker),
+            false,
+            "/test/w",
+            &format!("ovl_a_{session}"),
+        );
+        Ok(spec)
+    }
+}
+
+struct Rig {
+    db: Arc<Mutex<Db>>,
+    links: Arc<Links>,
+    /// This machine's session host.
+    local: Arc<Mutex<FakeRpc>>,
+    deps: MoveDeps,
+    launches: Arc<Script>,
+    killed: Arc<Mutex<Vec<u32>>>,
+    _dirs: Vec<tempfile::TempDir>,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        let db = Arc::new(Mutex::new(testdb()));
+        let links = Links::on_testdb(Arc::new(FakeClock::new(1_000.0)));
+        let local = Arc::new(Mutex::new(FakeRpc::new()));
+        let rpc: Arc<dyn Backend> = Arc::new(Routed::new(
+            Arc::new(FakeHost::of(Arc::clone(&local))),
+            Arc::clone(&links),
+        ));
+        let dirs: Vec<tempfile::TempDir> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+        let launches = Arc::new(Script::default());
+        let launching: Arc<dyn Launches> = launches.clone();
+        let killed = Arc::new(Mutex::new(Vec::new()));
+        let deps = MoveDeps {
+            rpc,
+            links: Arc::clone(&links),
+            db: Arc::clone(&db),
+            sessions_root: dirs[0].path().to_owned(),
+            roots: vec![
+                (dirs[1].path().join("home"), PathBuf::new()),
+                (dirs[1].path().join("worktrees"), PathBuf::from("worktrees")),
+            ],
+            processes: dirs[2].path().to_owned(),
+            launches: launching,
+            kill: {
+                let killed = Arc::clone(&killed);
+                Arc::new(move |pid| killed.lock().unwrap().push(pid))
+            },
+            clock: Arc::new(Ticking(FakeClock::new(1_000.0))),
+        };
+        Rig {
+            db,
+            links,
+            local,
+            deps,
+            launches,
+            killed,
+            _dirs: dirs,
+        }
+    }
+
+    async fn node(&self, name: &str) -> FakeNode {
+        self.node_with(name, 1).await
+    }
+
+    async fn node_with(&self, name: &str, session_move: u32) -> FakeNode {
+        link_fake_node_to(
+            Arc::clone(&self.links),
+            Arc::clone(&self.db),
+            name,
+            &[],
+            1,
+            session_move,
+        )
+        .await
+    }
+
+    fn id(&self, name: &str) -> NodeId {
+        self.links.node_named(name).unwrap().id
+    }
+
+    /// `S` running settled on this machine, in its replica, on a transcript with a subagent's and a spill.
+    fn central_session(&self) -> PathBuf {
+        let file = write_transcript(&self.deps.sessions_root);
+        let cwd = self.deps.roots[0].0.join("folders/S");
+        let mut local = self.local.lock().unwrap();
+        let child = local.child("S");
+        child.session = Some(file.to_string_lossy().into_owned());
+        child.cwd = Some(cwd.to_string_lossy().into_owned());
+        file
+    }
+
+    /// `S` spawned on `node` on a transcript there, settled, the node holding its replica's lease.
+    async fn node_session(&self, node: &FakeNode, name: &str) -> PathBuf {
+        let file = write_transcript(node.sessions.path());
+        let rpc = &self.deps.rpc;
+        rpc.place("S", name, REPLICA).await.unwrap();
+        rpc.home("S", REPLICA, "S").await.unwrap();
+        let mut spec = self.launches.launch("S", &Place::Central).unwrap();
+        self.launches.0.lock().unwrap().clear();
+        spec.restore = Some(file.to_string_lossy().into_owned());
+        rpc.start(&spec).await.unwrap();
+        lease::acquire(&self.db.lock().unwrap(), REPLICA, &self.id(name), 1_000.0).unwrap();
+        until(|| {
+            self.links
+                .placed
+                .get("S")
+                .is_some_and(|p| p.status.as_ref().is_some_and(|s| s.running))
+        })
+        .await;
+        file
+    }
+
+    fn lease_holder(&self) -> Option<Holder> {
+        lease::current(&self.db.lock().unwrap(), REPLICA)
+            .unwrap()
+            .map(|l| l.holder)
+    }
+
+    fn service(&self, id: &str, session: &str, pid: u32, on_move: Option<&str>) {
+        let request = Request {
+            session: Some(session.to_owned()),
+            at: 1.0,
+            command: format!("bun run dev:{pid}"),
+            cwd: "/w".to_owned(),
+            pid,
+            port: None,
+            service: true,
+            ticket: None,
+            workspace: "/test/w".to_owned(),
+            on_move: on_move.map(str::to_owned),
+        };
+        write_request(&self.deps.processes, id, &request).unwrap();
+    }
+}
+
+/// A transcript under `root`: the session file, a subagent's transcript and a spill in the directory beside it.
+fn write_transcript(root: &Path) -> PathBuf {
+    let bucket = root.join(BUCKET);
+    let beside = bucket.join(FILE.trim_end_matches(".jsonl"));
+    std::fs::create_dir_all(beside.join("local")).unwrap();
+    std::fs::write(
+        bucket.join(FILE),
+        "{\"type\":\"session\"}\n{\"type\":\"message\"}\n",
+    )
+    .unwrap();
+    std::fs::write(beside.join("0-Scout.jsonl"), "{\"type\":\"subagent\"}\n").unwrap();
+    std::fs::write(beside.join("local/2.log"), "tool output").unwrap();
+    bucket.join(FILE)
+}
+
+fn digest(root: &Path, file: &str) -> String {
+    read_of_file(root, Path::new(file)).unwrap().digest()
+}
+
+/// The session file the node's child of `S` runs on, once it runs.
+async fn running_on(node: &FakeNode) -> String {
+    until(|| {
+        node.rpc
+            .lock()
+            .unwrap()
+            .sessions
+            .get("S")
+            .is_some_and(|c| c.running)
+    })
+    .await;
+    node.rpc.lock().unwrap().sessions["S"]
+        .session
+        .clone()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_move_to_a_node_leaves_the_transcript_and_its_subagent_transcripts_equal_by_digest() {
+    let rig = Rig::new();
+    let laptop = rig.node(LAPTOP).await;
+    let file = rig.central_session();
+    let before = digest(&rig.deps.sessions_root, &file.to_string_lossy());
+
+    let moved = move_session(&rig.deps, "S", &Target::Node(LAPTOP.to_owned()))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (moved.from.as_str(), moved.to.as_str()),
+        ("central", LAPTOP)
+    );
+    assert_eq!((moved.replica.as_str(), moved.files), (REPLICA, 3));
+    assert_eq!(moved.digest, before);
+    assert_eq!(running_on(&laptop).await, moved.file);
+    assert!(
+        moved
+            .file
+            .starts_with(&*laptop.sessions.path().to_string_lossy())
+    );
+    assert_eq!(digest(laptop.sessions.path(), &moved.file), before);
+    let spill = Path::new(&moved.file)
+        .with_extension("")
+        .join("0-Scout.jsonl");
+    assert_eq!(
+        std::fs::read_to_string(spill).unwrap(),
+        "{\"type\":\"subagent\"}\n"
+    );
+    assert!(!rig.local.lock().unwrap().sessions.contains_key("S"));
+    assert_eq!(rig.links.placed.get("S").unwrap().node_name, LAPTOP);
+    assert_eq!(rig.lease_holder(), Some(Holder::Node(rig.id(LAPTOP))));
+    let started = rig.launches.0.lock().unwrap().clone();
+    assert_eq!(started, [("S".to_owned(), LAPTOP.to_owned())]);
+}
+
+#[tokio::test]
+async fn a_move_off_a_node_leaves_the_transcript_equal_by_digest_and_gives_the_lease_back() {
+    let rig = Rig::new();
+    let laptop = rig.node(LAPTOP).await;
+    let file = rig.node_session(&laptop, LAPTOP).await;
+    let before = digest(laptop.sessions.path(), &file.to_string_lossy());
+
+    let moved = move_session(&rig.deps, "S", &Target::Central)
+        .await
+        .unwrap();
+
+    assert_eq!(moved.digest, before);
+    assert_eq!(digest(&rig.deps.sessions_root, &moved.file), before);
+    assert_eq!(
+        moved.file,
+        rig.deps
+            .sessions_root
+            .join(BUCKET)
+            .join(FILE)
+            .to_string_lossy()
+    );
+    let local = rig.local.lock().unwrap();
+    let child = &local.sessions["S"];
+    assert!(child.running);
+    assert_eq!(child.session.as_deref(), Some(moved.file.as_str()));
+    assert_eq!(
+        child.cwd.as_deref(),
+        Some(&*rig.deps.roots[0].0.join("folders/S").to_string_lossy())
+    );
+    drop(local);
+    assert!(!laptop.rpc.lock().unwrap().sessions.contains_key("S"));
+    assert_eq!(rig.links.placed.get("S"), None);
+    assert_eq!(rig.lease_holder(), Some(Holder::Central));
+}
+
+#[tokio::test]
+async fn a_move_between_nodes_hands_the_lease_from_one_to_the_other() {
+    let rig = Rig::new();
+    let laptop = rig.node(LAPTOP).await;
+    let desk = rig.node(DESK).await;
+    let file = rig.node_session(&laptop, LAPTOP).await;
+    let before = digest(laptop.sessions.path(), &file.to_string_lossy());
+
+    let moved = move_session(&rig.deps, "S", &Target::Node(DESK.to_owned()))
+        .await
+        .unwrap();
+
+    assert_eq!(running_on(&desk).await, moved.file);
+    assert_eq!(digest(desk.sessions.path(), &moved.file), before);
+    assert!(!laptop.rpc.lock().unwrap().sessions.contains_key("S"));
+    assert_eq!(rig.links.placed.get("S").unwrap().node_name, DESK);
+    assert_eq!(rig.lease_holder(), Some(Holder::Node(rig.id(DESK))));
+}
+
+#[tokio::test]
+async fn a_move_asked_mid_turn_waits_for_the_quiet_point() {
+    let rig = Rig::new();
+    let _laptop = rig.node(LAPTOP).await;
+    rig.central_session();
+    rig.local
+        .lock()
+        .unwrap()
+        .sessions
+        .get_mut("S")
+        .unwrap()
+        .settled = Some(false);
+
+    let deps = rig.deps.clone();
+    let moving =
+        tokio::spawn(
+            async move { move_session(&deps, "S", &Target::Node(LAPTOP.to_owned())).await },
+        );
+    until(|| rig.local.lock().unwrap().status_reads >= 4).await;
+    assert!(
+        !rig.local
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|c| c.starts_with("stop")),
+        "nothing stops mid-turn"
+    );
+    rig.local
+        .lock()
+        .unwrap()
+        .sessions
+        .get_mut("S")
+        .unwrap()
+        .settled = Some(true);
+
+    let moved: Moved = moving.await.unwrap().unwrap();
+    assert!(moved.waited_s >= 1.0, "{moved:?}");
+    assert!(
+        rig.local
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|c| c == "stop S")
+    );
+}
+
+#[tokio::test]
+async fn a_turn_that_never_ends_is_never_cut() {
+    let rig = Rig::new();
+    let _laptop = rig.node(LAPTOP).await;
+    rig.central_session();
+    rig.local
+        .lock()
+        .unwrap()
+        .sessions
+        .get_mut("S")
+        .unwrap()
+        .asking = true;
+
+    let refused = move_session(&rig.deps, "S", &Target::Node(LAPTOP.to_owned()))
+        .await
+        .unwrap_err();
+
+    assert!(refused.message().contains("still in a turn"), "{refused:?}");
+    assert!(rig.local.lock().unwrap().sessions["S"].running);
+    assert!(
+        !rig.local
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|c| c.starts_with("stop"))
+    );
+}
+
+#[tokio::test]
+async fn a_service_with_on_move_stop_is_stopped_not_restarted() {
+    let rig = Rig::new();
+    let _laptop = rig.node(LAPTOP).await;
+    rig.central_session();
+    rig.service("a.r1", "S", 4242, Some("stop"));
+    rig.service("a.r2", "S", 4343, Some("none"));
+    rig.service("a.r3", "S", 4444, None);
+    rig.service("b.r1", "Other", 4545, Some("stop"));
+
+    let moved = move_session(&rig.deps, "S", &Target::Node(LAPTOP.to_owned()))
+        .await
+        .unwrap();
+
+    assert_eq!(moved.stopped, ["bun run dev:4242"]);
+    assert_eq!(moved.kept, ["bun run dev:4343"]);
+    assert_eq!(moved.restart, ["bun run dev:4444"]);
+    let mut killed = rig.killed.lock().unwrap().clone();
+    killed.sort_unstable();
+    assert_eq!(killed, [4242, 4444]);
+}
+
+#[tokio::test]
+async fn a_service_whose_on_move_is_no_policy_refuses_the_move_before_anything_stops() {
+    let rig = Rig::new();
+    let _laptop = rig.node(LAPTOP).await;
+    rig.central_session();
+    rig.service("a.r1", "S", 4242, Some("migrate"));
+
+    let refused = move_session(&rig.deps, "S", &Target::Node(LAPTOP.to_owned()))
+        .await
+        .unwrap_err();
+
+    assert!(
+        refused.message().contains("restart, stop or none"),
+        "{refused:?}"
+    );
+    assert!(rig.local.lock().unwrap().sessions["S"].running);
+    assert!(rig.killed.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_offline_or_older_target_is_refused_with_its_reason_before_anything_stops() {
+    let rig = Rig::new();
+    let _old = rig.node_with(DESK, 0).await;
+    rig.central_session();
+
+    let offline = move_session(&rig.deps, "S", &Target::Node("ghost".to_owned()))
+        .await
+        .unwrap_err();
+    assert!(
+        offline
+            .message()
+            .starts_with("node_unavailable: node ghost is not online"),
+        "{offline:?}"
+    );
+    let older = move_session(&rig.deps, "S", &Target::Node(DESK.to_owned()))
+        .await
+        .unwrap_err();
+    assert!(
+        older.message().contains("predates the session move"),
+        "{older:?}"
+    );
+    let same = move_session(&rig.deps, "S", &Target::Central)
+        .await
+        .unwrap_err();
+    assert!(
+        same.message().contains("runs on central already"),
+        "{same:?}"
+    );
+
+    assert!(rig.local.lock().unwrap().sessions["S"].running);
+    assert!(
+        !rig.local
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|c| c.starts_with("stop"))
+    );
+}
+
+#[tokio::test]
+async fn a_parked_session_or_a_replica_leased_to_a_third_node_is_refused() {
+    let rig = Rig::new();
+    let laptop = rig.node(LAPTOP).await;
+    let _desk = rig.node(DESK).await;
+    rig.node_session(&laptop, LAPTOP).await;
+    rig.links
+        .placed
+        .park_node(&rig.id(LAPTOP), ParkReason::Silent, 2_000.0);
+    let parked = move_session(&rig.deps, "S", &Target::Central)
+        .await
+        .unwrap_err();
+    assert!(parked.message().contains("is parked"), "{parked:?}");
+
+    let central = Rig::new();
+    let _laptop = central.node(LAPTOP).await;
+    central.central_session();
+    lease::acquire(
+        &central.db.lock().unwrap(),
+        REPLICA,
+        &central.id(LAPTOP),
+        1_000.0,
+    )
+    .unwrap();
+    let leased = move_session(&central.deps, "S", &Target::Node(LAPTOP.to_owned()))
+        .await
+        .unwrap_err();
+    assert!(leased.message().contains("is leased to node"), "{leased:?}");
+    assert!(central.local.lock().unwrap().sessions["S"].running);
+}
+
+#[tokio::test]
+async fn a_restore_that_fails_on_the_new_holder_leaves_the_session_running_where_it_was() {
+    let rig = Rig::new();
+    let laptop = rig.node(LAPTOP).await;
+    let file = rig.central_session();
+    // The node cannot write the bucket: a file stands where its directory goes.
+    std::fs::write(laptop.sessions.path().join(BUCKET), "in the way").unwrap();
+
+    let refused = move_session(&rig.deps, "S", &Target::Node(LAPTOP.to_owned()))
+        .await
+        .unwrap_err();
+
+    assert!(refused.message().contains("did not move"), "{refused:?}");
+    assert!(
+        refused.message().contains("runs on central again"),
+        "{refused:?}"
+    );
+    let local = rig.local.lock().unwrap();
+    let child = &local.sessions["S"];
+    assert!(child.running);
+    assert_eq!(child.session.as_deref(), Some(&*file.to_string_lossy()));
+    drop(local);
+    assert!(!laptop.rpc.lock().unwrap().sessions.contains_key("S"));
+    assert_eq!(rig.links.placed.get("S"), None);
+    assert_eq!(rig.lease_holder(), None);
+}
+
+#[test]
+fn an_answer_out_of_turn_names_what_came() {
+    let refused = out_of_turn(
+        "desk",
+        &SessionOp::Piece {
+            path: "a.jsonl".to_owned(),
+            sha256: crate::node::replica::sha256(b"x"),
+            total_bytes: 1,
+            offset: 0,
+            data: "eA==".to_owned(),
+        },
+    );
+    assert_eq!(
+        refused.message(),
+        "node desk answered a transfer with a piece out of turn"
+    );
+}
+
+#[test]
+fn a_gathered_transcript_is_refused_unless_every_byte_matches_its_manifest() {
+    let good = b"{\"type\":\"session\"}\n";
+    let file = |bytes: &[u8]| SessionFile {
+        path: "a.jsonl".to_owned(),
+        size: u64::try_from(bytes.len()).unwrap(),
+        sha256: crate::node::replica::sha256(bytes),
+    };
+    let files = vec![file(good)];
+    let mut gathered = Gathered::new(BUCKET, files.clone()).unwrap();
+    gathered
+        .piece("a.jsonl", 0, &STANDARD.encode(good))
+        .unwrap();
+    let copy = gathered.finish().unwrap();
+    assert_eq!(copy.bytes, [good.to_vec()]);
+
+    let mut lying = Gathered::new(BUCKET, files).unwrap();
+    lying
+        .piece("a.jsonl", 0, &STANDARD.encode(b"{\"type\":\"other\"}!!\n"))
+        .unwrap();
+    let refused = lying.finish().unwrap_err();
+    assert!(
+        refused.message().contains("not the manifest's"),
+        "{refused:?}"
+    );
+}
+
+impl Rig {
+    /// `S` moved to `LAPTOP` from `cwd`: where it lands on the node, or why it does not move. Refreshes `S`, which
+    /// an earlier move left on the node.
+    async fn move_from(&self, cwd: &Path, laptop: &FakeNode) -> Result<Moved, String> {
+        let file = write_transcript(&self.deps.sessions_root);
+        {
+            let mut local = self.local.lock().unwrap();
+            let child = local.child("S");
+            child.cwd = Some(cwd.to_string_lossy().into_owned());
+            child.session = Some(file.to_string_lossy().into_owned());
+        }
+        self.links.placed.forget("S");
+        laptop.rpc.lock().unwrap().sessions.clear();
+        move_session(&self.deps, "S", &Target::Node(LAPTOP.to_owned()))
+            .await
+            .map_err(|e| e.message().to_owned())
+    }
+}
+
+#[tokio::test]
+async fn a_central_session_s_cwd_is_a_replica_under_one_of_this_machine_s_roots() {
+    let rig = Rig::new();
+    let laptop = rig.node(LAPTOP).await;
+    let worktrees = rig.deps.roots[1].0.clone();
+    let moved = rig
+        .move_from(&worktrees.join("dist-t9-session-move"), &laptop)
+        .await
+        .unwrap();
+    assert_eq!(moved.replica, "worktrees/dist-t9-session-move");
+    let home = rig.deps.roots[0].0.clone();
+    let moved = rig
+        .move_from(&home.join("folders/notes"), &laptop)
+        .await
+        .unwrap();
+    assert_eq!(moved.replica, "folders/notes");
+
+    let refused = rig
+        .move_from(Path::new("/srv/elsewhere"), &laptop)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.contains("is in no replica of this machine"),
+        "{refused}"
+    );
+    let refused = rig
+        .move_from(&rig.deps.roots[0].0, &laptop)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.contains("is in no replica of this machine"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_replica_lands_where_its_prefix_puts_it() {
+    let root = tempfile::tempdir().unwrap();
+    let deps = |roots: Vec<(PathBuf, PathBuf)>| MoveDeps {
+        rpc: Arc::new(FakeHost::new()),
+        links: Links::on_testdb(Arc::new(FakeClock::new(1_000.0))),
+        db: Arc::new(Mutex::new(testdb())),
+        sessions_root: PathBuf::from("/agent/sessions"),
+        roots,
+        processes: PathBuf::from("/state/processes"),
+        launches: Arc::new(Script::default()),
+        kill: Arc::new(|_| {}),
+        clock: Arc::new(FakeClock::new(1_000.0)),
+    };
+    let both = || {
+        deps(vec![
+            (root.path().join("home"), PathBuf::new()),
+            (root.path().join("worktrees"), PathBuf::from("worktrees")),
+        ])
+    };
+    let at = both();
+    assert_eq!(
+        replica_path(&at, "folders/notes"),
+        root.path().join("home/folders/notes")
+    );
+    assert_eq!(
+        replica_path(&at, "worktrees/dist-t9"),
+        root.path().join("worktrees/dist-t9"),
+        "a worktree, under the worktrees root"
+    );
+    assert_eq!(
+        replica_path(
+            &deps(vec![(root.path().join("worktrees"), PathBuf::new())]),
+            "notes"
+        ),
+        root.path().join("worktrees/notes"),
+        "the root with no prefix when none carries it"
+    );
+    assert_eq!(replica_path(&deps(Vec::new()), "notes"), Path::new("notes"));
+}
+
+#[test]
+fn a_target_and_a_policy_read_as_the_verb_writes_them() {
+    assert_eq!(Target::parse("central").unwrap(), Target::Central);
+    assert_eq!(
+        Target::parse(LAPTOP).unwrap(),
+        Target::Node(LAPTOP.to_owned())
+    );
+    assert!(Target::parse("").is_err());
+    assert_eq!(OnMove::of(None).unwrap(), OnMove::Restart);
+    for policy in [OnMove::Restart, OnMove::Stop, OnMove::None] {
+        assert_eq!(OnMove::of(Some(policy.as_str())).unwrap(), policy);
+    }
+    assert!(OnMove::of(Some("migrate")).is_err());
+}

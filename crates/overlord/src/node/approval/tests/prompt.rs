@@ -379,6 +379,7 @@ async fn a_cancelled_prompt_reaches_the_card_and_no_frame_carries_the_password()
         Arc::new(clock.clone()),
         Arc::<FakeSudo>::clone(&sudo),
         runs.path().join("snapshots"),
+        runs.path().join("sessions"),
         Some(PasswordPrompt {
             runs_dir: runs.path().join("approval-runs"),
             path: NODE_PATH.to_owned(),

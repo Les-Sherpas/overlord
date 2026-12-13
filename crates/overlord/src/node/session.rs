@@ -11,6 +11,8 @@
 //!   abort and a form's answer as the central's own do.
 //! - `stop`: `quiet` waits for the turn to end (the agent settled and holds no form), at most the frame's deadline,
 //!   then stops the child; `kill` stops it at once.
+//! - `session`: a session's transcript, read off this node or written onto it, for a move (plan T9, [`super::transfer`]).
+//!   Both run in a task of their own: a transcript of tens of megabytes holds no other session's frame.
 //! - `op`: refused with `stale_epoch` when an op of a later lease epoch of its replica came first
 //!   ([`EpochFloor`]); a `snapshot` answers the replica's manifest ([`replica::snapshot`]) as `artifact` frames,
 //!   its `git bundle` kept under the node's state dir.
@@ -39,6 +41,7 @@ use overlord_node_proto::{
 use super::approval::{NodeApprovals, PasswordPrompt};
 use super::lease::EpochFloor;
 use super::replica;
+use super::transfer::{Sends, Transfers};
 use super::uplink::{OutboxFull, UplinkSender};
 use crate::rpc::backend::Backend;
 use crate::rpc::watch::WatchFrame;
@@ -54,6 +57,20 @@ pub trait Outgoing: Send + Sync + std::fmt::Debug {
 impl Outgoing for UplinkSender {
     fn send(&self, body: Body) -> Result<u64, OutboxFull> {
         UplinkSender::send(self, body)
+    }
+}
+
+/// The frames a transcript transfer sends the central: the node's uplink, through its [`Outgoing`], with the outbox's
+/// `full` as the error a transfer cannot carry on past.
+#[derive(Debug)]
+struct UplinkSends(Arc<dyn Outgoing>);
+
+impl Sends for UplinkSends {
+    fn send(&self, body: Body) -> Result<(), Error> {
+        self.0
+            .send(body)
+            .map(|_| ())
+            .map_err(|full| Error::refused(format!("the node's outbox: {full}")))
     }
 }
 
@@ -92,16 +109,23 @@ pub struct NodeSessions {
     snapshots: PathBuf,
     /// Held while a snapshot runs.
     snapshotting: tokio::sync::Mutex<()>,
+    /// The transcript transfers the central asked for (a session's move, plan T9).
+    transfers: Transfers,
+    /// This machine's sessions root (`<agent dir>/sessions`), where a transcript is read and written: the same tree
+    /// omp writes a session file under.
+    sessions_root: PathBuf,
     state: Mutex<State>,
     /// The sessions' machine-change requests, each waiting for the central's answer.
     approvals: NodeApprovals,
 }
 
 impl NodeSessions {
-    /// `prompt`: how an approved command's `sudo` asks for the password on this node ([`PasswordPrompt::for_node`]).
+    /// `prompt`: how an approved command's `sudo` asks for the password on this node ([`PasswordPrompt::for_node`]);
+    /// `sessions_root`: this machine's omp sessions root (`<agent dir>/sessions`), where a move reads and writes a
+    /// transcript.
     #[allow(
         clippy::too_many_arguments,
-        reason = "the node's host, home, central, uplink, clock, runner, snapshot dir and password prompt"
+        reason = "the node's host, home, central, uplink, clock, runner, snapshot dir, sessions root and password prompt"
     )]
     pub fn new(
         backend: Arc<dyn Backend>,
@@ -111,6 +135,7 @@ impl NodeSessions {
         clock: Arc<dyn Clock>,
         exec: Arc<dyn Exec>,
         snapshots: PathBuf,
+        sessions_root: PathBuf,
         prompt: Option<PasswordPrompt>,
     ) -> Arc<NodeSessions> {
         let approvals = NodeApprovals::new(
@@ -129,6 +154,8 @@ impl NodeSessions {
             exec,
             snapshots,
             snapshotting: tokio::sync::Mutex::new(()),
+            transfers: Transfers::new(),
+            sessions_root,
             state: Mutex::new(State::default()),
             approvals,
         })
@@ -192,6 +219,15 @@ impl NodeSessions {
             Body::Op(op) => self.op(frame.id, op),
             Body::AskApproval(ask) => {
                 self.approvals.ask(ask).await;
+                Ok(())
+            }
+            Body::Session(session) => {
+                // Synchronous: a piece of a large transcript is written where the frame is handled, so the
+                // uplink's order is kept and a second frame never races the first.
+                let sends = UplinkSends(Arc::clone(&self.uplink));
+                self.transfers.take(&self.sessions_root, &sends, session);
+                Ok(())
+            }
                 Ok(())
             }
             Body::Approve(approve) => {

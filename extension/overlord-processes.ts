@@ -70,6 +70,7 @@ function runProcess(
     timeout_s?: number;
     service?: boolean;
     port?: number;
+    on_move?: "restart" | "stop" | "none";
   },
   signal: AbortSignal | undefined,
   report: ((text: string) => void) | undefined,
@@ -239,13 +240,14 @@ export default function (pi: ExtensionAPI, deps: Partial<Deps> = {}): void {
     name: "run_process",
     label: "Run process",
     loadMode: "essential",
-    description: `Run a repository process (build, test, formatter, linter) on the host's processing queue: it waits for room in CPU and memory, then returns the last ${TAIL_LINES} lines of each stream and the exit code. timeout_s bounds the wait and the run (default ${QUEUED_S} s queued, ${RUN_S} s running; at most ${MAX_S}). With service: true (a dev server, a watcher, anything long-lived) it runs at once, detached, holds no queue slot, and is reaped when the agent's ticket closes or its session ends; port names the port the service serves.`,
+    description: `Run a repository process (build, test, formatter, linter) on the host's processing queue: it waits for room in CPU and memory, then returns the last ${TAIL_LINES} lines of each stream and the exit code. timeout_s bounds the wait and the run (default ${QUEUED_S} s queued, ${RUN_S} s running; at most ${MAX_S}). With service: true (a dev server, a watcher, anything long-lived) it runs at once, detached, holds no queue slot, and is reaped when the agent's ticket closes or its session ends; port names the port the service serves; on_move says what becomes of the service when the session moves to another machine: restart (default: ended here, the session starts it again there), stop, or none (left running here).`,
     parameters: pi.zod.object({
       command: pi.zod.string(),
       cwd: pi.zod.string().optional(),
       timeout_s: pi.zod.number().optional(),
       service: pi.zod.boolean().optional(),
       port: pi.zod.number().optional(),
+      on_move: pi.zod.enum(["restart", "stop", "none"]).optional(),
     }),
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       requests += 1;
@@ -263,6 +265,7 @@ export default function (pi: ExtensionAPI, deps: Partial<Deps> = {}): void {
             ...(params.timeout_s === undefined ? {} : { timeout_s: params.timeout_s }),
             ...(params.service === undefined ? {} : { service: params.service }),
             ...(params.port === undefined ? {} : { port: params.port }),
+            ...(params.on_move === undefined ? {} : { on_move: params.on_move }),
           },
           signal,
           onUpdate === undefined

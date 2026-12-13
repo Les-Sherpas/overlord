@@ -2,8 +2,8 @@
 //!
 //! Central side: enrollment ([`enroll`]), the registry of enrolled nodes and their keys ([`registry`]), the routes a
 //! node reaches ([`http`]), the nodes' live uplinks ([`link`]), the sessions placed on them ([`placed`]), which
-//! `rpc::remote` drives, what becomes of them when their node goes silent or is revoked ([`offline`]), and each
-//! replica's single writer ([`lease`]).
+//! `rpc::remote` drives, what becomes of them when their node goes silent or is revoked ([`offline`]), each
+//! replica's single writer ([`lease`]), and a session's move from one holder to another ([`r#move`]).
 //!
 //! Node side (`overlord daemon --node <central-url>`, [`run`]): the node's identity and its enrollment ([`identity`],
 //! `overlord node join`), its uplink with its outbox ([`uplink`]), what it says of its machine ([`host`]) and the
@@ -11,7 +11,8 @@
 //!
 //! Both: a connection's messages as a channel pair ([`wire`]); what of a replica travels and how its branch comes
 //! back ([`replica`]); the approvals a machine change waits for ([`approval`]): the central's cards and the user's
-//! decision, the node's hash check and run.
+//! decision, the node's hash check and run; a session's transcript as it travels ([`transcript`]) and a holder's end of
+//! its transfer ([`transfer`]).
 
 pub mod approval;
 pub mod enroll;
@@ -20,12 +21,15 @@ pub mod http;
 pub mod identity;
 pub mod lease;
 pub mod link;
+pub mod r#move;
 pub mod offline;
 pub mod placed;
 pub mod registry;
 pub mod replica;
 pub mod run;
 pub mod session;
+pub mod transcript;
+pub mod transfer;
 pub mod uplink;
 pub mod wire;
 

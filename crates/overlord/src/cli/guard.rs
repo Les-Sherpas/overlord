@@ -200,6 +200,7 @@ fn run_request_of(request: &Map<String, Value>, base: &Path) -> Result<(String, 
         }
     };
     let ticket = text("ticket").filter(|t| !t.is_empty()).map(str::to_owned);
+    let on_move = on_move_of(verb, text("on_move"))?;
     Ok((
         id.to_owned(),
         Params {
@@ -209,8 +210,19 @@ fn run_request_of(request: &Map<String, Value>, base: &Path) -> Result<(String, 
             service,
             port,
             ticket,
+            on_move,
         },
     ))
+}
+
+/// A service's `on_move`, refused unless it is a policy (`restart`, `stop`, `none`).
+fn on_move_of(verb: &str, declared: Option<&str>) -> Result<Option<String>, Error> {
+    match declared {
+        None => Ok(None),
+        Some(text) => crate::node::r#move::OnMove::of(Some(text))
+            .map(|policy| Some(policy.as_str().to_owned()))
+            .map_err(|e| Error::refused(format!("{verb}: {}", e.message()))),
+    }
 }
 
 /// The answer line: the tool result's text, and whether it is an error (refused, or a non-zero exit).
@@ -389,6 +401,7 @@ fn queued_request(ctx: &Ctx, at: f64) -> Result<files::Request, Error> {
         service,
         ticket,
         workspace: key,
+        on_move: on_move_of("guard queue-request", ctx.args.str("on-move"))?,
     })
 }
 
@@ -582,6 +595,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
             Opt::int("pid").required(),
             Opt::int("port"),
             Opt::flag("service"),
+            Opt::string("on-move"),
         ],
         Handler::sync(|ctx| guard_queue_request(&ctx)),
     )?;
@@ -664,6 +678,7 @@ mod tests {
                 service: false,
                 port: None,
                 ticket: None,
+                on_move: None,
             }
         );
         let (_, params) = run_request_of(
@@ -683,6 +698,25 @@ mod tests {
         );
         let e = run_request_of(&map(json!({"id": "u.r3"})), Path::new("/")).unwrap_err();
         assert_eq!(e.message(), "guard run-process: the request has no command");
+    }
+
+    #[test]
+    fn a_service_declares_what_becomes_of_it_when_its_session_moves() {
+        let (_, params) = run_request_of(
+            &map(json!({"id": "u.r1", "command": "bun dev", "service": true, "on_move": "stop"})),
+            Path::new("/repo"),
+        )
+        .unwrap();
+        assert_eq!(params.on_move.as_deref(), Some("stop"));
+        let e = run_request_of(
+            &map(json!({"id": "u.r2", "command": "bun dev", "on_move": "migrate"})),
+            Path::new("/repo"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.message(),
+            "guard run-process: on_move \"migrate\": restart, stop or none"
+        );
     }
 
     #[test]

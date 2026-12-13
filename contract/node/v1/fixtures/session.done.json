@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E23",
+  "seq": 23,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "session",
+  "body": {
+    "session": "BrewInstaller",
+    "op": {
+      "kind": "done",
+      "have": true,
+      "file": "/Users/ada/.overlord/agent/sessions/--Users-ada-.overlord-home-folders-brew--/2026-12-13T06-15-12-238Z_0c1d2e3f.jsonl",
+      "digest": "5d41402abc4b2a76b9719d911017c592a7e5c0d2e3f4a5b6c7d8e9f0a1b2c3d4"
+    }
+  }
+}

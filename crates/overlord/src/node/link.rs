@@ -25,9 +25,10 @@ use overlord_core::{Clock, Error};
 use overlord_db::Db;
 use overlord_node_proto::enroll::{Challenge, ChallengeAnswer, ChallengeOffer};
 use overlord_node_proto::{
-    AckBody, Body, ErrorBody, ErrorCode, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId, decode,
+    AckBody, Body, ErrorBody, ErrorCode, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId,
+    SessionBody, decode,
 };
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use tokio::sync::{Notify, Semaphore};
 
@@ -167,6 +168,10 @@ pub struct Links {
     pub placed: PlacedSessions,
     /// The machine changes the nodes' sessions asked for, as cards for the user.
     pub approvals: Approvals,
+    /// The transcript transfers the central runs now, by session: a node's `session` frames go to the sender its own
+    /// transfer registered, with the node it runs against. A move is the only caller, one transfer per session at a
+    /// time.
+    transfers: Mutex<BTreeMap<String, (NodeId, UnboundedSender<SessionBody>)>>,
     /// The connections that have not answered their challenge yet.
     handshakes: Semaphore,
     /// Where the placements and the frames taken are kept.
@@ -220,6 +225,7 @@ impl Links {
             generations: Mutex::new(0),
             placed,
             approvals: Approvals::default(),
+            transfers: Mutex::new(BTreeMap::new()),
             handshakes: Semaphore::new(HANDSHAKES_MAX),
             db,
             restored: Mutex::new(restored),
@@ -244,6 +250,11 @@ impl Links {
     /// When the central started (epoch seconds).
     pub fn started(&self) -> f64 {
         self.started
+    }
+
+    /// The db the placements are kept in: overlordd's, which holds the node registry and the replicas' leases too.
+    pub fn db(&self) -> Arc<Mutex<Db>> {
+        Arc::clone(&self.db)
     }
 
     /// Save what the db does not hold yet: each node's highest `seq` taken in order, and each placed session's last
@@ -437,6 +448,34 @@ impl Links {
         }
     }
 
+    /// Run a node's end of a transcript transfer: every `session` frame of `session`'s first. The inbox is taken
+    /// before the first frame leaves, so no answer of the node's can arrive before anyone listens for it; it ends when
+    /// the node's connection does, so a transfer never waits on a node that went away.
+    pub fn transfer_inbox(&self, session: &str, node: &NodeId) -> UnboundedReceiver<SessionBody> {
+        let (tx, rx) = unbounded_channel();
+        self.transfers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(session.to_owned(), (node.clone(), tx));
+        rx
+    }
+
+    /// `session`'s transfer is over: its inbox is dropped, so a late frame of the node's is logged and dropped.
+    pub fn transfer_done(&self, session: &str) {
+        self.transfers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session);
+    }
+
+    /// The node's connection ended: every transfer waiting on it is closed, so a move fails rather than hanging.
+    fn transfer_ended(&self, node: &NodeId) {
+        self.transfers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|_, (of, _)| of != node);
+    }
+
     /// Run one node's connection `wire` to its end: the challenge, then every frame. `db` checks the node's answer.
     /// Closed at once while [`HANDSHAKES_MAX`] others wait in their challenge.
     pub async fn serve(self: &Arc<Self>, db: &Mutex<Db>, mut wire: Wire) {
@@ -548,6 +587,7 @@ impl Links {
             link.waiting.clear();
             tracing::info!("node {name} ({}) unlinked", node.0);
         }
+        self.transfer_ended(&node);
     }
 
     /// The node `text` answers as, with its name, when its signature over `challenge` is one of its enrolled keys';
@@ -805,6 +845,21 @@ impl Links {
                     tracing::warn!(
                         "node {}: its approval request {request} is dropped: {why}",
                         link.name
+                    );
+                }
+            }
+            Body::Session(session) => {
+                let name = session.session.clone();
+                let sent = self
+                    .transfers
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&name)
+                    .is_some_and(|(of, inbox)| of == node && inbox.send(session).is_ok());
+                if !sent {
+                    tracing::warn!(
+                        "node {}: a `session` frame of {name} arrived with no transfer waiting for it: dropped",
+                        link.name,
                     );
                 }
             }

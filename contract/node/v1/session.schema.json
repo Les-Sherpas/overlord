@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionBody",
+  "description": "`session`: one session's transcript — the session file omp writes and the directory beside it, where its subagent\nand advisor transcripts live — moved between holders (docs/design/distributed-overlord README section 7, decision\nD8, plan T9). Both directions, and chunked: a transcript runs to tens of megabytes, past the uplink's message cap,\nso no frame carries a whole one. A read is `read`, then the holder's `manifest`, a `piece` per chunk, then `done`;\na write is `put`, then the caller's pieces, then `done`. Only a holder whose `hello` says\n[`NodeCaps::session_move`] is sent one: an older one would refuse it `malformed`.",
+  "type": "object",
+  "properties": {
+    "session": {
+      "description": "The session whose transcript this is, as both sides name it; one transfer per session at a time.",
+      "type": "string"
+    },
+    "op": {
+      "$ref": "#/$defs/SessionOp"
+    }
+  },
+  "required": [
+    "session",
+    "op"
+  ],
+  "$defs": {
+    "SessionOp": {
+      "description": "One step of a transcript transfer. Each file travels as the manifest that names its digest and size, then one\n[`SessionOp::Piece`] per chunk, so no message ever carries a whole transcript. `dir` is the bucket omp keeps a\nsession in (`-srv-app-a1b2c3`, one path component), so the transcript lands in the destination's own sessions root\nunder the same name and neither side ever names a path on the other machine.",
+      "oneOf": [
+        {
+          "description": "Caller to holder: send me your copy of this session's transcript.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "read"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Holder to caller: what my copy holds, its pieces following.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "manifest"
+            },
+            "dir": {
+              "type": "string"
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SessionFile"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "dir",
+            "files"
+          ]
+        },
+        {
+          "description": "Caller to holder: take this transcript, its pieces following. `dir` is the bucket it goes in, one path\ncomponent under the holder's own sessions root.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "put"
+            },
+            "dir": {
+              "type": "string"
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SessionFile"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "dir",
+            "files"
+          ]
+        },
+        {
+          "description": "One chunk of the file at `path`, base64, starting at `offset`. `sha256` and `total_bytes` are of the whole\nfile and repeat on every chunk, so a receiver writes a chunk whose first it never saw.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "piece"
+            },
+            "path": {
+              "type": "string"
+            },
+            "sha256": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "total_bytes": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "offset": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "data": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path",
+            "sha256",
+            "total_bytes",
+            "offset",
+            "data"
+          ]
+        },
+        {
+          "description": "Holder to caller: the transfer is over. `have` says every byte landed and every digest matched; `file` is the\nsession file's path on this holder — what the caller resumes the session on — and `digest` the digest of the\nholder's own tree once written, which is what a move compares with the tree it sent (the two are equal exactly\nwhen the transcript is the same, byte for byte, at both ends). `detail` says why not when `have` is false.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "done"
+            },
+            "have": {
+              "type": "boolean"
+            },
+            "file": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "digest": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "detail": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "have"
+          ]
+        },
+        {
+          "description": "Either way: stop the transfer — a digest that did not match, a refusal, or a caller that gave up.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "abort"
+            },
+            "why": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "why"
+          ]
+        }
+      ]
+    },
+    "SessionFile": {
+      "description": "One file of a session's transcript, as a manifest names it.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Its path, relative to the transfer's `dir` — the session file's own name\n(`2026-12-13T06-15-12-238Z_01a26e0a-826e-734d-8f26-a73c6e524f5a.jsonl`) and, under it, the directory omp\nkeeps beside it (`2026-12-13T06-15-12-238Z_01a26e0a-826e-734d-8f26-a73c6e524f5a/local/2.log`), which holds\nits subagent transcripts. Relative, so the same transcript lands under the destination's own sessions root:\nthe caller never names a path on a machine that is not its own.",
+          "type": "string"
+        },
+        "size": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sha256": {
+          "$ref": "#/$defs/Sha256"
+        }
+      },
+      "required": [
+        "path",
+        "size",
+        "sha256"
+      ]
+    },
+    "Sha256": {
+      "description": "A SHA-256 digest: 64 lowercase hexadecimal digits.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

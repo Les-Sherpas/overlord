@@ -304,6 +304,7 @@ async fn the_node_takes_approve_deny_and_run_frames_off_its_uplink() {
         Arc::new(FakeClock::new(1_000.0)),
         Arc::<FakeExec>::clone(&exec),
         std::env::temp_dir().join("snapshots"),
+        std::env::temp_dir().join("sessions"),
         None,
     );
     let request = sessions
@@ -757,6 +758,7 @@ impl Probe for LaptopProbe {
                 nodes: 1,
                 session_layer: 1,
                 ask_approval: 1,
+                session_move: 2,
             },
             host: HostFacts {
                 os: "macos".to_owned(),
@@ -835,6 +837,7 @@ async fn approved_runs_denied_never_runs_a_mismatch_is_refused_and_no_frame_carr
         Arc::new(clock.clone()),
         Arc::<FakeExec>::clone(&exec),
         std::env::temp_dir().join("snapshots"),
+        std::env::temp_dir().join("sessions"),
         None,
     );
     let serving = {

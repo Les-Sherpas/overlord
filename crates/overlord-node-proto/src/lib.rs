@@ -157,6 +157,9 @@ pub enum Body {
     Artifact(ArtifactBody),
     /// Node to central: a form a node's session raised, delivered as the central's own asks.
     Ask(Ask),
+    /// Both directions: the central asks with `read`, the holder answers with `manifest`; `put` puts a session's
+    /// transcript on a holder (docs/design/distributed-overlord README section 7, plan T9).
+    Session(SessionBody),
     /// Both directions.
     Ack(AckBody),
     /// Both directions.
@@ -180,6 +183,7 @@ pub enum FrameType {
     Event,
     Artifact,
     Ask,
+    Session,
     Ack,
     Error,
 }
@@ -199,6 +203,7 @@ impl FrameType {
         FrameType::Event,
         FrameType::Artifact,
         FrameType::Ask,
+        FrameType::Session,
         FrameType::Ack,
         FrameType::Error,
     ];
@@ -219,6 +224,7 @@ impl FrameType {
             FrameType::Event => "event",
             FrameType::Artifact => "artifact",
             FrameType::Ask => "ask",
+            FrameType::Session => "session",
             FrameType::Ack => "ack",
             FrameType::Error => "error",
         }
@@ -242,6 +248,7 @@ impl Body {
             Body::Event(_) => FrameType::Event,
             Body::Artifact(_) => FrameType::Artifact,
             Body::Ask(_) => FrameType::Ask,
+            Body::Session(_) => FrameType::Session,
             Body::Ack(_) => FrameType::Ack,
             Body::Error(_) => FrameType::Error,
         }
@@ -271,6 +278,13 @@ pub struct NodeCaps {
     /// through the central); 0, or absent, from a node older than it, which the central sends none.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub ask_approval: u32,
+    /// The session move's level: 2 when the node takes the `session` frame, so a session's transcript may be read from
+    /// and written to it (docs/design/distributed-overlord README section 7, plan T9); 0, or absent, from a node older
+    /// than the frame, which would refuse it `malformed`, and no session is ever moved to or off it. Level 1 named no
+    /// file in its `read`, so a central would ask a stopped session where its transcript is and the move would fail
+    /// half way: a pair below 2 is refused before anything stops.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub session_move: u32,
 }
 
 #[allow(
@@ -472,6 +486,78 @@ pub struct ArtifactBody {
     pub data: String,
 }
 
+/// `session`: one session's transcript — the session file omp writes and the directory beside it, where its subagent
+/// and advisor transcripts live — moved between holders (docs/design/distributed-overlord README section 7, decision
+/// D8, plan T9). Both directions, and chunked: a transcript runs to tens of megabytes, past the uplink's message cap,
+/// so no frame carries a whole one. A read is `read`, then the holder's `manifest`, a `piece` per chunk, then `done`;
+/// a write is `put`, then the caller's pieces, then `done`. Only a holder whose `hello` says
+/// [`NodeCaps::session_move`] is sent one: an older one would refuse it `malformed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionBody {
+    /// The session whose transcript this is, as both sides name it; one transfer per session at a time.
+    pub session: String,
+    pub op: SessionOp,
+}
+
+/// One step of a transcript transfer. Each file travels as the manifest that names its digest and size, then one
+/// [`SessionOp::Piece`] per chunk, so no message ever carries a whole transcript. `dir` is the bucket omp keeps a
+/// session in (`-srv-app-a1b2c3`, one path component), so the transcript lands in the destination's own sessions root
+/// under the same name and neither side ever names a path on the other machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionOp {
+    /// Caller to holder: send me your copy of this session's transcript.
+    Read,
+    /// Holder to caller: what my copy holds, its pieces following.
+    Manifest {
+        dir: String,
+        files: Vec<SessionFile>,
+    },
+    /// Caller to holder: take this transcript, its pieces following. `dir` is the bucket it goes in, one path
+    /// component under the holder's own sessions root.
+    Put {
+        dir: String,
+        files: Vec<SessionFile>,
+    },
+    /// One chunk of the file at `path`, base64, starting at `offset`. `sha256` and `total_bytes` are of the whole
+    /// file and repeat on every chunk, so a receiver writes a chunk whose first it never saw.
+    Piece {
+        path: String,
+        sha256: Sha256,
+        total_bytes: u64,
+        offset: u64,
+        data: String,
+    },
+    /// Holder to caller: the transfer is over. `have` says every byte landed and every digest matched; `file` is the
+    /// session file's path on this holder — what the caller resumes the session on — and `digest` the digest of the
+    /// holder's own tree once written, which is what a move compares with the tree it sent (the two are equal exactly
+    /// when the transcript is the same, byte for byte, at both ends). `detail` says why not when `have` is false.
+    Done {
+        have: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        digest: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// Either way: stop the transfer — a digest that did not match, a refusal, or a caller that gave up.
+    Abort { why: String },
+}
+
+/// One file of a session's transcript, as a manifest names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionFile {
+    /// Its path, relative to the transfer's `dir` — the session file's own name
+    /// (`2026-12-13T06-15-12-238Z_01a26e0a-826e-734d-8f26-a73c6e524f5a.jsonl`) and, under it, the directory omp
+    /// keeps beside it (`2026-12-13T06-15-12-238Z_01a26e0a-826e-734d-8f26-a73c6e524f5a/local/2.log`), which holds
+    /// its subagent transcripts. Relative, so the same transcript lands under the destination's own sessions root:
+    /// the caller never names a path on a machine that is not its own.
+    pub path: String,
+    pub size: u64,
+    pub sha256: Sha256,
+}
+
 /// `ack`: every frame of the peer up to `through` (its `seq`) is taken; the sender may drop them from its outbox.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AckBody {
@@ -653,6 +739,7 @@ pub fn schemas() -> Vec<(String, Value)> {
             FrameType::Event => schemars::schema_for!(EventBody),
             FrameType::Artifact => schemars::schema_for!(ArtifactBody),
             FrameType::Ask => schemars::schema_for!(Ask),
+            FrameType::Session => schemars::schema_for!(SessionBody),
             FrameType::Ack => schemars::schema_for!(AckBody),
             FrameType::Error => schemars::schema_for!(ErrorBody),
         };

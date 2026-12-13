@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E22",
+  "seq": 22,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "session",
+  "body": {
+    "session": "BrewInstaller",
+    "op": {
+      "kind": "piece",
+      "path": "2026-12-13T06-15-12-238Z_0c1d2e3f.jsonl",
+      "sha256": "bbf17a394090fe27ad2158fe1c4d7d1f65dca04fb45d7392465880ba28916774",
+      "total_bytes": 19,
+      "offset": 0,
+      "data": "eyJ0eXBlIjoic2Vzc2lvbiJ9Cg=="
+    }
+  }
+}

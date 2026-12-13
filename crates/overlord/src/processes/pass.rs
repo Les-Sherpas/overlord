@@ -662,6 +662,7 @@ mod tests {
             service: false,
             ticket: None,
             workspace: "/test/x".into(),
+            on_move: None,
         };
         f(&mut request);
         write_request(dir, id, &request).unwrap();

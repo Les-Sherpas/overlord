@@ -32,6 +32,7 @@ declare module "@oh-my-pi/pi-coding-agent" {
     string: () => ZodType<string>;
     number: () => ZodType<number>;
     boolean: () => ZodType<boolean>;
+    enum: <const V extends readonly [string, ...string[]]>(values: V) => ZodType<V[number]>;
   }
 
   export interface ExtensionContext {

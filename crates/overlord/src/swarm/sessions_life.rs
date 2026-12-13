@@ -137,7 +137,7 @@ pub async fn spawn_ticket_session(
                 s.now(),
             )?;
             match &node {
-                Some(node) => set_session_node(&db, key, name, node),
+                Some(node) => set_session_node(&db, key, name, Some(node)),
                 None => Ok(()),
             }
         },
