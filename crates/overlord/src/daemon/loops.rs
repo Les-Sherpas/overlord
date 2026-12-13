@@ -200,7 +200,7 @@ impl Loop for EventsLoop {
                 }
                 Err(e) => tracing::info!("events: drain: {}", e.message()),
             }
-            let (supervisor, upgrade) = self.events.take_jobs();
+            let (supervisor, upgrade, sweeper) = self.events.take_jobs();
             let now = self.clock.now();
             if supervisor {
                 self.scheduler
@@ -210,6 +210,11 @@ impl Loop for EventsLoop {
             if upgrade {
                 self.scheduler
                     .fire_now(crate::upgrade::advise::UPGRADE_CRON, now)
+                    .await;
+            }
+            if sweeper {
+                self.scheduler
+                    .fire_now(&crate::sweeper::pass::sweeper_seed().name, now)
                     .await;
             }
         })

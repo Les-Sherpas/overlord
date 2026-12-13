@@ -294,11 +294,6 @@ pub fn settle_open(
     };
     let silent = no_result(env);
     let result = read_last();
-    // The job reported a run: its own result is the event `NO_RESULT_SECONDS` waits for, so the advise pass settles
-    // the row now instead of at the round's own wait. Published whether or not this row is the one it settles.
-    if result.is_some() {
-        crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::UpgradeMoved)?;
-    }
     #[allow(
         clippy::cast_precision_loss,
         clippy::as_conversions,
@@ -311,6 +306,12 @@ pub fn settle_open(
         Some(r) if r.code == 0 => {
             // The job exits 0 only once overlordd's /healthz reported the target: that is its install.
             if record_installed(db, Some(&open.target), &|_| true, now, by)?.is_some() {
+                // The row landed on the job's own result: that result is the event `NO_RESULT_SECONDS` waits for, so
+                // the advise pass runs now instead of at the round's own wait.
+                crate::daemon::events::publish(
+                    db,
+                    crate::daemon::events::DaemonEvent::UpgradeMoved,
+                )?;
                 tracing::info!(
                     "overlordd: upgrade: {} installed by the upgrade job, row landed",
                     open.target
@@ -319,6 +320,10 @@ pub fn settle_open(
         }
         Some(r) => {
             if fail(db, open.id, &format!("exit {}", r.code), now, by)? {
+                crate::daemon::events::publish(
+                    db,
+                    crate::daemon::events::DaemonEvent::UpgradeMoved,
+                )?;
                 tracing::info!(
                     "overlordd: upgrade: {} failed: exit {}",
                     open.target,

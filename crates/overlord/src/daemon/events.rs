@@ -137,6 +137,13 @@ impl DaemonEvent {
     pub const fn upgrade(self) -> bool {
         matches!(self, DaemonEvent::UpgradeMoved)
     }
+
+    /// Whether the sweeper's own pass is due (`sweeper.pass`, a job): the row it weighs
+    /// ([`SWEEPER_RECHECK_MINUTES`](crate::config::stored::SWEEPER_RECHECK_MINUTES)) is an age over a closed pull
+    /// request or a merged commit, which is a slot event.
+    pub const fn sweeper(self) -> bool {
+        matches!(self, DaemonEvent::SlotMoved | DaemonEvent::CallSpent)
+    }
 }
 
 /// What the bus holds between two rounds: the passes an event made due, and the two job passes an event made due.
@@ -145,12 +152,13 @@ pub struct Due {
     pub passes: BTreeSet<PassName>,
     pub supervisor: bool,
     pub upgrade: bool,
+    pub sweeper: bool,
 }
 
 impl Due {
     /// Whether nothing at all is due.
     pub fn is_empty(&self) -> bool {
-        self.passes.is_empty() && !self.supervisor && !self.upgrade
+        self.passes.is_empty() && !self.supervisor && !self.upgrade && !self.sweeper
     }
 }
 
@@ -186,9 +194,11 @@ impl DaemonEvents {
             due.passes.extend(event.passes());
             let supervisor = event.supervisor();
             let upgrade = event.upgrade();
+            let sweeper = event.sweeper();
             due.supervisor |= supervisor;
             due.upgrade |= upgrade;
-            (!due.passes.is_empty(), supervisor || upgrade)
+            due.sweeper |= sweeper;
+            (!due.passes.is_empty(), supervisor || upgrade || sweeper)
         };
         if passes {
             self.passes.wake();
@@ -224,12 +234,13 @@ impl DaemonEvents {
             .clone()
     }
 
-    /// The job passes an event made due, cleared.
-    pub fn take_jobs(&self) -> (bool, bool) {
+    /// The job passes an event made due, cleared: the supervisor's own pass, the upgrade advise's, the sweeper's.
+    pub fn take_jobs(&self) -> (bool, bool, bool) {
         let mut due = self.due.lock().unwrap_or_else(PoisonError::into_inner);
-        let taken = (due.supervisor, due.upgrade);
+        let taken = (due.supervisor, due.upgrade, due.sweeper);
         due.supervisor = false;
         due.upgrade = false;
+        due.sweeper = false;
         taken
     }
 
@@ -349,10 +360,10 @@ mod tests {
                 PassName::Tickets,
             ])
         );
-        assert_eq!(events.take_jobs(), (true, false));
+        assert_eq!(events.take_jobs(), (true, false, false));
         // Taken once: a second take finds nothing.
         assert!(events.take_passes().is_empty());
-        assert_eq!(events.take_jobs(), (false, false));
+        assert_eq!(events.take_jobs(), (false, false, false));
     }
 
     #[test]
@@ -381,7 +392,7 @@ mod tests {
     fn the_upgrade_result_is_the_only_event_that_makes_the_advise_pass_due() {
         let events = DaemonEvents::new();
         events.publish(DaemonEvent::UpgradeMoved);
-        assert_eq!(events.take_jobs(), (false, true));
+        assert_eq!(events.take_jobs(), (false, true, false));
         assert!(events.take_passes().is_empty());
         assert!(!events.pending());
     }
@@ -395,7 +406,36 @@ mod tests {
         assert_eq!(events.due_passes(), events.take_passes());
         // The passes are taken; the job flags are `take_jobs`'s, so the bus is still pending until those are taken.
         assert!(events.pending());
-        assert_eq!(events.take_jobs(), (true, false));
+        assert_eq!(events.take_jobs(), (true, false, true));
         assert!(!events.pending());
+    }
+
+    #[test]
+    fn a_slot_moving_makes_the_sweeper_due_and_a_turn_end_does_not() {
+        let events = DaemonEvents::new();
+        events.publish(DaemonEvent::SlotMoved);
+        assert_eq!(events.take_jobs(), (true, false, true));
+        // A turn end weighs the supervisor's pass and nothing the sweeper reads.
+        events.publish(DaemonEvent::TurnEnded);
+        assert_eq!(events.take_jobs(), (true, false, false));
+    }
+
+    #[test]
+    fn every_event_round_trips_through_its_travelling_name() {
+        for event in [
+            DaemonEvent::TurnEnded,
+            DaemonEvent::ToolResult,
+            DaemonEvent::Progress,
+            DaemonEvent::SlotMoved,
+            DaemonEvent::WaitMoved,
+            DaemonEvent::ReviewMoved,
+            DaemonEvent::NodeMoved,
+            DaemonEvent::CallSpent,
+            DaemonEvent::UpgradeMoved,
+        ] {
+            assert_eq!(DaemonEvent::from_name(event.name()), Some(event));
+        }
+        // A row a release this one does not know is dropped, never a panic.
+        assert_eq!(DaemonEvent::from_name("a_later_release"), None);
     }
 }
