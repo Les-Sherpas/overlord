@@ -213,14 +213,16 @@ pub fn http_error(status: u16, body: &str) -> String {
         }
         .to_owned()
     });
-    let message = text("message").unwrap_or_else(|| {
-        let trimmed = body.trim();
-        if trimmed.is_empty() {
-            "(no body)".to_owned()
-        } else {
-            trimmed.chars().take(300).collect()
-        }
-    });
+    let message = text("message")
+        .or(bare.map(str::to_owned))
+        .unwrap_or_else(|| {
+            let trimmed = body.trim();
+            if trimmed.is_empty() {
+                "(no body)".to_owned()
+            } else {
+                trimmed.chars().take(300).collect()
+            }
+        });
     format!("{status} {kind}: {message}")
 }
 
