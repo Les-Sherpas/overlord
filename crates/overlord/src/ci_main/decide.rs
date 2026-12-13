@@ -41,9 +41,9 @@ pub fn decide(head: Option<&Run>, state: &State) -> Decision {
 
 /// Seconds after a push that Woodpecker has to post its first status on it. A pipeline takes about six minutes
 /// (rust 259 s, web 135 s on an idle agent) and its statuses are posted as soon as the pipeline is created, queued
-/// behind other repositories' runs or not, so a head with none after twenty minutes has no pipeline: the webhook was
+/// behind other repositories' runs or not, so a head with none after fifteen minutes has no pipeline: the webhook was
 /// missed or the server is down.
-pub const STALE_AFTER_SECS: i64 = 20 * 60;
+pub const STALE_AFTER_SECS: i64 = 15 * 60;
 
 /// Whether main's head has gone [`STALE_AFTER_SECS`] with no Woodpecker status, and the main session was not told yet.
 /// `head_run` is what its statuses say, `now` epoch seconds. A head whose commit date is unknown is never stale.
@@ -172,12 +172,12 @@ mod tests {
         let state = State::default();
         let pushed = 1_000_000;
         assert_eq!(
-            STALE_AFTER_SECS, 1_200,
-            "the literals below are pushed + 1199 and + 1200"
+            STALE_AFTER_SECS, 900,
+            "the literals below are pushed + 899 and + 900"
         );
         let commit = head(Some(pushed));
-        assert!(!head_is_stale(&commit, None, &state, 1_001_199.0));
-        assert!(head_is_stale(&commit, None, &state, 1_001_200.0));
+        assert!(!head_is_stale(&commit, None, &state, 1_000_899.0));
+        assert!(head_is_stale(&commit, None, &state, 1_000_900.0));
     }
 
     #[test]

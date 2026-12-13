@@ -4,7 +4,7 @@
 //!
 //! The file belongs to a live agent and grows under us: every line is parsed on its own, and a line cut in half at the
 //! read boundary, or not JSON at all, is skipped rather than failing the pass. Only the tail is read: a session that
-//! has been running for hours is megabytes, and nothing here needs its start.
+//! has been running for hours is megabytes, and nothing here needs its start, except [`irc_traffic`].
 
 use overlord_core::json::slice_utf16;
 use std::fs::File;
@@ -247,21 +247,100 @@ pub fn irc_messages_after(path: &Path, since: f64) -> Vec<IrcMessage> {
     tail_lines(path)
         .iter()
         .filter_map(|l| as_entry(l))
-        .filter(|e| e.get("customType").and_then(Value::as_str) == Some(IRC_INCOMING))
-        .filter_map(|e| {
-            let ts = entry_ts(&e).filter(|ts| *ts > since)?;
-            let details = e.get("details").and_then(object_of)?;
-            Some(IrcMessage {
-                ts,
-                from_label: str_of(details.get("fromLabel"))?.to_owned(),
-                message: details
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            })
-        })
+        .filter_map(|e| irc_received(&e))
+        .filter(|m| m.ts > since)
         .collect()
+}
+
+fn irc_received(e: &Entry) -> Option<IrcMessage> {
+    if e.get("customType").and_then(Value::as_str) != Some(IRC_INCOMING) {
+        return None;
+    }
+    let ts = entry_ts(e)?;
+    let details = e.get("details").and_then(object_of)?;
+    Some(IrcMessage {
+        ts,
+        from_label: str_of(details.get("fromLabel"))?.to_owned(),
+        message: details
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+    })
+}
+
+/// One message the session sent another agent with omp's `write agent://<pid>` and the mesh delivered: when, and the
+/// receiver's label (its session's name).
+#[derive(Debug, Clone, PartialEq)]
+pub struct IrcSent {
+    pub ts: f64,
+    pub to_label: String,
+}
+
+/// A `write` tool result whose `details.message` is omp's typed send record (`op: send`, `toLabel`, `receipts`), with a
+/// receipt saying the receiver's agent has it.
+fn irc_sent(e: &Entry) -> Option<IrcSent> {
+    let m = fields(e);
+    if m.get("role").and_then(Value::as_str) != Some("toolResult")
+        || m.get("toolName").and_then(Value::as_str) != Some("write")
+        || m.get("isError").and_then(Value::as_bool) == Some(true)
+    {
+        return None;
+    }
+    let send = m
+        .get("details")
+        .and_then(object_of)?
+        .get("message")
+        .and_then(object_of)?;
+    if send.get("op").and_then(Value::as_str) != Some("send") {
+        return None;
+    }
+    let delivered = send
+        .get("receipts")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|r| r.get("outcome").and_then(Value::as_str))
+        .any(|o| crate::mesh::DELIVERED.contains(&o));
+    if !delivered {
+        return None;
+    }
+    Some(IrcSent {
+        ts: entry_ts(e)?,
+        to_label: str_of(send.get("toLabel"))?.to_owned(),
+    })
+}
+
+/// Every IRC message a session file holds, received and sent, oldest first.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct IrcTraffic {
+    pub received: Vec<IrcMessage>,
+    pub sent: Vec<IrcSent>,
+}
+
+/// The whole file's [`IrcTraffic`], unlike the tail readers: a question asked before hours of large tool results still
+/// counts. Only lines naming an IRC record are parsed; a missing file holds none.
+pub fn irc_traffic(path: &Path) -> IrcTraffic {
+    use std::io::BufRead as _;
+    let mut traffic = IrcTraffic::default();
+    let Ok(file) = File::open(path) else {
+        return traffic;
+    };
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+        if let Ok(text) = std::str::from_utf8(&line)
+            && (text.contains(IRC_INCOMING) || text.contains("toLabel"))
+            && let Some(e) = as_entry(text)
+        {
+            if let Some(m) = irc_received(&e) {
+                traffic.received.push(m);
+            } else if let Some(s) = irc_sent(&e) {
+                traffic.sent.push(s);
+            }
+        }
+        line.clear();
+    }
+    traffic
 }
 
 /// The objects of a message's `content` array; `[]` when it has none.

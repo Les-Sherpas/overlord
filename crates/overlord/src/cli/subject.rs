@@ -27,7 +27,9 @@ use crate::swarm::aside::AsideRequest;
 use crate::swarm::reassign::{ReassignTo, reassign_subject};
 use crate::swarm::set_model::sigterm;
 use crate::swarm::waits::waits_of;
-use crate::swarm::waits::{clear_wait, declare_wait, parse_fact, sha_in_overlord};
+use crate::swarm::waits::{
+    clear_wait, declare_wait, parse_fact, require_main_question, sha_in_overlord,
+};
 use overlord_core::github::origin_repo_of;
 
 fn lock(db: &Mutex<Db>) -> std::sync::MutexGuard<'_, Db> {
@@ -223,6 +225,11 @@ fn declare(ctx: &Ctx, db: &Db, key: &str, slug: &str, session: &str) -> Result<O
         .iter()
         .map(|text| parse_fact(text, own.as_ref()))
         .collect::<Result<Vec<_>, _>>()?;
+    // The main session or the user setting a session's wait on main owe it the answer themselves.
+    let own_wait = proven_spawned(&ctx.caller()).as_deref() == Some(session);
+    if own_wait && facts.iter().any(|f| f.kind == "main") {
+        require_main_question(db, key, session)?;
+    }
     let sha = |commit: &str| sha_in_overlord(ctx.exec.as_ref(), &ctx.env, commit);
     let waits = declare_wait(db, key, slug, session, &facts, ctx.now, &sha)?;
     Ok(Output::Json(

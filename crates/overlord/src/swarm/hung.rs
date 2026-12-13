@@ -35,7 +35,7 @@ use crate::store::workspaces::workspace_keys;
 /// Grace added to a tool call's own timeout, seconds.
 pub const TOOL_CALL_GRACE: f64 = 300.0;
 /// A session that has not grown this many seconds, no call in flight, while the pane is working, is stuck.
-pub const STALL_SECONDS: f64 = 1200.0;
+pub const STALL_SECONDS: f64 = 900.0;
 
 /// The bound of a call that names no timeout. `bash`'s default comes from omp's settings, which overlord cannot read:
 /// its 3600 s ceiling is the bound that never cuts a call short. `eval`'s is fixed at 30 s. A tool absent here (or a

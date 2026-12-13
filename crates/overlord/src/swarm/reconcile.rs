@@ -42,7 +42,7 @@ use crate::vocab::{Say, StateKind, TermId, Vocabulary, state_word, vocabulary, w
 
 /// How long a held ticket may go without any activity (a session write, a commit on its branch, its session
 /// working) before it is a stall. Longer than overlord's CI wait.
-pub const STALL_SECONDS: f64 = 1200.0;
+pub const STALL_SECONDS: f64 = 900.0;
 
 /// How long a declared wait may stay open before the ticket is a stall again.
 pub const WAIT_STALL_SECONDS: f64 = 6.0 * 3600.0;
@@ -52,7 +52,7 @@ pub const NUDGE_SECONDS: f64 = 180.0;
 
 /// A ticket opened this long with nothing from its session since is `assigned-no-turn`; red at `NO_TURN_RED_SECONDS`.
 pub const NO_TURN_SECONDS: f64 = 600.0;
-pub const NO_TURN_RED_SECONDS: f64 = 1800.0;
+pub const NO_TURN_RED_SECONDS: f64 = 900.0;
 
 /// Whether the ticket `s` (an unaliased-to-`s` `subjects` row) was started: a fact of its session's work on record, or
 /// its session active since it was opened. TS's claim (`claimed_ts`) and `OWNED_SQL`, which the light row has not.

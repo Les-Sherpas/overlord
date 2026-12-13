@@ -10,8 +10,8 @@ use overlord_core::version::RELEASE_REPO;
 use crate::notice::{Notice, OVERLORD, tell};
 use crate::upgrade::release;
 
-use crate::session_files::entry::{IrcMessage, irc_messages_after};
-use crate::store::sessions::{live_session_file_of, main_name};
+use crate::session_files::entry::{IrcMessage, irc_messages_after, irc_traffic};
+use crate::store::sessions::{live_session_file_of, main_name, session_file_of};
 use crate::store::tickets::record_of;
 use overlord_core::state::iso;
 use overlord_db::Db;
@@ -260,6 +260,41 @@ pub fn declare_wait(
         Ok(())
     })?;
     waits_of(db, key, slug)
+}
+
+/// Whether the session whose file is `file` has a question open with the main session `main`: a message it sent `main`,
+/// delivered, after the newest answer `main` (or the user) gave it. Any message counts: the brief allows a session to
+/// write the main session only a `QUESTION:`, `BLOCKED:` or `USER:`, never progress.
+pub fn main_question_open(file: &std::path::Path, main: &str) -> bool {
+    let traffic = irc_traffic(file);
+    let answered = traffic
+        .received
+        .iter()
+        .filter(|m| lead_answer(m, main).is_some())
+        .map(|m| m.ts)
+        .reduce(f64::max);
+    traffic
+        .sent
+        .iter()
+        .any(|s| s.to_label == main && answered.is_none_or(|a| s.ts > a))
+}
+
+/// Refused unless `session`, declaring its own wait on `main`, has a question open with the main session
+/// ([`main_question_open`], read from the session file overlord recorded for it). A wait on main with nothing asked
+/// shows the ticket blocked on the main session while nobody owes it anything.
+pub fn require_main_question(db: &Db, key: &str, session: &str) -> Result<(), Error> {
+    let main = main_name(db, key)?;
+    let asked = session_file_of(db, key, session)?
+        .is_some_and(|file| main_question_open(std::path::Path::new(&file), &main));
+    if asked {
+        return Ok(());
+    }
+    Err(Error::refused(format!(
+        "`main`: you sent {main} nothing since its last answer, so it owes you none. Wait on main only after a \
+         QUESTION:, BLOCKED: or USER: message to {main} it has not answered yet; send it first if one is due. Your \
+         review verdict, merge slot call, a red check and a merge reach you as notices by themselves: end your turn \
+         with no wait for those, or wait on merged:<owner/repo>#<n> or live:… for another pull request."
+    )))
 }
 
 /// Drop `slug`'s wait set; refused unless `agent` holds the ticket. How many waits it dropped.

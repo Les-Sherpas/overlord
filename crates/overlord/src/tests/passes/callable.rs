@@ -252,7 +252,7 @@ async fn a_slot_left_uncalled_is_nudged_once_then_pinned_and_the_pin_ends_with_i
         "the pin tells the orchestrator nothing"
     );
     let pin = Pins::new(&fx.db(), KEY).list(false).unwrap().remove(0);
-    assert_eq!(pin.title, "Merge slot #1 uncalled for 30 min");
+    assert_eq!(pin.title, "Merge slot #1 uncalled for 15 min");
     // Called at last: the pin is done.
     fx.sql(&format!(
         "UPDATE merge_slot SET state='called', called_ts={0}, expires_ts={0} + 3600 WHERE pr=5",

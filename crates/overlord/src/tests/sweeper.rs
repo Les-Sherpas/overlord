@@ -200,8 +200,8 @@ async fn an_unchanged_note_is_not_handed_over_again_within_its_recheck_time_and_
     }
     assert_eq!(w.tick(T0 + 600.0).await.outcome, Outcome::Sent);
     assert_eq!(w.sent().len(), 2);
-    // Unchanged again, but an hour on: due.
-    assert_eq!(w.tick(T0 + 600.0 + 3600.0).await.outcome, Outcome::Sent);
+    // Unchanged again, but 15 minutes on: due.
+    assert_eq!(w.tick(T0 + 600.0 + 900.0).await.outcome, Outcome::Sent);
     assert_eq!(w.sent().len(), 3);
 }
 

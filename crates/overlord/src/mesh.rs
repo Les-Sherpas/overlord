@@ -30,7 +30,7 @@ pub const WINDOW: f64 = 600.0;
 /// The mesh unit version the daemon must advertise (`caps.agents`).
 const AGENTS_CAP: u64 = 3;
 /// The receipts that mean the message reached the session's agent.
-const DELIVERED: [&str; 3] = ["injected", "woken", "revived"];
+pub const DELIVERED: [&str; 3] = ["injected", "woken", "revived"];
 /// The answer a session that writes to overlord gets.
 const NO_REPLY: &str = "overlord takes no messages: its notices need no reply";
 

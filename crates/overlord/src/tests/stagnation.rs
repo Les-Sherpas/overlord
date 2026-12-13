@@ -464,7 +464,7 @@ async fn recovery_clears_the_chip_quietly_and_a_new_episode_is_told_again() {
 }
 
 #[tokio::test]
-async fn working_an_hour_with_nothing_to_show_is_told_once_and_a_note_resets_it() {
+async fn working_fifteen_minutes_with_nothing_to_show_is_told_once_and_a_note_resets_it() {
     let fx = Fixture::new();
     let t0 = t0();
     fx.write_session(&[
@@ -472,19 +472,19 @@ async fn working_an_hour_with_nothing_to_show_is_told_once_and_a_note_resets_it(
         result(t0 + 2.0 * MIN, "c1", "exit code: 0"),
         call(t0 + 3.0 * MIN, "c2", "ls", 60.0),
     ]);
-    assert_eq!(fx.working(t0 + 59.0 * MIN).await, Vec::<String>::new());
-    // A note, 50 minutes in, is progress: the hour counts from it.
+    assert_eq!(fx.working(t0 + 15.0 * MIN).await, Vec::<String>::new());
+    // A note, 12 minutes in, is progress: the fifteen minutes count from it.
     fx.db
         .lock()
         .unwrap()
         .conn()
         .execute(
             "INSERT INTO subject_notes (workspace, slug, session, text, ts) VALUES (?, 'a', 'AgentA', 'checked', ?)",
-            rusqlite::params![KEY, t0 + 50.0 * MIN],
+            rusqlite::params![KEY, t0 + 12.0 * MIN],
         )
         .unwrap();
-    assert_eq!(fx.working(t0 + 70.0 * MIN).await, Vec::<String>::new());
-    assert_eq!(fx.working(t0 + 112.0 * MIN).await, ["stalled a"]);
+    assert_eq!(fx.working(t0 + 20.0 * MIN).await, Vec::<String>::new());
+    assert_eq!(fx.working(t0 + 28.0 * MIN).await, ["stalled a"]);
     let sent = fx.told();
     assert_eq!(sent.len(), 1);
     assert!(

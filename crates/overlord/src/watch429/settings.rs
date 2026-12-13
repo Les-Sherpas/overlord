@@ -8,5 +8,5 @@ pub const MAC_DEFAULT: &str = "on";
 
 /// Minutes without a 429 on an account before its next 429 opens a new episode.
 pub const COOLDOWN_SETTING: &str = "anthropic429.cooldown_minutes";
-pub const COOLDOWN_DEFAULT: i64 = 30;
+pub const COOLDOWN_DEFAULT: i64 = 15;
 pub const COOLDOWN_MIN: i64 = 5;

@@ -779,16 +779,16 @@ async fn a_session_that_cannot_be_told_of_the_new_failure_still_counts_as_append
 }
 
 #[tokio::test]
-async fn a_head_with_no_status_after_twenty_minutes_is_told_to_the_main_session_once() {
+async fn a_head_with_no_status_after_fifteen_minutes_is_told_to_the_main_session_once() {
     let w = world();
     let host = w.host();
     let exec = github(&[commit(8, "feat: merged (#8)", &[]), ran(7, "SUCCESS", 9)]);
 
-    *w.now.lock().unwrap() = T0 + 19.0 * 60.0;
+    *w.now.lock().unwrap() = T0 + 14.0 * 60.0;
     assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::Idle);
     assert!(w.told.sent().is_empty());
 
-    *w.now.lock().unwrap() = T0 + 21.0 * 60.0;
+    *w.now.lock().unwrap() = T0 + 16.0 * 60.0;
     assert_eq!(
         w.pass(&host, &exec).await.unwrap(),
         CiOutcome::Stale(sha(8))
@@ -801,7 +801,7 @@ async fn a_head_with_no_status_after_twenty_minutes_is_told_to_the_main_session_
     for part in [
         "[ci-main] main's head has no Woodpecker status\nfrom overlord",
         "Main's head 0000008 (feat: merged (#8))",
-        "over 20 minutes ago",
+        "over 15 minutes ago",
         "https://ci.example",
     ] {
         assert!(text.contains(part), "{part:?} not in\n{text}");

@@ -915,7 +915,7 @@ The policy is that Anthropic limits are never reached, so the daemon investigate
   no reason, so neither is a sighting. Mimic names the account of what it saw;
   a session's 429 names none, unless it is Mimic's own pool refusal.
 - **Episodes:** sightings group per kind (usage endpoint or request) and account. One with no sighting for
-  `anthropic429.cooldown_minutes` (default 30) opens a new episode.
+  `anthropic429.cooldown_minutes` (default 15) opens a new episode.
 - **Tickets:** each new episode becomes a ticket for a worker session on `mimic/auto`, pinned in code (`MODEL` in
   `src/watch429/ticket.rs`); each one is dispatched to a session spawned for it. Its brief
   (`src/watch429/ticket.md`) checks credential refusals before thresholds, gathers the evidence and ends on a ticket

@@ -38,7 +38,7 @@ use overlord_testkit::World;
 use serde_json::{Value, json};
 
 const KEY: &str = "/test/supervisor-pass";
-const STUCK: f64 = 120.0 * 60.0;
+const STUCK: f64 = 15.0 * 60.0;
 /// `DarkPine`'s own error line, as its session records it.
 const DARKPINE: &str = "claude/cc-opus-5-5: quality validation — streaming openai terminated with empty completion (HTTP 502); claude/cc-sonnet-5-5: quality validation — streaming openai terminated with empty completion (HTTP 502)";
 
@@ -694,8 +694,8 @@ async fn a_wait_on_the_main_session_holds_off_idle_nudges_until_the_main_session
     let t0 = t0();
     write_session(&fx.session, &[turn(t0)]);
     wait_on_main(&fx, t0 + 1.0);
-    // Hours idle on that wait: no nudge, and another session's message does not end it.
-    let late = t0 + 3.0 * 3600.0;
+    // Idle on that wait past the idle nudge: no nudge, and another session's message does not end it.
+    let late = t0 + MAIN_WAIT_REMIND - 60.0;
     let mut entries = vec![turn(t0), irc(t0 + 600.0, "Bob", "hi"), turn(t0 + 601.0)];
     write_session(&fx.session, &entries);
     for now in [t0 + IDLE_NUDGE + 60.0, late] {
@@ -767,7 +767,7 @@ async fn a_wait_on_the_main_session_reminds_the_main_session_once_past_the_ceili
     assert_eq!(
         body(&sent[0]),
         format!(
-            "{id} a: AgentA has waited 240m on your answer. Answer it (your message ends its wait), or clear its wait."
+            "{id} a: AgentA has waited 15m on your answer. Answer it (your message ends its wait), or clear its wait."
         )
     );
     assert!(
@@ -888,7 +888,7 @@ async fn stays_quiet_on_a_ticket_that_progresses_and_names_what_holds_a_ticket_t
         [(
             "Lead".to_owned(),
             format!(
-                "[supervisor] stuck: {id} a\nfrom overlord\n\n{id} a: READY abc1234, no progress for 121m: its merge slot is ready (review: pending (Rev))."
+                "[supervisor] stuck: {id} a\nfrom overlord\n\n{id} a: READY abc1234, no progress for 16m: its merge slot is ready (review: pending (Rev))."
             )
         )]
     );
@@ -1222,7 +1222,7 @@ async fn tells_the_main_of_one_ticket_by_its_id_then_its_slug() {
     let sent = fx.told.sent();
     assert_eq!(
         body(&sent[0]),
-        format!("{id} a: READY #9 abc1234, no progress for 120m: its merge slot is ready.")
+        format!("{id} a: READY #9 abc1234, no progress for 15m: its merge slot is ready.")
     );
     assert_eq!(head(&sent[0]), format!("[supervisor] stuck: {id} a"));
     assert_eq!(sent[0].0, "Lead");

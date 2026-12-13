@@ -185,7 +185,7 @@ export const STORY_SETTINGS: Settings = {
       note: "A note nothing changed on, and the sweeper could not close, is left alone this long before the next check.",
       section: "Sessions",
       tab: "sessions",
-      value: "60",
+      value: "15",
     }),
     row({
       control: { k: "number", min: 1 },

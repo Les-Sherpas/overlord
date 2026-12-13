@@ -39,11 +39,12 @@ use crate::store::tickets::MERGED_TS_SQL;
 /// An idle session is nudged once its last turn or claim is this old.
 pub const IDLE_NUDGE: f64 = 600.0;
 /// At most one nudge per session in this window, whatever the ticket.
-pub const NUDGE_WINDOW: f64 = 1200.0;
+pub const NUDGE_WINDOW: f64 = 900.0;
 /// Nudges a session ignored (no turn since) before the main session is told instead.
 pub const IGNORED_MAX: usize = 2;
-/// A wait on the main session's answer held this long: the main session is reminded of it, once per wait.
-pub const MAIN_WAIT_REMIND: f64 = 4.0 * 3600.0;
+/// A wait on the main session's answer held this long: the main session is reminded of it, once per wait. Every such
+/// wait carries a question the main session has not answered (`swarm::waits::require_main_question`).
+pub const MAIN_WAIT_REMIND: f64 = 15.0 * 60.0;
 /// How far back the supervisor's pushes count: older ones throttle nothing.
 const PUSH_MEMORY: f64 = 7.0 * 86_400.0;
 

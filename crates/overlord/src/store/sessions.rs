@@ -23,7 +23,7 @@ use crate::merge::train::Train;
 use crate::profile::Profile;
 
 /// The default idle minutes before scale-in; a workspace's `capacity.scale-in` setting overrides it.
-pub const SCALE_IN_MINUTES: i64 = 30;
+pub const SCALE_IN_MINUTES: i64 = 15;
 /// How long a session's pane must read absent before it counts as gone. Every upgrade restarts the session host,
 /// and its panes come back within seconds: a single absent read is that restart, not a dead session.
 pub const GONE_SECONDS: f64 = 60.0;

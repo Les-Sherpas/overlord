@@ -334,6 +334,36 @@ fn a_wait_without_a_session_is_the_caller_s_own() {
     );
 }
 
+/// A message Ann sent `to_label`, as omp records `write agent://<pid>` with the mesh's receipt.
+fn sent_line(at: &str, to_label: &str, outcome: &str) -> String {
+    serde_json::json!({
+        "type": "message",
+        "timestamp": at,
+        "message": {
+            "role": "toolResult",
+            "toolCallId": "w",
+            "toolName": "write",
+            "content": [{ "type": "text", "text": "Delivered to 4242." }],
+            "details": { "message": {
+                "op": "send", "from": "Main", "to": "4242", "toLabel": to_label,
+                "receipts": [{ "to": "4242", "outcome": outcome }],
+            } },
+            "isError": false,
+        },
+    })
+    .to_string()
+}
+
+fn received_line(at: &str, from_label: &str) -> String {
+    serde_json::json!({
+        "type": "custom_message",
+        "customType": "irc:incoming",
+        "details": { "id": "x", "from": "4242", "fromLabel": from_label, "message": "go ahead" },
+        "timestamp": at,
+    })
+    .to_string()
+}
+
 #[test]
 fn show_carries_the_watcher_once_the_ticket_has_one() {
     let s = Suite::new();
