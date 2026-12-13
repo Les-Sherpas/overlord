@@ -20,11 +20,12 @@ const KEY: &str = "/perso/garden";
 const GIB: u64 = 1 << 30;
 
 fn enroll(db: &Db, name: &str, at: f64) -> NodeId {
-    let code = issue(db, name, None, at).unwrap();
+    let code = issue(db, name, at).unwrap();
     redeem(
         db,
         &code.code,
         &public_key(&generate_key().unwrap()).unwrap(),
+        "hub-garden",
         at + 1.0,
     )
     .unwrap()
@@ -68,7 +69,7 @@ fn registry() -> (Db, Vec<LiveNode>) {
     let mini = enroll(&db, "mini", 110.0);
     let tablet = enroll(&db, "tablet", 120.0);
     enroll(&db, "attic", 130.0);
-    issue(&db, "spare", None, 140.0).unwrap();
+    issue(&db, "spare", 140.0).unwrap();
     let old = enroll(&db, "old", 150.0);
     revoke(&db, "old", 160.0).unwrap();
     let live =

@@ -122,11 +122,12 @@ async fn an_enrolled_node_that_is_offline_refuses_the_dispatch_and_nothing_spawn
     {
         // Enrolled, never linked since overlordd started.
         let db = fx.db();
-        let code = issue(&db, "tablet", None, 100.0).unwrap();
+        let code = issue(&db, "tablet", 100.0).unwrap();
         redeem(
             &db,
             &code.code,
             &public_key(&generate_key().unwrap()).unwrap(),
+            "hub-tablet",
             101.0,
         )
         .unwrap();

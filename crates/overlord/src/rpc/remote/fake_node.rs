@@ -192,8 +192,15 @@ pub async fn link_fake_node_with(
     let pkcs8 = generate_key().unwrap();
     let node = {
         let db = db.lock().unwrap();
-        let code = issue(&db, name, None, 100.0).unwrap();
-        redeem(&db, &code.code, &public_key(&pkcs8).unwrap(), 101.0).unwrap()
+        let code = issue(&db, name, 100.0).unwrap();
+        redeem(
+            &db,
+            &code.code,
+            &public_key(&pkcs8).unwrap(),
+            "hub-instance",
+            101.0,
+        )
+        .unwrap()
     };
     let identity = NodeIdentity::new("http://central.test", node, &pkcs8).unwrap();
     let clock = FakeClock::new(1_000.0);
