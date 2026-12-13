@@ -89,12 +89,14 @@ impl SessionModels for FakeModels {
 /// `RpcHost` over the fake session host, refusing each start while `refuse_start` names why
 /// (`FakeSessions.refuseStart`); a stop answers the host's error `refuse_stop` names, and stops nothing, while set.
 /// Each start records in `mcp_at_start` the overlord tools `/api/mcp` lists for the launch's token at that instant:
-/// omp's MCP discovery is a child's first act, and it never asks again.
+/// omp's MCP discovery is a child's first act, and it never asks again. `linked` are uplinks the host reports beside
+/// its backend's, as `node list` would see them.
 #[derive(Debug)]
 struct Sessions {
     inner: RpcHost,
     refuse_start: Mutex<Option<String>>,
     refuse_stop: Mutex<Option<String>>,
+    linked: Mutex<Vec<crate::node::link::LiveNode>>,
     db: Arc<Mutex<Db>>,
     env: Env,
     mcp_at_start: Mutex<Vec<BTreeSet<String>>>,
@@ -187,7 +189,9 @@ impl SessionHost for Sessions {
     }
 
     fn nodes(&self) -> Vec<crate::node::link::LiveNode> {
-        self.inner.nodes()
+        let mut nodes = self.inner.nodes();
+        nodes.extend(self.linked.lock().unwrap().iter().cloned());
+        nodes
     }
 
     fn place<'a>(&'a self, session: &'a str, node: &'a str, replica: &'a str) -> BoxFuture<'a, ()> {
@@ -246,6 +250,7 @@ impl Fx {
             ),
             refuse_start: Mutex::new(None),
             refuse_stop: Mutex::new(None),
+            linked: Mutex::new(Vec::new()),
             db: Arc::clone(&db),
             env: world.env.clone(),
             mcp_at_start: Mutex::new(Vec::new()),
