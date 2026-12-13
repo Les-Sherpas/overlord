@@ -2691,6 +2691,10 @@ pub struct RoleAccess {
     /// Each role's overlord verbs, in `Profile` order: the tools of Overlord's MCP server its sessions see (the to-do,
     /// scout and notify ones only while Vigie is on). The role fixes them; no setting changes them
     pub verbs: Vec<RoleVerbs>,
+    /// Why the verbs could not be listed (Overlord's tool catalogue or the Vigie setting could not be read); `verbs` is
+    /// then empty. Null when they were
+    #[schema(required = true)]
+    pub verbs_error: Option<String>,
     /// Each session of the workspace with a running agent, in the order the sessions were created, the main one first
     pub sessions: Vec<RoleAccessSession>,
 }

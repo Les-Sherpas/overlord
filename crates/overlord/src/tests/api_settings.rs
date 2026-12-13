@@ -1241,7 +1241,14 @@ async fn role_access_lists_the_installed_names_and_says_which_running_session_aw
     a.runs("Lead", lead.as_slice());
     a.runs("Ann", worker.as_slice());
 
+    assert!(
+        !crate::config::daemon::DaemonFile::of(&a.env)
+            .path()
+            .exists(),
+        "a host with no Vigie config at all"
+    );
     let read = a.role_access().await;
+    assert_eq!(read["verbsError"], Value::Null, "{read}");
     assert_eq!(read["servers"], json!(["exa", "slack"]));
     assert_eq!(read["serversOff"], json!(["slack"]), "off in mcp.json");
     let verbs = read["verbs"].as_array().unwrap();
@@ -1309,6 +1316,32 @@ async fn role_access_lists_the_installed_names_and_says_which_running_session_aw
             {"name": "Ann", "role": "worker", "current": true},
         ]),
         "restarted on the saved access"
+    );
+}
+
+#[tokio::test]
+async fn role_access_keeps_the_names_and_says_why_no_verb_is_listed_on_a_bad_vigie_setting() {
+    let a = api(Setup::default());
+    let agent = overlord_core::version::agent_dir(&a.env);
+    std::fs::create_dir_all(&agent).unwrap();
+    std::fs::write(
+        agent.join("mcp.json"),
+        r#"{"mcpServers":{"exa":{"command":"x"}}}"#,
+    )
+    .unwrap();
+    crate::config::daemon::DaemonFile::of(&a.env)
+        .write(crate::vigie::config::ENABLED_SETTING, "maybe")
+        .unwrap();
+
+    let read = a.role_access().await;
+    assert_eq!(read["servers"], json!(["exa"]));
+    assert!(read["skills"].is_array(), "{read}");
+    assert!(read["sessions"].is_array(), "{read}");
+    assert_eq!(read["verbs"], json!([]));
+    let error = read["verbsError"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("vigie.enabled") && error.contains("maybe"),
+        "says what could not be read: {read}"
     );
 }
 
