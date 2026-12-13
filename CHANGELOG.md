@@ -2,6 +2,27 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.14.0](https://github.com/Les-Sherpas/overlord/compare/v10.13.0...v10.14.0) (2026-12-13)
+
+
+### Features
+
+* **chat:** wider minimap drawn in 2 px lines ([#89](https://github.com/Les-Sherpas/overlord/issues/89)) ([6aeb63a](https://github.com/Les-Sherpas/overlord/commit/6aeb63a184eb6718c4d1e45fc160231cd00442a3))
+* **daemon:** run the passes an event makes due instead of waiting for the timer ([#61](https://github.com/Les-Sherpas/overlord/issues/61)) ([e9c0fca](https://github.com/Les-Sherpas/overlord/commit/e9c0fcaa2cb6dd76a2590de49794f1f60f387ecc))
+* **db:** a migration states the constraints the code relies on ([#81](https://github.com/Les-Sherpas/overlord/issues/81)) ([922e634](https://github.com/Les-Sherpas/overlord/commit/922e6347687cb61d9d4c20d5fd98e9001db0d4ee))
+* **db:** bound memory_docs, web_audit, watcher_history and ticket_history daily ([#80](https://github.com/Les-Sherpas/overlord/issues/80)) ([a414726](https://github.com/Les-Sherpas/overlord/commit/a414726affd1b50e139a09615933d0fe5ac66f68))
+* **nodes:** move a session between holders ([#69](https://github.com/Les-Sherpas/overlord/issues/69)) ([ef51aed](https://github.com/Les-Sherpas/overlord/commit/ef51aeda0e305f3fc2f3bfa3997cf7d861ea1313))
+* **settings:** expose the 44 timeout policy values as settings ([#66](https://github.com/Les-Sherpas/overlord/issues/66)) ([f839624](https://github.com/Les-Sherpas/overlord/commit/f8396241ed3a077966f376e4c18adbe4f121ba91))
+* **usage:** rename and reorder Mimic accounts from the Usage panel ([#90](https://github.com/Les-Sherpas/overlord/issues/90)) ([cda97d5](https://github.com/Les-Sherpas/overlord/commit/cda97d500529abecfe0a1d15a868e675fe6ac2b5))
+
+
+### Bug Fixes
+
+* **config:** record CLI setting writes in the audit ([#83](https://github.com/Les-Sherpas/overlord/issues/83)) ([91afea7](https://github.com/Les-Sherpas/overlord/commit/91afea77e142642bd1ccfe238b731182e411182a))
+* **db:** index the merge-event readers and normalise the stored repo case ([#79](https://github.com/Les-Sherpas/overlord/issues/79)) ([a4cf28b](https://github.com/Les-Sherpas/overlord/commit/a4cf28b83767ebe523ea21e854a83f8b1396d1d6))
+* **reviewer:** recover a wedged reviewer and bound a subagent ([#82](https://github.com/Les-Sherpas/overlord/issues/82)) ([c947f0e](https://github.com/Les-Sherpas/overlord/commit/c947f0e53bbcd50d828c45754f49948a0c145377))
+* **supervisor:** never count a ready slot held by merge.auto-merge as stuck ([#87](https://github.com/Les-Sherpas/overlord/issues/87)) ([c4a208f](https://github.com/Les-Sherpas/overlord/commit/c4a208fb7b4fe8584592544961fab7f9c011f0b2))
+
 ## [10.13.0](https://github.com/Les-Sherpas/overlord/compare/v10.12.0...v10.13.0) (2026-12-13)
 
 
