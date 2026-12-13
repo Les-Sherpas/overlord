@@ -9,6 +9,7 @@ pub mod aside;
 pub mod assembly;
 pub mod brief;
 pub mod brief_notice;
+pub mod build_cache;
 pub mod checkout_guard;
 pub mod dispatch;
 pub mod fallback;

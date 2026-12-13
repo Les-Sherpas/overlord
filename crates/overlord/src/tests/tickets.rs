@@ -559,7 +559,8 @@ async fn a_failing_hook_neither_undoes_the_close_nor_skips_the_next_hook() {
             "memory retain",
             "linked todos",
             "archive artifacts",
-            "retire-session"
+            "retire-session",
+            "free build caches"
         ]
     );
     let ran = Arc::new(Mutex::new(Vec::new()));
