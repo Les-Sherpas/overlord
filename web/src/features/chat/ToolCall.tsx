@@ -1,6 +1,6 @@
 import type { Images, ToolRun } from "@overlord/core/chat/fold";
 import type { IrcSent } from "@overlord/core/chat/irc";
-import { IrcNamesContext, peerOf } from "@overlord/core/chat/ircNames";
+import { IrcNamesContext, recipientOf } from "@overlord/core/chat/ircNames";
 import { cn } from "cn";
 import { CircleXIcon, WrenchIcon } from "lucide-react";
 import { memo, use } from "react";
@@ -12,7 +12,7 @@ import { IrcLine } from "./IrcLine";
 type Props = {
   /** The call's tool line (`bash: bun test`), or its tool's name when only the result is in view. */
   readonly line: string;
-  /** What a `write` to another agent sent, with the pid it went to: its words are not in the tool line. */
+  /** What a `write` to another agent sent, with the pid or name it went to: its words are not in the tool line. */
   readonly sent: IrcSent | null;
   /** The result's text from its persisted entry, or the live run's; null while none came. */
   readonly result: string | null;
@@ -46,10 +46,10 @@ export const ToolCall = memo(function ToolCall({
 }: Props) {
   const names = use(IrcNamesContext);
   if (sent !== null && !error) {
-    return <IrcLine openKey={openKey} outgoing peer={peerOf(sent.pid, names)} text={sent.text} />;
+    return <IrcLine openKey={openKey} outgoing peer={recipientOf(sent, names)} text={sent.text} />;
   }
   // A message that failed: its recipient by name, never a pid to look up.
-  const said = sent === null ? line : `write: ${peerOf(sent.pid, names)}`;
+  const said = sent === null ? line : `write: ${recipientOf(sent, names)}`;
   const running = run !== undefined && !run.done;
   const backgrounded = run?.background === true;
   const short = result !== null && result.length <= SHORT_RESULT && !result.includes("\n");

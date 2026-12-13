@@ -19255,6 +19255,23 @@
           }
         }
       },
+      "IrcSentNamed": {
+        "type": "object",
+        "description": "A message a session sent another agent over omp's IRC by name: a `write` to `agent://<name>`, with the words it sent.",
+        "required": [
+          "name",
+          "text"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The agent the message went to, as the sender named it: a session's name, or a subagent's id."
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
       "JobView": {
         "type": "object",
         "description": "A scheduled job the workspace runs: its last end and run state.",
@@ -25912,6 +25929,10 @@
                     "$ref": "#/components/schemas/IrcSent",
                     "description": "The message a [`Role::Tool`] entry's `write` call sent over IRC, with its recipient's pid: the tool line keeps\nonly the address, so the words ride here, typed."
                   },
+                  "sent_named": {
+                    "$ref": "#/components/schemas/IrcSentNamed",
+                    "description": "The message a [`Role::Tool`] entry's `write` call sent over IRC to `agent://<name>`, with that name; `sent`\nholds one sent to a pid."
+                  },
                   "text": {
                     "type": "string"
                   },
@@ -30160,6 +30181,10 @@
           "sent": {
             "$ref": "#/components/schemas/IrcSent",
             "description": "The message a [`Role::Tool`] entry's `write` call sent over IRC, with its recipient's pid: the tool line keeps\nonly the address, so the words ride here, typed."
+          },
+          "sent_named": {
+            "$ref": "#/components/schemas/IrcSentNamed",
+            "description": "The message a [`Role::Tool`] entry's `write` call sent over IRC to `agent://<name>`, with that name; `sent`\nholds one sent to a pid."
           },
           "text": {
             "type": "string"

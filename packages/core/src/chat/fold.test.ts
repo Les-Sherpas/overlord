@@ -574,12 +574,52 @@ describe("groupRows", () => {
       ),
     );
     expect(group).toMatchObject({
-      messaged: [{ count: 1, pid: 75372 }],
+      messaged: [{ count: 1, to: { pid: 75372 } }],
       tools: [{ count: 2, name: "write" }],
     });
     expect(
-      group === undefined ? null : groupLabel(group, (pid) => (pid === 75372 ? "Lead" : "?")),
+      group === undefined
+        ? null
+        : groupLabel(group, (to) => ("pid" in to && to.pid === 75372 ? "Lead" : "?")),
     ).toBe("Messaged Lead · 2 tool calls (write ×2)");
+  });
+
+  it("names a message sent by name as that name, and counts one session messaged by pid and name once", () => {
+    const sent = (id: string, to: { pid: number } | { name: string }) =>
+      entry({
+        call: { id, name: "write" },
+        key: KEY,
+        role: "tool",
+        ...("pid" in to
+          ? { sent: { pid: to.pid, text: "Done." } }
+          : { sent_named: { name: to.name, text: "Done." } }),
+        text: "write: agent://x",
+      });
+    const [group] = groups(
+      groupRows(
+        drawnRows(
+          initial([
+            sent("c1", { name: "Lead" }),
+            sent("c2", { pid: 75372 }),
+            sent("c3", { name: "ReviewOverlord52" }),
+          ]),
+        ),
+        false,
+      ),
+    );
+    expect(group).toMatchObject({
+      messaged: [
+        { count: 1, to: { name: "Lead" } },
+        { count: 1, to: { pid: 75372 } },
+        { count: 1, to: { name: "ReviewOverlord52" } },
+      ],
+      tools: [],
+    });
+    const peer = (to: { pid: number } | { name: string }) =>
+      "pid" in to ? (to.pid === 75372 ? "Lead" : "?") : to.name;
+    expect(group === undefined ? null : groupLabel(group, peer)).toBe(
+      "Messaged Lead ×2, ReviewOverlord52",
+    );
   });
 
   it("marks live only the tail group of a busy turn", () => {
@@ -1322,6 +1362,35 @@ describe("messageEntries", () => {
       steering: true,
       text: "",
     });
+  });
+
+  it("carries a message the agent is writing to another agent, by pid or by name, as the server will read it", () => {
+    const writes = messageEntries({
+      content: [
+        {
+          arguments: { content: "Done.", path: "agent://75372" },
+          id: "c1",
+          name: "write",
+          type: "toolCall",
+        },
+        {
+          arguments: { content: "Review it.", path: "agent://ReviewOverlord52" },
+          id: "c2",
+          name: "write",
+          type: "toolCall",
+        },
+      ],
+      role: "assistant",
+      timestamp: AT,
+    });
+    expect(writes.map((e) => [e.text, e.sent, e.sent_named])).toEqual([
+      ["write: agent://75372", { pid: 75372, text: "Done." }, undefined],
+      [
+        "write: agent://ReviewOverlord52",
+        undefined,
+        { name: "ReviewOverlord52", text: "Review it." },
+      ],
+    ]);
   });
 
   it("draws nothing for a message of any other role", () => {

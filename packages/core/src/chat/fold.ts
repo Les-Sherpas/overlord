@@ -15,7 +15,7 @@ import type {
 } from "@overlord/api/events";
 import { z } from "zod";
 import { ASK, formProblem } from "./ask";
-import { type IrcSent, ircSentOf } from "./irc";
+import { type IrcSent, type IrcTo, ircSentOf } from "./irc";
 import { type Card, cardLine, cardOf, TICKET_CARD } from "./ticket-card";
 
 /** Pictures as an entry carries them: base64 and their type. */
@@ -83,7 +83,7 @@ export type DrawnRow =
       /** The tool's name, e.g. `bash`. */
       readonly name: string;
       readonly line: string;
-      /** The message a `write` to another agent sent, with its recipient's pid: its words are not in the tool line. */
+      /** The message a `write` to another agent sent, with its recipient: its words are not in the tool line. */
       readonly sent: IrcSent | null;
       readonly error: boolean;
       readonly result: string | null;
@@ -121,7 +121,7 @@ function callRow({
     name: call.name,
     result: result?.text ?? run?.result ?? null,
     run,
-    sent: entry.sent ?? ircSentOf(call.name, run?.args),
+    sent: entry.sent ?? entry.sent_named ?? ircSentOf(call.name, run?.args),
   };
 }
 
@@ -241,8 +241,8 @@ export type ToolGroup = {
   readonly calls: number;
   /** Calls per tool, in the order each tool first appears; a message to another agent is no `write` here, see `messaged`. */
   readonly tools: readonly { readonly name: string; readonly count: number }[];
-  /** The messages sent to other agents (by the pid of the omp each went to), in the order each recipient first appears. */
-  readonly messaged: readonly { readonly pid: number; readonly count: number }[];
+  /** The messages sent to other agents (by the pid or name each went to), in the order each recipient first appears. */
+  readonly messaged: readonly { readonly to: IrcTo; readonly count: number }[];
   readonly failed: number;
   /** The turn is running and this group is its tail. */
   readonly live: boolean;
@@ -326,14 +326,17 @@ export function groupRows(
       return;
     }
     const tools = new Map<string, number>();
-    const messaged = new Map<number, number>();
+    const messaged = new Map<string, { to: IrcTo; count: number }>();
     let thoughts = 0;
     let failed = 0;
     for (const row of run) {
       if (row.kind === "thinking") {
         thoughts += 1;
       } else if (row.sent !== null && !row.error) {
-        messaged.set(row.sent.pid, (messaged.get(row.sent.pid) ?? 0) + 1);
+        const to: IrcTo = "pid" in row.sent ? { pid: row.sent.pid } : { name: row.sent.name };
+        const id = "pid" in to ? `pid:${to.pid}` : `name:${to.name}`;
+        const seen = messaged.get(id);
+        messaged.set(id, { count: (seen?.count ?? 0) + 1, to });
       } else {
         tools.set(row.name, (tools.get(row.name) ?? 0) + 1);
         failed += row.error ? 1 : 0;
@@ -346,7 +349,7 @@ export function groupRows(
       key: first.key,
       kind: "group",
       live: false,
-      messaged: [...messaged].map(([pid, count]) => ({ count, pid })),
+      messaged: [...messaged.values()],
       rows: run,
       thoughts,
       to: next ?? latestOf(run),
@@ -396,14 +399,18 @@ export function groupRows(
 
 /**
  * What a folded group says: `Thought · Messaged Lead · 7 tool calls (bash ×3, read ×4)`. A message to another agent is named by
- * its recipient (`peer` names the omp a pid is), not counted as a `write`.
+ * its recipient (`peer` names it, a pid by the session holding it), not counted as a `write`; messages to one session
+ * by its pid and by its name count as one recipient.
  */
-export function groupLabel(group: ToolGroup, peer: (pid: number) => string): string {
+export function groupLabel(group: ToolGroup, peer: (to: IrcTo) => string): string {
   const parts = group.thoughts > 0 ? ["Thought"] : [];
   if (group.messaged.length > 0) {
-    const to = group.messaged.map((m) =>
-      m.count > 1 ? `${peer(m.pid)} ×${m.count}` : peer(m.pid),
-    );
+    const counts = new Map<string, number>();
+    for (const m of group.messaged) {
+      const name = peer(m.to);
+      counts.set(name, (counts.get(name) ?? 0) + m.count);
+    }
+    const to = [...counts].map(([name, count]) => (count > 1 ? `${name} ×${count}` : name));
     parts.push(`Messaged ${to.join(", ")}`);
   }
   const others = group.tools.reduce((sum, t) => sum + t.count, 0);
@@ -941,7 +948,7 @@ function toolEntries(
         ...base,
         call: { id: b.id ?? "", name: b.name ?? "" },
         role: "tool",
-        ...(sent === null ? {} : { sent }),
+        ...(sent === null ? {} : "pid" in sent ? { sent } : { sent_named: sent }),
         text: line,
       });
     }

@@ -43,6 +43,23 @@ describe("a write to another agent", () => {
     ).toBeDefined();
   });
 
+  it("addressed by name draws as the same IRC line, the recipient named as written", () => {
+    draw("write: agent://ReviewOverlord52", false, {
+      name: "ReviewOverlord52",
+      text: "Review #58.",
+    });
+    expect(
+      screen.getByRole("button", { name: "Message from Ann to ReviewOverlord52: Review #58." }),
+    ).toBeDefined();
+    expect(screen.queryByText(/write/u)).toBeNull();
+  });
+
+  it("addressed by name and failed stays a tool call naming its recipient", () => {
+    draw("write: agent://ReviewOverlord52", true, { name: "ReviewOverlord52", text: "x" });
+    expect(screen.queryByRole("button", { name: /^Message from/u })).toBeNull();
+    expect(screen.getByRole("button", { name: /^write: ReviewOverlord52/u })).toBeDefined();
+  });
+
   it("without its words stays a tool call naming its recipient by the pid it has no more", () => {
     render(
       <ToolCall
