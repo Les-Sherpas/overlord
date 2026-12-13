@@ -354,7 +354,7 @@ async fn a_cancelled_prompt_reaches_the_card_and_no_frame_carries_the_password()
     let identity = enrolled(&db);
     let id = identity.node().clone();
     let clock = FakeClock::new(1_000.0);
-    let links = Links::new(Arc::new(clock.clone()));
+    let links = Links::on_testdb(Arc::new(clock.clone()));
     let crossed = Arc::new(Mutex::new(Vec::new()));
     let uplink = Uplink::connect(
         UplinkConfig::new("ws://central.test/node/v1/uplink"),

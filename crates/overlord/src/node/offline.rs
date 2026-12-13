@@ -1,7 +1,8 @@
 //! A node gone silent, its return, and the user's choice for its sessions (docs/design/distributed-overlord, README
 //! section 10, decision D14, plan T10).
 //!
-//! A node is silent once its last `load` is older than [`LOAD_STALE`] (three heartbeats missed), connected or not:
+//! A node is silent once its last `load` (or the central's start, for a node not heard from since) is older than
+//! [`LOAD_STALE`] (three heartbeats missed), connected or not:
 //! [`settle`] parks every session placed on it ([`PlacedSessions::park_node`]) and sets each open ticket those sessions
 //! hold to wait on `node:<name>`, one more fact of the ticket's wait set (`swarm::waits`, the set `subject wait`
 //! declares): the Tasks page says it, and the waits pass tells the session once every fact of its set holds. Nothing
@@ -95,10 +96,10 @@ pub struct Parked {
     pub events_through: u64,
 }
 
-/// Whether `node`'s last `load` is within [`LOAD_STALE`] of `now`.
-pub fn heard_from(node: &LiveNode, now: f64) -> bool {
-    node.load_ts
-        .is_some_and(|ts| now - ts <= LOAD_STALE.as_secs_f64())
+/// Whether `node`'s last `load` is within [`LOAD_STALE`] of `now`; a node with none since the central `started` counts
+/// from that start, so a central that just restarted gives its nodes their time to link again.
+pub fn heard_from(node: &LiveNode, started: f64, now: f64) -> bool {
+    now - node.load_ts.unwrap_or(started) <= LOAD_STALE.as_secs_f64()
 }
 
 /// What one look at the nodes and their sessions calls for.
@@ -112,11 +113,13 @@ pub struct Sweep {
     pub stop_abandoned: Vec<(NodeId, String)>,
 }
 
-/// What `live` (the uplinks) and `placed` (the placements) call for at `now`; `abandoned` lists the sessions failed
-/// while their node slept, with that node. A node whose uplink dropped but whose last `load` is fresh is neither: a
-/// reconnect within [`LOAD_STALE`] parks nothing.
+/// What `live` (the uplinks) and `placed` (the placements) call for at `now`, for a central `started` then; `abandoned`
+/// lists the sessions failed while their node slept, with that node. A node whose uplink dropped but whose last `load`
+/// is fresh is neither: a reconnect within [`LOAD_STALE`] parks nothing; nor is a node not linked yet within
+/// [`LOAD_STALE`] of the central's start.
 pub fn sweep(
     now: f64,
+    started: f64,
     live: &[LiveNode],
     placed: &[PlacedView],
     abandoned: &[(String, NodeId)],
@@ -126,18 +129,18 @@ pub fn sweep(
     let nodes: BTreeSet<&NodeId> = placed.iter().map(|p| &p.node).collect();
     for node in nodes {
         let on = || placed.iter().filter(move |p| &p.node == node);
-        match find(node) {
+        let silent = match find(node) {
             Some(n) if n.online => {
                 if on().any(|p| p.parked.is_some_and(|k| k.reason == ParkReason::Silent)) {
                     out.resume.push(node.clone());
                 }
+                false
             }
-            Some(n) if heard_from(n, now) => {}
-            _ => {
-                if on().any(|p| p.parked.is_none()) {
-                    out.park.push(node.clone());
-                }
-            }
+            Some(n) => !heard_from(n, started, now),
+            None => now - started > LOAD_STALE.as_secs_f64(),
+        };
+        if silent && on().any(|p| p.parked.is_none()) {
+            out.park.push(node.clone());
         }
     }
     for (session, node) in abandoned {
@@ -179,7 +182,9 @@ pub fn wait_on_node(db: &Db, session: &str, node: &str, now: f64) -> Result<Vec<
     Ok(declared)
 }
 
-/// One ticket of [`wait_on_node`]: whether its set gained `node:<node>`.
+/// One ticket of [`wait_on_node`]: whether its set gained `node:<node>`. Nothing when `session` is no longer parked as
+/// its row reads inside this transaction: a choice of fail made since the pass read the placements dropped its waits
+/// (`drop_waits`, after the row went), and must not see one come back.
 fn wait_one_on_node(
     conn: &rusqlite::Connection,
     key: &str,
@@ -188,6 +193,9 @@ fn wait_one_on_node(
     node: &str,
     now: f64,
 ) -> Result<bool, Error> {
+    if !super::placed::store::is_parked(conn, session)? {
+        return Ok(false);
+    }
     conn.execute(
         "DELETE FROM waits WHERE workspace=? AND slug=? AND session<>?",
         rusqlite::params![key, slug, session],
@@ -314,13 +322,21 @@ pub struct Settled {
     pub held: Vec<String>,
 }
 
-/// One look at the nodes: park the sessions of the silent ones, resume those of the nodes back, stop on them what the
-/// user failed meanwhile, keep each parked session's tickets waiting on its node, and hold the `node:<name>` facts of
-/// the nodes back. A failed stop is tried again at the next look.
+/// One look at the nodes: save the frames and events taken, park the sessions of the silent ones, resume those of the
+/// nodes back, stop on them what the user failed meanwhile, keep each parked session's tickets waiting on its node, and
+/// hold the `node:<name>` facts of the nodes back. A failed stop is tried again at the next look. The placements and
+/// the uplinks are read before `db` is locked: their own writes take their locks before the db's.
 pub async fn settle(links: &Links, db: &Mutex<Db>, now: f64) -> Result<Settled, Error> {
     let placed: &PlacedSessions = &links.placed;
+    links.flush();
     unlink_revoked(links, db)?;
-    let look = sweep(now, &links.live(), &placed.all(), &placed.abandoned());
+    let look = sweep(
+        now,
+        links.started(),
+        &links.live(),
+        &placed.all(),
+        &placed.abandoned(),
+    );
     let mut out = Settled::default();
     for node in &look.park {
         out.parked
@@ -354,14 +370,25 @@ pub async fn settle(links: &Links, db: &Mutex<Db>, now: f64) -> Result<Settled, 
             ),
         }
     }
+    let views = placed.all();
+    let online: BTreeSet<String> = links
+        .live()
+        .into_iter()
+        .filter(|n| n.online)
+        .map(|n| n.name)
+        .collect();
+    let parked: BTreeSet<&str> = views
+        .iter()
+        .filter(|p| p.parked.is_some())
+        .map(|p| p.session.as_str())
+        .collect();
     let db = db.lock().unwrap_or_else(PoisonError::into_inner);
-    for view in placed.all().into_iter().filter(|p| p.parked.is_some()) {
+    for view in views.iter().filter(|p| p.parked.is_some()) {
         out.waiting
             .extend(wait_on_node(&db, &view.session, &view.node_name, now)?);
     }
     out.held = hold_node_waits(&db, now, |node, session| {
-        links.node_named(node).is_some_and(|n| n.online)
-            && placed.get(session).is_none_or(|p| p.parked.is_none())
+        online.contains(node) && !parked.contains(session)
     })?;
     Ok(out)
 }

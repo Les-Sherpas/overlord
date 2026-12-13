@@ -97,6 +97,13 @@ pub trait Backend: Send + Sync + fmt::Debug {
             )))
         })
     }
+    /// Forget `session`'s placement on a node: its spawn never reached a child (the home or the `spawn` refused).
+    /// Refused while a child may run there. Nothing to do for a session not placed, and for a backend that knows no
+    /// node.
+    fn unplace<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ()> {
+        let _ = session;
+        Box::pin(async { Ok(()) })
+    }
     /// The node `node` was revoked: cut its uplink now, and park the sessions placed on it for good. Nothing to do for
     /// a backend that knows no node.
     fn unlink(&self, node: &overlord_node_proto::NodeId) {

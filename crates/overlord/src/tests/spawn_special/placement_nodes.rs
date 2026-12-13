@@ -178,7 +178,7 @@ async fn after_overlordd_restarts_a_node_s_session_is_left_on_its_node_and_never
         1,
         "the session's row names its node"
     );
-    // overlordd restarts: its placements, held in memory, are gone; the node runs the session on.
+    // overlordd restarts without the placement (a db that never held it): the node runs the session on.
     node.links.placed.forget(&session);
     let node_calls = node.rpc.lock().unwrap().calls.len();
 

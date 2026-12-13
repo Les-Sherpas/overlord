@@ -5,6 +5,9 @@
     clippy::indexing_slicing
 )]
 
+use std::sync::{Arc, Mutex};
+
+use overlord_db::{Db, testdb};
 use overlord_node_proto::session::SessionStatus;
 use overlord_node_proto::{EventBody, NodeId, SessionEvent};
 use serde_json::{Map, Value, json};
@@ -15,6 +18,16 @@ use crate::rpc::watch::{Queue, WatchFrame};
 
 fn laptop() -> NodeId {
     NodeId("nd_laptop".to_owned())
+}
+
+/// Placements kept on a fresh test db.
+fn fresh() -> PlacedSessions {
+    PlacedSessions::load(Arc::new(Mutex::new(testdb()))).unwrap()
+}
+
+/// A second `PlacedSessions` on `db`: what a restarted central reads back.
+fn reloaded(db: &Arc<Mutex<Db>>) -> PlacedSessions {
+    PlacedSessions::load(Arc::clone(db)).unwrap()
 }
 
 fn status(pid: u32, settled: bool) -> SessionStatus {
@@ -51,7 +64,7 @@ fn agent(n: i64) -> Map<String, Value> {
 
 #[test]
 fn a_status_comes_from_the_events_in_seq_order_and_an_event_1_starts_the_count_again() {
-    let placed = PlacedSessions::default();
+    let placed = fresh();
     placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
     assert_eq!(placed.get("A").unwrap().status, None);
     let take = |seq, pid, settled| {
@@ -82,7 +95,7 @@ fn a_status_comes_from_the_events_in_seq_order_and_an_event_1_starts_the_count_a
 
 #[tokio::test]
 async fn a_watch_gets_a_hello_then_the_agent_s_events_then_a_reset_when_the_child_changes() {
-    let placed = PlacedSessions::default();
+    let placed = fresh();
     assert!(
         placed
             .watch("A")
@@ -166,7 +179,7 @@ async fn a_watch_gets_a_hello_then_the_agent_s_events_then_a_reset_when_the_chil
 
 #[test]
 fn only_the_central_places_a_session_and_a_node_s_event_of_another_is_dropped() {
-    let placed = PlacedSessions::default();
+    let placed = fresh();
     let other = NodeId("nd_box".to_owned());
     // A node names sessions it was never given: nothing is placed.
     for session in ["A", "FizzyMeitner"] {
@@ -243,7 +256,7 @@ fn not_running(seq: u64) -> EventBody {
 
 #[test]
 fn a_retry_spawn_never_replaces_a_placement_whose_spawn_may_be_in_flight() {
-    let placed = PlacedSessions::default();
+    let placed = fresh();
     let other = NodeId("nd_box".to_owned());
     placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
     // The laptop took the spawn (or may have): no status yet.
@@ -266,7 +279,7 @@ fn a_retry_spawn_never_replaces_a_placement_whose_spawn_may_be_in_flight() {
 
 #[test]
 fn a_session_stopping_is_neither_placed_again_until_its_node_reports_it_stopped() {
-    let placed = PlacedSessions::default();
+    let placed = fresh();
     let other = NodeId("nd_box".to_owned());
     placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
     placed.event(
@@ -326,7 +339,7 @@ fn a_session_stopping_is_neither_placed_again_until_its_node_reports_it_stopped(
 
 #[test]
 fn a_revoked_node_s_sessions_are_parked_for_good_and_never_placed_again_until_failed() {
-    let placed = PlacedSessions::default();
+    let placed = fresh();
     let other = NodeId("nd_box".to_owned());
     placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
     placed.place("B", &other, "box", "folders/b").unwrap();
@@ -347,7 +360,7 @@ fn a_revoked_node_s_sessions_are_parked_for_good_and_never_placed_again_until_fa
 
 #[test]
 fn a_session_failed_on_two_sleeping_nodes_in_turn_is_stopped_on_both() {
-    let placed = PlacedSessions::default();
+    let placed = fresh();
     let other = NodeId("nd_box".to_owned());
     placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
     placed.park_node(&laptop(), ParkReason::Silent, 5.0);
@@ -361,4 +374,157 @@ fn a_session_failed_on_two_sleeping_nodes_in_turn_is_stopped_on_both() {
     );
     placed.stopped_abandoned("A", &other);
     assert_eq!(placed.abandoned(), [("A".to_owned(), laptop())]);
+}
+
+/// The central restarts: a new `PlacedSessions` on the same db holds every placement as it stood (home, status, park),
+/// the sessions failed while their node slept, and takes a session's events after the last `seq` saved.
+#[test]
+fn a_restarted_central_reads_back_every_placement_its_park_and_the_sessions_failed_while_asleep() {
+    let db = Arc::new(Mutex::new(testdb()));
+    let other = NodeId("nd_box".to_owned());
+    let desk = NodeId("nd_desk".to_owned());
+    let placed = reloaded(&db);
+    placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
+    placed.home("A", "/w/a", "Ada");
+    placed.event(
+        &laptop(),
+        "laptop",
+        event(
+            1,
+            SessionEvent::Status {
+                status: status(7, true),
+            },
+        ),
+    );
+    placed.event(
+        &laptop(),
+        "laptop",
+        event(
+            2,
+            SessionEvent::Agent {
+                pid: 7,
+                event: agent(1),
+            },
+        ),
+    );
+    placed.place("B", &other, "box", "folders/b").unwrap();
+    placed.park_node(&other, ParkReason::Silent, 5.0);
+    placed.place("C", &desk, "desk", "folders/c").unwrap();
+    placed.park_node(&desk, ParkReason::Silent, 6.0);
+    placed.choose("C", OfflineChoice::Fail).unwrap();
+    placed.flush_events_through();
+    let before = placed.all();
+    drop(placed);
+
+    let again = reloaded(&db);
+    assert_eq!(again.all(), before);
+    let parked = again.get("B").unwrap().parked.unwrap();
+    assert_eq!(
+        (parked.since, parked.reason, parked.choice),
+        (5.0, ParkReason::Silent, OfflineChoice::Wait)
+    );
+    assert_eq!(again.abandoned(), [("C".to_owned(), desk.clone())]);
+    let refused = again.place("C", &desk, "desk", "folders/c").unwrap_err();
+    assert!(refused.message().contains("stopped once"), "{refused:?}");
+    let pid = |p: &PlacedSessions| p.get("A").unwrap().status.unwrap().pid;
+    // The node replays event 2, taken before the restart: dropped. Event 3 is new.
+    for seq in [2, 3] {
+        again.event(
+            &laptop(),
+            "laptop",
+            event(
+                seq,
+                SessionEvent::Status {
+                    status: status(9, true),
+                },
+            ),
+        );
+        assert_eq!(pid(&again), Some(if seq == 2 { 7 } else { 9 }));
+    }
+    // What changes after the restart is kept too.
+    assert_eq!(again.resume_node(&other), ["B"]);
+    again.stopped_abandoned("C", &desk);
+    again.forget("A");
+    let third = reloaded(&db);
+    assert_eq!(third.get("A"), None);
+    assert_eq!(third.get("B").unwrap().parked, None);
+    assert_eq!(third.abandoned(), []);
+}
+
+/// A fail lists the session as abandoned before it lets the placements go: a placement on that node made meanwhile
+/// waits for it, and is refused, instead of slipping in between the two and running the session there twice.
+#[test]
+fn a_session_failed_while_asleep_is_abandoned_before_a_placement_on_its_node_can_slip_in() {
+    let db = Arc::new(Mutex::new(testdb()));
+    let placed = reloaded(&db);
+    placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
+    placed.park_node(&laptop(), ParkReason::Silent, 5.0);
+    let row_gone = || {
+        db.lock()
+            .unwrap()
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM node_placements WHERE session='A'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+            == 0
+    };
+    std::thread::scope(|scope| {
+        // Held by the test: the fail stops on it, its row deleted, before it lists the session in memory.
+        let abandoned = placed.abandoned.lock().unwrap();
+        let failing = scope.spawn(|| placed.choose("A", OfflineChoice::Fail));
+        let mut waited = 0;
+        while !row_gone() {
+            assert!(waited < 5_000, "the fail never wrote its row");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            waited += 1;
+        }
+        assert!(
+            placed.sessions.try_lock().is_err(),
+            "the fail holds the placements until the session is listed as abandoned"
+        );
+        let placing = scope.spawn(|| placed.place("A", &laptop(), "laptop", "folders/a"));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        drop(abandoned);
+        failing.join().unwrap().unwrap();
+        let refused = placing.join().unwrap().unwrap_err();
+        assert!(refused.message().contains("stopped once"), "{refused:?}");
+    });
+    assert_eq!(placed.get("A"), None);
+    assert_eq!(placed.abandoned(), [("A".to_owned(), laptop())]);
+}
+
+/// A spawn that never reached a child (its home or its `spawn` refused) takes its placement back, row included; one
+/// whose child may run on the node keeps it.
+#[test]
+fn a_placement_whose_spawn_never_reached_a_child_is_taken_back_and_one_that_may_run_is_kept() {
+    let db = Arc::new(Mutex::new(testdb()));
+    let placed = reloaded(&db);
+    placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
+    placed.not_started("A");
+    placed.unplace("A").unwrap();
+    assert_eq!(placed.get("A"), None);
+    assert_eq!(reloaded(&db).get("A"), None, "its row went with it");
+    placed.unplace("A").unwrap();
+
+    placed.place("B", &laptop(), "laptop", "folders/b").unwrap();
+    placed.event(
+        &laptop(),
+        "laptop",
+        EventBody {
+            session: "B".to_owned(),
+            seq: 1,
+            event: SessionEvent::Status {
+                status: status(7, true),
+            },
+        },
+    );
+    let refused = placed.unplace("B").unwrap_err();
+    assert!(refused.message().contains("may run"), "{refused:?}");
+    placed.place("C", &laptop(), "laptop", "folders/c").unwrap();
+    placed.park_node(&laptop(), ParkReason::Silent, 5.0);
+    assert!(placed.unplace("C").is_err(), "parked: its child may run");
+    assert!(placed.get("B").is_some() && placed.get("C").is_some());
 }

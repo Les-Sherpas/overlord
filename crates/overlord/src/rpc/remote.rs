@@ -398,6 +398,10 @@ impl Backend for RemoteBackend {
         Box::pin(async move { self.place_now(session, node, replica) })
     }
 
+    fn unplace<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.links.placed.unplace(session) })
+    }
+
     fn unlink(&self, node: &NodeId) {
         self.links.unlink(node);
     }
@@ -612,6 +616,10 @@ impl Backend for Routed {
             }
             self.remote.place_now(session, node, replica)
         })
+    }
+
+    fn unplace<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ()> {
+        self.remote.unplace(session)
     }
 
     fn unlink(&self, node: &NodeId) {

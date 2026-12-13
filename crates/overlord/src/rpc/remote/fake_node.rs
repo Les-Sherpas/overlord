@@ -204,7 +204,7 @@ pub async fn link_fake_node_with(
     };
     let identity = NodeIdentity::new("http://central.test", node, &pkcs8).unwrap();
     let clock = FakeClock::new(1_000.0);
-    let links = Links::new(Arc::new(clock.clone()));
+    let links = Links::on_testdb(Arc::new(clock.clone()));
     let uplink = Uplink::connect(
         UplinkConfig::new("ws://central.test/node/v1/uplink"),
         Arc::new(identity),

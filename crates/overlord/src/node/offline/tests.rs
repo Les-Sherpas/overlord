@@ -69,6 +69,19 @@ fn ticket(db: &Db, slug: &str, session: &str) {
         .unwrap();
 }
 
+/// `session` placed on a node and parked as silent, as its row reads.
+fn parked_row(db: &Db, session: &str) {
+    db.conn()
+        .execute(
+            "INSERT INTO node_placements
+               (session, node, node_name, replica, label, events_through,
+                parked_since, parked_reason, parked_choice, parked_events_through)
+             VALUES (?, 'nd_laptop', ?, 'folders/s', '', 0, 1, 'silent', 'wait', 0)",
+            rusqlite::params![session, LAPTOP],
+        )
+        .unwrap();
+}
+
 /// `(kind, target, held)` of `slug`'s waits.
 fn waits(db: &Mutex<Db>, slug: &str) -> Vec<(String, String, bool)> {
     waits_of(&db.lock().unwrap(), KEY, slug)
@@ -111,11 +124,22 @@ impl Central {
         let db = testdb();
         let identity = enrolled(&db);
         let clock = FakeClock::new(1_000.0);
+        let db = Arc::new(Mutex::new(db));
         Central {
-            links: Links::new(Arc::new(clock.clone())),
-            db: Arc::new(Mutex::new(db)),
+            links: Links::new(Arc::new(clock.clone()), Arc::clone(&db)).unwrap(),
+            db,
             clock,
             identity,
+        }
+    }
+
+    /// The central restarts: new uplinks on the same db, and the same clock and node.
+    fn restarted(self) -> Central {
+        Central {
+            links: Links::new(Arc::new(self.clock.clone()), Arc::clone(&self.db)).unwrap(),
+            db: self.db,
+            clock: self.clock,
+            identity: self.identity,
         }
     }
 
@@ -246,6 +270,7 @@ fn a_node_is_silent_past_three_missed_loads_and_back_once_linked_with_a_fresh_on
     let now = 1_000.0;
     let stale = now - LOAD_STALE.as_secs_f64() - 1.0;
     let fresh = now - 1.0;
+    let long_ago = 0.0;
     let nodes = [
         live("up", true, Some(fresh)),
         // Its uplink dropped a moment ago: a reconnect within LOAD_STALE parks nothing.
@@ -263,22 +288,33 @@ fn a_node_is_silent_past_three_missed_loads_and_back_once_linked_with_a_fresh_on
         // Parked already: nothing more to park; revoked: never resumed, linked or not.
         placed("F", "stale", Some(ParkReason::Silent)),
         placed("G", "gone", Some(ParkReason::Revoked)),
+        // Its node never linked since the central started.
+        placed("J", "unseen", None),
     ];
     let abandoned = [
         ("H".to_owned(), NodeId("back".to_owned())),
         ("I".to_owned(), NodeId("stale".to_owned())),
     ];
     assert_eq!(
-        sweep(now, &nodes, &sessions, &abandoned),
+        sweep(now, long_ago, &nodes, &sessions, &abandoned),
         Sweep {
-            park: ids(&["quiet", "stale"]),
+            park: ids(&["quiet", "stale", "unseen"]),
             resume: ids(&["back"]),
             stop_abandoned: vec![(NodeId("back".to_owned()), "H".to_owned())],
         }
     );
     // A node whose sessions are all parked as silent is not parked again.
     let parked_only = [placed("F", "stale", Some(ParkReason::Silent))];
-    assert_eq!(sweep(now, &nodes, &parked_only, &[]), Sweep::default());
+    assert_eq!(
+        sweep(now, long_ago, &nodes, &parked_only, &[]),
+        Sweep::default()
+    );
+    // A central that just started gives the nodes it has not heard from their time to link; a load older than its
+    // start still counts.
+    assert_eq!(
+        sweep(now, now - 1.0, &nodes, &sessions, &abandoned).park,
+        ids(&["stale"])
+    );
 }
 
 #[tokio::test]
@@ -486,6 +522,7 @@ fn the_node_fact_joins_an_open_wait_set_and_replaces_a_released_one_once_told() 
     ticket(&db, "done", "S");
     ticket(&db, "untold", "S");
     ticket(&db, "closed", "S");
+    parked_row(&db, "S");
     db.conn()
         .execute("UPDATE subjects SET closed_ts=2 WHERE slug='closed'", [])
         .unwrap();
@@ -684,6 +721,113 @@ async fn a_node_revoked_while_away_has_its_sessions_parked_for_good_at_the_next_
         .choose("S", OfflineChoice::Wait)
         .unwrap_err();
     assert!(refused.message().contains("never resumes"), "{refused:?}");
+}
+
+/// The central restarts while its node sleeps: the new uplinks on the same db still hold the node's session placed and
+/// parked, with the `seq` of its last event, and park nothing more at their start; once the node links again, the first
+/// ack names the last frame taken before the restart, a replayed event is dropped, the next one taken, and the session
+/// resumes.
+#[tokio::test]
+async fn a_restarted_central_still_holds_its_node_s_session_parked_and_takes_its_events_after_the_last_seq()
+ {
+    let central = Central::new();
+    ticket(&central.db.lock().unwrap(), "t", "S");
+    let (mut node, _) = central.connect(&central.identity).await;
+    node.online(1).await;
+    central
+        .links
+        .placed
+        .place("S", central.identity.node(), LAPTOP, "folders/S")
+        .unwrap();
+    node.take(3, event(1, true)).await;
+    node.take(4, event(2, true)).await;
+    drop(node);
+    settle_tasks().await;
+    central.clock.advance(LOAD_STALE + Duration::from_secs(1));
+    let out = central.settle().await;
+    assert_eq!(
+        (out.parked, out.waiting),
+        (vec!["S".to_owned()], vec!["t".to_owned()])
+    );
+
+    let central = central.restarted();
+    let view = central.links.placed.get("S").unwrap();
+    let parked = view.parked.unwrap();
+    assert_eq!(
+        (parked.reason, parked.choice, parked.events_through),
+        (ParkReason::Silent, OfflineChoice::Wait, 2)
+    );
+    assert_eq!(view.status.unwrap().pid, Some(4242));
+    assert_eq!(view.node, *central.identity.node());
+    assert_eq!(central.settle().await, super::Settled::default());
+    assert_eq!(waits(&central.db, "t"), [node_wait(false)]);
+
+    let (mut node, through) = central.connect(&central.identity).await;
+    assert_eq!(
+        through, 4,
+        "the first ack names the last frame taken before the restart"
+    );
+    node.take(5, Body::Hello(hello_body())).await;
+    let running = |central: &Central| {
+        central
+            .links
+            .placed
+            .get("S")
+            .unwrap()
+            .status
+            .unwrap()
+            .running
+    };
+    node.take(6, event(2, false)).await;
+    assert!(
+        running(&central),
+        "event 2 was taken before the restart: dropped"
+    );
+    node.take(7, event(3, false)).await;
+    assert!(!running(&central), "event 3 is new: taken");
+    node.take(8, load()).await;
+    let out = central.settle().await;
+    assert_eq!(
+        (out.resumed, out.held),
+        (vec!["S".to_owned()], vec!["t".to_owned()])
+    );
+    assert_eq!(central.links.placed.get("S").unwrap().parked, None);
+}
+
+/// The user fails a parked session after a nodes pass read the placements and before it wrote the waits: the pass
+/// reads the session's row again inside its write and gives the ticket no wait back.
+#[tokio::test]
+async fn a_fail_made_while_the_nodes_pass_runs_never_gets_its_wait_back() {
+    let central = Central::new();
+    ticket(&central.db.lock().unwrap(), "t", "S");
+    let (mut node, _) = central.connect(&central.identity).await;
+    node.online(1).await;
+    central
+        .links
+        .placed
+        .place("S", central.identity.node(), LAPTOP, "folders/S")
+        .unwrap();
+    drop(node);
+    settle_tasks().await;
+    central.clock.advance(LOAD_STALE + Duration::from_secs(1));
+    assert_eq!(central.settle().await.waiting, ["t"]);
+
+    let read_by_the_pass = central.links.placed.all();
+    central
+        .links
+        .placed
+        .choose("S", OfflineChoice::Fail)
+        .unwrap();
+    let db = central.db.lock().unwrap();
+    assert_eq!(drop_waits(&db, "S", LAPTOP, central.now()).unwrap(), 1);
+    for view in read_by_the_pass.iter().filter(|p| p.parked.is_some()) {
+        assert_eq!(
+            wait_on_node(&db, &view.session, &view.node_name, central.now()).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+    drop(db);
+    assert_eq!(waits(&central.db, "t"), []);
 }
 
 fn hello_body() -> HelloBody {

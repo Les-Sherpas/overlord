@@ -86,7 +86,7 @@ fn central() -> (Central, NodeIdentity) {
     let identity = enrolled(&db);
     let clock = FakeClock::new(1_000.0);
     let central = Central {
-        links: Links::new(Arc::new(clock.clone())),
+        links: Links::on_testdb(Arc::new(clock.clone())),
         db: Arc::new(Mutex::new(db)),
         clock,
     };
