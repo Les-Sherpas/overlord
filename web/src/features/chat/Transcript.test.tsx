@@ -41,6 +41,7 @@ function Landing() {
       resend={() => undefined}
       sends={0}
       sent={[]}
+      session={SESSION}
       state={initial(ENTRIES)}
     />
   );
