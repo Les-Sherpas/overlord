@@ -6,8 +6,9 @@ import { useState } from "react";
 
 /**
  * A machine change a session on a node asks for, as its chat shows it (docs/design/distributed-overlord, README 9.1):
- * the exact command, why, and the digests an approval binds; Approve and Deny while it waits; then what came of it.
- * overlordd decides and the node checks the digest (`crates/overlord/src/node/approval.rs`); this file only words it.
+ * the exact command, why, and the command's digest an approval binds; Approve and Deny while it waits; then what came
+ * of it. A script digest is the session's own claim, which nothing checks: the card says so. overlordd decides and the
+ * node checks the command's digest (`crates/overlord/src/node/approval.rs`); this file only words it.
  */
 
 /** How long a decided card stays in its chat, so the owner sees what came of it. */
@@ -29,6 +30,7 @@ export type ApprovalCardView = {
   readonly title: string;
   readonly command: string;
   readonly commandDigest: Digest;
+  /** The session's claim of the script's digest: nothing checks it, only the command's digest is bound. */
   readonly scriptDigest: Digest | null;
   readonly why: string;
   readonly state: NodeApprovalState;
@@ -62,11 +64,11 @@ function outcome(state: NodeApprovalState, node: string): string | null {
     case "approving":
       return `Sending the approval to ${node}.`;
     case "approved":
-      return `Sent to ${node}. It runs this exact command, and only if its digest still matches.`;
+      return `Sent to ${node}. It runs this exact command, and only if the command's digest still matches.`;
     case "denied":
       return "Denied. It will not run.";
     case "refused":
-      return `${node} refused it: the command it was asked to run was not the one approved. Nothing ran.`;
+      return `${node} refused it: the request was not waiting there (it ran, the node restarted) or the command was not the one approved. It did not run on this answer.`;
   }
 }
 
@@ -79,7 +81,7 @@ export function cardView(approval: NodeApproval): ApprovalCardView {
     key: `${approval.node}/${approval.request}`,
     node: approval.node,
     nodeName: approval.node_name,
-    note: `Runs on ${approval.node_name} without a terminal. Overlord never asks for a password or carries one.`,
+    note: `Runs on ${approval.node_name} with no input from here. Overlord never asks for a password or carries one.`,
     open,
     outcome: outcome(approval.state, approval.node_name),
     request: approval.request,

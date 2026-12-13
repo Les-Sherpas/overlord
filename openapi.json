@@ -6647,7 +6647,7 @@
             }
           },
           "409": {
-            "description": "The request is decided already, the digest is not its command's, or its session is no longer on the node",
+            "description": "Not the user's passkey session (the bearer, a client token), the request is decided already, the digest is not its command's, or its session is no longer on the node",
             "content": {
               "application/json": {
                 "schema": {

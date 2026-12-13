@@ -48,9 +48,9 @@ describe("an approval card", () => {
   it("says what came of a decision and offers no answer once decided", () => {
     for (const [state, word, says] of [
       ["approving", "Sending", "Sending the approval to laptop-demo"],
-      ["approved", "Approved", "only if its digest still matches"],
+      ["approved", "Approved", "only if the command's digest still matches"],
       ["denied", "Denied", "It will not run"],
-      ["refused", "Refused by the node", "Nothing ran"],
+      ["refused", "Refused by the node", "It did not run on this answer"],
     ] as const) {
       const card = cardView(approval({ state }));
       expect(card.open).toBe(false);

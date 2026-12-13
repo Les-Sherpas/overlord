@@ -68,7 +68,12 @@ describe("NodeApprovalCardView", () => {
   it("offers no answer once decided and says what came of it", () => {
     draw({ decided: "2026-12-13T09:00:00Z", state: "refused" });
     expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.getByRole("status").textContent).toContain("Nothing ran");
+    expect(screen.getByRole("status").textContent).toContain("It did not run on this answer");
+  });
+
+  it("marks a script digest as the session's claim, not a checked one", () => {
+    draw({ script_sha256: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90" });
+    expect(screen.getByText("Script SHA-256 (stated, not checked)")).toBeDefined();
   });
 
   it("says on the card why an answer did not land", () => {

@@ -47,9 +47,9 @@ function DigestLine({ label, digest }: { readonly label: string; readonly digest
 }
 
 /**
- * One machine change a session on a node asks for, in its chat: the exact command, why, the digests an approval binds,
- * and Approve or Deny while it waits; once decided, what came of it. No field asks for anything: a password is never
- * typed here.
+ * One machine change a session on a node asks for, in its chat: the exact command, why, the command's digest an
+ * approval binds, and Approve or Deny while it waits; once decided, what came of it. No field asks for anything: a
+ * password is never typed here.
  */
 export const NodeApprovalCardView = memo(function NodeApprovalCardView({
   card,
@@ -104,7 +104,7 @@ export const NodeApprovalCardView = memo(function NodeApprovalCardView({
       <dl className="flex flex-col gap-1 text-(length:--chat-meta) text-muted-foreground">
         <DigestLine digest={card.commandDigest} label="Command SHA-256" />
         {card.scriptDigest === null ? null : (
-          <DigestLine digest={card.scriptDigest} label="Script SHA-256" />
+          <DigestLine digest={card.scriptDigest} label="Script SHA-256 (stated, not checked)" />
         )}
       </dl>
       <p className="flex items-start gap-2 text-(length:--chat-meta) text-muted-foreground">

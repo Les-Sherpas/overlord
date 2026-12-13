@@ -16,8 +16,10 @@
 //!    is single use, a denied request is forgotten: neither ever runs. The command runs in the session's directory
 //!    with no stdin and its output and exit code go back to the session as a notice ([`NodeApprovals::execute`]).
 //!
-//! No secret travels: the run has no terminal, so a `sudo` that wants a password fails on the node rather than ask for
-//! one, and no frame has a field that could carry one (`overlord_node_proto`'s schema test).
+//! No secret travels: no frame has a field that could carry one (`overlord_node_proto`'s schema test), and the run has
+//! no stdin. A node daemon run as a service has no controlling terminal either, so a `sudo` that wants a password fails
+//! on the node; one started from a terminal's foreground may see `sudo` prompt on that terminal, on the node itself.
+//! A request's script digest is the session's claim, shown as such: only the command's digest is bound.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -40,12 +42,35 @@ use crate::rpc::backend::Backend;
 pub const RUN_FOR: Duration = Duration::from_secs(3600);
 /// How much of each of a run's streams the session's notice carries: the end, where an installer says how it went.
 pub const OUTPUT_TAIL_BYTES: usize = 4000;
-/// Requests a node holds unanswered at once: past it, a session's next request is refused.
+/// Requests a node holds unanswered at once, and open cards the central keeps for one node: past it, the next request
+/// is refused, so one node never crowds out another's.
 pub const NODE_REQUESTS_MAX: usize = 64;
 /// Cards the central keeps: past it, the oldest settled one goes; a new request is refused while every card is open.
 pub const CARDS_MAX: usize = 256;
 /// The longest command a request carries.
 pub const COMMAND_MAX_BYTES: usize = 64 * 1024;
+
+/// Why `command` cannot be shown to the user as it runs, or `None`: blank, past [`COMMAND_MAX_BYTES`], or holding a
+/// control character (a tab and a newline aside) or a bidirectional formatting one, which would let the card show
+/// another command than the bytes the shell reads.
+pub fn command_problem(command: &str) -> Option<String> {
+    if command.trim().is_empty() || command.len() > COMMAND_MAX_BYTES {
+        return Some(format!(
+            "a command of {} bytes: one is 1 to {COMMAND_MAX_BYTES} bytes and not blank",
+            command.len()
+        ));
+    }
+    let hidden = command.chars().find(|c| {
+        (c.is_control() && !matches!(c, '\t' | '\n'))
+            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    });
+    hidden.map(|c| {
+        format!(
+            "the command holds U+{:04X}, a control or bidirectional character the card cannot show as the shell reads it",
+            u32::from(c)
+        )
+    })
+}
 
 /// The digest an approval binds: SHA-256 of the command line's bytes.
 pub fn command_sha256(command: &str) -> Sha256 {
@@ -58,7 +83,8 @@ pub struct Approval {
     pub node: NodeId,
     /// The exact command line.
     pub command: String,
-    /// The digest of the script the command fetches and runs, when it does.
+    /// The digest of the script the command fetches and runs, as the session states it: nothing checks it, only the
+    /// command's own digest is bound.
     pub script_sha256: Option<Sha256>,
     /// Why, in the session's words.
     pub why: String,
@@ -75,7 +101,7 @@ pub enum CardState {
     Approved,
     /// The user denied it; it never runs.
     Denied,
-    /// The node refused the approval or the run with `approval_mismatch`: nothing ran.
+    /// The node refused the approval or the run with `approval_mismatch`: it did not run on that answer.
     Refused,
 }
 
@@ -95,6 +121,8 @@ pub struct ApprovalCard {
     pub state: CardState,
     /// When the user decided (epoch seconds).
     pub decided_ts: Option<f64>,
+    /// A `run` of it was sent: the node may have run it, even when the send did not come back taken.
+    pub run_sent: bool,
 }
 
 /// The user's answer to a card.
@@ -150,7 +178,8 @@ impl Approvals {
     }
 
     /// `node`'s `approval` frame, for a session the central placed on it: a pending card. The same request again is
-    /// taken once; under a known request id with another command, or past [`CARDS_MAX`] open cards, it is refused.
+    /// taken once; under a known request id with another command, with a command [`command_problem`] refuses, past
+    /// [`NODE_REQUESTS_MAX`] open cards of that node or [`CARDS_MAX`] open cards in all, it is refused.
     pub fn requested(
         &self,
         node: &NodeId,
@@ -165,6 +194,24 @@ impl Approvals {
             }
             return Err(format!(
                 "request {} came again with another command: the card keeps the one the user sees",
+                body.request
+            ));
+        }
+        if let Some(problem) = command_problem(&body.command) {
+            return Err(problem);
+        }
+        let open =
+            |card: &&ApprovalCard| matches!(card.state, CardState::Pending | CardState::Approving);
+        if state
+            .cards
+            .iter()
+            .filter(open)
+            .filter(|card| card.approval.node == *node)
+            .count()
+            >= NODE_REQUESTS_MAX
+        {
+            return Err(format!(
+                "{NODE_REQUESTS_MAX} requests of this node wait for the user already: request {} dropped",
                 body.request
             ));
         }
@@ -205,11 +252,12 @@ impl Approvals {
             requested_ts: now,
             state: CardState::Pending,
             decided_ts: None,
+            run_sent: false,
         });
         Ok(())
     }
 
-    /// The pending card of `request` on `node`, moved to `to`.
+    /// The pending card of `request` on `node`, moved to `to` once `check` passes.
     fn settle_pending(
         &self,
         node: &NodeId,
@@ -234,20 +282,40 @@ impl Approvals {
         Ok(card.clone())
     }
 
-    fn set_state(&self, node: &NodeId, request: &str, to: CardState, decided_ts: Option<f64>) {
-        if let Some(card) = self.state().card_mut(node, request) {
-            card.state = to;
-            card.decided_ts = decided_ts;
+    /// Move the card of `request` on `node` to `to` when it stands at `from`: whether it did. A card the node refused
+    /// meanwhile stays refused.
+    fn advance(
+        &self,
+        node: &NodeId,
+        request: &str,
+        from: CardState,
+        to: CardState,
+        decided_ts: Option<f64>,
+    ) -> bool {
+        let mut state = self.state();
+        match state.card_mut(node, request) {
+            Some(card) if card.state == from => {
+                card.state = to;
+                card.decided_ts = decided_ts;
+                true
+            }
+            _ => false,
         }
     }
 
-    fn sent(&self, node: &NodeId, request: &str, frame: &FrameId) {
-        self.state()
+    /// The central's frame `frame` serves `request` of `node`; `run`: it is the request's `run`.
+    fn sent(&self, node: &NodeId, request: &str, frame: &FrameId, run: bool) {
+        let mut state = self.state();
+        state
             .frames
             .insert(frame.clone(), (node.clone(), request.to_owned()));
+        if run && let Some(card) = state.card_mut(node, request) {
+            card.run_sent = true;
+        }
     }
 
-    /// `node` refused the central's frame `of` with `approval_mismatch`: the card it served ran nothing.
+    /// `node` refused the central's frame `of` with `approval_mismatch`: the card it served did not run on that answer.
+    /// It holds whatever `decide` does after; a denied card stays denied.
     pub fn refused(&self, node: &NodeId, of: &FrameId) {
         let mut state = self.state();
         let Some((owner, request)) = state.frames.get(of).cloned() else {
@@ -256,7 +324,9 @@ impl Approvals {
         if owner != *node {
             return;
         }
-        if let Some(card) = state.card_mut(&owner, &request) {
+        if let Some(card) = state.card_mut(&owner, &request)
+            && card.state != CardState::Denied
+        {
             card.state = CardState::Refused;
         }
     }
@@ -284,9 +354,10 @@ pub fn card_state_word(state: CardState) -> &'static str {
 ///
 /// An approval must name the digest of the card's command (the one the user saw), and its session must still be placed
 /// on the node: it sends `approve`, then `op` `run` in the session's replica, and the card is approved once the node
-/// took both. A send that fails leaves the card pending, to be decided again; `approve` again is harmless on the node.
+/// took both, unless the node refused one meanwhile (the card then stays refused). A send that fails leaves the card
+/// pending, to be approved again; `approve` again is harmless on the node and a request runs at most once there.
 /// A denial settles the card at once and tells the node: whether or not the node hears it, the central never sends
-/// that request's run.
+/// that request's run. A card whose run was sent is not denied: the node may have run it.
 pub async fn decide(
     links: &Links,
     node: &NodeId,
@@ -297,8 +368,16 @@ pub async fn decide(
     let approvals = &links.approvals;
     let command_sha256 = match decision {
         Decision::Deny => {
-            let card =
-                approvals.settle_pending(node, request, CardState::Denied, now, |_| Ok(()))?;
+            let card = approvals.settle_pending(node, request, CardState::Denied, now, |card| {
+                if card.run_sent {
+                    Err(Error::refused(format!(
+                        "request {request}'s run was sent to node {} and may have run: approve it again to resend it (it runs at most once)",
+                        card.node_name
+                    )))
+                } else {
+                    Ok(())
+                }
+            })?;
             let deny = Body::Deny(DenyBody {
                 request: request.to_owned(),
             });
@@ -324,7 +403,15 @@ pub async fn decide(
             )))
         }
     })?;
-    let pending = || approvals.set_state(node, request, CardState::Pending, None);
+    let pending = || {
+        approvals.advance(
+            node,
+            request,
+            CardState::Approving,
+            CardState::Pending,
+            None,
+        )
+    };
     let Some(placed) = links
         .placed
         .get(&card.session)
@@ -349,16 +436,24 @@ pub async fn decide(
             command: card.approval.command.clone(),
         },
     });
-    for body in [approve, run] {
+    for (body, is_run) in [(approve, false), (run, true)] {
         let sent = links
-            .call_recorded(node, body, |frame| approvals.sent(node, request, frame))
+            .call_recorded(node, body, |frame| {
+                approvals.sent(node, request, frame, is_run);
+            })
             .await;
         if let Err(e) = sent {
             pending();
             return Err(e);
         }
     }
-    approvals.set_state(node, request, CardState::Approved, Some(now));
+    approvals.advance(
+        node,
+        request,
+        CardState::Approving,
+        CardState::Approved,
+        Some(now),
+    );
     approvals
         .get(node, request)
         .ok_or_else(|| Error::NotFound(format!("request {request} of node {} went", node.0)))
@@ -425,11 +520,8 @@ impl NodeApprovals {
         script_sha256: Option<Sha256>,
         why: &str,
     ) -> Result<String, Error> {
-        if command.trim().is_empty() || command.len() > COMMAND_MAX_BYTES {
-            return Err(Error::refused(format!(
-                "a command of {} bytes: one is 1 to {COMMAND_MAX_BYTES} bytes and not blank",
-                command.len()
-            )));
+        if let Some(problem) = command_problem(command) {
+            return Err(Error::refused(problem));
         }
         let cwd = self
             .backend
@@ -530,7 +622,7 @@ impl NodeApprovals {
             return;
         };
         let text = format!(
-            "Approval {}: the user denied `{}`. It did not run and will not.",
+            "Approval {}: the user denied this command. It did not run and will not.\n{}",
             deny.request, request.command
         );
         if let Err(e) = self.backend.notify(&request.session, &text).await {
@@ -590,8 +682,8 @@ impl NodeApprovals {
             format!("exited {}", ran.code)
         };
         let mut text = format!(
-            "Approval {}: the user approved `{}`; it ran on this node in {} and {ended}.",
-            run.request, run.command, run.cwd
+            "Approval {}: the user approved this command; it ran on this node in {} and {ended}.\n{}",
+            run.request, run.cwd, run.command
         );
         for (name, stream) in [("stdout", &ran.out), ("stderr", &ran.err)] {
             if !stream.trim().is_empty() {
