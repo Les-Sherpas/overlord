@@ -20,7 +20,8 @@ use super::{
     READY_TIMEOUT, Supervisor, exited_mid_turn, lock, str_of,
 };
 use crate::omp::OmpLaunch;
-use crate::rpc::frames::FRAME_MAX;
+use crate::rpc::frames::{FRAME_MAX, FrameDecoder, Protocol};
+use crate::rpc::protocol::{ReadyProtocol, negotiate_protocol, negotiated_v2};
 use overlord_node_proto::session::Ask;
 use overlord_node_proto::session::SpawnSpec;
 
@@ -333,6 +334,9 @@ impl Supervisor {
         entry.ready = false;
         entry.failing = None;
         entry.calls.clear();
+        // A new child starts on v1 and offers nothing until its own `ready` frame says otherwise.
+        entry.offered = None;
+        entry.protocol = Protocol::V1;
         entry.ready_waiter = Some(ready_tx);
         entry.last_stderr = Arc::clone(&stderr_ring);
         let entry_id = entry.id;
@@ -401,10 +405,23 @@ impl Supervisor {
         let name = session.to_owned();
         let reader = tokio::spawn(async move {
             let mut lines = LineReader::new(stdout, FRAME_MAX);
+            // One decoder per child: protocol v2's chunked logical frames are reassembled here, and a violation ends
+            // this stream (see [`Supervisor::stop_broken_stream`]).
+            let mut decoder = FrameDecoder::default();
             loop {
                 match lines.next_line().await {
                     Ok(Some(line)) if line.is_empty() => {}
-                    Ok(Some(line)) => sup.on_line(&name, entry_id, child_id, pid, &line),
+                    Ok(Some(line)) => {
+                        let protocol = sup.protocol_of(&name, entry_id);
+                        match decoder.push(&line, protocol) {
+                            Ok(Some(frame)) => sup.on_frame(&name, entry_id, child_id, pid, frame),
+                            Ok(None) => {}
+                            Err(e) => {
+                                sup.stop_broken_stream(&name, entry_id, child_id, pid, &e);
+                                break;
+                            }
+                        }
+                    }
                     Ok(None) => break,
                     Err(e) => {
                         sup.log(&format!("rpc: {name} stdout: {e}"));
@@ -528,6 +545,7 @@ impl Supervisor {
                 )));
             }
         }
+        self.negotiate(session, entry_id).await;
         let filter = json!({ "type": "set_event_filter", "events": QUIET_EVENTS });
         if let Err(e) = self
             .request(session, Some(entry_id), filter, COMMAND_TIMEOUT)
@@ -583,6 +601,82 @@ impl Supervisor {
         let session = session.to_owned();
         super::spawn(async move { sup.log_extensions(&session, entry_id).await });
         Ok(())
+    }
+
+    /// Ask the child for protocol v2 when its `ready` frame offers it on this host's own terms, and record what was
+    /// agreed; never fails a start. A child that offers nothing beyond v1, refuses the version, or answers something
+    /// else keeps v1 behaviour exactly: its frames are read one line at a time, as before.
+    async fn negotiate(&self, session: &str, entry_id: u64) {
+        let offered = lock(&self.0.state)
+            .entries
+            .get(session)
+            .filter(|e| e.id == entry_id)
+            .and_then(|e| e.offered.clone());
+        if !offered.is_some_and(|offered| offered.offers_v2()) {
+            return;
+        }
+        // Recorded before the command is written, as omp's client does: the child flips its encoder right after it
+        // writes the success line, so a chunk of the next answer may already be on the wire when this task wakes on
+        // that answer.
+        self.set_protocol(session, entry_id, Protocol::V2);
+        let answer = self
+            .request(
+                session,
+                Some(entry_id),
+                negotiate_protocol(),
+                COMMAND_TIMEOUT,
+            )
+            .await;
+        if answer.as_ref().is_ok_and(negotiated_v2) {
+            self.log(&format!("rpc: {session} protocol v2"));
+            return;
+        }
+        let why = match &answer {
+            Ok(data) => format!("it answered {data}"),
+            Err(e) => e.message().to_owned(),
+        };
+        self.set_protocol(session, entry_id, Protocol::V1);
+        self.log(&format!(
+            "rpc: {session} offered protocol v2 but the negotiation failed ({why}); staying on v1"
+        ));
+    }
+
+    /// The protocol agreed with the child of `entry_id`, for a later frame to be read on.
+    fn set_protocol(&self, session: &str, entry_id: u64, protocol: Protocol) {
+        let mut state = lock(&self.0.state);
+        if let Some(entry) = state
+            .entries
+            .get_mut(session)
+            .filter(|e| e.id == entry_id && e.child.is_some())
+        {
+            entry.protocol = protocol;
+        }
+    }
+
+    /// The protocol agreed with the child of `entry_id`: v1 when there is no such child (a line of a child a relaunch
+    /// replaced).
+    fn protocol_of(&self, session: &str, entry_id: u64) -> Protocol {
+        lock(&self.0.state)
+            .entries
+            .get(session)
+            .filter(|e| e.id == entry_id)
+            .map_or(Protocol::V1, |e| e.protocol)
+    }
+
+    /// A frame of the child `child_id` could not be read: log why and stop that child. A chunked stream that broke
+    /// (a sequence interrupted, a mismatch, a frame past the reassembly ceiling) cannot be resynchronized, so reading
+    /// on would hand the next command a frame from the middle of the last one; the entry is left to its restart path.
+    fn stop_broken_stream(&self, session: &str, entry_id: u64, child_id: u64, pid: u32, e: &Error) {
+        self.log(&format!(
+            "rpc: {session} protocol violation ({e}); stopping the child"
+        ));
+        let current = lock(&self.0.state)
+            .entries
+            .get(session)
+            .is_some_and(|entry| entry.id == entry_id && entry.pid == Some(pid));
+        if current {
+            self.signal_child(session, child_id, Signal::TERM);
+        }
     }
 
     /// Log which Overlord extensions an omp child runs, from the status commands they register; never fails.
@@ -663,12 +757,16 @@ impl Supervisor {
         }
     }
 
-    /// One stdout line of the child `child_id` (pid `pid`), which a relaunch may already have replaced.
-    fn on_line(&self, session: &str, entry_id: u64, child_id: u64, pid: u32, line: &str) {
-        // Not a frame: stderr leaks and half-written lines are not ours to report.
-        let Ok(Value::Object(frame)) = serde_json::from_str::<Value>(line) else {
-            return;
-        };
+    /// One logical frame of the child `child_id` (pid `pid`), which a relaunch may already have replaced: one line
+    /// under v1, the frame [`FrameDecoder`] reassembled from its chunks under v2.
+    fn on_frame(
+        &self,
+        session: &str,
+        entry_id: u64,
+        child_id: u64,
+        pid: u32,
+        frame: Map<String, Value>,
+    ) {
         let Some(kind) = frame.get("type").and_then(Value::as_str).map(str::to_owned) else {
             return;
         };
@@ -698,6 +796,7 @@ impl Supervisor {
                 "ready" => {
                     entry.composer_predictions =
                         frame.get("supportsComposerPredictions") == Some(&Value::Bool(true));
+                    entry.offered = Some(ReadyProtocol::of(&frame));
                     if let Some(waiter) = entry.ready_waiter.take() {
                         let _ = waiter.send(Ok(()));
                     }
@@ -913,6 +1012,8 @@ impl Supervisor {
         entry.ready = false;
         entry.pid = None;
         entry.calls.clear();
+        entry.offered = None;
+        entry.protocol = Protocol::V1;
         self.reset_watchers(entry, session, &format!("the session's agent exited {how}"));
         entry.forms.clear();
         let stderr: Vec<String> = lock(&entry.last_stderr).iter().cloned().collect();

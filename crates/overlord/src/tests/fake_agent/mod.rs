@@ -17,6 +17,12 @@
 //!   `FAKE_AGENT_IGNORE_SIGNALS=term|all`: SIGTERM, or every ending signal, leaves it running.
 //!   `FAKE_AGENT_COMPOSER_PREDICTIONS=1`: the `ready` frame says `supportsComposerPredictions`, as a fork build's does.
 //!   `FAKE_AGENT_COMPACTING=1` and `FAKE_AGENT_CONTEXT=<json>`: what `get_state` reports of compaction and context usage.
+//! - Protocol v2 (see [`MAX_REASSEMBLED_BYTES`]): `FAKE_AGENT_V2=1`: the `ready` frame offers both versions and both
+//!   frame caps, `negotiate_protocol` is agreed, and a `response` over [`MAX_FRAME_BYTES`] goes out as `rpc_chunk`
+//!   lines. Without it the agent offers v1 alone, as every omp before this one did.
+//!   `FAKE_AGENT_V2_REFUSE=1`: it still offers v2 but refuses the negotiation (the answer a child that does not speak
+//!   the version would give). `FAKE_AGENT_ENTRIES_BYTES=<n>`: the `get_entries` answer carries an entry of `n` bytes,
+//!   for an answer that overruns a line.
 //! - A script ([`FakeProcesses::play`]) plays its turns on start or on each prompt; [`FakeProcesses::emit`],
 //!   [`FakeProcesses::emit_raw`] and [`FakeProcesses::emit_stderr`] write what the agent never would.
 //!
@@ -37,6 +43,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use base64::Engine as _;
 use overlord_core::Env;
 use overlord_core::json::js_string;
 use rustix::process::Signal;
@@ -49,6 +56,11 @@ use script::{On, Script, now_ms, update};
 
 /// The agent's cap on one response frame: past it, it answers its transport-limit error instead.
 const MAX_FRAME_BYTES: usize = 1024 * 1024;
+/// The largest logical frame the agent reassembles and sends under protocol v2 (omp's `MAX_RPC_REASSEMBLED_BYTES`):
+/// past it, even v2 answers the transport-limit error instead of chunking.
+const MAX_REASSEMBLED_BYTES: usize = 64 * 1024 * 1024;
+/// The bytes of the logical frame one `rpc_chunk` line carries under protocol v2 (omp's `RPC_CHUNK_PAYLOAD_BYTES`).
+const CHUNK_PAYLOAD_BYTES: usize = 256 * 1024;
 /// The first pid [`FakeProcesses`] hands out.
 const FIRST_PID: u32 = 41_000;
 
@@ -227,6 +239,9 @@ struct Config {
     compacting: bool,
     composer_predictions: bool,
     context: Option<Value>,
+    v2: bool,
+    refuse_v2: bool,
+    entries_bytes: Option<usize>,
 }
 
 impl Config {
@@ -260,6 +275,11 @@ impl Config {
             context: env
                 .raw("FAKE_AGENT_CONTEXT")
                 .and_then(|json| serde_json::from_str(json).ok()),
+            v2: env.raw("FAKE_AGENT_V2") == Some("1"),
+            refuse_v2: env.raw("FAKE_AGENT_V2_REFUSE") == Some("1"),
+            entries_bytes: env
+                .raw("FAKE_AGENT_ENTRIES_BYTES")
+                .and_then(|n| n.parse().ok()),
         }
     }
 }
@@ -282,6 +302,10 @@ struct State {
     cwd: String,
     steering: Vec<String>,
     follow_up: Vec<String>,
+    /// The protocol version the encoder speaks: 1 until a `negotiate_protocol` is agreed, 2 after.
+    protocol: u8,
+    /// Chunk ids handed out (`rpc-<n>`), as the agent's own counter.
+    chunks: u64,
 }
 
 #[derive(Debug)]
@@ -410,6 +434,8 @@ impl Fake {
                 cwd: cwd.to_owned(),
                 steering: Vec::new(),
                 follow_up: Vec::new(),
+                protocol: 1,
+                chunks: 0,
             }),
             life: Mutex::new(Life::default()),
             wake: Condvar::new(),
@@ -475,14 +501,24 @@ impl Fake {
         }
     }
 
-    /// A frame out, whatever the filter: one write of the line and its newline. A response over the agent's cap goes out
-    /// as its transport-limit error, with the same id and command.
+    /// A frame out, whatever the filter: one write of the line and its newline. A response over the agent's cap goes
+    /// out as the agent sends it: its transport-limit error under v1, `rpc_chunk` lines under a negotiated v2, and
+    /// its transport-limit error again when even v2 would exceed the reassembly ceiling.
     fn send(&self, frame: &Value) {
-        let mut line = frame.to_string();
-        if frame.get("type").and_then(Value::as_str) == Some("response")
-            && line.len() > MAX_FRAME_BYTES
+        let line = frame.to_string();
+        if frame.get("type").and_then(Value::as_str) != Some("response")
+            || line.len() <= MAX_FRAME_BYTES
         {
-            line = present(&[
+            self.write(&line);
+            return;
+        }
+        let protocol = lock(&self.state).protocol;
+        if protocol == 2 && line.len() <= MAX_REASSEMBLED_BYTES {
+            self.chunk(&line);
+            return;
+        }
+        self.write(
+            &present(&[
                 ("command", frame.get("command")),
                 (
                     "error",
@@ -492,11 +528,41 @@ impl Fake {
                 ("success", Some(&Value::Bool(false))),
                 ("type", Some(&Value::from("response"))),
             ])
-            .to_string();
-        }
-        line.push('\n');
+            .to_string(),
+        );
+    }
+
+    /// One line out, with its newline.
+    fn write(&self, line: &str) {
         if let Some(out) = lock(&self.out).as_mut() {
-            let _ = out.write_all(line.as_bytes());
+            let _ = out.write_all(format!("{line}\n").as_bytes());
+        }
+    }
+
+    /// `json` as the `rpc_chunk` lines the agent sends under v2: `chunkId` `rpc-<n>`, `count` slices of
+    /// [`CHUNK_PAYLOAD_BYTES`] bytes each.
+    fn chunk(&self, json: &str) {
+        let bytes = json.as_bytes();
+        let count = bytes.len().div_ceil(CHUNK_PAYLOAD_BYTES);
+        let chunk_id = {
+            let mut state = lock(&self.state);
+            state.chunks += 1;
+            format!("rpc-{}", state.chunks)
+        };
+        for index in 0..count {
+            let start = index * CHUNK_PAYLOAD_BYTES;
+            let end = (start + CHUNK_PAYLOAD_BYTES).min(bytes.len());
+            self.write(
+                &json!({
+                    "byteLength": bytes.len(),
+                    "chunkId": chunk_id,
+                    "count": count,
+                    "data": base64::engine::general_purpose::STANDARD.encode(&bytes[start..end]),
+                    "index": index,
+                    "type": "rpc_chunk",
+                })
+                .to_string(),
+            );
         }
     }
 
@@ -516,6 +582,11 @@ impl Fake {
         frame.insert("success".to_owned(), Value::Bool(success));
         frame.insert("type".to_owned(), Value::from("response"));
         self.send(&Value::Object(frame));
+    }
+
+    /// The agent's encoder is now the version `version` speaks, as `setProtocolVersion` does after it answers.
+    fn set_protocol(&self, version: u8) {
+        lock(&self.state).protocol = version;
     }
 
     fn record(&self, entry: &Value) {
@@ -666,9 +737,12 @@ fn run(
         let mut ready = json!({
             "maxFrameBytes": 1_048_576,
             "protocolVersion": 1,
-            "supportedProtocolVersions": [1],
+            "supportedProtocolVersions": if fake.config.v2 { json!([1, 2]) } else { json!([1]) },
             "type": "ready",
         });
+        if fake.config.v2 {
+            ready["maxReassembledFrameBytes"] = json!(MAX_REASSEMBLED_BYTES);
+        }
         if fake.config.composer_predictions {
             ready["supportsComposerPredictions"] = json!(true);
         }
@@ -713,6 +787,37 @@ fn handle(fake: &Arc<Fake>, prompted: Option<&Arc<Script>>, command: &Value) {
     let kind = js_string(command.get("type"));
     let config = &fake.config;
     match kind.as_str() {
+        "negotiate_protocol" => {
+            let version = command.get("protocolVersion").and_then(Value::as_u64);
+            if version != Some(2) || config.refuse_v2 {
+                fake.reply(
+                    id,
+                    &kind,
+                    None,
+                    Some(format!(
+                        "Unsupported RPC protocol version: {}",
+                        version.map_or_else(|| "undefined".to_owned(), |v| v.to_string())
+                    )),
+                );
+                return;
+            }
+            // The response first, its newline out, and only then the encoder: a chunk of the next answer may never
+            // reach the host before the answer that negotiated it (omp's `output` does the same).
+            fake.reply(id, &kind, Some(json!({ "protocolVersion": 2 })), None);
+            fake.set_protocol(2);
+        }
+        "get_entries" => {
+            let entries = match config.entries_bytes {
+                Some(bytes) => json!([{ "id": "one", "text": "x".repeat(bytes) }]),
+                None => json!([]),
+            };
+            fake.reply(
+                id,
+                &kind,
+                Some(json!({ "entries": entries, "leafId": null })),
+                None,
+            );
+        }
         "get_state" => {
             let state = lock(&fake.state);
             let data = json!({
