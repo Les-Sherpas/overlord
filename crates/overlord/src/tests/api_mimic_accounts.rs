@@ -1,12 +1,13 @@
 //! `/mimic/accounts/*`: the Usage panel's account changes reach Mimic's account routes, answer the usage status read
-//! afresh, refuse with the status the panel shows, and are audited.
+//! afresh, refuse with the status the panel shows, and are audited. They move Mimic credentials, so only the user's own
+//! web session may make one: a bearer token (in every `overlord omp`'s environment) is refused.
 
 use axum::Router;
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use super::api_support::{As, Fixture, T0, app, audit_rows, send, sign_in};
-use super::mimic_pool_support::{FakePool, wired_pool};
+use super::mimic_pool_support::{FakePool, PoolAccount, wired_pool};
 
 struct Api {
     f: Fixture,
@@ -71,6 +72,15 @@ fn pool_of(answer: &Value) -> Vec<(String, String, bool)> {
             )
         })
         .collect()
+}
+
+/// One account of the fake pool, as `pool.accounts()` reports it.
+fn account(id: &str, label: &str, enabled: bool) -> PoolAccount {
+    PoolAccount {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        enabled,
+    }
 }
 
 fn usage_keys(answer: &Value) -> Vec<&str> {
@@ -229,13 +239,15 @@ async fn refusals_answer_the_status_the_panel_shows() {
 
 #[tokio::test]
 async fn without_mimic_every_change_is_a_conflict_to_set_it_up() {
+    // The world's home holds no control file and no `mimic.url`: nothing for a change to reach.
     let f = Fixture::new();
-    let app = app(f.deps());
+    let mut deps = f.deps();
+    deps.web = Some(Fixture::web(true));
     let answer = send(
-        &app,
+        &app(deps),
         Method::POST,
         "/api/mimic/accounts/sign-in",
-        &As::Bearer,
+        &As::Session(sign_in(&f.open_db(), T0)),
         None,
     )
     .await;

@@ -9,7 +9,7 @@ use utoipa_axum::routes;
 
 use crate::api::extract::{Json, Path};
 use crate::api::gate::audited;
-use crate::api::routes::reads::{status_reader, usage_json};
+use crate::api::routes::reads::status_reader;
 use crate::api::{ApiError, Call, Reply, Shared, Target, ok, schema};
 use crate::mimic::MimicError;
 use crate::mimic::accounts::{Accounts, AccountsError};
@@ -48,10 +48,10 @@ fn accounts(call: &Call) -> Result<Accounts, ApiError> {
     Ok(Accounts::of(&call.deps.env)?)
 }
 
-/// The usage status after a change: the held answer dropped, Mimic read again.
+/// The usage status after a change: Mimic read under one lock, so the answer cannot predate the change.
 async fn fresh_usage(call: &Call) -> Result<UsageStatus, ApiError> {
-    status_reader(&call.deps).forget().await;
-    usage_json(&call.deps).await
+    let reader = status_reader(&call.deps);
+    Ok(reader.read_fresh(call.deps.now() * 1000.0).await)
 }
 
 /// Start adding an account to Mimic: Anthropic's authorization page to open in a browser, which ends on a page showing a code to paste back (`POST /mimic/accounts/sign-in/finish`). A new start replaces a sign-in Mimic still waits on
@@ -63,12 +63,13 @@ async fn fresh_usage(call: &Call) -> Result<UsageStatus, ApiError> {
         (status = 200, description = "The page to open", body = schema::MimicSignIn),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
-        (status = 409, description = "Mimic is not set up", body = schema::Error),
+        (status = 409, description = "The caller is not the user's web session, or Mimic is not set up", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error),
         (status = 502, description = "Mimic did not answer, refused overlord's key, or serves no account routes", body = schema::Error)
     )
 )]
 async fn sign_in(call: Call) -> Result<Reply, ApiError> {
+    call.user_only("only the user's web session adds an account to Mimic")?;
     let url = accounts(&call)?.start_sign_in().await?;
     ok(schema::MimicSignIn { url })
 }
@@ -84,7 +85,7 @@ async fn sign_in(call: Call) -> Result<Reply, ApiError> {
         (status = 400, description = "The body does not fit, no sign-in is waiting, or Mimic refused the code", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
-        (status = 409, description = "Mimic is not set up", body = schema::Error),
+        (status = 409, description = "The caller is not the user's web session, or Mimic is not set up", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error),
         (status = 502, description = "Mimic did not answer, refused overlord's key, or serves no account routes", body = schema::Error)
@@ -94,6 +95,7 @@ async fn sign_in_finish(
     call: Call,
     Json(body): Json<schema::MimicSignInFinish>,
 ) -> Result<Reply, ApiError> {
+    call.user_only("only the user's web session adds an account to Mimic")?;
     accounts(&call)?
         .finish_sign_in(body.code.trim(), body.label.as_deref().map(str::trim))
         .await?;
@@ -113,7 +115,7 @@ async fn sign_in_finish(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "Mimic has no such account", body = schema::Error),
-        (status = 409, description = "Mimic is not set up", body = schema::Error),
+        (status = 409, description = "The caller is not the user's web session, or Mimic is not set up", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error),
         (status = 502, description = "Mimic did not answer, refused overlord's key, or serves no account routes", body = schema::Error)
@@ -124,6 +126,7 @@ async fn account_change(
     Path(AccountId { id }): Path<AccountId>,
     Json(body): Json<schema::MimicAccountChange>,
 ) -> Result<Reply, ApiError> {
+    call.user_only("only the user's web session switches a Mimic account on or off")?;
     accounts(&call)?.set_enabled(&id, body.enabled).await?;
     ok(fresh_usage(&call).await?)
 }
@@ -139,7 +142,7 @@ async fn account_change(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "Mimic has no such account", body = schema::Error),
-        (status = 409, description = "Mimic is not set up", body = schema::Error),
+        (status = 409, description = "The caller is not the user's web session, or Mimic is not set up", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error),
         (status = 502, description = "Mimic did not answer, refused overlord's key, or serves no account routes", body = schema::Error)
     )
@@ -148,6 +151,7 @@ async fn account_remove(
     call: Call,
     Path(AccountId { id }): Path<AccountId>,
 ) -> Result<Reply, ApiError> {
+    call.user_only("only the user's web session removes a Mimic account")?;
     accounts(&call)?.remove(&id).await?;
     ok(fresh_usage(&call).await?)
 }

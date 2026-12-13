@@ -407,11 +407,6 @@ impl StatusReader {
         }
     }
 
-    /// Drops the held answer: the next read asks Mimic, as after a change to its accounts.
-    pub async fn forget(&self) {
-        *self.held.lock().await = None;
-    }
-
     /// One status read: Mimic's `Status`, or no status when it does not answer.
     pub async fn read(&self, at_ms: f64) -> UsageStatus {
         let mut held = self.held.lock().await;
@@ -421,6 +416,19 @@ impl StatusReader {
         {
             return held.answer.clone();
         }
+        self.ask(&mut held, at_ms).await
+    }
+
+    /// The status read afresh, as after a change to Mimic's accounts, whatever is held. The lock is held across the
+    /// read: asking after dropping the held answer would let the 15 s poll or the stream refill it in between, and the
+    /// answer would then predate the change that asked for it.
+    pub async fn read_fresh(&self, at_ms: f64) -> UsageStatus {
+        let mut held = self.held.lock().await;
+        self.ask(&mut held, at_ms).await
+    }
+
+    /// Asks Mimic and holds the answer; the caller holds the lock.
+    async fn ask(&self, held: &mut Option<Held>, at_ms: f64) -> UsageStatus {
         let answer = UsageStatus {
             at: at_ms,
             status: self.mimic.read().await,
