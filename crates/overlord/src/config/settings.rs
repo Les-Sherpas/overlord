@@ -422,6 +422,27 @@ impl std::fmt::Debug for Writer<'_> {
     }
 }
 
+/// The audit row's word for a row's control kind (`allowlist`, `prompt`), else none.
+pub fn control_kind(control: &Control) -> Option<&'static str> {
+    match control {
+        Control::Allowlist { .. } => Some("allowlist"),
+        Control::Prompt => Some("prompt"),
+        _ => None,
+    }
+}
+
+/// What a write's audit row says of its value: nothing of a secret, added or removed of an allowlist's contact, the
+/// length of a prompt (the user's own writing), else the value. The CLI's `config set` and the web's PUT share it.
+pub fn written_detail(secret: bool, control: Option<&str>, value: &str) -> String {
+    match control {
+        _ if secret => String::new(),
+        Some("allowlist") if value.trim().starts_with('-') => "removed one".to_owned(),
+        Some("allowlist") => "added one".to_owned(),
+        Some("prompt") => format!("{} bytes", value.len()),
+        _ => value.to_owned(),
+    }
+}
+
 fn no_setting(id: &str) -> Error {
     Error::refused(format!(
         "no setting {}: overlord config get lists them",

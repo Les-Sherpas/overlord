@@ -17,6 +17,6 @@ pub use own_verb::OwnVerb;
 pub use panel::{internal_notices, scouts_paused, section_flags};
 pub use row::{Section, Setting};
 pub use settings::{
-    Planned, Slot, SlotSource, SlotWrite, Writer, plan_set, plan_unset, register_slot, reread,
-    set_setting, setting, settings, unset_setting,
+    Planned, Slot, SlotSource, SlotWrite, Writer, control_kind, plan_set, plan_unset,
+    register_slot, reread, set_setting, setting, settings, unset_setting, written_detail,
 };
