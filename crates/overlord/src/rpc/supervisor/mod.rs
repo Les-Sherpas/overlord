@@ -33,6 +33,7 @@ use super::frames::Protocol;
 use super::protocol::{Foreground, ReadyProtocol, StatusReply};
 use super::watch::{EventRing, Queue, RING_CAP, WatchCursor, WatchFrame};
 use crate::mesh::Irc;
+use crate::store::sessions::NoRecord;
 use overlord_node_proto::session::{
     AskReply, ContextUsage, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior,
 };
@@ -55,6 +56,9 @@ pub const RESTART_BASE: f64 = 1.0;
 pub const RESTART_MAX: f64 = 60.0;
 /// Seconds of uptime that reset the backoff.
 pub const STABLE_SECONDS: f64 = 60.0;
+/// How often a running child is held to its `sessions` row ([`Supervisor::stop_unrecorded`]): a row removed or retired
+/// while its child runs is found within this, and one query per sweep is cheap beside the 250 ms tick.
+pub const RECORD_SWEEP: Duration = Duration::from_secs(30);
 /// Fast deaths in a row (each with no `STABLE_SECONDS` ready since the one before; a launch that never got ready is
 /// one) after which a session is not restarted: after delays of 1, 2, 4, 8, 16, 32 and 60 s, about two minutes. Its
 /// status says why (`SessionStatus::failed`) until a start (`session_restart`, `set-model`) clears it.
@@ -76,12 +80,16 @@ pub type LogFn = Arc<dyn Fn(&str) + Send + Sync>;
 pub type AccessOverlays =
     Arc<dyn Fn(&BTreeMap<String, String>) -> Result<Option<Vec<String>>, Error> + Send + Sync>;
 
-/// Whether the db still holds `(workspace, name)` as a live session (`crate::store::sessions::is_member`), which
-/// [`Supervisor::load_stored`] asks of every stored entry before it starts it. A store entry outlives its row: a
-/// standing spawn renames the row in place (`crate::store::sessions::record_standing`), a user retires one, and a
-/// child resumed on such an entry has no identity any verb answers (`crate::store::tokens::token_owner`). `None`:
-/// every stored entry is a session and is resumed as stored (the supervisor tests, a node, which has no db).
-pub type SessionsLive = Arc<dyn Fn(&str, &str) -> Result<bool, Error> + Send + Sync>;
+/// Why the session a spawn environment names (`OVERLORD_KEY`, `OVERLORD_SESSION`) must not run, from its `sessions`
+/// row as it is now (`crate::store::sessions::no_record`); `None` while the row is live, and for an environment that
+/// names no workspace session.
+///
+/// A store entry outlives its row: a standing spawn renames the row in place
+/// (`crate::store::sessions::record_standing`), a user retires one, and a child resumed on such an entry has no
+/// identity any verb answers (`crate::store::tokens::token_owner`). The environment, not the entry's name, is what is
+/// asked, so the answer holds for a `start` whose spec names the row directly.
+pub type SessionRecords =
+    Arc<dyn Fn(&BTreeMap<String, String>) -> Result<Option<NoRecord>, Error> + Send + Sync>;
 
 /// How a [`Supervisor`] runs its children.
 pub struct SupervisorOptions {
@@ -109,9 +117,10 @@ pub struct SupervisorOptions {
     /// The root of the sessions' private temp directories ([`tmpdir`]): each child gets its own as `TMPDIR`, `TMP` and
     /// `TEMP`, removed when its session closes. `None`: children keep the supervisor's (the supervisor tests).
     pub tmp_root: Option<PathBuf>,
-    /// Whether a stored entry's session is still a live row ([`SessionsLive`]): [`Supervisor::load_stored`] drops and
-    /// logs the ones it is not. `None`: every stored entry is resumed (the supervisor tests, a node).
-    pub sessions_live: Option<SessionsLive>,
+    /// Holds every child to its session's `sessions` row ([`SessionRecords`]): one without a live row is never started
+    /// (a start is refused, a resume or a restart drops its entry) and one running is stopped within [`RECORD_SWEEP`].
+    /// `None`: no row is read (a node, which keeps none; the supervisor tests).
+    pub records: Option<SessionRecords>,
 }
 
 impl std::fmt::Debug for SupervisorOptions {
@@ -165,6 +174,8 @@ struct State {
     known: BTreeMap<String, (String, String)>,
     /// Set by [`Supervisor::shutdown`]: no child starts any more, and the store keeps what it held for the next start.
     closing: bool,
+    /// The clock time of the next [`Supervisor::stop_unrecorded`] sweep (0: the first tick sweeps).
+    records_due_at: f64,
 }
 
 /// The child an entry runs.
@@ -417,11 +428,11 @@ impl Supervisor {
     /// sessions to [`Supervisor::resume`]: those with something to start on. A home whose session was never started
     /// stays a home.
     ///
-    /// An entry is kept only while it still names a live session ([`SessionsLive`]): one whose row is gone or retired is
-    /// dropped, with a log line naming it and its session file, and never starts a child. Two entries naming one row
-    /// ([`crate::bind::stored_identity`]) start one child between them: the first keeps the row's name, the second is
-    /// dropped the same way. Both are the guard that closes the case the index cannot see ([`SINGLETON_PROFILES`]): a
-    /// row the db no longer holds, beside a store entry that does.
+    /// An entry is kept only while it still names a live session ([`SupervisorOptions::records`]): one whose row is gone
+    /// or retired is dropped, with a log line naming it, its session file and why, and never starts a child. Two entries
+    /// naming one row ([`crate::bind::stored_identity`]) start one child between them: the first keeps the row's name,
+    /// the second is dropped the same way. Both are the guard that closes the case the index cannot see
+    /// ([`SINGLETON_PROFILES`]): a row the db no longer holds, beside a store entry that does.
     pub async fn load_stored(&self) -> Vec<String> {
         let Some(path) = self.0.opts.store.clone() else {
             return Vec::new();
@@ -443,17 +454,31 @@ impl Supervisor {
         // beside the first: a `Tick` would start it eventually, refused only on the name. Read outside the state lock:
         // the predicate is a db query, and the lock is never held across a call out.
         let mut claimed: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut unrecorded: Vec<Unrecorded> = Vec::new();
         let kept: BTreeMap<String, StoredEntry> = kept
             .into_iter()
             .filter(|(session, stored)| {
-                let Some(why) = self.dropped(session, stored, &mut claimed) else {
-                    return true;
-                };
-                self.log(&format!(
-                    "rpc: {session} is not resumed: {why} ({})",
-                    stored.session.as_deref().unwrap_or("no session file")
-                ));
-                false
+                match self.dropped(session, stored, &mut claimed) {
+                    Load::Keep => true,
+                    Load::Drop(why) => {
+                        self.log(&format!(
+                            "rpc: {session} is not resumed: {why} ({})",
+                            stored.session.as_deref().unwrap_or("no session file")
+                        ));
+                        false
+                    }
+                    // Its row is gone or retired: the same drop, said in the one line the ticket asks for, naming the
+                    // workspace it was of and its session file. Logged after the lock, below.
+                    Load::Unrecorded(no) => {
+                        unrecorded.push(Unrecorded {
+                            session: session.clone(),
+                            env: stored.spec.env.clone(),
+                            file: stored.session.clone(),
+                            no,
+                        });
+                        false
+                    }
+                }
             })
             .collect();
         let mut to_start = Vec::new();
@@ -476,13 +501,26 @@ impl Supervisor {
             entry.session = stored.session;
             state.entries.insert(session, entry);
         }
+        if !unrecorded.is_empty() {
+            self.persist(&state);
+        }
         drop(state);
+        for dropped in unrecorded {
+            self.log(&unrecorded_line(
+                &dropped.session,
+                "not resumed",
+                &dropped.env,
+                dropped.file.as_deref(),
+                dropped.no,
+            ));
+            self.purge_tmpdir(&dropped.session);
+        }
         self.changed();
         to_start
     }
 
-    /// Why `session`'s stored entry is not kept this load, or `None` when it is. A db that cannot be read is a log
-    /// line and a keep, never a session silently lost.
+    /// Why `session`'s stored entry is not kept this load, or [`Load::Keep`] when it is. A db that cannot be read is a
+    /// log line and a keep, never a session silently lost.
     ///
     /// The row `session` names is claimed here whatever the db answers, so one row starts at most one child: a first
     /// entry claims it and a second naming the same row is refused ([`Self::load_stored`]). That holds on the
@@ -492,27 +530,22 @@ impl Supervisor {
         session: &str,
         stored: &StoredEntry,
         claimed: &mut BTreeSet<(String, String)>,
-    ) -> Option<String> {
+    ) -> Load {
         let Some(identity) = crate::bind::stored_identity(&stored.spec.env) else {
             // A home the host keeps before its first start names no session: nothing to resume, and not a ghost.
-            return None;
+            return Load::Keep;
         };
         let claimed_now = claimed.insert((identity.workspace.clone(), identity.session.clone()));
-        let unread = match &self.0.opts.sessions_live {
-            Some(live) => match live(&identity.workspace, &identity.session) {
-                Ok(true) => None,
-                Ok(false) => {
-                    return Some(format!(
-                        "no live row for {} in {}",
-                        identity.session, identity.workspace
-                    ));
-                }
+        let unread = match &self.0.opts.records {
+            Some(records) => match records(&stored.spec.env) {
+                Ok(None) => None,
+                Ok(Some(no)) => return Load::Unrecorded(no),
                 Err(e) => Some(e),
             },
             None => None,
         };
         if !claimed_now {
-            return Some(format!("its row is already loaded as {}", identity.session));
+            return Load::Drop(format!("its row is already loaded as {}", identity.session));
         }
         // Kept: only now is "resumed as stored" true of it.
         if let Some(e) = unread {
@@ -520,7 +553,80 @@ impl Supervisor {
                 "rpc: {session}: its row not read, resumed as stored: {e}"
             ));
         }
-        None
+        Load::Keep
+    }
+
+    /// Why `session`'s child must not run ([`SupervisorOptions::records`]); `None` while its row is live, with no rows
+    /// to read, and when the row cannot be read: that is a log line, and the child runs as it would have.
+    fn no_record(&self, session: &str, env: &BTreeMap<String, String>) -> Option<NoRecord> {
+        let records = self.0.opts.records.as_ref()?;
+        match records(env) {
+            Ok(found) => found,
+            Err(e) => {
+                self.log(&format!("rpc: {session}: its sessions row not read: {e}"));
+                None
+            }
+        }
+    }
+
+    /// Drop the entry of `session`, whose child does not run, when its `sessions` row is gone or retired: one log line
+    /// saying what it was not (`not resumed`, `not restarted`), on which session file, and why. True when dropped.
+    fn drop_unrecorded(&self, session: &str, what: &str) -> bool {
+        let (env, file) = {
+            let state = self.lock();
+            let Some(entry) = state.entries.get(session).filter(|e| e.child.is_none()) else {
+                return false;
+            };
+            (entry.spec.env.clone(), entry.session.clone())
+        };
+        let Some(no) = self.no_record(session, &env) else {
+            return false;
+        };
+        self.log(&unrecorded_line(session, what, &env, file.as_deref(), no));
+        self.forget(session);
+        true
+    }
+
+    /// Every [`RECORD_SWEEP`], stop each running child whose `sessions` row is gone or retired: overlordd's own cleanup
+    /// of a child no verb accepts any more, one log line each. The stops run on their own, so this tick's restarts do
+    /// not wait for them; a child already stopping is left to its stop.
+    fn stop_unrecorded(&self, now: f64) {
+        if self.0.opts.records.is_none() {
+            return;
+        }
+        let running: Vec<(String, BTreeMap<String, String>, Option<String>)> = {
+            let mut state = self.lock();
+            if state.closing || now < state.records_due_at {
+                return;
+            }
+            state.records_due_at = now + RECORD_SWEEP.as_secs_f64();
+            state
+                .entries
+                .iter()
+                .filter(|(_, e)| e.child.is_some() && !e.stopping)
+                .map(|(session, e)| (session.clone(), e.spec.env.clone(), e.session.clone()))
+                .collect()
+        };
+        for (session, env, file) in running {
+            let Some(no) = self.no_record(&session, &env) else {
+                continue;
+            };
+            self.log(&unrecorded_line(
+                &session,
+                "stopped",
+                &env,
+                file.as_deref(),
+                no,
+            ));
+            let sup = self.clone();
+            spawn(async move {
+                match sup.stop(&session).await {
+                    Ok(None) => {}
+                    Ok(Some(failure)) => sup.log(&format!("rpc: {failure}")),
+                    Err(e) => sup.log(&format!("rpc: stop {session}: {e}")),
+                }
+            });
+        }
     }
 
     /// Start the loaded sessions again on their sessions (`--resume`, then `resume` when the turn was unfinished). One
@@ -533,6 +639,9 @@ impl Supervisor {
             .any(|s| self.would_spawn(s, &Mode::Resume))
             .then(|| crate::omp::ensure(&self.0.opts.env, self.overlord_exe(), true));
         for session in sessions {
+            if self.drop_unrecorded(session, "not resumed") {
+                continue;
+            }
             match self.launch(session, Mode::Resume, omp.as_ref()) {
                 Ok(None) => {}
                 Ok(Some(launched)) => {
@@ -650,8 +759,17 @@ impl Supervisor {
     }
 
     /// Spawn the session now, or refuse naming the handshake failure. A later `tick` retries a transient one.
+    ///
+    /// A session whose `sessions` row is gone or retired is refused before anything is recorded
+    /// ([`SupervisorOptions::records`]): starting one would be the ghost the ticket closes, a child no verb accepts.
     pub async fn start(&self, spec: &SpawnSpec) -> Result<(), Error> {
         let session = spec.session.as_str();
+        if let Some(no) = self.no_record(session, &spec.env) {
+            return Err(Error::refused(format!(
+                "rpc {session}: not started: {}",
+                no.why()
+            )));
+        }
         let spec = {
             let mut state = self.lock();
             let remembered = state.known.get(session).cloned();
@@ -758,6 +876,12 @@ impl Supervisor {
         self.persist(&state);
         drop(state);
         self.changed();
+        self.purge_tmpdir(session);
+        true
+    }
+
+    /// Remove the session's temp directory, whatever it held.
+    fn purge_tmpdir(&self, session: &str) {
         if let Some(trash) = self.detach_tmpdir(session)
             && let Err(e) = tmpdir::purge(&trash)
         {
@@ -765,7 +889,6 @@ impl Supervisor {
                 "rpc: {session}: its temp directory not removed: {e}"
             ));
         }
-        true
     }
 
     /// Move the session's temp directory out of its reach, under the state lock so no start of it runs meanwhile; the
@@ -1447,11 +1570,18 @@ impl Supervisor {
         Ok(cwd)
     }
 
-    /// Start every entry whose restart delay has elapsed, one after the other.
+    /// Start every entry whose restart delay has elapsed, one after the other. Before them, every [`RECORD_SWEEP`],
+    /// stop the children whose `sessions` row went while they ran.
     pub async fn tick(&self) {
         let now = self.0.opts.clock.now();
+        self.stop_unrecorded(now);
         let sessions: Vec<String> = self.lock().entries.keys().cloned().collect();
         for session in sessions {
+            if self.would_spawn(&session, &Mode::Tick(now))
+                && self.drop_unrecorded(&session, "not restarted")
+            {
+                continue;
+            }
             if let Err(e) = self.spawn_child(&session, Mode::Tick(now)).await {
                 self.log(&format!("rpc: {session} restart failed: {e}"));
             }
@@ -1709,6 +1839,47 @@ impl Supervisor {
         entry.next_start_at = now + delay;
         self.log(&format!("rpc: {session} {why}, restarting in {delay}s"));
     }
+}
+
+/// One stored entry the load drops for a row that is gone or retired: what its one line says.
+struct Unrecorded {
+    session: String,
+    env: BTreeMap<String, String>,
+    file: Option<String>,
+    no: NoRecord,
+}
+
+/// What [`Supervisor::load_stored`] does with one stored entry.
+enum Load {
+    /// Kept, and started when it has something to start on.
+    Keep,
+    /// Not kept: the line's reason.
+    Drop(String),
+    /// Not kept: its `sessions` row is gone or retired ([`NoRecord`]).
+    Unrecorded(NoRecord),
+}
+
+/// The one line a session the host must not run is logged with: what it was not (`not resumed`, `not restarted`,
+/// `stopped`), in which workspace, why ([`NoRecord::why`]), and which session file it held. The session is named by
+/// the caller's `rpc:` prefix.
+fn unrecorded_line(
+    session: &str,
+    what: &str,
+    env: &BTreeMap<String, String>,
+    file: Option<&str>,
+    no: NoRecord,
+) -> String {
+    let key = env
+        .get("OVERLORD_KEY")
+        .map(String::as_str)
+        .filter(|k| !k.is_empty())
+        .unwrap_or("?");
+    format!(
+        "rpc: {session} {what}: in workspace {key}, {}, so its token proves nothing and every verb it calls answers 401 \
+         (it was retired or removed while its child was stopped or running); session file {}",
+        no.why(),
+        file.unwrap_or("none")
+    )
 }
 
 /// SIGTERM an orphan, then SIGKILL after [`ORPHAN_TIMEOUT`]: it is not ours to wait on through an exit task.

@@ -360,6 +360,44 @@ pub fn read_session(db: &Db, key: &str, name: &str) -> Result<Option<Session>, E
         .optional()?)
 }
 
+/// Why a child of `name` in `key` must not run: its `sessions` row is gone (deleted, or renamed to another session in
+/// place) or retired. Its token proves nothing then ([`is_member`]): every verb it calls answers 401.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum NoRecord {
+    Absent,
+    Retired,
+}
+
+impl NoRecord {
+    /// The reason, for a log line or a refusal.
+    pub fn why(self) -> &'static str {
+        match self {
+            NoRecord::Absent => {
+                "its workspace has no sessions row for it (removed or renamed to another session)"
+            }
+            NoRecord::Retired => "its sessions row is retired",
+        }
+    }
+}
+
+/// `None` while `key` has a live row for `name`; else why a child of it must not run.
+pub fn no_record(db: &Db, key: &str, name: &str) -> Result<Option<NoRecord>, Error> {
+    let retired: Option<bool> = db
+        .conn()
+        .query_row(
+            "SELECT retired_ts IS NOT NULL FROM sessions WHERE workspace=? AND name=?",
+            [key, name],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(match retired {
+        None => Some(NoRecord::Absent),
+        Some(true) => Some(NoRecord::Retired),
+        Some(false) => None,
+    })
+}
+
 /// True when `key` has a session named `name` that is not retired: membership only, whatever runs in its home.
 pub fn is_member(db: &Db, key: &str, name: &str) -> Result<bool, Error> {
     Ok(read_session(db, key, name)?.is_some_and(|s| s.retired_ts.is_none()))

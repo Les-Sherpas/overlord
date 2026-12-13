@@ -31,7 +31,9 @@ use crate::store::job_state::{cron_fire, last_end};
 use crate::store::sessions::{
     ListOptions, ListScope, Session, list_sessions, main_session, standing_sessions,
 };
+use crate::store::sessions::{NoRecord, no_record};
 use crate::store::stored::stored_text;
+use crate::store::tokens::ever_issued;
 use crate::store::workspaces::{read_workspace, workspace_label};
 use crate::supervisor::incidents::{Incident, incidents};
 use crate::sweeper::checks::{PassView, recent_runs};
@@ -135,6 +137,19 @@ pub struct ReviewerSession {
     pub view: HomeView,
 }
 
+/// A session the session host holds a home for whose workspace has no live `sessions` row: nothing of the workspace's
+/// lists it, so `status` names it here instead of hiding it. Its child ran once (a session token was issued for it in
+/// this workspace), and whoever removed the row did not stop it: it keeps its own view of the workspace and every verb
+/// it calls answers 401. overlordd stops its child and drops the home on the next tick.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct UnrecordedSession {
+    pub name: String,
+    /// Why it has no record: `absent` (its row was deleted, or renamed to another session in place) or `retired`.
+    pub reason: NoRecord,
+    #[serde(flatten)]
+    pub view: HomeView,
+}
+
 /// One session of the swarm as `status` lists it, by its kind.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 #[serde(untagged)]
@@ -223,6 +238,11 @@ pub struct SwarmStatus {
     pub main_pane: Option<String>,
     pub main_bound: bool,
     pub sessions: Vec<StatusSession>,
+    /// The homes the session host holds for sessions of this workspace it has no live row for, which no part of the
+    /// session map below names (an older overlordd or a half-removed session): the anomaly shows here, without reading
+    /// the db. Absent while every home has a live row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unrecorded: Option<Vec<UnrecordedSession>>,
     /// Vigie's scouts; null while Vigie is off or does not answer.
     #[schema(required = true)]
     pub scouts: Option<Vec<ScoutItem>>,
@@ -337,6 +357,43 @@ impl StatusSections for Sections {
             .filter(|i| i.cleared.is_none())
             .collect())
     }
+}
+
+/// The homes the session host holds for sessions of `key` that have no live `sessions` row: each with why
+/// ([`no_record`]), by name. A home whose session ran at least once (a session token was issued for its name in this
+/// workspace, [`ever_issued`]) is one: something deleted or retired its row without stopping its child, so no row of
+/// the session map below names it. A home never started is none, and a name another workspace's ghost holds alone is
+/// none here.
+async fn unrecorded_sessions(s: &Swarm, key: &str) -> Result<Vec<UnrecordedSession>, Error> {
+    let mut out = Vec::new();
+    for (name, reason) in unrecorded_homes(s, key).await? {
+        out.push(UnrecordedSession {
+            view: view(s, Some(&name)).await?,
+            name,
+            reason,
+        });
+    }
+    Ok(out)
+}
+
+/// The homes the session host holds for sessions of `key` that have no live `sessions` row, each with why
+/// ([`no_record`]), by name: what [`status`] lists as unrecorded and the alert pass draws, from one read.
+pub(crate) async fn unrecorded_homes(
+    s: &Swarm,
+    key: &str,
+) -> Result<Vec<(String, NoRecord)>, Error> {
+    let names: Vec<String> = s.host.homes().await?.into_keys().collect();
+    let db = s.db();
+    let mut found = Vec::new();
+    for name in names {
+        let Some(no) = no_record(&db, key, &name)? else {
+            continue;
+        };
+        if ever_issued(&db, key, &name)? {
+            found.push((name, no));
+        }
+    }
+    Ok(found)
 }
 
 /// What the session host says of one home: none when the row records none or the host knows none.
@@ -532,6 +589,7 @@ pub async fn status(
         }));
     }
 
+    let unrecorded = unrecorded_sessions(s, key).await?;
     let pool = sections.reviewers(&s.db(), key, now)?.unwrap_or_default();
     let pooled = !pool.reviewers.is_empty();
     for r in pool.reviewers {
@@ -577,6 +635,7 @@ pub async fn status(
         main_pane: main.pane.clone(),
         main_bound,
         sessions,
+        unrecorded: (!unrecorded.is_empty()).then_some(unrecorded),
         scouts,
         review_waiting: pooled.then_some(pool.waiting),
         merge_slots: merge_slots(&db, key, now)?,

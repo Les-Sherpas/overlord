@@ -21,12 +21,13 @@ use rusqlite::OptionalExtension as _;
 use serde::{Deserialize, Serialize};
 
 use super::Swarm;
+use super::status::unrecorded_homes;
 use crate::backup::backup_failing;
 use crate::backup::schedule::backup_schedule_problem;
 use crate::daemon::boot::Pass;
 use crate::notice::{Notice, OVERLORD, tell_main};
 use crate::rpc::backend::BoxFuture;
-use crate::store::sessions::{ListOptions, list_sessions, pane_gone, record_pane_read};
+use crate::store::sessions::{ListOptions, NoRecord, list_sessions, pane_gone, record_pane_read};
 use crate::store::workspaces::workspace_keys;
 use crate::vocab::{Say, TermId, Vocabulary, a_word, vocabulary, word};
 
@@ -233,6 +234,9 @@ pub fn open_alert_sql() -> String {
 pub enum AlertKind {
     Incident,
     Pane,
+    /// A session the host runs that this workspace has no live row for ([`unrecorded_homes`]): it can do nothing, and
+    /// no list of the workspace names it.
+    Unrecorded,
     Stall,
     Contradiction,
     Checkout,
@@ -331,11 +335,19 @@ pub fn host_alert_id(key: &str, episode: &str) -> String {
     format!("host:{key}:{episode}")
 }
 
+/// A session the host runs that this workspace has no live row for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnrecordedFact {
+    pub name: String,
+    pub reason: NoRecord,
+}
+
 /// The facts an alert is read from.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AlertFacts {
     pub incidents: Vec<IncidentFact>,
     pub sessions: Vec<SessionFact>,
+    pub unrecorded: Vec<UnrecordedFact>,
     pub subjects: Vec<SubjectFact>,
     /// The panel's alone: why the checkout's CLI refused its read.
     pub checkout: Option<String>,
@@ -351,10 +363,12 @@ fn clock_of(iso: Option<&str>) -> Option<String> {
 }
 
 /// Every alert, by detector, in the order the panel draws them: the supervisor's provider incidents, a session whose
-/// pane is gone or that no mail reaches, the ticket alerts, then the mail path, the checkout, the backup, then the host's own.
+/// pane is gone or that no mail reaches, the sessions with no record at all, the ticket alerts, then the mail path, the
+/// checkout, the backup, then the host's own.
 pub fn alerts(facts: &AlertFacts, v: &Vocabulary) -> Vec<Alert> {
     let mut found = incident_alerts(facts, v);
     found.extend(session_alerts(facts, v));
+    found.extend(unrecorded_alerts(facts));
     found.extend(subject_alerts(facts, v));
     found.extend(singleton_alerts(facts));
     found.extend(host_alerts(facts));
@@ -391,6 +405,32 @@ fn incident_alerts(facts: &AlertFacts, v: &Vocabulary) -> Vec<Alert> {
                 ),
                 session: Some(incident.session.clone()),
             }
+        })
+        .collect()
+}
+
+/// The sessions the host runs that this workspace has no live row for: nothing of the workspace lists one, so the
+/// panel is the only place the owner sees it. Nobody is told: overlordd stops the child by itself, and there is no
+/// remedy to ask for.
+fn unrecorded_alerts(facts: &AlertFacts) -> Vec<Alert> {
+    facts
+        .unrecorded
+        .iter()
+        .map(|ghost| Alert {
+            session: None,
+            key: format!("unrecorded:{}", ghost.name),
+            kind: AlertKind::Unrecorded,
+            notice: MainNotice::None,
+            since: None,
+            subject: None,
+            what: format!("{} runs with no session record", ghost.name),
+            why: format!(
+                "{}, so it can do nothing: every call it makes is refused",
+                match ghost.reason {
+                    NoRecord::Absent => "its sessions row was deleted",
+                    NoRecord::Retired => "its sessions row is retired",
+                }
+            ),
         })
         .collect()
 }
@@ -579,6 +619,8 @@ pub async fn current_alerts(
     now: f64,
     record: bool,
 ) -> Result<Vec<Alert>, Error> {
+    // Read before the db guard below is taken: the host is asked over the mesh, and the guard must not be held across it.
+    let unrecorded = unrecorded_homes(s, key).await?;
     let listed = list_sessions(&s.db(), key, now, ListOptions::default())?;
     let mut sessions = Vec::new();
     for w in listed.into_iter().map(|w| w.session) {
@@ -626,6 +668,10 @@ pub async fn current_alerts(
     let facts = AlertFacts {
         incidents: live_incidents(&db, key)?,
         sessions,
+        unrecorded: unrecorded
+            .into_iter()
+            .map(|(name, reason)| UnrecordedFact { name, reason })
+            .collect(),
         subjects,
         checkout: None,
         backup: backup_failing(&db, key)?.map(|b| BackupFact {

@@ -94,7 +94,7 @@ fn options(
         log,
         processes: fake.processes.clone(),
         access: None,
-        sessions_live: None,
+        records: None,
     }
 }
 

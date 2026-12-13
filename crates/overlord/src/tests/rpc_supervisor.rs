@@ -9,20 +9,24 @@ use crate::tests::rpc_support as support;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::mesh::{Irc, RecordingIrc};
 use crate::rpc::agent_commands::{AgentCommand, QueuedMessageQueue};
+use crate::rpc::hosting::records_on;
 use crate::rpc::on_runtime::OnRuntime;
 use crate::rpc::supervisor::store::{StoredEntry, read_store, write_store};
 use crate::rpc::supervisor::tmpdir::{ORPHAN_AGE, ROOT_NAME as TMP_ROOT_NAME};
 use crate::rpc::supervisor::{
-    QUIET_BOUND, QUIET_EVENTS, RESTART_CAP, STABLE_SECONDS, SessionsLive,
+    QUIET_BOUND, QUIET_EVENTS, RECORD_SWEEP, RESTART_CAP, STABLE_SECONDS, SessionRecords,
 };
 use crate::rpc::{Backend, StatusReply, Supervisor, WatchFrame, WatchStream};
+use crate::store::sessions::{NewSession, NoRecord, add_worker, no_record, retire_worker};
+use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::tests::fake_agent::script::{Assistant, Block, BlockKind, On, Script, Tool, Turn};
 use overlord_core::{Error, FakeClock};
+use overlord_db::{Db, testdb};
 use overlord_node_proto::session::{AskReply, SpawnSpec};
 use rustix::process::Signal;
 use serde_json::{Value, json};
@@ -629,21 +633,25 @@ async fn overlordd_stopping_keeps_its_sessions_tmpdirs_and_its_next_start_reaps_
     );
 }
 
-/// The rows a supervisor test's `sessions_live` answers live for.
-fn live_rows(pairs: &[(&str, &str)]) -> SessionsLive {
+/// A `records` closure for the rows a supervisor test has live: every other named row is [`NoRecord::Absent`], and an
+/// environment naming no session holds.
+fn live_rows(pairs: &[(&str, &str)]) -> SessionRecords {
     let live: BTreeSet<(String, String)> = pairs
         .iter()
         .map(|(workspace, session)| ((*workspace).to_owned(), (*session).to_owned()))
         .collect();
-    Arc::new(move |workspace, session| {
-        Ok(live.contains(&(workspace.to_owned(), session.to_owned())))
+    Arc::new(move |env| {
+        let (Some(key), Some(session)) = (env.get("OVERLORD_KEY"), env.get("OVERLORD_SESSION"))
+        else {
+            return Ok(None);
+        };
+        Ok((!live.contains(&(key.clone(), session.clone()))).then_some(NoRecord::Absent))
     })
 }
 
-/// The rows a supervisor test's `sessions_live` cannot answer: every read fails, as it does on a db the supervisor
-/// cannot reach.
-fn unreadable_rows() -> SessionsLive {
-    Arc::new(|_, _| Err(Error::internal("db locked")))
+/// A `records` closure whose every read fails, as it does on a db the supervisor cannot reach.
+fn unreadable_rows() -> SessionRecords {
+    Arc::new(|_| Err(Error::internal("db locked")))
 }
 
 /// Until the fake recorded `want` children's argv: a spawned child's thread records it a moment after `resume` returns,
@@ -692,7 +700,7 @@ async fn load_stored_drops_and_logs_a_session_whose_row_is_gone_and_never_starts
     .unwrap();
     let (sup, logs, _) = supervisor(&fake, &clock(), |o| {
         o.store = Some(store.clone());
-        o.sessions_live = Some(live_rows(&[("/w", "LiveAgent")]));
+        o.records = Some(live_rows(&[("/w", "LiveAgent")]));
     });
     let to_start = sup.load_stored().await;
     assert_eq!(to_start, ["LiveAgent"]);
@@ -708,7 +716,9 @@ async fn load_stored_drops_and_logs_a_session_whose_row_is_gone_and_never_starts
     assert_eq!(
         logs.lines(),
         [format!(
-            "rpc: GhostAgent is not resumed: no live row for GhostAgent in /w ({})",
+            "rpc: GhostAgent not resumed: in workspace /w, its workspace has no sessions row for it (removed or \
+             renamed to another session), so its token proves nothing and every verb it calls answers 401 (it was \
+             retired or removed while its child was stopped or running); session file {}",
             fake.session_text()
         )]
     );
@@ -738,7 +748,7 @@ async fn load_stored_starts_one_child_for_two_entries_naming_one_row() {
     .unwrap();
     let (sup, logs, _) = supervisor(&fake, &clock(), |o| {
         o.store = Some(store.clone());
-        o.sessions_live = Some(live_rows(&[("/w", "SharedAgent")]));
+        o.records = Some(live_rows(&[("/w", "SharedAgent")]));
     });
     let to_start = sup.load_stored().await;
     // `BTreeMap` walks the keys in order: `GhostKey` is the first and keeps the row.
@@ -775,7 +785,7 @@ async fn load_stored_keeps_an_entry_whose_row_cannot_be_read_and_still_starts_on
     .unwrap();
     let (sup, logs, _) = supervisor(&fake, &clock(), |o| {
         o.store = Some(store.clone());
-        o.sessions_live = Some(unreadable_rows());
+        o.records = Some(unreadable_rows());
     });
     let to_start = sup.load_stored().await;
     // Neither entry is dropped for its row: both stay, the second refused only for naming a row already loaded.
@@ -1582,4 +1592,226 @@ async fn a_child_started_from_a_runtime_that_ended_keeps_answering_through_on_ru
     .expect("the child's turn never settled: its reader died with the verb's runtime");
     drop(stream);
     sup.stop(SESSION).await.unwrap();
+}
+/// The workspace the `sessions`-row cases read, and the worker they name.
+const KEY: &str = "/test/workspace";
+
+/// A db holding `KEY` (main `Lead`) with `name` recorded as a worker.
+fn workspace_db(name: &str) -> Db {
+    let db = testdb();
+    init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
+    add_worker(
+        &db,
+        KEY,
+        NewSession {
+            name,
+            pane: Some(name),
+            ..NewSession::default()
+        },
+        T0,
+    )
+    .unwrap();
+    db
+}
+
+/// `spec` naming its workspace session: what `records_on` reads to find the row.
+fn recorded_spec(fake: &Fake, key: &str, session: &str) -> overlord_node_proto::session::SpawnSpec {
+    let mut spec = spec(fake);
+    spec.env.insert("OVERLORD_KEY".to_owned(), key.to_owned());
+    spec.env
+        .insert("OVERLORD_SESSION".to_owned(), session.to_owned());
+    spec
+}
+
+/// The row of `session` in `KEY` is deleted, as a rename in place or a `session retire` leaves it.
+fn delete_row(db: &Arc<Mutex<Db>>, session: &str) {
+    db.lock()
+        .unwrap()
+        .conn()
+        .execute(
+            "DELETE FROM sessions WHERE workspace=? AND name=?",
+            rusqlite::params![KEY, session],
+        )
+        .unwrap();
+}
+
+/// The line `logs` holds containing `what`, once it is there.
+async fn line_with(logs: &Logs, what: &str) -> String {
+    for _ in 0..2000 {
+        if let Some(line) = logs.lines().into_iter().find(|l| l.contains(what)) {
+            return line;
+        }
+        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    panic!("no line with {what:?}: {:?}", logs.lines());
+}
+
+/// A session whose `sessions` row is gone is not resumed: `load_stored` drops its entry (and its temp directory)
+/// with one line naming it and why, and no child starts.
+#[tokio::test]
+async fn a_stored_session_whose_row_is_gone_is_not_resumed_and_its_entry_leaves_the_store() {
+    let fake = Fake::new();
+    let clock = clock();
+    let store = fake.root().join("session-host.json");
+    let db = Arc::new(Mutex::new(workspace_db(SESSION)));
+    let records = records_on(Arc::clone(&db));
+    let (sup, logs, _) = supervisor(&fake, &clock, |o| {
+        o.store = Some(store.clone());
+        o.records = Some(Arc::clone(&records));
+    });
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&recorded_spec(&fake, KEY, SESSION))
+        .await
+        .unwrap();
+    let tmpdir = tmpdir_of(&fake, 0);
+    assert!(tmpdir.is_dir());
+    sup.shutdown().await;
+    assert!(read_store(&store, &logs.log_fn()).contains_key(SESSION));
+
+    // The row is deleted while the session is stopped (a rename in place, a `session retire`).
+    delete_row(&db, SESSION);
+    let (next, next_logs, _) = supervisor(&fake, &clock, |o| {
+        o.store = Some(store.clone());
+        o.records = Some(Arc::clone(&records));
+    });
+    let to_start = next.load_stored().await;
+    assert!(to_start.is_empty(), "{to_start:?}");
+    next.resume(&to_start);
+    assert_eq!(argvs(&fake).len(), 1, "only the first start ran a child");
+    assert!(!tmpdir.exists(), "its temp directory goes with its entry");
+    assert!(
+        !read_store(&store, &next_logs.log_fn()).contains_key(SESSION),
+        "its entry left the store"
+    );
+    let line = line_with(
+        &next_logs,
+        &format!("rpc: {SESSION} not resumed: in workspace {KEY}, "),
+    )
+    .await;
+    assert!(
+        line.contains("has no sessions row for it")
+            && line.ends_with(&format!("session file {}", fake.session_text())),
+        "{line}"
+    );
+}
+
+/// A retired row is the same: nothing resumes, and the line says retired.
+#[tokio::test]
+async fn a_stored_session_whose_row_is_retired_is_not_resumed() {
+    let fake = Fake::new();
+    let clock = clock();
+    let store = fake.root().join("session-host.json");
+    let db = Arc::new(Mutex::new(workspace_db(SESSION)));
+    let records = records_on(Arc::clone(&db));
+    let (sup, _, _) = supervisor(&fake, &clock, |o| {
+        o.store = Some(store.clone());
+        o.records = Some(Arc::clone(&records));
+    });
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&recorded_spec(&fake, KEY, SESSION))
+        .await
+        .unwrap();
+    sup.shutdown().await;
+    retire_worker(&db.lock().unwrap(), KEY, SESSION, T0 + 1.0, true).unwrap();
+
+    let (next, next_logs, _) = supervisor(&fake, &clock, |o| {
+        o.store = Some(store.clone());
+        o.records = Some(Arc::clone(&records));
+    });
+    assert_eq!(next.load_stored().await.len(), 0);
+    assert_eq!(argvs(&fake).len(), 1);
+    let line = line_with(&next_logs, &format!("rpc: {SESSION} not resumed")).await;
+    assert!(line.contains("sessions row is retired"), "{line}");
+}
+
+/// A start is refused before anything is recorded when the spec names a session with no live row: no child, no entry.
+#[tokio::test]
+async fn a_start_on_a_session_with_no_row_is_refused_and_records_nothing() {
+    let fake = Fake::new();
+    let clock = clock();
+    let store = fake.root().join("session-host.json");
+    let db = Arc::new(Mutex::new(workspace_db(SESSION)));
+    let records = records_on(Arc::clone(&db));
+    let (sup, _, _) = supervisor(&fake, &clock, |o| {
+        o.store = Some(store.clone());
+        o.records = Some(Arc::clone(&records));
+    });
+    delete_row(&db, SESSION);
+    let err = sup
+        .start(&recorded_spec(&fake, KEY, SESSION))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Refused { .. }), "{err:?}");
+    assert_eq!(
+        err.message(),
+        format!(
+            "rpc {SESSION}: not started: its workspace has no sessions row for it (removed or renamed to another \
+             session)"
+        )
+    );
+    assert_eq!(argvs(&fake).len(), 0);
+    assert!(
+        sup.homes().await.unwrap().is_empty(),
+        "no entry was written"
+    );
+    assert!(!store.exists(), "nothing was persisted");
+    assert_eq!(
+        no_record(&db.lock().unwrap(), KEY, SESSION).unwrap(),
+        Some(NoRecord::Absent)
+    );
+}
+
+/// A child already running when its row disappears is stopped by overlordd itself, one sweep later.
+#[tokio::test]
+async fn a_running_child_whose_row_disappears_is_stopped_by_the_sweep() {
+    let fake = Fake::new();
+    let clock = clock();
+    let store = fake.root().join("session-host.json");
+    let db = Arc::new(Mutex::new(workspace_db(SESSION)));
+    let records = records_on(Arc::clone(&db));
+    let (sup, logs, _) = supervisor(&fake, &clock, |o| {
+        o.store = Some(store.clone());
+        o.records = Some(Arc::clone(&records));
+    });
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&recorded_spec(&fake, KEY, SESSION))
+        .await
+        .unwrap();
+    assert!(sup.status(SESSION).await.unwrap().status.unwrap().running);
+
+    // The first sweep is due at the tick after the load; the row goes while the child runs.
+    delete_row(&db, SESSION);
+    clock.advance(RECORD_SWEEP);
+    sup.tick().await;
+    let line = line_with(
+        &logs,
+        &format!("rpc: {SESSION} stopped: in workspace {KEY}, "),
+    )
+    .await;
+    assert!(line.contains("has no sessions row for it"), "{line}");
+    let running = || async {
+        sup.status(SESSION)
+            .await
+            .unwrap()
+            .status
+            .is_some_and(|s| s.running)
+    };
+    for _ in 0..600 {
+        if !running().await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(!running().await, "the sweep never stopped it");
+    // The stop dropped the entry: no tick restarts it.
+    clock.advance(Duration::from_secs(60));
+    sup.tick().await;
+    assert_eq!(argvs(&fake).len(), 1);
 }

@@ -19,11 +19,12 @@ use tokio::task::JoinHandle;
 use super::backend::{AskSink, Backend};
 use super::on_runtime::OnRuntime;
 use super::supervisor::process::{OsProcesses, Processes};
-use super::supervisor::{AccessOverlays, LogFn, SessionsLive, Supervisor, SupervisorOptions};
+use super::supervisor::{AccessOverlays, LogFn, SessionRecords, Supervisor, SupervisorOptions};
 use crate::mesh::Mesh;
 use crate::omp::daemon_dir;
 use crate::session_access::overlays_for_spawn;
 use crate::store::asks::StoreAsks;
+use crate::store::sessions::no_record;
 
 /// How often a child whose restart delay elapsed is started again.
 pub const TICK: Duration = Duration::from_millis(250);
@@ -50,9 +51,8 @@ pub struct HostingOptions {
     pub processes: Arc<dyn Processes>,
     /// The children's access overlays, rebuilt at each start on a stored spec; `None`: the stored ones stand.
     pub access: Option<AccessOverlays>,
-    /// Whether a stored entry's session is still a live row ([`SessionsLive`]); `None`: every stored entry is resumed
-    /// (a node, which has no db).
-    pub sessions_live: Option<SessionsLive>,
+    /// Each child held to its `sessions` row ([`SessionRecords`]); `None`: no row is read.
+    pub records: Option<SessionRecords>,
 }
 
 impl std::fmt::Debug for HostingOptions {
@@ -68,8 +68,8 @@ impl std::fmt::Debug for HostingOptions {
 impl HostingOptions {
     /// overlordd's: the state dir's store, the system clock, an `info` event per log line, the forms its children raise
     /// kept on `db` ([`StoreAsks`]), each resumed child's access rebuilt from the settings on `access_db`, and the
-    /// session rows on `sessions_db`, each a handle of its own (the supervisor asks the last two under its state lock,
-    /// so neither shares a lock with anything else).
+    /// session rows each child is held to on `sessions_db`, each a handle of its own (the supervisor asks the last two
+    /// under its state lock, so neither shares a lock with anything else).
     pub fn for_daemon(
         env: &Env,
         db: Db,
@@ -82,10 +82,7 @@ impl HostingOptions {
         let access: AccessOverlays = Arc::new(move |spawn_env| {
             overlays_for_spawn(&lock(&access_db), &access_env, spawn_env)
         });
-        let sessions_db = Mutex::new(sessions_db);
-        let sessions_live: SessionsLive = Arc::new(move |workspace, session| {
-            crate::store::sessions::is_member(&lock(&sessions_db), workspace, session)
-        });
+        let records = records_on(Arc::new(Mutex::new(sessions_db)));
         Ok(HostingOptions {
             store: StateDir::resolve(env)?.session_host_store(),
             env: env.clone(),
@@ -94,7 +91,7 @@ impl HostingOptions {
             log: Arc::new(|line: &str| tracing::info!("{line}")),
             processes: Arc::new(OsProcesses),
             access: Some(access),
-            sessions_live: Some(sessions_live),
+            records: Some(records),
         })
     }
 
@@ -111,9 +108,24 @@ impl HostingOptions {
             log: Arc::new(|line: &str| tracing::info!("{line}")),
             processes: Arc::new(OsProcesses),
             access: None,
-            sessions_live: None,
+            records: None,
         })
     }
+}
+
+/// The `sessions` rows of `db` as [`SessionRecords`]: the workspace and session a spawn environment names
+/// (`OVERLORD_KEY`, `OVERLORD_SESSION`) and why its row does not hold ([`no_record`]); an environment naming neither is
+/// no workspace session, and holds.
+pub fn records_on(db: Arc<Mutex<Db>>) -> SessionRecords {
+    Arc::new(move |spawn_env| {
+        let (Some(key), Some(session)) = (
+            spawn_env.get("OVERLORD_KEY").filter(|v| !v.is_empty()),
+            spawn_env.get("OVERLORD_SESSION").filter(|v| !v.is_empty()),
+        ) else {
+            return Ok(None);
+        };
+        no_record(&lock(&db), key, session)
+    })
 }
 
 /// overlordd's children, from its boot to its stop.
@@ -173,7 +185,7 @@ impl Hosting {
             on_exit: None,
             access: opts.access,
             tmp_root,
-            sessions_live: opts.sessions_live,
+            records: opts.records,
         });
         let to_resume = supervisor.load_stored().await;
         let rpc: Arc<dyn Backend> = Arc::new(OnRuntime::new(

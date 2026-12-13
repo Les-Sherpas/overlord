@@ -12,6 +12,7 @@ use crate::rpc::BoxFuture;
 use crate::rpc::fake::{FakeHost, FakeRpc};
 use crate::session_host::RpcHost;
 use crate::store::sessions::{NewSession, add_worker};
+use crate::store::tokens::issue_session_token;
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::supervisor::incidents::Incident;
 use crate::swarm::Swarm;
@@ -724,4 +725,55 @@ async fn status_scouts_are_vigie_s_and_null_while_it_is_off_or_does_not_answer()
     drop(gone);
     let out = status(&f.swarm, KEY, &Sections).await.unwrap();
     assert_eq!(out["scouts"], Value::Null, "Vigie unreachable");
+}
+
+/// A home the host holds whose `sessions` row is gone while a session token was issued for it: `status` names it in
+/// `unrecorded`, with the reason and the host's view, so the ghost is visible without reading the db.
+#[tokio::test]
+async fn a_home_with_no_sessions_row_is_listed_as_unrecorded() {
+    let f = Fixture::new(|db| {
+        session(db, "Ann", Some("Ann"));
+        // A worker that was renamed in place (or retired) while its child kept running: its row is gone, its token is
+        // not.
+        session(db, "Ghost", Some("Ghost"));
+        db.conn()
+            .execute(
+                "DELETE FROM sessions WHERE workspace=? AND name='Ghost'",
+                rusqlite::params![KEY],
+            )
+            .unwrap();
+        issue_session_token(db, KEY, "Ghost", T0).unwrap();
+        // A home the host holds that never had a row: a form the user opened and never started. No token: not a ghost.
+        issue_session_token(db, KEY, "Ann", T0).unwrap();
+    });
+    {
+        let mut rpc = f.rpc.lock().unwrap();
+        rpc.child("Ghost");
+        rpc.child("NeverStarted");
+        rpc.child("Lead");
+    }
+    let out = status(&f.swarm, KEY, &Sections).await.unwrap();
+    let unrecorded = out["unrecorded"].as_array().expect("unrecorded");
+    assert_eq!(
+        unrecorded
+            .iter()
+            .map(|u| (u["name"].as_str().unwrap(), u["reason"].as_str().unwrap()))
+            .collect::<Vec<_>>(),
+        [("Ghost", "absent")]
+    );
+    assert_eq!(unrecorded[0]["bound"], json!(true));
+    assert_eq!(unrecorded[0]["pane_gone"], json!(false));
+    // Every live row is still in the session map, and the ghost is not.
+    let names: Vec<&str> = out["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Ann"]);
+    // Nothing unrecorded: the key is left out, so a client that never saw it sees no change.
+    let clean = Fixture::new(|db| session(db, "Ann", Some("Ann")));
+    clean.rpc.lock().unwrap().child("Ann");
+    let out = status(&clean.swarm, KEY, &Sections).await.unwrap();
+    assert!(out.get("unrecorded").is_none(), "{out}");
 }

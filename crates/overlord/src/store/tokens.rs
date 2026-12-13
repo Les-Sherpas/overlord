@@ -77,6 +77,20 @@ pub fn retire_session_tokens(
     Ok(())
 }
 
+/// True when a token was ever issued to `session` as a session of workspace `key`, revoked or not: its child ran as a
+/// session of `key`, so `key` owns that child even once its `sessions` row is gone.
+pub fn ever_issued(db: &Db, key: &str, session: &str) -> Result<bool, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT 1 FROM client_tokens WHERE kind='session' AND workspace=? AND session=? LIMIT 1",
+            [key, session],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
 /// The token of a session whose child starts on it now: issued, every earlier one retired.
 pub fn mint_session_token(db: &Db, key: &str, session: &str, now: f64) -> Result<String, Error> {
     let token = issue_session_token(db, key, session, now)?;

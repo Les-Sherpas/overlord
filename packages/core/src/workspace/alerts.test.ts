@@ -57,6 +57,56 @@ describe("readAlerts names each session's task", () => {
   });
 });
 
+describe("readAlerts names a session the host runs with no record", () => {
+  const ghost = {
+    name: "Ghost",
+    reason: "absent",
+    agent: "overlord",
+    bound: true,
+    status: "idle",
+    pane_gone: false,
+  };
+
+  it("draws it first, with no remedy, and says why it can do nothing", () => {
+    const panel = panelOf({
+      status: {
+        ...fixture.status,
+        sessions: fixture.status.sessions.map((a) =>
+          a.name === "Ann" ? { ...a, pane_gone: true } : a,
+        ),
+        unrecorded: [ghost],
+      },
+    });
+    const alerts = readAlerts(panel, panel.vocab);
+    expect(alerts[0]).toMatchObject({
+      keys: ["unrecorded:Ghost"],
+      sessions: [],
+      tasks: {},
+      short: "Ghost has no record",
+      what: "Ghost runs with no session record",
+      why: "its sessions row was deleted, so it can do nothing: every call it makes is refused",
+      detail: null,
+      remedy: null,
+    });
+    expect(alerts.map((a) => a.short)).toEqual(["Ghost has no record", "Ann stopped"]);
+  });
+
+  it("says a retired record was retired", () => {
+    const panel = panelOf({
+      status: { ...fixture.status, unrecorded: [{ ...ghost, reason: "retired" }] },
+    });
+    expect(readAlerts(panel, panel.vocab)[0]?.why).toContain("its sessions row is retired");
+  });
+
+  it("leaves a dismissed one out", () => {
+    const panel = panelOf({
+      status: { ...fixture.status, unrecorded: [ghost] },
+      dismissed: ["unrecorded:Ghost"],
+    });
+    expect(readAlerts(panel, panel.vocab)).toEqual([]);
+  });
+});
+
 describe("readAlerts orders by severity", () => {
   it("puts the stopped sessions first, then the stuck ones in their own order, then the host's", () => {
     const panel = panelOf({
