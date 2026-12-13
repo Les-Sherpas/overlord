@@ -71,6 +71,7 @@ mod api_verb;
 mod backup;
 mod backup_cli;
 mod bind;
+mod build_cache;
 mod ci_main_pass;
 mod cli;
 mod client_enroll;

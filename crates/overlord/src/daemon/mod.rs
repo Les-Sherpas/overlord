@@ -520,6 +520,8 @@ async fn serve(
             Arc::clone(&open_db),
             Arc::clone(&clock),
         ));
+        // Closed tickets' build caches (`target/`), freed on the blocking pool while the start goes on.
+        crate::swarm::build_cache::sweep_at_boot(Arc::clone(&open_db));
         // The API's own connection: one that cannot open ends overlordd, as an API that cannot bind does.
         let db = open_db()?;
         let mut parts = compose::parts(&rt);
