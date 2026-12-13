@@ -1,14 +1,24 @@
-//! The migration guard of docs/design/distributed-overlord (plan T13): with no node enrolled, placement keeps every
-//! request on the central, and a ticket session starts on the session host exactly as it did before placement.
+//! The migration guard of docs/design/distributed-overlord (plan T13): with no node enrolled, or only nodes that take
+//! no work (pending, revoked, offline), placement keeps every request on the central, and a ticket session is
+//! spawned, sent, restarted and stopped on the session host exactly as it was before nodes existed.
 
 use super::*;
 use crate::config::stored::{PLACEMENT_LONG_TASK_SETTING, PLACEMENT_MIN_DISK_SETTING};
+use crate::node::enroll::{issue, redeem};
+use crate::node::identity::{generate_key, public_key};
+use crate::node::link::{Links, LiveNode};
+use crate::node::registry::revoke;
+use crate::rpc::remote::Routed;
 use crate::store::stored::store_value;
-use crate::swarm::placement::{place_ticket_session, placement_policy};
+use crate::swarm::placement::{node_states, place_ticket_session, placement_policy};
+use crate::swarm::set_model::{SetModelOptions, restart_session};
+use crate::swarm::stop::stop;
 use overlord_core::placement::{
-    Placement, PlacementPolicy, Refusal, ReplicaState, SpawnRequest, Target, place,
+    Placement, PlacementInputs, PlacementPolicy, Refusal, ReplicaState, SpawnRequest, Target, place,
 };
-use overlord_node_proto::NodeId;
+use overlord_node_proto::{HelloBody, HostFacts, LoadBody, NodeCaps, NodeId};
+
+const EVERY_TOOL: [&str; 3] = ["brew", "gui", "docker"];
 
 /// Every request a ticket can make without naming a node: targets, replicas, estimates around the threshold, the
 /// durable flag and needed tools.
@@ -122,4 +132,286 @@ async fn with_no_node_enrolled_a_ticket_session_starts_on_the_session_host_as_be
             .unwrap();
         assert_eq!(row.pane.as_deref(), Some(spawned.pane.as_str()));
     }
+}
+
+/// Enroll `name` in the registry, as `node join` does: its id.
+fn enroll(db: &Db, name: &str) -> NodeId {
+    let code = issue(db, name, 100.0).unwrap();
+    redeem(
+        db,
+        &code.code,
+        &public_key(&generate_key().unwrap()).unwrap(),
+        &format!("hub-{name}"),
+        101.0,
+    )
+    .unwrap()
+}
+
+/// An uplink reporting every tool, plenty of memory and disk and an empty queue: the node placement would pick for any
+/// need, were it enrolled and online.
+fn uplink(id: &NodeId, name: &str, online: bool) -> LiveNode {
+    LiveNode {
+        id: id.clone(),
+        name: name.to_owned(),
+        online,
+        hello: Some(HelloBody {
+            majors: vec![1],
+            caps: NodeCaps {
+                nodes: 1,
+                session_layer: 1,
+                ask_approval: 1,
+            },
+            host: HostFacts {
+                os: "macos".to_owned(),
+                arch: "aarch64".to_owned(),
+                cpus: 8,
+                memory_total_bytes: 64 << 30,
+                disk_free_bytes: 1 << 40,
+                tools: EVERY_TOOL.map(str::to_owned).to_vec(),
+            },
+        }),
+        load: Some(LoadBody {
+            sessions: Vec::new(),
+            load_average: 0.1,
+            memory_free_bytes: 32 << 30,
+            disk_free_bytes: 1 << 40,
+            queue_len: 0,
+        }),
+        load_ts: Some(T),
+    }
+}
+
+/// Nodes that take no work, in `fx`'s registry and on its host's uplinks: `tablet` pending (its code never redeemed),
+/// `old-laptop` revoked yet still linked and online, `studio` enrolled and linked but offline (its loads stopped),
+/// `spare` enrolled and never linked.
+fn dead_nodes(fx: &Fx) {
+    let db = fx.db();
+    issue(&db, "tablet", 100.0).unwrap();
+    let old = enroll(&db, "old-laptop");
+    revoke(&db, "old-laptop", 102.0).unwrap();
+    let studio = enroll(&db, "studio");
+    enroll(&db, "spare");
+    *fx.sessions.linked.lock().unwrap() = vec![
+        uplink(&old, "old-laptop", true),
+        uplink(&studio, "studio", false),
+    ];
+}
+
+#[test]
+fn with_only_pending_revoked_or_offline_nodes_every_request_naming_no_node_runs_on_the_central() {
+    let fx = Fx::new();
+    dead_nodes(&fx);
+    let live = fx.swarm.host.nodes();
+    let db = fx.db();
+    let mut nodes = node_states(&db, &live).unwrap();
+    nodes.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(
+        nodes
+            .iter()
+            .map(|n| (n.name.as_str(), n.online))
+            .collect::<Vec<_>>(),
+        [("spare", false), ("studio", false)],
+        "the pending and the revoked node are not placement's to read"
+    );
+    assert_eq!(nodes[1].tools, EVERY_TOOL, "studio reports every tool");
+    // A current replica on the offline node, and one left behind by the revoked node, do not bring them back.
+    let replicas: Vec<ReplicaState> = live
+        .iter()
+        .map(|node| ReplicaState {
+            replica: "Les-Sherpas/overlord".to_owned(),
+            node: node.id.clone(),
+            current: true,
+        })
+        .collect();
+    for (long_task, min_disk) in [(None, None), (Some("1"), Some("0"))] {
+        if let (Some(long_task), Some(min_disk)) = (long_task, min_disk) {
+            store_value(&db, KEY, PLACEMENT_LONG_TASK_SETTING, long_task, T).unwrap();
+            store_value(&db, KEY, PLACEMENT_MIN_DISK_SETTING, min_disk, T).unwrap();
+        }
+        for request in requests_naming_no_node() {
+            for replicas in [&[][..], &replicas[..], &replicas[..1]] {
+                assert_eq!(
+                    place_ticket_session(&db, KEY, &request, &nodes, replicas).unwrap(),
+                    None,
+                    "{request:?} with replicas {replicas:?}, stored policy {long_task:?}/{min_disk:?}"
+                );
+            }
+        }
+    }
+    for name in ["tablet", "old-laptop", "studio", "spare"] {
+        let request = SpawnRequest {
+            target: Some(Target::named(name)),
+            ..SpawnRequest::default()
+        };
+        let refused = place_ticket_session(&db, KEY, &request, &nodes, &[]).unwrap_err();
+        assert!(
+            refused
+                .message()
+                .contains(&format!("node {name} is offline or not enrolled")),
+            "{refused}"
+        );
+    }
+}
+
+/// What tickets can ask of placement without naming a node, each of which a live node reporting every tool would take
+/// or, for the long and durable ones, leave on the central.
+fn asks_naming_no_node() -> Vec<PlacementInputs> {
+    let needs = |tools: &[&str]| tools.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
+    vec![
+        PlacementInputs::default(),
+        PlacementInputs {
+            needs: needs(&["brew"]),
+            ..PlacementInputs::default()
+        },
+        PlacementInputs {
+            estimate_minutes: Some(5),
+            needs: needs(&["gui", "docker"]),
+            ..PlacementInputs::default()
+        },
+        PlacementInputs {
+            estimate_minutes: Some(600),
+            needs: needs(&["brew"]),
+            ..PlacementInputs::default()
+        },
+        PlacementInputs {
+            durable: true,
+            needs: needs(&["brew"]),
+            ..PlacementInputs::default()
+        },
+        PlacementInputs {
+            target: Some(Target::Central),
+            needs: needs(&EVERY_TOOL),
+            ..PlacementInputs::default()
+        },
+    ]
+}
+
+/// What the session host saw of one run of the lifecycle on `fx`, its paths under the fixture's root as `<root>`.
+#[derive(Debug, PartialEq)]
+struct HostRun {
+    calls: Vec<String>,
+    specs: String,
+    /// Each session's row: name, pane, node.
+    rows: Vec<(String, Option<String>, Option<String>)>,
+    restored: String,
+    stopped: String,
+}
+
+/// Dispatch one ticket per entry of `asks` (each spawns its session), send each session a message, let its agent die
+/// and bring it back (a restart on its recorded session), then stop the workspace.
+async fn lifecycle(fx: &Fx, asks: &[PlacementInputs]) -> HostRun {
+    let exec = overlord_core::exec::FakeExec::new();
+    let mut names = Vec::new();
+    for (n, placement) in asks.iter().enumerate() {
+        let slug = format!("guard-{n}");
+        let to = Dispatch {
+            placement,
+            ..documentalist_dispatch(&slug, None)
+        };
+        let out = dispatch(&fx.swarm, &exec, KEY, &to).await.unwrap();
+        assert_eq!(out["started"], json!(true), "{out}");
+        names.push(out["session"].as_str().unwrap().to_owned());
+    }
+    let mut restored = Vec::new();
+    for name in &names {
+        let pane = crate::store::sessions::read_session(&fx.db(), KEY, name)
+            .unwrap()
+            .unwrap()
+            .pane
+            .unwrap();
+        assert!(
+            fx.sessions.inner.node(&pane).is_none(),
+            "{name} runs on a node"
+        );
+        fx.swarm
+            .host
+            .prompt(&pane, "guard: still there?")
+            .await
+            .unwrap();
+        fx.swarm.host.stop(&pane).await.unwrap();
+        restored.push(
+            restart_session(&fx.swarm, KEY, name, None, &SetModelOptions::default())
+                .await
+                .unwrap(),
+        );
+    }
+    let rows = fx
+        .db()
+        .conn()
+        .prepare("SELECT name, pane, node FROM sessions WHERE workspace=?1 ORDER BY name")
+        .unwrap()
+        .query_map([KEY], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let stopped = stop(&fx.swarm, KEY, true).await.unwrap();
+    let root = fx.world.root().canonicalize().unwrap();
+    let roots = [
+        root.display().to_string(),
+        fx.world.root().display().to_string(),
+    ];
+    let rooted = |text: String| {
+        roots
+            .iter()
+            .fold(text, |text, root| text.replace(root.as_str(), "<root>"))
+    };
+    // Its own statement: the guard on `fx.rpc` must drop before `fx.specs()` locks it again.
+    let calls = fx
+        .rpc
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .map(|call| rooted(call.clone()))
+        .collect();
+    HostRun {
+        calls,
+        specs: rooted(serde_json::to_string(&fx.specs()).unwrap()),
+        rows,
+        restored: rooted(serde_json::to_string(&restored).unwrap()),
+        stopped: rooted(stopped.to_string()),
+    }
+}
+
+#[tokio::test]
+async fn with_only_dead_nodes_sessions_spawn_send_restart_and_stop_as_with_no_node() {
+    let asks = asks_naming_no_node();
+    // Before nodes: no registry row, a session host that knows no node, tickets that ask nothing of placement.
+    let before = Fx::new();
+    let expected = lifecycle(&before, &vec![PlacementInputs::default(); asks.len()]).await;
+    assert_eq!(expected.rows.len(), asks.len() + 1, "{:?}", expected.rows);
+    let tickets: Vec<_> = expected
+        .rows
+        .iter()
+        .filter(|(name, ..)| name != "Lead")
+        .collect();
+    assert!(
+        tickets.len() == asks.len()
+            && tickets
+                .iter()
+                .all(|(_, pane, node)| pane.is_some() && node.is_none()),
+        "{:?}",
+        expected.rows
+    );
+    for verb in ["home ", "start ", "prompt ", "stop "] {
+        assert!(
+            expected
+                .calls
+                .iter()
+                .filter(|c| c.starts_with(verb))
+                .count()
+                >= asks.len(),
+            "{verb}for each session: {:?}",
+            expected.calls
+        );
+    }
+
+    // With nodes: overlordd's session host (`Routed` over the uplinks), nodes that take no work, tickets asking all
+    // placement can be asked without naming a node.
+    let db = Arc::new(Mutex::new(testdb()));
+    let links = Links::new(Arc::new(Frozen), Arc::clone(&db)).unwrap();
+    let after = Fx::over(db, move |local| Arc::new(Routed::new(local, links)));
+    dead_nodes(&after);
+    let got = lifecycle(&after, &asks).await;
+    assert_eq!(got, expected);
 }
