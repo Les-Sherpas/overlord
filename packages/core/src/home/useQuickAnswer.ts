@@ -16,9 +16,12 @@ export function refusedLine(choice: string, error: unknown): string {
  * An ask's one-tap answers, when a plain choice offers them (null sends it to the dialog), and the send of one: the
  * reply goes to the ask's session under a toast. A refusal is said in `failure`, for the caller to draw beside the
  * buttons the owner's thumb is on, not in a toast at the top of the screen and a count in the bell; the next send
- * clears it.
+ * clears it. `onAnswered` runs once the reply went, for the caller to move the focus off the buttons its row is about to lose.
  */
-export function useQuickAnswer(ask: AskJson): {
+export function useQuickAnswer(
+  ask: AskJson,
+  onAnswered?: () => void,
+): {
   readonly choices: readonly QuickChoice[] | null;
   readonly failure: string | null;
   readonly send: (choice: QuickChoice) => void;
@@ -41,6 +44,7 @@ export function useQuickAnswer(ask: AskJson): {
           setFailure(refusedLine(choice.label, error));
           throw error;
         }
+        onAnswered?.();
       },
     });
   };

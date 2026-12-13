@@ -12,7 +12,7 @@ import { agoPast } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
 import { stoppedRemedy } from "@overlord/core/workspace/alerts";
 import { useRouter } from "@tanstack/react-router";
-import { MessageCircleQuestionIcon } from "lucide-react";
+import { ChevronRightIcon, MessageCircleQuestionIcon } from "lucide-react";
 import { SessionLink } from "@/components/panel/SessionLink";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,11 +24,87 @@ import { NeedsBand } from "./NeedsBand";
 /** One row of the strip: 32px at the desk, wrapping under a finger so its buttons keep their 44px. */
 const ROW = "flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 py-1";
 
-/** An ask's row: who asks, its first question, how long it waits, and its answers when one tap can send them. */
-export function AskRow({ ask, first }: { readonly ask: AskJson; readonly first: boolean }) {
+/** Moves the focus to the page's heading, where an answered ask's row, which held it, has left. */
+function focusHeading(): void {
+  document.querySelector<HTMLElement>("#page h1")?.focus();
+}
+
+/**
+ * An ask's row: who asks, its first question, how long it waits, and its answers when one tap can send them. `named` false:
+ * the page is the asking session's own, so its name is no link and says nothing new, and the question, which wraps over a
+ * few lines under a finger, is itself the button that opens the ask in its dialog. `onAnswered` moves the focus once a
+ * one-tap answer went: the row it was on leaves with the next snapshot; by default to the page's heading.
+ */
+export function AskRow({
+  ask,
+  first,
+  named = true,
+  onAnswered = focusHeading,
+}: {
+  readonly ask: AskJson;
+  readonly first: boolean;
+  readonly named?: boolean;
+  readonly onAnswered?: () => void;
+}) {
   const { answer, vocab } = usePanel();
   const now = useNowEvery(AGE_STEP_MS);
-  const { choices, failure, send } = useQuickAnswer(ask);
+  const { choices, failure, send } = useQuickAnswer(ask, onAnswered);
+  const answers = (
+    <>
+      {choices?.map((choice) => (
+        <Button
+          aria-label={`Answer ${ask.session}: ${choice.label}`}
+          key={choice.label}
+          className="pointer-coarse:min-w-11"
+          onClick={() => send(choice)}
+          size="sm"
+          variant="outline"
+        >
+          {choice.label}
+        </Button>
+      ))}
+    </>
+  );
+  const problem =
+    failure === null ? null : (
+      // Under the buttons the thumb just pressed, in the band's own tone: a toast at the top centre is out of sight.
+      <p className="basis-full text-xs font-medium text-pretty" role="alert">
+        {failure}
+      </p>
+    );
+  if (!named) {
+    return (
+      <li className="flex flex-col gap-1 py-1">
+        {/* The question in full the owner needs before a tap sends an answer: a few lines, then the dialog. */}
+        <button
+          aria-haspopup="dialog"
+          className="-mx-1.5 flex min-h-11 items-center gap-2 rounded-md px-1.5 py-1 text-left hover:bg-warn/10 focus-visible:outline-2 focus-visible:outline-ring"
+          onClick={() => answer(ask)}
+          type="button"
+        >
+          <span className="line-clamp-4 min-w-0 flex-1 text-pretty [overflow-wrap:anywhere]">
+            {askSummary(ask.html)}
+          </span>
+          <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0" />
+        </button>
+        <span className="flex flex-wrap items-center gap-1">
+          {answers}
+          {choices === null ? (
+            <Button
+              aria-label={`Answer ${ask.session}`}
+              onClick={() => answer(ask)}
+              size="sm"
+              variant={first ? "default" : "ghost"}
+            >
+              Answer
+            </Button>
+          ) : null}
+          <span className="ml-auto text-2xs tabular-nums">{agoPast(ask.created, now)}</span>
+        </span>
+        {problem}
+      </li>
+    );
+  }
   return (
     <li className={ROW}>
       <Badge variant="accent">
@@ -50,18 +126,7 @@ export function AskRow({ ask, first }: { readonly ask: AskJson; readonly first: 
       </span>
       <span className="text-2xs tabular-nums">{agoPast(ask.created, now)}</span>
       <span className="flex flex-wrap items-center gap-1">
-        {choices?.map((choice) => (
-          <Button
-            aria-label={`Answer ${ask.session}: ${choice.label}`}
-            key={choice.label}
-            className="pointer-coarse:min-w-11"
-            onClick={() => send(choice)}
-            size="sm"
-            variant="outline"
-          >
-            {choice.label}
-          </Button>
-        ))}
+        {answers}
         <Button
           aria-label={choices === null ? `Answer ${ask.session}` : `Open ${ask.session}'s ask`}
           onClick={() => answer(ask)}
@@ -71,12 +136,7 @@ export function AskRow({ ask, first }: { readonly ask: AskJson; readonly first: 
           {choices === null ? "Answer" : "Open"}
         </Button>
       </span>
-      {failure === null ? null : (
-        // Under the buttons the thumb just pressed, in the band's own tone: a toast at the top centre is out of sight.
-        <p className="basis-full text-xs font-medium text-pretty" role="alert">
-          {failure}
-        </p>
-      )}
+      {problem}
     </li>
   );
 }

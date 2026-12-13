@@ -36,6 +36,7 @@ export function PageHeader({
   headingId,
   headingRef,
   back,
+  compactToolbar = false,
 }: {
   readonly title: ReactNode;
   readonly toolbar?: ReactNode;
@@ -43,6 +44,8 @@ export function PageHeader({
   /** The heading takes focus when the page moves it there (after the last ask is answered, a lane emptied). */
   readonly headingRef?: Ref<HTMLHeadingElement>;
   readonly back?: { readonly label: string; readonly onBack: () => void };
+  /** The toolbar is a few fixed-size controls: on a phone the title takes the rest of the line instead of half. */
+  readonly compactToolbar?: boolean;
 }) {
   const phone = useIsMobile();
   return (
@@ -54,11 +57,12 @@ export function PageHeader({
     >
       {/* On a phone the toolbar's icons keep their full width (`DataTable`'s `useHeldWidth`) and a one-word title fits
           beside them, 4px apart; where it cannot, the title truncates rather than sit under them. A long title
-          truncates at most to half the bar, and only when a toolbar shares it. Alone, the title has the line, up to
-          the bell, and truncates at its end; its inline-size containment keeps a long title from widening the page
-          (its text would otherwise count in the page's narrowest width). */}
+          truncates at most to half the bar, and only when a toolbar shares it. A `compactToolbar` keeps its
+          min-content and never grows, so there the title takes the rest of the line, as it does alone. Alone, the
+          title has the line, up to the bell, and truncates at its end; its inline-size containment keeps a long title
+          from widening the page (its text would otherwise count in the page's narrowest width). */}
       <div
-        className={`flex min-w-0 items-center gap-1 ${toolbar === undefined ? "max-md:flex-1 max-md:[contain:inline-size]" : "max-md:max-w-1/2"}`}
+        className={`flex min-w-0 items-center gap-1 ${toolbar === undefined || compactToolbar ? "max-md:flex-1 max-md:[contain:inline-size]" : "max-md:max-w-1/2"}`}
         data-slot="page-title"
       >
         {back === undefined ? (
@@ -88,7 +92,11 @@ export function PageHeader({
         </h1>
       </div>
       {toolbar === undefined ? null : (
-        <div className="min-w-36 flex-1 max-md:min-w-auto">{toolbar}</div>
+        <div
+          className={`min-w-36 flex-1 max-md:min-w-auto${compactToolbar ? " max-md:flex-none" : ""}`}
+        >
+          {toolbar}
+        </div>
       )}
       {/* A phone's bell rides at the outer edge beside the dock's button; at the desk it is in the rail. */}
       <div className="ml-auto flex shrink-0 items-center gap-1 empty:hidden max-md:gap-0">

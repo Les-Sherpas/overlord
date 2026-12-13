@@ -1,6 +1,6 @@
 import type { TranscriptEntry } from "@overlord/api/events";
 import { describe, expect, it } from "vitest";
-import { answeredCall, onCard, outcomesOf } from "./answers";
+import { answeredCall, onCard, outcomesOf, unplacedAsks } from "./answers";
 
 function ask(call: string): TranscriptEntry {
   return {
@@ -63,5 +63,15 @@ describe("onCard", () => {
     expect(onCard(steered, outcomes)).toBe(false);
     expect(onCard(user("hi"), outcomes)).toBe(false);
     expect(onCard(user(DISMISSED), outcomes)).toBe(false);
+  });
+});
+
+describe("unplacedAsks", () => {
+  it("keeps the asks no drawn card answers: a form with no call, or a call the transcript does not hold", () => {
+    const form = { call: null, html: "<form/>", id: 1, session: "Ann" };
+    const drawn = { ...form, call: "k1", id: 2 };
+    const lost = { ...form, call: "k9", id: 3 };
+    expect(unplacedAsks([form, drawn, lost], [ask("k1")]).map((a) => a.id)).toEqual([1, 3]);
+    expect(unplacedAsks([], [ask("k1")])).toEqual([]);
   });
 });

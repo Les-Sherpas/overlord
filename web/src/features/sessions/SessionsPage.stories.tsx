@@ -284,7 +284,7 @@ function onHost(
   host: { word: string | null; gone?: boolean; waiting?: Record<string, unknown> },
 ) {
   const waiting = host.waiting ?? {
-    detail: `Nothing overlord holds explains it: no queue, wait, ask, pin, CI run or merge slot. Ask ${session} where it stands.`,
+    detail: `Overlord can see no reason it waits: no task ahead of it, no question for you, nothing ${session} said it waits for, no checks running and no merge in line. Ask ${session} where it stands.`,
     kind: "unknown",
     text: "Waiting on: unknown",
   };

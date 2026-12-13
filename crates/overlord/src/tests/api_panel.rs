@@ -174,9 +174,9 @@ async fn sessions_lists_the_main_session_and_every_session_a_stopped_or_unknown_
     assert_eq!(
         t.get(&format!("/sessions?{P}")).await,
         json!([
-            { "session": "Lead", "profile": "lead", "main": true, "ticket": null, "running": true, "working": true },
-            { "session": "Ann", "profile": "worker", "main": false, "ticket": "s1", "running": false, "working": null },
-            { "session": "Bob", "profile": "worker", "main": false, "ticket": null, "running": false, "working": null },
+            { "session": "Lead", "profile": "lead", "main": true, "ticket": null, "running": true, "working": true, "pid": 7 },
+            { "session": "Ann", "profile": "worker", "main": false, "ticket": "s1", "running": false, "working": null, "pid": null },
+            { "session": "Bob", "profile": "worker", "main": false, "ticket": null, "running": false, "working": null, "pid": null },
         ])
     );
 }

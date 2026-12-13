@@ -76,4 +76,18 @@ function PopoverDescription({ className, ...props }: PopoverPrimitive.Descriptio
   );
 }
 
-export { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger };
+type PopoverHandle = PopoverPrimitive.Handle<unknown>;
+
+/** A handle that lets triggers elsewhere on the page (outside the popover's root) open the same popover. */
+const createPopoverHandle = PopoverPrimitive.createHandle;
+
+export {
+  createPopoverHandle,
+  Popover,
+  PopoverContent,
+  PopoverDescription,
+  type PopoverHandle,
+  PopoverHeader,
+  PopoverTitle,
+  PopoverTrigger,
+};

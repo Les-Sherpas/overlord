@@ -161,16 +161,20 @@ function OtherChoice({
     });
   return (
     <div className={cn(CHOICE_ROW, disabled ? "text-subtle-foreground" : null)}>
-      <input
-        aria-label="Other"
-        checked={other.checked}
-        className="mt-2 size-4 shrink-0 accent-primary pointer-coarse:mt-0"
-        disabled={disabled}
-        id={ids.id}
-        name={control.name}
-        onChange={(e) => set({ ...other, checked: e.target.checked })}
-        type={type}
-      />
+      {/* The box and the room round it are one label: under a finger it is a 44px target, with the box where the
+          listed options' own sit. Typing in the field still checks it. */}
+      <label className="mt-2 flex shrink-0 pointer-coarse:-my-0.5 pointer-coarse:-ml-3.5 pointer-coarse:mt-0 pointer-coarse:h-11 pointer-coarse:w-11 pointer-coarse:items-center pointer-coarse:justify-center">
+        <input
+          aria-label="Other"
+          checked={other.checked}
+          className="size-4 accent-primary"
+          disabled={disabled}
+          id={ids.id}
+          name={control.name}
+          onChange={(e) => set({ ...other, checked: e.target.checked })}
+          type={type}
+        />
+      </label>
       <Input
         aria-label={`${control.label}: other answer`}
         className="h-7 min-w-0 flex-1 pointer-coarse:h-11"

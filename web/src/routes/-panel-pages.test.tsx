@@ -56,8 +56,24 @@ function serveWorkspace(todos: "on" | "vigie off" | "hidden" = "on") {
     "GET /api/artifacts": () => [],
     "GET /api/sessions/:id/status": notFound,
     "GET /api/sessions": () => [
-      { main: true, profile: "lead", session: "Ada", running: true, ticket: null, working: true },
-      { main: false, profile: "worker", session: "w1", running: true, ticket: "B", working: false },
+      {
+        main: true,
+        profile: "lead",
+        session: "Ada",
+        running: true,
+        ticket: null,
+        working: true,
+        pid: null,
+      },
+      {
+        main: false,
+        profile: "worker",
+        session: "w1",
+        running: true,
+        ticket: "B",
+        working: false,
+        pid: null,
+      },
     ],
     "GET /api/processes": () => ({
       sessions: 1,

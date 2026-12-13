@@ -4,6 +4,7 @@
  * `tool_answer_text`): their answers line by line, then the form data; or a dismissal.
  */
 import type { TranscriptEntry } from "@overlord/api/events";
+import type { PendingAsk } from "../asks/reply";
 
 export type Answer =
   | { readonly kind: "answered"; readonly lines: readonly string[] }
@@ -64,6 +65,22 @@ export function outcomesOf(entries: readonly TranscriptEntry[]): AskOutcomes {
     }
   }
   return { answers, asked, followed };
+}
+
+/**
+ * The asks of a session that its conversation draws no card for: a child's blocking form has no `call`, and an ask whose call
+ * the transcript does not hold (yet, or any more) has no row to answer in. These wait on the owner with nowhere to be
+ * answered but a surface of their own.
+ */
+export function unplacedAsks<A extends PendingAsk>(
+  asks: readonly A[],
+  entries: readonly TranscriptEntry[],
+): readonly A[] {
+  if (asks.length === 0) {
+    return asks;
+  }
+  const { asked } = outcomesOf(entries);
+  return asks.filter((a) => a.call == null || !asked.has(a.call));
 }
 
 /**

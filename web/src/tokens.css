@@ -223,8 +223,8 @@
   --reading-adjust: ex-height 0.5;
   --chat-text: calc(var(--chat-size) * var(--os-text-scale, 1));
   --chat-label: calc(var(--chat-text) * 0.875);
-  --chat-meta: calc(var(--chat-text) * 0.75);
-  --chat-micro: calc(var(--chat-text) * 0.6875);
+  --chat-meta: max(0.6875rem, calc(var(--chat-text) * 0.75));
+  --chat-micro: max(0.6875rem, calc(var(--chat-text) * 0.6875));
   --composer-text: var(--chat-text);
 
   color-scheme: light;
@@ -235,8 +235,6 @@
     --header-control-h: 2.75rem;
     --rail-item-h: 2.75rem;
     --composer-text: max(1rem, var(--chat-text));
-    --chat-meta: max(0.6875rem, calc(var(--chat-text) * 0.75));
-    --chat-micro: max(0.6875rem, calc(var(--chat-text) * 0.6875));
   }
 }
 

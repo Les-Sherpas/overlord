@@ -1,6 +1,7 @@
 import type { PendingAsk } from "@overlord/core/asks/reply";
 import type { ChatState, Spoken, ToolGroup, Turn } from "@overlord/core/chat/fold";
-import { OpenRowsContext, openRows } from "@overlord/core/chat/openRows";
+import { type IrcNames, IrcNamesContext, useIrcNames } from "@overlord/core/chat/ircNames";
+import { type OpenRows, OpenRowsContext, openRows } from "@overlord/core/chat/openRows";
 import type { Sent } from "@overlord/core/chat/outbox";
 import { useTranscriptModel } from "@overlord/core/chat/useTranscriptModel";
 import type { Act } from "@overlord/core/panel/actions";
@@ -137,6 +138,23 @@ type TranscriptProps = {
   readonly sends: number;
 };
 
+/** What every row of the log reads: which rows are open, and how its IRC lines name their two ends. */
+function RowContexts({
+  children,
+  irc,
+  open,
+}: {
+  readonly children: ReactNode;
+  readonly irc: IrcNames;
+  readonly open: OpenRows;
+}) {
+  return (
+    <OpenRowsContext.Provider value={open}>
+      <IrcNamesContext.Provider value={irc}>{children}</IrcNamesContext.Provider>
+    </OpenRowsContext.Provider>
+  );
+}
+
 /**
  * The conversation: persisted entries, then the messages streaming live. A tool line and its result are one folded
  * call; a result whose call is out of view is drawn alone. Each run of thinking and calls between two messages folds
@@ -164,6 +182,8 @@ export function Transcript({
   const blank = turns.length === 0 && sent.length === 0;
   // Rows the user opened or closed themself, at every depth, under the `details` they were chosen with: flipping it forgets them all.
   const open = useMemo(() => openRows(details), [details]);
+  // IRC lines name this session and the workspace's others, never "me" or a pid.
+  const irc = useIrcNames(session, project);
   /** A row the navigator can jump to, tinted a moment when it does. */
   const anchored = (key: string, node: ReactNode, className?: string) => (
     <div className={cn(FLASH, className)} data-nav-key={key} key={key}>
@@ -233,7 +253,7 @@ export function Transcript({
   const padded = floating || navButton;
 
   return (
-    <OpenRowsContext.Provider value={open}>
+    <RowContexts irc={irc} open={open}>
       <div className="relative flex min-h-0 flex-1 flex-col" ref={frame}>
         <div
           // A log: additions are announced once the turn settles, never per streamed token.
@@ -375,6 +395,6 @@ export function Transcript({
           </AnimatePresence>
         </div>
       </div>
-    </OpenRowsContext.Provider>
+    </RowContexts>
   );
 }

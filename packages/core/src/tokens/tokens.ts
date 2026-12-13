@@ -22,8 +22,6 @@ import {
   railLabelHeight,
 } from "./spacing";
 import {
-  coarseChatMeta,
-  coarseChatMicro,
   coarseComposerText,
   fontMono,
   fontSans,
@@ -59,8 +57,6 @@ export const tokens: Tokens = {
         "header-control-h": headerControlHeight.coarse,
         "rail-item-h": railItemHeight.coarse,
         "composer-text": coarseComposerText,
-        "chat-meta": coarseChatMeta,
-        "chat-micro": coarseChatMicro,
       },
     },
   ],

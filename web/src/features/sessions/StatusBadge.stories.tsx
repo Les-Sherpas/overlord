@@ -39,3 +39,9 @@ export const AllStatuses: Story = {
     </div>
   ),
 };
+
+/** In a chat's header: under 375px the icon alone, its word kept for a screen reader; a tap explains it, so no tooltip. */
+export const Narrow: Story = {
+  args: { explained: true, narrow: true, status: "between" },
+  globals: { viewport: { isRotated: false, value: "mobile1" } },
+};

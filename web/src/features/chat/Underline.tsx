@@ -91,7 +91,13 @@ export function Underline({
         {notice !== null ? (
           <>
             <InfoIcon aria-hidden="true" className="size-3.5 shrink-0" />
-            <span className={disabled === null ? "truncate" : "truncate text-warn"}>{notice}</span>
+            <span
+              className={
+                disabled === null ? "min-w-0 text-pretty" : "min-w-0 text-pretty text-warn"
+              }
+            >
+              {notice}
+            </span>
           </>
         ) : (
           <>

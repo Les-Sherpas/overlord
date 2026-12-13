@@ -54,6 +54,7 @@ beforeEach(() => {
   calls = serve({
     "POST /api/sessions/:id/composer-prediction": () => ({ choices: heldOffer, supported: true }),
     "POST /api/sessions/:id/prompt": (received) => onPrompt(received),
+    "GET /api/sessions": () => [],
     "GET /api/sessions/:id/commands": () => ({ commands: [] }),
     "GET /api/sessions/:id/files": () => ({ files: [] }),
     "GET /api/sessions/:id/status": ({ params }) => ({ ...running, session: params.id }),

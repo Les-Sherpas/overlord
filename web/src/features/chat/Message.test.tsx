@@ -9,11 +9,11 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FileOpener } from "@/features/files/links";
-import { Message, Said } from "./Message";
+import { Message, Said, When } from "./Message";
 
 /** A session's message on a page at `url`, in a chat that opens files through `open` (none: outside a chat). */
 async function renderSession(
@@ -156,5 +156,16 @@ describe("when a message was said", () => {
       new Date(at).toISOString(),
     );
     expect(screen.getByText(/To w1/u)).toBeTruthy();
+  });
+
+  it("puts the date of a day before today in a part of its own, so a narrow event line can leave it out; today has none", () => {
+    const now = Date.now();
+    render(<When at={now - 3 * 86_400_000} />);
+    const before = document.querySelector("time");
+    expect(before?.querySelector("[data-day]")?.textContent).toMatch(/\d/u);
+    expect(before?.title).not.toBe("");
+    cleanup();
+    render(<When at={now} />);
+    expect(document.querySelector("time [data-day]")).toBeNull();
   });
 });

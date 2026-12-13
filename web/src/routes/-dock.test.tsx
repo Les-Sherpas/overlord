@@ -55,7 +55,15 @@ function serveWorkspace() {
     "GET /api/sessions/:id/status": notFound,
     "GET /api/sessions/:id/transcript": () => ({ entries: [] }),
     "GET /api/sessions": () => [
-      { main: true, profile: "lead", session: "Ada", running: true, ticket: null, working: false },
+      {
+        main: true,
+        profile: "lead",
+        session: "Ada",
+        running: true,
+        ticket: null,
+        working: false,
+        pid: null,
+      },
     ],
     "GET /api/processes": notFound,
     "GET /api/settings": notFound,

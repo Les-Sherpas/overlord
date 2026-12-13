@@ -141,7 +141,9 @@ export function TabBar({
         const said = link.words ?? (count === 0 ? null : String(count));
         return (
           <Link
-            aria-current={pathname === link.to ? "page" : undefined}
+            // The page itself is `page`; a page under it (another session's chat under Sessions) is `true`, so the
+            // lit tab says it holds where the user is.
+            aria-current={pathname === link.to ? "page" : current ? "true" : undefined}
             className={cn(TAB, current && "text-accent-foreground")}
             // Lit on its page and the pages under it, as the rail marks its item.
             data-active={current || undefined}

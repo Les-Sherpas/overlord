@@ -19,8 +19,9 @@ export const text2xs = { lineHeight: "1.4", size: "0.6875rem" } as const;
 /**
  * The Reading setting (Settings → Reading) as `data-reading-*` on the root element; these are its defaults. The chat's
  * sizes derive from the setting: every one in rem, so the browser's text size, page zoom and (on iOS) Dynamic Type
- * through `--os-text-scale` reach them. Secondary text (names, times, tool rows) scales with the body: 11.7, 10 and 9.2 px
- * at the default.
+ * through `--os-text-scale` reach them. Secondary text (names, times, tool rows) scales with the body: 11.7px for
+ * labels at the default. The small print (event lines, times, the names over a message) never drops under 11px, at the
+ * desk or on a phone: DESIGN.md's meta size; the ratios alone would draw it at 9 to 10px.
  */
 export const readingDefaults: TokenGroup = {
   values: {
@@ -33,8 +34,8 @@ export const readingDefaults: TokenGroup = {
     "reading-adjust": "ex-height 0.5",
     "chat-text": "calc(var(--chat-size) * var(--os-text-scale, 1))",
     "chat-label": "calc(var(--chat-text) * 0.875)",
-    "chat-meta": "calc(var(--chat-text) * 0.75)",
-    "chat-micro": "calc(var(--chat-text) * 0.6875)",
+    "chat-meta": "max(0.6875rem, calc(var(--chat-text) * 0.75))",
+    "chat-micro": "max(0.6875rem, calc(var(--chat-text) * 0.6875))",
     "composer-text": "var(--chat-text)",
   },
 };
@@ -43,10 +44,3 @@ export const readingDefaults: TokenGroup = {
  * On a touch screen the composer and the chips drawn over it share one size: the chat's, never under 16px, where iOS Safari zooms the page on focus.
  */
 export const coarseComposerText = "max(1rem, var(--chat-text))";
-
-/**
- * On a touch screen the chat's small print (event lines, times, the names over a message) never drops under 11px, the
- * smallest a phone reads at arm's length: the desk's ratios to the chat's size would draw it at 9 to 10px there.
- */
-export const coarseChatMeta = "max(0.6875rem, calc(var(--chat-text) * 0.75))";
-export const coarseChatMicro = "max(0.6875rem, calc(var(--chat-text) * 0.6875))";

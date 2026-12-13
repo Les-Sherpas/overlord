@@ -1,7 +1,8 @@
 import { groupLabel, groupTitle, type ToolGroup } from "@overlord/core/chat/fold";
+import { IrcNamesContext, peerOf } from "@overlord/core/chat/ircNames";
 import { useNow } from "@overlord/core/now";
 import { CircleXIcon, ListTreeIcon } from "lucide-react";
-import { memo } from "react";
+import { memo, use } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import { EventLine } from "./EventLine";
 import { When } from "./Message";
@@ -43,6 +44,7 @@ function same(a: Props, b: Props): boolean {
  */
 export const Group = memo(function Group({ group, opens = false }: Props) {
   const finished = groupTitle(group);
+  const names = use(IrcNamesContext);
   return (
     <EventLine
       body={
@@ -60,13 +62,14 @@ export const Group = memo(function Group({ group, opens = false }: Props) {
                   openKey={`row:${row.key}`}
                   result={row.result}
                   run={row.run}
+                  sent={row.sent}
                 />
               ),
             )}
           </div>
         )
       }
-      detail={groupLabel(group)}
+      detail={groupLabel(group, (pid) => peerOf(pid, names))}
       icon={group.live ? <Spinner /> : <ListTreeIcon />}
       // A finished run with no time to give leads with what it did ("Thought · 1 tool call"): a bare "Worked" before it
       // read as one phrase, "Worked Thought".

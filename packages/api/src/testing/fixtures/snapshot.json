@@ -220,7 +220,7 @@
         "waiting": {
           "kind": "unknown",
           "text": "Waiting on: unknown",
-          "detail": "Nothing overlord holds explains it: no queue, wait, ask, pin, CI run or merge slot. Ask Ann where it stands."
+          "detail": "Overlord can see no reason it waits: no task ahead of it, no question for you, nothing Ann said it waits for, no checks running and no merge in line. Ask Ann where it stands."
         },
         "watcher": {
           "state": {

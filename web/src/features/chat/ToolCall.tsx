@@ -1,7 +1,9 @@
 import type { Images, ToolRun } from "@overlord/core/chat/fold";
+import type { IrcSent } from "@overlord/core/chat/irc";
+import { IrcNamesContext, peerOf } from "@overlord/core/chat/ircNames";
 import { cn } from "cn";
 import { CircleXIcon, WrenchIcon } from "lucide-react";
-import { memo } from "react";
+import { memo, use } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import { ImageStrip, numbered } from "./ChatImage";
 import { EventLine } from "./EventLine";
@@ -10,6 +12,8 @@ import { IrcLine } from "./IrcLine";
 type Props = {
   /** The call's tool line (`bash: bun test`), or its tool's name when only the result is in view. */
   readonly line: string;
+  /** What a `write` to another agent sent, with the pid it went to: its words are not in the tool line. */
+  readonly sent: IrcSent | null;
   /** The result's text from its persisted entry, or the live run's; null while none came. */
   readonly result: string | null;
   /** The result's pictures (a `read` of a screenshot), drawn under its text. */
@@ -20,21 +24,6 @@ type Props = {
   /** The call's key in the transcript's open rows. */
   readonly openKey?: string | undefined;
 };
-
-/** The message a `write agent://<pid>` call sent, with its recipient: null for any other call, or one that failed. */
-function sentOverIrc(
-  line: string,
-  run: ToolRun | undefined,
-  error: boolean,
-): { readonly peer: string; readonly text: string } | null {
-  const pid = /^write: agent:\/\/([^\s/?]+)/u.exec(line)?.[1];
-  const args = run?.args;
-  if (error || pid === undefined || typeof args !== "object" || args === null) {
-    return null;
-  }
-  const text = "content" in args ? args.content : undefined;
-  return typeof text === "string" && text.trim() !== "" ? { peer: `agent ${pid}`, text } : null;
-}
 
 const BLOCK =
   "max-h-80 overflow-auto rounded-md bg-muted p-2 whitespace-pre-wrap font-mono [overflow-wrap:anywhere]";
@@ -53,11 +42,14 @@ export const ToolCall = memo(function ToolCall({
   openKey,
   result,
   run,
+  sent,
 }: Props) {
-  const sent = sentOverIrc(line, run, error);
-  if (sent !== null) {
-    return <IrcLine openKey={openKey} outgoing peer={sent.peer} text={sent.text} />;
+  const names = use(IrcNamesContext);
+  if (sent !== null && !error) {
+    return <IrcLine openKey={openKey} outgoing peer={peerOf(sent.pid, names)} text={sent.text} />;
   }
+  // A message that failed: its recipient by name, never a pid to look up.
+  const said = sent === null ? line : `write: ${peerOf(sent.pid, names)}`;
   const running = run !== undefined && !run.done;
   const backgrounded = run?.background === true;
   const short = result !== null && result.length <= SHORT_RESULT && !result.includes("\n");
@@ -86,7 +78,7 @@ export const ToolCall = memo(function ToolCall({
       }
       className={cn(error && "text-destructive")}
       defaultOpen={error}
-      detail={line}
+      detail={said}
       icon={running ? <Spinner /> : error ? <CircleXIcon /> : <WrenchIcon />}
       mono
       openKey={openKey}
@@ -99,7 +91,7 @@ export const ToolCall = memo(function ToolCall({
           </>
         ) : undefined
       }
-      title={line}
+      title={said}
     />
   );
 });

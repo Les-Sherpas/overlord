@@ -18902,6 +18902,24 @@
           }
         }
       },
+      "IrcSent": {
+        "type": "object",
+        "description": "A message a session sent another agent over omp's IRC: a `write` to `agent://<pid>`, with the words it sent.",
+        "required": [
+          "pid",
+          "text"
+        ],
+        "properties": {
+          "pid": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The omp child the message went to; a session holds it while it runs (`pid` of its summary)."
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
       "JobView": {
         "type": "object",
         "description": "A scheduled job the workspace runs: its last end and run state.",
@@ -25291,6 +25309,10 @@
                     "type": "string",
                     "description": "Who sent an [`Role::Irc`] message: its sender's label (`overlord`, a session's name), else `agent <pid>`."
                   },
+                  "sent": {
+                    "$ref": "#/components/schemas/IrcSent",
+                    "description": "The message a [`Role::Tool`] entry's `write` call sent over IRC, with its recipient's pid: the tool line keeps\nonly the address, so the words ride here, typed."
+                  },
                   "text": {
                     "type": "string"
                   },
@@ -25568,7 +25590,8 @@
           "main",
           "running",
           "working",
-          "ticket"
+          "ticket",
+          "pid"
         ],
         "properties": {
           "session": {
@@ -25607,6 +25630,14 @@
               "string",
               "null"
             ]
+          },
+          "pid": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Its omp child's pid while the child runs (the `agent://<pid>` other sessions message it at); null once it is gone."
           }
         }
       },
@@ -29428,6 +29459,10 @@
           "from": {
             "type": "string",
             "description": "Who sent an [`Role::Irc`] message: its sender's label (`overlord`, a session's name), else `agent <pid>`."
+          },
+          "sent": {
+            "$ref": "#/components/schemas/IrcSent",
+            "description": "The message a [`Role::Tool`] entry's `write` call sent over IRC, with its recipient's pid: the tool line keeps\nonly the address, so the words ride here, typed."
           },
           "text": {
             "type": "string"
