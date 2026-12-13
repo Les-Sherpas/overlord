@@ -54,7 +54,7 @@
       ]
     },
     {
-      "name": "locked",
+      "name": "incompatible, with usage",
       "status": {
         "proxyRunning": true,
         "poolLocked": true,
@@ -83,7 +83,7 @@
       },
       "parts": [
         {
-          "text": "mimic locked",
+          "text": "incompatible",
           "color": "error"
         },
         {
@@ -109,7 +109,7 @@
       ]
     },
     {
-      "name": "locked, fallback ready",
+      "name": "all seats blocked, fallback available, with usage",
       "status": {
         "proxyRunning": true,
         "poolLocked": true,
@@ -139,7 +139,7 @@
       },
       "parts": [
         {
-          "text": "mimic locked, fallback ready",
+          "text": "all seats blocked, fallback available",
           "color": "warning"
         },
         {
@@ -811,6 +811,419 @@
         {
           "text": "lockout in 17d 5h for 3h 30m",
           "color": "warning"
+        }
+      ]
+    },
+    {
+      "name": "incompatible, no usage yet",
+      "status": {
+        "proxyRunning": true,
+        "poolLocked": true,
+        "usage": null
+      },
+      "parts": [
+        {
+          "text": "incompatible",
+          "color": "error"
+        },
+        {
+          "text": "no usage yet",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "incompatible, naming one short reason",
+      "status": {
+        "proxyRunning": true,
+        "poolLocked": true,
+        "fallbackReady": false,
+        "fallbackStatus": {
+          "poolLocked": true,
+          "reasons": [
+            {
+              "code": "cooling_5h",
+              "label": "cooling_5h label",
+              "short": "5h limit"
+            }
+          ]
+        },
+        "usage": null
+      },
+      "parts": [
+        {
+          "text": "incompatible (5h limit)",
+          "color": "error"
+        },
+        {
+          "text": "no usage yet",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "incompatible, naming proxyd's short reasons once",
+      "status": {
+        "proxyRunning": true,
+        "poolLocked": true,
+        "fallbackReady": false,
+        "fallbackStatus": {
+          "poolLocked": true,
+          "reasons": [
+            {
+              "code": "guard_7d",
+              "label": "guard_7d label",
+              "short": "7d"
+            },
+            {
+              "code": "cooling_7d",
+              "label": "cooling_7d label",
+              "short": "7d"
+            },
+            {
+              "code": "model_cooled",
+              "label": "model_cooled label",
+              "short": "rate-limited"
+            }
+          ]
+        },
+        "usage": null
+      },
+      "parts": [
+        {
+          "text": "incompatible (7d, rate-limited)",
+          "color": "error"
+        },
+        {
+          "text": "no usage yet",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "incompatible, no reasons",
+      "status": {
+        "proxyRunning": true,
+        "poolLocked": true,
+        "fallbackReady": false,
+        "fallbackStatus": {
+          "poolLocked": true,
+          "reasons": []
+        },
+        "usage": null
+      },
+      "parts": [
+        {
+          "text": "incompatible",
+          "color": "error"
+        },
+        {
+          "text": "no usage yet",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "incompatible, a last fallback that is not serving",
+      "status": {
+        "proxyRunning": true,
+        "poolLocked": true,
+        "fallbackReady": false,
+        "fallbackStatus": {
+          "poolLocked": true,
+          "reasons": [
+            {
+              "code": "cooling_5h",
+              "label": "cooling_5h label",
+              "short": "5h limit"
+            }
+          ],
+          "lastFallback": {
+            "reasonLabel": "pool unavailable",
+            "provider": "Groq"
+          }
+        },
+        "usage": null
+      },
+      "parts": [
+        {
+          "text": "incompatible (5h limit)",
+          "color": "error"
+        },
+        {
+          "text": "no usage yet",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "all seats blocked, fallback available",
+      "status": {
+        "proxyRunning": true,
+        "poolLocked": true,
+        "fallbackReady": true,
+        "usage": null
+      },
+      "parts": [
+        {
+          "text": "all seats blocked, fallback available",
+          "color": "warning"
+        },
+        {
+          "text": "no usage yet",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "all seats blocked, naming the reason",
+      "status": {
+        "proxyRunning": true,
+        "poolLocked": true,
+        "fallbackReady": true,
+        "fallbackStatus": {
+          "poolLocked": true,
+          "reasons": [
+            {
+              "code": "missing_account_uuid",
+              "label": "missing_account_uuid label",
+              "short": "no profile"
+            }
+          ]
+        },
+        "usage": null
+      },
+      "parts": [
+        {
+          "text": "all seats blocked (no profile), fallback available",
+          "color": "warning"
+        },
+        {
+          "text": "no usage yet",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "all seats blocked, a provider not named yet",
+      "status": {
+        "proxyRunning": true,
+        "poolLocked": true,
+        "fallbackReady": true,
+        "fallbackStatus": {
+          "poolLocked": true,
+          "reasons": [
+            {
+              "code": "cooling_5h",
+              "label": "cooling_5h label",
+              "short": "5h limit"
+            }
+          ],
+          "lastFallback": {
+            "reasonLabel": "pool unavailable",
+            "provider": null
+          }
+        },
+        "usage": null
+      },
+      "parts": [
+        {
+          "text": "all seats blocked (5h limit), fallback available",
+          "color": "warning"
+        },
+        {
+          "text": "no usage yet",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "fallback: Groq, naming proxyd's short reasons",
+      "status": {
+        "proxyRunning": true,
+        "poolLocked": true,
+        "fallbackReady": true,
+        "fallbackStatus": {
+          "poolLocked": true,
+          "reasons": [
+            {
+              "code": "cooling_5h",
+              "label": "cooling_5h label",
+              "short": "5h limit"
+            }
+          ],
+          "lastFallback": {
+            "reasonLabel": "pool unavailable",
+            "provider": "Groq"
+          }
+        },
+        "usage": null
+      },
+      "parts": [
+        {
+          "text": "fallback: Groq (5h limit)",
+          "color": "warning"
+        },
+        {
+          "text": "no usage yet",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "fallback: Groq, no reasons",
+      "status": {
+        "proxyRunning": true,
+        "poolLocked": true,
+        "fallbackReady": true,
+        "fallbackStatus": {
+          "poolLocked": true,
+          "reasons": [],
+          "lastFallback": {
+            "reasonLabel": "pool unavailable",
+            "provider": "Groq"
+          }
+        },
+        "usage": null
+      },
+      "parts": [
+        {
+          "text": "fallback: Groq",
+          "color": "warning"
+        },
+        {
+          "text": "no usage yet",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "fallback: Groq, a pool locked by fallbackStatus alone",
+      "status": {
+        "proxyRunning": true,
+        "poolLocked": false,
+        "fallbackReady": true,
+        "fallbackStatus": {
+          "poolLocked": true,
+          "reasons": [
+            {
+              "code": "cooling_5h",
+              "label": "cooling_5h label",
+              "short": "5h limit"
+            }
+          ],
+          "lastFallback": {
+            "reasonLabel": "pool unavailable",
+            "provider": "Groq"
+          }
+        },
+        "usage": null
+      },
+      "parts": [
+        {
+          "text": "fallback: Groq (5h limit)",
+          "color": "warning"
+        },
+        {
+          "text": "no usage yet",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "fallback: OpenRouter, an open pool whose last request fell back",
+      "status": {
+        "proxyRunning": true,
+        "fallbackReady": true,
+        "fallbackStatus": {
+          "reasons": [],
+          "lastFallback": {
+            "reasonLabel": "upstream 529",
+            "provider": "OpenRouter"
+          }
+        },
+        "usage": null
+      },
+      "parts": [
+        {
+          "text": "fallback: OpenRouter (upstream 529)",
+          "color": "warning"
+        },
+        {
+          "text": "no usage yet",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "an open pool whose last request fell back, every seat blocked",
+      "status": {
+        "proxyRunning": true,
+        "fallbackReady": true,
+        "fallbackStatus": {
+          "allBlocked": true,
+          "reasons": [],
+          "lastFallback": {
+            "reasonLabel": "upstream 529",
+            "provider": "OpenRouter"
+          }
+        },
+        "usage": null
+      },
+      "parts": [
+        {
+          "text": "mimic",
+          "color": "success"
+        },
+        {
+          "text": "no usage yet",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "an open pool whose last fallback named no provider",
+      "status": {
+        "proxyRunning": true,
+        "fallbackReady": true,
+        "fallbackStatus": {
+          "reasons": [],
+          "lastFallback": {
+            "reasonLabel": "upstream 529",
+            "provider": null
+          }
+        },
+        "usage": null
+      },
+      "parts": [
+        {
+          "text": "mimic",
+          "color": "success"
+        },
+        {
+          "text": "no usage yet",
+          "color": "muted"
+        }
+      ]
+    },
+    {
+      "name": "an open pool with no fallback",
+      "status": {
+        "proxyRunning": true,
+        "fallbackReady": true,
+        "fallbackStatus": {
+          "reasons": []
+        },
+        "usage": null
+      },
+      "parts": [
+        {
+          "text": "mimic",
+          "color": "success"
+        },
+        {
+          "text": "no usage yet",
+          "color": "muted"
         }
       ]
     }
