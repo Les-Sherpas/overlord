@@ -12,6 +12,7 @@ pub mod hub;
 pub mod models_yml;
 pub mod node_keys;
 pub mod reads;
+pub mod requests;
 pub mod state;
 pub mod sync;
 pub mod upgrade;

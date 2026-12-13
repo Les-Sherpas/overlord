@@ -954,6 +954,84 @@
         ]
       }
     },
+    "/api/sessions/{id}/last-request": {
+      "get": {
+        "tags": [
+          "reads"
+        ],
+        "responses": {
+          "200": {
+            "description": "The last request Mimic logged for the session's conversation: the model and effort that served it and the provider that answered (with `mimic/auto*`, Mimic's choice)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LastRequest"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The session is not running, its agent did not say its conversation, or Mimic failed to answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
     "/api/sessions/{id}/prompt": {
       "post": {
         "tags": [
@@ -19366,6 +19444,26 @@
           }
         }
       },
+      "LastRequest": {
+        "type": "object",
+        "description": "`GET /sessions/{id}/last-request`'s answer.",
+        "required": [
+          "request"
+        ],
+        "properties": {
+          "request": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ServedRequest",
+                "description": "Null when Mimic is not set up, does not serve `/requests`, or logged no request of the conversation yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "Level": {
         "type": "string",
         "description": "One level of the scale; ordered as `LEVELS` (`Critical` least).",
@@ -25799,6 +25897,59 @@
               "type": "string",
               "minLength": 1
             }
+          }
+        }
+      },
+      "ServedRequest": {
+        "type": "object",
+        "description": "One request as Mimic logged it, cut to what serving it says.",
+        "required": [
+          "at",
+          "callerModel",
+          "targetModel",
+          "targetEffort",
+          "provider",
+          "cohort"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "description": "When Mimic logged it, ISO 8601."
+          },
+          "callerModel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model the caller asked for (`auto`, `claude-opus-5-5`, …)."
+          },
+          "targetModel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model that served it."
+          },
+          "targetEffort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The effort it was served at; null when the served model takes none."
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`Anthropic` for Mimic's account pool, else the fallback provider that served it."
+          },
+          "cohort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The auto router's cohort (`routed`, `control`, `shadow`); null when the router logged no decision."
           }
         }
       },

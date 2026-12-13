@@ -302,6 +302,7 @@ export const ModelPicker: Story = {
         levels: ["off", "minimal", "low", "medium", "high", "xhigh"],
         model: { name: "auto", ref: "mimic/auto" },
       },
+      [`GET /api/sessions/${SESSION}/last-request`]: { request: null },
       [`GET /api/sessions/${SESSION}/models`]: {
         recent: 2,
         rows: [
@@ -324,6 +325,54 @@ export const ModelPicker: Story = {
   play: async ({ canvas }) => {
     await userEvent.click(await canvas.findByRole("button", { name: /^Model: auto\./u }));
     await within(document.body).findByRole("combobox", { name: "Search models" });
+  },
+};
+
+/** The reads of a session on `mimic/auto`. */
+const AUTO_API = {
+  ...meta.parameters.api,
+  [`GET /api/sessions/${SESSION}/thinking`]: {
+    current: "high",
+    levels: ["off", "low", "high"],
+    model: { name: "auto", ref: "mimic/auto" },
+  },
+};
+
+/** On `mimic/auto` the chip shows what Mimic served the last request with, on the accent fill: Mimic chose it. */
+export const AutoRouted: Story = {
+  parameters: {
+    api: {
+      ...AUTO_API,
+      [`GET /api/sessions/${SESSION}/last-request`]: {
+        request: {
+          at: "2026-12-13T16:40:00.000Z",
+          callerModel: "auto",
+          cohort: "routed",
+          provider: "Anthropic",
+          targetEffort: "medium",
+          targetModel: "claude-sonnet-5-5",
+        },
+      },
+    },
+  },
+};
+
+/** A fallback provider served the last request: the info fill, the provider named, no level for a model with none. */
+export const AutoFallback: Story = {
+  parameters: {
+    api: {
+      ...AUTO_API,
+      [`GET /api/sessions/${SESSION}/last-request`]: {
+        request: {
+          at: "2026-12-13T16:41:00.000Z",
+          callerModel: "auto",
+          cohort: null,
+          provider: "OpenRouter",
+          targetEffort: null,
+          targetModel: "deepseek/deepseek-v4.1-flash",
+        },
+      },
+    },
   },
 };
 

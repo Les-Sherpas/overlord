@@ -33,6 +33,14 @@ impl Reads {
         }
     }
 
+    /// The chosen API's address.
+    pub fn url(&self) -> &str {
+        match self {
+            Reads::Control(control) => control.url(),
+            Reads::Gateway(gateway) => gateway.url(),
+        }
+    }
+
     /// `GET {url}{path}` on the chosen API, its body as JSON. A Mimic older than 1.7.0 answers 404 on the gateway.
     pub async fn get_json(&self, path: &str, timeout: Duration) -> Result<Value, MimicError> {
         match self {

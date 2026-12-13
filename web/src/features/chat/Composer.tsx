@@ -535,6 +535,7 @@ export const Composer = memo(function Composer({
               open={builtins.model.open}
               project={project}
               query={builtins.model.query}
+              served={tools.served}
               session={session}
               setQuery={builtins.model.setQuery}
               thinking={tools.thinking}

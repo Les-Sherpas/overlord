@@ -1,4 +1,5 @@
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
+import type { ChipServed } from "@overlord/core/chat/served";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRef, type RefObject, useState } from "react";
@@ -40,12 +41,16 @@ beforeEach(() => {
 /** The picker as the composer holds it: its open state, the spy told of each change. */
 function Held({
   composer,
+  live,
   onOpenChange,
   open: initial,
+  served,
 }: {
   readonly composer: RefObject<HTMLTextAreaElement | null>;
+  readonly live: string;
   readonly onOpenChange: ((open: boolean) => void) | undefined;
   readonly open: boolean;
+  readonly served: ChipServed;
 }) {
   const [open, setOpen] = useState(initial);
   const change = (next: boolean) => {
@@ -57,12 +62,13 @@ function Held({
       session="q"
       composer={composer}
       disabled={false}
-      live="M1"
+      live={live}
       onClose={() => change(false)}
       onOpen={() => change(true)}
       open={open}
       project="/test/workspace"
       query=""
+      served={served}
       setQuery={() => undefined}
       thinking={{
         choose: () => undefined,
@@ -78,8 +84,10 @@ function Held({
 function draw(
   props: {
     readonly composer?: RefObject<HTMLTextAreaElement | null>;
+    readonly live?: string;
     readonly onOpenChange?: (open: boolean) => void;
     readonly open?: boolean;
+    readonly served?: ChipServed;
   } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -87,6 +95,8 @@ function draw(
     <QueryClientProvider client={client}>
       <Held
         composer={props.composer ?? createRef()}
+        live={props.live ?? "M1"}
+        served={props.served ?? { mode: "chosen", served: null }}
         onOpenChange={props.onOpenChange}
         open={props.open ?? true}
       />
@@ -173,9 +183,50 @@ describe("the model picker", () => {
     it("opens from its one chip, which names the model and the level", async () => {
       draw({ open: false });
       expect(chip().textContent).toBe("M1·low");
+      expect(chip().dataset.tone).toBe("plain");
       fireEvent.click(chip());
       expect(await screen.findByRole("dialog", { name: "Model and thinking" })).toBeTruthy();
       expect(chip().getAttribute("aria-expanded")).toBe("true");
+    });
+
+    it("with auto routing and no request served yet, shows the selector on the auto fill", () => {
+      draw({ live: "auto", open: false, served: { mode: "auto", served: null } });
+      const auto = screen.getByRole("button", {
+        name: /^Model: auto\. Thinking: low\. Mimic picks the model and effort; no request served yet\./u,
+      });
+      expect(auto.textContent).toBe("auto·low");
+      expect(auto.dataset.tone).toBe("auto");
+    });
+
+    it("with auto routing, shows the model and effort that served the last request on the auto fill", () => {
+      draw({
+        live: "auto",
+        open: false,
+        served: { mode: "auto", served: { effort: "high", model: "opus-5-5", provider: null } },
+      });
+      const auto = screen.getByRole("button", {
+        name: /^Model: auto, Mimic auto routing\. Last request served on opus-5-5 at high\./u,
+      });
+      expect(auto.textContent).toBe("opus-5-5·high");
+      expect(auto.dataset.tone).toBe("auto");
+      expect(auto.title).toMatch(/^Mimic auto routing: last request served on opus-5-5 at high\n/u);
+    });
+
+    it("names the fallback provider on its own fill, and drops the level of a model served with none", () => {
+      draw({
+        live: "auto",
+        open: false,
+        served: {
+          mode: "fallback",
+          served: { effort: null, model: "deepseek/deepseek-v4.1-flash", provider: "OpenRouter" },
+        },
+      });
+      const fallback = screen.getByRole("button", {
+        name: /^Model: auto, Mimic auto routing\. Last request served by fallback provider OpenRouter on deepseek\/deepseek-v4\.1-flash\./u,
+      });
+      expect(fallback.textContent).toBe("deepseek/deepseek-v4.1-flash·OpenRouter");
+      expect(fallback.dataset.tone).toBe("fallback");
+      expect(fallback.title).toMatch(/^Mimic fell back to OpenRouter: /u);
     });
 
     it("closes on Escape in the search, focus back on the chip", async () => {

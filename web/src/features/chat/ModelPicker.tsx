@@ -1,5 +1,6 @@
 import { Popover } from "@base-ui/react/popover";
 import { messageOf } from "@overlord/api/errors";
+import type { ChipServed } from "@overlord/core/chat/served";
 import { levelWord, type ThinkingLevel } from "@overlord/core/chat/thinking";
 import { type ModelRow, rowFacts, useModelPicker } from "@overlord/core/chat/useModelPicker";
 import { cn } from "cn";
@@ -8,25 +9,87 @@ import { type ComponentProps, type KeyboardEvent, type RefObject, useId, useRef 
 import { useHotkeys } from "react-hotkeys-hook";
 import { Button } from "@/components/ui/button";
 import { ALT, ALT_NAME } from "./keys";
-import { ChipChevron, ChipValue, MetaChip } from "./MetaChip";
+import { ChipChevron, type ChipTone, ChipValue, MetaChip } from "./MetaChip";
 import { PopoverHeading, PopoverKey, PopoverSurface } from "./PopoverSurface";
 
-/** The model and thinking chip: the model's name and the level ("auto · High"), the trigger of the one popover. */
+/** What the chip says: its two values, its fill, its accessible name's first sentences and its tooltip's first line. */
+type ChipWords = {
+  readonly value: string | null;
+  /** Null: not known yet ("…"). */
+  readonly level: string | null;
+  /** False for a served model that takes no effort: no level to show. */
+  readonly leveled: boolean;
+  readonly provider: string | null;
+  readonly tone: ChipTone;
+  readonly label: string;
+  readonly title: string | null;
+};
+
+/**
+ * The chip's words: the session's model and level, or with `mimic/auto*` what Mimic served the last request with (its
+ * model, its effort, and the fallback provider when one answered), the selector until Mimic logged one.
+ */
+function chipWords(
+  live: string | null,
+  thinking: ThinkingLevel,
+  { mode, served }: ChipServed,
+): ChipWords {
+  const level = thinking.current === null ? null : levelWord(thinking.current);
+  const tone: ChipTone = mode === "chosen" ? "plain" : mode;
+  if (served === null) {
+    const auto =
+      mode === "chosen" ? "" : " Mimic picks the model and effort; no request served yet.";
+    return {
+      label: `Model: ${live ?? "unknown"}. Thinking: ${level ?? "unknown"}.${auto}`,
+      level,
+      leveled: true,
+      provider: null,
+      title: mode === "chosen" ? null : "Mimic auto routing: no request served yet",
+      tone,
+      value: live,
+    };
+  }
+  const effort = served.effort === null ? null : levelWord(served.effort);
+  const at = effort === null ? "" : ` at ${effort}`;
+  const via = served.provider === null ? "" : ` by fallback provider ${served.provider}`;
+  return {
+    label: `Model: ${live ?? "unknown"}, Mimic auto routing. Last request served${via} on ${served.model}${at}.`,
+    level: effort,
+    leveled: effort !== null,
+    provider: served.provider,
+    title:
+      served.provider === null
+        ? `Mimic auto routing: last request served on ${served.model}${at}`
+        : `Mimic fell back to ${served.provider}: last request served on ${served.model}${at}`,
+    tone,
+    value: served.model,
+  };
+}
+
+/**
+ * The model and thinking chip: the model's name and the level ("claude-opus-5-5 · High"), the trigger of the one
+ * popover. With `mimic/auto*` it shows what served the last request ("opus-5-5 · High") on the accent fill, and on the
+ * info fill with the provider's name when a fallback provider served it.
+ */
 function ModelThinkingChip({
   live,
+  served,
   thinking,
   ...props
-}: Omit<ComponentProps<typeof MetaChip>, "children" | "label"> & {
+}: Omit<ComponentProps<typeof MetaChip>, "children" | "label" | "tone"> & {
   /** The live model's name or ref, when the session reports one. */
   readonly live: string | null;
+  readonly served: ChipServed;
   readonly thinking: ThinkingLevel;
 }) {
-  const level = thinking.current === null ? null : levelWord(thinking.current);
+  const { label, level, leveled, provider, title, tone, value } = chipWords(live, thinking, served);
+  const change = `Change model and thinking level (${ALT}P)`;
   return (
     <MetaChip
       {...props}
-      label={`Model: ${live ?? "unknown"}. Thinking: ${level ?? "unknown"}. Change model and thinking (${ALT_NAME}+P)`}
-      title={`Change model and thinking level (${ALT}P)`}
+      label={`${label} Change model and thinking (${ALT_NAME}+P)`}
+      title={title === null ? change : `${title}\n${change}`}
+      tone={tone}
     >
       {/* On touch the chip's room goes to the model's name: the chip's place in the row says what it is. Under 300px of
           row the name goes (`ChipValue`), and the glyph comes back, so the chip is never an empty box. */}
@@ -34,13 +97,26 @@ function ModelThinkingChip({
         aria-hidden="true"
         className="size-3.25 shrink-0 text-muted-foreground pointer-coarse:@min-[300px]:hidden"
       />
-      <ChipValue>{live ?? "…"}</ChipValue>
-      <span aria-hidden="true" className="text-muted-foreground @max-[430px]:hidden">
-        ·
-      </span>
-      {/* One short word that stays down to a 360px phone, where the model's name is worth more than its level (the
-          chip's name and the picker say it). */}
-      <span className="shrink-0 capitalize @max-[350px]:hidden">{level ?? "…"}</span>
+      <ChipValue>{value ?? "…"}</ChipValue>
+      {/* A served model that takes no effort has no level: its dot goes with it. */}
+      {leveled ? (
+        <>
+          <span aria-hidden="true" className="text-muted-foreground @max-[430px]:hidden">
+            ·
+          </span>
+          {/* One short word that stays down to a 360px phone, where the model's name is worth more than its level (the
+              chip's name and the picker say it). */}
+          <span className="shrink-0 capitalize @max-[350px]:hidden">{level ?? "…"}</span>
+        </>
+      ) : null}
+      {provider === null ? null : (
+        <>
+          <span aria-hidden="true" className="text-muted-foreground @max-[430px]:hidden">
+            ·
+          </span>
+          <span className="max-w-24 min-w-0 shrink-0 truncate">{provider}</span>
+        </>
+      )}
       <ChipChevron />
     </MetaChip>
   );
@@ -114,6 +190,7 @@ export function ModelPicker({
   open,
   project,
   query,
+  served,
   session,
   setQuery,
   thinking,
@@ -128,6 +205,7 @@ export function ModelPicker({
   readonly project: string;
   readonly query: string;
   readonly session: string;
+  readonly served: ChipServed;
   readonly setQuery: (query: string) => void;
   readonly thinking: ThinkingLevel;
 }) {
@@ -215,7 +293,7 @@ export function ModelPicker({
     >
       <Popover.Trigger
         disabled={disabled}
-        render={<ModelThinkingChip live={live} thinking={thinking} />}
+        render={<ModelThinkingChip live={live} served={served} thinking={thinking} />}
       />
       <Popover.Portal>
         <Popover.Positioner

@@ -50,6 +50,7 @@ mod api_events;
 mod api_files;
 mod api_followups;
 mod api_host_alerts;
+mod api_last_request;
 mod api_mcp;
 mod api_mcp_auth;
 mod api_memory;

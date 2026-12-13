@@ -19,7 +19,12 @@ import type {
   QueuedMessageBody,
 } from "../client/types.gen";
 import { snapshotQuery } from "../snapshot";
-import { sessionModelsQuery, sessionStatusQuery, sessionThinkingQuery } from "./query";
+import {
+  sessionLastRequestQuery,
+  sessionModelsQuery,
+  sessionStatusQuery,
+  sessionThinkingQuery,
+} from "./query";
 
 /**
  * What every chat write runs once it settles: the session's status and the workspace's snapshot, refetched. A prompt,
@@ -151,6 +156,11 @@ export function useSessionThinking(session: string, project: string, enabled: bo
     enabled,
     ...sessionThinkingQuery({ path: { id: session }, query: { project } }),
   });
+}
+
+/** The request Mimic logged last for the session's conversation; read only while `enabled`. */
+export function useSessionLastRequest(session: string, project: string, enabled: boolean) {
+  return useQuery({ enabled, ...sessionLastRequestQuery(session, project) });
 }
 
 /** `POST /thinking`: the session's level, the thinking read refetched once it is set. */

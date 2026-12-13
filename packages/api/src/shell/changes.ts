@@ -6,7 +6,7 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { agentCountsQuery } from "../agentCounts/query";
 import { artifactsKey, frameKey } from "../artifacts/api";
-import { sessionStatusQuery } from "../chat/query";
+import { sessionLastRequestQuery, sessionStatusQuery } from "../chat/query";
 import { titlesKey } from "../chat/titles";
 import { zStreamChanged } from "../client/zod.gen";
 import { nodeApprovalsQuery } from "../node/approvals";
@@ -45,7 +45,11 @@ export function topicKeys(project: string, topic: string): readonly QueryKey[] {
     const name = topic.slice(colon + 1);
     switch (topic.slice(0, colon)) {
       case "status":
-        return [sessionStatusQuery(name, project).queryKey];
+        // A turn that started or ended sent Mimic requests: the last one is read again.
+        return [
+          sessionStatusQuery(name, project).queryKey,
+          sessionLastRequestQuery(name, project).queryKey,
+        ];
       case "titles":
         return [titlesKey(name, project)];
       case "artifact":

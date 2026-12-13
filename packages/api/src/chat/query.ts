@@ -2,6 +2,7 @@ import { queryOptions } from "@tanstack/react-query";
 import {
   getApiSessionsByIdCommandsQueryKey,
   getApiSessionsByIdFilesQueryKey,
+  getApiSessionsByIdLastRequestQueryKey,
   getApiSessionsByIdModelsQueryKey,
   getApiSessionsByIdStatusQueryKey,
   getApiSessionsByIdThinkingQueryKey,
@@ -10,6 +11,7 @@ import {
 import {
   getApiSessionsByIdCommands,
   getApiSessionsByIdFiles,
+  getApiSessionsByIdLastRequest,
   getApiSessionsByIdModels,
   getApiSessionsByIdStatus,
   getApiSessionsByIdThinking,
@@ -59,6 +61,16 @@ export const sessionModelsQuery = sdkQuery(
   getApiSessionsByIdModels,
   getApiSessionsByIdModelsQueryKey,
 );
+
+/** The request Mimic logged last for the session's conversation: what served it. Stale on `status:<session>`. */
+export function sessionLastRequestQuery(session: string, project: string) {
+  const read = { path: { id: session }, query: { project } };
+  return queryOptions({
+    queryFn: async ({ signal }) =>
+      (await getApiSessionsByIdLastRequest({ ...read, signal, throwOnError: true })).data.request,
+    queryKey: getApiSessionsByIdLastRequestQueryKey(read),
+  });
+}
 
 /** The session's thinking level and the levels its model takes. */
 export const sessionThinkingQuery = sdkQuery(

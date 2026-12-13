@@ -119,6 +119,7 @@ async fn opens_every_allowlisted_read_and_another_sessions_conversation_stays_cl
         "/sessions",
         "/sessions/{id}/commands",
         "/sessions/{id}/events",
+        "/sessions/{id}/last-request",
         "/sessions/{id}/models",
         "/sessions/{id}/status",
         "/sessions/{id}/thinking",
