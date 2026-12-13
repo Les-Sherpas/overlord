@@ -24245,6 +24245,7 @@
           "skills",
           "skillsOff",
           "verbs",
+          "verbsError",
           "sessions"
         ],
         "properties": {
@@ -24282,6 +24283,13 @@
               "$ref": "#/components/schemas/RoleVerbs"
             },
             "description": "Each role's overlord verbs, in `Profile` order: the tools of Overlord's MCP server its sessions see (the to-do,\nscout and notify ones only while Vigie is on). The role fixes them; no setting changes them"
+          },
+          "verbsError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the verbs could not be listed (Overlord's tool catalogue or the Vigie setting could not be read); `verbs` is\nthen empty. Null when they were"
           },
           "sessions": {
             "type": "array",

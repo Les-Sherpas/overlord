@@ -175,6 +175,7 @@ export function roleAllowance(
       .map((s) => s.name),
     mcp: kind("mcp"),
     skills: kind("skills"),
-    verbs: read === undefined ? null : verbAllowance(read.verbs, role),
+    verbs: read === undefined || read.verbsError !== null ? null : verbAllowance(read.verbs, role),
+    verbsError: read?.verbsError ?? null,
   };
 }

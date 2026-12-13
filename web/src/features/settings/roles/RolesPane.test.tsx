@@ -469,6 +469,28 @@ describe("Settings → Roles", () => {
     expect(within(worker).queryByText(/could not be read/u)).toBeNull();
   });
 
+  it("says why the verbs could not be read in place of them, and still lists the servers and skills", async () => {
+    roleAccess = {
+      ...roleAccess,
+      verbs: [],
+      verbsError: "vigie.enabled is on or off, not `maybe`",
+    };
+    const worker = await pickRole("Worker");
+    await userEvent.click(within(worker).getByRole("tab", { name: "Access" }));
+    const servers = await within(worker).findByRole("list", { name: "MCP servers" });
+    expect(await within(servers).findByRole("list", { name: "Allowed · 1" })).toBeTruthy();
+    const skills = within(worker).getByRole("list", { name: "Skills" });
+    expect(within(skills).getByRole("list", { name: "Allowed · 2" })).toBeTruthy();
+    const verbs = within(worker).getByRole("list", { name: "Overlord's verbs" });
+    expect(
+      within(verbs).getByText(
+        "The verbs could not be read: vigie.enabled is on or off, not `maybe`",
+      ),
+    ).toBeTruthy();
+    expect(within(verbs).queryByRole("list", { name: "Allowed verbs" })).toBeNull();
+    expect(within(worker).queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
   it("says where a role without a model of its own gets one", async () => {
     const worker = await pickRole("Worker");
     await userEvent.click(within(worker).getByRole("tab", { name: "Model" }));
