@@ -318,7 +318,12 @@ fn a_second_secret_change_within_fifteen_minutes_is_refused_with_the_time_left()
     let second = s.run(
         MAIN,
         "set",
-        &["--id", "secret.perso.WOODPECKER_TOKEN", "--value", LEAK],
+        &[
+            "--id",
+            "secret.perso.SCOUT_SLACK_USER_TOKEN",
+            "--value",
+            LEAK,
+        ],
     );
     assert_eq!(second.code, 1, "{} {}", second.out, second.err);
     assert!(

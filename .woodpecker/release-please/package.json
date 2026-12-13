@@ -1,8 +1,0 @@
-{
-  "name": "overlord-release-please",
-  "private": true,
-  "description": "The release-please CLI that .woodpecker/linux-release-please.yaml runs, at the version googleapis/release-please-action v5.0.0 pinned, with a lockfile so the token-holding job runs exactly these packages.",
-  "dependencies": {
-    "release-please": "17.6.0"
-  }
-}

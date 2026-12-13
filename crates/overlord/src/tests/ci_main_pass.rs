@@ -15,8 +15,8 @@ use crate::store::sessions::{NewSession, add_worker};
 use crate::store::stored::store_value;
 use crate::store::tickets::{NewTicket, add};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
-use overlord_core::exec::{CallEnv, FakeExec, Ran};
 use overlord_core::Error;
+use overlord_core::exec::{CallEnv, FakeExec, Ran};
 use overlord_db::{Db, testdb};
 use serde_json::{Value, json};
 
@@ -99,8 +99,10 @@ fn item_at(name: &str, state: &str, run: u64, attempt: u64) -> Value {
 /// Commit `n` of main with its checks; the rollup is `null` when there is none.
 fn commit(n: u64, subject: &str, checks: &[Value]) -> Value {
     json!({"oid": sha(n), "messageHeadline": subject, "author": {"name": "Ada"},
-        "committedDate": crate::date_parse::utc_iso(T0),
-        "status": if contexts.is_empty() { Value::Null } else { json!({"contexts": contexts}) }})
+    "committedDate": crate::date_parse::utc_iso(T0),
+    "statusCheckRollup": if checks.is_empty() { Value::Null } else {
+        json!({"contexts": {"nodes": checks}})
+    }})
 }
 
 /// Commit `n`, the rust gate in `state` and the web gate green on run `run`.
@@ -112,6 +114,32 @@ fn ran(n: u64, state: &str, run: u64) -> Value {
         &[
             item("main / rust", state, run),
             item("main / web", web, run),
+        ],
+    )
+}
+
+/// Commit `n`, the rust gate in `state` on the restart's attempt 2 of run `run` (`gh run rerun` keeps the run id),
+/// the web gate green where it was.
+fn reran(n: u64, state: &str, run: u64) -> Value {
+    let web = if state == "FAILURE" { "SUCCESS" } else { state };
+    commit(
+        n,
+        &format!("change {n} (#{n})"),
+        &[
+            item_at("main / rust", state, run, 2),
+            item_at("main / web", web, run, 1),
+        ],
+    )
+}
+
+/// Commit `n`, its rust gate a check run whose link is no Actions run (an external reporter): it names no run.
+fn external(n: u64, state: &str) -> Value {
+    commit(
+        n,
+        &format!("change {n} (#{n})"),
+        &[
+            json!({"name": "main / rust", "status": "COMPLETED", "conclusion": state,
+                 "detailsUrl": "https://ci.example/repos/3/pipeline/9/1"}),
         ],
     )
 }
@@ -301,15 +329,16 @@ async fn a_red_head_is_restarted_once_and_a_second_red_opens_one_ticket() {
         ran(7, "FAILURE", 9),
         ran(6, "SUCCESS", 8),
         ran(5, "SUCCESS", 7),
-    ]);
-    assert_eq!(
-        w.pass(&host, &first).await.unwrap(),
-        CiOutcome::Restarted(9)
-    );
-    assert_eq!(
-        w.woodpecker.requests(),
-        [format!("POST /api/repos/3/pipelines/9 {AUTH}")]
-    );
+    ];
+    let exec = reads(&first);
+    assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::Restarted(9));
+    let rerun: Vec<String> = exec
+        .calls()
+        .iter()
+        .map(|c| c.argv.join(" "))
+        .filter(|argv| argv.contains("run rerun"))
+        .collect();
+    assert_eq!(rerun, ["gh run rerun 9 --failed --repo o/r"], "{rerun:?}");
     assert!(host.dispatched.lock().unwrap().is_empty());
 
     assert_eq!(
@@ -338,7 +367,7 @@ async fn a_red_head_is_restarted_once_and_a_second_red_opens_one_ticket() {
         ticket.repo, REPO,
         "the ticket works in the watched repository"
     );
-    assert_eq!(ticket.title, "main is red at 0000007: linux-rust failed");
+    assert_eq!(ticket.title, "main is red at 0000007: main / rust failed");
     for part in [
         "on its first run and again on its restart: https://github.com/o/r/actions/runs/9",
         "### main / rust, step `test`\nhttps://github.com/o/r/actions/runs/9/attempts/2",
@@ -364,20 +393,24 @@ async fn a_head_that_goes_green_on_the_restart_opens_no_ticket_and_is_listed_in_
     let w = world();
     let host = w.host();
 
-    let red = github(&[ran(5, "FAILURE", 7), ran(4, "SUCCESS", 6)]);
-    assert_eq!(w.pass(&host, &red).await.unwrap(), CiOutcome::Restarted(7));
-    let green = github(&[ran(5, "SUCCESS", 8), ran(4, "SUCCESS", 6)]);
-    assert_eq!(w.pass(&host, &green).await.unwrap(), CiOutcome::Flaky(8));
+    let red = [ran(5, "FAILURE", 7), ran(4, "SUCCESS", 6)];
+    let exec = reads(&red);
+    assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::Restarted(7));
+    // The restart's attempt 2 of run 7.
+    let mut attempt2 = ran(5, "SUCCESS", 7);
+    attempt2["statusCheckRollup"]["contexts"]["nodes"][0]["detailsUrl"] =
+        json!("https://github.com/o/r/actions/runs/7/attempts/2");
+    let green = FakeExec::new().on("graphql", history_ran(&[attempt2]));
+    assert_eq!(w.pass(&host, &green).await.unwrap(), CiOutcome::Flaky(7));
     assert_eq!(w.pass(&host, &green).await.unwrap(), CiOutcome::Green);
     assert!(host.dispatched.lock().unwrap().is_empty());
     assert!(w.told.sent().is_empty());
 
-    let broken = github(&[ran(7, "FAILURE", 9), ran(5, "SUCCESS", 8)]);
-    assert_eq!(
-        w.pass(&host, &broken).await.unwrap(),
-        CiOutcome::Restarted(9)
-    );
-    let still = github(&[ran(7, "FAILURE", 10), ran(5, "SUCCESS", 8)]);
+    let broken = [ran(7, "FAILURE", 9), ran(5, "SUCCESS", 8)];
+    let exec = reads(&broken);
+    assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::Restarted(9));
+    let still = [reran(7, "FAILURE", 9), ran(5, "SUCCESS", 8)];
+    let exec = reads(&still);
     assert!(matches!(
         w.pass(&host, &exec).await.unwrap(),
         CiOutcome::Ticket(_)
@@ -419,12 +452,11 @@ async fn a_failure_while_a_fix_ticket_is_open_is_told_to_its_session_not_tickete
     let w = world();
     w.add_open_ticket();
     let host = w.host();
-    let first = github(&[ran(7, "FAILURE", 9), ran(5, "SUCCESS", 7)]);
-    assert_eq!(
-        w.pass(&host, &first).await.unwrap(),
-        CiOutcome::Restarted(9)
-    );
-    let exec = github(&[ran(7, "FAILURE", 10), ran(5, "SUCCESS", 7)]);
+    let first = [ran(7, "FAILURE", 9), ran(5, "SUCCESS", 7)];
+    let exec = reads(&first);
+    assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::Restarted(9));
+    let second = [reran(7, "FAILURE", 9), ran(5, "SUCCESS", 7)];
+    let exec = reads(&second);
     assert_eq!(
         w.pass(&host, &exec).await.unwrap(),
         CiOutcome::Appended("ci-main-0000003".to_owned())
@@ -450,7 +482,11 @@ async fn when_no_ticket_can_be_dispatched_the_main_session_is_told_once() {
     let w = world();
     let host = w.host();
     *host.refuse.lock().unwrap() = Some("no session could start".to_owned());
-    let exec = github(&[ran(7, "FAILURE", 9), ran(5, "SUCCESS", 7)]);
+    let first = [ran(7, "FAILURE", 9), ran(5, "SUCCESS", 7)];
+    let exec = reads(&first);
+    assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::Restarted(9));
+    let second = [reran(7, "FAILURE", 9), ran(5, "SUCCESS", 7)];
+    let exec = reads(&second);
     assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::MainTold);
     let sent = w.told.sent();
     let [(to, text)] = sent.as_slice() else {
@@ -511,7 +547,12 @@ async fn a_github_error_is_the_rounds_and_changes_nothing() {
 async fn a_restart_actions_refuses_is_the_rounds_and_is_tried_again() {
     let w = world();
     let host = w.host();
-    let exec = github(&[ran(7, "FAILURE", 9)]);
+    let exec = FakeExec::new()
+        .on(
+            "run rerun",
+            Ran::code(1).with_err("gh: run 9 cannot be rerun"),
+        )
+        .on("graphql", history_ran(&[ran(7, "FAILURE", 9)]));
     let err = w.pass(&host, &exec).await.unwrap_err();
     assert!(
         err.message().contains("gh run rerun 9"),
@@ -573,10 +614,16 @@ async fn a_release_step_red_on_a_release_already_cut_opens_no_ticket_and_restart
 async fn a_release_step_red_without_its_release_or_beside_another_red_check_is_a_red_main() {
     let w = world();
     let host = w.host();
-    let missing = github(&[release_commit(8, "FAILURE", 11)]).on(
-        "releases/tags/v9.0.1",
-        Ran::code(1).with_err("gh: Not Found (HTTP 404)"),
-    );
+    let exec = FakeExec::new()
+        .on(
+            "graphql",
+            history_ran(&[release_commit(8, "FAILURE", 11, 12)]),
+        )
+        .on(
+            "releases/tags/v9.0.1",
+            Ran::code(1).with_err("gh: Not Found (HTTP 404)"),
+        )
+        .on("run rerun", Ran::ok(""));
     assert_eq!(
         w.pass(&host, &exec).await.unwrap(),
         CiOutcome::Restarted(12)
@@ -624,7 +671,11 @@ async fn a_release_step_red_without_its_release_or_beside_another_red_check_is_a
 async fn a_release_lookup_github_refuses_is_the_rounds_and_is_tried_again() {
     let w = world();
     let host = w.host();
-    let exec = github(&[release_commit(8, "FAILURE", 11)])
+    let exec = FakeExec::new()
+        .on(
+            "graphql",
+            history_ran(&[release_commit(8, "FAILURE", 11, 12)]),
+        )
         .on("releases/tags/v9.0.1", Ran::code(1).with_err("HTTP 502"));
     let err = w.pass(&host, &exec).await.unwrap_err();
     assert!(err.message().contains("HTTP 502"), "{}", err.message());
@@ -659,19 +710,20 @@ fn the_settings_check_refuses_a_repository_that_is_no_owner_name() {
 async fn a_ticket_names_what_it_could_not_read_instead_of_failing() {
     let w = world();
     let host = w.host();
-    let red = github(&[ran(7, "FAILURE", 9), ran(5, "SUCCESS", 7)]);
-    assert_eq!(w.pass(&host, &red).await.unwrap(), CiOutcome::Restarted(9));
-    w.woodpecker.broken.store(true, Ordering::SeqCst);
-    let exec = github(&[ran(7, "FAILURE", 10), ran(5, "SUCCESS", 7)]);
+    let red = [ran(7, "FAILURE", 9), ran(5, "SUCCESS", 7)];
+    let exec = reads(&red);
+    assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::Restarted(9));
+    let second = [reran(7, "FAILURE", 9), ran(5, "SUCCESS", 7)];
+    let exec = FakeExec::new()
+        .on("graphql", history_ran(&second))
+        .on("actions/runs/9/jobs", Ran::code(1).with_err("HTTP 502"));
     assert_eq!(
         w.pass(&host, &exec).await.unwrap(),
         CiOutcome::Ticket("ci-main-0000007".to_owned())
     );
     let body = host.dispatched.lock().unwrap()[0].body.clone();
     assert!(
-        body.contains(
-            "(log unavailable: woodpecker GET https://ci.example/api/repos/3/pipelines/10"
-        ),
+        body.contains("(log unavailable: gh api repos/o/r/actions/runs/9/jobs: HTTP 502"),
         "{body}"
     );
 }
@@ -684,7 +736,15 @@ async fn a_failed_head_with_no_green_commit_in_the_history_says_the_whole_span_i
         ran(7, "FAILURE", 9),
         ran(6, "FAILURE", 8),
         commit(5, "x", &[]),
-    ]);
+    ];
+    let exec = reads(&first);
+    assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::Restarted(9));
+    let second = [
+        reran(7, "FAILURE", 9),
+        ran(6, "FAILURE", 8),
+        commit(5, "x", &[]),
+    ];
+    let exec = reads(&second);
     assert!(matches!(
         w.pass(&host, &exec).await.unwrap(),
         CiOutcome::Ticket(_)
@@ -702,7 +762,11 @@ async fn a_session_that_cannot_be_told_of_the_new_failure_still_counts_as_append
     w.add_open_ticket();
     w.told.refuse(Some("Fixer is not running"));
     let host = w.host();
-    let exec = github(&[ran(7, "FAILURE", 9), ran(5, "SUCCESS", 7)]);
+    let first = [ran(7, "FAILURE", 9), ran(5, "SUCCESS", 7)];
+    let exec = reads(&first);
+    assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::Restarted(9));
+    let second = [reran(7, "FAILURE", 9), ran(5, "SUCCESS", 7)];
+    let exec = reads(&second);
     assert_eq!(
         w.pass(&host, &exec).await.unwrap(),
         CiOutcome::Appended("ci-main-0000003".to_owned())
@@ -715,7 +779,10 @@ async fn a_session_that_cannot_be_told_of_the_new_failure_still_counts_as_append
 async fn a_head_with_no_check_after_fifteen_minutes_is_told_to_the_main_session_once() {
     let w = world();
     let host = w.host();
-    let exec = github(&[commit(8, "feat: merged (#8)", &[]), ran(7, "SUCCESS", 9)]);
+    let exec = FakeExec::new().on(
+        "graphql",
+        history_ran(&[commit(8, "feat: merged (#8)", &[]), ran(7, "SUCCESS", 9)]),
+    );
 
     *w.now.lock().unwrap() = T0 + 14.0 * 60.0;
     assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::Idle);
@@ -817,13 +884,20 @@ async fn a_head_whose_check_arrives_after_the_stale_notice_is_judged_as_usual() 
     let w = world();
     let host = w.host();
     *w.now.lock().unwrap() = T0 + 30.0 * 60.0;
-    let missing = github(&[commit(8, "feat: merged (#8)", &[]), ran(7, "SUCCESS", 9)]);
+    let missing = FakeExec::new().on(
+        "graphql",
+        history_ran(&[commit(8, "feat: merged (#8)", &[]), ran(7, "SUCCESS", 9)]),
+    );
     assert_eq!(
         w.pass(&host, &missing).await.unwrap(),
         CiOutcome::Stale(sha(8))
     );
-    let red = github(&[ran(8, "FAILURE", 12), ran(7, "SUCCESS", 9)]);
-    assert_eq!(w.pass(&host, &red).await.unwrap(), CiOutcome::Restarted(12));
+    let red = [ran(8, "FAILURE", 12), ran(7, "SUCCESS", 9)];
+    let exec = reads(&red);
+    assert_eq!(
+        w.pass(&host, &exec).await.unwrap(),
+        CiOutcome::Restarted(12)
+    );
 }
 
 #[tokio::test]
@@ -842,7 +916,10 @@ async fn a_stale_notice_nobody_heard_is_tried_again_next_round() {
     let host = w.host();
     *w.now.lock().unwrap() = T0 + 30.0 * 60.0;
     w.told.refuse(Some("main session is not running"));
-    let exec = github(&[commit(8, "feat: merged (#8)", &[])]);
+    let exec = FakeExec::new().on(
+        "graphql",
+        history_ran(&[commit(8, "feat: merged (#8)", &[])]),
+    );
     let err = w.pass(&host, &exec).await.unwrap_err();
     assert!(
         err.message().contains("main session is not running"),
@@ -893,7 +970,11 @@ async fn a_red_main_acted_on_tells_the_orchestrator_once_only_while_its_reposito
         let w = world();
         orchestrator(&w, slot);
         let host = w.host();
-        let exec = github(&[ran(7, "FAILURE", 9), ran(5, "SUCCESS", 7)]);
+        let first = [ran(7, "FAILURE", 9), ran(5, "SUCCESS", 7)];
+        let exec = reads(&first);
+        assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::Restarted(9));
+        let second = [reran(7, "FAILURE", 9), ran(5, "SUCCESS", 7)];
+        let exec = reads(&second);
         assert_eq!(
             w.pass(&host, &exec).await.unwrap(),
             CiOutcome::Ticket("ci-main-0000007".to_owned())

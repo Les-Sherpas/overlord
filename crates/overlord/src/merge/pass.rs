@@ -526,8 +526,10 @@ impl Pass for SlotsPass {
                     }
                     if let (Some((view, _)), Some(ci)) = (&read, &ci_now)
                         && view.state == PrState::Open
-                        && let Err(e) =
-                            super::ci_red::tell_red_checks(s, &t, &view.head, &ci.red, now).await
+                        && let Err(e) = super::ci_red::tell_red_checks(
+                            s, &self.exec, &t, &view.head, &ci.red, now,
+                        )
+                        .await
                     {
                         tracing::info!(
                             "overlordd: slots {key}: {}: CI red: {}",

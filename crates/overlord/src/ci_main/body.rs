@@ -60,11 +60,7 @@ pub fn title(f: &Failure) -> String {
         .map(|j| j.name.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    let names = if names.is_empty() {
-        "the pipeline"
-    } else {
-        &names
-    };
+    let names = if names.is_empty() { "the run" } else { &names };
     format!("main is red at {}: {names} failed", short(&f.run.sha))
 }
 
@@ -411,7 +407,10 @@ mod tests {
             }],
         };
         assert_eq!(slug(&failure.run), "ci-main-abcdef0");
-        assert_eq!(title(&failure), "main is red at abcdef0: linux-rust failed");
+        assert_eq!(
+            title(&failure),
+            "main is red at abcdef0: main / rust failed"
+        );
         let text = body(&failure);
         for part in [
             "on its first run and again on its restart: https://github.com/o/r/actions/runs/7",
@@ -434,13 +433,14 @@ mod tests {
             since: Since::NoGreen,
             flaky: vec![],
         };
-        assert_eq!(
-            title(&failure),
-            "main is red at abcdef0: the pipeline failed"
-        );
+        assert_eq!(title(&failure), "main is red at abcdef0: the run failed");
         let text = body(&failure);
         assert!(
             text.contains("not restarted: its check links no Actions run"),
+            "{text}"
+        );
+        assert!(
+            text.contains("No check of the run is red any more"),
             "{text}"
         );
     }

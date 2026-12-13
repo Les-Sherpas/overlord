@@ -2725,10 +2725,7 @@ async fn a_ready_slot_whose_head_turns_red_goes_back_to_preparing_and_its_sessio
     fx.exec.on("gh auth token", Ran::ok("token"));
     fx.exec.on(
         "gh pr view",
-        open_with_checks(
-            HEAD_A,
-            &[("linux-rust", "FAILURE"), ("linux-web", "SUCCESS")],
-        ),
+        open_with_checks(HEAD_A, &[("pr / rust", "FAILURE"), ("pr / web", "SUCCESS")]),
     );
     let mut pass = SlotsPass::new(fx.exec());
     pass.run(&fx.swarm).await.unwrap();
@@ -2800,10 +2797,7 @@ async fn another_check_turning_red_demotes_a_slot_marked_ready_over_the_first() 
     fx.exec.on("gh auth token", Ran::ok("token"));
     fx.exec.on(
         "gh pr view",
-        open_with_checks(
-            HEAD_A,
-            &[("linux-rust", "FAILURE"), ("linux-web", "FAILURE")],
-        ),
+        open_with_checks(HEAD_A, &[("pr / rust", "FAILURE"), ("pr / web", "FAILURE")]),
     );
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
     let slot = merge_slot_now(&fx);
@@ -2822,10 +2816,7 @@ async fn a_ready_slot_whose_checks_are_green_or_still_running_stays_ready() {
     fx.exec.on("gh auth token", Ran::ok("token"));
     fx.exec.on(
         "gh pr view",
-        open_with_checks(
-            HEAD_A,
-            &[("linux-rust", "PENDING"), ("linux-web", "SUCCESS")],
-        ),
+        open_with_checks(HEAD_A, &[("pr / rust", "PENDING"), ("pr / web", "SUCCESS")]),
     );
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
     assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
@@ -2844,7 +2835,7 @@ fn ci_red_heads(fx: &Fx) -> Vec<String> {
 
 fn ci_red_head(head: &str, check: &str) -> String {
     format!(
-        "[merge] #1 CI red {MERGE_REPO}#5 head {head}: {workflow} https://ci.example/repos/1/pipeline/9/{workflow}"
+        "[merge] #1 CI red {MERGE_REPO}#5 head {head}: {check} https://ci.example/repos/1/pipeline/9"
     )
 }
 
@@ -2858,12 +2849,8 @@ async fn a_check_red_on_a_live_slots_head_tells_the_orchestrator_once_per_head_a
         fx.exec.on("gh pr view", open_with_checks(head, checks));
         async { SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap() }
     };
-    round(
-        &[("linux-rust", "FAILURE"), ("linux-web", "PENDING")],
-        HEAD_A,
-    )
-    .await;
-    assert_eq!(ci_red_heads(&fx), [ci_red_head(HEAD_A, "linux-rust")]);
+    round(&[("pr / rust", "FAILURE"), ("pr / web", "PENDING")], HEAD_A).await;
+    assert_eq!(ci_red_heads(&fx), [ci_red_head(HEAD_A, "rust")]);
     let notice = fx
         .told
         .sent()
@@ -2880,21 +2867,9 @@ async fn a_check_red_on_a_live_slots_head_tells_the_orchestrator_once_per_head_a
     }
 
     // The same red check, a re-run of it red again, and the other check still running: nothing more.
-    round(
-        &[("linux-rust", "FAILURE"), ("linux-web", "PENDING")],
-        HEAD_A,
-    )
-    .await;
-    round(
-        &[("linux-rust", "PENDING"), ("linux-web", "PENDING")],
-        HEAD_A,
-    )
-    .await;
-    round(
-        &[("linux-rust", "FAILURE"), ("linux-web", "SUCCESS")],
-        HEAD_A,
-    )
-    .await;
+    round(&[("pr / rust", "FAILURE"), ("pr / web", "PENDING")], HEAD_A).await;
+    round(&[("pr / rust", "PENDING"), ("pr / web", "PENDING")], HEAD_A).await;
+    round(&[("pr / rust", "FAILURE"), ("pr / web", "SUCCESS")], HEAD_A).await;
     assert_eq!(ci_red_heads(&fx).len(), 1, "{:?}", ci_red_heads(&fx));
 
     // Another check turning red on that head is told, once.
@@ -2902,10 +2877,7 @@ async fn a_check_red_on_a_live_slots_head_tells_the_orchestrator_once_per_head_a
     round(&[("pr / rust", "FAILURE"), ("pr / web", "ERROR")], HEAD_A).await;
     assert_eq!(
         ci_red_heads(&fx),
-        [
-            ci_red_head(HEAD_A, "linux-rust"),
-            ci_red_head(HEAD_A, "linux-web")
-        ]
+        [ci_red_head(HEAD_A, "rust"), ci_red_head(HEAD_A, "web")]
     );
 
     // A new head starts over.
@@ -2945,10 +2917,7 @@ async fn green_or_running_checks_tell_the_orchestrator_nothing() {
     fx.exec.on("gh auth token", Ran::ok("token"));
     fx.exec.on(
         "gh pr view",
-        open_with_checks(
-            HEAD_A,
-            &[("linux-rust", "PENDING"), ("linux-web", "SUCCESS")],
-        ),
+        open_with_checks(HEAD_A, &[("pr / rust", "PENDING"), ("pr / web", "SUCCESS")]),
     );
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
     assert!(ci_red_heads(&fx).is_empty(), "{:?}", fx.told.sent());

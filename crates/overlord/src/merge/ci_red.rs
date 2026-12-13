@@ -391,9 +391,13 @@ mod tests {
         let exec = actions();
         let env: Vec<(String, String)> = Vec::new();
         let text = failed_step(
-            Some(SERVER),
-            Some(&api),
-            &check("linux-rust", "https://ci.example/repos/1/pipeline/9/2"),
+            &exec,
+            &env,
+            REPO,
+            &check(
+                "main / rust",
+                "https://github.com/o/r/actions/runs/9/attempts/2",
+            ),
         )
         .await
         .text();
@@ -424,6 +428,14 @@ mod tests {
             .text(),
             "Its log was not read: its check links no Actions run.",
             "a legacy status's page is no run of ours"
+        );
+        let missing = FakeExec::new().on(
+            "actions/runs/9/jobs",
+            Ran::ok(
+                json!({"total_count": 1, "jobs": [
+                {"id": 78, "name": "lint", "conclusion": "SUCCESS", "steps": []}]})
+                .to_string(),
+            ),
         );
         assert_eq!(
             failed_step(

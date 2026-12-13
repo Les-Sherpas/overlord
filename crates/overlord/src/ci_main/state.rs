@@ -248,7 +248,11 @@ mod tests {
         )
         .unwrap();
         let mut state = State::load(&path).unwrap();
-        assert_eq!(state.note("20012345678").unwrap().pipeline, 0);
+        assert_eq!(
+            state.note("abc").unwrap().run_id,
+            0,
+            "the old field is dropped"
+        );
         assert!(
             state.flaky(5).is_empty(),
             "a Woodpecker note has no restarted run to list"

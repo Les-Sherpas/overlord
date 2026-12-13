@@ -249,9 +249,9 @@ mod tests {
         Check {
             name: name.to_owned(),
             state,
-            pipeline: PipelineRef {
-                repo_id: 1,
-                number: 9,
+            run: RunRef {
+                run_id: 9,
+                attempt: 1,
             },
             url: format!("https://github.com/o/r/actions/runs/9#{name}"),
         }

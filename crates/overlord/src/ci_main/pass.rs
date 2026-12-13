@@ -455,17 +455,8 @@ async fn already_cut_release(
 
 /// One pass: read main's history, decide on its head, act, and keep what was done.
 pub async fn ci_main(deps: &CiDeps<'_>) -> Result<CiOutcome, Error> {
-    let history = main_history(
-        deps.exec,
-        deps.gh_env,
-        &deps.config.repo,
-        BRANCH,
-        &deps.config.woodpecker,
-    )
-    .await?;
-    let head = history
-        .first()
-        .and_then(|c| Run::of(c, &deps.config.woodpecker));
+    let history = main_history(deps.exec, deps.gh_env, &deps.config.repo, BRANCH).await?;
+    let head = history.first().and_then(|c| Run::of(c, &deps.config.repo));
     let mut state = State::load(deps.state_file)?;
     if let Some(commit) = history.first()
         && head_is_stale(commit, head.as_ref(), &state, deps.now)

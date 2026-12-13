@@ -258,7 +258,7 @@ pub fn ready_refusal(slot: &Slot, head: &str, ci: &Ci) -> Option<String> {
     ))
 }
 
-/// A rollup whose `red` Woodpecker workflows failed and whose `pending` ones still run, for tests.
+/// A rollup whose `red` checks failed and whose `pending` ones still run, for tests.
 #[cfg(test)]
 pub(crate) fn rollup_of(red: &[&str], pending: &[&str]) -> Vec<RollupItem> {
     let item = |name: &str, state: &str| RollupItem {
