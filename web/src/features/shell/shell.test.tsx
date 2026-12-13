@@ -15,7 +15,6 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { ThemeProvider } from "next-themes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { NavButton } from "@/components/NavButton";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FakeEventSource } from "@/test/fakeEventSource";
 import { stubMatchMedia } from "@/test/matchMedia";
@@ -42,12 +41,11 @@ const axis = {
   total: 10_000,
 };
 
-/** The shell around a page body (with the rail's menu button every page heads itself with), for `project`, at `path`. */
+/** The shell around a page body, for `project`, at `path`. */
 function renderShell(project: string, path = "/", setup = false): void {
   const root = createRootRoute({
     component: () => (
       <Shell project={project} setup={setup}>
-        <NavButton />
         <p>the page</p>
       </Shell>
     ),

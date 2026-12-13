@@ -1,6 +1,6 @@
+import { cn } from "cn";
 import { ChevronLeftIcon } from "lucide-react";
 import type { ReactNode, Ref } from "react";
-import { NavButton } from "@/components/NavButton";
 import { Button } from "@/components/ui/button";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { DockToggle } from "@/features/dock/DockToggle";
@@ -24,11 +24,14 @@ const measure = heightVar("--page-header");
 
 /**
  * Every page's header bar, built the same on every page and always one line: on the card surface over its rule,
- * the rail's menu button (on a phone), the page's title (its one title: the app draws no top bar) and, on a list page,
- * the list's `toolbar` filling the rest of the line; narrow, the toolbar folds itself to icons. At its outer edge sits
- * the dock's button (`DockToggle`), drawn only while the right dock is not on screen, and on a phone the notifications' bell (`NotifyBell`). Nothing else rides in the bar. It sticks to the top of the page's scroll, so the title and the toolbar stay in view down a long list.
- * `back`: a screen below the page's own (a phone's settings section) puts its way back where the rail's button was, a
- * chevron before the title, so it stays in view down a long screen.
+ * the page's title (its one title: the app draws no top bar) and, on a list page, the list's `toolbar` filling the rest
+ * of the line; narrow, the toolbar folds itself to icons. At its outer edge sits the dock's button (`DockToggle`), drawn
+ * only while the right dock is not on screen, and on a phone the notifications' bell (`NotifyBell`). Nothing else rides
+ * in the bar: a phone's way to the rail is the tab bar's More, in the thumb's reach, not a second button up here that
+ * would take the title's room. It sticks to the top of the page's scroll, so the title and the toolbar stay in view down
+ * a long list.
+ * `back`: a screen below the page's own (a phone's settings section) puts its way back before the title, a chevron, so
+ * it stays in view down a long screen.
  */
 export function PageHeader({
   title,
@@ -65,9 +68,7 @@ export function PageHeader({
         className={`flex min-w-0 items-center gap-1 ${toolbar === undefined || compactToolbar ? "max-md:flex-1 max-md:[contain:inline-size]" : "max-md:max-w-1/2"}`}
         data-slot="page-title"
       >
-        {back === undefined ? (
-          <NavButton />
-        ) : (
+        {back === undefined ? null : (
           <Button
             aria-label={back.label}
             className="-ml-2 shrink-0 border-transparent bg-transparent pointer-coarse:-ml-3.5"
@@ -93,7 +94,7 @@ export function PageHeader({
       </div>
       {toolbar === undefined ? null : (
         <div
-          className={`min-w-36 flex-1 max-md:min-w-auto${compactToolbar ? " max-md:flex-none" : ""}`}
+          className={cn("min-w-36 flex-1 max-md:min-w-auto", compactToolbar && "max-md:flex-none")}
         >
           {toolbar}
         </div>

@@ -208,8 +208,7 @@ export function TabBar({
  * process is gone, across the whole window; then the rail beside the page, or, for a project overlordd records no
  * workspace for, the empty state in its place; then the footer strip (`StatusStrip`: overlordd's state, version and
  * menu, the usage, the open session's context, the processes). No top bar: the rail's head and its home stand in for it,
- * the tab's title names the workspace (`routes/__root.tsx`), every page heads itself, and on a phone puts the rail's
- * menu button (`NavButton`) in its heading row. A phone has no strip: the tab bar (`TabBar`) closes the page from
+ * the tab's title names the workspace (`routes/__root.tsx`), and every page heads itself. A phone has no strip: the tab bar (`TabBar`) closes the page from
  * below, and the strip's parts sit at the foot of the rail's sheet.
  * `setup`: the page is the setup funnel, drawn for a project with no workspace too.
  */
