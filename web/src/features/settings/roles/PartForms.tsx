@@ -3,15 +3,15 @@
  * the roles it reaches), or an empty one from the Shared group (it changes no text, so it is created at once).
  * Both forms name the part (id, title) and the roles reading it, each right before its own parts or last.
  */
-import type { PositionV1, Profile, RoleV1, RuledBlockV1 } from "@overlord/api/client/types.gen";
+import type { Profile, RoleV1, RuledBlockV1 } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
-import { useCreatePart, usePart } from "@overlord/api/prompts/roles";
+import { useCreatePart, useFreshRoles, usePart } from "@overlord/api/prompts/roles";
 import { DraftsContext } from "@overlord/core/prompts/drafts";
 import { promoteWords, roleName, roleNames } from "@overlord/core/prompts/roles";
 import {
   partIdProblem,
   type SharedPlace,
-  sharedPosition,
+  sharedPositions,
 } from "@overlord/core/prompts/sharedParts";
 import { useContext, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -38,13 +38,6 @@ type Naming = {
   readonly roles: readonly Profile[];
   readonly place: SharedPlace;
 };
-
-/** Where each role picked reads the new part: before its own parts, or last in its stack. */
-function positions(naming: Naming, roles: readonly RoleV1[]): PositionV1[] {
-  return roles
-    .filter((r) => naming.roles.includes(r.role))
-    .map((r) => ({ position: sharedPosition(r.stack, naming.place), role: r.role }));
-}
 
 /** The id, the title, the roles reading it and where: what both forms ask. */
 function NamingFields({
@@ -173,17 +166,19 @@ export function PromoteControl({
     roles: [role],
     title: "",
   });
+  const stacks = useFreshRoles(project);
   const titles = roleNames(roles);
   const reset = () => {
     setOpen(false);
     setPicked([]);
     setBlock(null);
     setNaming({ id: "", place: "beforeOwn", roles: [role], title: "" });
+    stacks.reset();
   };
   const drafts = useContext(DraftsContext);
   const flow = useChangeFlow({
     onSaved: () => {
-      // What moved into the new part leaves no draft behind in this one.
+      // What moved into the new part leaves no draft behind in this one, a shipped rule left here switched off too.
       for (const id of picked) {
         drafts?.set(part.id, `rule:${id}`, undefined);
       }
@@ -203,22 +198,30 @@ export function PromoteControl({
   );
   const ready =
     namingReady(naming, taken) && naming.roles.length > 0 && (picked.length > 0 || block !== null);
-  const preview = () => {
-    const at = positions(naming, roles);
+  const preview = async () => {
+    let now: readonly RoleV1[];
+    try {
+      now = (await stacks.mutateAsync()).roles;
+    } catch {
+      // `stacks.error` says it in the form.
+      return;
+    }
+    const at = sharedPositions(now, naming.roles, naming.place);
+    const title = naming.title.trim();
     flow.start(
       {
         change: {
           id: naming.id.trim(),
           op: "promote",
           roles: at,
-          title: naming.title.trim(),
+          title,
           ...(picked.length === 0 ? {} : { rules: [...picked] }),
           ...(block === null ? {} : { block }),
         },
         on: "part",
         part: part.id,
       },
-      promoteWords(naming.title.trim(), at.length),
+      () => promoteWords(title, at.length),
     );
   };
   return (
@@ -272,13 +275,18 @@ export function PromoteControl({
               </fieldset>
             )}
             <NamingFields naming={naming} roles={roles} setNaming={setNaming} taken={taken} />
+            {stacks.isError ? (
+              <Callout className="max-w-none" title="Not previewed" tone="fault">
+                {messageOf(stacks.error)}
+              </Callout>
+            ) : null}
             {flow.problem}
           </div>
           <DialogFooter>
             <Button onClick={reset} variant="outline">
               Cancel
             </Button>
-            <Button disabled={!ready || flow.busy} onClick={preview}>
+            <Button disabled={!ready || flow.busy || stacks.isPending} onClick={preview}>
               Preview
             </Button>
           </DialogFooter>
@@ -313,11 +321,13 @@ export function NewSharedPart({
     title: "",
   });
   const create = useCreatePart(project);
+  const stacks = useFreshRoles(project);
   const close = () => {
     setOpen(false);
     setProse(false);
     setNaming({ id: "", place: "beforeOwn", roles: [], title: "" });
     create.reset();
+    stacks.reset();
   };
   const kindField = useId();
   return (
@@ -358,9 +368,9 @@ export function NewSharedPart({
                 Prose, one text
               </label>
             </fieldset>
-            {create.isError ? (
+            {create.isError || stacks.isError ? (
               <Callout className="max-w-none" title="Not created" tone="fault">
-                {messageOf(create.error)}
+                {messageOf(create.error ?? stacks.error)}
               </Callout>
             ) : null}
           </div>
@@ -369,13 +379,19 @@ export function NewSharedPart({
               Cancel
             </Button>
             <Button
-              disabled={!namingReady(naming, taken) || create.isPending}
-              onClick={() =>
+              disabled={!namingReady(naming, taken) || create.isPending || stacks.isPending}
+              onClick={async () => {
+                let now: readonly RoleV1[];
+                try {
+                  now = (await stacks.mutateAsync()).roles;
+                } catch {
+                  return;
+                }
                 create.mutate(
                   {
                     id: naming.id.trim(),
                     kind: prose ? "prose" : "ruled",
-                    roles: positions(naming, roles),
+                    roles: sharedPositions(now, naming.roles, naming.place),
                     title: naming.title.trim(),
                   },
                   {
@@ -384,8 +400,8 @@ export function NewSharedPart({
                       onMade(made.part);
                     },
                   },
-                )
-              }
+                );
+              }}
             >
               Create
             </Button>

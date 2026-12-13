@@ -138,23 +138,30 @@ export function RolesPane({
   const drafts = useDraftStore();
   const [picked, setPicked] = useState<Picked>({ kind: "role", role: "lead" });
   const [view, setView] = useState<View>("prompt");
-  // The generated text "Read it" asked for, and a count that tells two asks for the same one apart.
+  // The generated text "Read it" asked for, and a count that tells two asks for the same one apart. One ask scrolls
+  // once: leaving the Final prompt or its role drops it, so the tab opened again by hand scrolls nowhere.
   const [reading, setReading] = useState<{ readonly what: GeneratedV1; readonly n: number } | null>(
     null,
   );
+  const show = (next: View) => {
+    setView(next);
+    if (next !== "final") {
+      setReading(null);
+    }
+  };
+  const pickRole = (role: Profile, next: View) => {
+    setPicked({ kind: "role", role });
+    setView(next);
+    setReading(null);
+  };
   const [seen, setSeen] = useState(reveal);
   if (reveal !== seen) {
     setSeen(reveal);
     const at = reveal === null ? null : roleOfSetting(reveal.row);
     if (at !== null) {
-      setPicked({ kind: "role", role: at.role });
-      setView(at.view);
+      pickRole(at.role, at.view);
     }
   }
-  const pickRole = (role: Profile, next: View) => {
-    setPicked({ kind: "role", role });
-    setView(next);
-  };
   if (roles.isError || parts.isError) {
     return (
       <Callout title="Roles not read" tone="fault">
@@ -284,7 +291,7 @@ export function RolesPane({
             reading={reading}
             role={role}
             roles={all}
-            setView={setView}
+            setView={show}
             view={view}
           />
         )}

@@ -6,7 +6,9 @@
 import type {
   IncludeV1,
   PartSummaryV1,
+  PositionV1,
   Profile,
+  RoleV1,
   StackIncludeBodyV1,
 } from "@overlord/api/client/types.gen";
 
@@ -42,6 +44,21 @@ export function sharedPosition(stack: readonly IncludeV1[], place: SharedPlace):
   const own = stack.findIndex((i) => i.state === "present" && i.scope === "local");
   const at = place === "last" || own === -1 ? stack.length + 1 : own + 1;
   return Math.max(2, at);
+}
+
+/**
+ * Where each of `picked` reads a new shared part at `place`, in `roles`' order: the positions a promotion or a new
+ * part sends, from stacks read right before (`freshRoles`), never the cache, where a stack changed since would
+ * misplace the part.
+ */
+export function sharedPositions(
+  roles: readonly Pick<RoleV1, "role" | "stack">[],
+  picked: readonly Profile[],
+  place: SharedPlace,
+): PositionV1[] {
+  return roles
+    .filter((r) => picked.includes(r.role))
+    .map((r) => ({ position: sharedPosition(r.stack, place), role: r.role }));
 }
 
 /** `stack` as a stack write takes it: each part with the rules this role switches off of it. */

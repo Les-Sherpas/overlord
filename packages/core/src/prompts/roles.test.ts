@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   countsText,
   deleteWords,
+  draftPlace,
   editWords,
   examplesText,
   forkWords,
@@ -11,15 +12,19 @@ import {
   includeWords,
   newRule,
   originText,
+  pickedPlace,
   placeOptions,
   promoteWords,
+  type RuleDraft,
   readersText,
   roleOfSetting,
   roleOverridesToFix,
   roleSettings,
+  ruleBase,
   ruleChanges,
   ruleEdit,
   ruleIdProblem,
+  ruleMoved,
   sessionsText,
 } from "./roles";
 import { withoutInclude } from "./sharedParts";
@@ -95,25 +100,28 @@ describe("Overlord's texts in a role's stack", () => {
 
 describe("a rule's edit", () => {
   const ask = ruleOf("worker", "ask");
+  /** `draft` typed over `ask` as the part read at revision 3. */
+  const edit = (rule: RuleV1, draft: RuleDraft) =>
+    ruleEdit(rule, { ...draft, base: ruleBase(ask, 3) });
 
   it("patches only what the draft changed, and nothing when it changed nothing", () => {
     expect(
-      ruleEdit(ask, { examples: ask.examples, place: null, text: `${ask.template}\n` }),
+      edit(ask, { examples: ask.examples, place: null, text: `${ask.template}\n` }),
     ).toBeNull();
-    expect(ruleEdit(ask, { examples: ask.examples, place: null, text: "Decide." })).toEqual({
+    expect(edit(ask, { examples: ask.examples, place: null, text: "Decide." })).toEqual({
       op: "editRule",
       rule: "ask",
       text: "Decide.",
     });
     expect(
-      ruleEdit(ask, {
+      edit(ask, {
         examples: [...ask.examples, { kind: "pass", text: "  " }],
         place: null,
         text: ask.template,
       }),
     ).toBeNull();
     expect(
-      ruleEdit(ask, {
+      edit(ask, {
         examples: [{ kind: "fail", text: " Asking. " }],
         place: null,
         text: ask.template,
@@ -127,26 +135,26 @@ describe("a rule's edit", () => {
 
   it("leaves a rule where its part reads it until a place is picked, whatever that place is", () => {
     const placed = { ...ask, place: { at: "after", rule: "ticket" } } satisfies RuleV1;
-    expect(ruleEdit(placed, { examples: ask.examples, place: null, text: "Decide." })).toEqual({
+    expect(edit(placed, { examples: ask.examples, place: null, text: "Decide." })).toEqual({
       op: "editRule",
       rule: "ask",
       text: "Decide.",
     });
     expect(
-      ruleEdit(placed, { examples: ask.examples, place: { at: "shipped" }, text: ask.template }),
+      edit(placed, { examples: ask.examples, place: { at: "shipped" }, text: ask.template }),
     ).toEqual({ op: "editRule", place: { at: "shipped" }, rule: "ask" });
   });
 
   it("moves a rule only when its place changed", () => {
     expect(
-      ruleEdit(ask, {
+      edit(ask, {
         examples: ask.examples,
         place: { at: "after", rule: "red-ci" },
         text: ask.template,
       }),
     ).toEqual({ op: "editRule", place: { at: "after", rule: "red-ci" }, rule: "ask" });
     expect(
-      ruleEdit(
+      edit(
         { ...ask, place: { at: "after", rule: "red-ci" } },
         { examples: ask.examples, place: { at: "after", rule: "red-ci" }, text: ask.template },
       ),
@@ -202,6 +210,40 @@ describe("a rule's edit", () => {
     expect(ruleIdProblem("ask", ["ask"])).toBe("This part already has a rule `ask`.");
     expect(ruleIdProblem("cite", ["ask"])).toBeNull();
   });
+
+  it("finds a draft typed over a text or examples saved since, not over a switch or a place", () => {
+    const base = ruleBase(ask, 3);
+    expect(ruleMoved(base, { ...ask, active: false, place: { at: "first" } })).toBe(false);
+    expect(ruleMoved(base, { ...ask, template: "Ask before you decide." })).toBe(true);
+    expect(ruleMoved(base, { ...ask, examples: ask.examples.slice(1) })).toBe(true);
+  });
+
+  it("stores a pick of the place a rule is read at already as no move, so it stays put on another part", () => {
+    expect(pickedPlace(ask, { at: "shipped" })).toBeNull();
+    expect(pickedPlace(ask, { at: "first" })).toEqual({ at: "first" });
+    expect(pickedPlace({ place: { at: "after", rule: "ticket" } }, { at: "shipped" })).toEqual({
+      at: "shipped",
+    });
+    expect(pickedPlace(null, { at: "shipped" })).toBeNull();
+  });
+
+  it("keeps a place picked before a fork on the copy, and where it ships names no place there", () => {
+    const copy = { ...ask, origin: "workspace", place: { at: "after", rule: "ticket" } } as const;
+    const first = {
+      base: ruleBase(ask, 3),
+      examples: ask.examples,
+      place: { at: "first" },
+    } as const;
+    expect(ruleEdit(copy, { ...first, text: ask.template })).toEqual({
+      op: "editRule",
+      place: { at: "first" },
+      rule: "ask",
+    });
+    const shipped = { ...first, place: { at: "shipped" }, text: ask.template } as const;
+    expect(draftPlace(shipped, ask)).toEqual({ at: "shipped" });
+    expect(draftPlace(shipped, copy)).toBeNull();
+    expect(ruleEdit(copy, shipped)).toBeNull();
+  });
 });
 
 describe("a confirm's words", () => {
@@ -209,6 +251,10 @@ describe("a confirm's words", () => {
     expect(editWords("Common prompt", 6)).toEqual({
       button: "Change for 6 roles",
       title: "Change “Common prompt” for 6 roles?",
+    });
+    expect(editWords("Common prompt", 0)).toEqual({
+      button: "Save",
+      title: "Save “Common prompt”? No role's prompt changes.",
     });
     expect(forkWords("Merge procedure", "Worker")).toEqual({
       button: "Fork for Worker",

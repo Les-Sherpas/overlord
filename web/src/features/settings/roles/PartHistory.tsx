@@ -211,15 +211,13 @@ function PartHistory({
   const [picked, setPicked] = useState<number | null>(null);
   const flow = useChangeFlow({ onSaved: () => setPicked(null), project, titles });
   const { failed, reading, revisions } = useHistoryRead(project, summary.id);
-  const roles = summary.usedBy.length;
   const reset =
     summary.owner === "repo" && summary.edited ? (
       <Button
         disabled={flow.busy}
         onClick={() =>
-          flow.start(
-            { change: { op: "reset" }, on: "part", part: summary.id },
-            resetWords(summary.title, roles),
+          flow.start({ change: { op: "reset" }, on: "part", part: summary.id }, (p) =>
+            resetWords(summary.title, p.blast.confirm.roles.length),
           )
         }
         size="sm"
@@ -262,7 +260,7 @@ function PartHistory({
           onRestore={() =>
             flow.start(
               { change: { op: "restore", rev: entry.revision.rev }, on: "part", part: summary.id },
-              restoreWords(summary.title, entry.revision.rev, roles),
+              (p) => restoreWords(summary.title, entry.revision.rev, p.blast.confirm.roles.length),
             )
           }
           restoring={flow.busy}
@@ -331,7 +329,6 @@ export function RuleHistory({
   const [picked, setPicked] = useState<number | null>(null);
   const flow = useChangeFlow({ onSaved: () => setPicked(null), project, titles });
   const { failed, reading, revisions } = useHistoryRead(project, part.id);
-  const roles = part.usedBy.length;
   const entries = revisions === undefined ? [] : ruleHistory(revisions, rule.id);
   const shown = picked ?? entries[0]?.revision.rev ?? null;
   const entry = entries.find((e) => e.revision.rev === shown);
@@ -349,7 +346,7 @@ export function RuleHistory({
             onClick={() =>
               flow.start(
                 { change: { op: "deleteRule", rule: rule.id }, on: "part", part: part.id },
-                resetRuleWords(rule.id, part.title, roles),
+                (p) => resetRuleWords(rule.id, part.title, p.blast.confirm.roles.length),
               )
             }
             size="sm"
@@ -380,7 +377,13 @@ export function RuleHistory({
                 on: "part",
                 part: part.id,
               },
-              restoreRuleWords(rule.id, part.title, entry.revision.rev, roles),
+              (p) =>
+                restoreRuleWords(
+                  rule.id,
+                  part.title,
+                  entry.revision.rev,
+                  p.blast.confirm.roles.length,
+                ),
             )
           }
           restoring={flow.busy}
