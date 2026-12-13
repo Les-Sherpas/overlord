@@ -715,21 +715,52 @@ async fn put_node(
     deps.links.call(id, session_frame(session, put)).await?;
     for (file, bytes) in copy.tree.files.iter().zip(&copy.bytes) {
         for piece in transcript::pieces(&file.path, bytes) {
-            deps.links.call(id, session_frame(session, piece)).await?;
+            // A frame that never left leaves the node holding a half transcript's bytes: it is told to drop them.
+            if let Err(e) = deps.links.call(id, session_frame(session, piece)).await {
+                abort(
+                    deps,
+                    session,
+                    id,
+                    &format!("{} piece: {}", file.path, e.message()),
+                )
+                .await;
+                return Err(e);
+            }
         }
     }
-    match answer(&mut inbox, session, name).await? {
-        SessionOp::Done {
+    match answer(&mut inbox, session, name).await {
+        Ok(SessionOp::Done {
             have: true,
             file: Some(file),
             digest: Some(digest),
             ..
-        } => Ok((file, digest)),
-        SessionOp::Done { detail, .. } => Err(Error::refused(format!(
-            "node {name} did not take {session}'s transcript: {}",
-            detail.unwrap_or_else(|| "it named no file or digest".to_owned())
-        ))),
-        other => Err(out_of_turn(name, &other)),
+        }) => Ok((file, digest)),
+        Ok(SessionOp::Done { detail, .. }) => {
+            let why = detail.unwrap_or_else(|| "it named no file or digest".to_owned());
+            Err(Error::refused(format!(
+                "node {name} did not take {session}'s transcript: {why}"
+            )))
+        }
+        Ok(other) => Err(out_of_turn(name, &other)),
+        Err(e) => {
+            abort(deps, session, id, e.message()).await;
+            Err(e)
+        }
+    }
+}
+
+/// Tell node `id` to drop what `session`'s transfer held there: unresolved, so an unanswered node costs the move
+/// nothing, as it can no longer take the rest of the transcript anyway.
+async fn abort(deps: &MoveDeps, session: &str, id: &NodeId, why: &str) {
+    let abort = SessionOp::Abort {
+        why: why.to_owned(),
+    };
+    if let Err(e) = deps.links.call(id, session_frame(session, abort)).await {
+        tracing::warn!(
+            "move: node {} not told to drop {session}'s transfer: {}",
+            id.0,
+            e.message()
+        );
     }
 }
 

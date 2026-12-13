@@ -58,6 +58,9 @@ impl Transfers {
         let session = body.session.clone();
         if let Err(e) = self.run(root, backend, sends, body).await {
             tracing::warn!("node: the session transfer of {session}: {}", e.message());
+            // A transfer that failed is over: what it held is dropped here, so it never waits on a caller that
+            // already has its `done` and the memory is gone with the bytes.
+            self.receivers().remove(&session);
             let failed = SessionOp::Done {
                 have: false,
                 file: None,

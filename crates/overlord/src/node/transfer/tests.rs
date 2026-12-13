@@ -174,6 +174,55 @@ async fn a_piece_before_its_put_or_with_other_bytes_is_answered_not_taken() {
     assert!(!have);
     assert!(detail.unwrap().contains("the manifest"));
     assert!(!to.path().join(BUCKET).exists());
+
+    // The transfer is over: the next piece is answered "before the `put`", the receiver it held being dropped.
+    let again = pieces(FILE, &bytes_of(from.path(), &tree, FILE).unwrap()).remove(0);
+    transfers.take(to.path(), &host, &sent, frame(again)).await;
+    let (have, _, _, detail) = done(&sent.ops());
+    assert!(!have);
+    assert!(
+        detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("before the `put`"),
+        "{detail:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_abort_drops_what_the_transfer_held() {
+    let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let tree = read_of_file(from.path(), &write_session(from.path())).unwrap();
+    let (transfers, host, sent) = (Transfers::new(), FakeHost::new(), Sent::default());
+    let put = SessionOp::Put {
+        dir: tree.dir.clone(),
+        files: tree.files.clone(),
+    };
+    transfers.take(to.path(), &host, &sent, frame(put)).await;
+    let first = pieces(FILE, &bytes_of(from.path(), &tree, FILE).unwrap()).remove(0);
+    transfers.take(to.path(), &host, &sent, frame(first)).await;
+    transfers
+        .take(
+            to.path(),
+            &host,
+            &sent,
+            frame(SessionOp::Abort {
+                why: "the caller gave up".to_owned(),
+            }),
+        )
+        .await;
+    assert!(sent.ops().is_empty(), "an abort is answered with nothing");
+    let again = pieces(FILE, &bytes_of(from.path(), &tree, FILE).unwrap()).remove(0);
+    transfers.take(to.path(), &host, &sent, frame(again)).await;
+    let (have, _, _, detail) = done(&sent.ops());
+    assert!(!have);
+    assert!(
+        detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("before the `put`"),
+        "{detail:?}"
+    );
 }
 
 #[tokio::test]
