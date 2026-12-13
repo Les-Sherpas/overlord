@@ -266,7 +266,7 @@ pub fn record_success(
 ) -> Result<(), Error> {
     let text = serde_json::to_string(state)
         .map_err(|err| Error::refused(format!("watcher state does not serialize: {err}")))?;
-    db.tx(|_| {
+    db.tx(|_| -> Result<(), Error> {
         let previous: Option<String> = db
             .conn()
             .query_row(
@@ -332,7 +332,11 @@ pub fn record_success(
             )?;
         }
         Ok(())
-    })
+    })?;
+    // A watcher run read the ticket's session and moved its progress: the `reconcile` and `tickets` passes weigh
+    // that, so they run now instead of at the round's own wait (`daemon::events`). The event a round writes while it
+    // runs is dropped there, so a pass that runs a watcher never re-schedules itself.
+    crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::Progress)
 }
 
 /// A run that found no new turns: nothing to summarise, the state stays, the cursor advances and the next run is

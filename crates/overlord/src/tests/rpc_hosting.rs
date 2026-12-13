@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::daemon::events::DaemonEvents;
 use crate::rpc::hosting::{Hosting, HostingOptions, QUIESCE_GRACE};
 use crate::rpc::supervisor::process::{Launch, Processes as _};
 use crate::rpc::supervisor::store::{StoredEntry, read_store};
@@ -95,6 +96,7 @@ fn options(
         processes: fake.processes.clone(),
         access: None,
         records: None,
+        events: None,
     }
 }
 
@@ -761,9 +763,14 @@ async fn overlordd_hosting_keeps_a_mains_form_for_the_user_to_answer() {
         },
     )
     .unwrap();
-    let mut options =
-        HostingOptions::for_daemon(&fake.env, state_db(&fake), state_db(&fake), state_db(&fake))
-            .unwrap();
+    let mut options = HostingOptions::for_daemon(
+        &fake.env,
+        state_db(&fake),
+        state_db(&fake),
+        state_db(&fake),
+        Arc::new(DaemonEvents::new()),
+    )
+    .unwrap();
     options.processes = fake.processes.clone();
     let overlordd = Hosting::load(options).await.unwrap();
     overlordd.resume();
@@ -828,6 +835,7 @@ async fn a_resumed_session_starts_with_the_access_saved_since_its_first_launch_n
             state_db(&fake),
             state_db(&fake),
             state_db(&fake),
+            Arc::new(DaemonEvents::new()),
         )
         .unwrap();
         options.processes = fake.processes.clone();

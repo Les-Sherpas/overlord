@@ -751,6 +751,8 @@ impl Links {
 
     /// One message of `node`'s connection `generation`.
     fn take(&self, node: &NodeId, generation: u64, text: &str) -> Next {
+        // Set by a frame that moved a fact the passes weigh; published once the nodes lock is released, below.
+        let mut moved = false;
         let mut nodes = self.nodes();
         let Some(link) = nodes.get_mut(node) else {
             return Next::Close;
@@ -847,7 +849,12 @@ impl Links {
                     next = Next::Close;
                 }
             }
-            Body::Load(load) => link.load = Some((load, self.clock.now())),
+            Body::Load(load) => {
+                link.load = Some((load, self.clock.now()));
+                // The node is alive and says so: a wait on `node:<name>`, an approval TTL and the offline sweep all
+                // weigh that, so they run now instead of at the round's own wait. Published below, under no lock.
+                moved = true;
+            }
             Body::Ack(AckBody { through }) => {
                 let kept = link.waiting.split_off(&through.saturating_add(1));
                 for (_, (_, answered)) in std::mem::replace(&mut link.waiting, kept) {

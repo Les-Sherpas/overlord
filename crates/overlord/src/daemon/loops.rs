@@ -9,10 +9,11 @@ use std::time::Duration;
 use overlord_core::{Clock, Error};
 use overlord_db::Db;
 
-use super::{Loop, Stop};
+use super::{Loop, Stop, Wake};
 use crate::cron::scheduler::{
     CHANGES_POLL_SECONDS, CronScheduler, RECONCILE_SECONDS, apply_changes, reconcile,
 };
+use crate::daemon::events::DaemonEvents;
 use crate::jobs::queue::{BLOCK, ClaimFilter, WorkOpts, work_once};
 use crate::jobs::{JobDeps, JobTables};
 
@@ -131,6 +132,87 @@ impl Loop for CronTick {
 
     fn pass(&mut self) -> PassFuture<'_> {
         Box::pin(async move { self.scheduler.tick(self.clock.now()).await })
+    }
+}
+
+/// The daemon's events loop: it drains the cross-process rows a producer in a session's or the CLI's own process
+/// appended ([`crate::daemon::events::publish`]) into the in-process bus, and fires the two job passes an event can
+/// make due — the supervisor's own pass (`supervisor.pass`) and the upgrade advise's (`upgrade.advise`) — now instead
+/// of at their cron row's next minute.
+///
+/// The bus the supervisor publishes into directly wakes the boot loop by itself; this loop's own poll is the
+/// cross-process half, which no `Notify` can carry. Both go through the same `DaemonEvents`, so a drain that finds
+/// rows publishes them exactly as the supervisor would have.
+///
+/// The job rows are a workspace's, and an event names no workspace: every live workspace's row fires, exactly as a
+/// `* * * * *` tick would have fired them a minute later. A disabled or absent row is skipped by the firing itself.
+#[derive(Debug)]
+pub struct EventsLoop {
+    db: Arc<Mutex<Db>>,
+    scheduler: CronScheduler,
+    events: Arc<DaemonEvents>,
+    clock: Arc<dyn Clock>,
+}
+
+impl EventsLoop {
+    pub fn new(
+        db: Arc<Mutex<Db>>,
+        scheduler: CronScheduler,
+        events: Arc<DaemonEvents>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        EventsLoop {
+            db,
+            scheduler,
+            events,
+            clock,
+        }
+    }
+}
+
+impl Loop for EventsLoop {
+    fn name(&self) -> &'static str {
+        "events"
+    }
+
+    fn interval(&self) -> Duration {
+        Duration::from_secs(crate::daemon::events::EVENTS_POLL_SECONDS)
+    }
+
+    /// An event published in this process wakes the loop at once; the interval is the cross-process poll, whose rows
+    /// no `Notify` can carry.
+    fn wake(&self) -> Option<Wake> {
+        Some(self.events.jobs_wake())
+    }
+
+    fn pass(&mut self) -> PassFuture<'_> {
+        Box::pin(async move {
+            // A producer in this process published straight into the bus; a producer in another left rows here.
+            let rows = {
+                let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+                crate::daemon::events::drain(&db)
+            };
+            match rows {
+                Ok(events) => {
+                    for event in events {
+                        self.events.publish(event);
+                    }
+                }
+                Err(e) => tracing::info!("events: drain: {}", e.message()),
+            }
+            let (supervisor, upgrade) = self.events.take_jobs();
+            let now = self.clock.now();
+            if supervisor {
+                self.scheduler
+                    .fire_now(&crate::supervisor::handlers::supervisor_seed().name, now)
+                    .await;
+            }
+            if upgrade {
+                self.scheduler
+                    .fire_now(crate::upgrade::advise::UPGRADE_CRON, now)
+                    .await;
+            }
+        })
     }
 }
 

@@ -22,7 +22,9 @@ use crate::daemon::boot::{
     RESTORE_RETRY, Restore, RestoreOutcome, SNAPSHOT_SECONDS, ScheduleSlot, Startup,
 };
 use crate::daemon::compose::{Runtime, early, parts};
-use crate::daemon::loops::{Consumer, CronListener, CronTick, consumer_name};
+use crate::daemon::events::DaemonEvents;
+use crate::daemon::events::{DaemonEvent, EVENTS_POLL_SECONDS, drain, in_round, publish};
+use crate::daemon::loops::{Consumer, CronListener, CronTick, EventsLoop, consumer_name};
 use crate::daemon::{Daemon, Loop};
 use crate::jobs::queue::ClaimFilter;
 use crate::jobs::{JobDeps, JobTables, handler};
@@ -372,7 +374,7 @@ async fn passes_run_only_once_restored_in_order_and_a_failing_pass_waits_the_ret
         answers: VecDeque::from([Ok(busy())]),
         calls: Arc::clone(&calls),
     }));
-    let boot = BootLoop::new(passes, open_swarm(&world, &clock));
+    let boot = BootLoop::new(passes, open_swarm(&world, &clock), Arc::new(clock.clone()));
     assert_eq!(boot.name(), "restore");
     let (shutdown, running) = run(&clock, vec![Box::new(boot)]);
     let sleeping = || clock.sleepers() == 1;
@@ -440,7 +442,7 @@ async fn a_workspace_that_failed_to_restore_keeps_the_loop_restoring() {
         ]),
         calls: Arc::clone(&calls),
     }));
-    let mut boot = BootLoop::new(passes, open_swarm(&world, &clock));
+    let mut boot = BootLoop::new(passes, open_swarm(&world, &clock), Arc::new(clock.clone()));
     // A failed workspace: restored stays false, so the next round restores again, after the snapshot wait.
     boot.pass().await;
     assert_eq!(boot.interval(), SNAPSHOT_SECONDS);
@@ -461,7 +463,7 @@ async fn a_swarm_that_does_not_open_ends_the_round_and_waits_the_retry() {
     let clock = FakeClock::new(T0);
     let seen = Arc::new(Mutex::new(Vec::new()));
     let open: OpenSwarm = Arc::new(|| Err(Error::internal("the db is locked")));
-    let mut boot = BootLoop::new(recording(&seen, &[]), open);
+    let mut boot = BootLoop::new(recording(&seen, &[]), open, Arc::new(clock.clone()));
     boot.pass().await;
     assert_eq!(boot.interval(), RESTORE_RETRY);
     assert_eq!(*seen.lock().unwrap(), Vec::<PassName>::new());
@@ -725,6 +727,7 @@ fn runtime(world: &World, clock: &FakeClock) -> Runtime {
         env: world.env.clone(),
         nodes: crate::node::link::Links::on_testdb(Arc::clone(&clock_arc)),
         clock: clock_arc,
+        events: DaemonEvents::new(),
         rpc: rpc(),
         open_db: Arc::new(|| Ok(testdb())),
         open_swarm: open_swarm(world, clock),

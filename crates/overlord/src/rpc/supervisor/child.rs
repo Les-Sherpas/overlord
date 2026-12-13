@@ -19,6 +19,7 @@ use super::{
     BRIEF_PROMPT_TIMEOUT, COMMAND_TIMEOUT, CUT_TURN_PROMPT, ChildRef, Entry, Mode, QUIET_EVENTS,
     READY_TIMEOUT, Supervisor, exited_mid_turn, lock, str_of,
 };
+use crate::daemon::events::DaemonEvent;
 use crate::omp::OmpLaunch;
 use crate::rpc::frames::{FRAME_MAX, FrameDecoder, Protocol};
 use crate::rpc::protocol::{ReadyProtocol, negotiate_protocol, negotiated_v2};
@@ -770,6 +771,8 @@ impl Supervisor {
         let Some(kind) = frame.get("type").and_then(Value::as_str).map(str::to_owned) else {
             return;
         };
+        // What this frame makes due for the daemon's passes, published once the state lock is released.
+        let mut published = None;
         let call = {
             let mut state = lock(&self.0.state);
             let Some(entry) = state.entries.get_mut(session).filter(|e| e.id == entry_id) else {
@@ -784,6 +787,11 @@ impl Supervisor {
                 };
                 if tracked {
                     self.changed();
+                    // A tool call that ended: the call is no longer in flight, so a stall clock weighing it stops
+                    // now instead of at the round's own wait. Published after the lock is released, below.
+                    if kind == "tool_execution_end" {
+                        published = Some(DaemonEvent::ToolResult);
+                    }
                 }
             }
             if !typed(&frame) {
@@ -852,11 +860,19 @@ impl Supervisor {
                 "extension_ui_request" => self.dialog(entry, session, pid, &frame),
                 _ => {
                     // A session event, `session_settled`, and the rest.
+                    if kind == "session_settled" {
+                        // The turn ended: its agent is idle, so the passes weighing an idle or a nudge clock run
+                        // now instead of at the round's own wait.
+                        published = Some(DaemonEvent::TurnEnded);
+                    }
                     self.relay(entry, session, pid, frame);
                     None
                 }
             }
         };
+        if let Some(event) = published {
+            self.published(event);
+        }
         if let Some(call) = call {
             self.ask_sink(session, entry_id, pid, call);
         }

@@ -222,6 +222,52 @@ impl CronScheduler {
         }
     }
 
+    /// Fire every live workspace's row named `name` now, as an event made it due (`daemon::loops::EventJobsLoop`),
+    /// instead of waiting for the row's next slot. The row's next fire time advances past `now` exactly as a tick
+    /// would have advanced it, so the slot it was waiting for does not fire the same job again a moment later.
+    ///
+    /// A row that is disabled, gone, or already running is left to its own tick. Answers how many rows fired.
+    pub async fn fire_now(&self, name: &str, now: f64) -> usize {
+        let due: Vec<(String, String)> = {
+            let db = lock(&self.db);
+            let mut jobs = lock_jobs(&self.state);
+            let ids: Vec<String> = jobs
+                .by_id
+                .iter()
+                .filter(|(_, job)| job.name == name && !job.running)
+                .map(|(id, _)| id.clone())
+                .collect();
+            let mut due = Vec::new();
+            for id in ids {
+                let Some(job) = jobs.by_id.get_mut(&id) else {
+                    continue;
+                };
+                job.next_run = job
+                    .trigger
+                    .next_epoch(now, Some(job.next_run))
+                    .unwrap_or(f64::INFINITY);
+                if let Err(e) = store(&db, &id, &job.schedule, job.next_run) {
+                    tracing::info!("cron: {id} fire time not stored: {}", e.message());
+                }
+                job.running = true;
+                due.push((id, job.key.clone()));
+            }
+            due
+        };
+        for (id, key) in &due {
+            if let Err(e) = fire(&self.db, key, name, &self.fire_deps).await {
+                tracing::warn!("cron: {id} event firing failed: {}", e.message());
+            }
+        }
+        let mut jobs = lock_jobs(&self.state);
+        for (id, _) in &due {
+            if let Some(job) = jobs.by_id.get_mut(id) {
+                job.running = false;
+            }
+        }
+        due.len()
+    }
+
     /// The jobs due at `now`, each advanced and marked running; `(id, key, name)`.
     fn take_due(&self, now: f64) -> Vec<(String, String, String)> {
         let db = lock(&self.db);

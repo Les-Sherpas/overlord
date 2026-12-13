@@ -266,6 +266,7 @@ impl Fx {
             tickets: TicketHooks::baseline(),
             pause_cron: Arc::new(crate::cron::index::SetEnabled),
             hooks: Arc::new(crate::swarm::hooks::NoHooks),
+            events: None,
         };
         Fx {
             swarm,

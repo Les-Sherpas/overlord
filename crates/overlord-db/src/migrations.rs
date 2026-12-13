@@ -1224,11 +1224,27 @@ END;",
                                    AND s.name = supervisor_incidents.session);",
         )
     },
+    // 99: the daemon's typed event channel across processes (`overlord::daemon::events`): one row per event a
+    // producer appended, whatever process it ran in, which overlordd's `events` loop drains each
+    // `EVENTS_POLL_SECONDS` and turns into the passes and job firings that event makes due. The rows are the
+    // transport and a queue, exactly as `cron_changes` carries a row change: a drained row is deleted.
+    // `published_ts` is the producer's own clock.
+    &|c: &Connection| c.execute_batch(DAEMON_EVENTS),
 ];
 
 /// Step 96's index: a session's tokens by the workspace and the name it was minted under.
 const CLIENT_TOKENS_BY_SESSION: &str =
     "CREATE INDEX client_tokens_by_session ON client_tokens (workspace, session);";
+
+/// Step 99's table: the daemon's cross-process event channel (see that step). `event` is a
+/// `overlord::daemon::events::DaemonEvent` variant name, checked by the reader rather than by a CHECK constraint: the
+/// set of events is code's, and a db constraint on it would refuse a release that adds one.
+const DAEMON_EVENTS: &str = "
+    CREATE TABLE daemon_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event TEXT NOT NULL,
+        published_ts REAL NOT NULL
+    );";
 
 /// Step 94's tables. A park is all four `parked_*` columns or none.
 const NODE_PLACEMENTS: &str = "

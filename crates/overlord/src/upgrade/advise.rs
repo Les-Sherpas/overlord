@@ -294,6 +294,11 @@ pub fn settle_open(
     };
     let silent = no_result(env);
     let result = read_last();
+    // The job reported a run: its own result is the event `NO_RESULT_SECONDS` waits for, so the advise pass settles
+    // the row now instead of at the round's own wait. Published whether or not this row is the one it settles.
+    if result.is_some() {
+        crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::UpgradeMoved)?;
+    }
     #[allow(
         clippy::cast_precision_loss,
         clippy::as_conversions,

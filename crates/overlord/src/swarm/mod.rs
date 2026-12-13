@@ -65,6 +65,7 @@ use overlord_db::Db;
 
 use self::models::{CatalogModels, SessionModels};
 use self::tickets::TicketHooks;
+use crate::daemon::events::DaemonEvents;
 use crate::notice::{Notify, RpcNotify};
 use crate::rpc::backend::Backend;
 use crate::session_host::{RpcHost, SessionHost};
@@ -92,6 +93,10 @@ pub struct Swarm {
     pub pause_cron: Arc<dyn CronPause>,
     /// The memory hooks (`memory::hooks::MemoryHooks`; a test swaps in [`hooks::NoHooks`]).
     pub hooks: Arc<dyn hooks::Hooks>,
+    /// The daemon's event bus: a verb that moved a fact a pass weighs publishes it here, so that pass runs before its
+    /// round's own wait ([`crate::daemon::events`]). `None` in every CLI process, whose verbs have no boot loop to
+    /// wake, and in a test that replaces every field.
+    pub events: Option<Arc<DaemonEvents>>,
 }
 
 impl std::fmt::Debug for Swarm {
@@ -131,6 +136,7 @@ impl Swarm {
             tickets: TicketHooks::baseline(),
             pause_cron: Arc::new(crate::cron::index::SetEnabled),
             hooks: Arc::new(crate::memory::hooks::MemoryHooks::of(env)?),
+            events: None,
         })
     }
 

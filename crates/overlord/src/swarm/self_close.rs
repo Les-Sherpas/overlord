@@ -22,6 +22,7 @@ use crate::config::stored::{
 };
 use crate::daemon::Loop;
 use crate::daemon::boot::OpenSwarm;
+use crate::daemon::events::DaemonEvents;
 use crate::store::stored::stored_int;
 use crate::store::tickets;
 use crate::store::workspaces::workspace_keys;
@@ -94,6 +95,9 @@ pub async fn close_all(swarm: &Swarm, now: f64) -> Result<Vec<String>, Error> {
 pub struct SelfCloseLoop {
     open_swarm: OpenSwarm,
     clock: Arc<dyn Clock>,
+    /// The daemon's bus: a session's turn end is when a documentalist's idle clock starts, so the loop runs its
+    /// close pass then instead of at [`SELF_CLOSE_TICK_SECONDS`]. `None` (a test): only the timer.
+    events: Option<Arc<DaemonEvents>>,
 }
 
 impl std::fmt::Debug for SelfCloseLoop {
@@ -106,7 +110,18 @@ impl std::fmt::Debug for SelfCloseLoop {
 
 impl SelfCloseLoop {
     pub fn new(open_swarm: OpenSwarm, clock: Arc<dyn Clock>) -> SelfCloseLoop {
-        SelfCloseLoop { open_swarm, clock }
+        SelfCloseLoop {
+            open_swarm,
+            clock,
+            events: None,
+        }
+    }
+
+    /// Wake this loop on a turn end, not only on its tick (`daemon::events`).
+    #[must_use]
+    pub fn with_events(mut self, events: Arc<DaemonEvents>) -> SelfCloseLoop {
+        self.events = Some(events);
+        self
     }
 
     /// One pass: a fresh swarm, every workspace closed, the closes or the failure logged.
