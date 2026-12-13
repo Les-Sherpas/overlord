@@ -180,6 +180,74 @@ fn renaming_the_main_session_moves_tickets_and_live_slots_and_frees_a_worker_hol
 /// ticket's foreign key refuses the whole rename (`FOREIGN KEY constraint failed`), and the token would name a session
 /// no row holds, which [`token_owner`] resolves to nobody: the agent's next call is a 401.
 #[test]
+fn a_standing_rename_moves_the_tickets_the_live_slots_and_the_tokens_of_the_name_it_replaces() {
+    let db = base_db();
+    standing(&db, "Rex", T0);
+    subject(&db, "t1", Some("Rex"), T0, None);
+    db.conn()
+        .execute(
+            "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, state, ordered_ts, updated_ts)
+             VALUES (?1, 1, 'acme/app', 'main', 't1', 'Rex', 'ready', ?2, ?2)",
+            rusqlite::params![KEY, T0],
+        )
+        .unwrap();
+    let held = mint_session_token(&db, KEY, "Rex", T0).unwrap();
+
+    standing(&db, "Rae", T0 + 10.0);
+
+    assert_eq!(read_session(&db, KEY, "Rex").unwrap(), None);
+    assert_eq!(
+        read_session(&db, KEY, "Rae").unwrap().unwrap().instance,
+        Some("1".to_owned())
+    );
+    let held_by: Vec<(String, Option<String>)> = db
+        .conn()
+        .prepare("SELECT slug, session FROM subjects")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(held_by, [("t1".to_owned(), Some("Rae".to_owned()))]);
+    let slot: String = db
+        .conn()
+        .query_row("SELECT session FROM merge_slot WHERE slot_no=1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(slot, "Rae", "a live slot follows the name");
+    assert_eq!(
+        token_owner(&db, &held).unwrap(),
+        Some(TokenOwner::Session {
+            workspace: KEY.to_owned(),
+            session: "Rae".to_owned()
+        }),
+        "the token proves the same agent, under the name it now has"
+    );
+}
+
+/// Spawn the reviewer for instance `1` under `name`, as `spawn` records a standing profile.
+fn standing(db: &Db, name: &str, now: f64) {
+    db.tx(|conn| {
+        record_standing(
+            conn,
+            KEY,
+            Profile::Reviewer,
+            Some("1"),
+            &NewSession {
+                name,
+                profile: Some(Profile::Reviewer),
+                instance: Some("1"),
+                pane: Some("p1"),
+                ..NewSession::default()
+            },
+            now,
+        )
+    })
+    .unwrap();
+}
+
+#[test]
 fn renaming_the_main_session_keeps_the_call_of_a_called_slot_for_the_new_name() {
     let db = base_db();
     subject(&db, "t1", Some("Lead"), T0, None);
