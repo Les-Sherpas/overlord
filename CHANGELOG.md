@@ -2,6 +2,37 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.10.0](https://github.com/Les-Sherpas/overlord/compare/v10.9.0...v10.10.0) (2026-12-13)
+
+
+### Features
+
+* **prompts:** final prompt of a live session and a role ([#22](https://github.com/Les-Sherpas/overlord/issues/22)) ([f907baa](https://github.com/Les-Sherpas/overlord/commit/f907baaaf3c272d0e80ec62239e9c43a0e1400c3))
+* **prompts:** shared parts Peers, Delivery basics and Delegate to omp ([#24](https://github.com/Les-Sherpas/overlord/issues/24)) ([d1dc870](https://github.com/Les-Sherpas/overlord/commit/d1dc870b3949fef8ad576272fe54c9958008fefb))
+* **settings:** each role's Access tab lists what it is allowed and not, name by name ([#33](https://github.com/Les-Sherpas/overlord/issues/33)) ([325222a](https://github.com/Les-Sherpas/overlord/commit/325222a24f9ac7c3f31e745623e31dd86ab5b169))
+* **settings:** history of each part and rule in Settings → Roles, with diff, restore and reset to shipped ([#37](https://github.com/Les-Sherpas/overlord/issues/37)) ([d961267](https://github.com/Les-Sherpas/overlord/commit/d961267bdb85c072d8e2f8faf0430f64c848e78a))
+* **settings:** prompts API v1 for roles, stacks, parts and rules ([#17](https://github.com/Les-Sherpas/overlord/issues/17)) ([db5e487](https://github.com/Les-Sherpas/overlord/commit/db5e487a9afcb1ac5387ead0b80ceeb5cdb80b38))
+* **settings:** Roles lists a stack naming a missing part, marked missing with a Remove ([#31](https://github.com/Les-Sherpas/overlord/issues/31)) ([0270a9f](https://github.com/Les-Sherpas/overlord/commit/0270a9fce9d11874c78c9afe6e5a34b447016ca3))
+* **settings:** Settings → Roles with each role's prompt stack, part and rule editors ([#25](https://github.com/Les-Sherpas/overlord/issues/25)) ([70f59ae](https://github.com/Les-Sherpas/overlord/commit/70f59ae5d930c1cea646a1e0c77607cf296b7506))
+* **settings:** shared parts in Settings → Roles: Shared group, part pages, fork, promote, include and exclude ([#34](https://github.com/Les-Sherpas/overlord/issues/34)) ([2aa5722](https://github.com/Les-Sherpas/overlord/commit/2aa5722bc8b7d71c45090537fe1c0db7a0be00b1))
+* **settings:** show overlord's generated texts in each role's stack and assembly ([#19](https://github.com/Les-Sherpas/overlord/issues/19)) ([1a7d7be](https://github.com/Les-Sherpas/overlord/commit/1a7d7be0d53447aade94971443b090aa01fcb11f))
+* **settings:** Task prompts and Voice sections beside Roles ([#32](https://github.com/Les-Sherpas/overlord/issues/32)) ([681b9be](https://github.com/Les-Sherpas/overlord/commit/681b9be4574c7148f72060eb0f361652f1d570b2))
+
+
+### Bug Fixes
+
+* **brief:** reviewer and orchestrator scratch clones go under $TMPDIR ([#12](https://github.com/Les-Sherpas/overlord/issues/12)) ([b37ea90](https://github.com/Les-Sherpas/overlord/commit/b37ea90c35ae52942955afaffac82fc8491e6ee9))
+* **merge:** reassigning a ticket moves its live merge slots ([#21](https://github.com/Les-Sherpas/overlord/issues/21)) ([b996be7](https://github.com/Les-Sherpas/overlord/commit/b996be7999745f833e3f0fd03946c27a61fe6018))
+* **merge:** tell both holders of a moved slot and end a train a main rename shadows ([#27](https://github.com/Les-Sherpas/overlord/issues/27)) ([9fe22f4](https://github.com/Les-Sherpas/overlord/commit/9fe22f4233c38ed0af3bbba54e55a6799b4b221b))
+* **nodes:** a linked node is online for node list and node spawn ([#14](https://github.com/Les-Sherpas/overlord/issues/14)) ([89f97fe](https://github.com/Les-Sherpas/overlord/commit/89f97fe411ffc00387d1d3d8cca9eae9b8eb332e))
+* **prompts:** free a deleted fork's id and name stack problems consistently ([#18](https://github.com/Les-Sherpas/overlord/issues/18)) ([a4bf99e](https://github.com/Les-Sherpas/overlord/commit/a4bf99e7667a9983c3ff940d32c19c5736ae672d))
+* **prompts:** Merge and Lead System cite no rule their readers lack ([#26](https://github.com/Les-Sherpas/overlord/issues/26)) ([be9f444](https://github.com/Les-Sherpas/overlord/commit/be9f4448426c5ca012e0a503f87672ad9bdef9da))
+* **sessions:** show a failed main session on the panel, and say what the restart cap counts ([#23](https://github.com/Les-Sherpas/overlord/issues/23)) ([178e852](https://github.com/Les-Sherpas/overlord/commit/178e8528e65627bd719c4c97bd8d9761ea2a354f))
+* **sessions:** stop the 429 watch's spawn loop and cap a crashing session's restarts ([#16](https://github.com/Les-Sherpas/overlord/issues/16)) ([fd71ec2](https://github.com/Les-Sherpas/overlord/commit/fd71ec2f9f6fb6855445bb6081eb70f225910897))
+* **settings:** a role prompt draft no longer reverts an edit saved elsewhere ([#36](https://github.com/Les-Sherpas/overlord/issues/36)) ([e80e4cc](https://github.com/Les-Sherpas/overlord/commit/e80e4cc3a680d57536b09d3053cc6b7d3b0f1e22))
+* **settings:** a rule's history shows a move-only save and restores it ([#38](https://github.com/Les-Sherpas/overlord/issues/38)) ([979321c](https://github.com/Les-Sherpas/overlord/commit/979321cbffb42466b9258f61505bc3eba49a2f82))
+* **settings:** the Access tab keeps its servers and skills when the verbs cannot be read ([#35](https://github.com/Les-Sherpas/overlord/issues/35)) ([d62a000](https://github.com/Les-Sherpas/overlord/commit/d62a0007caa79633c84ff60984eaaeedd8271792))
+
 ## [10.9.0](https://github.com/Les-Sherpas/overlord/compare/v10.8.0...v10.9.0) (2026-12-12)
 
 
