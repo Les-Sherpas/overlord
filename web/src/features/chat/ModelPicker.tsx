@@ -9,10 +9,68 @@ import { type ComponentProps, type KeyboardEvent, type RefObject, useId, useRef 
 import { useHotkeys } from "react-hotkeys-hook";
 import { Button } from "@/components/ui/button";
 import { ALT, ALT_NAME } from "./keys";
-import { ChipChevron, ChipValue, MetaChip } from "./MetaChip";
+import { ChipChevron, type ChipTone, ChipValue, MetaChip } from "./MetaChip";
 import { PopoverHeading, PopoverKey, PopoverSurface } from "./PopoverSurface";
 
-/** The model and thinking chip: the model's name and the level ("auto · High"), the trigger of the one popover. */
+/** What the chip says: its two values, its fill, its accessible name's first sentences and its tooltip's first line. */
+type ChipWords = {
+  readonly value: string | null;
+  /** Null: not known yet ("…"). */
+  readonly level: string | null;
+  /** False for a served model that takes no effort: no level to show. */
+  readonly leveled: boolean;
+  readonly provider: string | null;
+  readonly tone: ChipTone;
+  readonly label: string;
+  readonly title: string | null;
+};
+
+/**
+ * The chip's words: the session's model and level, or with `mimic/auto*` what Mimic served the last request with (its
+ * model, its effort, and the fallback provider when one answered), the selector until Mimic logged one.
+ */
+function chipWords(
+  live: string | null,
+  thinking: ThinkingLevel,
+  { mode, served }: ChipServed,
+): ChipWords {
+  const level = thinking.current === null ? null : levelWord(thinking.current);
+  const tone: ChipTone = mode === "chosen" ? "plain" : mode;
+  if (served === null) {
+    const auto =
+      mode === "chosen" ? "" : " Mimic picks the model and effort; no request served yet.";
+    return {
+      label: `Model: ${live ?? "unknown"}. Thinking: ${level ?? "unknown"}.${auto}`,
+      level,
+      leveled: true,
+      provider: null,
+      title: mode === "chosen" ? null : "Mimic auto routing: no request served yet",
+      tone,
+      value: live,
+    };
+  }
+  const effort = served.effort === null ? null : levelWord(served.effort);
+  const at = effort === null ? "" : ` at ${effort}`;
+  const via = served.provider === null ? "" : ` by fallback provider ${served.provider}`;
+  return {
+    label: `Model: ${live ?? "unknown"}, Mimic auto routing. Last request served${via} on ${served.model}${at}.`,
+    level: effort,
+    leveled: effort !== null,
+    provider: served.provider,
+    title:
+      served.provider === null
+        ? `Mimic auto routing: last request served on ${served.model}${at}`
+        : `Mimic fell back to ${served.provider}: last request served on ${served.model}${at}`,
+    tone,
+    value: served.model,
+  };
+}
+
+/**
+ * The model and thinking chip: the model's name and the level ("claude-opus-5-5 · High"), the trigger of the one
+ * popover. With `mimic/auto*` it shows what served the last request ("opus-5-5 · High") on the accent fill, and on the
+ * info fill with the provider's name when a fallback provider served it.
+ */
 function ModelThinkingChip({
   live,
   served,

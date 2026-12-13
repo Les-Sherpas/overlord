@@ -19,6 +19,7 @@ use crate::api::http::{ApiError, Call, Reply, Shared, ok};
 use crate::api::reads::{AgentCounts, SessionStatusView, agent_counts_json, session_status};
 use crate::api::schema::{self, MaybeProject, Project};
 use crate::api::{ApiDeps, dismissals};
+use crate::mimic::Reads;
 use crate::mimic::requests::{ServedRequest, last_request};
 use crate::mimic::state::MimicState;
 use crate::rpc::agent_commands::AgentCommand;
@@ -178,6 +179,55 @@ pub fn router() -> OpenApiRouter<Shared> {
         .routes(read().on(routes!(mimic)))
         .routes(read().on(routes!(status)))
         .routes(read().on(routes!(session_last_request)))
+}
+
+/// `GET /sessions/{id}/last-request`'s answer.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LastRequest {
+    /// Null when Mimic is not set up, does not serve `/requests`, or logged no request of the conversation yet.
+    #[schema(required = true)]
+    pub request: Option<ServedRequest>,
+}
+
+/// The id omp sends Mimic for `session`'s conversation: the cached one while its child runs the same session file,
+/// else `get_state`'s `sessionId`, cached.
+async fn conversation_id(deps: &ApiDeps, session: &str) -> Result<String, Error> {
+    let file = deps
+        .rpc
+        .status(session)
+        .await?
+        .status
+        .filter(|s| s.running)
+        .and_then(|s| s.session)
+        .ok_or_else(|| Error::refused(format!("rpc {session} is not running")))?;
+    let cache = &deps.seams.reads.conversations;
+    let held = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(session)
+        .filter(|c| c.file == file)
+        .map(|c| c.id.clone());
+    if let Some(id) = held {
+        return Ok(id);
+    }
+    let state = deps.rpc.command(session, &AgentCommand::GetState).await?;
+    let id = state
+        .get("sessionId")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| Error::refused(format!("rpc {session}: get_state answered no sessionId")))?
+        .to_owned();
+    cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(
+            session.to_owned(),
+            Conversation {
+                file,
+                id: id.clone(),
+            },
+        );
+    Ok(id)
 }
 
 #[utoipa::path(
