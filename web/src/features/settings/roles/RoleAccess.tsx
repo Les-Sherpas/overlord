@@ -203,8 +203,12 @@ export function RoleAccess({
         </li>
         <li className="@container flex flex-col gap-2 bg-background/40 px-4 py-3">
           {access.verbs === null ? (
-            <span className="text-muted-foreground text-sm">
-              {failed ? "The verbs could not be read." : "Reading the verbs…"}
+            <span className="text-muted-foreground text-sm [overflow-wrap:break-word]">
+              {access.verbsError !== null
+                ? `The verbs could not be read: ${access.verbsError}`
+                : failed
+                  ? "The verbs could not be read."
+                  : "Reading the verbs…"}
             </span>
           ) : (
             <>

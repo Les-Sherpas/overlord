@@ -138,13 +138,15 @@ export function accessOptions(installed: readonly string[], held: readonly strin
 
 /**
  * What one role is allowed. A kind is null while the Role access read is not in, or when its row is not among the
- * rows. `awaitingRestart`: the role's running sessions that started with something else; they get the saved access at
- * their next start.
+ * rows. `verbs` is null while the read is not in, or when it could not list the verbs: `verbsError` then says why.
+ * `awaitingRestart`: the role's running sessions that started with something else; they get the saved access at their
+ * next start.
  */
 export type RoleAllowance = {
   readonly mcp: Allowance | null;
   readonly skills: Allowance | null;
   readonly verbs: VerbAllowance | null;
+  readonly verbsError: string | null;
   readonly awaitingRestart: readonly string[];
 };
 

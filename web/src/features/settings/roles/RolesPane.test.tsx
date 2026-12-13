@@ -136,6 +136,7 @@ beforeEach(() => {
       { role: "worker", verbs: [{ name: "subject_note", summary: "Add a milestone note." }] },
       { role: "reviewer", verbs: [{ name: "review_verdict", summary: "Give a verdict." }] },
     ],
+    verbsError: null,
   };
   preview = ({ params }) => blastOf(params.id ?? "", "ask");
   written = ({ params }) => answered(params.id ?? "");

@@ -34,6 +34,7 @@ beforeEach(() => {
     skills: ["feature", "research", "lint-fix"],
     skillsOff: [],
     verbs: [],
+    verbsError: null,
   };
   serve({
     "GET /api/role-access": (received) => {

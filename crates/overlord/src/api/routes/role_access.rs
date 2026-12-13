@@ -126,6 +126,7 @@ async fn role_access_read(
             .collect(),
         skills: skill_names,
         verbs,
+        verbs_error,
         sessions: running,
     })
 }
