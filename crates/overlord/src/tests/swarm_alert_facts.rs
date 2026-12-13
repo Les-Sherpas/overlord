@@ -2,8 +2,8 @@
 //! main session or only shown.
 
 use crate::swarm::alerts::{
-    Alert, AlertFacts, AlertKind, BackupFact, HostAlertFact, IncidentFact, MainNotice, Moved,
-    SessionFact, SubjectAlert, SubjectFact, alert_line, alerts,
+    Alert, AlertFacts, AlertKind, BackupFact, BackupScheduleFact, HostAlertFact, IncidentFact,
+    MainNotice, Moved, SessionFact, SubjectAlert, SubjectFact, alert_line, alerts,
 };
 use crate::swarm::hung::HungKind;
 use crate::vocab::{Say, TermId, Vocabulary, a_word, word};
@@ -70,6 +70,10 @@ fn each_fact_becomes_one_alert_keyed_by_its_episode_in_the_order_the_panel_draws
             since: Some("2026-12-06T08:00:00Z".to_owned()),
             error: "rsync: timeout\nsecond line".to_owned(),
         }),
+        backup_schedule: Some(BackupScheduleFact {
+            cause: "off".to_owned(),
+            why: "the hourly backup schedule is switched off".to_owned(),
+        }),
         ..AlertFacts::default()
     };
     let found = alerts(&facts, &v);
@@ -85,6 +89,7 @@ fn each_fact_becomes_one_alert_keyed_by_its_episode_in_the_order_the_panel_draws
             "subject:fix:wait-released:2026-12-06T11:00:00Z",
             "checkout",
             "backup:2026-12-06T08:00:00Z",
+            "backup-schedule:off",
         ]
     );
     let kinds: Vec<AlertKind> = found.iter().map(|a| a.kind).collect();
@@ -99,6 +104,7 @@ fn each_fact_becomes_one_alert_keyed_by_its_episode_in_the_order_the_panel_draws
             AlertKind::Contradiction,
             AlertKind::Checkout,
             AlertKind::Backup,
+            AlertKind::Backup,
         ]
     );
     let notices: Vec<MainNotice> = found.iter().map(|a| a.notice).collect();
@@ -112,6 +118,7 @@ fn each_fact_becomes_one_alert_keyed_by_its_episode_in_the_order_the_panel_draws
             MainNotice::None,
             MainNotice::Notice,
             MainNotice::None,
+            MainNotice::Notice,
             MainNotice::Notice,
         ],
         "the supervisor and the panel tell theirs, and a ticket that has not started yet warns only the panel"
@@ -150,6 +157,9 @@ fn each_fact_becomes_one_alert_keyed_by_its_episode_in_the_order_the_panel_draws
             wall("2026-12-06T08:00:00Z")
         )
     );
+    assert_eq!(found[8].what, "off-host backup not scheduled");
+    assert_eq!(found[8].why, "the hourly backup schedule is switched off");
+    assert!(found[8].since.is_none() && found[8].session.is_none());
 }
 
 #[test]
@@ -176,6 +186,29 @@ fn a_ticket_with_no_slug_is_named_by_its_title_and_a_session_less_one_by_the_voc
         )
     );
     assert_eq!(found[0].why, "");
+}
+
+/// A target with no schedule at all reads on its own: a run that never happens is not a run that failed, and the two
+/// alerts are separate episodes.
+#[test]
+fn a_schedule_that_fires_nothing_is_its_own_alert_beside_the_failed_runs() {
+    let facts = AlertFacts {
+        backup_schedule: Some(BackupScheduleFact {
+            cause: "workspace-unset".to_owned(),
+            why: "backup.workspace is unset, so overlordd seeds no hourly backup schedule"
+                .to_owned(),
+        }),
+        ..AlertFacts::default()
+    };
+    let found = alerts(&facts, &Vocabulary::default());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].key, "backup-schedule:workspace-unset");
+    assert_eq!(found[0].kind, AlertKind::Backup);
+    assert_eq!(found[0].notice, MainNotice::Notice);
+    assert_eq!(
+        alert_line(&found[0]),
+        "⚠ off-host backup not scheduled · backup.workspace is unset, so overlordd seeds no hourly backup schedule"
+    );
 }
 
 #[test]

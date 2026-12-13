@@ -1602,6 +1602,77 @@ async fn a_third_failed_backup_in_a_row_is_told_once_per_episode() {
     assert_eq!(fx.told.heads("[alert]").len(), 2);
 }
 
+/// The incident of 2026-12-11: a `backup.target` restored on a host whose `backup.workspace` was never carried, so no
+/// run fails — nothing is scheduled. The alert pass must tell it, and re-tell a new cause under a new episode.
+#[tokio::test]
+async fn a_target_with_no_hourly_schedule_is_told_once_per_cause() {
+    let fx = alert_fx();
+    let daemon = DaemonFile::of(&fx.world.env);
+    daemon
+        .write("OVERLORD_BACKUP_TARGET", "nas:/backups")
+        .unwrap();
+
+    alert(&fx, T0).await;
+    assert_eq!(
+        fx.told.heads("[alert]"),
+        strings(&["[alert] off-host backup not scheduled"])
+    );
+    let sent = fx.told.sent();
+    assert!(
+        body(&sent[0]).contains("overlord config set --id backup.workspace"),
+        "{}",
+        body(&sent[0])
+    );
+
+    // One episode: the same cause is never told twice.
+    alert(&fx, T0 + 60.0).await;
+    alert(&fx, T0 + 120.0).await;
+    assert_eq!(fx.told.sent().len(), 1);
+
+    // The fix the alert names: a workspace, then a restart's row — now off, a new cause and a new episode.
+    daemon.write("backup.workspace", KEY).unwrap();
+    alert(&fx, T0 + 180.0).await;
+    assert_eq!(
+        fx.told.heads("[alert]"),
+        strings(&[
+            "[alert] off-host backup not scheduled",
+            "[alert] off-host backup not scheduled",
+        ])
+    );
+    fx.sql(&format!(
+        "INSERT INTO crons (workspace, name, schedule, action, enabled, created_ts, updated_ts)
+         VALUES ('{KEY}', 'backup', '7 * * * *', 'backup.run', 0, {T0}, {T0})"
+    ));
+    alert(&fx, T0 + 240.0).await;
+    let last = fx.told.sent().pop().expect("the switched-off row is told");
+    assert!(
+        body(&last).contains(&format!(
+            "overlord cron enable --project {KEY} --name backup"
+        )),
+        "{}",
+        body(&last)
+    );
+
+    // Switching it on ends the episode, and a run that then fails is the other alert's business.
+    fx.sql(&format!(
+        "UPDATE crons SET enabled=1 WHERE workspace='{KEY}' AND name='backup'"
+    ));
+    alert(&fx, T0 + 300.0).await;
+    assert_eq!(fx.told.sent().len(), 3, "an enabled row is no alert");
+}
+
+/// A host that backs nothing up is its own choice: no target, no alert, whatever the schedule says.
+#[tokio::test]
+async fn no_target_configured_is_never_an_alert() {
+    let fx = alert_fx();
+    DaemonFile::of(&fx.world.env)
+        .write("backup.workspace", KEY)
+        .unwrap();
+    alert(&fx, T0).await;
+    alert(&fx, T0 + 60.0).await;
+    none(&fx.told.sent());
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // prs
 

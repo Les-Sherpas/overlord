@@ -18,6 +18,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::backup::naming::{stamp, to_prune};
+use crate::backup::schedule::BackupScheduleCause;
 use crate::backup::snapshot::SnapshotSources;
 use crate::backup::{Failure, RunResult, restore, run_recorded, status};
 use crate::config::daemon::DaemonFile;
@@ -935,7 +936,7 @@ fn adds_no_row_while_no_backup_workspace_is_named() {
     let w = BackupWorld::new();
     assert_eq!(
         crate::backup::schedule::ensure_backup_schedule(&w.db, &w.env, T0).unwrap(),
-        "not added: backup.workspace is unset (overlord config set backup.workspace <workspace key>)"
+        "not added: backup.workspace is unset (overlord config set --id backup.workspace --value <workspace key>)"
     );
 }
 
@@ -949,6 +950,144 @@ fn adds_no_row_without_the_workspace() {
     assert_eq!(
         crate::backup::schedule::ensure_backup_schedule(&w.db, &env, T0).unwrap(),
         "not added: no workspace /nowhere in the db"
+    );
+}
+
+/// A configured target with no `backup.workspace`: the migrated host's own state, and the state no failed run reports
+/// (no run happens at all).
+#[test]
+fn a_target_with_no_workspace_named_is_a_problem_naming_the_setting() {
+    let w = BackupWorld::new();
+    let problem = crate::backup::schedule::backup_schedule_problem(&w.db, &w.env, KEY)
+        .unwrap()
+        .expect("a target with nothing scheduled");
+    assert_eq!(problem.cause, BackupScheduleCause::WorkspaceUnset);
+    assert!(
+        problem.why.contains("backup.workspace is unset")
+            && problem
+                .why
+                .contains("overlord config set --id backup.workspace"),
+        "{}",
+        problem.why
+    );
+}
+
+#[test]
+fn a_named_workspace_with_no_row_is_a_problem_whose_fix_is_a_restart() {
+    let w = BackupWorld::new();
+    let env = w.env.clone();
+    DaemonFile::of(&env).write("backup.workspace", KEY).unwrap();
+    let problem = crate::backup::schedule::backup_schedule_problem(&w.db, &env, KEY)
+        .unwrap()
+        .expect("a named workspace with no row");
+    assert_eq!(problem.cause, BackupScheduleCause::NoRow);
+    assert_eq!(
+        problem.why,
+        format!(
+            "backup.workspace names {KEY}, which holds no hourly backup schedule: restart overlordd to seed it \
+             (the workspace must exist in the db)"
+        )
+    );
+}
+
+/// A name the db does not know is the same problem, and the fix says the workspace must exist.
+#[test]
+fn a_named_workspace_the_db_does_not_know_still_reads_a_problem() {
+    let w = BackupWorld::new();
+    let env = w.env.clone();
+    DaemonFile::of(&env)
+        .write("backup.workspace", "/nowhere")
+        .unwrap();
+    let problem = crate::backup::schedule::backup_schedule_problem(&w.db, &env, KEY)
+        .unwrap()
+        .expect("an unknown workspace is still a host with no schedule");
+    assert_eq!(problem.cause, BackupScheduleCause::NoRow);
+    assert!(problem.why.contains("/nowhere"), "{}", problem.why);
+    assert!(
+        problem.why.contains("must exist in the db"),
+        "{}",
+        problem.why
+    );
+}
+
+#[test]
+fn a_disabled_row_is_a_problem_naming_the_cron_enable_command() {
+    let w = BackupWorld::new();
+    let env = w.env.clone();
+    DaemonFile::of(&env).write("backup.workspace", KEY).unwrap();
+    assert_eq!(
+        crate::backup::schedule::ensure_backup_schedule(&w.db, &env, T0).unwrap(),
+        "added"
+    );
+    assert_eq!(
+        crate::backup::schedule::backup_schedule_problem(&w.db, &env, KEY).unwrap(),
+        None,
+        "an enabled row on a configured target is no problem"
+    );
+    crate::cron::index::set_enabled(&w.db, KEY, "backup", false, T0 + 60.0).unwrap();
+    let problem = crate::backup::schedule::backup_schedule_problem(&w.db, &env, KEY)
+        .unwrap()
+        .expect("a switched-off row");
+    assert_eq!(problem.cause, BackupScheduleCause::Off);
+    assert_eq!(
+        problem.why,
+        format!(
+            "the hourly backup schedule is switched off: overlord cron enable --project {KEY} --name backup"
+        )
+    );
+}
+
+/// The setting the whole alert hangs on: a host that backs nothing up is its own choice, and its alerts say nothing.
+#[test]
+fn no_configured_target_is_never_a_problem() {
+    let w = BackupWorld::new();
+    let env = w.env.clone().without("OVERLORD_BACKUP_TARGET");
+    assert_eq!(
+        crate::backup::schedule::backup_schedule_problem(&w.db, &env, KEY).unwrap(),
+        None
+    );
+}
+
+/// One host, one schedule: only the workspace the row fires in carries the alert, so the other's is not told twice.
+#[test]
+fn only_the_workspace_the_schedule_is_about_reads_a_problem() {
+    let w = BackupWorld::new();
+    let env = w.env.clone();
+    init_workspace(
+        &w.db,
+        "/other",
+        "Other",
+        T0 + 1.0,
+        &WorkspaceFields::default(),
+    )
+    .unwrap();
+    DaemonFile::of(&env)
+        .write("backup.workspace", "/other")
+        .unwrap();
+    assert_eq!(
+        crate::backup::schedule::backup_schedule_problem(&w.db, &env, KEY).unwrap(),
+        None,
+        "backup.workspace names /other: KEY is not the workspace the schedule is about"
+    );
+    let problem = crate::backup::schedule::backup_schedule_problem(&w.db, &env, "/other")
+        .unwrap()
+        .expect("/other is named, and no row stands yet");
+    assert_eq!(problem.cause, BackupScheduleCause::NoRow);
+    assert_eq!(
+        crate::backup::schedule::ensure_backup_schedule(&w.db, &env, T0).unwrap(),
+        "added"
+    );
+    crate::cron::index::set_enabled(&w.db, "/other", "backup", false, T0 + 60.0).unwrap();
+    assert_eq!(
+        crate::backup::schedule::backup_schedule_problem(&w.db, &env, KEY).unwrap(),
+        None,
+        "the row stands in /other: it alone carries the alert"
+    );
+    assert_eq!(
+        crate::backup::schedule::backup_schedule_problem(&w.db, &env, "/other")
+            .unwrap()
+            .map(|p| p.cause),
+        Some(BackupScheduleCause::Off)
     );
 }
 
