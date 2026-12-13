@@ -118,7 +118,8 @@ async fn spawn_verb(ctx: Ctx) -> Result<Output, Error> {
 /// with its checks, so a name another workspace holds, a case variant of it, or a live session of `key` is refused
 /// before anything is placed) and reserve its name for good (`swarm::names`), then build the spec its start sends,
 /// with the token issued for that start (the session's earlier tokens stop proving it once it started on this one, as
-/// a local session's do): its label, its model and its session layer (`bind::session_layer`), which the node completes
+/// a local session's do): its label, its model (`model`, else the worker role's, `role_models::launch_model`) and its
+/// session layer (`bind::session_layer`), which the node completes
 /// with the central's URL. The token proves the session only while its row is live (`store::tokens::token_owner`);
 /// the row's `node` keeps restore from starting it on this machine.
 fn node_session_spec(
@@ -129,6 +130,11 @@ fn node_session_spec(
     model: Option<&str>,
     now: f64,
 ) -> Result<(SpawnSpec, String), Error> {
+    let model = match model {
+        Some(model) => Some(model.to_owned()),
+        None => crate::role_models::launch_model(db, key, Profile::Worker)?,
+    };
+    let model = model.as_deref();
     add_node_session(db, key, session, node, model, now)?;
     reserve(db, session)?;
     let token = issue_session_token(db, key, session, now)?;
@@ -356,8 +362,20 @@ mod tests {
         retire_node_session(&db, KEY, "Lead", 3.0).unwrap();
         assert!(crate::store::sessions::is_member(&db, KEY, "Lead").unwrap());
 
-        // Spawned again: a new token proves it, the earlier stays dead.
-        let (_, next) = node_session_spec(&db, KEY, LAPTOP, "Remote", None, 4.0).unwrap();
+        // Spawned again with no model named: the worker role's; a new token proves it, the earlier stays dead.
+        crate::role_models::write_role_model(
+            &db,
+            KEY,
+            Profile::Worker,
+            &crate::role_models::RoleModel {
+                model: Some("p/w".to_owned()),
+                effort: Some(crate::model::thinking::ThinkingLevel::Low),
+            },
+            4.0,
+        )
+        .unwrap();
+        let (again, next) = node_session_spec(&db, KEY, LAPTOP, "Remote", None, 4.0).unwrap();
+        assert_eq!(again.model.as_deref(), Some("p/w:low"));
         retire_session_tokens(&db, KEY, "Remote", &next, 4.0).unwrap();
         assert_eq!(token_owner(&db, &token).unwrap(), None);
         assert!(token_owner(&db, &next).unwrap().is_some());
