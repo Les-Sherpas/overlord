@@ -19,10 +19,12 @@ type Patch = {
   readonly waiting?: Record<string, unknown>;
   /** The `panel.section.progress` flag; absent leaves the fixture's own (on). */
   readonly progress?: boolean;
+  /** The node Ann, `fix-login`'s session, runs on (`HomeView.node`); absent runs it on this machine. */
+  readonly node?: Record<string, unknown>;
 };
 
 /** The Tasks page with `fix-login`'s panel open, its watcher's state and the watcher itself patched. */
-function openPanel({ alerts, state, watcher, waiting, progress }: Patch = {}): HTMLElement {
+function openPanel({ alerts, state, watcher, waiting, progress, node }: Patch = {}): HTMLElement {
   const subjects = fixture.table.subjects.map((s) => {
     if (s.slug !== "fix-login" || s.watcher === undefined) {
       return s;
@@ -38,6 +40,14 @@ function openPanel({ alerts, state, watcher, waiting, progress }: Patch = {}): H
   const snapshot = snapshotOf({
     ...fixture,
     ...(progress === undefined ? {} : { sections: { ...fixture.sections, progress } }),
+    ...(node === undefined
+      ? {}
+      : {
+          status: {
+            ...fixture.status,
+            sessions: fixture.status.sessions.map((s) => (s.name === "Ann" ? { ...s, node } : s)),
+          },
+        }),
     table: { ...fixture.table, subjects },
   });
   render(
@@ -368,5 +378,36 @@ describe("the ticket panel's stalled chip", () => {
     expect(within(block).getByText("Pick the queue library")).toBeTruthy();
     expect(block.querySelector("[data-slot=ticket-waiting-note]")).toBeNull();
     expect(within(block).queryByRole("button", { name: "The whole note" })).toBeNull();
+  });
+});
+
+describe("the ticket panel's node line", () => {
+  const laptop = {
+    load_at: "2027-01-15T08:00:08Z",
+    load_average: 0.42,
+    name: "laptop-work",
+    online: true,
+    parked: null,
+    parked_since: null,
+  };
+  const nodeLine = (panel: HTMLElement) => panel.querySelector("[data-slot=ticket-node]");
+
+  it("says where its session runs, that its node answers, and its last load", () => {
+    expect(nodeLine(openPanel({ node: laptop }))?.textContent).toBe(
+      "Runs on node laptop-work · online · last load 12s ago, load 0.42",
+    );
+  });
+
+  it("says node asleep, and when it parked, while its node's silence parks the session", () => {
+    const panel = openPanel({
+      node: { ...laptop, online: false, parked: "silent", parked_since: "2027-01-15T08:00:15Z" },
+    });
+    expect(nodeLine(panel)?.textContent).toBe(
+      "Runs on node laptop-work · node asleep, parked 5s ago · last load 12s ago, load 0.42",
+    );
+  });
+
+  it("is not drawn for a session this machine runs", () => {
+    expect(nodeLine(openPanel())).toBeNull();
   });
 });

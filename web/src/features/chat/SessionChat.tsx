@@ -11,6 +11,7 @@ import { Toggle } from "@/components/ui/toggle";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { useReading } from "@/features/reading/reading";
+import { NodeBadge } from "@/features/sessions/NodeBadge";
 import { StatusBadge } from "@/features/sessions/StatusBadge";
 import { PageHeader } from "@/features/shell/PageHeader";
 import { useOpenTerminal } from "@/features/terminal/useOpenTerminal";
@@ -51,6 +52,7 @@ export function SessionChat({
     dismiss,
     inQueue,
     inTranscript,
+    node,
     notReady,
     panel,
     profile,
@@ -120,6 +122,7 @@ export function SessionChat({
               {state === null ? null : <StatusBadge status={state.status} vocab={words} wordy />}
             </span>
             {profile === null ? null : <span className="shrink-0 max-lg:hidden">{profile}</span>}
+            {node === null ? null : <NodeBadge className="max-w-48" node={node} />}
             {state === null || state.reason === null ? null : (
               <span className="min-w-0 truncate max-md:hidden" title={state.reason}>
                 {state.reason}

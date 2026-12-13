@@ -6,6 +6,7 @@ import { snapshotQuery } from "@overlord/api/snapshot";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { queuedKeys } from "../brief/noteCitation";
+import { sessionNodes } from "../node/sessionNode";
 import { chatProfile, sessionState } from "../sessions/status";
 import { type Citation, type PendingCitation, withCited } from "./cite";
 import { notReady } from "./notReady";
@@ -106,6 +107,8 @@ export function useSessionChat(
     inTranscript,
     /** Why the composer cannot send; null when it can. */
     notReady: notReady(session, status.data, status.error),
+    /** The node the session runs on, from the snapshot; null for a session this machine runs. */
+    node: panel.data === undefined ? null : (sessionNodes(panel.data).get(session) ?? null),
     panel: panel.data,
     /** omp's proposed next message, for the composer's ghost text. */
     prediction,
