@@ -404,6 +404,14 @@ impl Links {
         if link.is_some() || !parked.is_empty() {
             tracing::info!("node {} unlinked: revoked", node.0);
         }
+        // A node that left is a fact the `nodes` and `waits` passes weigh (a wait on `node:<name>` is released, its
+        // sessions parked): they run now instead of at the round's own wait.
+        if let Err(e) = crate::daemon::events::publish(
+            &self.db.lock().unwrap_or_else(PoisonError::into_inner),
+            crate::daemon::events::DaemonEvent::NodeMoved,
+        ) {
+            tracing::info!("node {}: its unlink not published: {}", node.0, e.message());
+        }
     }
 
     /// Send `body` to `node` and wait for the node to take it: `Ok` once it acknowledged the frame (it took it; what
@@ -953,6 +961,21 @@ impl Links {
         }
         let through = link.taken.through;
         self.send_on(link, node, Body::Ack(AckBody { through }));
+        // The nodes lock is released before the db's: every other path takes them in that order (`serve` drops the db
+        // guard before `unlink`).
+        drop(nodes);
+        if moved
+            && let Err(e) = crate::daemon::events::publish(
+                &self.db.lock().unwrap_or_else(PoisonError::into_inner),
+                crate::daemon::events::DaemonEvent::NodeMoved,
+            )
+        {
+            tracing::info!(
+                "node {}: its liveness not published: {}",
+                node.0,
+                e.message()
+            );
+        }
         next
     }
 }

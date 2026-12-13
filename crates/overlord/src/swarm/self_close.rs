@@ -147,6 +147,10 @@ impl Loop for SelfCloseLoop {
         Duration::from_secs(SELF_CLOSE_TICK_SECONDS)
     }
 
+    fn wake(&self) -> Option<crate::daemon::Wake> {
+        self.events.as_ref().map(|events| events.turns_wake())
+    }
+
     fn pass(&mut self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(self.once())
     }
