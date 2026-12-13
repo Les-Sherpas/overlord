@@ -151,6 +151,30 @@ const RULES: Readonly<Record<string, readonly RuleV1[]>> = {
       text: "Your overlord verbs are your MCP tools; message another session with `write` to its agent URI.",
     }),
   ],
+  "delivery-basics": [
+    rule({
+      id: "gate",
+      part: "delivery-basics",
+      template: "Your gate is local, green on the head you push.",
+    }),
+    rule({
+      id: "pr-titles",
+      part: "delivery-basics",
+      template: "A pull request is titled as a Conventional Commit header.",
+    }),
+    rule({
+      id: "speed-over-history",
+      part: "delivery-basics",
+      template: "Quality is in the code, not in the history.",
+    }),
+  ],
+  "delegate-to-omp": [
+    rule({
+      id: "delegate-to-omp",
+      part: "delegate-to-omp",
+      template: "Anything omp already does, Overlord delegates to omp.",
+    }),
+  ],
   worker: [
     rule({
       examples: [
@@ -170,9 +194,9 @@ const RULES: Readonly<Record<string, readonly RuleV1[]>> = {
     }),
     rule({
       active: false,
-      id: "speed-over-history",
+      id: "follow-ups",
       part: "worker",
-      template: "Quality is in the code, not in the history.",
+      template: "A follow-up is a new task, asked from the main session.",
     }),
     rule({
       id: "red-ci",

@@ -1,7 +1,7 @@
 import type { Profile } from "@overlord/api/client/types.gen";
-import type { Pending } from "@overlord/core/prompts/partSave";
+import type { Pending } from "@overlord/core/prompts/promptSave";
 import {
-  confirmLabel,
+  type ConfirmWords,
   namedRoles,
   problemText,
   refuses,
@@ -35,21 +35,22 @@ function idList(ids: readonly string[]): string {
 }
 
 /**
- * The confirm of an edit to a part: which roles it changes, which sessions are told now, at their next dispatch and at
- * their next start, the rules it adds, changes and removes, the diff as the first role reads it, and the warnings its
- * checks found. Its button names the count of roles; it is not red, since the part's history can undo the change. A
- * write that failed since says why, over what saving does now.
+ * The confirm of a change (a part's edit, a fork, a promotion, a deletion, a role's stack): which roles it changes,
+ * which sessions are told now, at their next dispatch and at their next start, the rules it adds, changes and removes,
+ * the diff as the first role reads it, and the warnings its checks found. `words` asks the question and names the
+ * button after who the change reaches; it is not red, since the part's history can undo the change. A write that
+ * failed since says why, over what saving does now.
  */
 export function ConfirmChange({
   pending,
-  partTitle,
+  words,
   titles,
   busy,
   onConfirm,
   onCancel,
 }: {
   readonly pending: Pending | null;
-  readonly partTitle: string;
+  readonly words: (pending: Pending) => ConfirmWords;
   readonly titles: Readonly<Partial<Record<Profile, string>>>;
   readonly busy: boolean;
   readonly onConfirm: (note: string) => void;
@@ -69,7 +70,8 @@ export function ConfirmChange({
     return null;
   }
   const { blast, failure } = pending;
-  const roles = blast.confirm.roles;
+  const roles = blast.roles.map((r) => r.role);
+  const asked = words(pending);
   const rules = ruleChanges(blast);
   const first = blast.roles[0];
   const refusing = blast.problems.some(refuses);
@@ -77,9 +79,7 @@ export function ConfirmChange({
     <Dialog onOpenChange={(open) => (open ? null : onCancel())} open={true}>
       <DialogContent className="flex max-h-[min(92dvh,52rem)] flex-col sm:max-w-[min(48rem,calc(100%-2rem))]">
         <DialogHeader>
-          <DialogTitle>
-            Change “{partTitle}” for {roles.length === 1 ? "1 role" : `${roles.length} roles`}?
-          </DialogTitle>
+          <DialogTitle>{asked.title}</DialogTitle>
           <DialogDescription>Sessions are counted as of now.</DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
@@ -89,7 +89,9 @@ export function ConfirmChange({
             </Callout>
           )}
           <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-2">
-            <Fact term="Roles">{namedRoles(roles, titles)}</Fact>
+            <Fact term="Roles">
+              {roles.length === 0 ? "No role's prompt changes." : namedRoles(roles, titles)}
+            </Fact>
             <Fact term="Sessions">
               {sessionsText(blast)}
               {blast.sessions.toldNow.length === 0 ? null : (
@@ -139,7 +141,7 @@ export function ConfirmChange({
             Cancel
           </Button>
           <Button disabled={busy || refusing} onClick={() => onConfirm(note)}>
-            {confirmLabel(roles.length)}
+            {asked.button}
           </Button>
         </DialogFooter>
       </DialogContent>

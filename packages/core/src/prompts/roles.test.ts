@@ -3,10 +3,16 @@ import { blastOf, PART_TEXTS, PARTS } from "@overlord/api/testing/roles";
 import { describe, expect, it } from "vitest";
 import {
   countsText,
+  deleteWords,
+  editWords,
   examplesText,
+  forkWords,
   generatedRow,
+  includeWords,
   newRule,
   originText,
+  placeOptions,
+  promoteWords,
   readersText,
   roleOfSetting,
   roleSettings,
@@ -14,8 +20,8 @@ import {
   ruleEdit,
   ruleIdProblem,
   sessionsText,
-  stackWithout,
 } from "./roles";
+import { withoutInclude } from "./sharedParts";
 
 const part = (id: string) => PARTS.find((p) => p.id === id) as (typeof PARTS)[number];
 const ruleOf = (part: string, id: string) =>
@@ -34,8 +40,8 @@ describe("a part's row in a stack", () => {
   });
 
   it("says a shared part's readers and a role's own part", () => {
-    expect(readersText({ scope: "shared", usedBy: 6 })).toBe("shared · used by 6 roles");
-    expect(readersText({ scope: "shared", usedBy: 1 })).toBe("shared · used by 1 role");
+    expect(readersText({ scope: "shared", usedBy: 6 })).toBe("used by 6 roles");
+    expect(readersText({ scope: "shared", usedBy: 1 })).toBe("used by 1 role");
     expect(readersText({ scope: "local", usedBy: 1 })).toBe("this role");
   });
 
@@ -54,7 +60,7 @@ describe("a part's row in a stack", () => {
       { disabledRules: [], part: "old-merge", position: 2, state: "missing" },
       { disabledRules: ["gate"], part: "gone-too", position: 3, state: "missing" },
     ];
-    expect(stackWithout(stack, "old-merge")).toEqual([
+    expect(withoutInclude(stack, "old-merge")).toEqual([
       { disabledRules: ["voice"], part: "common" },
       { disabledRules: ["gate"], part: "gone-too" },
     ]);
@@ -89,9 +95,13 @@ describe("Overlord's texts in a role's stack", () => {
 describe("a rule's edit", () => {
   const ask = ruleOf("worker", "ask");
 
+  const at = ask.place;
+
   it("patches only what the draft changed, and nothing when it changed nothing", () => {
-    expect(ruleEdit(ask, { examples: ask.examples, text: `${ask.template}\n` })).toBeNull();
-    expect(ruleEdit(ask, { examples: ask.examples, text: "Decide." })).toEqual({
+    expect(
+      ruleEdit(ask, { examples: ask.examples, place: at, text: `${ask.template}\n` }),
+    ).toBeNull();
+    expect(ruleEdit(ask, { examples: ask.examples, place: at, text: "Decide." })).toEqual({
       op: "editRule",
       rule: "ask",
       text: "Decide.",
@@ -99,11 +109,16 @@ describe("a rule's edit", () => {
     expect(
       ruleEdit(ask, {
         examples: [...ask.examples, { kind: "pass", text: "  " }],
+        place: at,
         text: ask.template,
       }),
     ).toBeNull();
     expect(
-      ruleEdit(ask, { examples: [{ kind: "fail", text: " Asking. " }], text: ask.template }),
+      ruleEdit(ask, {
+        examples: [{ kind: "fail", text: " Asking. " }],
+        place: at,
+        text: ask.template,
+      }),
     ).toEqual({
       examples: [{ kind: "fail", text: "Asking." }],
       op: "editRule",
@@ -111,19 +126,87 @@ describe("a rule's edit", () => {
     });
   });
 
-  it("adds a new rule with its trimmed id, text and the examples that hold text", () => {
-    expect(newRule(" cite ", { examples: [{ kind: "pass", text: "" }], text: " Cite. " })).toEqual({
+  it("moves a rule only when its place changed", () => {
+    expect(
+      ruleEdit(ask, {
+        examples: ask.examples,
+        place: { at: "after", rule: "red-ci" },
+        text: ask.template,
+      }),
+    ).toEqual({ op: "editRule", place: { at: "after", rule: "red-ci" }, rule: "ask" });
+    expect(
+      ruleEdit(
+        { ...ask, place: { at: "after", rule: "red-ci" } },
+        { examples: ask.examples, place: { at: "after", rule: "red-ci" }, text: ask.template },
+      ),
+    ).toBeNull();
+  });
+
+  it("adds a new rule with its trimmed id, text and the examples that hold text, at its place when picked", () => {
+    const shipped = { at: "shipped" } as const;
+    expect(
+      newRule(" cite ", {
+        examples: [{ kind: "pass", text: "" }],
+        place: shipped,
+        text: " Cite. ",
+      }),
+    ).toEqual({
       examples: [],
       id: "cite",
       op: "addRule",
       text: "Cite.",
     });
+    expect(newRule("cite", { examples: [], place: { at: "first" }, text: "Cite." })).toMatchObject({
+      place: { at: "first" },
+    });
+  });
+
+  it("offers a rule its default place, first, or right after each other rule of the part", () => {
+    const rules = PART_TEXTS.worker?.rules ?? [];
+    expect(placeOptions(ask, rules).map((o) => o.label)).toEqual([
+      "Where it ships",
+      "First in the part",
+      "After ticket",
+      "After follow-ups",
+      "After red-ci",
+    ]);
+    expect(placeOptions(ruleOf("worker", "red-ci"), rules)[0]?.label).toBe(
+      "Last, before the footer",
+    );
+    expect(placeOptions(null, rules).map((o) => o.key)).toEqual([
+      "shipped",
+      "first",
+      "after:ask",
+      "after:ticket",
+      "after:follow-ups",
+      "after:red-ci",
+    ]);
   });
 
   it("asks for an id before a new rule is tried, and refuses one the part has", () => {
     expect(ruleIdProblem(" ", ["ask"])).toMatch(/^Give the rule an id/u);
     expect(ruleIdProblem("ask", ["ask"])).toBe("This part already has a rule `ask`.");
     expect(ruleIdProblem("cite", ["ask"])).toBeNull();
+  });
+});
+
+describe("a confirm's words", () => {
+  it("asks each change by what it does and names its button after who it reaches", () => {
+    expect(editWords("Common prompt", 6)).toEqual({
+      button: "Change for 6 roles",
+      title: "Change “Common prompt” for 6 roles?",
+    });
+    expect(forkWords("Merge procedure", "Worker")).toEqual({
+      button: "Fork for Worker",
+      title: "Fork “Merge procedure” for Worker?",
+    });
+    expect(promoteWords("Review basics", 1).button).toBe("Share with 1 role");
+    expect(deleteWords("Review basics", 0).button).toBe("Delete the part");
+    expect(deleteWords("Review basics", 2).button).toBe("Delete for 2 roles");
+    expect(includeWords("Peers", "Main session", true).title).toBe(
+      "Include “Peers” in Main session?",
+    );
+    expect(includeWords("Peers", "Worker", false).button).toBe("Exclude from Worker");
   });
 });
 

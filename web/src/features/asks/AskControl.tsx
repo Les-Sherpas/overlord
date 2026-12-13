@@ -12,19 +12,13 @@ import { CheckIcon, XIcon } from "lucide-react";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NATIVE_SELECT } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import { ChatImage } from "@/features/chat/ChatImage";
 
 /** One choice row: at least 28px tall at the desk, 44px under a finger, its text wrapping beside the box. */
 const CHOICE_ROW =
   "-mx-1 flex min-h-7 items-start gap-2 rounded-md px-1 py-0.5 pointer-coarse:min-h-11 pointer-coarse:items-center";
-
-/**
- * A native `<select>` drawn as a field: the same edge, height, focus and error states as `Input`. Its edge keeps the
- * `--field` contrast under the pointer, where `Input`'s hover border is fainter.
- */
-const SELECT =
-  "h-8 w-full min-w-0 rounded-lg border border-field bg-card px-2 text-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:bg-muted disabled:text-subtle-foreground aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 pointer-coarse:h-11 pointer-coarse:text-base";
 
 /** Every label, legend and choice: wrapped anywhere a long word needs, without a lone word on the last line. */
 const WRAP = "[overflow-wrap:anywhere] text-pretty";
@@ -99,7 +93,7 @@ function SelectControl({
       <select
         aria-describedby={ids.describedBy}
         aria-invalid={problem !== null}
-        className={cn(SELECT, answered ? null : "text-muted-foreground")}
+        className={cn(NATIVE_SELECT, answered ? null : "text-muted-foreground")}
         disabled={disabled}
         id={ids.id}
         onChange={(e) => {
