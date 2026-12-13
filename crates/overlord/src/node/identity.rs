@@ -201,7 +201,8 @@ pub fn public_key(pkcs8: &[u8]) -> Result<NodePublicKey, Error> {
 /// Enroll this machine as a node of `central` with the one-time `code` the central issued: a fresh key pair, redeemed
 /// at `POST <central>/node/v1/enroll` (through `env`'s HTTP routes); the node's Mimic hub key the reply carries written
 /// to `<state>/mimic-key` (0600), then the identity with the hub's address to `path`. Refused when `path` already holds
-/// an identity: one enrollment per state dir.
+/// an identity: one enrollment per state dir; and when `<state>/mimic-key` already holds a key (this state dir is a
+/// standalone Overlord's, whose Mimic key is shown once and would be lost), before any code is redeemed.
 pub async fn join(
     env: &Env,
     path: &Path,
@@ -212,6 +213,13 @@ pub async fn join(
         return Err(Error::refused(format!(
             "{} already holds this machine's node identity: remove it to enroll again",
             path.display()
+        )));
+    }
+    let key_file = crate::mimic::config::key_file(env)?;
+    if key_file.exists() {
+        return Err(Error::refused(format!(
+            "{} already holds a Mimic key (this state dir is a standalone Overlord's, or a node's enrolled before): a node keeps its own hub key there, so enroll it in a state dir of its own (OVERLORD_STATE_DIR)",
+            key_file.display()
         )));
     }
     uplink_url(central)?;
@@ -242,14 +250,20 @@ pub async fn join(
     // The reply carries the node's hub key: a reply that does not parse is never echoed.
     let reply: EnrollReply = serde_json::from_str(&reply.body)
         .map_err(|e| Error::refused(format!("{url} answered no enrollment reply: {e}")))?;
-    let hub = crate::mimic::config::normalize_url(&reply.mimic.url).map_err(|e| {
+    let Some(mimic) = reply.mimic else {
+        return Err(Error::refused(format!(
+            "{url} enrolled node {} but gave it no Mimic hub key: that central is older than nodes' hub keys; upgrade it, revoke the node there (`overlord node revoke <name>`) and enroll again",
+            reply.node.0
+        )));
+    };
+    let hub = crate::mimic::config::normalize_url(&mimic.url).map_err(|e| {
         Error::refused(format!(
             "{url} enrolled node {} but named no usable Mimic hub: {}",
             reply.node.0,
             e.message()
         ))
     })?;
-    crate::mimic::config::write_key(env, &reply.mimic.key)?;
+    crate::mimic::config::write_key(env, &mimic.key)?;
     let identity = NodeIdentity::new(central, reply.node, &pkcs8)?.with_mimic_url(hub);
     identity.save(path)?;
     Ok(identity)

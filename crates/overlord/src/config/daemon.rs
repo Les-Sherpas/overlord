@@ -408,11 +408,11 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         applies: Applies::Live,
         current: |env| {
             Ok(daemon_setting(env, crate::mimic::config::NODE_URL_SETTING)?
-                .map(|v| crate::mimic::config::normalize_url(&v))
+                .map(|v| crate::mimic::config::normalize_node_url(&v))
                 .transpose()?
                 .unwrap_or_default())
         },
-        check: |_, v| crate::mimic::config::normalize_url(v).map(|_| ()),
+        check: |_, v| crate::mimic::config::normalize_node_url(v).map(|_| ()),
         warning: None,
         control: text_mono,
         fallback: None,

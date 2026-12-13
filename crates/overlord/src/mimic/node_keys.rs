@@ -41,7 +41,8 @@ pub async fn enroll(
             pending.name
         ))
     };
-    let url = config::node_url(env)?
+    let url = config::node_url(env)
+        .map_err(|e| unavailable(MimicError::Config(e.message().to_owned())))?
         .ok_or_else(|| unavailable(MimicError::NotConfigured { missing: URL_ROW }))?;
     let hub = HubAdmin::of(env).map_err(unavailable)?;
     let instance = pending.id.0.clone();
@@ -51,7 +52,7 @@ pub async fn enroll(
     match redeemed {
         Ok(node) => Ok(EnrollReply {
             node,
-            mimic: MimicGrant { url, key },
+            mimic: Some(MimicGrant { url, key }),
         }),
         Err(refused) => {
             if let Err(e) = hub.remove(&instance).await {
@@ -65,8 +66,10 @@ pub async fn enroll(
 }
 
 /// Remove the Mimic hub instance of the node [`registry::revoke`] just revoked, so its key stops working, and forget it
-/// on the node's row; the instance's name when there was one. A hub that cannot remove it is [`Error::Unavailable`],
-/// naming the retry: the node stays revoked and its row keeps the instance's name.
+/// on the node's row; the instance's name when one was removed. Only an instance this central minted (named after the
+/// node's id) is removed: a name a user gave before nodes got their own key may be shared, so it is forgotten only. A
+/// hub that cannot remove it is [`Error::Unavailable`], naming the retry: the node stays revoked and its row keeps the
+/// instance's name.
 pub async fn revoke_key(
     db: &Mutex<Db>,
     env: &Env,
@@ -76,6 +79,10 @@ pub async fn revoke_key(
     let Some(instance) = &revoked.mimic_instance else {
         return Ok(None);
     };
+    if *instance != revoked.id.0 {
+        registry::forget_mimic_instance(&lock(db), &revoked.id)?;
+        return Ok(None);
+    }
     let removed = match HubAdmin::of(env) {
         Ok(hub) => hub.remove(instance).await,
         Err(e) => Err(e),

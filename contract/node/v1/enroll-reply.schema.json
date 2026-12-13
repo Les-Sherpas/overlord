@@ -8,12 +8,19 @@
       "$ref": "#/$defs/NodeId"
     },
     "mimic": {
-      "$ref": "#/$defs/MimicGrant"
+      "description": "The node's own Mimic hub key. Absent from the reply of a central older than nodes' hub keys (a minor addition\nto v1): a node that needs it refuses such a reply.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MimicGrant"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
-    "node",
-    "mimic"
+    "node"
   ],
   "$defs": {
     "NodeId": {

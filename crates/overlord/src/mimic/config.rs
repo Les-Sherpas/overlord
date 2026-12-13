@@ -44,6 +44,15 @@ impl std::fmt::Debug for MimicConfig {
 /// `text` trimmed and without its trailing `/`, when it is an `http` or `https` address with no query, fragment, username
 /// or password: the address is shown and logged as it is, so the key never rides in it.
 pub fn normalize_url(text: &str) -> Result<String, Error> {
+    normalize(URL_ROW, text)
+}
+
+/// [`normalize_url`] for `mimic.node_url`, its refusals naming that row.
+pub fn normalize_node_url(text: &str) -> Result<String, Error> {
+    normalize(NODE_URL_ROW, text)
+}
+
+fn normalize(row: &str, text: &str) -> Result<String, Error> {
     let url = text.trim().trim_end_matches('/');
     let refused = || {
         // What carries an `@` may carry credentials: it is not echoed.
@@ -53,14 +62,14 @@ pub fn normalize_url(text: &str) -> Result<String, Error> {
             repr(text)
         };
         Error::refused(format!(
-            "mimic.url is the address Mimic answers on, http://localhost:8787 or https://<server>, not {given}"
+            "{row} is the address Mimic answers on, http://localhost:8787 or https://<server>, not {given}"
         ))
     };
     let parsed = url::Url::parse(url).map_err(|_| refused())?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(Error::refused(
-            "mimic.url takes the address alone, with no username or password: put the key in the key field, not in the address",
-        ));
+        return Err(Error::refused(format!(
+            "{row} takes the address alone, with no username or password: put the key in the key field, not in the address"
+        )));
     }
     if !matches!(parsed.scheme(), "http" | "https")
         || parsed.host_str().is_none()
@@ -85,7 +94,7 @@ pub fn url(env: &Env) -> Result<Option<String>, Error> {
 /// `mimic.url`; none when neither is set.
 pub fn node_url(env: &Env) -> Result<Option<String>, Error> {
     match daemon_setting(env, NODE_URL_SETTING)? {
-        Some(text) if !text.trim().is_empty() => normalize_url(&text).map(Some),
+        Some(text) if !text.trim().is_empty() => normalize_node_url(&text).map(Some),
         _ => url(env),
     }
 }

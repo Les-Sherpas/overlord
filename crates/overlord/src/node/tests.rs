@@ -198,6 +198,11 @@ fn a_revoked_node_never_verifies_and_its_name_enrolls_again_under_a_new_id() {
         "a revoked node whose hub instance stays answers again, so its removal can be retried"
     );
     assert_eq!(list(&db).unwrap()[0].revoked_ts, Some(200.0));
+    let blocked = refusal(issue(&db, LAPTOP, 201.5));
+    assert!(
+        blocked.contains("not removed yet") && blocked.contains("overlord node revoke"),
+        "a new node never takes over a name whose old hub key still works: {blocked}"
+    );
     forget_mimic_instance(&db, &id).unwrap();
     assert_eq!(list(&db).unwrap()[0].mimic_instance, None);
     let again = refusal(revoke(&db, LAPTOP, 202.0));
@@ -326,8 +331,8 @@ mod identity {
     const HUB_KEY: &str = "sk-hub-node-test";
 
     /// The central's `/node/v1/enroll`, in process: the registry redeems the code as the route does, and the reply
-    /// names the Mimic hub at `hub` with [`HUB_KEY`].
-    fn central_route(env: &Env, db: &Arc<Mutex<overlord_db::Db>>, hub: &'static str) {
+    /// names the Mimic hub at `hub` with [`HUB_KEY`], or, without `hub`, no hub at all, as an older central does.
+    fn central_route(env: &Env, db: &Arc<Mutex<overlord_db::Db>>, hub: Option<&'static str>) {
         let db = Arc::clone(db);
         env.http_routes().serve(
             CENTRAL,
@@ -343,10 +348,10 @@ mod identity {
                 );
                 let (status, body) = match redeemed {
                     Ok(node) => {
-                        let mimic = MimicGrant {
-                            url: hub.to_owned(),
+                        let mimic = hub.map(|url| MimicGrant {
+                            url: url.to_owned(),
                             key: HUB_KEY.to_owned(),
-                        };
+                        });
                         (
                             200,
                             serde_json::to_vec(&EnrollReply { node, mimic }).unwrap(),
@@ -365,7 +370,7 @@ mod identity {
         let path = dir.path().join("node-identity.json");
         let env = Env::for_tests().with("OVERLORD_STATE_DIR", dir.path().to_str().unwrap());
         let db = Arc::new(Mutex::new(testdb()));
-        central_route(&env, &db, "https://mimic.test/");
+        central_route(&env, &db, Some("https://mimic.test/"));
         let code = issue(&db.lock().unwrap(), LAPTOP, 100.0).unwrap();
 
         let refused = join(&env, &path, CENTRAL, "ovl_ne_wrong")
@@ -428,21 +433,52 @@ mod identity {
     }
 
     #[tokio::test]
-    async fn a_central_that_names_no_usable_hub_leaves_the_node_unenrolled_on_its_disk() {
+    async fn a_central_that_names_no_usable_hub_or_none_leaves_the_node_unenrolled_on_its_disk() {
+        for (hub, said) in [
+            (
+                Some("https://node:secret@mimic.test"),
+                "named no usable Mimic hub",
+            ),
+            (None, "gave it no Mimic hub key"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("node-identity.json");
+            let env = Env::for_tests().with("OVERLORD_STATE_DIR", dir.path().to_str().unwrap());
+            let db = Arc::new(Mutex::new(testdb()));
+            central_route(&env, &db, hub);
+            let code = issue(&db.lock().unwrap(), LAPTOP, 100.0).unwrap();
+            let refused = join(&env, &path, CENTRAL, &code.code).await.unwrap_err();
+            assert!(refused.message().contains(said), "{}", refused.message());
+            assert!(!path.exists());
+            assert!(!dir.path().join("mimic-key").exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_state_dir_that_holds_a_mimic_key_is_refused_before_its_code_is_redeemed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node-identity.json");
         let env = Env::for_tests().with("OVERLORD_STATE_DIR", dir.path().to_str().unwrap());
+        std::fs::write(dir.path().join("mimic-key"), "sk-standalone-own\n").unwrap();
         let db = Arc::new(Mutex::new(testdb()));
-        central_route(&env, &db, "https://node:secret@mimic.test");
+        central_route(&env, &db, Some("https://mimic.test"));
         let code = issue(&db.lock().unwrap(), LAPTOP, 100.0).unwrap();
         let refused = join(&env, &path, CENTRAL, &code.code).await.unwrap_err();
         assert!(
-            refused.message().contains("named no usable Mimic hub"),
+            refused.message().contains("already holds a Mimic key"),
             "{}",
             refused.message()
         );
-        assert!(!path.exists());
-        assert!(!dir.path().join("mimic-key").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("mimic-key")).unwrap(),
+            "sk-standalone-own\n"
+        );
+        let nodes = super::super::registry::list(&db.lock().unwrap()).unwrap();
+        assert_eq!(
+            nodes[0].state,
+            super::super::registry::NodeState::Pending,
+            "the code is not burned"
+        );
     }
 
     #[test]

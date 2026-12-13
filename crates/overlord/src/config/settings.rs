@@ -323,11 +323,16 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
         .position(|row| row.id == "workspace.name")
         .map_or(0, |i| i + 1);
     rows.insert(after_name, stored(crate::vocab::USER_NAME_SETTING)?);
-    // Mimic's address and key lead the Models section: nothing below works without them.
+    // Mimic's address and key lead the Models section: nothing below works without them. Then the address nodes reach
+    // it at, which only a central with nodes sets.
     let models = rows
         .iter()
         .position(|row| row.section == Section::Models)
         .unwrap_or(rows.len());
+    rows.insert(
+        models,
+        daemon(env, key, crate::mimic::config::NODE_URL_ROW)?,
+    );
     rows.insert(models, crate::mimic::config::key_row(env, key)?);
     rows.insert(models, daemon(env, key, crate::mimic::config::URL_ROW)?);
     rows.extend(slot_rows(Slot::Schedules, db, env, key, &v)?);

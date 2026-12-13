@@ -60,7 +60,10 @@ pub struct ChallengeOffer {
 #[schemars(title = "overlord-node/1 enroll reply")]
 pub struct EnrollReply {
     pub node: NodeId,
-    pub mimic: MimicGrant,
+    /// The node's own Mimic hub key. Absent from the reply of a central older than nodes' hub keys (a minor addition
+    /// to v1): a node that needs it refuses such a reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mimic: Option<MimicGrant>,
 }
 
 /// The server's Mimic hub as this node reaches it, and the hub instance key minted for this node alone at its

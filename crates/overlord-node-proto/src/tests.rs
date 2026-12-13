@@ -280,18 +280,25 @@ fn an_enroll_request_and_reply_round_trip_and_fit_their_schemas() {
     });
     let decoded: enroll::EnrollReply = serde_json::from_value(reply.clone()).unwrap();
     assert_eq!(decoded.node, NodeId("nd_0123".to_owned()));
-    assert_eq!(decoded.mimic.url, "https://mimic.example.ts.net");
+    assert_eq!(
+        decoded.mimic.as_ref().map(|m| m.url.as_str()),
+        Some("https://mimic.example.ts.net")
+    );
     assert!(
         !format!("{decoded:?}").contains("sk-hub-secret"),
         "Debug leaves the hub key out"
     );
     let schema = validator("enroll-reply.schema.json");
     assert_eq!(errors(&schema, &reply), Vec::<String>::new());
-    assert_ne!(
-        errors(&schema, &json!({ "node": "nd_0123" })),
+    let older = json!({ "node": "nd_0123" });
+    assert_eq!(
+        errors(&schema, &older),
         Vec::<String>::new(),
-        "a reply without the node's Mimic grant fits no schema"
+        "a central older than nodes' hub keys still answers v1"
     );
+    let decoded: enroll::EnrollReply = serde_json::from_value(older.clone()).unwrap();
+    assert_eq!(decoded.mimic, None);
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), older);
 }
 
 #[test]
