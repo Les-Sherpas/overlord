@@ -194,6 +194,72 @@ async fn an_account_switched_off_stays_listed_without_usage_and_a_removed_one_is
 }
 
 #[tokio::test]
+async fn an_account_renamed_or_the_accounts_reordered_answer_mimics_names_and_order() {
+    let (api, pool) = api(&[("1", "Work"), ("2", "Home"), ("3", "Spare")]);
+    let renamed = api
+        .call(
+            Method::PATCH,
+            "/mimic/accounts/2",
+            Some(json!({"label": "  Family "})),
+        )
+        .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.text);
+    assert_eq!(
+        pool_of(&renamed.json()),
+        vec![
+            ("1".to_owned(), "Work".to_owned(), true),
+            ("2".to_owned(), "Family".to_owned(), true),
+            ("3".to_owned(), "Spare".to_owned(), true)
+        ]
+    );
+    // Trimmed, and only the name: the account's switch is left as it is.
+    assert_eq!(
+        pool.requests()
+            .iter()
+            .find(|r| r.method == "PATCH")
+            .map(|r| r.body.clone()),
+        Some(json!({"label": "Family"}))
+    );
+    assert_eq!(api.last_audit().0, "mimic-account.change");
+
+    let reordered = api
+        .call(
+            Method::PUT,
+            "/mimic/accounts/order",
+            Some(json!({"ids": ["3", "1", "2"]})),
+        )
+        .await;
+    assert_eq!(reordered.status, StatusCode::OK, "{}", reordered.text);
+    let fresh = reordered.json();
+    assert_eq!(
+        pool_of(&fresh)
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect::<Vec<_>>(),
+        vec!["3", "1", "2"]
+    );
+    assert_eq!(usage_keys(&fresh), vec!["acct-3", "acct-1", "acct-2"]);
+    assert_eq!(
+        api.last_audit(),
+        (
+            "mimic-account.order".to_owned(),
+            Some("mimic".to_owned()),
+            "ok".to_owned()
+        )
+    );
+
+    // The order read back afterwards is Mimic's, not a copy overlordd kept.
+    let later = api.call(Method::GET, "/usage/status?project=x", None).await;
+    assert_eq!(
+        pool_of(&later.json())
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect::<Vec<_>>(),
+        vec!["3", "1", "2"]
+    );
+}
+
+#[tokio::test]
 async fn refusals_answer_the_status_the_panel_shows() {
     let (api, pool) = api(&[("1", "Work")]);
     let unknown = api.call(Method::DELETE, "/mimic/accounts/9", None).await;
@@ -209,6 +275,40 @@ async fn refusals_answer_the_status_the_panel_shows() {
         )
         .await;
     assert_eq!(unfit.status, StatusCode::BAD_REQUEST);
+    let blank = api
+        .call(
+            Method::PATCH,
+            "/mimic/accounts/1",
+            Some(json!({"label": "   "})),
+        )
+        .await;
+    assert_eq!(
+        (blank.status, blank.error().as_str()),
+        (StatusCode::BAD_REQUEST, "Mimic: an account needs a name")
+    );
+    let partial = api
+        .call(
+            Method::PUT,
+            "/mimic/accounts/order",
+            Some(json!({"ids": ["1", "9"]})),
+        )
+        .await;
+    assert_eq!(
+        (partial.status, partial.error().as_str()),
+        (
+            StatusCode::BAD_REQUEST,
+            "Mimic: the order must name every account once"
+        )
+    );
+    let no_ids = api
+        .call(
+            Method::PUT,
+            "/mimic/accounts/order",
+            Some(json!({"ids": []})),
+        )
+        .await;
+    assert_eq!(no_ids.status, StatusCode::BAD_REQUEST);
+    assert_eq!(pool.accounts(), vec![account("1", "Work", true)]);
     let empty = api
         .call(
             Method::POST,
@@ -275,6 +375,16 @@ async fn a_bearer_token_changes_nothing_however_mimic_is_set_up() {
             Method::PATCH,
             "/mimic/accounts/1",
             Some(json!({"enabled": false})),
+        ),
+        (
+            Method::PATCH,
+            "/mimic/accounts/1",
+            Some(json!({"label": "Mine"})),
+        ),
+        (
+            Method::PUT,
+            "/mimic/accounts/order",
+            Some(json!({"ids": ["1"]})),
         ),
         (Method::DELETE, "/mimic/accounts/1", None),
     ] {

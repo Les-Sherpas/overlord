@@ -1,8 +1,8 @@
 //! A fake Mimic pool for the account tests: its accounts, a sign-in it waits on, its `/status`, and its account routes
-//! (`POST /oauth/start`, `POST /oauth/finish`, `PATCH|DELETE /accounts/{id}`) as proxyd answers them, under `/control`
-//! as a hub's network router serves them, or at the root as the control API on its own host does. Every request must
-//! carry the pool's key; a hub refuses another with `401` and `x-mimic-hub-refused: 1`. Answered in process on its own
-//! origin of a test's network.
+//! (`POST /oauth/start`, `POST /oauth/finish`, `PATCH|DELETE /accounts/{id}`, `PUT /accounts/order`) as proxyd answers
+//! them, under `/control` as a hub's network router serves them, or at the root as the control API on its own host
+//! does. Every request must carry the pool's key; a hub refuses another with `401` and `x-mimic-hub-refused: 1`.
+//! Answered in process on its own origin of a test's network.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -224,6 +224,23 @@ fn answer(
             });
             reply(200, &[], &json!({ "active": id }))
         }
+        ("PUT", "/accounts/order") => {
+            let ids: Vec<String> = body["ids"].as_array().map_or_else(Vec::new, |ids| {
+                ids.iter()
+                    .filter_map(|id| id.as_str().map(str::to_owned))
+                    .collect()
+            });
+            let mut sorted = ids.clone();
+            sorted.sort();
+            let mut current: Vec<String> = st.accounts.iter().map(|a| a.id.clone()).collect();
+            current.sort();
+            if sorted != current {
+                return refused(400, "the order must name every account once");
+            }
+            st.accounts
+                .sort_by_key(|a| ids.iter().position(|id| *id == a.id));
+            reply(200, &[], &json!({ "ids": ids }))
+        }
         (_, route) if route.starts_with("/accounts/") => {
             let id = route.trim_start_matches("/accounts/").to_owned();
             let Some(at) = st.accounts.iter().position(|a| a.id == id) else {
@@ -231,6 +248,12 @@ fn answer(
             };
             match method.as_str() {
                 "PATCH" => {
+                    if let Some(label) = body["label"].as_str() {
+                        if label.trim().is_empty() {
+                            return refused(400, "an account needs a name");
+                        }
+                        st.accounts[at].label = label.trim().to_owned();
+                    }
                     if let Some(enabled) = body["enabled"].as_bool() {
                         st.accounts[at].enabled = enabled;
                     }

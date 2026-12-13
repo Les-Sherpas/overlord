@@ -3,6 +3,7 @@ import { usageStatusQuery } from "@overlord/api/usage/query";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { QueryClient } from "@tanstack/react-query";
 import { expect, userEvent, waitFor, within } from "storybook/test";
+import { NEVER_ANSWERED } from "../../../.storybook/app";
 import { Usage } from "./Usage";
 
 const PROJECT = "/test/workspace";
@@ -183,6 +184,7 @@ export const ManageAccountsOpen: Story = {
       "DELETE /api/mimic/accounts/:id": POOL,
       "GET /api/usage/status": POOL,
       "PATCH /api/mimic/accounts/:id": POOL,
+      "PUT /api/mimic/accounts/order": POOL,
       "POST /api/mimic/accounts/sign-in": { url: "https://claude.example/oauth/authorize" },
       "POST /api/mimic/accounts/sign-in/finish": POOL,
     },
@@ -193,6 +195,35 @@ export const ManageAccountsOpen: Story = {
     );
     const add = await within(document.body).findByRole("button", { name: "Add account" });
     await waitFor(() => expect(add).toBeVisible());
+  },
+};
+
+/**
+ * A rename and a move sent, Mimic not answered yet: the list shows both at once (Perso renamed Personal and moved to
+ * the top), and keeps them until Mimic's answer or its refusal.
+ */
+export const AccountsBeingSaved: Story = {
+  parameters: {
+    api: {
+      "GET /api/usage/status": POOL,
+      "PATCH /api/mimic/accounts/2": NEVER_ANSWERED,
+      "PUT /api/mimic/accounts/order": NEVER_ANSWERED,
+    },
+  },
+  play: async ({ canvasElement }) => {
+    await userEvent.click(
+      await within(canvasElement).findByRole("button", { name: /Subscription Usage/u }),
+    );
+    const body = within(document.body);
+    await userEvent.click(await body.findByRole("button", { name: "Rename Perso - 20x" }));
+    const field = body.getByRole("textbox", { name: "Name of Perso - 20x" });
+    await userEvent.clear(field);
+    await userEvent.type(field, "Personal{Enter}");
+    body.getByRole("button", { name: "Move Personal" }).focus();
+    await userEvent.keyboard("{ArrowUp}");
+    await waitFor(() =>
+      expect(body.getAllByRole("button", { name: /^Rename / })[0]?.textContent).toBe("Personal"),
+    );
   },
 };
 

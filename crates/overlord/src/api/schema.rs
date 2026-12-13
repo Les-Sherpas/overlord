@@ -2574,11 +2574,25 @@ pub struct MimicSignInFinish {
     pub label: Option<String>,
 }
 
-/// An account switched on or off in Mimic
+/// A change to one Mimic account: each field present changes, each absent one stays
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct MimicAccountChange {
     /// On: Mimic routes to it and reads its usage. Off: it stays listed with its credential and serves nothing
-    pub enabled: bool,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub enabled: Option<bool>,
+    /// Its new name in Mimic (1 to 200 characters, trimmed; Mimic refuses a blank one)
+    #[serde(default, deserialize_with = "extract::opt_text::<_, 1, 200>")]
+    #[schema(nullable = false, min_length = 1, max_length = 200)]
+    pub label: Option<String>,
+}
+
+/// Mimic's accounts in a new order: every account's id (`status.accounts[].id`) once. Mimic's round-robin rotates in this order; its planner ignores it
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MimicAccountOrder {
+    #[serde(deserialize_with = "extract::texts::<_, 1, 1000, 1, ANY>")]
+    #[schema(min_items = 1, max_items = 1000)]
+    pub ids: Vec<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
