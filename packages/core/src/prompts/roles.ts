@@ -210,7 +210,7 @@ export function roleOfSetting(
 
 /**
  * The rows of `role` among the Roles section's rows, in the order they come: its access rows, each labelled by what it
- * lists (`Servers`, `Skills`), and its model row.
+ * lists (`MCP servers`, `Skills`), and its model row.
  */
 export function roleSettings(
   rows: readonly SettingRow[],
@@ -227,7 +227,7 @@ export function roleSettings(
     if (kind === undefined) {
       model.push({ row });
     } else {
-      access.push({ label: capitalise(accessWords(kind).many), row });
+      access.push({ label: accessWords(kind).title, row });
     }
   }
   return { access, model };

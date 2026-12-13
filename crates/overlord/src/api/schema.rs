@@ -2678,13 +2678,37 @@ pub struct Skills {
 
 /// What the roles' access is read against, and where each running session of the workspace stands
 #[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct RoleAccess {
     /// The MCP servers of mcp.json a role may name, Overlord's own left out (always loaded)
     pub servers: Vec<String>,
+    /// The servers of `servers` turned off in mcp.json: no role starts with them, whatever its access says
+    pub servers_off: Vec<String>,
     /// The skills a role may name: every skill omp lists, turned off ones included
     pub skills: Vec<String>,
+    /// The skills of `skills` turned off (Settings → Skills): no role starts with them, whatever its access says
+    pub skills_off: Vec<String>,
+    /// Each role's overlord verbs, in `Profile` order: the tools of Overlord's MCP server its sessions see (the to-do,
+    /// scout and notify ones only while Vigie is on). The role fixes them; no setting changes them
+    pub verbs: Vec<RoleVerbs>,
     /// Each session of the workspace with a running agent, in the order the sessions were created, the main one first
     pub sessions: Vec<RoleAccessSession>,
+}
+
+/// The overlord verbs a role's sessions call as tools
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RoleVerbs {
+    pub role: Profile,
+    /// In the order Overlord's MCP server lists them
+    pub verbs: Vec<RoleVerb>,
+}
+
+/// One overlord verb as a tool: its name and the first line of its description
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RoleVerb {
+    /// The tool's name, `subject_note`
+    pub name: String,
+    pub summary: String,
 }
 
 /// A running session and whether it runs the access its role has saved now

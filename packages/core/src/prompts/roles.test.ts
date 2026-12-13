@@ -149,7 +149,7 @@ describe("the Roles section's settings rows", () => {
     ];
     const lead = roleSettings(rows, "lead");
     expect(lead.access.map((s) => [s.row.id, s.label])).toEqual([
-      ["sessions.mcp.lead", "Servers"],
+      ["sessions.mcp.lead", "MCP servers"],
       ["sessions.skills.lead", "Skills"],
     ]);
     expect(lead.model.map((s) => s.row.id)).toEqual(["workspace.model"]);

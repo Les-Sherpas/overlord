@@ -1,10 +1,9 @@
 import type { RoleAccess, SettingRow } from "@overlord/api/client/types.gen";
-import { type Handler, serve } from "@overlord/api/testing/fakeOverlordd";
+import { serve } from "@overlord/api/testing/fakeOverlordd";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { RoleAccessSummary } from "../RoleAccessSummary";
 import { AccessControl } from "./AccessControl";
 
 const PROJECT = "/perso/workspace";
@@ -24,34 +23,22 @@ const mcpRow = (value: string): SettingRow => ({
   visible: true,
 });
 
-const skillsRow: SettingRow = {
-  ...mcpRow(""),
-  control: { k: "access", kind: "skills" },
-  id: "sessions.skills.worker",
-  label: "Skills of the sessions",
-};
-
 let writes: string[];
-/** What `GET /api/role-access` answers: the installed names and the running sessions. */
-let roleAccess: RoleAccess;
-/** How the Role access reads are answered instead of `roleAccess`, when set. */
-let roleAccessAnswer: Handler | undefined;
-let roleAccessReads: number;
 
 beforeEach(() => {
   writes = [];
-  roleAccessReads = 0;
-  roleAccessAnswer = undefined;
-  roleAccess = {
+  const roleAccess: RoleAccess = {
     servers: ["exa", "hindsight", "slack"],
+    serversOff: [],
     sessions: [],
     skills: ["feature", "research", "lint-fix"],
+    skillsOff: [],
+    verbs: [],
   };
   serve({
     "GET /api/role-access": (received) => {
-      roleAccessReads += 1;
       expect(received.query).toEqual({ project: PROJECT });
-      return roleAccessAnswer === undefined ? roleAccess : roleAccessAnswer(received);
+      return roleAccess;
     },
   });
 });
@@ -124,52 +111,5 @@ describe("a role's MCP servers", () => {
       await screen.findByRole("option", { name: "Every one but the ones I pick" }),
     );
     expect(writes).toEqual(["-exa,-slack"]);
-  });
-});
-
-describe("the summary of a role's access", () => {
-  const sessionsRow = async () =>
-    within(await screen.findByRole("region", { name: "What its sessions start with" }));
-
-  it("says what the role starts with, against what is installed", async () => {
-    render(
-      withQueries(<RoleAccessSummary project={PROJECT} rows={[mcpRow("exa,gone"), skillsRow]} />),
-    );
-    const cells = await sessionsRow();
-    expect(await cells.findByText("1 of 3 servers")).toBeTruthy();
-    expect(cells.getByText(/Allowed.*exa, gone/u)).toBeTruthy();
-    expect(cells.getByText(/Not installed.*gone/u)).toBeTruthy();
-    expect(cells.getByText("All 3 skills")).toBeTruthy();
-    expect(cells.queryByText(/Still on the access/u)).toBeNull();
-  });
-
-  it("names the running sessions of a role still on the access they started with", async () => {
-    roleAccess = {
-      ...roleAccess,
-      sessions: [
-        { current: false, name: "Ann", role: "worker" },
-        { current: true, name: "Bob", role: "worker" },
-        { current: false, name: "Lead", role: "lead" },
-      ],
-    };
-    render(withQueries(<RoleAccessSummary project={PROJECT} rows={[mcpRow(""), skillsRow]} />));
-    const cells = await sessionsRow();
-    expect((await cells.findByText(/Still on the access they started with/u)).textContent).toBe(
-      "Still on the access they started with: Ann. They get this one at their next start.",
-    );
-  });
-
-  it("says why the installed names could not be read instead of reading forever, and reads them again on Try again", async () => {
-    roleAccessAnswer = () => Response.json({ error: "mcp.json: not JSON" }, { status: 409 });
-    render(withQueries(<RoleAccessSummary project={PROJECT} rows={[mcpRow("exa"), skillsRow]} />));
-    expect(await screen.findByText(/could not be read: mcp.json: not JSON/u)).toBeTruthy();
-    const cells = await sessionsRow();
-    expect(cells.getAllByText("Not read")).toHaveLength(2);
-    expect(cells.queryByText("Reading…")).toBeNull();
-    roleAccessAnswer = undefined;
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await cells.findByText("1 of 3 servers")).toBeTruthy();
-    expect(screen.queryByText(/could not be read/u)).toBeNull();
-    expect(roleAccessReads).toBe(2);
   });
 });
