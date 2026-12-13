@@ -12,7 +12,8 @@
 //! - `stop`: `quiet` waits for the turn to end (the agent settled and holds no form), at most the frame's deadline,
 //!   then stops the child; `kill` stops it at once.
 //! - `session`: a session's transcript, read off this node or written onto it, for a move (plan T9, [`super::transfer`]).
-//!   Both run in a task of their own: a transcript of tens of megabytes holds no other session's frame.
+//!   Handled in the frame loop itself, not in a task: a transfer is synchronous end to end, so its frames stay in
+//!   order — a piece can never overtake the `put` that names it, or a `done` race the piece before it.
 //! - `op`: refused with `stale_epoch` when an op of a later lease epoch of its replica came first
 //!   ([`EpochFloor`]); a `snapshot` answers the replica's manifest ([`replica::snapshot`]) as `artifact` frames,
 //!   its `git bundle` kept under the node's state dir.

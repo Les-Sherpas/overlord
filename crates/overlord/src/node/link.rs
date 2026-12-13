@@ -168,6 +168,9 @@ pub struct Links {
     pub placed: PlacedSessions,
     /// The machine changes the nodes' sessions asked for, as cards for the user.
     pub approvals: Approvals,
+    /// The sessions a move is under way for: one move of a session at a time, so two callers cannot both stop it and
+    /// both start it again on different holders.
+    moves: Mutex<BTreeSet<String>>,
     /// The transcript transfers the central runs now, by session: a node's `session` frames go to the sender its own
     /// transfer registered, with the node it runs against. A move is the only caller, one transfer per session at a
     /// time.
@@ -185,6 +188,19 @@ pub struct Links {
 impl fmt::Debug for Links {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Links").finish_non_exhaustive()
+    }
+}
+
+/// A move under way, as [`Links::begin_move`] claims it: dropping it lets the next one start.
+#[derive(Debug)]
+pub struct Moving<'a> {
+    links: &'a Links,
+    session: String,
+}
+
+impl Drop for Moving<'_> {
+    fn drop(&mut self) {
+        self.links.end_move(&self.session);
     }
 }
 
@@ -225,6 +241,7 @@ impl Links {
             generations: Mutex::new(0),
             placed,
             approvals: Approvals::default(),
+            moves: Mutex::new(BTreeSet::new()),
             transfers: Mutex::new(BTreeMap::new()),
             handshakes: Semaphore::new(HANDSHAKES_MAX),
             db,
@@ -470,6 +487,30 @@ impl Links {
         let (tx, rx) = unbounded_channel();
         transfers.insert(session.to_owned(), (node.clone(), tx));
         Ok(rx)
+    }
+
+    /// The move of `session` is over, however it ended: the guard that says so is [`Moving`], dropped by its caller.
+    fn end_move(&self, session: &str) {
+        self.moves
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session);
+    }
+
+    /// Claim the move of `session`: refused while one is under way, since a second would stop a session the first is
+    /// carrying and then start it again somewhere else. The claim is dropped when the returned guard is, so every
+    /// failing path of a move gives it back.
+    pub fn begin_move(&self, session: &str) -> Result<Moving<'_>, Error> {
+        let mut moves = self.moves.lock().unwrap_or_else(PoisonError::into_inner);
+        if !moves.insert(session.to_owned()) {
+            return Err(Error::refused(format!(
+                "{session} is already moving: one move of a session runs at a time"
+            )));
+        }
+        Ok(Moving {
+            links: self,
+            session: session.to_owned(),
+        })
     }
 
     /// `session`'s transfer is over: its inbox is dropped, so a late frame of the node's is logged and dropped.

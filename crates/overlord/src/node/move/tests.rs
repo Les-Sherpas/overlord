@@ -22,13 +22,13 @@ use overlord_node_proto::session::SpawnSpec;
 use overlord_node_proto::{NodeId, SessionFile, SessionOp};
 
 use super::{
-    Gathered, Launches, MoveDeps, Moved, OnMove, Place, Target, move_session, out_of_turn,
-    replica_path,
+    Gathered, Launches, MOVES, MoveDeps, Moved, OnMove, Place, Target, move_session, out_of_turn,
+    replica_path, still_belongs,
 };
 use crate::node::lease::{self, Holder};
 use crate::node::link::Links;
 use crate::node::offline::ParkReason;
-use crate::node::transcript::read_of_file;
+use crate::node::transcript::{self, read_of_file};
 use crate::processes::files::{Request, write_request};
 use crate::profile::Profile;
 use crate::rpc::backend::Backend;
@@ -143,7 +143,7 @@ impl Rig {
     }
 
     async fn node(&self, name: &str) -> FakeNode {
-        self.node_with(name, 1).await
+        self.node_with(name, MOVES).await
     }
 
     async fn node_with(&self, name: &str, session_move: u32) -> FakeNode {
@@ -483,8 +483,8 @@ async fn an_offline_or_older_target_is_refused_with_its_reason_before_anything_s
         .await
         .unwrap_err();
     assert!(
-        older.message().contains("predates the session move"),
-        "{older:?}"
+        older.message().contains("session move level 0 (2 needed)"),
+        "a node below this central's level is refused before anything stops: {older:?}"
     );
     let same = move_session(&rig.deps, "S", &Target::Central)
         .await
@@ -654,6 +654,89 @@ fn a_gathered_transcript_is_refused_unless_every_byte_matches_its_manifest() {
         refused.message().contains("not the manifest's"),
         "{refused:?}"
     );
+}
+
+#[test]
+fn a_gathered_transcript_is_bounded_by_the_sizes_its_manifest_declares() {
+    let good = b"{\"type\":\"session\"}\n";
+    let file = SessionFile {
+        path: "a.jsonl".to_owned(),
+        size: u64::try_from(good.len()).unwrap(),
+        sha256: crate::node::replica::sha256(good),
+    };
+    let mut gathered = Gathered::new(BUCKET, vec![file]).unwrap();
+
+    // A piece past the size its manifest named is refused as it arrives, not when the transfer ends: the caller's
+    // copy is in memory, so the node's own claim bounds what it may make the central hold.
+    let past = gathered
+        .piece(
+            "a.jsonl",
+            0,
+            &STANDARD.encode(b"{\"type\":\"session\"}\nand more\n"),
+        )
+        .unwrap_err();
+    assert!(
+        past.message().contains("past the 19 its manifest named"),
+        "{past:?}"
+    );
+    assert_eq!(gathered.bytes[0].len(), 0, "nothing was kept");
+
+    // A manifest past what a move carries is refused before a byte travels.
+    let huge = SessionFile {
+        path: "a.jsonl".to_owned(),
+        size: transcript::TRANSCRIPT_MAX_BYTES + 1,
+        sha256: crate::node::replica::sha256(good),
+    };
+    let refused = Gathered::new(BUCKET, vec![huge]).unwrap_err();
+    assert!(refused.message().contains("past the"), "{refused:?}");
+}
+
+#[tokio::test]
+async fn a_session_is_restarted_on_its_source_only_while_the_source_still_holds_it() {
+    let rig = Rig::new();
+    let _node = rig.node(LAPTOP).await;
+    let laptop = rig.id(LAPTOP);
+    let place = Place::Node {
+        id: laptop.clone(),
+        name: LAPTOP.to_owned(),
+    };
+    // Not placed at all: a node source that no placement names is no longer the session's.
+    assert!(!still_belongs(&rig.deps, "S", &place));
+    // Placed on that very node: its own.
+    rig.links
+        .placed
+        .place("S", &laptop, LAPTOP, REPLICA)
+        .unwrap();
+    assert!(still_belongs(&rig.deps, "S", &place));
+    // A central source is this machine, which holds it precisely while no node is placed for it.
+    rig.links.placed.forget("S");
+    assert!(still_belongs(&rig.deps, "S", &Place::Central));
+}
+
+#[tokio::test]
+async fn a_second_move_of_the_same_session_is_refused_before_anything_stops() {
+    let rig = Rig::new();
+    let laptop = rig.node(LAPTOP).await;
+    rig.central_session();
+    // The first move holds the session's claim, as it does from `move_session`'s first line to its last.
+    let moving = rig.deps.links.begin_move("S").unwrap();
+
+    let refused = move_session(&rig.deps, "S", &Target::Node(LAPTOP.to_owned()))
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("S is already moving: one move of a session runs at a time"),
+        "a second move would stop a child the first is carrying: {refused:?}"
+    );
+    assert!(rig.local.lock().unwrap().sessions["S"].running);
+    assert!(!laptop.rpc.lock().unwrap().sessions.contains_key("S"));
+
+    drop(moving);
+    move_session(&rig.deps, "S", &Target::Node(LAPTOP.to_owned()))
+        .await
+        .expect("once the first is over, the next moves it");
 }
 
 impl Rig {

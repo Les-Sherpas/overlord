@@ -188,12 +188,18 @@ pub struct Moved {
 pub const QUIET_WITHIN: Duration = Duration::from_mins(15);
 /// How often a waiting move reads the session's status again.
 pub const POLL: Duration = Duration::from_secs(1);
+/// The `session` frame's level this central needs of a node: `read` names the session file, so a stopping session is
+/// never asked where its transcript is.
+pub const MOVES: u32 = 2;
 /// How long a node has to answer one step of a transfer.
 pub const TRANSFER_WITHIN: Duration = Duration::from_secs(120);
 
 /// Move `session` to `target`. Refused before anything stops when it cannot be done; a failure once it stopped starts
 /// the session again where it was.
 pub async fn move_session(deps: &MoveDeps, session: &str, target: &Target) -> Result<Moved, Error> {
+    // Before anything is read or stopped: a second move of a session would stop a child the first is carrying and
+    // then start another somewhere else. Dropped with the guard, so a failed move gives it back.
+    let _moving = deps.links.begin_move(session)?;
     let from = holder_of(deps, session).await?;
     let to = resolve(deps, target)?;
     if from == to {
@@ -305,9 +311,14 @@ fn resolve(deps: &MoveDeps, target: &Target) -> Result<Place, Error> {
                 LOAD_STALE.as_secs()
             ))
         })?;
-    if node.hello.as_ref().is_none_or(|h| h.caps.session_move < 1) {
+    if node
+        .hello
+        .as_ref()
+        .is_none_or(|h| h.caps.session_move < MOVES)
+    {
         return Err(Error::refused(format!(
-            "node {name} predates the session move: upgrade its overlord to this central's release"
+            "node {name} speaks session move level {} ({MOVES} needed): upgrade its overlord to this central's release",
+            node.hello.as_ref().map_or(0, |h| h.caps.session_move)
         )));
     }
     Ok(Place::Node {
@@ -542,12 +553,16 @@ async fn take(
         }
         Place::Node { id, name } => {
             // Stopped first, as on this machine: a child that still runs can write its session file while the copy
-            // reads it, and the copy is what the new holder resumes. A read that fails after the stop goes through
-            // `back`, which starts the session again there rather than leaving it down.
-            deps.rpc.stop_for_relaunch(session).await?;
-            wait_stopped(deps, session, name).await?;
-            let read = read_node(deps, session, id, name, file).await;
-            deps.links.transfer_done(session);
+            // reads it, and the copy is what the new holder resumes. The stop, the wait for it and the read all go
+            // through `back`: past the stop there is nothing left to give back but a restart on the same holder, and a
+            // wait that times out leaves the session stopped there, so it is started again rather than left down.
+            let read = match deps.rpc.stop_for_relaunch(session).await {
+                Ok(_) => match wait_stopped(deps, session, name).await {
+                    Ok(()) => read_node(deps, session, id, name, file).await,
+                    Err(e) => Err(e),
+                },
+                Err(e) => Err(e),
+            };
             match read {
                 Ok(copy) => Ok(copy),
                 Err(e) => Err(back(deps, session, from, replica, file, e, None).await),
@@ -619,6 +634,7 @@ async fn gather(
 }
 
 /// A transcript arriving piece by piece from a node, checked against its manifest when it is whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Gathered {
     dir: String,
     files: Vec<SessionFile>,
@@ -636,12 +652,14 @@ impl Gathered {
         })
     }
 
+    /// One piece, refused past what its file's manifest entry declares: the caller's copy is held in memory, so a
+    /// node cannot make it grow past the size it announced, whatever the pieces themselves claim.
     fn piece(&mut self, path: &str, offset: u64, data: &str) -> Result<(), Error> {
-        let held = self
+        let (file, held) = self
             .files
             .iter()
             .zip(self.bytes.iter_mut())
-            .find_map(|(f, held)| (f.path == path).then_some(held))
+            .find(|(f, _)| f.path == path)
             .ok_or_else(|| {
                 Error::refused(format!(
                     "a piece of {path:?}, which the manifest does not name"
@@ -653,7 +671,15 @@ impl Gathered {
                 held.len()
             )));
         }
-        held.extend(transcript::decode(path, data)?);
+        let bytes = transcript::decode(path, data)?;
+        let stand = u64::try_from(held.len() + bytes.len()).unwrap_or(u64::MAX);
+        if stand > file.size {
+            return Err(Error::refused(format!(
+                "{path}: a piece reaching {stand} bytes, past the {} its manifest named",
+                file.size
+            )));
+        }
+        held.extend(bytes);
         Ok(())
     }
 
@@ -696,7 +722,7 @@ async fn wait_stopped(deps: &MoveDeps, session: &str, name: &str) -> Result<(), 
         }
         if deps.clock.monotonic().saturating_sub(started) >= within {
             return Err(Error::Unanswered(format!(
-                "node {name} did not report {session} stopped within {} s: its transcript is copied, the session may still run there (`overlord node sessions`)",
+                "node {name} did not report {session} stopped within {} s: it was asked to stop and has not answered, so the transcript was not copied (`overlord node sessions`)",
                 within.as_secs()
             )));
         }
@@ -952,6 +978,15 @@ async fn back(
         let db = deps.db.lock().unwrap_or_else(PoisonError::into_inner);
         put_back(&db, replica, to, previous.as_ref(), deps.clock.now());
     }
+    // The placement is what says where the session belongs now: another actor may have changed it while this move
+    // ran (`node choose`, a stop), and starting the child here would then put the session somewhere it was moved off.
+    if !still_belongs(deps, session, from) {
+        return Error::refused(format!(
+            "{session} did not move: {}; and it is not started again on {}, which no longer holds it",
+            e.message(),
+            from.name()
+        ));
+    }
     match start(deps, session, from, replica, file).await {
         Ok(()) => Error::refused(format!(
             "{session} did not move: {}. It runs on {} again, on its own transcript",
@@ -964,6 +999,16 @@ async fn back(
             from.name(),
             back.message()
         )),
+    }
+}
+
+/// Whether `session` still belongs on `from`: its placement names that node, or it has none and `from` is this
+/// machine. A placement that changed says another move or a `node choose` took the session, so it is not restarted.
+fn still_belongs(deps: &MoveDeps, session: &str, from: &Place) -> bool {
+    let placed = deps.links.placed.get(session);
+    match from {
+        Place::Node { id, .. } => placed.is_some_and(|placed| placed.node == *id),
+        Place::Central => placed.is_none(),
     }
 }
 

@@ -25,6 +25,11 @@ use super::replica;
 /// so it travels in chunks this size.
 pub const PIECE_BYTES: usize = 1024 * 1024;
 
+/// The most one transcript may hold, across its files: a move keeps the caller's copy in memory, so a holder cannot
+/// make the other end allocate without bound by declaring a larger manifest. A session past it is refused, on both
+/// ends, before a byte travels.
+pub const TRANSCRIPT_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
 /// One session's transcript on one holder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tree {
@@ -224,6 +229,20 @@ pub fn check_manifest(dir: &str, files: &[SessionFile]) -> Result<(), Error> {
     if tree.session().is_none() {
         return Err(Error::refused(format!(
             "a transcript of {dir:?} names no .jsonl session file: one is required"
+        )));
+    }
+    let total = files
+        .iter()
+        .try_fold(0u64, |sum, file| sum.checked_add(file.size))
+        .ok_or_else(|| {
+            Error::refused(format!(
+                "a transcript of {dir:?}: its files' sizes overflow"
+            ))
+        })?;
+    if total > TRANSCRIPT_MAX_BYTES {
+        return Err(Error::refused(format!(
+            "a transcript of {dir:?} declares {total} bytes across {} files, past the {TRANSCRIPT_MAX_BYTES} a move carries",
+            files.len()
         )));
     }
     Ok(())

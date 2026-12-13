@@ -70,10 +70,6 @@ export type Frame = {
       body: Ask;
     }
   | {
-      t: "session";
-      body: SessionBody;
-    }
-  | {
       t: "ack";
       body: AckBody;
     }
@@ -214,49 +210,6 @@ export type SessionEvent =
       request: string;
     };
 /**
- * One step of a transcript transfer. Each file travels as the manifest that names its digest and size, then one
- * [`SessionOp::Piece`] per chunk, so no message ever carries a whole transcript. `dir` is the bucket omp keeps a
- * session in (`-srv-app-a1b2c3`, one path component), so the transcript lands in the destination's own sessions root
- * under the same name and neither side ever names a path on the other machine.
- *
- * This interface was referenced by `Frame`'s JSON-Schema
- * via the `definition` "SessionOp".
- */
-export type SessionOp =
-  | {
-      kind: "read";
-      file: string;
-    }
-  | {
-      kind: "manifest";
-      dir: string;
-      files: SessionFile[];
-    }
-  | {
-      kind: "put";
-      dir: string;
-      files: SessionFile[];
-    }
-  | {
-      kind: "piece";
-      path: string;
-      sha256: Sha256;
-      total_bytes: number;
-      offset: number;
-      data: string;
-    }
-  | {
-      kind: "done";
-      have: boolean;
-      file?: string | null;
-      digest?: string | null;
-      detail?: string | null;
-    }
-  | {
-      kind: "abort";
-      why: string;
-    };
-/**
  * Why a frame was refused. Closed: a receiver refuses a code it does not know. A code is added only where its
  * receiver is sure to know it (decision D18): `op_failed` answers an `op`, which only a central that knows it sends;
  * `prompt_cancelled` answers an `op` `run`, which no released central sends without knowing it.
@@ -312,14 +265,6 @@ export interface NodeCaps {
    * through the central); 0, or absent, from a node older than it, which the central sends none.
    */
   ask_approval?: number;
-  /**
-   * The session move's level: 2 when the node takes the `session` frame, so a session's transcript may be read from
-   * and written to it (docs/design/distributed-overlord README section 7, plan T9); 0, or absent, from a node older
-   * than the frame, which would refuse it `malformed`, and no session is ever moved to or off it. Level 1 named no
-   * file in its `read`, so a central would ask a stopped session where its transcript is and the move would fail
-   * half way: a pair below 2 is refused before anything stops.
-   */
-  session_move?: number;
 }
 /**
  * The node's machine, as placement reads it.
@@ -654,42 +599,6 @@ export interface Ask {
   pid: number;
   request: string;
   html: string;
-}
-/**
- * `session`: one session's transcript — the session file omp writes and the directory beside it, where its subagent
- * and advisor transcripts live — moved between holders (docs/design/distributed-overlord README section 7, decision
- * D8, plan T9). Both directions, and chunked: a transcript runs to tens of megabytes, past the uplink's message cap,
- * so no frame carries a whole one. A read is `read`, then the holder's `manifest`, a `piece` per chunk, then `done`;
- * a write is `put`, then the caller's pieces, then `done`. Only a holder whose `hello` says
- * [`NodeCaps::session_move`] is sent one: an older one would refuse it `malformed`.
- *
- * This interface was referenced by `Frame`'s JSON-Schema
- * via the `definition` "SessionBody".
- */
-export interface SessionBody {
-  /**
-   * The session whose transcript this is, as both sides name it; one transfer per session at a time.
-   */
-  session: string;
-  op: SessionOp;
-}
-/**
- * One file of a session's transcript, as a manifest names it.
- *
- * This interface was referenced by `Frame`'s JSON-Schema
- * via the `definition` "SessionFile".
- */
-export interface SessionFile {
-  /**
-   * Its path, relative to the transfer's `dir` — the session file's own name
-   * (`2026-12-13T06-15-12-238Z_01a26e0a-826e-734d-8f26-a73c6e524f5a.jsonl`) and, under it, the directory omp
-   * keeps beside it (`2026-12-13T06-15-12-238Z_01a26e0a-826e-734d-8f26-a73c6e524f5a/local/2.log`), which holds
-   * its subagent transcripts. Relative, so the same transcript lands under the destination's own sessions root:
-   * the caller never names a path on a machine that is not its own.
-   */
-  path: string;
-  size: number;
-  sha256: Sha256;
 }
 /**
  * `ack`: every frame of the peer up to `through` (its `seq`) is taken; the sender may drop them from its outbox.
