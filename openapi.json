@@ -28430,8 +28430,7 @@
           "worktree",
           "branch",
           "created",
-          "closed",
-          "placement"
+          "closed"
         ],
         "properties": {
           "slug": {
@@ -28511,8 +28510,15 @@
             "description": "When it was closed; null while open."
           },
           "placement": {
-            "$ref": "#/components/schemas/PlacementInputs",
-            "description": "What it asked of placement at its dispatch: where its session runs (`dispatch --on`, `--estimate-minutes`,\n`--durable`, `--needs`)."
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlacementInputs",
+                "description": "What it asked of placement at its dispatch: where its session runs (`dispatch --on`, `--estimate-minutes`,\n`--durable`, `--needs`). Absent when it asked nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

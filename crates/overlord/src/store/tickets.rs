@@ -59,8 +59,9 @@ pub struct Ticket {
     #[schema(required = true)]
     pub closed: Option<String>,
     /// What it asked of placement at its dispatch: where its session runs (`dispatch --on`, `--estimate-minutes`,
-    /// `--durable`, `--needs`).
-    pub placement: PlacementInputs,
+    /// `--durable`, `--needs`). Absent when it asked nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placement: Option<PlacementInputs>,
 }
 
 /// What deleting a ticket answers: its slug.
@@ -214,7 +215,7 @@ fn ticket_of(db: &Db, key: &str, r: TicketRecord) -> Result<Ticket, Error> {
         repo: r.repo,
         worktree: r.worktree,
         branch: r.branch,
-        placement: r.placement,
+        placement: Some(r.placement).filter(|p| !p.is_empty()),
     })
 }
 

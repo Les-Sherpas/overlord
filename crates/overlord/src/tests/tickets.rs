@@ -103,21 +103,8 @@ fn add_prints_the_light_ticket_in_its_key_order() {
     assert_eq!(
         keys,
         [
-            "slug",
-            "id",
-            "title",
-            "body",
-            "session",
-            "pane",
-            "home",
-            "tab",
-            "level",
-            "repo",
-            "worktree",
-            "branch",
-            "created",
-            "closed",
-            "placement"
+            "slug", "id", "title", "body", "session", "pane", "home", "tab", "level", "repo",
+            "worktree", "branch", "created", "closed"
         ]
     );
     assert_eq!(
