@@ -91,6 +91,35 @@ pub fn doctor(args: &DoctorArgs, now: f64, env: &Env, live: &Path) -> Result<Val
     }))
 }
 
+/// The live session tokens of the copy whose session has no `sessions` row, oldest first: each `<name> <created_ts>`,
+/// so the line names what to look at rather than a bare count. The name in `client_tokens.session` is a session's
+/// identity ([`crate::store::tokens::token_owner`] resolves a bearer through it), so such a token proves nobody and
+/// `retire_session_tokens`, which selects by the name, can never revoke it: its agent is locked out of every verb.
+/// A rename carries the tokens ([`crate::store::sessions::rename_session`]) and schema step 95 revoked the ones the
+/// leaves already held, so a non-empty list is a db from before either. A token of a merely retired session is not
+/// one: its row is there, and retiring a session is deliberate.
+fn orphaned_tokens(db: &Db) -> Result<Vec<String>, Error> {
+    Ok(db
+        .conn()
+        .prepare(ORPHANED_TOKENS)?
+        .query_map([], |r| {
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+const ORPHANED_TOKENS: &str = "SELECT session, created_ts FROM client_tokens
+     WHERE kind = 'session' AND revoked_ts IS NULL
+       AND NOT EXISTS (SELECT 1 FROM sessions s
+                        WHERE s.workspace = client_tokens.workspace AND s.name = client_tokens.session)
+     ORDER BY created_ts, session";
+
+fn orphaned_tokens_json(tokens: &[String], shown: usize) -> Value {
+    json!({
+        "count": tokens.len(),
+        "sessions": tokens.iter().take(shown).collect::<Vec<_>>(),
+    })
+}
+
 fn replay_report(replay: &ReplayReport, shown: usize) -> Value {
     let mut out = Map::new();
     out.insert(
