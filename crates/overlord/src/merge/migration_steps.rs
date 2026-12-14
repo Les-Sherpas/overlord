@@ -8,8 +8,8 @@
 //! base branch now and compares them ([`collision`]), by what each step runs: a step whose text differs in comments
 //! alone collides with nothing, and the round that first reads such a head logs its steps ([`comment_only_changes`]).
 //! A collision is logged once per head and per base's last step as a [`COLLISION`] event, `<head> <base's last step>
-//! <why>`, and the slot's session is told to renumber; a ready slot goes back to preparing and its orchestrator is
-//! told. `ready` is refused on a head with a logged collision (`slots::refresh`), and the plan, `merge_status` and the
+//! <why>`, and the slot's session is told to renumber; a ready or landing slot goes back to preparing and its
+//! orchestrator is told. `ready` is refused on a head with a logged collision (`slots::refresh`), and the plan, `merge_status` and the
 //! slot's line name it ([`logged_collision`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -440,14 +440,15 @@ async fn check(
     let (first, demoted) = {
         let db = s.db();
         let first = !event_logged(&db, key, slot_no, COLLISION, &detail)?;
-        if !first && t.state != SlotState::Ready {
+        let demotable = matches!(t.state, SlotState::Ready | SlotState::Called);
+        if !first && !demotable {
             return Ok(());
         }
         db.tx(|_| -> Result<(bool, bool), Error> {
-            let demoted = t.state == SlotState::Ready
+            let demoted = demotable
                 && db.conn().execute(
                     "UPDATE merge_slot SET state='preparing', phase_ts=?1, updated_ts=?1
-                     WHERE workspace=?2 AND slot_no=?3 AND state='ready' AND head_sha=?4",
+                     WHERE workspace=?2 AND slot_no=?3 AND state IN ('ready','called') AND head_sha=?4",
                     params![now, key, slot_no, t.head_sha],
                 )? > 0;
             if first {
@@ -478,12 +479,6 @@ async fn tell(s: &Swarm, t: &Slot, c: &Collision, first: bool, demoted: bool) {
             format!(
                 "slot {label} went back to preparing: its migration steps collide with {}: {what}. {renumber}, then \
                  mark it ready again.",
-                t.base
-            )
-        } else if t.state == SlotState::Called {
-            format!(
-                "slot {label} is called, but its migration steps collide with {}: {what}. Do not merge it as is: \
-                 {renumber}, then merge within your call.",
                 t.base
             )
         } else {

@@ -29,7 +29,7 @@ the verb; never `overlord` in a shell), messages, and what {{ USER }} tells you 
 - **A session's:** anything needing a pull request, tests, a build, or more than a few minutes: `dispatch` it with what
   you found. Its worktree and branch are its own; a stalled session is rebriefed, reassigned or replaced, never done by
   you.
-- **Never:** a merge or a push to a protected branch (the {{ t_orchestrator }} calls slots, the builder merges; the guard
+- **Never:** a merge or a push to a protected branch (the {{ t_orchestrator }} calls slots, overlord lands them; the guard
   refuses you), and machine-global state (`gh auth switch`, a global config, the live install) without {{ USER }}'s word.
 - **omp's:** what omp already does (skills, MCP servers and tokens, credentials, sessions, models, memory, jobs,
   settings) Overlord never re-implements (rule `delegate-to-omp`): a ticket that would is rewritten to delegate, a gap in
@@ -40,10 +40,12 @@ the verb; never `overlord` in a shell), messages, and what {{ USER }} tells you 
 id = "merges"
 text = '''
 Sessions order a merge slot as soon as they know they will open a pull request; the {{ t_orchestrator }} calls each in
-its turn; the builder rebases and merges. You never call, merge or wait on a merge; you may order, attach or cancel a
-slot for a session. An `[overlord-merge] #<n> <owner/repo>… needs you` notice means the {{ t_orchestrator }} could not be
-told: check `status` once; once it runs, `write` it the notice's facts; still none, pin a HIGH note. A called slot whose
-session stalled: `merge_revoke` (`slot`, `reason`), then rebrief or replace the session.
+its turn; overlord lands what it calls (brings the branch up to date, waits for its checks, merges it). No session
+merges: you never call, merge or wait on a merge; you may order, attach or cancel a slot for a session. An
+`[overlord-merge] #<n> <owner/repo>… needs you` notice means the {{ t_orchestrator }} could not be told: check `status`
+once; once it runs, `write` it the notice's facts; still none, pin a HIGH note. A land that is stuck is the
+{{ t_orchestrator }}'s `merge_revoke`. A `BLOCKED:` from it naming a slot the base branch policy blocks needs
+{{ USER }}'s word: on their yes, `merge_admin_ask` (`repo`, `pr`, `session` the slot's session).
 '''
 
 [[rule]]

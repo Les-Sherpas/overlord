@@ -1,9 +1,9 @@
 //! A ticket given to another session takes its live merge slots with it: the new session updates and marks them ready,
-//! the old one no longer can, a call is revoked, the trains the old session drove for them follow, and the
+//! the old one no longer can, a called slot goes on landing, the trains the old session drove for them follow, and the
 //! orchestrator is told. Merged and cancelled slots keep their session.
 
 use super::*;
-use crate::merge::slots::{HOLDER_MOVED, count_events, holds_call};
+use crate::merge::slots::{HOLDER_MOVED, count_events};
 use crate::merge::train::{TrainState, carrying_slot, train_of_id};
 
 const BOB: &str = "Bob";
@@ -83,7 +83,7 @@ impl Suite {
 }
 
 #[test]
-fn an_assign_revokes_a_moved_call_and_the_new_session_requeues_it() {
+fn an_assign_keeps_a_landing_call_and_tells_both_sessions_who_holds_the_slot() {
     let s = Suite::new();
     s.with_bob();
     s.pr(REPO, 10, "OPEN", "main", SHA);
@@ -95,45 +95,37 @@ fn an_assign_revokes_a_moved_call_and_the_new_session_requeues_it() {
             rusqlite::params![T0, T0 + 3600.0, KEY],
         )
         .unwrap();
-    let now = T0 + 60.0;
-    assert!(holds_call(&s.db(), KEY, ANN, REPO, 10, now).unwrap());
 
     assert_eq!(s.assign_to("fix-one", BOB).json()["session"], json!(BOB));
 
     let slot = s.slot(1);
     assert_eq!(
         (slot.session.as_str(), slot.state.as_str()),
-        (BOB, "expired")
+        (BOB, "called"),
+        "overlord lands a called slot whoever holds it"
     );
-    assert!(!holds_call(&s.db(), KEY, ANN, REPO, 10, now).unwrap());
-    assert!(!holds_call(&s.db(), KEY, BOB, REPO, 10, now).unwrap());
     let told = s.told_to(ORCH);
     assert!(
         told.iter().any(|t| t.contains(
-            "Slot #1 of `fix-one` moved from Ann to Bob with its ticket: Bob now updates, marks ready and merges it. \
-             Its call had gone to Ann, so it was revoked: call it again once Bob marks it ready."
+            "Slot #1 of `fix-one` moved from Ann to Bob with its ticket: Bob now updates it and marks it ready."
         )),
         "{told:?}"
     );
     let new = s.told(&format!("prompt {BOB} [fix-one] merge slot: #1 "));
     assert!(
         new.iter().any(|t| t.ends_with(
-            "Slot #1 of `fix-one` is yours now: it came from Ann with its ticket. You update, mark ready and merge it. \
-             Its call was revoked: once your gate is green on its head, `merge_update` it with `ready` to be called again."
+            "Slot #1 of `fix-one` is yours now: it came from Ann with its ticket. You update it and mark it ready; \
+             overlord lands it once it is called."
         )),
         "{new:?}"
     );
     let old = s.told(&format!("prompt {ANN} [fix-one] merge slot: #1 "));
     assert!(
         old.iter().any(|t| t.ends_with(
-            "Slot #1 of `fix-one` moved to Bob with its ticket: Bob now updates, marks ready and merges it, not you. \
-             Its call was revoked: never merge it."
+            "Slot #1 of `fix-one` moved to Bob with its ticket: Bob now updates it and marks it ready, not you."
         )),
         "{old:?}"
     );
-    let requeued = s.merge(Some(BOB), "update", &["--slot", "1", "--ready"]);
-    assert_eq!(requeued.code, 0, "{}{}", requeued.out, requeued.err);
-    assert_eq!(requeued.json()["state"], "ready");
 }
 
 #[test]
@@ -222,7 +214,7 @@ fn a_reassigned_ticket_moves_its_live_slots_to_the_new_session_and_leaves_finish
     let told = s.told_to(ORCH);
     assert!(
         told.iter().any(|t| t.contains(&format!(
-            "Slot #{live} of `fix-one` moved from Ann to Bob with its ticket: Bob now updates, marks ready and merges it."
+            "Slot #{live} of `fix-one` moved from Ann to Bob with its ticket: Bob now updates it and marks it ready."
         ))),
         "{told:?}"
     );

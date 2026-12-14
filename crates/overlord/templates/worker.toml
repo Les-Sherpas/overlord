@@ -87,24 +87,27 @@ Your pull request merges only through the merge procedure above. Beyond it:
 - The call waits on a pool {{ t_reviewer }}'s verdict approving your head; a push that changes the patch needs a new one,
   a rebase that keeps it does not. A `changes` verdict comes as a notice: fix, push, `merge_update` (`slot`, `head`),
   `ready: true` once the gate is green.
-- A red gate after the call's rebase is fixed, pushed and marked ready the same way; never merge red.
+- What overlord's land sends back (a conflict, a red check, a migration step, a title) is fixed, pushed and marked ready
+  the same way.
 - A slot that must land after another names it in `depends` (a real ordering only: a migration, a library; overlapping
   `areas` order slots by themselves) and the pull request says `Depends on <owner/repo>#<n>`. `merge_update` with
   `depends: []` drops one. A slot a merge train carries cannot be named in `depends`.
 - A slot a merge train carries is merged by the train: message its driver about new commits on it.
 - You never review. `merge_attach`'s `reviewer` names a pool {{ t_reviewer }} from `reviewer_show`, never you.
-- `--admin` is the user's ladder (`merge.admin`), never yours to reach for: see the merge procedure.
+- You never merge, and never with `--admin`: whether overlord's land may merge past a blocking base branch policy is
+  the user's ladder (`merge.admin`), never yours to decide.
 '''
 
 [[rule]]
 id = "follow-ups"
 text = '''
 One {{ t_ticket }}, one {{ t_session }}: it ends with the {{ t_ticket }}, and overlord queues nothing behind it. Before the
-merge, a review, its findings, a fix and the post-call rebase are yours: same slug and worktree, push, mark ready again.
+merge, a review, its findings and a fix of what the land sends back are yours: same slug and worktree, push, mark ready
+again.
 Once closed it never reopens: a bug, follow-up or new scope is a new {{ t_ticket }}, asked from {{ MAIN }} by a
 `QUESTION:` naming the merged pull request; never push to the merged branch. What the next {{ t_ticket }} needs goes on
 yours as a note: that and your session file are all it inherits.
-Parallel parts may go to omp sub-agents (`task` tool) in your worktree and branch; you keep the gate, push and merge, and
+Parallel parts may go to omp sub-agents (`task` tool) in your worktree and branch; you keep the gate and push, and
 a sub-agent never opens a pull request, orders a slot or creates a worktree or branch. A separate {{ t_ticket }} never
 goes to a sub-agent: message {{ MAIN }} its proposed slug, goal, files, what done means and its dependency on yours.
 A read-only sub-agent (`scout`, `reviewer`) gets one bounded question with a stated time budget ("which callers of `X`

@@ -67,9 +67,9 @@ pub fn overlord(args: &[String], ctx: &Ctx<'_>) -> Check {
             .any(|(prefix, _)| id.starts_with(prefix))
             .then(|| hit(Rule::OverlordSettings, &words)));
     }
-    // The guard records an `--admin` merge or a push to a protected branch it let through by calling this itself, outside
-    // any shell: a session that types it forges that record, so the verb is the main session's alone to type.
-    if at(0) == "guard" && (at(1) == "admin-merge" || at(1) == "push-record") {
+    // The guard records a push to a protected branch it let through by calling this itself, outside any shell: a
+    // session that types it forges that record, so the verb is the main session's alone to type.
+    if at(0) == "guard" && at(1) == "push-record" {
         return Ok(Some(hit(Rule::OverlordMainVerb, &words)));
     }
     if MAIN_SWARM_VERBS.contains(&at(0))

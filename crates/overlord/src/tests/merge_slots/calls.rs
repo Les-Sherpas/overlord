@@ -66,15 +66,7 @@ fn a_pull_request_whose_title_is_no_conventional_commit_is_neither_attached_nor_
     s.retitle(REPO, 10, "feat(merge)!: order early");
     let called = s.call(slot);
     assert_eq!(called.code, 0, "{}{}", called.out, called.err);
-    let told = s.told(&format!("prompt {ANN} [fix-one] merge slot: "));
-    assert!(
-        told[0].contains(&format!(
-            "gh pr merge 10 --repo {STORED} --squash --subject 'feat(merge)!: order early (#10)' \
-             --match-head-commit <the head you pushed>"
-        )),
-        "{}",
-        told[0]
-    );
+    assert_eq!(called.json()["state"], "called");
 }
 
 #[test]
@@ -361,19 +353,10 @@ fn only_the_orchestrator_calls_a_ready_slot_on_an_approved_current_head_once() {
         &[&at[..], &["--ttl-minutes", "30"]].concat(),
     );
     assert_eq!(called.code, 0, "{} {}", called.out, called.err);
-    let told = s.told(&format!("prompt {ANN} [fix-one] merge slot: "));
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert!(
-        told[0].starts_with(&format!(
-            "prompt {ANN} [fix-one] merge slot: #1 {STORED}#10\nfrom {ORCH}\n\nSlot #1 is called: merge `{STORED}#10` now, within 30 minutes."
-        )),
-        "{}",
-        told[0]
-    );
-    assert!(
-        told[0].contains(&format!("message the orchestrator {ORCH}")),
-        "{}",
-        told[0]
+    assert_eq!(
+        s.told(&format!("prompt {ANN} [fix-one] merge slot: ")),
+        Vec::<String>::new(),
+        "a call hands its session nothing to do: overlord lands it"
     );
     let t = called.json();
     assert_eq!(t["state"], "called");
@@ -1078,7 +1061,7 @@ fn a_call_past_its_deadline_expires_and_the_session_marking_it_ready_again_keeps
 }
 
 #[test]
-fn a_low_risk_head_is_called_before_its_review_and_its_notice_says_so() {
+fn a_low_risk_head_is_called_before_its_review() {
     let s = Suite::new();
     crate::store::stored::store_value(&s.db(), KEY, "merge.async_review.repos", LOW_RISK_REPO, T0)
         .unwrap();
@@ -1111,13 +1094,7 @@ fn a_low_risk_head_is_called_before_its_review_and_its_notice_says_so() {
     let docs = call(&s, 6, HEAD2, &["docs/design/note.md"]);
     assert_eq!(docs.code, 0, "{}{}", docs.out, docs.err);
     assert_eq!(docs.json()["async_review"], json!(true));
-    let told = s.told(&format!("prompt {ANN} [fix-one] merge slot: #2 "));
-    assert!(
-        told.last().unwrap().contains(
-            "Its review verdict is still pending: this low-risk pull request merges ahead of it"
-        ),
-        "{told:?}"
-    );
+    assert_eq!(docs.json()["state"], "called");
 }
 
 #[test]

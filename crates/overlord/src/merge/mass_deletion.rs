@@ -15,8 +15,8 @@
 //! bound: a truncated base still refuses soundly, a truncated head is no deletion. A tree that cannot be read refuses:
 //! the gate never lets through what it could not check.
 //!
-//! It runs where a merge can start, for one pull request at a time and never in a pass: `merge update --ready`,
-//! `merge call`, and the merge guard's `gh pr merge` (`overlord guard merge-head`), each reading GitHub three times.
+//! It runs where a merge can start, for one pull request at a time: `merge update --ready`, `merge call`, and the land
+//! right before it merges (`super::land`), each reading GitHub three times.
 //! `merge allow-mass-deletion` (the main session on the user's word, or the user) lets every head of one slot through,
 //! logged as an [`ALLOWED`] event.
 

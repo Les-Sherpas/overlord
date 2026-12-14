@@ -79,7 +79,7 @@ static BLOCKED: &[(&str, &str, Spec)] = &[
     ),
     // `-o` takes the rest of its cluster: `-onone` is a push option, not `-n`.
     ("git push -onone origin main", "git-push-protected", &[]),
-    // `--admin` is refused while the workspace's level is `on` (the default) or its pull request ungranted.
+    // `--admin` is refused at every `merge.admin` level: only overlordd's land merges.
     ("gh pr merge --admin --squash 5", "gh-pr-merge", &[]),
     ("gh pr merge --auto --delete-branch 5", "gh-pr-merge", &[]),
     ("gh -R o/r pr merge 5", "gh-pr-merge", &[]),
@@ -1266,13 +1266,9 @@ fn a_session_keeps_its_own_merge_slot_only_the_main_touches_another_s() {
     );
 }
 
-/// A world where Ann holds the called merge slot of `o/r#5`, and Bob that of `o/r#6`.
-fn called() -> World {
-    World::with(&[("calls", "o/r#5", "Ann"), ("calls", "o/r#6", "Bob")])
-}
-
-/// The merges a called session may run: its own pull request, named by number and `--repo` or by URL.
-const MERGES_GRANTED: &[&str] = &[
+/// `gh pr merge` in every form: by number and `--repo`, by URL, by branch, from the checkout, `--auto`, `--admin`.
+/// No session merges a pull request; overlordd's land does.
+const MERGES: &[&str] = &[
     "gh pr merge 5 --repo o/r --squash --match-head-commit abc123",
     "gh pr merge --repo o/r 5",
     "gh pr merge 5 -R o/r",
@@ -1290,11 +1286,6 @@ const MERGES_GRANTED: &[&str] = &[
     "gh pr merge --repo o/r -- 5",
     // A word that expands to nothing is no target.
     "gh pr merge $UNSET 5 --repo o/r",
-];
-
-/// What the call of `o/r#5` does not open: another pull request, a branch name, a target `gh` would take from the
-/// checkout, the flags that merge past a call.
-const MERGES_NOT_GRANTED: &[&str] = &[
     "gh pr merge 6 --repo o/r --squash",
     "gh pr merge 5 --repo o/other --squash",
     "gh pr merge https://github.com/o/r/pull/6",
@@ -1310,7 +1301,7 @@ const MERGES_NOT_GRANTED: &[&str] = &[
     "gh pr merge 5 --repo github.com/o/r",
     "gh pr merge 5 --repo o/r --auto",
     "gh pr merge 5 --repo o/r --auto --squash",
-    // `--admin` under the default `on` level: refused, even for a called pull request.
+    // `--admin`, whatever `merge.admin` says: overlordd's land is what may merge past a blocking policy.
     "gh pr merge 5 --repo o/r --admin",
     "gh pr merge 5 --repo o/r --admin=true",
     "gh pr merge 0 --repo o/r",
@@ -1320,83 +1311,6 @@ const MERGES_NOT_GRANTED: &[&str] = &[
     "gh pr merge -sb 5 --repo o/r",
     "gh pr merge -ds 5 --repo o/r",
 ];
-/// The ladder `--admin`: refused under the default `on` level even for a called pull request, and let through once the
-/// level (or the grant it answered with) says so — the probe reads it per check, so the same command flips with the world.
-#[test]
-fn gh_pr_merge_admin_follows_the_level_read_at_each_check() {
-    let refused = called();
-    for command in [
-        "gh pr merge 5 --repo o/r --admin",
-        "gh pr merge 5 --admin -R o/r",
-    ] {
-        assert_eq!(
-            check(command, &refused, &ann()),
-            Some("gh-pr-merge"),
-            "{command}"
-        );
-    }
-    // The same pull request, the level now off (or its grant given): the command reads as a plain merge.
-    let allowed = World::with(&[("calls", "o/r#5", "Ann"), ("admin", "o/r#5", "")]);
-    for command in [
-        "gh pr merge 5 --repo o/r --admin",
-        "gh pr merge 5 --repo o/r --admin=true --squash --subject 'feat(x): y (#5)'",
-    ] {
-        assert_eq!(check(command, &allowed, &ann()), None, "{command}");
-    }
-    // A grant names its pull request: another one stays refused.
-    assert_eq!(
-        check("gh pr merge 6 --repo o/r --admin", &allowed, &ann()),
-        Some("gh-pr-merge")
-    );
-    // `--admin=false` asks for no admin merge: the level never enters into it.
-    assert_eq!(
-        check("gh pr merge 5 --repo o/r --admin=false", &refused, &ann()),
-        None
-    );
-    // Each merge that ran was recorded; a refused one records nothing.
-    assert_eq!(allowed.recorded.borrow().as_slice(), ["o/r#5", "o/r#5"]);
-    assert!(refused.recorded.borrow().is_empty());
-    // `--auto` stays unreadable whatever the level says about `--admin`.
-    assert_eq!(
-        check("gh pr merge 5 --repo o/r --admin --auto", &allowed, &ann()),
-        Some("gh-pr-merge")
-    );
-}
-
-/// A called merge whose head overlordd refuses as a mass deletion is refused under its own rule, with overlordd's
-/// words; the probe is asked for the head `--match-head-commit` pins, in any spelling, else for none.
-#[test]
-fn a_called_merge_of_a_head_overlordd_refuses_as_a_mass_deletion_is_refused_with_its_counts() {
-    let world = World::with(&[
-        ("calls", "o/r#5", "Ann"),
-        ("emptied", "o/r#5@01ef4ed", ""),
-        ("emptied", "o/r#5@-", ""),
-    ]);
-    for command in [
-        "gh pr merge 5 --repo o/r --squash --match-head-commit 01ef4ed",
-        "gh pr merge 5 --repo o/r --match-head-commit=01ef4ed",
-        "gh pr merge 5 --repo o/r",
-    ] {
-        let hit = check_bash(command, CWD, &world, &mut Defs::empty(), &ann(), None)
-            .unwrap()
-            .unwrap_or_else(|| panic!("{command}: let through"));
-        assert_eq!(hit.rule, Rule::GhPrMergeMassDeletion, "{command}");
-        assert!(
-            hit.detail
-                .as_deref()
-                .is_some_and(|d| d.ends_with("deletes the repository")),
-            "{command}: {hit:?}"
-        );
-    }
-    assert_eq!(
-        check(
-            "gh pr merge 5 --repo o/r --match-head-commit 16465656",
-            &world,
-            &ann()
-        ),
-        None
-    );
-}
 
 /// A world whose `origin` is `o/r` on GitHub and whose `guard.push` ladder lets a push to `o/r`'s `main` through.
 fn pusher() -> World {
@@ -1502,176 +1416,50 @@ fn a_force_push_a_deletion_a_pattern_and_an_unreadable_remote_stay_refused_at_ev
 }
 
 #[test]
-fn gh_pr_merge_passes_for_the_pull_request_its_session_holds_a_call_for() {
-    let world = called();
-    for command in MERGES_GRANTED {
-        assert_eq!(check(command, &world, &ann()), None, "{command}");
-    }
-    // The call opens the merge through every way the command line runs it, an alias or a wrapper included.
-    for command in [
-        "bash -c 'gh pr merge 5 --repo o/r --squash'",
-        "env GH_TOKEN=x gh pr merge 5 --repo o/r",
-        "cd /w && gh pr merge 5 --repo o/r",
-    ] {
-        assert_eq!(check(command, &world, &ann()), None, "{command}");
-    }
-    let aliased = World {
-        gh_aliases: map(&[("pm", "pr merge")]),
-        ..called()
-    };
-    assert_eq!(check("gh pm 5 --repo o/r", &aliased, &ann()), None);
-    assert_eq!(
-        check("gh pm 6 --repo o/r", &aliased, &ann()),
-        Some("gh-pr-merge")
-    );
-}
-
-#[test]
-fn gh_pr_merge_passes_for_the_first_pull_request_of_a_repository() {
-    let world = World::with(&[("calls", "o/r#1", "Ann")]);
-    assert_eq!(check("gh pr merge 1 --repo o/r", &world, &ann()), None);
-    assert_eq!(
-        check("gh pr merge 2 --repo o/r", &world, &ann()),
-        Some("gh-pr-merge")
-    );
-}
-
-#[test]
-fn a_called_squash_on_the_user_s_repositories_needs_a_conventional_subject() {
-    let world = World::with(&[("calls", "acme/app#5", "Ann"), ("conventional", "acme", "")]);
-    let merge = "gh pr merge 5 --repo acme/app";
-    for granted in [
-        format!("{merge} --squash --subject 'feat(merge): slots (#5)' --match-head-commit abc"),
-        format!("{merge} --squash --subject='fix!: drop tickets (#5)'"),
-        format!("{merge} -s -t 'docs: readme (#5)'"),
-        format!("{merge} -s -t'ci: woodpecker (#5)'"),
-        format!("{merge} --squash --subject 'Old title' --subject 'chore: x (#5)'"),
-        // The call notice's body: nested commits over several lines, in one single-quoted word.
-        format!(
-            "{merge} --squash --subject 'feat: x (#5)' --body 'BREAKING CHANGE: y\n\nBEGIN_NESTED_COMMIT\nfix: z (#4)\nEND_NESTED_COMMIT' --match-head-commit abc"
-        ),
-        // No squash: the commits land as they are, or under a merge commit.
-        format!("{merge} --merge"),
-        format!("{merge} --rebase"),
-        format!("{merge} --squash=false --merge"),
-    ] {
-        assert_eq!(check(&granted, &world, &ann()), None, "{granted}");
-    }
-    for refused in [
-        format!("{merge} --squash --match-head-commit abc"),
-        format!("{merge} -s"),
-        format!("{merge} --squash=true"),
-        format!("{merge} --squash --subject 'Merge slots: order early (#5)'"),
-        format!("{merge} --squash --subject 'feat: x' --subject 'Remove strikes'"),
-        // A value is no flag: `--squash` in a body squashes nothing, `--subject` in one names no subject.
-        format!("{merge} --squash --body '--subject' --body 'feat: x'"),
-        format!("{merge} --subject 'feat: x' --squash -t ''"),
-    ] {
-        assert_eq!(
-            check(&refused, &world, &ann()),
-            Some("gh-pr-merge-subject"),
-            "{refused}"
-        );
-    }
-    assert_eq!(
-        check(
-            &format!("{merge} --body '--squash' --merge"),
-            &world,
-            &ann()
-        ),
-        None
-    );
-    // A repository of an owner not listed keeps its own conventions; a merge without a call is refused for that, first.
-    let other = World::with(&[
-        ("calls", "widgets/lib#5", "Ann"),
-        ("conventional", "acme", ""),
-    ]);
-    assert_eq!(
-        check("gh pr merge 5 --repo widgets/lib --squash", &other, &ann()),
-        None
-    );
-    let none_listed = World::with(&[("calls", "acme/app#5", "Ann")]);
-    assert_eq!(
-        check(
-            "gh pr merge 5 --repo acme/app --squash",
-            &none_listed,
-            &ann()
-        ),
-        None
-    );
-    assert_eq!(
-        check("gh pr merge 6 --repo acme/app --squash", &world, &ann()),
-        Some("gh-pr-merge")
-    );
-}
-
-#[test]
-fn conventional_owners_unset_refuses_a_squash_naming_the_setting_and_empty_means_none() {
-    let squash = "gh pr merge 5 --repo acme/app --squash --subject 'Old title'";
-    let refused = |world: &World, command: &str| {
-        check_bash(command, CWD, world, &mut Defs::empty(), &ann(), None)
-    };
-    let unset = World::with(&[
-        ("calls", "acme/app#5", "Ann"),
-        ("conventional_unset", "", ""),
-    ]);
-    let err = refused(&unset, squash).unwrap_err();
-    assert!(err.0.contains("set merge.conventional-owners"), "{err:?}");
-    // A merge that is no squash has no subject to check: unset is no obstacle.
-    assert!(
-        refused(&unset, "gh pr merge 5 --repo acme/app --rebase")
-            .unwrap()
-            .is_none()
-    );
-    // Stored empty: none of the owners is listed, so no subject is required.
-    let empty = World::with(&[("calls", "acme/app#5", "Ann")]);
-    assert!(refused(&empty, squash).unwrap().is_none());
-}
-
-#[test]
-fn gh_pr_merge_is_refused_without_a_call_for_exactly_that_pull_request() {
-    let world = called();
-    for command in MERGES_NOT_GRANTED {
-        assert_eq!(
-            check(command, &world, &ann()),
-            Some("gh-pr-merge"),
-            "{command}"
-        );
-    }
-    // No ticket at all.
-    for command in MERGES_GRANTED {
-        assert_eq!(
-            check(command, &World::default(), &ann()),
-            Some("gh-pr-merge"),
-            "{command}"
-        );
-    }
-}
-
-#[test]
-fn gh_pr_merge_is_refused_for_a_session_whose_slot_is_not_called_for_it() {
-    // Bob holds o/r#5's call: Ann, the orchestrator (it holds no slot), the main session and a caller that is
-    // no session are refused.
-    let bobs = World::with(&[("calls", "o/r#5", "Bob")]);
-    let command = "gh pr merge 5 --repo o/r --squash";
-    assert_eq!(check(command, &bobs, &ann()), Some("gh-pr-merge"));
+fn gh_pr_merge_is_refused_in_every_form_to_every_session() {
     let orchestrator = Who::new(
         Some("Orchestrator"),
         Some(Standing::new(Some("orchestrator"), false)),
     );
-    assert_eq!(check(command, &bobs, &orchestrator), Some("gh-pr-merge"));
-    assert_eq!(check(command, &bobs, &main_session()), Some("gh-pr-merge"));
-    // The probe would say yes for this caller; a command that is no session's is refused before it asks.
-    let anns = World::with(&[("calls", "o/r#5", "Ann")]);
-    assert_eq!(
-        check(command, &anns, &Who::new(None, None)),
-        Some("gh-pr-merge")
+    let reviewer = Who::new(Some("Rev"), Some(Standing::new(Some("reviewer"), false)));
+    let nobody = Who::new(None, None);
+    for who in [&ann(), &orchestrator, &reviewer, &main_session(), &nobody] {
+        for command in MERGES {
+            assert_eq!(
+                check(command, &World::default(), who),
+                Some("gh-pr-merge"),
+                "{command} by {who:?}"
+            );
+        }
+    }
+}
+
+/// A worker's merge of its own pull request is refused like any other: no probe opens `gh pr merge`, plain or
+/// `--admin`, to a worker, the orchestrator or the main session.
+#[test]
+fn a_worker_s_merge_of_its_own_pull_request_is_refused_plain_and_admin() {
+    let world = World::with(&[("owners", "o/r#5", "Ann")]);
+    let orchestrator = Who::new(
+        Some("Orchestrator"),
+        Some(Standing::new(Some("orchestrator"), false)),
     );
+    for command in [
+        "gh pr merge 5 --repo o/r --squash",
+        "gh pr merge 5 --repo o/r --squash --admin",
+    ] {
+        for who in [&ann(), &orchestrator, &main_session()] {
+            assert_eq!(
+                check(command, &world, who),
+                Some("gh-pr-merge"),
+                "{command} by {who:?}"
+            );
+        }
+    }
 }
 
 #[test]
-fn the_other_merge_paths_stay_refused_for_a_called_session() {
-    let world = called();
+fn the_other_merge_paths_stay_refused() {
+    let world = World::default();
     for (command, rule) in [
         ("hub merge https://github.com/o/r/pull/5", "hub-merge"),
         (
@@ -1693,16 +1481,15 @@ fn the_other_merge_paths_stay_refused_for_a_called_session() {
 }
 
 #[test]
-fn a_merge_in_eval_code_follows_the_same_call() {
-    let world = called();
+fn a_merge_in_eval_code_is_refused() {
+    let world = World::default();
     let run = |text: &str| {
         check_code(text, CWD, &world, &Defs::empty(), &ann(), None)
             .unwrap_or_else(|e| panic!("{text}: the probe failed: {e:?}"))
             .map(|hit| hit.rule.as_str())
     };
-    assert_eq!(run("await $`gh pr merge 5 --repo o/r --squash`"), None);
     assert_eq!(
-        run("await $`gh pr merge 6 --repo o/r --squash`"),
+        run("await $`gh pr merge 5 --repo o/r --squash`"),
         Some("gh-pr-merge")
     );
 }
@@ -1865,7 +1652,6 @@ fn names_what_it_matched_once_unwrapped() {
             rule: Rule::GhPrMerge,
             matched: "gh pr merge 5".to_owned(),
             in_text: false,
-            detail: None,
         })
     );
 }
@@ -2577,7 +2363,6 @@ fn runs_stop_at_a_policy_s_verdict_so_the_runs_after_it_never_happen() {
                 rule: Rule::ProcessQueue,
                 matched: "bun test".to_owned(),
                 in_text: false,
-                detail: None,
             }),
             _ => None,
         }
@@ -2595,7 +2380,6 @@ fn runs_stop_at_a_policy_s_verdict_on_a_git_call() {
                 rule: Rule::ProcessQueue,
                 matched: "git stash".to_owned(),
                 in_text: false,
-                detail: None,
             }),
             _ => None,
         }

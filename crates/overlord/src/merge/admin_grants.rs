@@ -23,7 +23,7 @@ use serde_json::json;
 
 use crate::config::stored::ADMIN_MERGE;
 use crate::merge::ladder::{ADMIN_MERGE_LADDER, Stance, stance, yes_holds};
-use crate::merge::slots::holds_call;
+use crate::merge::slots::{SlotState, slot_of_pr};
 use crate::store::history::slug_of_pr;
 
 /// One live yes: the session it was given to may merge `pr` of `repo` (`0`: any pull request of `repo`) with `--admin`.
@@ -330,10 +330,10 @@ pub fn revoke(
     Ok(u32::try_from(ended.len()).unwrap_or(u32::MAX))
 }
 
-/// Record a merge the guard let through, as the session whose token proves it ran: refused unless that session holds
-/// the called slot of `pr` and its yes (or `off`) really allows it, so the verb forges nothing. An `ask-every-time` yes
-/// is spent on it, that session's own and only for that pull request; lasting yeses stay. The ticket says the
-/// code-owner review was skipped.
+/// Record a merge overlord's land made past a blocking base branch policy (`merge::land`) for `session`, the slot's
+/// holder: refused unless `session` holds the called slot of `pr` and its yes (or `off`) really allows it. An
+/// `ask-every-time` yes is spent on it, that session's own and only for that pull request; lasting yeses stay. The
+/// ticket says the code-owner review was skipped.
 pub fn record_merge(
     db: &Db,
     key: &str,
@@ -344,14 +344,16 @@ pub fn record_merge(
 ) -> Result<(), Error> {
     named_repo(repo)?;
     positive(pr)?;
-    if !holds_call(db, key, session, repo, pr, now)? {
+    let holds = slot_of_pr(db, key, repo, pr)?
+        .is_some_and(|s| s.session == session && s.state == SlotState::Called);
+    if !holds {
         return Err(Error::refused(format!(
             "{session} holds no called merge slot for {repo}#{pr}: no merge of it to record"
         )));
     }
     if !allowed(db, key, repo, pr, Some(session), now)? {
         return Err(Error::refused(format!(
-            "`gh pr merge --admin` is not allowed to {session} for {repo}#{pr} at `{ADMIN_MERGE}` `{}`: no merge of it to record",
+            "an admin merge is not allowed to {session} for {repo}#{pr} at `{ADMIN_MERGE}` `{}`: no merge of it to record",
             level(db, key)?
         )));
     }

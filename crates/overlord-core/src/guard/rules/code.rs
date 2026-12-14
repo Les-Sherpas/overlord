@@ -93,7 +93,6 @@ fn hit(rule: Rule, matched: String) -> Hit {
         rule,
         matched,
         in_text: false,
-        detail: None,
     }
 }
 
@@ -443,7 +442,6 @@ mod tests {
             rule: Rule::GhPrMerge,
             matched: text.to_owned(),
             in_text: false,
-            detail: None,
         }))
     }
 

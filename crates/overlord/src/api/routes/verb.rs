@@ -128,7 +128,7 @@ fn polled(argv: &[String]) -> bool {
         words.as_slice(),
         [
             "guard",
-            "facts" | "admin-merge" | "push-record" | "queue-state" | "queue-on"
+            "facts" | "push-record" | "queue-state" | "queue-on"
         ]
     )
 }

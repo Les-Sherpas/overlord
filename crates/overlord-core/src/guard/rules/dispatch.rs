@@ -129,7 +129,6 @@ fn run_command(cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
             if in_text.is_none() {
                 in_text = Some(Hit {
                     in_text: true,
-                    detail: None,
                     ..verdict
                 });
             }
@@ -244,7 +243,6 @@ fn unresolved(head: &str, rest: &[String], cmd: &Command, ctx: &Ctx<'_>) -> Chec
                 rule: verdict.rule,
                 matched: prefixed(&shown(head), rest).join(" "),
                 in_text: false,
-                detail: None,
             }));
         }
     }
@@ -438,7 +436,6 @@ fn expand_definition(
             rule: Rule::ParseLimit,
             matched: format!("`{head}`, a definition of the shell's rc: {why}"),
             in_text: false,
-            detail: None,
         })));
     }
     let fn_key = format!("fn:{head}");

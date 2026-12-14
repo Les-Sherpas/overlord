@@ -232,15 +232,12 @@ impl<'a> Guard<'a> {
             rule: Rule::UnparsedMerge,
             matched: line.trim().to_owned(),
             in_text: false,
-            detail: None,
         })
     }
 }
 
-/// Whether the refused command passes `--admin`, read as the rule reads it (`names_admin_words`: gh's own boolean).
-fn asks_admin(command: &str) -> bool {
-    overlord_core::guard::rules::gh::names_admin_words(command.split_whitespace())
-}
+/// Why no session merges a pull request (`gh pr merge`, `--admin` included, and the merge API), for every session.
+pub(crate) const MERGE_TOLD: &str = "No session merges a pull request: overlord lands it. A worker marks its merge slot ready (`merge_update` with `ready: true`) and ends its turn; once the orchestrator calls the slot, overlord lands it itself: it brings it up to date with its base, waits for its checks and merges it through the GitHub API. The orchestrator calls a ready slot with `merge_call` and never merges by hand.";
 
 /// What the session reads in place of the command's output (TS `reason`).
 pub fn reason(hit: &Hit, standing: Option<&Standing>) -> String {
@@ -289,15 +286,6 @@ pub fn reason(hit: &Hit, standing: Option<&Standing>) -> String {
             guard = "guard";
             "The guard could not read this command, so it did not run: it does not parse, or passes the parse limit. Fix its syntax, or split it into simpler commands: fewer nested substitutions, a long script in a file.".to_owned()
         }
-        Rule::GhPrMergeSubject => {
-            format!(
-                "A squash merge's subject is the line release-please turns into the changelog: run the merge command of your call notice as given, its `--subject` included. The subject is a Conventional Commit header, `<type>(<scope>): <description> (#<n>)`, type one of {}, `!` before the `:` for a breaking change.",
-                overlord_core::conventional::TYPES.join(", ")
-            )
-        }
-        Rule::GhPrMergeMassDeletion => hit.detail.clone().unwrap_or_else(|| {
-            "overlord refused this head: its tree deletes the repository, or most of it. Fix the head, push it, and run the merge command again.".to_owned()
-        }),
         _ => {
             if let Some(told) = verb_told {
                 told.to_owned()
@@ -305,13 +293,8 @@ pub fn reason(hit: &Hit, standing: Option<&Standing>) -> String {
                 guard = "overlord guard";
                 "Dispatching and staffing tickets is the main session's: message it (`write` to its `agent://<pid>`)."
                     .to_owned()
-            } else if asks_admin(&hit.matched) {
-                guard = "merge guard";
-                "`gh pr merge --admin` follows the user's `merge.admin` ladder (Settings → Merge): under `on` it is always refused, under an asking level only after the user's yes on that pull request, which the main session gives and you ask for with `merge admin request --repo <owner/name> --pr <n>`. It never replaces the called merge slot.".to_owned()
-            } else if standing.is_some_and(|s| s.main) {
-                "The main session never merges: a session merges its own pull request once the orchestrator calls its merge slot.".to_owned()
             } else {
-                "Merges need a called merge slot: run the merge procedure from your system prompt (`merge_order`, `merge_attach`, `merge_update` with `ready: true`, then wait for the call notice); once called, name the pull request by number and --repo.".to_owned()
+                MERGE_TOLD.to_owned()
             }
         }
     };

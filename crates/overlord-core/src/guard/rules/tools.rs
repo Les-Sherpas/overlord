@@ -108,7 +108,6 @@ pub fn tool_verdict(
                 rule: Rule::GitPushProtected,
                 matched: format!("github pr_push {branch}"),
                 in_text: false,
-                detail: None,
             }));
         }
         return Ok(None);
@@ -127,7 +126,6 @@ pub fn tool_verdict(
                 rule: Rule::SessionHostReach,
                 matched: format!("{tool} {named}"),
                 in_text: false,
-                detail: None,
             }));
         }
     }
@@ -217,7 +215,6 @@ mod tests {
                 rule: Rule::SessionHostReach,
                 matched: "read /home/ann/.local/state/overlord/api-token".to_owned(),
                 in_text: false,
-                detail: None,
             }))
         );
     }

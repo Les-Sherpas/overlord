@@ -246,28 +246,6 @@ impl<'a> HostProbe<'a> {
         super::facts::fetch(self.env, key, Some(row)).and_then(|facts| facts.row_owner)
     }
 
-    /// Whether overlordd says this session holds the called, unexpired slot of `repo#pr`: false when it does not,
-    /// when overlordd cannot be reached, and when this session has no workspace.
-    fn holds_call(&self, key: &str, repo: &str, pr: i64) -> bool {
-        let row = RowRef {
-            repo: Some(repo.to_owned()),
-            pr: Some(pr),
-            ..RowRef::default()
-        };
-        super::facts::fetch(self.env, key, Some(&row)).is_some_and(|facts| facts.called)
-    }
-
-    /// Whether `gh pr merge --admin` may run for `repo#pr`, as overlordd answers `guard facts` for that pull request:
-    /// false when overlordd cannot be reached, the same refusal the default level gives.
-    fn admin_merge(&self, key: &str, repo: &str, pr: Option<i64>) -> bool {
-        let row = RowRef {
-            repo: Some(repo.to_owned()),
-            pr,
-            ..RowRef::default()
-        };
-        super::facts::fetch(self.env, key, Some(&row)).is_some_and(|facts| facts.admin_merge)
-    }
-
     /// Whether a plain `git push` to `branch` of `repo` may run for this session, as overlordd answers `guard facts` for
     /// that branch: false when overlordd cannot be reached, the refusal the default level gives.
     fn protected_push(&self, key: &str, repo: &str, branch: &str) -> bool {
@@ -293,27 +271,6 @@ impl<'a> HostProbe<'a> {
                 repo.to_owned(),
                 "--branch".to_owned(),
                 branch.to_owned(),
-            ],
-            PROBE_TIMEOUT,
-        )
-        .ok()
-        .map(|(code, _)| code == 0)
-    }
-
-    /// Record a `--admin` merge this check let through, through overlordd (`overlord guard admin-merge`), which holds
-    /// the db and the caller's proven identity. A refusal leaves the merge allowed: it was authorised already.
-    fn record_admin_merge(&self, key: &str, repo: &str, pr: i64) -> Option<bool> {
-        crate::client::run_remote(
-            self.env,
-            &[
-                "guard".to_owned(),
-                "admin-merge".to_owned(),
-                "--project".to_owned(),
-                key.to_owned(),
-                "--repo".to_owned(),
-                repo.to_owned(),
-                "--pr".to_owned(),
-                pr.to_string(),
             ],
             PROBE_TIMEOUT,
         )
@@ -431,33 +388,6 @@ impl Probe for HostProbe<'_> {
         Ok(self.key.and_then(|key| self.row_owner(key, row)))
     }
 
-    fn holds_call(&self, repo: &str, pr: i64) -> Result<bool, ProbeError> {
-        Ok(self.key.is_some_and(|key| self.holds_call(key, repo, pr)))
-    }
-
-    fn admin_merge(&self, repo: &str, pr: Option<i64>) -> Result<bool, ProbeError> {
-        Ok(self.key.is_some_and(|key| self.admin_merge(key, repo, pr)))
-    }
-
-    fn merge_head_refusal(
-        &self,
-        repo: &str,
-        pr: i64,
-        head: Option<&str>,
-    ) -> Result<Option<String>, ProbeError> {
-        Ok(self
-            .key
-            .and_then(|key| super::facts::merge_head_refusal(self.env, key, repo, pr, head)))
-    }
-
-    fn record_admin_merge(&self, repo: &str, pr: i64) -> Result<(), ProbeError> {
-        if let Some(key) = self.key {
-            // The merge is allowed either way: a record overlordd could not write never refuses it.
-            self.record_admin_merge(key, repo, pr);
-        }
-        Ok(())
-    }
-
     fn protected_push(&self, repo: &str, branch: &str) -> Result<bool, ProbeError> {
         Ok(self
             .key
@@ -470,17 +400,6 @@ impl Probe for HostProbe<'_> {
             self.record_protected_push(key, repo, branch);
         }
         Ok(())
-    }
-
-    fn conventional_owners(&self) -> Result<Option<Vec<String>>, ProbeError> {
-        let Some(key) = self.key else {
-            return Ok(None);
-        };
-        super::facts::fetch(self.env, key, None)
-            .map(|facts| facts.conventional_owners)
-            .ok_or_else(|| {
-                ProbeError("overlordd's conventional commit owners could not be read".to_owned())
-            })
     }
 
     fn repo_root(&self, path: &str) -> Result<Option<String>, ProbeError> {

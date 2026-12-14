@@ -111,7 +111,9 @@ fn a_sessions_merge_is_refused_with_one_line_saying_what_to_do() {
         "{text}"
     );
     assert!(
-        text.ends_with("name the pull request by number and --repo."),
+        text.ends_with(
+            "The orchestrator calls a ready slot with `merge_call` and never merges by hand."
+        ),
         "{text}"
     );
     assert!(!text.to_lowercase().contains("strike"), "{text}");

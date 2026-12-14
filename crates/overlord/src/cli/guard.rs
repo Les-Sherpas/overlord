@@ -14,17 +14,14 @@ use overlord_core::Error;
 use overlord_core::cli::argv::Opt;
 use overlord_core::exec::Abort;
 use overlord_core::guard::RowRef;
-use overlord_core::json::js_trim;
 use overlord_core::state::StateDir;
 use serde_json::{Map, Value, json};
 
-use super::{Ctx, Handler, Keyed, LeafKind, Output, Registry};
+use super::{Ctx, Handler, LeafKind, Output, Registry};
 use crate::caller::{Principal, proven_spawned};
 use crate::guard::check::{check, launches, request_of};
-use crate::guard::facts::{MergeHead, facts_of};
+use crate::guard::facts::facts_of;
 use crate::guard::session::identity;
-use crate::merge::mass_deletion;
-use crate::merge::slots::slot_of_pr;
 use crate::processes::files::{self, port_of, processes_dir, valid_id};
 use crate::processes::host::leads_group;
 use crate::processes::queue::{FileQueue, Queue as _, RemoteQueue};
@@ -49,8 +46,8 @@ fn guard_check(ctx: &Ctx) -> Result<Output, Error> {
     check(&value, &ctx.env, ctx.exec.as_ref()).map(Output::Json)
 }
 
-/// `guard facts`, on overlordd: the main session, a merge slot's owner and whether the caller holds its call
-/// ([`crate::guard::facts`]).
+/// `guard facts`, on overlordd: the main session, a merge slot's owner and whether the caller may push to a protected
+/// branch ([`crate::guard::facts`]).
 fn guard_facts(ctx: &Ctx) -> Result<Output, Error> {
     let text = |name: &str| ctx.args.str(name).map(str::to_owned);
     let row = RowRef {
@@ -74,24 +71,6 @@ fn guard_facts(ctx: &Ctx) -> Result<Output, Error> {
     ))
 }
 
-/// `guard admin-merge`, on overlordd: a `gh pr merge --admin` the guard let through, recorded on its ticket and the
-/// ladder's log with the caller it proved ([`crate::merge::admin_grants::record_merge`]). A host with no workspace or
-/// no proof records nothing and answers false: the merge was authorised already, so a record is no gate.
-fn guard_admin_merge(ctx: &Ctx) -> Result<Output, Error> {
-    let Some(session) = proven_spawned(&ctx.caller()) else {
-        return Ok(Output::Json(json!({ "recorded": false })));
-    };
-    let (Some(repo), Some(pr)) = (ctx.args.str("repo"), ctx.args.int("pr")) else {
-        return Err(Error::refused(
-            "guard admin-merge: --repo <owner/name> and --pr <n> name the merge",
-        ));
-    };
-    let db = ctx.db()?;
-    let key = ctx.key()?;
-    crate::merge::admin_grants::record_merge(db, key, &session, repo, pr, ctx.now)?;
-    Ok(Output::Json(json!({ "recorded": true })))
-}
-
 /// `guard push-record`, on overlordd: a push to a protected branch the guard let through, recorded on its ticket and the
 /// ladder's log with the caller it proved ([`crate::merge::push_grants::record_push`]), spending an `ask-every-time`
 /// yes. No workspace or no proof records nothing and answers false: the push was authorised already.
@@ -108,53 +87,6 @@ fn guard_push_record(ctx: &Ctx) -> Result<Output, Error> {
     let key = ctx.key()?;
     crate::merge::push_grants::record_push(db, key, &session, repo, branch, ctx.now)?;
     Ok(Output::Json(json!({ "recorded": true })))
-}
-
-/// `guard merge-head`, on overlordd: why the caller's called merge of `--repo`/`--pr` on `--head` (default: the pull
-/// request's head now) would land a mass deletion ([`crate::merge::mass_deletion::gate`]). The answer is a
-/// [`MergeHead`]: a refusal when the caller holds no live slot of that pull request or its head's tree deletes the
-/// repository, `null` when it may merge. A tree GitHub does not give is a refusal too.
-async fn guard_merge_head(mut ctx: Ctx) -> Result<Output, Error> {
-    let k = Keyed::of(&mut ctx)?;
-    let repo = js_trim(ctx.required("repo")?).to_owned();
-    let pr = ctx
-        .args
-        .int("pr")
-        .ok_or_else(|| Error::refused("guard merge-head: --pr <n> names the pull request"))?;
-    let head = ctx
-        .args
-        .str("head")
-        .map(|h| js_trim(h).to_ascii_lowercase());
-    if let Some(head) = head.as_deref().filter(|h| !crate::sha::is_sha_abbrev(h)) {
-        return Err(Error::refused(format!(
-            "guard merge-head: --head {head:?} is no commit sha: give 7 to 40 hex digits, as --match-head-commit pins"
-        )));
-    }
-    let session = proven_spawned(&k.caller);
-    let slot = slot_of_pr(&k.db(), &k.key, &repo, pr)?;
-    let refusal = match slot {
-        Some(slot) if session.as_deref() == Some(slot.session.as_str()) => {
-            match mass_deletion::gate(
-                &k.db,
-                &ctx.exec,
-                &k.key,
-                &slot,
-                head.as_deref(),
-                "cannot merge",
-            )
-            .await
-            {
-                Ok(refusal) => refusal,
-                Err(e) => Some(e.message().to_owned()),
-            }
-        }
-        _ => Some(format!(
-            "no live merge slot of yours holds {repo}#{pr}: a merge runs under the slot its session holds called"
-        )),
-    };
-    Ok(Output::Json(
-        serde_json::to_value(MergeHead { refusal }).map_err(|e| Error::internal(e.to_string()))?,
-    ))
 }
 
 fn guard_launches(ctx: &Ctx) -> Result<Output, Error> {
@@ -508,7 +440,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.add_hidden(
         "guard facts",
         LeafKind::Keyed,
-        "what the merge guard asks of overlordd: the main session, a merge slot's owner and whether the caller holds its call (stdout: the facts)",
+        "what the merge guard asks of overlordd: the main session, a merge slot's owner and whether the caller may push to a protected branch (stdout: the facts)",
         vec![
             Opt::int("slot"),
             Opt::string("slug"),
@@ -528,27 +460,6 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
             Opt::string("branch").required(),
         ],
         Handler::sync(|ctx| guard_push_record(&ctx)),
-    )?;
-    registry.add_hidden(
-        "guard merge-head",
-        LeafKind::Keyed,
-        "on overlordd: why the caller's called merge of a pull request's head would land a mass deletion (stdout: {refusal})",
-        vec![
-            Opt::string("repo").required(),
-            Opt::int("pr").required(),
-            Opt::string("head"),
-        ],
-        Handler::async_fn(guard_merge_head),
-    )?;
-    registry.add_hidden(
-        "guard admin-merge",
-        LeafKind::Keyed,
-        "on overlordd: a `--admin` merge the guard let through, recorded on its ticket and the ladder's log (stdout: {recorded})",
-        vec![
-            Opt::string("repo").required(),
-            Opt::int("pr").required(),
-        ],
-        Handler::sync(|ctx| guard_admin_merge(&ctx)),
     )?;
     registry.add_hidden(
         "guard check",

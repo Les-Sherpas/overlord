@@ -151,7 +151,6 @@ pub fn launches(
                 rule: LAUNCH_RULE,
                 matched,
                 in_text: false,
-                detail: None,
             })
         }
         _ => None,

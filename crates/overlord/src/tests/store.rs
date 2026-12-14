@@ -249,7 +249,7 @@ fn standing(db: &Db, name: &str, now: f64) {
 }
 
 #[test]
-fn renaming_the_main_session_keeps_the_call_of_a_called_slot_for_the_new_name() {
+fn renaming_the_main_session_keeps_a_called_slot_called_for_the_new_name() {
     let db = base_db();
     subject(&db, "t1", Some("Lead"), T0, None);
     db.conn()
@@ -271,8 +271,7 @@ fn renaming_the_main_session_keeps_the_call_of_a_called_slot_for_the_new_name() 
         (slot.session.as_str(), slot.state.as_str()),
         ("Bob", "called")
     );
-    assert!(crate::merge::slots::holds_call(&db, KEY, "Bob", "acme/app", 10, now).unwrap());
-    assert!(!crate::merge::slots::holds_call(&db, KEY, "Lead", "acme/app", 10, now).unwrap());
+    assert!(slot.called_at(now));
 }
 
 #[test]

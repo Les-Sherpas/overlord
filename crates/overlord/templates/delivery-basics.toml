@@ -1,7 +1,7 @@
 [header]
 text = '''
 What every pull request is held to: its gate, its title and how its history counts. The {{ t_session }} that opens one
-follows these rules; one that reviews, calls or merges it holds the pull request to them.
+follows these rules; one that reviews or calls it holds the pull request to them, and overlord's land checks them again.
 '''
 
 [[rule]]
@@ -9,12 +9,12 @@ id = "gate"
 text = '''
 Your gate is local, through `run_process` (never `bash`), green on the head you push: what the repository's CI runs, or
 with no CI its format, lint, typecheck and tests (on the overlord repository `just check`, `just test`, `just web-gate`).
-Run it before marking your slot ready and again after the call's rebase. A merge never waits on CI, but `ready` does:
-`merge_update` with `ready` is refused while a check on the attached head is red or running (the refusal names each check
-and its link), and a ready slot whose head turns red goes back to `preparing`. Fix, push, `merge_update` the `head`, mark
-ready once every check is green. `ci_override` (a reason) with `ready` is for a real exception only (a CI outage, a
-check the pull request cannot affect): accepted once every check finished, it covers the checks red then and no other,
-and is logged and told to {{ MAIN }} and the {{ t_orchestrator }}.
+Run it before marking your slot ready, and again on every head you push to fix what the land sends back. `ready` waits on
+CI, and so does the land on the head it merges: `merge_update` with `ready` is refused while a check on the attached head
+is red or running (the refusal names each check and its link), and a ready slot whose head turns red goes back to
+`preparing`. Fix, push, `merge_update` the `head`, mark ready once every check is green. `ci_override` (a reason) with
+`ready` is for a real exception only (a CI outage, a check the pull request cannot affect): accepted once every check
+finished, it covers the checks red then and no other, and is logged and told to {{ MAIN }} and the {{ t_orchestrator }}.
 '''
 
 [[rule]]
@@ -30,7 +30,7 @@ call and the guard refuse any other.
 - A breaking change: `!` before the `:` and a body line `BREAKING CHANGE: <what changed, what to do instead>`.
 - A migration, or a merge, review or brief flow change the title does not name: a body line `Changelog: <type>(<scope>):
   <description>`, its own changelog entry.
-The call notice's merge command carries the subject and these lines; run it as given.
+Overlord's land squashes with the title (and `(#n)`) as the subject and these `Changelog:` lines as the body.
 '''
 
 [[rule]]
@@ -43,8 +43,8 @@ here. Only the code that lands and its gate on the head you merge count; a pull 
 - A stack whose lower layers do not build alone is fine. If keeping layers separate costs time, collapse it into one pull
   request and say which layers it holds.
 - Forbidden: `git rebase -i`, `--autosquash`, `--exec`, `--update-refs`, `git commit --fixup`/`--squash`, `git
-  filter-branch`, `git filter-repo`, `gh stack rebase`, `gh stack modify`. Allowed: the call's plain `git rebase
-  origin/<base>` and `git commit --amend` of an unpushed commit.
+  filter-branch`, `git filter-repo`, `gh stack rebase`, `gh stack modify`. Allowed: a plain `git rebase origin/<base>` to
+  resolve a conflict the land sent back, and `git commit --amend` of an unpushed commit.
 - Past a few minutes spent keeping history clean, stop and do the above, and report it as a defect.
 Quality still means: correct, tested, reviewed, gate green on what merges.
 '''

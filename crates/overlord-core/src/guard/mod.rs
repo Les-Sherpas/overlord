@@ -1,5 +1,5 @@
 //! The merge guard's checker: whether a command line, or code an eval cell runs, would merge a
-//! pull request without a call, push to a protected branch, or (for anyone but the main session) touch another
+//! pull request (only overlordd's land does), push to a protected branch, or (for anyone but the main session) touch another
 //! session's merge slot. Pure: every fact
 //! about the host — the checkout's branch, git and gh aliases, the shell's rc definitions, a script's text — comes
 //! through `Probe`.
@@ -41,15 +41,12 @@ use self::shell::{ParseLimits, Script, Segment, parse};
 /// main one; `SessionHostReach` is a session other than the main one naming the session host's socket or overlordd's
 /// API token, or calling overlordd's API with a bearer token; `KillPattern` a kill by name or pattern;
 /// `ParseLimit` a command the parser could not read: past its bounds, or not parsing at all; `UnparsedMerge` the session's fallback when this checker fails: a raw-text match of the plainest merge
-/// forms; `OverlordTool` an `overlord` verb the session has as one of its MCP tools; `GhPrMergeSubject` a called
-/// session's squash merge whose `--subject` is missing or no Conventional Commit header; `GhPrMergeMassDeletion` a called
-/// session's merge of a head overlordd refuses because its tree deletes the repository, or most of it. `ProcessQueue` is
-/// no refusal: it is the queue's reading of a command that starts a build (`builds::launches`).
+/// forms; `OverlordTool` an `overlord` verb the session has as one of its MCP tools; `GhPrMerge` any `gh pr merge`,
+/// `--admin` included, from any session: only overlordd's land merges a pull request. `ProcessQueue` is no refusal:
+/// it is the queue's reading of a command that starts a build (`builds::launches`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
     GhPrMerge,
-    GhPrMergeSubject,
-    GhPrMergeMassDeletion,
     GhApiMerge,
     GhApiRef,
     GhApiGraphql,
@@ -75,8 +72,6 @@ impl Rule {
     pub const fn as_str(self) -> &'static str {
         match self {
             Rule::GhPrMerge => "gh-pr-merge",
-            Rule::GhPrMergeSubject => "gh-pr-merge-subject",
-            Rule::GhPrMergeMassDeletion => "gh-pr-merge-mass-deletion",
             Rule::GhApiMerge => "gh-api-merge",
             Rule::GhApiRef => "gh-api-ref",
             Rule::GhApiGraphql => "gh-api-graphql",
@@ -101,15 +96,12 @@ impl Rule {
 
 /// A refusal (TS `Verdict`): the rule's id, and the command as the rule saw it once unwrapped and expanded.
 /// `in_text`: it was found in a command substitution inside a double-quoted text argument (`--note "… $(cmd) …"`):
-/// bash runs it, so it is refused, but it reads as text the session quoted, never a command it meant. `detail`: what
-/// the probe said of this one command, for a rule whose refusal names facts only overlordd knows (the counts of a
-/// mass deletion); `None` for every other.
+/// bash runs it, so it is refused, but it reads as text the session quoted, never a command it meant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub rule: Rule,
     pub matched: String,
     pub in_text: bool,
-    pub detail: Option<String>,
 }
 
 /// A probe read that failed: the checker cannot decide, and its caller falls back (TS: the probe threw).
@@ -168,39 +160,21 @@ pub trait Probe {
     /// The session that owns a merge slot (by slot number, slug, id, or repo and PR): the slot's own session for a
     /// slot number or a repo and PR, the work ticket's session for a slug or an id; `None` when it is not known.
     fn owner(&self, row: &RowRef) -> Result<Option<String>, ProbeError>;
-    /// Whether the calling session's merge slot for pull request `pr` of `repo` (`owner/name`) is called and its call
-    /// has not expired: the one thing that opens `gh pr merge` to it. Another session's slot, another pull request's,
-    /// a slot not called yet or whose call expired answer false.
-    fn holds_call(&self, repo: &str, pr: i64) -> Result<bool, ProbeError>;
-    /// The GitHub owners whose pull requests land as a squash under a Conventional Commit subject
-    /// (`merge.conventional-owners`): `Some` of none when the setting is stored empty, `None` while it is unset.
-    fn conventional_owners(&self) -> Result<Option<Vec<String>>, ProbeError>;
     /// The work tree `path` is in, from the nearest existing directory: git's toplevel, `None` when git says it is
     /// not a repository. Any other failure is an `Err`, which the main session policy reads as a checkout.
     fn repo_root(&self, path: &str) -> Result<Option<String>, ProbeError>;
     /// overlord's state directory as the session's environment names it (`OVERLORD_STATE_DIR`, else
     /// `~/.local/state/overlord`).
     fn state_dir(&self) -> Result<String, ProbeError>;
-    /// Whether `gh pr merge --admin` may run for pull request `pr` of `repo` (`owner/name`): the workspace's
-    /// `merge.admin` level, and the authorisation an ask stored for that pull request or its repository, read at
-    /// each check so a grant or a revocation takes effect without a restart. `None` (the default: `on`) refuses it.
-    fn admin_merge(&self, _repo: &str, _pr: Option<i64>) -> Result<bool, ProbeError> {
-        Ok(false)
-    }
-    /// Record a `gh pr merge --admin` this check let through, before it runs: the session, repository, pull request and
-    /// time go on the ticket's history and the ladder's event log. A check that cannot record refuses nothing (the merge
-    /// was authorised); the default records nowhere, as a host with no workspace does.
-    fn record_admin_merge(&self, _repo: &str, _pr: i64) -> Result<(), ProbeError> {
-        Ok(())
-    }
     /// Whether a plain `git push` to `branch` (its short name) of `repo` (`owner/name`) may run: the workspace's
     /// `guard.push` level, and the authorisation an ask stored for that branch and the calling session, read at each
     /// check. The default (`on`) refuses it.
     fn protected_push(&self, _repo: &str, _branch: &str) -> Result<bool, ProbeError> {
         Ok(false)
     }
-    /// Record a push to a protected branch this check let through, before it runs, as
-    /// [`Probe::record_admin_merge`] does for a merge: it spends an `ask-every-time` yes and lands on the ticket.
+    /// Record a push to a protected branch this check let through, before it runs: the session, repository, branch
+    /// and time go on the ticket's history and the ladder's event log, and it spends an `ask-every-time` yes. A check
+    /// that cannot record refuses nothing (the push was authorised); the default records nowhere.
     fn record_protected_push(&self, _repo: &str, _branch: &str) -> Result<(), ProbeError> {
         Ok(())
     }
@@ -218,18 +192,6 @@ pub trait Probe {
     fn overlord_tool(&self, standing: Option<&Standing>, words: &[String]) -> Option<String> {
         let _ = (standing, words);
         None
-    }
-    /// Why overlordd refuses the called merge of pull request `pr` of `repo` on `head` (its `--match-head-commit`;
-    /// `None`: the pull request's head on GitHub now): the head's tree deletes the repository, or most of it, and the
-    /// main session did not allow it. `None` when it may merge. A probe that cannot ask refuses with its reason. The
-    /// default: none, as a host with no workspace has no call to merge under.
-    fn merge_head_refusal(
-        &self,
-        _repo: &str,
-        _pr: i64,
-        _head: Option<&str>,
-    ) -> Result<Option<String>, ProbeError> {
-        Ok(None)
     }
 }
 
@@ -455,27 +417,11 @@ pub fn check_code(
     bounded(code, check)
 }
 
-/// Record what a command line that passed will run under the user's ladders: its `--admin` merges, then its pushes to a
-/// protected branch. A line a later segment refuses, or a scratch evaluation, never gets here: nothing ran, so nothing
-/// is recorded and no yes is spent.
+/// Record what a command line that passed will run under the user's push ladder: its pushes to a protected branch. A
+/// line a later segment refuses, or a scratch evaluation, never gets here: nothing ran, so nothing is recorded and no
+/// yes is spent.
 fn record_spent(ctx: &Ctx<'_>) -> Result<(), Stop> {
-    record_admin_merges(ctx)?;
     record_protected_pushes(ctx)
-}
-
-/// Record the `--admin` merges, each pull request once, in the order the line reaches them.
-fn record_admin_merges(ctx: &Ctx<'_>) -> Result<(), Stop> {
-    let mut seen: Vec<(String, i64)> = Vec::new();
-    for (repo, pr) in ctx.admin_merges.borrow().iter() {
-        if !seen
-            .iter()
-            .any(|(r, p)| r.eq_ignore_ascii_case(repo) && p == pr)
-        {
-            ctx.probe.record_admin_merge(repo, *pr)?;
-            seen.push((repo.clone(), *pr));
-        }
-    }
-    Ok(())
 }
 
 /// Record the pushes to a protected branch, each branch of each repository once, in the order the line reaches them.
@@ -514,7 +460,6 @@ fn bounded(text: &str, check: Check) -> Result<Option<Hit>, ProbeError> {
         rule: Rule::ParseLimit,
         matched: format!("{error}: {shown}"),
         in_text: false,
-        detail: None,
     }))
 }
 
@@ -528,7 +473,6 @@ fn root_ctx<'a>(
 ) -> Result<Ctx<'a>, ProbeError> {
     let positional = Rc::clone(&defs.borrow().positional);
     Ok(Ctx {
-        admin_merges: Rc::new(RefCell::new(Vec::new())),
         protected_pushes: Rc::new(RefCell::new(Vec::new())),
         aliases_written: Rc::new(RefCell::new(BTreeMap::new())),
         branches: Rc::new(RefCell::new(BTreeMap::new())),

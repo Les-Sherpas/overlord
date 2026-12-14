@@ -1535,7 +1535,7 @@ fn a_verdict_on_another_head_than_the_attached_one_is_told_to_nobody() {
 }
 
 #[test]
-fn a_session_host_that_refuses_notices_never_undoes_a_merge_verb_but_a_call_says_it_was_not_told() {
+fn a_session_host_that_refuses_notices_never_undoes_a_merge_verb_and_a_call_tells_nobody() {
     let s = Suite::new();
     s.pr(REPO, 10, "OPEN", "main", SHA);
     s.rpc.lock().unwrap().prompt_error = Some("the host is down".to_owned());
@@ -1546,11 +1546,7 @@ fn a_session_host_that_refuses_notices_never_undoes_a_merge_verb_but_a_call_says
     assert_eq!(s.update(1, &["--ready"]).code, 0);
     assert_eq!(s.approve(MAIN, SHA).code, 0);
     let called = s.call(1);
-    assert_eq!(called.code, 1, "{}", called.err);
-    assert_eq!(
-        called.error(),
-        "slot #1 is called, but its session was not told: the host is down. Tell it yourself."
-    );
+    assert_eq!(called.code, 0, "{}", called.err);
     assert_eq!(s.states(), [(1, "called".to_owned())]);
     let extended = s.merge(Some(ORCH), "extend", &["--slot", "1"]);
     assert_eq!(extended.code, 0, "{}", extended.err);

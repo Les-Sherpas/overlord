@@ -1,6 +1,7 @@
-// overlord-merge-guard: no workspace session merges a pull request or pushes to a protected branch by itself. A merge
-// needs a called merge slot: a session orders one, the orchestrator alone calls it, and `gh pr merge <number>
-// --repo <owner/name>` then passes for that pull request and that session only. The main session never merges. A
+// overlord-merge-guard: no workspace session merges a pull request, or pushes to a protected branch by itself. A
+// worker marks its merge slot ready (`merge_update` with `ready: true`), the orchestrator
+// calls it (`merge_call`), and overlord lands it itself (brings it up to date with its base, waits for its checks,
+// merges through the GitHub API). `gh pr merge` (`--admin` included) and the merge API are refused to every session. A
 // plain `git push` to a protected branch follows the user's `guard.push` ladder (refused by default; under the asking
 // levels it passes after a yes the main session gave for that repository, branch and session); a force push and a
 // deletion are always refused. This file holds no rule: every verdict is `overlord guard check`'s.
@@ -8,8 +9,8 @@
 // In a session overlord started (`OVERLORD_SESSION`/`OVERLORD_PROFILE`/`OVERLORD_MAIN` from overlordd's session env), every `bash` command, `eval`
 // cell and other tool call is checked before it runs by `overlord guard check` (`crates/overlord/src/guard/`). These
 // are refused before they run, with a one-line reason saying what to do instead:
-//   - a merge without a call, or a push to main/master/the default branch the ladder does not allow (`gh`, `git`,
-//     `github` `pr_push`, HTTP);
+//   - any merge, or a push to main/master/the default branch the ladder does not allow (`gh`, `git`, `github`
+//     `pr_push`, HTTP);
 //   - a non-main session's `overlord merge order|attach|update|cancel` of another session's slot, or a main-only setting
 //     (`merge.*`, `upgrade.*`, `roles.*`);
 //   - setting one of the session's identity variables, starting a session harness (`omp`, `claude`, `codex`, `pi`)
@@ -22,7 +23,6 @@
 // overlordd — registers nothing.
 //
 // What it cannot see, so the GitHub side (branch protection, the merge identity of each lane) is the real wall:
-//   - a rebase before a call: that is a rule of the merge procedure, not a wall;
 //   - a merge or push a program builds at runtime inside its own HTTP or git call: a compiled binary, code it
 //     downloads, a URL or argv assembled from computed pieces;
 //   - a file written by one call and run by a later one through a path it cannot resolve (`$(mktemp)`, a variable
@@ -36,7 +36,7 @@
 // Each tool call is one `overlord guard check` (stdin `{tool, input, cwd, state}`, stdout `{block, reason,
 // notify, state}`): the reply's `state` (the shell's definitions, the resolved role, the rc snapshot) goes back with
 // the next call, so one session's definitions carry from one call to the next. When the binary itself cannot answer,
-// it cannot read a call either, so every plain merge form (any `gh pr merge`, a called one included) is refused here.
+// every plain merge form (any `gh pr merge`, the merge API, a `git push` naming main or master) is refused here.
 import process from "node:process";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { identity, type JsonVerb, overlordJson } from "./lib/overlord.ts";
@@ -61,13 +61,12 @@ function plainMerge(tool: string, input: unknown): boolean {
   return typeof text === "string" && text.split("\n").some((l) => PLAIN_MERGE.test(l));
 }
 
-/** The refusal the fallback gives, worded as the binary's (`guard/session.rs` `reason`); the line is not quoted. */
-function fallbackReason(main: boolean): string {
-  const own = main
-    ? "The main session never merges: a session merges its own pull request once the orchestrator calls its merge slot."
-    : "Overlord's merge guard could not check this command, so no merge passes; run the merge procedure from your system prompt (`merge_order`, `merge_attach`, `merge_update` with `ready: true`, then wait for the call notice) and retry once the guard answers.";
-  return ["merge guard: refused before it ran (rule `unparsed-merge`)", own].join("\n");
-}
+/** The refusal the fallback gives every session, worded as the binary's (`guard/session.rs` `MERGE_TOLD`); the line
+ * is not quoted. */
+const FALLBACK_REASON = [
+  "merge guard: refused before it ran (rule `unparsed-merge`)",
+  "No session merges a pull request: overlord lands it. A worker marks its merge slot ready (`merge_update` with `ready: true`) and ends its turn; once the orchestrator calls the slot, overlord lands it itself: it brings it up to date with its base, waits for its checks and merges it through the GitHub API. The orchestrator calls a ready slot with `merge_call` and never merges by hand.",
+].join("\n");
 
 /** `json` runs `overlord guard check`: the `overlord` binary unless a test hands in its own. */
 export default function (pi: ExtensionAPI, json: JsonVerb = overlordJson): void {
@@ -109,7 +108,7 @@ export default function (pi: ExtensionAPI, json: JsonVerb = overlordJson): void 
       }
       failing = msg;
       return plainMerge(event.toolName, event.input)
-        ? { block: true, reason: fallbackReason(id.main) }
+        ? { block: true, reason: FALLBACK_REASON }
         : undefined;
     }
     state = reply["state"] ?? null;

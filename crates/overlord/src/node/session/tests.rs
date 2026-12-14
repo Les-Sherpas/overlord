@@ -285,7 +285,7 @@ async fn a_spawned_session_runs_with_its_layer_and_the_central_s_url_so_its_mcp_
         assert!(env.get(var).is_some_and(|v| !v.is_empty()), "{var} unbound");
     }
 
-    // The session's merge guard asks the central with the session's token, and refuses an uncalled merge.
+    // The session's merge guard asks the central with the session's token, and refuses a merge.
     let asked = Arc::new(Mutex::new(Vec::new()));
     let route = {
         let asked = Arc::clone(&asked);
@@ -299,7 +299,7 @@ async fn a_spawned_session_runs_with_its_layer_and_the_central_s_url_so_its_mcp_
                     .to_owned(),
                 body["argv"].clone(),
             ));
-            let facts = json!({"main": "Lead", "row_owner": null, "called": false});
+            let facts = json!({"main": "Lead", "row_owner": null});
             let ran = json!({"code": 0, "stdout": facts.to_string(), "stderr": ""});
             overlord_testkit::json_reply(200, &[], ran.to_string().into_bytes())
         })

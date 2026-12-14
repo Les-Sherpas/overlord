@@ -1,6 +1,7 @@
-//! Merging: the merge slots a session orders early and an orchestrator calls (`slots`), the attach of a slot's pull
+//! Merging: the merge slots a session orders early and an orchestrator calls (`slots`), the land that merges a called
+//! slot through the GitHub API, no session ever merging (`land`), the attach of a slot's pull
 //! request, named by its session or found on its branch (`attach`), the one GitHub read per repository a round makes
-//! (`gh_batch`), the daemon pass that settles them (`pass`) and pins
+//! (`gh_batch`), the daemon pass that settles and lands them (`pass`) and pins
 //! a merged PR's reports (`report_pins`), the notices that tell the orchestrator a slot is callable and chase one left
 //! uncalled (`callable`) or that a check failed (`ci_red`), the check that holds back a slot whose migration steps
 //! collide with its base's (`migration_steps`), what a slot lands by (`policy`: `merge.auto-merge`, the `gh` account per
@@ -18,6 +19,7 @@ pub mod followup;
 pub mod gh;
 pub mod gh_batch;
 pub mod ladder;
+pub mod land;
 pub mod link_notice;
 pub mod mass_deletion;
 pub mod migration_steps;

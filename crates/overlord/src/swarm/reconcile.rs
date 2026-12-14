@@ -283,9 +283,8 @@ struct Row {
     wait_since: Option<f64>,
     /// The oldest open ticket of its agent: the one it runs.
     head: bool,
-    /// Its merge slot is ready: its review and its call are others' work, and a slot that stops moving is the supervisor's
-    /// stuck rule's (`supervisor::tickets`), so an idle session here is no stall. A called slot is not: its session must
-    /// rebase and merge before the call runs out.
+    /// Its merge slot is ready or called: its review, its call and its land are others' work, and a slot that stops
+    /// moving is the supervisor's stuck rule's (`supervisor::tickets`), so an idle session here is no stall.
     in_merge: bool,
 }
 
@@ -304,7 +303,7 @@ fn tickets_of(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
              WHERE o.workspace=s.workspace AND o.session=s.session AND o.closed_ts IS NULL
                AND (o.created_ts < s.created_ts OR (o.created_ts = s.created_ts AND o.slug < s.slug))),
            EXISTS (SELECT 1 FROM merge_slot m WHERE m.workspace=s.workspace AND m.slug=s.slug
-                   AND m.state = 'ready')
+                   AND m.state IN ('ready','called'))
          FROM subjects s
         WHERE s.workspace=? AND ((s.closed_ts IS NULL AND s.session IS NOT NULL) OR {})
         ORDER BY s.slug",

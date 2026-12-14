@@ -394,8 +394,8 @@ describe("the settings page", () => {
       rows: [
         row({
           id: "merge.admin",
-          label: "`gh pr merge --admin` (skips code-owner review)",
-          note: "Off: any pull request merges with `--admin`.",
+          label: "Land past the base branch policy (`merge.admin`)",
+          note: "No session merges: `gh pr merge` is refused to all.",
         }),
       ],
     };
@@ -404,8 +404,8 @@ describe("the settings page", () => {
     const item = (await screen.findByRole("switch")).closest("[data-setting]") as HTMLElement;
     expect(item.textContent).not.toContain("`");
     expect([...item.querySelectorAll("code")].map((c) => c.textContent)).toEqual([
-      "gh pr merge --admin",
-      "--admin",
+      "merge.admin",
+      "gh pr merge",
     ]);
   });
 

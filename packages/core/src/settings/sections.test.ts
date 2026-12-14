@@ -192,9 +192,9 @@ describe("the merge section", () => {
     row({
       control: { k: "number", min: 5 },
       id: "merge.ticket-ttl-minutes",
-      label: "Minutes a merge call lasts",
+      label: "Minutes a land may go without progress",
       section: "Merge",
-      value: "45",
+      value: "20",
     }),
     row({
       control: {
@@ -205,7 +205,7 @@ describe("the merge section", () => {
         ],
       },
       id: "merge.admin",
-      label: "`gh pr merge --admin` (skips code-owner review)",
+      label: "Land past the base branch policy (skips code-owner review)",
       section: "Merge",
       value: "on",
     }),

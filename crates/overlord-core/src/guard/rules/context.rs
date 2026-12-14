@@ -132,11 +132,9 @@ pub struct Ctx<'a> {
     /// The git and gh aliases this command line wrote before the call that reads them, by `git:<name>` and
     /// `gh:<name>`: the host's own config does not hold them yet.
     pub aliases_written: Rc<RefCell<BTreeMap<String, String>>>,
-    /// The `gh pr merge --admin` runs (`repo`, pull request) this command line would make, in the order it makes them:
+    /// The pushes to a protected branch (`repo`, branch) this command line would make, in the order it makes them:
     /// recorded once the whole line passes, never before a later segment could still refuse it. A child process shares
     /// the line's queue; a scratch evaluation (an alias being defined) owns one nobody reads.
-    pub admin_merges: Rc<RefCell<Vec<(String, i64)>>>,
-    /// The pushes to a protected branch (`repo`, branch) this command line would make, queued as `admin_merges` is.
     pub protected_pushes: Rc<RefCell<Vec<(String, String)>>>,
     /// What `$0` is: `bash` at top level, a shell's script path or the name `bash -c TEXT NAME` gives.
     pub zero: Rc<str>,
@@ -327,7 +325,6 @@ pub fn hit(rule: Rule, words: &[String]) -> Hit {
         rule,
         matched: words.join(" "),
         in_text: false,
-        detail: None,
     }
 }
 
@@ -410,12 +407,6 @@ pub(crate) mod testing {
         fn owner(&self, _row: &RowRef) -> Result<Option<String>, ProbeError> {
             Ok(None)
         }
-        fn holds_call(&self, _repo: &str, _pr: i64) -> Result<bool, ProbeError> {
-            Ok(false)
-        }
-        fn conventional_owners(&self) -> Result<Option<Vec<String>>, ProbeError> {
-            Ok(Some(Vec::new()))
-        }
         fn repo_root(&self, _path: &str) -> Result<Option<String>, ProbeError> {
             Ok(None)
         }
@@ -450,7 +441,6 @@ pub(crate) mod testing {
             positional,
             branches: Rc::new(RefCell::new(BTreeMap::new())),
             aliases_written: Rc::new(RefCell::new(BTreeMap::new())),
-            admin_merges: Rc::new(RefCell::new(Vec::new())),
             protected_pushes: Rc::new(RefCell::new(Vec::new())),
             zero: Rc::from("bash"),
             depth: 0,

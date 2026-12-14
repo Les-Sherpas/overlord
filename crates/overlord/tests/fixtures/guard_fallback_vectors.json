@@ -1,10 +1,7 @@
 {
-  "source": "The `unparsed-merge` fallback (`Guard::fallback`, `reason`, in crates/overlord/src/guard/session.rs); crates/overlord/tests/it/guard_session.rs reads this file.",
+  "source": "The `unparsed-merge` fallback (`Guard::fallback`, `reason`, in crates/overlord/src/guard/session.rs); crates/overlord/src/tests/guard_session.rs and extension/overlord-merge-guard.test.ts read this file.",
   "heading": "merge guard: refused before it ran (rule `unparsed-merge`)",
-  "own": {
-    "session": "Merges need a called merge slot: run the merge procedure from your system prompt (`merge_order`, `merge_attach`, `merge_update` with `ready: true`, then wait for the call notice); once called, name the pull request by number and --repo.",
-    "main": "The main session never merges: a session merges its own pull request once the orchestrator calls its merge slot."
-  },
+  "own": "No session merges a pull request: overlord lands it. A worker marks its merge slot ready (`merge_update` with `ready: true`) and ends its turn; once the orchestrator calls the slot, overlord lands it itself: it brings it up to date with its base, waits for its checks and merges it through the GitHub API. The orchestrator calls a ready slot with `merge_call` and never merges by hand.",
   "cases": [
     { "tool": "bash", "input": { "command": "gh pr merge 5" }, "matched": "gh pr merge 5" },
     {
