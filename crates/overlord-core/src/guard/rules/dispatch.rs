@@ -227,6 +227,9 @@ fn run_outer(cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
     if assigned.iter().any(|(name, _)| injects_git_config(name)) {
         return Ok(Some(hit(Rule::GitConfigInjected, &words)));
     }
+    if let Some(refused) = assigns_vault_session(&assigned) {
+        return Ok(Some(refused));
+    }
     if start == words.len() {
         ctx.defs.borrow_mut().vars.extend(assigned);
         return Ok(None);
@@ -327,10 +330,11 @@ fn builtin(
             Ok(None)
         }
         "export" | "declare" | "typeset" | "local" | "readonly" => {
-            Ok(declare_builtin(rest, words, ctx))
+            Ok(declare_builtin(rest, words, ctx).or_else(|| sets_vault_session(name, rest)))
         }
         // A variable read from found PIDs, or looping over them, holds them.
-        "read" => read_builtin(rest, cmd, ctx),
+        "read" => read_builtin(rest, cmd, ctx)
+            .map(|verdict| verdict.or_else(|| sets_vault_session(name, rest))),
         "for" => {
             bind_loop_variable(rest, ctx);
             Ok(None)
@@ -345,8 +349,11 @@ fn builtin(
             Ok(None)
         }
         "set" => {
-            set_positional(rest, ctx);
-            Ok(None)
+            let refused = sets_vault_session(name, rest);
+            if refused.is_none() {
+                set_positional(rest, ctx);
+            }
+            Ok(refused)
         }
         "shift" => {
             shift_builtin(rest, ctx);
@@ -567,6 +574,9 @@ fn dispatch(words: &[String], cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
     }
     if sets_git_config(&name, rest) {
         return Ok(Some(hit(Rule::GitConfigInjected, words)));
+    }
+    if let Some(refused) = sets_vault_session(&name, rest) {
+        return Ok(Some(refused));
     }
     if name == "xargs" {
         return xargs(rest, cmd, ctx);
