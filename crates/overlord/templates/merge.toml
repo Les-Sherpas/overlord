@@ -71,16 +71,19 @@ text = '''
 [[rule]]
 id = "slot-call"
 text = '''
-5. A call starts overlord's land of your slot; you do nothing and are not told. Overlord brings the branch up to date
-   with its base through GitHub when it is behind, waits for every check on that head to be green, re-checks the
-   migration steps, the mass-deletion gate and the squash message, and merges it as the repository's merge account,
-   pinned to that head (a squash's subject is the title with `(#n)`, its body the `Changelog:` lines). `merge_status`
-   shows the land's current step in the slot's note. What it cannot land comes back to you by notice, the slot
+5. A call starts overlord's land of your slot; you do nothing and are not told. A head that changes a path the
+   repository declares sequenced (`.overlord/merge.toml`, `sequenced`: a migration list) that the base changed since your
+   branch point is renumbered by the {{ t_orchestrator }} first: it rebases your branch, moves your entries after the
+   base's last one and pushes one fix-up commit, reviewed on its own; never renumber by hand, and push nothing meanwhile.
+   Overlord brings the branch up to date with its base through GitHub when it is behind, waits for every check on that
+   head to be green, re-checks the mass-deletion gate and the squash message, and merges it as the repository's merge
+   account, pinned to that head (a squash's subject is the title with `(#n)`, its body the `Changelog:` lines).
+   `merge_status` shows the land's current step in the slot's note. What it cannot land comes back to you by notice, the slot
    `preparing`; fix it, then `merge_update` (`slot`, `head`) and `ready: true` once the gate is green:
    - a conflict with the base: `git fetch origin`, `git rebase origin/<base>`, resolve every conflict, rerun your gate,
      `git push --force-with-lease`;
    - a red check on the landing head: fix it and push;
-   - a migration step the base already took: renumber yours and push;
+   - a `changes` verdict on the {{ t_orchestrator }}'s renumber: reset onto that head, fix it and push;
    - a squash title that is no Conventional Commit: `gh pr edit <n> --repo <owner/name> --title …`;
    - a draft pull request: `gh pr ready <n> --repo <owner/name>`;
    - a mass deletion: restore what the head deletes, or, if it is meant, ask the main session (`QUESTION:`) to allow

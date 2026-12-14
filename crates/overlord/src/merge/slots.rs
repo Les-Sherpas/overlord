@@ -1440,17 +1440,6 @@ pub fn refresh(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result
                 )));
             }
             if matches!(s.state, SlotState::Preparing | SlotState::Expired | SlotState::Ordered) {
-                if let Some(c) = super::migration_steps::logged_collision(db, &s)? {
-                    return Err(Error::refused(format!(
-                        "slot {} cannot be marked ready on {}: its migration steps collide with {}: {}. {}, then mark \
-                         it ready",
-                        s.label(),
-                        short(&s.head_sha),
-                        s.base,
-                        c.text(&s.base),
-                        c.renumber(&s.base)
-                    )));
-                }
                 let s = set_state(db, &s, SlotState::Ready, None, now)?;
                 if let Some((reason, checks)) = &u.ci_override {
                     super::ci::record_override(db, key, slot_no, checks)?;
@@ -2323,34 +2312,25 @@ pub fn plan(db: &Db, key: &str, now: f64) -> Result<Plan, Error> {
                 });
             let waiting = match (s.state, blocker) {
                 (SlotState::Ordered, _) => String::from("no pull request attached yet"),
-                (SlotState::Preparing, _) => {
-                    match super::migration_steps::logged_collision(db, &s)? {
-                        Some(c) => format!(
-                            "its migration steps collide with {}: {}: its session renumbers them",
-                            s.base,
-                            c.text(&s.base)
+                (SlotState::Preparing, _) => match review_held_by(db, key, &s)? {
+                    Some(held) => match held.since {
+                        Some(at) => format!(
+                            "attached: its gate runs, review held by {} for {} min",
+                            held.reviewer,
+                            minutes((now - at).max(0.0))
                         ),
-                        None => match review_held_by(db, key, &s)? {
-                            Some(held) => match held.since {
-                                Some(at) => format!(
-                                    "attached: its gate runs, review held by {} for {} min",
-                                    held.reviewer,
-                                    minutes((now - at).max(0.0))
-                                ),
-                                None => format!(
-                                    "attached: its gate runs, review queued behind {}'s current review",
-                                    held.reviewer
-                                ),
-                            },
-                            None => match review_waiting_minutes(db, key, &s, now)? {
-                                Some(waited) if waited >= 1 => {
-                                    format!("attached: its gate runs, review waiting {waited} min")
-                                }
-                                _ => String::from("attached: its gate and review run"),
-                            },
-                        },
-                    }
-                }
+                        None => format!(
+                            "attached: its gate runs, review queued behind {}'s current review",
+                            held.reviewer
+                        ),
+                    },
+                    None => match review_waiting_minutes(db, key, &s, now)? {
+                        Some(waited) if waited >= 1 => {
+                            format!("attached: its gate runs, review waiting {waited} min")
+                        }
+                        _ => String::from("attached: its gate and review run"),
+                    },
+                },
                 (SlotState::Expired, _) => {
                     String::from("its call ran out: its session marks it ready again to requeue it")
                 }
@@ -2548,7 +2528,7 @@ pub fn slot_json(db: &Db, s: &Slot, now: f64) -> Result<Value, Error> {
         "low_risk": low_risk_head(db, &s.workspace, s)?,
         "async_review": s.async_review,
         "ci_red": red_checks_text(db, s)?,
-        "migrations": super::migration_steps::logged_collision(db, s)?.map(|c| c.text(&s.base)),
+        "migrations": sequenced_text(db, s)?,
         "ci_override": standing_ci_override(db, s)?,
         "carries": match s.pr {
             Some(pr) => super::train::carried_prs(db, &s.workspace, &s.repo, pr)?,
@@ -2559,6 +2539,22 @@ pub fn slot_json(db: &Db, s: &Slot, now: f64) -> Result<Value, Error> {
         "train_state": train.as_ref().map(|r| r.state.as_str()),
         "train_driver": train.as_ref().map(|r| r.driver.as_str()),
     }))
+}
+
+/// What the board says of a slot's sequenced paths on its head: the base changed one since its branch point (the
+/// orchestrator renumbers it at its call), and the live slots of its base that change the same one; `None` when neither.
+fn sequenced_text(db: &Db, s: &Slot) -> Result<Option<String>, Error> {
+    let mut parts = Vec::new();
+    if let Some(c) = super::sequenced::logged_collision(db, s)? {
+        parts.push(format!("{}: renumbered at its call", c.text(&s.base)));
+    }
+    for claim in super::sequenced::logged_claims(db, s)? {
+        parts.push(format!(
+            "`{}` also changed by #{}",
+            claim.entry, claim.slot_no
+        ));
+    }
+    Ok((!parts.is_empty()).then(|| parts.join("; ")))
 }
 
 #[allow(
@@ -2591,8 +2587,8 @@ pub fn slot_line(db: &Db, s: &Slot, now: f64) -> Result<String, Error> {
         (_, Some(reason)) => format!("{note} · CI override: {reason}"),
         _ => note,
     };
-    let note = match super::migration_steps::logged_collision(db, s)? {
-        Some(c) => format!("{note} · migration steps collide: {}", c.text(&s.base)),
+    let note = match sequenced_text(db, s)? {
+        Some(text) => format!("{note} · {text}"),
         None => note,
     };
     let first = if s.state == SlotState::Ready && low_risk_head(db, &s.workspace, s)? {
