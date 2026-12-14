@@ -1,11 +1,11 @@
 #!/bin/bash
-# `build.sh [--tag vX.Y.Z | --version X.Y.Z] <out-dir>`: build the macOS arm64 runtime of this checkout's HEAD into
+# `build.sh [--tag vX.Y.Z | --version X.Y.Z] [--vault-helper <file>] <out-dir>`: build the macOS arm64 runtime of this checkout's HEAD into
 # <out-dir>/overlord-X.Y.Z-darwin-arm64.tar.gz and <out-dir>/SHA256SUMS (bare file names: release assets download flat).
 #
 # The tarball holds one directory, overlord-X.Y.Z/, laid out as a runtime version (`<root>/versions/X.Y.Z`) is, and
 # nothing else: the commit is built in a scratch checkout (`git archive HEAD`), and only what the runtime reads ships:
 #   bin/overlord         the release binary (`cargo build --locked --release -p overlord --bin overlord`)
-#   bin/overlord-vault-helper  the node's vault helper (packaging/macos/vault-helper/main.swift), signed ad hoc
+#   bin/overlord-vault-helper  the node's vault helper, built and signed by packaging/release/vault-helper.sh
 #   web/dist/            the SPA bundle
 #   packaging/macos/     the installer, the LaunchAgent templates and the jobs' scripts (`running_tree` looks for it)
 #   packaging/pins.lock  the tool pins, the bun of the tree's own `.bun` among them
@@ -16,18 +16,22 @@
 #
 #   --tag vX.Y.Z      a release build (release.yml's macos job): Cargo.toml's version must be X.Y.Z
 #   --version X.Y.Z   a dev build under another version, `tag` null (`just scratch`); default: Cargo.toml's version
+#   --vault-helper F  ship F, a helper vault-helper.sh already built and signed (release.yml signs it in a step that
+#                     holds the Developer ID secrets, which this build's third-party code never sees); default: run
+#                     vault-helper.sh here, which signs with Developer ID only when MACOS_SIGNING_P12 is set
 #
 # CARGO_TARGET_DIR defaults to this checkout's target/; a relative one is relative to this checkout, as in
 # packaging/macos/build-app.sh.
 set -euo pipefail
 
 usage() {
-  echo "usage: build.sh [--tag vX.Y.Z | --version X.Y.Z] <out-dir>" >&2
+  echo "usage: build.sh [--tag vX.Y.Z | --version X.Y.Z] [--vault-helper <file>] <out-dir>" >&2
   exit 2
 }
 
 tag=
 version=
+vault_helper=
 out=
 while [ $# -gt 0 ]; do
   case $1 in
@@ -39,6 +43,11 @@ while [ $# -gt 0 ]; do
     --version)
       [ $# -ge 2 ] || usage
       version=$2
+      shift
+      ;;
+    --vault-helper)
+      [ $# -ge 2 ] || usage
+      vault_helper=$2
       shift
       ;;
     -*) usage ;;
@@ -61,6 +70,10 @@ if [ -n "$tag" ]; then
     echo "build: Cargo.toml's [workspace.package] version is $cargo_version, the tag $tag" >&2
     exit 1
   }
+fi
+if [ -n "$vault_helper" ]; then
+  [ -f "$vault_helper" ] || { echo "build: --vault-helper $vault_helper is not a file" >&2; exit 1; }
+  vault_helper=$(cd "$(dirname "$vault_helper")" && pwd)/$(basename "$vault_helper")
 fi
 version=${version:-$cargo_version}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "build: '$version' is not X.Y.Z" >&2; exit 1; }
@@ -99,10 +112,13 @@ case $target in /*) ;; *) target=$repo/$target ;; esac
 mkdir -p "$tree/bin" "$tree/web" "$tree/packaging"
 install -m 0755 "$target/release/overlord" "$tree/bin/overlord"
 # The vault helper (docs/specs/2026-12-06-privileged-access.md section 3): Touch ID and the login keychain for a node's
-# vault grants, next to the binary that runs it. Signed ad hoc, as everything of Overlord's is.
-swiftc -O -o "$work/overlord-vault-helper" "$src/packaging/macos/vault-helper/main.swift"
-codesign --force --sign - "$work/overlord-vault-helper"
-install -m 0755 "$work/overlord-vault-helper" "$tree/bin/overlord-vault-helper"
+# vault grants, next to the binary that runs it.
+if [ -z "$vault_helper" ]; then
+  vault_helper=$work/overlord-vault-helper
+  "$src/packaging/release/vault-helper.sh" "$vault_helper"
+fi
+codesign --verify --strict "$vault_helper"
+install -m 0755 "$vault_helper" "$tree/bin/overlord-vault-helper"
 cp -R "$src/web/dist" "$tree/web/dist"
 cp -R "$src/packaging/macos" "$tree/packaging/macos"
 cp "$src/packaging/pins.lock" "$tree/packaging/pins.lock"

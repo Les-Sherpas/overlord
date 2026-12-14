@@ -485,6 +485,9 @@ async fn resolve_reads_each_ref_and_names_one_it_cannot() {
     let op_refs = vec![
         "op://Private/GitHub/token".to_owned(),
         "op://Work/AWS prod/secret".to_owned(),
+        "op://Loup Shared/AWS - Sherpas - Loup/secret key".to_owned(),
+        "op://Loup Shared/AWS - Sherpas - Loup/one-time password".to_owned(),
+        "op://Loup Shared/awsl1/one-time password".to_owned(),
     ];
     let got = rig
         .vault
@@ -497,8 +500,12 @@ async fn resolve_reads_each_ref_and_names_one_it_cannot() {
         values(got),
         [
             "ghp_FAKEVALUE0000000000000000001",
-            "aws-secret-FAKE-VALUE-42"
-        ]
+            "aws-secret-FAKE-VALUE-42",
+            "aws-loup-secret-FAKE-55",
+            "246810",
+            "246810"
+        ],
+        "a one-time password field gives its code, never its otpauth seed"
     );
 
     let bw_refs: Vec<String> = ["password", "username", "totp", "notes", "uri", "api key"]
@@ -522,6 +529,23 @@ async fn resolve_reads_each_ref_and_names_one_it_cannot() {
             "https://github.com/login",
             "bw-api-FAKE-VALUE-77"
         ]
+    );
+
+    let attachment = rig
+        .vault
+        .answer(VaultCall::Resolve {
+            grant: op.clone(),
+            refs: vec!["op://Loup Shared/awsl1/cert.p12".to_owned()],
+        })
+        .await;
+    let VaultAnswer::Resolved { values: binary } = attachment else {
+        panic!("{attachment:?}")
+    };
+    let (_, bytes) = crate::vault::value_of(binary.into_iter().next().unwrap()).unwrap();
+    assert_eq!(
+        bytes,
+        (0..=255).collect::<Vec<u8>>(),
+        "a binary attachment travels byte for byte"
     );
 
     for (grant, wrong) in [

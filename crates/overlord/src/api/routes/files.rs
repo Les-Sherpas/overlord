@@ -22,7 +22,7 @@ use crate::api::extract::{self, ANY, Json, Path, Query, RawBody};
 use crate::api::files::{HostRead, Mode, Readable};
 use crate::api::gate::{BodyCap, audited, read};
 use crate::api::{ApiError, Call, Reply, Shared, Target, ok, schema};
-use crate::swarm::panes::session_dir;
+use crate::swarm::panes::{session_dir, session_home};
 
 /// The longest name a stored upload keeps, in bytes, its end (the extension) kept.
 const UPLOAD_NAME_MAX: usize = 120;
@@ -226,17 +226,7 @@ async fn resolve(
 ) -> Result<Reply, ApiError> {
     call.user_only("only the user's chat resolves files on the host")?;
     let session = rpc_session(&call.deps, &name, Some(&project))?;
-    let cwd = call
-        .deps
-        .rpc
-        .status(&session)
-        .await?
-        .status
-        .and_then(|s| s.cwd);
-    let base = match cwd {
-        Some(cwd) => PathBuf::from(cwd),
-        None => session_dir(&session, StateDir::resolve(&call.deps.env)?.path())?,
-    };
+    let base = session_home(call.deps.rpc.as_ref(), &session, &call.deps.env).await?;
     let readable = Readable::of(&call.deps.db(), &call.deps.env)?;
     let files = tokio::task::spawn_blocking(move || readable.resolve(&paths, &base))
         .await

@@ -26,8 +26,8 @@ use crate::api::auth::audit::{AuditEntry, audit};
 use crate::caller::{Gate, profile_in, require_session};
 use crate::node::link::{Links, LiveNode};
 use crate::node::registry::{self, NodeState};
-use crate::store::sessions::read_session;
 use crate::store::stored::stored_text;
+use crate::swarm::panes::session_home;
 use crate::vault::CentralGrant;
 use crate::vault::route::{NODE_PREFERENCE_SETTING, choose_node, preference_of};
 use crate::vault::run::{Run, TIMEOUT_DEFAULT_S, TIMEOUT_MAX_S};
@@ -399,8 +399,14 @@ fn run_of(ctx: &Ctx, cwd: PathBuf) -> Result<Run, Error> {
     })
 }
 
-/// Where the run goes: `cwd` as given (absolute), else the calling session's home, else the client's directory.
-fn cwd_of(ctx: &Ctx, k: &Keyed, session: Option<&str>) -> Result<PathBuf, Error> {
+/// Where the run goes: `cwd` as given (absolute), else the calling session's own directory (asked of the session host
+/// by [`session_home`]), else the client's directory.
+enum RunDir {
+    At(PathBuf),
+    SessionHome(String),
+}
+
+fn run_dir(ctx: &Ctx, session: Option<String>) -> Result<RunDir, Error> {
     if let Some(cwd) = ctx.args.str("cwd") {
         let path = PathBuf::from(cwd);
         if !path.is_absolute() {
@@ -408,21 +414,21 @@ fn cwd_of(ctx: &Ctx, k: &Keyed, session: Option<&str>) -> Result<PathBuf, Error>
                 "cwd {cwd}: an absolute directory on the central"
             )));
         }
-        return Ok(path);
+        return Ok(RunDir::At(path));
     }
-    if let Some(session) = session
-        && let Some(home) = read_session(&k.db(), &k.key, session)?.and_then(|s| s.home)
-    {
-        return Ok(PathBuf::from(home));
+    if let Some(session) = session {
+        return Ok(RunDir::SessionHome(session));
     }
     ctx.inputs
         .cwd()
+        .map(RunDir::At)
         .map_err(|_| Error::refused("no directory to run in: give cwd"))
 }
 
 /// Run one command with values filled.
 async fn run_verb(mut ctx: Ctx) -> Result<Output, Error> {
     let links = links(&ctx)?;
+    let rpc = ctx.rpc()?;
     let now = ctx.now;
     let k = Keyed::of(&mut ctx)?;
     let command = ctx.required("command")?.to_owned();
@@ -434,12 +440,14 @@ async fn run_verb(mut ctx: Ctx) -> Result<Output, Error> {
         "stdin": ctx.args.str("stdin").is_some(),
         "timeout_s": ctx.args.int("timeout"),
     });
-    let prepared = asker(&k).and_then(|session| {
-        let cwd = cwd_of(&ctx, &k, session.as_deref())?;
-        run_of(&ctx, cwd)
-    });
-    let grant = ctx.args.str("grant").map(str::to_owned);
     let env = ctx.env.clone();
+    let cwd = match asker(&k).and_then(|session| run_dir(&ctx, session)) {
+        Ok(RunDir::At(path)) => Ok(path),
+        Ok(RunDir::SessionHome(session)) => session_home(rpc.as_ref(), &session, &env).await,
+        Err(e) => Err(e),
+    };
+    let prepared = cwd.and_then(|cwd| run_of(&ctx, cwd));
+    let grant = ctx.args.str("grant").map(str::to_owned);
     drop(ctx);
     let ran = match prepared {
         Ok(run) => use_credentials(&links, run, grant.as_deref(), &env, &mut detail).await,
@@ -513,12 +521,13 @@ async fn use_credentials(
         }
         other => return Err(unexpected(&grant.node_name, &other)),
     };
-    let values: BTreeMap<String, String> = values
+    let values: BTreeMap<String, Vec<u8>> = values
         .into_iter()
-        .map(|resolved| (resolved.reference, resolved.value))
-        .collect();
+        .map(crate::vault::value_of)
+        .collect::<Result<_, _>>()
+        .map_err(|why| Error::internal(format!("node {}: {why}", grant.node_name)))?;
     for value in values.values() {
-        cleaner.add(value);
+        crate::vault::run::hold(cleaner, value);
     }
     if let Some(missing) = refs.iter().find(|r| !values.contains_key(*r)) {
         return Err(Error::internal(format!(

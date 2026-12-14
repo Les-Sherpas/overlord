@@ -887,7 +887,16 @@ export interface FoundField {
  */
 export interface ResolvedRef {
   ref: string;
+  /**
+   * The value as text: exact when its bytes are UTF-8; else each invalid sequence replaced by U+FFFD, which only a
+   * central predating `value_base64` reads.
+   */
   value: string;
+  /**
+   * The value's exact bytes in standard padded base64, sent only when they are not UTF-8 (a binary file attachment,
+   * a DER certificate): the central takes these over `value`.
+   */
+  value_base64?: string | null;
 }
 /**
  * `approval`: a machine change a node's session wants to make, shown to the user before anything runs.

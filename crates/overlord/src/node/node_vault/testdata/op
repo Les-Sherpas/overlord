@@ -49,7 +49,7 @@ item)
   case $2 in
   list)
     cat <<'J'
-[{"id":"gh1","title":"GitHub","vault":{"id":"v1","name":"Private"}},{"id":"gh2","title":"GitHub Enterprise","vault":{"id":"v1","name":"Private"}},{"id":"aws1","title":"AWS prod","vault":{"id":"v2","name":"Work"}}]
+[{"id":"gh1","title":"GitHub","vault":{"id":"v1","name":"Private"}},{"id":"gh2","title":"GitHub Enterprise","vault":{"id":"v1","name":"Private"}},{"id":"aws1","title":"AWS prod","vault":{"id":"v2","name":"Work"}},{"id":"awsl1","title":"AWS - Sherpas - Loup","vault":{"id":"v3","name":"Loup Shared"}}]
 J
     ;;
   get)
@@ -57,6 +57,7 @@ J
     gh1) echo '{"id":"gh1","title":"GitHub","vault":{"id":"v1","name":"Private"},"fields":[{"id":"username","type":"STRING","purpose":"USERNAME","label":"username","value":"octocat-op"},{"id":"tok","type":"CONCEALED","label":"token","value":"ghp_FAKEVALUE0000000000000000001"}]}' ;;
     gh2) echo '{"id":"gh2","title":"GitHub Enterprise","vault":{"id":"v1","name":"Private"},"fields":[{"id":"tok","type":"CONCEALED","label":"token","value":"ghe_FAKEVALUE000002"}]}' ;;
     aws1) echo '{"id":"aws1","title":"AWS prod","vault":{"id":"v2","name":"Work"},"fields":[{"id":"key","type":"STRING","label":"access key","value":"AKIAFAKEVALUE0003"},{"id":"secret","type":"CONCEALED","label":"secret","value":"aws-secret-FAKE-VALUE-42"}]}' ;;
+    awsl1) echo '{"id":"awsl1","title":"AWS - Sherpas - Loup","vault":{"id":"v3","name":"Loup Shared"},"fields":[{"id":"secret","type":"CONCEALED","label":"secret key","value":"aws-loup-secret-FAKE-55"},{"id":"TOTP_awsl1","type":"OTP","label":"one-time password","value":"otpauth://totp/Sherpas:loup?secret=OTPSEEDFAKEVALUE7&issuer=Sherpas","totp":"246810"}]}' ;;
     *) echo "[ERROR] \"$3\" isn't an item." >&2; exit 1 ;;
     esac
     ;;
@@ -72,6 +73,14 @@ read)
   'op://Private/GitHub Enterprise/token') printf %s ghe_FAKEVALUE000002 ;;
   'op://Work/AWS prod/access key') printf %s AKIAFAKEVALUE0003 ;;
   'op://Work/AWS prod/secret') printf %s aws-secret-FAKE-VALUE-42 ;;
+  'op://Loup Shared/AWS - Sherpas - Loup/secret key') printf %s aws-loup-secret-FAKE-55 ;;
+  'op://Loup Shared/AWS - Sherpas - Loup/one-time password' | 'op://Loup Shared/awsl1/one-time password')
+    printf %s 'otpauth://totp/Sherpas:loup?secret=OTPSEEDFAKEVALUE7&issuer=Sherpas' ;;
+  'op://Loup Shared/AWS - Sherpas - Loup/one-time password?attribute=otp' | 'op://Loup Shared/awsl1/one-time password?attribute=otp')
+    printf %s 246810 ;;
+  'op://Loup Shared/awsl1/cert.p12')
+    i=0
+    while [ $i -le 255 ]; do printf "\\$(printf %03o $i)"; i=$((i + 1)); done ;;
   *) echo "[ERROR] could not read secret '$2': no such item or field" >&2; exit 1 ;;
   esac
   ;;

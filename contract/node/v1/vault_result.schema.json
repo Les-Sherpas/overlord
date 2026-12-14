@@ -250,7 +250,15 @@
           "type": "string"
         },
         "value": {
+          "description": "The value as text: exact when its bytes are UTF-8; else each invalid sequence replaced by U+FFFD, which only a\ncentral predating `value_base64` reads.",
           "type": "string"
+        },
+        "value_base64": {
+          "description": "The value's exact bytes in standard padded base64, sent only when they are not UTF-8 (a binary file attachment,\na DER certificate): the central takes these over `value`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

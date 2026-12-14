@@ -2,8 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use overlord_core::Error;
+use overlord_core::state::StateDir;
+use overlord_core::{Env, Error};
 
+use crate::rpc::Backend;
 use crate::session_host::SessionHost;
 
 /// `SapphireSwan` → `sapphire-swan`: a dash before every ASCII capital but a first one, then lower case.
@@ -67,6 +69,15 @@ pub fn session_dir(name: &str, dir: &Path) -> Result<PathBuf, Error> {
     let path = dir.join("sessions").join(kebab(name));
     std::fs::create_dir_all(&path)?;
     Ok(path)
+}
+
+/// A session's own directory: its working directory as its host last recorded it (a ticket session moves into its
+/// worktree), else the directory it starts in ([`session_dir`]).
+pub async fn session_home(rpc: &dyn Backend, session: &str, env: &Env) -> Result<PathBuf, Error> {
+    match rpc.status(session).await?.status.and_then(|s| s.cwd) {
+        Some(cwd) => Ok(PathBuf::from(cwd)),
+        None => session_dir(session, StateDir::resolve(env)?.path()),
+    }
 }
 
 /// A home overlord may close whole: any but the workspace's main session home.

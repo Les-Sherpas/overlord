@@ -33,7 +33,7 @@ pub const BW_TOKEN: &str = "bwsession-TOKEN-3c4d5e6f7a";
 /// The two-step code the fake `bw` takes.
 pub const BW_CODE: &str = "123456";
 /// Every credential value the fake vaults hold: none may appear in a search answer, a log or an argv.
-pub const FIXTURE_VALUES: [&str; 13] = [
+pub const FIXTURE_VALUES: [&str; 16] = [
     "octocat-op",
     "ghp_FAKEVALUE0000000000000000001",
     "ghe_FAKEVALUE000002",
@@ -47,6 +47,9 @@ pub const FIXTURE_VALUES: [&str; 13] = [
     "bw-api-FAKE-VALUE-77",
     "aws-user-bw",
     "bw-aws-pass-FAKE-11",
+    "aws-loup-secret-FAKE-55",
+    "OTPSEEDFAKEVALUE7",
+    "246810",
 ];
 /// The fake CLIs' log variable.
 pub const LOG_VAR: &str = "FAKE_VAULT_LOG";

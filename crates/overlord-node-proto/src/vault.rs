@@ -179,7 +179,13 @@ pub struct FoundField {
 pub struct ResolvedRef {
     #[serde(rename = "ref")]
     pub reference: String,
+    /// The value as text: exact when its bytes are UTF-8; else each invalid sequence replaced by U+FFFD, which only a
+    /// central predating `value_base64` reads.
     pub value: String,
+    /// The value's exact bytes in standard padded base64, sent only when they are not UTF-8 (a binary file attachment,
+    /// a DER certificate): the central takes these over `value`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_base64: Option<String>,
 }
 
 impl std::fmt::Debug for ResolvedRef {
@@ -187,6 +193,10 @@ impl std::fmt::Debug for ResolvedRef {
         f.debug_struct("ResolvedRef")
             .field("ref", &self.reference)
             .field("value", &"[secret]")
+            .field(
+                "value_base64",
+                &self.value_base64.as_ref().map(|_| "[secret]"),
+            )
             .finish()
     }
 }
