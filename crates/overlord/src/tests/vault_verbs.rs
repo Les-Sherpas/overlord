@@ -236,6 +236,109 @@ async fn a_builder_grants_searches_and_runs_with_values_that_never_come_back() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refs_with_spaces_and_a_one_time_password_run_in_the_session_s_own_directory() {
+    let s = Suite::new().await;
+    s.json(
+        "Ann",
+        &["credential", "grant", "--duration", "1h", "--reason", "aws"],
+    );
+    let found = s.json("Ann", &["credential", "search", "Sherpas"]);
+    let fields = found["items"][0]["fields"].as_array().unwrap();
+    let otp = fields
+        .iter()
+        .find(|f| f["type"] == "otp")
+        .unwrap_or_else(|| panic!("no otp field: {found}"));
+    assert_eq!(
+        otp["ref"],
+        "op://Loup Shared/AWS - Sherpas - Loup/one-time password"
+    );
+
+    let ran = s.json(
+        "Ann",
+        &[
+            "credential",
+            "run",
+            "--command",
+            r#"shape() { case $1 in otpauth*) echo seed ;; [0-9][0-9][0-9][0-9][0-9][0-9]) echo code ;; *) echo other ;; esac; }; echo "secret=$SECRET"; echo "otp=$(shape "$OTP")"; echo "by_id=$(shape "$(cat "$OTP_FILE")")"; echo "cwd=$(pwd -P)""#,
+            "--env",
+            "SECRET=op://Loup Shared/AWS - Sherpas - Loup/secret key",
+            "--env",
+            "OTP={{ op://Loup Shared/AWS - Sherpas - Loup/one-time password }}",
+            "--file",
+            "OTP_FILE=op://Loup Shared/awsl1/one-time password",
+        ],
+    );
+    assert_eq!(ran["exit_code"], 0, "{ran}");
+    let stdout = ran["stdout"].as_str().unwrap();
+    assert!(stdout.contains("secret=[secret]\n"), "{stdout}");
+    assert!(stdout.contains("otp=code\nby_id=code\n"), "{stdout}");
+    assert!(
+        !stdout.contains("otpauth") && !stdout.contains("OTPSEED"),
+        "{stdout}"
+    );
+    let home = std::fs::canonicalize(s.world.state_dir().join("sessions").join("ann")).unwrap();
+    assert!(
+        stdout.contains(&format!("cwd={}\n", home.display())),
+        "no cwd given: the run goes to Ann's own directory, {}: {stdout}",
+        home.display()
+    );
+    let used = s.audit("vault.use");
+    assert_eq!(used.last().unwrap().0, "ok", "{used:?}");
+    holds_no_value("the fake CLIs' log", &s.vault.log());
+    s.node.task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_binary_attachment_reaches_its_file_byte_for_byte_and_env_refuses_it() {
+    let s = Suite::new().await;
+    s.json(
+        "Ann",
+        &["credential", "grant", "--duration", "1h", "--reason", "p12"],
+    );
+    let out = tempfile::tempdir().unwrap();
+    let copy = out.path().join("cert.p12");
+    let ran = s.json(
+        "Ann",
+        &[
+            "credential",
+            "run",
+            "--command",
+            &format!(r#"cp "$P12" "{}"; cat "$P12""#, copy.display()),
+            "--file",
+            "P12=op://Loup Shared/awsl1/cert.p12",
+        ],
+    );
+    assert_eq!(ran["exit_code"], 0, "{ran}");
+    assert_eq!(
+        std::fs::read(&copy).unwrap(),
+        (0..=255).collect::<Vec<u8>>(),
+        "every byte 0x00-0xff as the vault holds it"
+    );
+    assert_eq!(
+        ran["stdout"], "[secret]",
+        "printed raw, it is masked: {ran}"
+    );
+
+    let (code, out) = s.run(
+        "Ann",
+        &[
+            "credential",
+            "run",
+            "--command",
+            "true",
+            "--env",
+            "P12=op://Loup Shared/awsl1/cert.p12",
+        ],
+    );
+    assert_ne!(code, 0, "{out}");
+    assert!(
+        out.contains("env P12: the value of op://Loup Shared/awsl1/cert.p12 is binary"),
+        "{out}"
+    );
+    s.node.task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn with_no_grant_open_search_and_run_say_to_ask_for_one() {
     let s = Suite::new().await;
     let (code, out) = s.run("Ann", &["credential", "search", "GitHub"]);

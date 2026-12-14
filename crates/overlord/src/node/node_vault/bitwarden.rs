@@ -14,6 +14,7 @@ use super::cli::{Clis, Tool};
 use super::matching;
 use super::platform::{AskKind, Asked, VaultPlatform};
 use super::secret::Secret;
+use crate::vault::resolved_of;
 
 /// The variable `--passwordenv` names: the password is set there on the one `bw login`/`bw unlock` child.
 pub const PASSWORD_VAR: &str = "OVERLORD_BW_PASSWORD";
@@ -44,7 +45,7 @@ async fn status(clis: &Clis, tool: Tool) -> Result<BwStatus, String> {
     if !ran.ok() {
         return Err(format!("`bw status`: {}", ran.why()));
     }
-    serde_json::from_str(ran.stdout.trim()).map_err(|e| format!("`bw status` is not JSON: {e}"))
+    serde_json::from_str(ran.text().trim()).map_err(|e| format!("`bw status` is not JSON: {e}"))
 }
 
 /// The account: the user's own `bw status` (their default data dir, read only), else the node's own logged-in one.
@@ -82,7 +83,7 @@ pub enum SignInFailed {
 }
 
 fn demands_two_step(ran: &super::cli::Ran) -> bool {
-    let said = format!("{}\n{}", ran.stderr, ran.stdout).to_lowercase();
+    let said = format!("{}\n{}", ran.stderr, ran.text()).to_lowercase();
     said.contains("two-step") || said.contains("two step") || said.contains("--code")
 }
 
@@ -155,7 +156,8 @@ pub async fn sign_in(
         .await
         .map_err(SignInFailed::Refused)?
     };
-    let token = ran.stdout.trim();
+    let text = ran.text();
+    let token = text.trim();
     if !ran.ok() || token.is_empty() {
         return Err(SignInFailed::Refused(format!("`bw`: {}", ran.why())));
     }
@@ -172,7 +174,7 @@ async fn in_session(clis: &Clis, token: &Secret, args: &[&str]) -> Result<String
         .run(Tool::Bw, args, &[(SESSION_VAR, token)], None)
         .await?;
     if ran.ok() {
-        Ok(ran.stdout)
+        Ok(ran.text().into_owned())
     } else {
         Err(format!(
             "`bw {}`: {}",
@@ -339,10 +341,7 @@ pub async fn resolve(
                 .and_then(|item| pick_field(item, field))
                 .ok_or_else(|| format!("{reference}: item {id} has no field {field}"))?
         };
-        values.push(ResolvedRef {
-            reference: reference.clone(),
-            value,
-        });
+        values.push(resolved_of(reference.clone(), value.into_bytes()));
     }
     Ok(values)
 }

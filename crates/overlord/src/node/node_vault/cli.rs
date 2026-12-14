@@ -41,9 +41,10 @@ impl Tool {
 }
 
 /// One finished call: its stdout (which may hold a token or a value: never logged, never in an error) and stderr.
+/// Its stdout stays bytes: a file attachment `op read` prints may be binary.
 pub struct Ran {
     pub code: Option<i32>,
-    pub stdout: String,
+    pub stdout: Vec<u8>,
     pub stderr: String,
 }
 
@@ -60,6 +61,11 @@ impl fmt::Debug for Ran {
 impl Ran {
     pub fn ok(&self) -> bool {
         self.code == Some(0)
+    }
+
+    /// Its stdout as text, each invalid UTF-8 sequence replaced: for JSON, a token, a message.
+    pub fn text(&self) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(&self.stdout)
     }
 
     /// Why it failed, for an error text: its exit code and its stderr cut to [`STDERR_MAX_CHARS`].
@@ -224,7 +230,7 @@ impl Clis {
                 let output = output.map_err(|e| format!("`{program} {what}`: {e}"))?;
                 Ok(Ran {
                     code: output.status.code(),
-                    stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                    stdout: output.stdout,
                     stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
                 })
             }

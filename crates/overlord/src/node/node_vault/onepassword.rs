@@ -10,6 +10,7 @@ use serde::Deserialize;
 use super::cli::{Clis, Tool};
 use super::matching;
 use super::secret::Secret;
+use crate::vault::resolved_of;
 
 /// The node setting naming the 1Password account when `op` knows several: a user uuid, account uuid, URL or email.
 pub const ACCOUNT_SETTING: &str = "OVERLORD_VAULT_OP_ACCOUNT";
@@ -78,7 +79,7 @@ pub async fn account(clis: &Clis) -> Result<String, String> {
     if !ran.ok() {
         return Err(format!("`op account list`: {}", ran.why()));
     }
-    pick_account(&ran.stdout, clis.env().get(ACCOUNT_SETTING))
+    pick_account(&ran.text(), clis.env().get(ACCOUNT_SETTING))
 }
 
 /// The variable `op` reads the session token of `account` from.
@@ -96,20 +97,21 @@ pub async fn sign_in(clis: &Clis, account: &str, password: &Secret) -> Result<Se
             Some(password),
         )
         .await?;
-    let token = ran.stdout.trim();
+    let text = ran.text();
+    let token = text.trim();
     if !ran.ok() || token.is_empty() {
         return Err(format!("`op signin`: {}", ran.why()));
     }
     Ok(Secret::new(token))
 }
 
-/// Run `op` with `args` in `account`'s session `token`; its stdout when it succeeded.
+/// Run `op` with `args` in `account`'s session `token`; its stdout's bytes when it succeeded.
 async fn in_session(
     clis: &Clis,
     account: &str,
     token: &Secret,
     args: &[&str],
-) -> Result<String, String> {
+) -> Result<Vec<u8>, String> {
     let var = session_var(account);
     let ran = clis
         .run(Tool::Op, args, &[(var.as_str(), token)], None)
@@ -190,7 +192,7 @@ pub async fn search(
 ) -> Result<Vec<FoundItem>, String> {
     let listed = in_session(clis, account, token, &["item", "list", "--format", "json"]).await?;
     let listed: Vec<OpListed> =
-        serde_json::from_str(&listed).map_err(|e| format!("`op item list` is not JSON: {e}"))?;
+        serde_json::from_slice(&listed).map_err(|e| format!("`op item list` is not JSON: {e}"))?;
     let mut vault_ids: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
     let mut titles: BTreeMap<(&str, String), usize> = BTreeMap::new();
     for item in &listed {
@@ -213,7 +215,7 @@ pub async fn search(
             &["item", "get", &item.id, "--format", "json"],
         )
         .await?;
-        let got: OpItem = serde_json::from_str(&got)
+        let got: OpItem = serde_json::from_slice(&got)
             .map_err(|e| format!("`op item get {}` is not JSON: {e}", item.id))?;
         drop_values_and_build(item, &got, &vault_ids, &titles, &mut found);
     }
@@ -275,7 +277,11 @@ pub fn well_formed(reference: &str) -> bool {
     })
 }
 
-/// Each ref's value, `op read` by `op read`; Err names the first ref that cannot be read.
+/// What `op read` gives for a one-time password field read without an attribute: its seed, never wanted.
+const OTP_SEED_PREFIX: &[u8] = b"otpauth://";
+
+/// Each ref's value, `op read` by `op read`; Err names the first ref that cannot be read. A one-time password field
+/// gives its current code: read bare, `op` gives the `otpauth://` seed, so it is read again with `?attribute=otp`.
 pub async fn resolve(
     clis: &Clis,
     account: &str,
@@ -289,13 +295,16 @@ pub async fn resolve(
                 "{reference}: not an op://<vault>/<item>/<field> ref"
             ));
         }
-        let value = in_session(clis, account, token, &["read", "--no-newline", reference])
+        let mut value = in_session(clis, account, token, &["read", "--no-newline", reference])
             .await
             .map_err(|why| format!("{reference}: {why}"))?;
-        values.push(ResolvedRef {
-            reference: reference.clone(),
-            value,
-        });
+        if value.starts_with(OTP_SEED_PREFIX) && !reference.contains('?') {
+            let code = format!("{reference}?attribute=otp");
+            value = in_session(clis, account, token, &["read", "--no-newline", &code])
+                .await
+                .map_err(|why| format!("{reference}: {why}"))?;
+        }
+        values.push(resolved_of(reference.clone(), value));
     }
     Ok(values)
 }

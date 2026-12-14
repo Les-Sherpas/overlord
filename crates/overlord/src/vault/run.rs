@@ -15,6 +15,8 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use overlord_core::clean::Cleaner;
 use overlord_core::{Env, Error};
 use rustix::process::{Pid, Signal};
@@ -124,10 +126,44 @@ fn signal_group(group: Option<Pid>, signal: Signal) {
     }
 }
 
-/// A fresh 0700 directory holding each `file` entry, filled, 0600: the paths, by variable name.
+/// Add a value to `cleaner`: text as itself; bytes that are not UTF-8 (a binary attachment) by their base64 and their
+/// text with each invalid sequence replaced, the forms a command's output can show them in.
+pub fn hold(cleaner: &Cleaner, value: &[u8]) {
+    if let Ok(text) = std::str::from_utf8(value) {
+        cleaner.add(text);
+    } else {
+        cleaner.add(&String::from_utf8_lossy(value));
+        cleaner.add(&STANDARD.encode(value));
+    }
+}
+
+/// Each `env` entry filled: refused, naming the variable and the ref, when a value is not UTF-8 text or holds a NUL,
+/// which no environment variable carries.
+fn env_of(run: &Run, values: &BTreeMap<String, Vec<u8>>) -> Result<Vec<(String, String)>, Error> {
+    run.env
+        .iter()
+        .map(|(name, template)| {
+            if let Some(binary) = template.refs().find(|r| {
+                values
+                    .get(*r)
+                    .is_some_and(|v| v.contains(&0) || std::str::from_utf8(v).is_err())
+            }) {
+                return Err(Error::refused(format!(
+                    "env {name}: the value of {binary} is binary (not UTF-8 text, or holding a NUL byte), which no environment variable carries: name it in file (or stdin) instead"
+                )));
+            }
+            Ok((
+                name.clone(),
+                String::from_utf8_lossy(&template.fill(values)).into_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// A fresh 0700 directory holding each `file` entry, filled byte for byte, 0600: the paths, by variable name.
 fn write_files(
     run: &Run,
-    values: &BTreeMap<String, String>,
+    values: &BTreeMap<String, Vec<u8>>,
     tmp: &std::path::Path,
 ) -> Result<(tempfile::TempDir, Vec<(String, String)>), Error> {
     let dir = tempfile::Builder::new()
@@ -145,24 +181,24 @@ fn write_files(
             .mode(0o600)
             .open(&path)
             .map_err(|e| Error::io(&path, &e))?;
-        file.write_all(template.fill(values).as_bytes())
+        file.write_all(&template.fill(values))
             .map_err(|e| Error::io(&path, &e))?;
         paths.push((name.clone(), path.to_string_lossy().into_owned()));
     }
     Ok((dir, paths))
 }
 
-/// Run `run` with `values` (each ref's value) filled: its outcome, cleaned. Every value joins `cleaner` first; `base`
-/// is overlordd's environment, the vault's variables taken out. Refused when `cwd` is no directory; an error when the
-/// shell does not start.
+/// Run `run` with `values` (each ref's bytes) filled: its outcome, cleaned. Every value joins `cleaner` first; `base`
+/// is overlordd's environment, the vault's variables taken out. `file` and `stdin` get a value's bytes as they are;
+/// `env` refuses one that is not text. Refused when `cwd` is no directory; an error when the shell does not start.
 pub async fn run(
     run: &Run,
-    values: &BTreeMap<String, String>,
+    values: &BTreeMap<String, Vec<u8>>,
     base: &Env,
     cleaner: &Cleaner,
 ) -> Result<Ran, Error> {
     for value in values.values() {
-        cleaner.add(value);
+        hold(cleaner, value);
     }
     if !run.cwd.is_dir() {
         return Err(Error::refused(format!(
@@ -170,6 +206,7 @@ pub async fn run(
             run.cwd.display()
         )));
     }
+    let env = env_of(run, values)?;
     let (dir, paths) = write_files(run, values, &base.tmpdir())?;
     let stripped = overlord_core::env::vault_names(base);
     let mut command = tokio::process::Command::new("/bin/bash");
@@ -182,11 +219,7 @@ pub async fn run(
             base.vars()
                 .filter(|(name, _)| !stripped.iter().any(|s| s == name)),
         )
-        .envs(
-            run.env
-                .iter()
-                .map(|(name, template)| (name, template.fill(values))),
-        )
+        .envs(env)
         .envs(paths)
         .stdin(if run.stdin.is_some() {
             Stdio::piped()
@@ -205,7 +238,7 @@ pub async fn run(
         .and_then(|id| i32::try_from(id).ok())
         .and_then(Pid::from_raw);
     if let (Some(template), Some(mut stdin)) = (&run.stdin, child.stdin.take()) {
-        let bytes = template.fill(values).into_bytes();
+        let bytes = template.fill(values);
         // Its own task: a command that does not read its stdin must not hold the run.
         tokio::spawn(async move {
             let _ = stdin.write_all(&bytes).await;
@@ -274,10 +307,10 @@ mod tests {
     const TOKEN: &str = "tok-0123456789-secret";
     const PASSWORD: &str = "pw-abcdefghijkl";
 
-    fn values() -> BTreeMap<String, String> {
+    fn values() -> BTreeMap<String, Vec<u8>> {
         BTreeMap::from([
-            ("op://V/I/token".to_owned(), TOKEN.to_owned()),
-            ("op://V/I/pw".to_owned(), PASSWORD.to_owned()),
+            ("op://V/I/token".to_owned(), TOKEN.as_bytes().to_vec()),
+            ("op://V/I/pw".to_owned(), PASSWORD.as_bytes().to_vec()),
         ])
     }
 
@@ -353,6 +386,65 @@ mod tests {
         assert!(
             !std::path::Path::new(&path).parent().unwrap().exists(),
             "and its directory"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_binary_value_reaches_file_and_stdin_byte_exact_and_env_refuses_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let every_byte: Vec<u8> = (0..=255).collect();
+        let values = BTreeMap::from([("op://V/I/p12".to_owned(), every_byte.clone())]);
+        let out = tmp.path().join("copied");
+        let binary = Run {
+            command: format!(
+                r#"cp "$P12" "{0}.file"; cat > "{0}.stdin"; cat "$P12"; base64 -w0 "$P12""#,
+                out.display()
+            ),
+            env: Vec::new(),
+            files: vec![(
+                "P12".to_owned(),
+                Template::of_value("op://V/I/p12").unwrap(),
+            )],
+            stdin: Some(Template::parse("{{op://V/I/p12}}").unwrap()),
+            cwd: tmp.path().to_path_buf(),
+            timeout: Duration::from_secs(20),
+        };
+        let cleaner = Cleaner::new();
+        let ran = run(&binary, &values, &base(tmp.path()), &cleaner)
+            .await
+            .unwrap();
+        assert_eq!(ran.exit_code, Some(0), "{ran:?}");
+        for copy in ["file", "stdin"] {
+            assert_eq!(
+                std::fs::read(out.with_extension(copy)).unwrap(),
+                every_byte,
+                "{copy}: every byte 0x00-0xff as it was"
+            );
+        }
+        assert_eq!(
+            ran.stdout, "[secret][secret]",
+            "the value printed raw and in base64 is masked"
+        );
+
+        let mut in_env = binary;
+        in_env.env = vec![(
+            "P12".to_owned(),
+            Template::of_value("op://V/I/p12").unwrap(),
+        )];
+        let refused = run(&in_env, &values, &base(tmp.path()), &Cleaner::new())
+            .await
+            .unwrap_err();
+        assert!(
+            refused
+                .message()
+                .contains("env P12: the value of op://V/I/p12 is binary"),
+            "{refused:?}"
+        );
+        let nul = BTreeMap::from([("op://V/I/p12".to_owned(), b"a\0b".to_vec())]);
+        assert!(
+            run(&in_env, &nul, &base(tmp.path()), &Cleaner::new())
+                .await
+                .is_err()
         );
     }
 

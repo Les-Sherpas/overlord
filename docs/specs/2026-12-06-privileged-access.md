@@ -219,7 +219,9 @@ Answer, refs only:
 ```
 
 - 1Password refs are secret references `op://<vault>/<item>/<field>`; the vault or item id replaces a name holding `/`
-  or shared by several items.
+  or shared by several items. A one-time password field (type `otp`) resolves to its current code: the node reads it
+  with `?attribute=otp`, never handing out the `otpauth://` seed.
+- A ref may hold spaces (`op://Loup/AWS - Sherpas/one-time password`), never a newline, tab or brace.
 - Bitwarden refs are `bw://<item id>/<field>`, the field one of `username`, `password`, `totp`, `notes`, `uri`, or a
   custom field's name.
 
@@ -234,17 +236,22 @@ Answer, refs only:
 | `file` | no, repeated | `NAME=<template>`: the filled template goes into a temporary file whose path becomes `$NAME` |
 | `stdin` | no | a template fed to the command's stdin |
 | `grant` | no | as for `search_credential` |
-| `cwd` | no | default: the calling session's home (its worktree) |
+| `cwd` | no | default: the calling session's own directory, its working directory as the session host last recorded it (a ticket session's worktree), else the directory it starts in |
 | `timeout` | no | seconds; default 300, at most 540, under omp's 10-minute tool-call deadline |
 
 - A **template** is text in which `{{op://…}}` or `{{bw://…}}` marks a value; an `env` or `file` entry whose whole
-  value is one ref may name it bare: `GH_TOKEN=op://Private/GitHub/token`. Every ref must be of the grant's provider.
+  value is one ref may name it bare: `GH_TOKEN=op://Private/GitHub/token`; a `{{…}}` ref ends at `}}`, a bare one is
+  the whole value. Every ref must be of the grant's provider.
 - `command` holding a ref or a value handed out is refused: `refs go in env, file or stdin, never in the command`.
 - Steps:
   1. Validate; at least one ref.
   2. Send `vault` `resolve {grant, refs}` to the grant's node. It answers `resolved` with each ref's value (`op read
-     <ref>`, or the field out of `bw get item <id>`), or `refused` naming the ref it cannot read.
-  3. The values join the cleaner (section 6) before the child starts.
+     <ref>`, or the field out of `bw get item <id>`), or `refused` naming the ref it cannot read. A value is bytes: one
+     that is not UTF-8 (a binary file attachment, a DER certificate) also travels as `value_base64`, its exact bytes.
+  3. The values join the cleaner (section 6) before the child starts; a binary one by its base64 and its text with
+     each invalid sequence replaced.
+  3b. `file` and `stdin` get each value's bytes as they are. An `env` entry whose value is not UTF-8 or holds a NUL is
+     refused, naming the variable and the ref: no environment variable carries it.
   4. Spawn `/bin/bash -c <command>` in its own process group, in `cwd`. Its env is overlordd's less the vault names
      (section 8), plus the filled `env` entries and the `file` paths; temporary files go in a fresh 0700 directory.
   5. Collect stdout and stderr, the first 1 MiB of each.
@@ -325,7 +332,7 @@ setting `vault.node-preference` sits in Settings → Capacity with the other nod
 |---|---|---|
 | node to central | `load` | gains `capabilities: [string]` and `grants: [{grant, provider, session, reason, opened_ts, until_ts}]`, both absent from an older node |
 | central to node | `vault` | `{request, call}`, `call` one of `grant {provider, duration_s, reason, session}`, `search {grant, query}`, `resolve {grant, refs}`, `revoke {grant}`. Sent only to a node whose `load` advertises the provider |
-| node to central | `vault_result` | `{request, answer}`, `answer` one of `granted {grant info, reused}`, `found {items}`, `resolved {values: [{ref, value}]}`, `revoked {grant}`, `closed {grant, why}` (unprompted, `request` none), `refused {code, detail}` with `code` one of `denied`, `cancelled`, `timed_out`, `unavailable`, `sign_in_failed`, `no_grant`, `bad_ref`, `busy` |
+| node to central | `vault_result` | `{request, answer}`, `answer` one of `granted {grant info, reused}`, `found {items}`, `resolved {values: [{ref, value, value_base64?}]}` (`value_base64` only for bytes that are not UTF-8), `revoked {grant}`, `closed {grant, why}` (unprompted, `request` none), `refused {code, detail}` with `code` one of `denied`, `cancelled`, `timed_out`, `unavailable`, `sign_in_failed`, `no_grant`, `bad_ref`, `busy` |
 
 A `resolved` frame is the only frame that carries a value. The node's outbox holds frames in memory only, and the
 central never logs a frame's body.
