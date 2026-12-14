@@ -19,6 +19,7 @@ import { useArtifactOpener } from "@/features/artifacts/opener";
 import { scrollBehavior } from "@/lib/motion";
 import { ChipText } from "./Chip";
 import { CommentField } from "./CommentField";
+import { userScrolls } from "./useStickToBottom";
 
 /** Characters an excerpt shows before "More": in a sent message, and in the composer, where it is clamped tighter. */
 const CLAMP_CHARS = 240;
@@ -41,6 +42,10 @@ function showCited(key: string | null): void {
   const row = citedRow(key);
   if (row === null) {
     return;
+  }
+  const log = row.closest<HTMLElement>('[role="log"]');
+  if (log !== null) {
+    userScrolls(log);
   }
   row.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
   row.dataset["flash"] = "";
