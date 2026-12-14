@@ -1775,6 +1775,40 @@ fn a_push_with_git_config_the_guard_does_not_read_is_refused_in_every_form() {
     }
 }
 
+/// A `-c alias.*` that names another `-c` alias is expanded as git does: the push at the end of the chain is judged by
+/// the ladder or the orchestrator's rule, never let through unread.
+#[test]
+fn a_chain_of_inline_aliases_is_judged_as_the_push_it_ends_in() {
+    let worker = World::with(&[("config", "remote.origin.url", "git@github.com:o/r.git")]);
+    for command in [
+        "git -c alias.a=b -c alias.b='push origin main' a",
+        "git -c alias.a=b -c alias.b=c -c alias.c='push origin HEAD:main' a",
+        "git -c alias.a=b -c alias.b='send-pack origin +refs/heads/fix:refs/heads/main' a",
+    ] {
+        assert_eq!(
+            check(command, &worker, &ann()),
+            Some("git-push-protected"),
+            "{command}"
+        );
+    }
+    let asked = World::with(&[
+        ("config", "remote.origin.url", "git@github.com:o/r.git"),
+        ("renumber", "o/r@fix", ""),
+        ("branch", "/w", "fix"),
+    ]);
+    let command = "git -c alias.a=b -c alias.b='push origin +refs/heads/fix:refs/heads/victim' a";
+    assert_eq!(
+        check(command, &asked, &the_orchestrator()),
+        Some("orchestrator-push"),
+        "{command}"
+    );
+    assert_eq!(
+        check("git -c alias.a=b -c alias.b=a a", &worker, &ann()),
+        None,
+        "an alias loop ends"
+    );
+}
+
 fn map_branch(dir: &str, branch: &str) -> std::collections::BTreeMap<String, Option<String>> {
     [(dir.to_owned(), Some(branch.to_owned()))].into()
 }

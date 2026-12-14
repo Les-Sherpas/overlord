@@ -5,7 +5,9 @@
 //! around them stay, and so do the probe reads before them. `physicalPath` is `Probe::physical_path`. A relative
 //! `TMPDIR`/`TMP` resolves against the command's directory, where node's `resolve(value)` took the process's.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use crate::guard::argv::{ValueOption, option_at};
 use crate::guard::path::{basename, resolve, tilde};
@@ -13,8 +15,8 @@ use crate::guard::target::in_scratch_area;
 use crate::guard::{RepoForm, Rule, Run};
 
 use super::context::{
-    Check, Ctx, HEADS_PREFIX, SHORT_FLAGS, Stop, current_branch, deeper, documentalist, hit,
-    holds_git_config, is_protected, isolated, orchestrator, record, shell_line,
+    Check, Ctx, HEADS_PREFIX, OPAQUE, SHORT_FLAGS, Stop, copy_defs, current_branch, deeper,
+    documentalist, hit, holds_git_config, is_protected, isolated, orchestrator, record, shell_line,
 };
 use super::expand::split_words;
 
@@ -193,13 +195,30 @@ fn refused_to_documentalist(sub: &str, cwd: &str, ctx: &Ctx<'_>) -> Result<bool,
     })
 }
 
+/// The config a git command line hands what it runs, kept through its alias expansions: git reads every `-c` of the
+/// outer call in a git alias's expansion as its own (an `alias.*` one that names a further alias too), and hands them
+/// to a shell alias through `GIT_CONFIG_PARAMETERS`.
+#[derive(Default)]
+struct HandedConfig {
+    /// `-c alias.<name>=<value>` settings, by name.
+    aliases: BTreeMap<String, String>,
+    /// [`GitGlobals::injected`]'s spellings.
+    injected: Vec<String>,
+}
+
 pub fn git(args: &[String], ctx: &mut Ctx<'_>) -> Check {
+    git_handed(args, ctx, HandedConfig::default())
+}
+
+fn git_handed(args: &[String], ctx: &mut Ctx<'_>, mut handed: HandedConfig) -> Check {
     let GitGlobals {
         at,
         cwd,
         inline,
         injected,
     } = git_globals(args, &ctx.cwd);
+    handed.aliases.extend(inline);
+    handed.injected.extend(injected);
     let Some(sub) = args.get(at) else {
         return Ok(None);
     };
@@ -224,26 +243,18 @@ pub fn git(args: &[String], ctx: &mut Ctx<'_>) -> Check {
         c.remotes_written = true;
     }
     let key = format!("git:{sub}");
-    if let Some(alias) = alias_of(sub, &key, &inline, &cwd, ctx)? {
+    if let Some(alias) = alias_of(sub, &key, &handed.aliases, &cwd, ctx)? {
         let mut inner = deeper(&c, Some(key.as_str()), None);
-        if injected.is_empty() {
-            return expand_alias(&alias, rest, &c, &mut inner);
+        if let Some(text) = alias.strip_prefix('!') {
+            if handed.aliases.is_empty() && handed.injected.is_empty() {
+                return (c.run_text)(&shell_line(text, rest), &mut inner);
+            }
+            let mut child = shell_alias_child(&inner, &handed);
+            return (c.run_text)(&shell_line(text, rest), &mut child);
         }
-        // git hands its command line's config to what an alias runs: a git alias reads it as its own `-c`, a shell
-        // alias through `GIT_CONFIG_PARAMETERS` in its environment, under which a push is refused.
-        if alias.starts_with('!') {
-            let mut child = isolated(&inner, None);
-            child
-                .defs
-                .borrow_mut()
-                .vars
-                .insert("GIT_CONFIG_PARAMETERS".to_owned(), injected.join(" "));
-            return expand_alias(&alias, rest, &c, &mut child);
-        }
-        let mut words = injected;
-        words.extend(split_words(&alias, &c)?);
+        let mut words = split_words(&alias, &c)?;
         words.extend_from_slice(rest);
-        return git(&words, &mut inner);
+        return git_handed(&words, &mut inner, handed);
     }
     let refused_git = record(
         ctx,
@@ -256,7 +267,25 @@ pub fn git(args: &[String], ctx: &mut Ctx<'_>) -> Check {
     if refused_git.is_some() {
         return Ok(refused_git);
     }
-    subcommand(sub, args, rest, &c, !injected.is_empty())
+    subcommand(sub, args, rest, &c, !handed.injected.is_empty())
+}
+
+/// What a shell alias runs in when its git call was handed config: `GIT_CONFIG_PARAMETERS` set, which refuses a push
+/// in it ([`holds_git_config`]), and the handed `alias.*` settings, which a `git` it runs still expands. Both are the
+/// child's own: they never reach the commands after it, nor the session's next call.
+fn shell_alias_child<'a>(inner: &Ctx<'a>, handed: &HandedConfig) -> Ctx<'a> {
+    let mut defs = copy_defs(&inner.defs.borrow());
+    defs.vars
+        .insert("GIT_CONFIG_PARAMETERS".to_owned(), OPAQUE.to_owned());
+    let mut aliases = inner.aliases_written.borrow().clone();
+    for (name, value) in &handed.aliases {
+        aliases.insert(format!("git:{name}"), value.clone());
+    }
+    Ctx {
+        defs: Rc::new(RefCell::new(defs)),
+        aliases_written: Rc::new(RefCell::new(aliases)),
+        ..inner.clone()
+    }
 }
 
 /// `git <args>`, as a refusal shows it.
