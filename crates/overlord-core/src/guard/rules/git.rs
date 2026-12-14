@@ -692,9 +692,7 @@ fn parse_push_args(args: &[String]) -> Option<PushArgs> {
 fn push(args: &[String], ctx: &Ctx<'_>, words: &[String]) -> Check {
     match parse_push_args(args) {
         Some(parsed) => {
-            if orchestrator(ctx.who)
-                && orchestrator_push(args, &parsed, ctx, words, inline)?.is_some()
-            {
+            if orchestrator(ctx.who) && orchestrator_push(args, &parsed, ctx, words)?.is_some() {
                 return Ok(Some(hit(Rule::OrchestratorPush, words)));
             }
             judge_push(&parsed, ctx, words)
@@ -818,10 +816,7 @@ fn mapped(
 
 /// Whether a push also pushes submodules' commits to their own remotes: `--recurse-submodules`, else
 /// `push.recurseSubmodules`, else `submodule.recurse` (true is `on-demand`), set to anything but `no` or `check`.
-fn pushes_submodules(
-    spelled: Option<&str>,
-    ctx: &Ctx<'_>,
-) -> Result<bool, Stop> {
+fn pushes_submodules(spelled: Option<&str>, ctx: &Ctx<'_>) -> Result<bool, Stop> {
     let pushes = |mode: &str| !(git_false(mode) || mode.eq_ignore_ascii_case("check"));
     if let Some(mode) = spelled {
         return Ok(pushes(mode));
@@ -1015,10 +1010,7 @@ fn settle_push(
 
 /// The GitHub repository (`owner/name`) a push to `remote` goes to: a remote spelled as a URL names itself, a remote
 /// name its configured URL. `None` when the URL is rewritten (`insteadOf`), is no github.com URL, or cannot be read.
-fn github_repo_of(
-    remote: Option<&str>,
-    ctx: &Ctx<'_>,
-) -> Result<Option<String>, Stop> {
+fn github_repo_of(remote: Option<&str>, ctx: &Ctx<'_>) -> Result<Option<String>, Stop> {
     let url = match remote {
         Some(spelled) if spelled.contains(':') => spelled.to_owned(),
         _ => match configured_url(remote, ctx)? {

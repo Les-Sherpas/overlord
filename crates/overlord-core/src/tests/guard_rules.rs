@@ -2485,9 +2485,30 @@ fn scratch_refuses_a_push_that_hands_git_config_on_its_command_line() {
             "git -c remote.origin.url=git@github.com:o/r.git push origin main".to_owned(),
             &to_scratch,
         ),
-        Some("git-push-protected"),
-        "{command}"
-    );
+        (
+            format!("git -c remote.origin.url={SCRATCH} push origin main"),
+            &to_github,
+        ),
+        (
+            format!(
+                "git -c url.git@github.com:o/r.git.pushInsteadOf={SCRATCH} push {SCRATCH} HEAD:main"
+            ),
+            &to_scratch,
+        ),
+        (
+            format!(
+                "git -c url.git@github.com:o/r.git.insteadOf={SCRATCH} push {SCRATCH} HEAD:main"
+            ),
+            &to_scratch,
+        ),
+    ];
+    for (command, world) in rows {
+        assert_eq!(
+            check(&command, world, &ann()),
+            Some("git-config-injected"),
+            "{command}"
+        );
+    }
 }
 
 #[test]
