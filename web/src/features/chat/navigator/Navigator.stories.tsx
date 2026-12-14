@@ -1,6 +1,5 @@
 import type { TranscriptEntry } from "@overlord/api/events";
 import type { Turn } from "@overlord/core/chat/fold";
-import type { HeldSpan } from "@overlord/core/chat/navigator/layout";
 import { longEntries, sampleEntries, turnsOfEntries } from "@overlord/core/chat/navigator/sample";
 import { MINIMAP_LOOKS, type MinimapLook } from "@overlord/core/reading/reading";
 import type { Meta, StoryObj } from "@storybook/react-vite";
@@ -88,7 +87,6 @@ function Chat({
   mode,
   look,
   narrow = false,
-  held,
 }: {
   readonly entries: readonly TranscriptEntry[];
   readonly width: number;
@@ -96,8 +94,6 @@ function Chat({
   readonly look?: MinimapLook;
   /** A reading column of 24rem rather than 40rem, so four logs fit side by side with a gutter each. */
   readonly narrow?: boolean;
-  /** Where the log's rows sit in a longer conversation: the minimap draws the part above them as not loaded. */
-  readonly held?: HeldSpan;
 }) {
   const log = useRef<HTMLDivElement>(null);
   const turns = turnsOfEntries(entries);
@@ -122,7 +118,6 @@ function Chat({
           <Rows turns={turns} />
         </div>
         <Navigator
-          held={held}
           session="Lead"
           fluid={false}
           hidden={() => false}
@@ -300,32 +295,19 @@ export const MinimapPanel900 = panelAt(900);
 export const MinimapPanel1200 = panelAt(1200);
 export const MinimapPanel1600 = panelAt(1600);
 
-/**
- * The log holds the end of a much longer conversation: the part it has not loaded draws as an empty band above its
- * rows, and the box is the share of the whole conversation the log shows, not of the rows it happens to hold.
- */
-export const MinimapOnlyTheEnd: Story = {
-  args: {
-    entries: longEntries(30),
-    held: { above: 120, lines: 150 },
-    mode: "minimap",
-    width: 1100,
-  },
-  parameters: { layout: "centered" },
+/** A long conversation: the map keeps its scale and scrolls with the log, the cursor always on screen. */
+export const MinimapLong: Story = {
+  args: { entries: longEntries(150), mode: "minimap", width: 1100 },
   play: async ({ canvasElement }) => {
     const nav = await within(canvasElement).findByRole("navigation", {
       name: "Conversation navigator",
     });
-    const band = nav.querySelector<HTMLElement>("[data-unloaded]");
-    await expect(band).toBeTruthy();
-    // The rows are the last fifth of the conversation: the band above them is four times the column the rows fill.
-    const map = nav.querySelector("canvas") as HTMLCanvasElement;
-    const column = map.getBoundingClientRect().height;
-    await expect(band?.getBoundingClientRect().height).toBeCloseTo((column * 4) / 5, 0);
+    const cursor = within(nav).getByRole("slider");
+    await expect(cursor.getBoundingClientRect().height).toBeGreaterThanOrEqual(24);
   },
 };
 
-/** A short conversation: drawn down the whole column as a long one is, never left in the column's top. */
+/** A short conversation: drawn at the top at the same scale, blank below. */
 export const MinimapShort: Story = {
   args: { entries: sampleEntries(), mode: "minimap", width: 1100 },
 };

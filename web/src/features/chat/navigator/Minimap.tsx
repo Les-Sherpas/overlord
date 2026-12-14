@@ -1,10 +1,5 @@
 import type { NavKind, NavLine, NavMark } from "@overlord/core/chat/navigator/entries";
-import {
-  ALL_HELD,
-  type HeldSpan,
-  heightAbove,
-  type LogLayout,
-} from "@overlord/core/chat/navigator/layout";
+import type { LogLayout } from "@overlord/core/chat/navigator/layout";
 import type { MinimapLook } from "@overlord/core/reading/reading";
 import { cn } from "cn";
 import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
@@ -13,11 +8,19 @@ import { drawLook, type Palette } from "./looks";
 
 /**
  * The minimap's width, in pixels: the narrowest it draws at (an 8 px marker lane and a short body), and the widest it
- * grows to in a wide gutter, a 115 px body that reads as text at 1x. Never wider than the gutter leaves before the
+ * grows to in a wide gutter, an 87 px body that reads as text at 1x. Never wider than the gutter leaves before the
  * reading column, so it stays a margin strip beside the text, never a second column.
  */
 export const MINIMAP_MIN = 24;
-export const MINIMAP_MAX = 128;
+export const MINIMAP_MAX = 100;
+/**
+ * Map pixels per log pixel, whatever the column's height or the conversation's length, as VS Code's proportional
+ * minimap: a log about 700 px tall (a 900 px window less the header and the composer) is a 70 px cursor, and a 24 px
+ * line of chat text is 2.4 px of map, about one of the drawn lines (2 px on a 3 px pitch), VS Code's own ratio.
+ */
+export const MAP_SCALE = 0.1;
+/** The cursor's least height, in map pixels: a short log's view stays a box the pointer can take. */
+export const CURSOR_MIN = 24;
 /** The pixels a wheel's line counts for, when it counts lines (Firefox) rather than pixels. */
 const WHEEL_LINE = 40;
 
@@ -32,13 +35,61 @@ const ORDER: readonly NavKind[] = [
   "problem",
 ];
 
+/** Where the map stands for a log scrolled to `scrollTop`, in a column `column` tall; all in map pixels. */
+export type MapView = {
+  /** How far the map is scrolled: the log's top sits this far above the column's top. */
+  readonly shift: number;
+  /** The cursor's top in the column. */
+  readonly top: number;
+  /** The cursor's height: what the log shows, at least `CURSOR_MIN`. */
+  readonly height: number;
+};
+
+/** The map's height and how far its cursor travels: the scroll range at `MAP_SCALE`, then the cursor. */
+function extentOf(layout: Pick<LogLayout, "height" | "view">) {
+  const max = Math.max(0, layout.height - layout.view);
+  const height = Math.max(CURSOR_MIN, layout.view * MAP_SCALE);
+  return { extent: max * MAP_SCALE + height, height, max };
+}
+
 /**
- * The pixels per log pixel the minimap draws at, for a column `column` high and a conversation `height` log pixels tall
- * (its rows, and the part above them not loaded): the whole conversation over the whole column, a short one stretched as
- * a long one is squeezed, so the map always reaches the bottom of the chat.
+ * The map for `layout` scrolled to `scrollTop` in a column `column` tall. A map that fits sits at the column's top, the
+ * cursor over what the log shows. A taller one scrolls as VS Code's does: its shift follows the log's scroll ratio, so
+ * the cursor runs from the column's top (log at its top) to its bottom (log at its end) and never leaves it.
  */
-export function scaleOf(column: number, height: number): number {
-  return height <= 0 ? 0 : column / height;
+export function mapView(
+  layout: Pick<LogLayout, "height" | "view">,
+  scrollTop: number,
+  column: number,
+): MapView {
+  const { extent, height, max } = extentOf(layout);
+  const ratio = max === 0 ? 0 : withinLog(scrollTop, max) / max;
+  const shift = extent <= column ? 0 : ratio * (extent - column);
+  return { height, shift, top: scrollTop * MAP_SCALE - shift };
+}
+
+/** The log scroll that puts the cursor's top at `top` in the column: `mapView`'s inverse, for a drag. */
+export function scrollForCursor(
+  layout: Pick<LogLayout, "height" | "view">,
+  top: number,
+  column: number,
+): number {
+  const { extent, height, max } = extentOf(layout);
+  if (extent <= column) {
+    return withinLog(top / MAP_SCALE, max);
+  }
+  const travel = column - height;
+  return travel <= 0 ? 0 : withinLog((top / travel) * max, max);
+}
+
+/** The log scroll that centres the view on what the map draws at `y` in the column, the map shifted by `shift`. */
+export function scrollForPoint(
+  layout: Pick<LogLayout, "height" | "view">,
+  y: number,
+  shift: number,
+): number {
+  const max = Math.max(0, layout.height - layout.view);
+  return withinLog((y + shift) / MAP_SCALE - layout.view / 2, max);
 }
 
 /** The scroll position a slider key moves by, in log pixels; undefined for a key it does not take. */
@@ -53,14 +104,9 @@ export function sliderStep(key: string, view: number, max: number): number | und
   }[key];
 }
 
-/** Where the box is held, from its top, for a press at `y`: where it was taken on the box, else its middle. */
-export function grabOffset(y: number, top: number, view: number): number {
-  return y >= top && y <= top + view ? y - top : view / 2;
-}
-
-/** The section a map pixel `y` is in, the last whose top is at or above it; -1 above the first. */
-export function sectionAt(tops: readonly number[], y: number, scale: number): number {
-  const at = y / (scale || 1);
+/** The section a map pixel `y` (from the log's top) is in, the last whose top is at or above it; -1 above the first. */
+export function sectionAt(tops: readonly number[], y: number): number {
+  const at = y / MAP_SCALE;
   let found = -1;
   for (let i = 0; i < tops.length; i++) {
     if ((tops[i] ?? 0) <= at) {
@@ -81,7 +127,9 @@ export function sliderPercent(scrollTop: number, max: number): number {
 }
 
 /** `scroll` kept inside the log, `0` through `max`. */
-const withinLog = (scroll: number, max: number): number => Math.min(max, Math.max(0, scroll));
+function withinLog(scroll: number, max: number): number {
+  return Math.min(max, Math.max(0, scroll));
+}
 
 /** The colours the canvas draws in, read off the page's tokens. */
 function colours(): Palette {
@@ -117,16 +165,19 @@ function useColours(): Palette {
 }
 
 /**
- * The box over what the log shows, as VS Code's minimap slider is: a flat translucent fill, no border, over the marks
- * (never hiding them); a step stronger on hover and again while held.
+ * The cursor over what the log shows, always drawn: a translucent fill over the marks (never hiding them) with a 1 px
+ * edge, so it reads at a glance on any map; a step stronger on hover and again while held.
  */
-const VIEW_BOX = "rounded-[3px] bg-foreground/12 hover:bg-foreground/20 active:bg-foreground/28";
+const VIEW_BOX =
+  "rounded-[3px] border border-foreground/45 bg-foreground/20 hover:bg-foreground/28 active:bg-foreground/36";
 
 /**
- * The whole conversation in miniature: each row a mark at its place, in its kind's colour, drawn in one of two looks
- * (`looks.ts`), each moment's kind a shape in the lane at the right as well as a colour; the box over it is what the log shows. Drag the box, or press anywhere, to scroll there; the wheel
- * scrolls the log. From the keyboard the box is a slider: the arrows move a tenth of the view, Page Up and Page Down a
- * view, Home and End the ends.
+ * The rows the log holds in miniature, at `MAP_SCALE`: each row a mark at its place, in its kind's colour, drawn in one
+ * of two looks (`looks.ts`), each moment's kind a shape in the lane at the right as well as a colour; the cursor over it
+ * is what the log shows. A map taller than the column scrolls with the log (`mapView`); older rows the log loads extend
+ * it at the top. Drag the cursor to scroll, or press the map to centre the log on what is drawn there; the wheel scrolls
+ * the log. From the keyboard the cursor is a slider: the arrows move a tenth of the view, Page Up and Page Down a view,
+ * Home and End the ends.
  */
 export function Minimap({
   log,
@@ -139,12 +190,9 @@ export function Minimap({
   look = "code",
   className,
   width,
-  held = ALL_HELD,
 }: {
   readonly log: HTMLElement | null;
   readonly layout: LogLayout;
-  /** Where the log's rows sit in the whole conversation: the part above them is drawn as not loaded. */
-  readonly held?: HeldSpan | undefined;
   readonly marks: readonly NavMark[];
   readonly sections: readonly NavLine[];
   /** Each section's title, by section index. */
@@ -164,9 +212,8 @@ export function Minimap({
   const [hover, setHover] = useState<{ y: number; title: string } | null>(null);
   const drag = useRef<number | null>(null);
   const palette = useColours();
-  const unloaded = heightAbove(layout.height, held);
-  const scale = scaleOf(column, layout.height + unloaded);
-  const offset = unloaded * scale;
+  const view = mapView(layout, scrollTop, column);
+  const shift = view.shift;
 
   useEffect(() => {
     const el = box.current;
@@ -179,8 +226,9 @@ export function Minimap({
     return () => sizes.disconnect();
   }, []);
 
-  // The marks: redrawn when the rows move, the column or the theme change; the scroll moves only the box. `boxes` is
-  // the same map until a row moves (`settle`), so a layout tick that moves nothing draws nothing.
+  // The marks: redrawn when the rows move, the column or the theme change, and when the map scrolls (`shift`); a map
+  // that fits never scrolls, so the log's scroll moves only the cursor. `boxes` is the same map until a row moves
+  // (`settle`), so a layout tick that moves nothing draws nothing.
   const boxes = layout.boxes;
   useEffect(() => {
     const el = canvas.current;
@@ -205,40 +253,39 @@ export function Minimap({
       column,
       g,
       marks: drawn,
-      offset,
+      offset: -shift,
       palette,
       ratio,
-      scale,
+      scale: MAP_SCALE,
       width,
     });
-  }, [marks, boxes, column, scale, offset, palette, look, width]);
+  }, [marks, boxes, column, shift, palette, look, width]);
 
-  const view = layout.view * scale;
-  const top = offset + scrollTop * scale;
   const max = Math.max(0, layout.height - layout.view);
-  const to = (y: number) => {
-    if (log !== null && scale > 0) {
-      log.scrollTop = withinLog((y - offset) / scale, max);
-    }
-  };
   const tops = sections.map((s) => boxes.get(s.key)?.top ?? 0);
 
   const down = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) {
+    if (event.button !== 0 || log === null) {
       return;
     }
     const y = event.clientY - event.currentTarget.getBoundingClientRect().top;
-    // On the box, the box keeps where it was taken; elsewhere it centres there first.
-    drag.current = grabOffset(y, top, view);
-    to(y - drag.current);
+    if (y >= view.top && y <= view.top + view.height) {
+      // On the cursor: it keeps where it was taken.
+      drag.current = y - view.top;
+    } else {
+      // On the map: the log centres on what is drawn there, and a drag goes on from where the cursor lands.
+      const scroll = scrollForPoint(layout, y, shift);
+      log.scrollTop = scroll;
+      drag.current = y - mapView(layout, scroll, column).top;
+    }
     event.currentTarget.setPointerCapture(event.pointerId);
   };
   const moveTo = (event: PointerEvent<HTMLDivElement>) => {
     const y = event.clientY - event.currentTarget.getBoundingClientRect().top;
-    if (drag.current !== null) {
-      to(y - drag.current);
+    if (drag.current !== null && log !== null) {
+      log.scrollTop = scrollForCursor(layout, y - drag.current, column);
     }
-    const i = sectionAt(tops, y - offset, scale);
+    const i = sectionAt(tops, y + shift);
     setHover(i < 0 ? null : { title: titles[i] ?? "", y });
   };
   const key = (event: KeyboardEvent) => {
@@ -272,15 +319,6 @@ export function Minimap({
       <div aria-hidden="true" className="absolute inset-0">
         <canvas ref={canvas} style={{ height: column, width }} />
       </div>
-      {offset > 0 ? (
-        // The part of the conversation the log has not loaded: an empty band, the marks below it.
-        <div
-          aria-hidden="true"
-          className="absolute inset-x-0 top-0 rounded-[3px] bg-muted/50"
-          data-unloaded=""
-          style={{ height: offset }}
-        />
-      ) : null}
       <div
         aria-label="Conversation minimap"
         aria-orientation="vertical"
@@ -294,7 +332,7 @@ export function Minimap({
         )}
         onKeyDown={key}
         role="slider"
-        style={{ height: Math.max(8, view), top }}
+        style={{ height: view.height, top: view.top }}
         tabIndex={0}
       />
       {hover === null || hover.title === "" ? null : (

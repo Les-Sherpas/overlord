@@ -219,10 +219,6 @@ export function Transcript({
   // that any absence is a wait.
   const blank = turns.length === 0 && sent.length === 0 && !history.more;
   const top = history.more || history.dropped !== null || history.error !== null;
-  const held = useMemo(
-    () => ({ above: history.above, lines: history.lines }),
-    [history.above, history.lines],
-  );
   // Rows the user opened or closed themself, at every depth, under the `details` they were chosen with: flipping it forgets them all.
   const open = useMemo(() => openRows(details), [details]);
   // IRC lines name this session and the workspace's others, never "me" or a pid.
@@ -416,7 +412,6 @@ export function Transcript({
             <Navigator
               fluid={width === "fluid"}
               frame={frame}
-              held={held}
               key="navigator"
               session={session}
               hidden={hidden}

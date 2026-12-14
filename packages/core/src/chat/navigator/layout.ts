@@ -16,26 +16,6 @@ export type LogLayout = {
   readonly gutter: number;
 };
 
-/** Where the rows the log holds sit in the whole conversation, in session-file lines: the minimap draws the whole. */
-export type HeldSpan = {
-  /** Lines of the session file above the first line the log holds. */
-  readonly above: number;
-  /** Lines of the session file. */
-  readonly lines: number;
-};
-
-/** The whole conversation held: nothing above the log's first row. */
-export const ALL_HELD: HeldSpan = { above: 0, lines: 0 };
-
-/**
- * The log pixels the conversation above the log's first row would take, at the density of the rows it holds: `height`
- * over the lines it holds, times the lines above them. 0 when the log holds the whole conversation.
- */
-export function heightAbove(height: number, span: HeldSpan): number {
-  const held = span.lines - span.above;
-  return span.above <= 0 || held <= 0 ? 0 : (height * span.above) / held;
-}
-
 /** Whether every row sits where it sat. */
 function sameBoxes(a: ReadonlyMap<string, Box>, b: ReadonlyMap<string, Box>): boolean {
   if (a.size !== b.size) {

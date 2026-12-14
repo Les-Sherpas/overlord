@@ -1,7 +1,7 @@
 import type { TranscriptEntry } from "@overlord/api/events";
 import type { Turn } from "@overlord/core/chat/fold";
 import { outlineOf, titleRefs } from "@overlord/core/chat/navigator/entries";
-import { currentIndex, type HeldSpan } from "@overlord/core/chat/navigator/layout";
+import { currentIndex } from "@overlord/core/chat/navigator/layout";
 import { useTitles } from "@overlord/core/chat/navigator/useTitles";
 import type { MinimapLook } from "@overlord/core/reading/reading";
 import {
@@ -155,10 +155,7 @@ export function Navigator({
   look,
   fluid,
   onButton,
-  held,
 }: {
-  /** Where the log's rows sit in the whole conversation, for the minimap. */
-  readonly held?: HeldSpan | undefined;
   readonly session: string;
   readonly project: string;
   readonly log: RefObject<HTMLDivElement | null>;
@@ -262,7 +259,6 @@ export function Navigator({
           <Minimap
             className="min-h-0 flex-1"
             current={current}
-            held={held}
             layout={layout}
             log={log.current}
             look={look}

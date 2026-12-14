@@ -3,7 +3,7 @@ import { outlineOfEntries, sampleEntries } from "@overlord/core/chat/navigator/s
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Pen } from "@/test/pen";
-import { Minimap } from "./Minimap";
+import { CURSOR_MIN, Minimap } from "./Minimap";
 
 const outline = outlineOfEntries(sampleEntries());
 const ROW = 100;
@@ -72,42 +72,25 @@ describe("the minimap's slider", () => {
     expect(slider().style.top).toBe(`${MAX / 2 / 10}px`);
   });
 
-  it("draws the log's rows under the part of the conversation it has not loaded, the box as tall as it shows of the whole", () => {
-    // The log holds the last half of the session file's lines: the conversation is twice its height.
-    const { container } = minimap(logAt(), { held: { above: 500, lines: 1_000 }, scrollTop: MAX });
-    expect(slider().style.height).toBe(`${VIEW / 20}px`);
-    expect(slider().style.top).toBe(`${COLUMN / 2 + MAX / 20}px`);
-    const unloaded = container.querySelector<HTMLElement>("[data-unloaded]");
-    expect(unloaded?.style.height).toBe(`${COLUMN / 2}px`);
+  it("is never shorter than the cursor's minimum, a short view or not", () => {
+    minimap(logAt(), { layout: { ...layout, view: 100 } });
+    expect(slider().style.height).toBe(`${CURSOR_MIN}px`);
   });
 
-  it("keeps the box's size when the log holds less of the same conversation", () => {
-    // The same 1000-line session, read again as a page half as long: the box stays the share of the whole it shows.
-    const half: LogLayout = {
-      ...layout,
-      boxes: new Map([...layout.boxes].slice(outline.marks.length / 2)),
-      height: HEIGHT / 2,
+  it("scrolls the map with the log: the cursor runs from the column's top to its bottom", () => {
+    // A 10 000 px log at 0.1 is a 1 000 px map in a 300 px column.
+    const tall: LogLayout = { ...layout, height: 10_000 };
+    const max = 10_000 - VIEW;
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(300);
+    const at = (scrollTop: number) => {
+      const { unmount } = minimap(logAt(), { layout: tall, scrollTop });
+      const top = Number.parseFloat(slider().style.top);
+      unmount();
+      return top;
     };
-    const whole = minimap(logAt(), { held: { above: 500, lines: 1_000 } });
-    const tall = slider().style.height;
-    whole.unmount();
-    minimap(logAt(), { held: { above: 750, lines: 1_000 }, layout: half });
-    expect(slider().style.height).toBe(tall);
-  });
-
-  it("scrolls to the log's first row when the band above it is pressed", () => {
-    const log = logAt(MAX);
-    const { container } = minimap(log, { held: { above: 500, lines: 1_000 }, scrollTop: MAX });
-    Object.defineProperty(container.firstElementChild, "setPointerCapture", {
-      configurable: true,
-      value: vi.fn(),
-    });
-    fireEvent.pointerDown(container.firstElementChild as Element, {
-      button: 0,
-      clientY: 5,
-      pointerId: 1,
-    });
-    expect(log.scrollTop).toBe(0);
+    expect(at(0)).toBe(0);
+    expect(at(max)).toBeCloseTo(300 - VIEW / 10);
+    expect(at(max / 2)).toBeCloseTo((300 - VIEW / 10) / 2);
   });
 
   it("names only the percentage above the first section", () => {
@@ -166,6 +149,20 @@ describe("the minimap's map", () => {
     expect(log.scrollTop).toBe(100);
     press(map, 90, 2);
     expect(log.scrollTop).toBe(100);
+  });
+
+  it("maps a press and a drag through the scrolled map", () => {
+    const tall: LogLayout = { ...layout, height: 10_000 };
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(300);
+    const log = logAt(9_600);
+    const { container } = minimap(log, { layout: tall, scrollTop: 9_600 });
+    const map = container.firstElementChild as Element;
+    // At the end the map is shifted 700 px: map px 100 is 800 on the whole map, log px 8000, centred: 8000 - 200.
+    press(map, 100);
+    expect(log.scrollTop).toBe(7_800);
+    // The cursor landed at map px 211.25 (ratio 0.8125 of 260 travel); a drag of 10 px moves it to 221.25.
+    fireEvent.pointerMove(map, { clientY: 110 });
+    expect(log.scrollTop).toBeCloseTo((221.25 / 260) * 9_600);
   });
 
   it("scrolls the log by the wheel, a line counting forty pixels", () => {
