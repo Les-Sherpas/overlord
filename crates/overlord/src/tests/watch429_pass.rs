@@ -132,9 +132,11 @@ fn empty_mimic() -> Feed {
     Feed::answering(json!([]), json!([]))
 }
 
-/// mimic's account `k1` (`Work`), whose usage poll it last saw refused with 429 at `at` (epoch seconds).
+/// mimic's account `k1` (`Work`), whose usage poll it last saw refused with 429 at `at` (epoch seconds), with what
+/// Anthropic answered.
 fn polled_429(at: f64) -> Value {
-    json!({"key": "k1", "label": "Work", "lastError": {"status": 429, "at": at * 1000.0, "retryAt": (at + 600.0) * 1000.0}})
+    json!({"key": "k1", "label": "Work", "lastError": {"status": 429, "at": at * 1000.0, "retryAt": (at + 600.0) * 1000.0,
+        "refusal": {"requestId": "req_k1", "errorType": "rate_limit_error", "errorMessage": "Rate limited."}}})
 }
 
 /// mimic's request `seq`, answered 429 at `at`, booked on `account`; none: refused before any account was booked.
@@ -254,6 +256,12 @@ async fn turns_a_mimic_status_429_into_one_debugger_ticket() {
     assert!(body.contains("- Account: Work (mimic:k1)"), "{body}");
     assert!(
         body.contains("Sightings by source: mimic-status 1"),
+        "{body}"
+    );
+    assert!(
+        body.contains(
+            "mimic-status: mimic's usage poll got 429 rate_limit_error: Rate limited., request-id req_k1, retry at"
+        ),
         "{body}"
     );
     // The main session's notice of the ticket is a quiet kind: nothing is told.

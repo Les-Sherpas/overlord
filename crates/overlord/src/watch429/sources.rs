@@ -140,7 +140,8 @@ pub fn session_sightings(sessions: &[SessionEntry], now: f64) -> Vec<Sighting> {
 }
 
 /// The answer of one Mimic read, the fields the watch reads and no other:
-/// `{"accounts": [{key, label, lastError}], "requests": [{seq, at, route, status, accountId, upstreamRequestId, error}]}`.
+/// `{"accounts": [{key, label, lastError: {status, at, retryAt, refusal: {requestId, organizationId, rateLimit,
+/// errorType, errorMessage, body}}}], "requests": [{seq, at, route, status, accountId, upstreamRequestId, error}]}`.
 pub trait MimicFeed: Send + Sync + std::fmt::Debug {
     fn read(&self) -> crate::usage::status::BoxFuture<'_, Result<String, FeedError>>;
 }
@@ -212,8 +213,41 @@ impl MimicFeed for HttpFeed {
                     .map(|x| pick(x, keys))
                     .collect()
             };
+            // mimic's refusal holds response headers and error texts only, never a request header; picking its
+            // fields keeps a field a later mimic adds from leaving this type unread.
+            let pick_object = |from: &Value, keys: &[&str]| -> Value {
+                if from.is_object() {
+                    pick(from, keys)
+                } else {
+                    Value::Null
+                }
+            };
+            let accounts = list(&status, "/usage/accounts", &["key", "label", "lastError"])
+                .into_iter()
+                .map(|mut account| {
+                    if let Some(last_error) = account.get_mut("lastError") {
+                        let mut kept =
+                            pick_object(last_error, &["status", "at", "retryAt", "refusal"]);
+                        if let Some(refusal) = kept.get_mut("refusal") {
+                            *refusal = pick_object(
+                                refusal,
+                                &[
+                                    "requestId",
+                                    "organizationId",
+                                    "rateLimit",
+                                    "errorType",
+                                    "errorMessage",
+                                    "body",
+                                ],
+                            );
+                        }
+                        *last_error = kept;
+                    }
+                    account
+                })
+                .collect::<Vec<_>>();
             Ok(json!({
-                "accounts": list(&status, "/usage/accounts", &["key", "label", "lastError"]),
+                "accounts": accounts,
                 "requests": list(
                     &requests,
                     "/requests",
@@ -231,6 +265,69 @@ struct MacError {
     at: f64,
     #[serde(rename = "retryAt")]
     retry_at: f64,
+    #[serde(default)]
+    refusal: Option<MacRefusal>,
+}
+
+/// What mimic kept of a refused usage poll's answer (its `UsageRefusal`): response headers and Anthropic's JSON error,
+/// else the body's start, each already cut by mimic to 300 characters.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MacRefusal {
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    organization_id: Option<String>,
+    /// Every `anthropic-ratelimit-*` response header, by its lowercased name.
+    #[serde(default)]
+    rate_limit: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    error_type: Option<String>,
+    #[serde(default)]
+    error_message: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+}
+
+/// `text` on one line: a sighting's detail is one bullet of the ticket body.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A usage poll's 429 as one line: `mimic's usage poll got 429 rate_limit_error: <message>, request-id req_…,
+/// anthropic-organization-id …, anthropic-ratelimit-… …, retry at …`; only what mimic kept is said.
+fn usage_detail(err: &MacError) -> Result<String, Error> {
+    let refusal = err.refusal.as_ref();
+    let field = |pick: fn(&MacRefusal) -> &Option<String>| {
+        refusal
+            .and_then(|r| pick(r).as_deref())
+            .map(one_line)
+            .filter(|t| !t.is_empty())
+    };
+    let mut head = "mimic's usage poll got 429".to_owned();
+    if let Some(kind) = field(|r| &r.error_type) {
+        head.push(' ');
+        head.push_str(&kind);
+    }
+    if let Some(said) = field(|r| &r.error_message).or_else(|| field(|r| &r.body)) {
+        head.push_str(": ");
+        head.push_str(&said);
+    }
+    let mut parts = vec![head];
+    parts.extend(field(|r| &r.request_id).map(|id| format!("request-id {id}")));
+    parts.extend(
+        field(|r| &r.organization_id).map(|org| format!("anthropic-organization-id {org}")),
+    );
+    parts.extend(
+        refusal
+            .and_then(|r| r.rate_limit.as_ref())
+            .into_iter()
+            .flatten()
+            .filter(|(name, _)| name.starts_with("anthropic-ratelimit-"))
+            .map(|(name, value)| format!("{name} {}", one_line(value))),
+    );
+    parts.push(format!("retry at {}", iso_millis(err.retry_at / 1000.0)?));
+    Ok(parts.join(", "))
 }
 
 #[derive(Debug, Deserialize)]
@@ -329,10 +426,7 @@ pub async fn mac_sightings(feed: &dyn MimicFeed, cursors: &MacCursors) -> Result
             account: Some(format!("mimic:{}", a.key)),
             email: a.label.clone(),
             at: err.at / 1000.0,
-            detail: format!(
-                "mimic's usage poll got 429, retry at {}",
-                iso_millis(err.retry_at / 1000.0)?
-            ),
+            detail: usage_detail(err)?,
         });
     }
     let top = parsed

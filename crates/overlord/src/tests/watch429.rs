@@ -296,6 +296,64 @@ async fn reads_its_usage_poll_429s_and_its_429_requests_once_each() {
     assert!(matches!(again, MacRead::Ok { sightings, .. } if sightings.is_empty()));
 }
 
+fn usage_429(refusal: &Value) -> Value {
+    json!([{"key": "acct-a", "label": "alice@x.test", "lastError": {
+        "status": 429, "at": T0 * 1000.0, "retryAt": (T0 + 300.0) * 1000.0, "refusal": refusal}}])
+}
+
+async fn usage_detail_of(accounts: Value) -> String {
+    let feed = Feed::answering(accounts, json!([]));
+    let MacRead::Ok { sightings, .. } = mac_sightings(&feed, &MacCursors::default()).await.unwrap()
+    else {
+        panic!("not read")
+    };
+    let [sighting] = sightings.as_slice() else {
+        panic!("one sighting expected, got {sightings:?}")
+    };
+    sighting.detail.clone()
+}
+
+#[tokio::test]
+async fn a_usage_poll_429_says_what_anthropic_answered() {
+    let detail = usage_detail_of(usage_429(&json!({
+        "requestId": "req_011CVx",
+        "organizationId": "org-1",
+        "rateLimit": {"anthropic-ratelimit-requests-remaining": "0", "anthropic-ratelimit-requests-reset": "2026-11-25T10:05:00Z"},
+        "errorType": "rate_limit_error",
+        "errorMessage": "Rate limited.\nPlease retry later.",
+    })))
+    .await;
+    assert_eq!(
+        detail,
+        "mimic's usage poll got 429 rate_limit_error: Rate limited. Please retry later., request-id req_011CVx, \
+         anthropic-organization-id org-1, anthropic-ratelimit-requests-remaining 0, \
+         anthropic-ratelimit-requests-reset 2026-11-25T10:05:00Z, retry at 2026-11-25T10:05:00.000Z"
+    );
+}
+
+#[tokio::test]
+async fn a_usage_poll_429_whose_body_is_not_anthropics_error_quotes_the_body() {
+    let detail = usage_detail_of(usage_429(
+        &json!({"requestId": "req_2", "body": "<html>\n  Too Many Requests\n</html>"}),
+    ))
+    .await;
+    assert_eq!(
+        detail,
+        "mimic's usage poll got 429: <html> Too Many Requests </html>, request-id req_2, \
+         retry at 2026-11-25T10:05:00.000Z"
+    );
+}
+
+#[tokio::test]
+async fn a_usage_poll_429_without_a_refusal_says_only_when_it_retries() {
+    for refusal in [Value::Null, json!({})] {
+        assert_eq!(
+            usage_detail_of(usage_429(&refusal)).await,
+            "mimic's usage poll got 429, retry at 2026-11-25T10:05:00.000Z"
+        );
+    }
+}
+
 #[tokio::test]
 async fn starts_its_request_cursor_over_when_mimic_restarted() {
     let feed = Feed::answering(json!([]), json!([request(1, 429, Some("a"))]));
@@ -365,7 +423,11 @@ async fn the_http_feed_reads_status_and_requests_with_the_key_and_keeps_only_the
     fake.set_status(Some(json!({
         "proxyRunning": true,
         "apiKey": "sk-local-secret",
-        "usage": {"accounts": [{"key": "k1", "label": "Work", "lastError": null, "token": "t-secret"}]},
+        "usage": {"accounts": [
+            {"key": "k1", "label": "Work", "lastError": null, "token": "t-secret"},
+            {"key": "k2", "label": "Home", "lastError": {"status": 429, "at": 1, "retryAt": 2, "token": "t-secret",
+             "refusal": {"requestId": "req_9", "errorType": "rate_limit_error", "authorization": "Bearer t-secret"}}},
+        ]},
     })));
     fake.set_requests(Some(json!({"requests": [
         {"seq": 1, "at": "2026-12-04T10:00:00.000Z", "route": "/v1/messages", "status": 429, "accountId": "a1",
@@ -383,7 +445,12 @@ async fn the_http_feed_reads_status_and_requests_with_the_key_and_keeps_only_the
     let read: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         read["accounts"],
-        json!([{"key": "k1", "label": "Work", "lastError": null}])
+        json!([
+            {"key": "k1", "label": "Work", "lastError": null},
+            {"key": "k2", "label": "Home", "lastError": {"status": 429, "at": 1, "retryAt": 2, "refusal": {
+                "requestId": "req_9", "organizationId": null, "rateLimit": null, "errorType": "rate_limit_error",
+                "errorMessage": null, "body": null}}},
+        ])
     );
     assert_eq!(read["requests"][0]["accountId"], "a1");
     let asked: Vec<(String, String)> = fake

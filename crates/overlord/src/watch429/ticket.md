@@ -25,7 +25,8 @@ token, a client-id mismatch. Read the scopes and expiry from mimic's account sto
 Evidence to gather:
 
 1. The 429's response body and every header: `request-id`, `anthropic-organization-id`, `retry-after`, the
-   `anthropic-ratelimit-*` headers, the error type and message (mimic's `/requests`).
+   `anthropic-ratelimit-*` headers, the error type and message (a usage poll's samples above carry what mimic kept
+   of them; an inference request's are in mimic's `/requests`).
 2. The token's scope and expiry, and the last successful calls for this account.
 3. mimic's logs around the 429.
 4. One controlled read-only probe with the stored credential: one request, never a loop; record its status, headers
