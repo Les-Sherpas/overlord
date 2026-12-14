@@ -158,6 +158,7 @@ impl Rig {
                 ask_approval: 1,
                 session_move,
                 exec: 1,
+                transcript_tail: 1,
             },
         )
         .await

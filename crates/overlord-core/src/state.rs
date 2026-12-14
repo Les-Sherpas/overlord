@@ -176,6 +176,12 @@ impl StateDir {
         self.0.join("node-snapshots")
     }
 
+    /// The central's copies of its node sessions' session files, one tree per node (`node::mirror`): what its panel
+    /// reads of a session that runs on a node.
+    pub fn node_transcripts_dir(&self) -> PathBuf {
+        self.0.join("node-transcripts")
+    }
+
     /// A node's private directories (0700) of its approved runs, one each while it runs: its password prompt's askpass.
     pub fn node_approval_runs_dir(&self) -> PathBuf {
         self.0.join("node-approval-runs")

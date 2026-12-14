@@ -81,6 +81,7 @@ impl Probe for HostProbe {
                 ask_approval: 1,
                 exec: 1,
                 session_move: 2,
+                transcript_tail: 1,
             },
             host: HostFacts {
                 os: std::env::consts::OS.to_owned(),

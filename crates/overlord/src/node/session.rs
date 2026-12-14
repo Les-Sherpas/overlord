@@ -23,6 +23,9 @@
 //!   approved run goes on beside the frames, which it never holds.
 //! - `exec`: one command the central runs here directly, with no session ([`NodeExecs`]): it runs beside the frames
 //!   and its `exec_result` goes back on the uplink.
+//! - `tail`: the central's copy of a session's session file, fed as `transcript` events ([`NodeTails`]) on each of
+//!   the session's agent events, on each poll and before its last status. A spawn's `restore` relative to the sessions
+//!   root (how the central names a file it holds a copy of) is read under it.
 //!
 //! A session's events are numbered from 1 in this process, its status first: the central starts its count again on
 //! an event 1.
@@ -45,6 +48,8 @@ use super::approval::{NodeApprovals, PasswordPrompt};
 use super::lease::EpochFloor;
 use super::node_exec::NodeExecs;
 use super::replica;
+use super::tail::NodeTails;
+use super::transcript;
 use super::transfer::{Sends, Transfers};
 use super::uplink::{OutboxFull, UplinkSender};
 use crate::rpc::backend::Backend;
@@ -56,11 +61,20 @@ pub const QUIET_POLL: Duration = Duration::from_secs(1);
 /// Where the node's frames to the central go: its uplink ([`UplinkSender`]), a channel in a test.
 pub trait Outgoing: Send + Sync + std::fmt::Debug {
     fn send(&self, body: Body) -> Result<u64, OutboxFull>;
+
+    /// The bytes queued and not acknowledged yet: a transcript tail waits while they are many ([`NodeTails`]).
+    fn backlog_bytes(&self) -> usize {
+        0
+    }
 }
 
 impl Outgoing for UplinkSender {
     fn send(&self, body: Body) -> Result<u64, OutboxFull> {
         UplinkSender::send(self, body)
+    }
+
+    fn backlog_bytes(&self) -> usize {
+        UplinkSender::backlog_bytes(self)
     }
 }
 
@@ -115,6 +129,8 @@ pub struct NodeSessions {
     snapshotting: tokio::sync::Mutex<()>,
     /// The transcript transfers the central asked for (a session's move, plan T9).
     transfers: Transfers,
+    /// The central's copies of the sessions' session files, each fed from here.
+    tails: NodeTails,
     /// This machine's sessions root (`<agent dir>/sessions`), where a transcript is read and written: the same tree
     /// omp writes a session file under.
     sessions_root: PathBuf,
@@ -163,6 +179,7 @@ impl NodeSessions {
             snapshots,
             snapshotting: tokio::sync::Mutex::new(()),
             transfers: Transfers::new(),
+            tails: NodeTails::new(),
             sessions_root,
             state: Mutex::new(State::default()),
             approvals,
@@ -189,8 +206,8 @@ impl NodeSessions {
             .collect()
     }
 
-    /// Queue `event` of `session` as its next event frame.
-    fn emit(&self, session: &str, event: SessionEvent) {
+    /// Queue `event` of `session` as its next event frame: false when the outbox is full and it was dropped.
+    fn emit(&self, session: &str, event: SessionEvent) -> bool {
         let seq = {
             let mut state = self.state();
             let seq = state.seqs.entry(session.to_owned()).or_default();
@@ -202,9 +219,22 @@ impl NodeSessions {
             seq,
             event,
         });
-        if let Err(full) = self.uplink.send(body) {
-            tracing::warn!("node: an event of {session} is dropped: {full}");
+        match self.uplink.send(body) {
+            Ok(_) => true,
+            Err(full) => {
+                tracing::warn!("node: an event of {session} is dropped: {full}");
+                false
+            }
         }
+    }
+
+    /// Send what the tailed session files (only `session`'s, when given) grew by.
+    fn push_tails(&self, session: Option<&str>) {
+        self.tails.push(
+            session,
+            &|| self.uplink.backlog_bytes(),
+            &mut |session, event| self.emit(session, event),
+        );
     }
 
     /// One frame of the central's.
@@ -249,6 +279,12 @@ impl NodeSessions {
                 let sends = UplinkSends(Arc::clone(&self.uplink));
                 self.transfers.take(&self.sessions_root, &sends, session);
                 Ok(())
+            }
+            Body::Tail(tail) => {
+                let session = tail.session.clone();
+                self.tails
+                    .ask(&self.sessions_root, tail)
+                    .map(|()| self.push_tails(Some(&session)))
             }
             Body::Approve(approve) => {
                 self.approvals.approve(&frame.id, &approve);
@@ -405,12 +441,24 @@ impl NodeSessions {
             Ok(()) => {
                 let mut env = spawn.spec.env;
                 env.insert("OVERLORD_URL".to_owned(), self.central.clone());
-                let spec = SpawnSpec {
-                    cwd: Some(cwd),
-                    env,
-                    ..spawn.spec
-                };
-                self.backend.start(&spec).await
+                match spawn
+                    .spec
+                    .restore
+                    .as_deref()
+                    .map(|r| transcript::restore_on(&self.sessions_root, r))
+                    .transpose()
+                {
+                    Ok(restore) => {
+                        let spec = SpawnSpec {
+                            cwd: Some(cwd),
+                            env,
+                            restore,
+                            ..spawn.spec
+                        };
+                        self.backend.start(&spec).await
+                    }
+                    Err(e) => Err(e),
+                }
             }
             Err(e) => Err(e),
         };
@@ -472,6 +520,9 @@ impl NodeSessions {
             .await
             .is_ok_and(|reply| reply.status.is_some_and(|s| s.running));
         if !runs {
+            // The file's last lines reach the central before the status that says no child writes it any more.
+            self.push_tails(Some(&session));
+            self.tails.forget(&session);
             let last = {
                 let mut state = self.state();
                 state.watching.remove(&session);
@@ -568,6 +619,7 @@ impl NodeSessions {
                 match frame {
                     WatchFrame::Event { pid, event, .. } => {
                         this.emit(&session, SessionEvent::Agent { pid, event });
+                        this.push_tails(Some(&session));
                     }
                     WatchFrame::Reset { .. } => break,
                     WatchFrame::Hello { .. } => {}
@@ -578,7 +630,7 @@ impl NodeSessions {
     }
 
     /// Report every session the node hosts whose status changed: the ones it started, and those its session host
-    /// resumed at its start.
+    /// resumed at its start; then send what the tailed session files grew by.
     pub async fn poll(self: &Arc<Self>) {
         let mut sessions: BTreeSet<String> = self.state().reported.keys().cloned().collect();
         match self.backend.homes().await {
@@ -595,6 +647,7 @@ impl NodeSessions {
             };
             self.report(&session, Some(begun)).await;
         }
+        self.push_tails(None);
     }
 }
 

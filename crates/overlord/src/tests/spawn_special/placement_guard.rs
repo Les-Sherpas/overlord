@@ -162,6 +162,7 @@ fn uplink(id: &NodeId, name: &str, online: bool) -> LiveNode {
                 ask_approval: 1,
                 exec: 1,
                 session_move: 2,
+                transcript_tail: 0,
             },
             host: HostFacts {
                 os: "macos".to_owned(),
@@ -411,7 +412,7 @@ async fn with_only_dead_nodes_sessions_spawn_send_restart_and_stop_as_with_no_no
     // With nodes: overlordd's session host (`Routed` over the uplinks), nodes that take no work, tickets asking all
     // placement can be asked without naming a node.
     let db = Arc::new(Mutex::new(testdb()));
-    let links = Links::new(Arc::new(Frozen), Arc::clone(&db)).unwrap();
+    let links = Links::new(Arc::new(Frozen), Arc::clone(&db), std::env::temp_dir()).unwrap();
     let after = Fx::over(db, move |local| Arc::new(Routed::new(local, links)));
     dead_nodes(&after);
     let got = lifecycle(&after, &asks).await;

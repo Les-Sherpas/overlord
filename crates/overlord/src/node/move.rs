@@ -213,7 +213,7 @@ pub async fn move_session(deps: &MoveDeps, session: &str, target: &Target) -> Re
     let services = services_of(deps, session, &from)?;
 
     let waited_s = wait_quiet(deps, session).await?;
-    let source_file = session_file(deps, session).await?;
+    let source_file = session_file(deps, session, &from).await?;
     let copy = take(deps, session, &from, &replica, &source_file).await?;
     let sent = copy.tree.digest();
 
@@ -496,12 +496,14 @@ async fn wait_quiet(deps: &MoveDeps, session: &str) -> Result<f64, Error> {
     }
 }
 
-/// The session file `session` runs on, as its holder reports it.
-async fn session_file(deps: &MoveDeps, session: &str) -> Result<String, Error> {
-    deps.rpc
-        .status(session)
-        .await?
-        .status
+/// The session file `session` runs on, as its holder reports it: a node's own path, never the central's copy of it
+/// (`node::mirror`), as the node reads and resumes it.
+async fn session_file(deps: &MoveDeps, session: &str, from: &Place) -> Result<String, Error> {
+    let status = match from {
+        Place::Central => deps.rpc.status(session).await?.status,
+        Place::Node { .. } => deps.links.placed.get(session).and_then(|p| p.status),
+    };
+    status
         .and_then(|s| s.session)
         .filter(|f| !f.is_empty())
         .ok_or_else(|| {

@@ -22,6 +22,7 @@ use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
 use crate::node::link::Links;
 use crate::node::node_exec;
+use crate::node::tail::NodeTails;
 use crate::node::transfer::{Sends, Transfers};
 use crate::node::uplink::{Dial, Probe, Uplink, UplinkConfig, UplinkSender};
 use crate::node::wire::Wire;
@@ -54,15 +55,18 @@ pub struct FakeCaps {
     pub ask_approval: u32,
     pub session_move: u32,
     pub exec: u32,
+    pub transcript_tail: u32,
 }
 
 impl FakeCaps {
-    /// A node of this release: it takes a session's layer, a session's approval ask, a transcript and a direct command.
+    /// A node of this release: it takes a session's layer, a session's approval ask, a transcript, a direct command
+    /// and a transcript tail.
     pub const FULL: FakeCaps = FakeCaps {
         session_layer: 1,
         ask_approval: 1,
         session_move: 2,
         exec: 1,
+        transcript_tail: 1,
     };
 }
 
@@ -83,6 +87,7 @@ impl Probe for NodeProbe {
                 ask_approval: self.caps.ask_approval,
                 session_move: self.caps.session_move,
                 exec: self.caps.exec,
+                transcript_tail: self.caps.transcript_tail,
             },
             host: HostFacts {
                 os: "macos".to_owned(),
@@ -140,10 +145,27 @@ impl Sends for UplinkSends {
     }
 }
 
+/// Send what the tailed session files grew by, each piece the session's next event.
+fn push_tails(tails: &NodeTails, sender: &UplinkSender, seqs: &mut BTreeMap<String, u64>) {
+    tails.push(None, &|| sender.backlog_bytes(), &mut |session, event| {
+        let seq = seqs.entry(session.to_owned()).or_default();
+        *seq += 1;
+        sender
+            .send(Body::Event(EventBody {
+                session: session.to_owned(),
+                seq: *seq,
+                event,
+            }))
+            .is_ok()
+    });
+}
+
 /// The fake node: each frame of the central's played on `host`, the node's home `/node/home`, its sessions root
 /// `sessions`. An `ask_approval` is recorded in `asks` and answers nothing: a real node mints a request and sends its
 /// own `approval` frame, which is `node::approval`'s own business. An `exec` runs on this machine as a node's does
-/// ([`node_exec::run`], with this process's `PATH`, in `sessions` when it names no directory), recorded in `execs`.
+/// ([`node_exec::run`], with this process's `PATH`, in `sessions` when it names no directory), recorded in `execs`. A
+/// `tail` is run as a node's ([`NodeTails`]), what the files grew by sent after each frame and every 5 ms, as a node's
+/// poll does.
 async fn play(
     mut uplink: Uplink,
     host: FakeHost,
@@ -153,10 +175,24 @@ async fn play(
 ) {
     let sends = UplinkSends(uplink.sender());
     let transfers = Transfers::new();
+    let tails = NodeTails::new();
     let sender = uplink.sender();
     let mut seqs = BTreeMap::new();
-    while let Some(frame) = uplink.recv().await {
+    loop {
+        let frame = tokio::select! {
+            frame = uplink.recv() => match frame {
+                Some(frame) => frame,
+                None => return,
+            },
+            () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {
+                push_tails(&tails, &sender, &mut seqs);
+                continue;
+            }
+        };
         match frame.body {
+            Body::Tail(tail) => {
+                let _ = tails.ask(&sessions, tail);
+            }
             Body::AskApproval(ask) => {
                 asks.lock().unwrap().push(ask);
             }
@@ -219,6 +255,7 @@ async fn play(
             }
             _ => {}
         }
+        push_tails(&tails, &sender, &mut seqs);
     }
 }
 
@@ -275,6 +312,7 @@ pub async fn link_fake_node_with(
             ask_approval: 1,
             session_move,
             exec: 1,
+            transcript_tail: 1,
         },
     )
     .await

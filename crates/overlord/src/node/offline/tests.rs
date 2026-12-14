@@ -126,7 +126,12 @@ impl Central {
         let clock = FakeClock::new(1_000.0);
         let db = Arc::new(Mutex::new(db));
         Central {
-            links: Links::new(Arc::new(clock.clone()), Arc::clone(&db)).unwrap(),
+            links: Links::new(
+                Arc::new(clock.clone()),
+                Arc::clone(&db),
+                std::env::temp_dir(),
+            )
+            .unwrap(),
             db,
             clock,
             identity,
@@ -136,7 +141,12 @@ impl Central {
     /// The central restarts: new uplinks on the same db, and the same clock and node.
     fn restarted(self) -> Central {
         Central {
-            links: Links::new(Arc::new(self.clock.clone()), Arc::clone(&self.db)).unwrap(),
+            links: Links::new(
+                Arc::new(self.clock.clone()),
+                Arc::clone(&self.db),
+                std::env::temp_dir(),
+            )
+            .unwrap(),
             db: self.db,
             clock: self.clock,
             identity: self.identity,
@@ -842,6 +852,7 @@ fn hello_body() -> HelloBody {
             ask_approval: 1,
             exec: 1,
             session_move: 2,
+            transcript_tail: 0,
         },
         host: HostFacts {
             os: "macos".to_owned(),

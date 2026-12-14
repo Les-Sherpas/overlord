@@ -89,6 +89,33 @@
             "pid",
             "request"
           ]
+        },
+        {
+          "description": "Bytes of the session file `file` (the path the node's `tail` named) from byte `offset`, base64 in `data`: sent\nonly after a `tail` of it, at most one [`TAIL_PIECE_BYTES`] each.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "transcript"
+            },
+            "file": {
+              "type": "string"
+            },
+            "offset": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "data": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "file",
+            "offset",
+            "data"
+          ]
         }
       ]
     },

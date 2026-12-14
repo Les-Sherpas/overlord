@@ -98,7 +98,7 @@ async fn a_watch_gets_a_hello_then_the_agent_s_events_then_a_reset_when_the_chil
     let placed = fresh();
     assert!(
         placed
-            .watch("A")
+            .watch("A", |_| None)
             .unwrap_err()
             .message()
             .contains("not placed")
@@ -106,7 +106,7 @@ async fn a_watch_gets_a_hello_then_the_agent_s_events_then_a_reset_when_the_chil
     placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
     assert!(
         placed
-            .watch("A")
+            .watch("A", |_| None)
             .unwrap_err()
             .message()
             .contains("not running")
@@ -121,7 +121,7 @@ async fn a_watch_gets_a_hello_then_the_agent_s_events_then_a_reset_when_the_chil
             },
         ),
     );
-    let mut watch = placed.watch("A").unwrap();
+    let mut watch = placed.watch("A", |_| None).unwrap();
     for (seq, n) in [(2, 1), (3, 2)] {
         placed.event(
             &laptop(),

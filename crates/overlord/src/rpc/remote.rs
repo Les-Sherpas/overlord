@@ -1,7 +1,10 @@
 //! The session host's seam for sessions that run on a node (docs/design/distributed-overlord, plan T4).
 //! [`RemoteBackend`] is a [`Backend`] whose every call is a frame to the session's node over its uplink
 //! ([`Links::call`]): `start` a `spawn`, `prompt`, `notify`, `steer`, `abort` and `answer` a `send`, `stop` a `stop`.
-//! What it reads (`status`, `foreground`, `watch`) comes from the node's `event` frames ([`crate::node::placed`]).
+//! What it reads (`status`, `foreground`, `watch`) comes from the node's `event` frames ([`crate::node::placed`]). The
+//! session file `status` and `watch` name is the central's copy of the node's once it holds one
+//! ([`crate::node::mirror`]), so what reads a session's file here reads a node session's too; a `start` whose
+//! `restore` is that copy resumes the node's own file.
 //!
 //! [`Routed`] is overlordd's session host: a session [`Backend::place`]d on a node goes to [`RemoteBackend`], every
 //! other to the local one, so a node's session is addressed by name like any other. Only `place` puts a session on a
@@ -20,7 +23,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use overlord_core::Error;
-use overlord_node_proto::session::{AskReply, ImageContent, SpawnSpec, StreamingBehavior};
+use overlord_node_proto::session::{
+    AskReply, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior,
+};
 use overlord_node_proto::{
     AskApprovalBody, Body, NodeId, SendBody, SendMessage, SpawnBody, StopBody, StopMode,
 };
@@ -65,6 +70,19 @@ impl RemoteBackend {
             .placed
             .get(session)
             .ok_or_else(|| not_placed(session))
+    }
+
+    /// `placed`'s status, its session file the central's copy of it once that exists.
+    fn status_here(&self, placed: PlacedView) -> Option<SessionStatus> {
+        let mut status = placed.status?;
+        if let Some(held) = status
+            .session
+            .as_deref()
+            .and_then(|file| self.links.mirrors.held(&placed.node, file))
+        {
+            status.session = Some(held);
+        }
+        Some(status)
     }
 
     /// `session`'s placement, refused while it is parked: its node takes no frame until it is back.
@@ -215,10 +233,17 @@ impl Backend for RemoteBackend {
                     placed.node_name
                 )));
             }
+            let restore = spec.restore.as_deref().map(|restore| {
+                self.links
+                    .mirrors
+                    .on_node(&placed.node, restore)
+                    .unwrap_or_else(|| restore.to_owned())
+            });
             let spec = SpawnSpec {
                 cwd: None,
                 env: crate::bind::node_session_env(session, &spec.env)?,
                 label: spec.label.clone().or_else(|| Some(placed.label.clone())),
+                restore,
                 append_system_prompt: Vec::new(),
                 config: Vec::new(),
                 plugin_dirs: Vec::new(),
@@ -273,7 +298,7 @@ impl Backend for RemoteBackend {
                 {
                     Some(placed) => StatusReply {
                         known: true,
-                        status: placed.status,
+                        status: self.status_here(placed),
                     },
                     None => StatusReply {
                         known: false,
@@ -387,7 +412,12 @@ impl Backend for RemoteBackend {
         session: &'a str,
         _after: Option<WatchCursor>,
     ) -> BoxFuture<'a, WatchStream> {
-        Box::pin(async move { self.links.placed.watch(session) })
+        Box::pin(async move {
+            let node = self.placed(session)?.node;
+            self.links
+                .placed
+                .watch(session, |file| self.links.mirrors.held(&node, file))
+        })
     }
 
     fn node_of(&self, session: &str) -> Option<String> {

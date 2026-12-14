@@ -64,6 +64,7 @@ impl Sent {
                         SessionEvent::Status { .. } => "status",
                         SessionEvent::Agent { .. } => "agent",
                         SessionEvent::AskWithdrawn { .. } => "ask_withdrawn",
+                        SessionEvent::Transcript { .. } => "transcript",
                     },
                 )),
                 _ => None,
@@ -209,6 +210,129 @@ async fn a_spawn_starts_the_session_in_its_replica_reports_its_status_then_forwa
     node.rpc.lock().unwrap().refuse_start = true;
     node.sessions.handle(frame(2, spawn("B"))).await;
     assert_eq!(node.sessions.running(), ["A"]);
+}
+
+/// The bytes of every `transcript` event sent, in order, joined.
+fn transcript_sent(sent: &Sent) -> String {
+    use base64::Engine as _;
+    sent.0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|body| match body {
+            Body::Event(EventBody {
+                event: SessionEvent::Transcript { data, .. },
+                ..
+            }) => Some(
+                String::from_utf8(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(data)
+                        .unwrap(),
+                )
+                .unwrap(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_tailed_session_file_reaches_the_central_with_the_agent_s_events_each_poll_and_before_its_last_status()
+ {
+    let node = node();
+    let bucket = node.home.path().join(".sessions/-node-home-folders-a");
+    std::fs::create_dir_all(&bucket).unwrap();
+    let file = bucket.join("s.jsonl");
+    std::fs::write(&file, "one\n").unwrap();
+    // The central resumes its copy of the node's file: the node reads it under its own sessions root.
+    let mut spec = SpawnSpec::blank("A");
+    spec.restore = Some("-node-home-folders-a/s.jsonl".to_owned());
+    node.sessions
+        .handle(frame(
+            1,
+            Body::Spawn(SpawnBody {
+                replica: "folders/a".to_owned(),
+                ticket: None,
+                spec,
+            }),
+        ))
+        .await;
+    assert_eq!(
+        node.rpc.lock().unwrap().specs[0]["restore"],
+        file.to_str().unwrap()
+    );
+    node.sessions
+        .handle(frame(
+            2,
+            Body::Tail(overlord_node_proto::TailBody {
+                session: "A".to_owned(),
+                file: file.to_string_lossy().into_owned(),
+                from: 0,
+            }),
+        ))
+        .await;
+    assert_eq!(transcript_sent(&node.sent), "one\n");
+
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    let event = json!({ "type": "message_end" })
+        .as_object()
+        .unwrap()
+        .clone();
+    for watcher in &node.rpc.lock().unwrap().watchers["A"] {
+        watcher
+            .send(WatchFrame::Event {
+                pid: 501,
+                seq: 1,
+                event: event.clone(),
+            })
+            .unwrap();
+    }
+    let sent = Arc::clone(&node.sent);
+    until(|| transcript_sent(&sent) == "one\ntwo\n").await;
+    let kinds: Vec<&str> = node.sent.events().iter().map(|e| e.2).collect();
+    assert_eq!(kinds, ["status", "transcript", "agent", "transcript"]);
+
+    std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+    node.sessions.poll().await;
+    assert_eq!(transcript_sent(&node.sent), "one\ntwo\nthree\n");
+
+    std::fs::write(&file, "one\ntwo\nthree\nfour\n").unwrap();
+    node.sessions
+        .stop(StopBody {
+            session: "A".to_owned(),
+            mode: StopMode::Kill,
+            deadline_secs: 0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(transcript_sent(&node.sent), "one\ntwo\nthree\nfour\n");
+    let kinds: Vec<&str> = node.sent.events().iter().map(|e| e.2).collect();
+    assert_eq!(kinds.last(), Some(&"status"), "{kinds:?}");
+    assert_eq!(kinds.get(kinds.len() - 2), Some(&"transcript"), "{kinds:?}");
+    // The tail ended with the session: what the file gains after is not sent.
+    std::fs::write(&file, "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    node.sessions.poll().await;
+    assert_eq!(transcript_sent(&node.sent), "one\ntwo\nthree\nfour\n");
+}
+
+#[tokio::test]
+async fn a_tail_of_a_file_outside_the_node_s_sessions_root_sends_nothing() {
+    let node = node();
+    let outside = node.home.path().join("folders/secret.jsonl");
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    std::fs::write(&outside, "secret\n").unwrap();
+    node.sessions
+        .handle(frame(
+            1,
+            Body::Tail(overlord_node_proto::TailBody {
+                session: "A".to_owned(),
+                file: outside.to_string_lossy().into_owned(),
+                from: 0,
+            }),
+        ))
+        .await;
+    node.sessions.poll().await;
+    assert_eq!(transcript_sent(&node.sent), "");
 }
 
 #[tokio::test]

@@ -304,6 +304,23 @@
       ]
     },
     {
+      "description": "Central to node: send a session's session file from a byte on, and what it grows by after, as `event`s of kind\n`transcript`: the central's copy of it, which its panel reads. Sent only to a node whose `hello` names\n`caps.transcript_tail`.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "tail"
+        },
+        "body": {
+          "$ref": "#/$defs/TailBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
       "description": "Both directions.",
       "type": "object",
       "properties": {
@@ -403,6 +420,12 @@
         },
         "session_move": {
           "description": "The session move's level: 2 when the node takes the `session` frame, so a session's transcript may be read from\nand written to it (docs/design/distributed-overlord README section 7, plan T9); 0, or absent, from a node older\nthan the frame, which would refuse it `malformed`, and no session is ever moved to or off it. Level 1 named no\nfile in its `read`, so a central would ask a stopped session where its transcript is and the move would fail\nhalf way: a pair below 2 is refused before anything stops.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "transcript_tail": {
+          "description": "The transcript tail's level: 1 when the node takes `tail` frames and answers them with `transcript` events;\n0, or absent, from a node older than it, which the central sends none and whose sessions it reads no\ntranscript of.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -1255,6 +1278,33 @@
             "pid",
             "request"
           ]
+        },
+        {
+          "description": "Bytes of the session file `file` (the path the node's `tail` named) from byte `offset`, base64 in `data`: sent\nonly after a `tail` of it, at most one [`TAIL_PIECE_BYTES`] each.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "transcript"
+            },
+            "file": {
+              "type": "string"
+            },
+            "offset": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "data": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "file",
+            "offset",
+            "data"
+          ]
         }
       ]
     },
@@ -1626,6 +1676,28 @@
         "path",
         "size",
         "sha256"
+      ]
+    },
+    "TailBody": {
+      "description": "`tail`: send the session file `file` of `session` from byte `from` on, then what it grows by. `file` is the path the\nnode's own `status` named, which the node refuses outside its sessions root; `from` is the length of the central's\ncopy. A later `tail` of the session replaces the earlier one.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "from": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "session",
+        "file",
+        "from"
       ]
     },
     "AckBody": {

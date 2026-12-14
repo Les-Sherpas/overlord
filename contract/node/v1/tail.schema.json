@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TailBody",
+  "description": "`tail`: send the session file `file` of `session` from byte `from` on, then what it grows by. `file` is the path the\nnode's own `status` named, which the node refuses outside its sessions root; `from` is the length of the central's\ncopy. A later `tail` of the session replaces the earlier one.",
+  "type": "object",
+  "properties": {
+    "session": {
+      "type": "string"
+    },
+    "file": {
+      "type": "string"
+    },
+    "from": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "session",
+    "file",
+    "from"
+  ]
+}
