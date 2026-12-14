@@ -22,6 +22,18 @@ struct World {
 
 impl World {
     fn new() -> World {
+        let world = overlord_testkit::World::new();
+        let exec: Arc<dyn Exec> = Arc::new(
+            FakeExec::new()
+                .on("bash -ic", Ran::ok(format!("\n{DEFS_MARKER}\n")))
+                .on(
+                    "git ",
+                    Ran::code(128).with_err(
+                        "fatal: not a git repository (or any of the parent directories): .git",
+                    ),
+                )
+                .otherwise(Ran::code(127).with_err("Executable not found in $PATH: \"gh\"")),
+        );
         World {
             _programs: verb_support::programs(&world.state_dir(), exec),
             world,
