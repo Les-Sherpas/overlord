@@ -34,7 +34,9 @@ is `<workflow> / <job>`, and overlordd reads those names.
     and the same empty-diff rule.
   - `macos=true` when any changed file matches the release-build include list: `packaging/release/**`,
     `packaging/macos/**`, `packaging/pins.lock`, `rust-toolchain.toml`, `Cargo.toml`, `Cargo.lock`,
-    `crates/overlord-app/**`, `.github/workflows/release.yml`, `scripts/ci/macos-*`.
+    `crates/overlord-app/**`, `.github/workflows/release.yml`, `scripts/ci/macos-*`, and the Rust code that runs a
+    shell or subprocess (`crates/overlord/src/vault/**`, `crates/overlord/src/processes/**`,
+    `crates/overlord/src/models_file.rs`), whose tests meet BSD userland only on macOS.
 - **`rust`** = the Linux Rust gate (`linux-rust.yaml`'s steps, see §3.1). The oasdiff steps move out
   of it into their own job (§1.2 note).
 - **`oasdiff`** = the API/plugin contract diff, as its own job. It needs no Rust build: on a green
