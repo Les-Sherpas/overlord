@@ -730,8 +730,55 @@ async fn a_setting_only_vigie_lists_is_written_to_vigie_and_read_back_from_it() 
         )
         .await;
     assert_eq!(put.status, StatusCode::OK, "{}", put.text);
-    assert_eq!(put.json()["value"], "Work well.");
-    assert!(w.fake.requests().is_empty(), "{:#?}", w.fake.requests());
+    assert_eq!(put.json()["value"], "Loup,Louloup");
+    let sent = w.fake.requests_to("PUT", "/v1/settings/scout.user-name");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].json(), json!({"value": "Loup,Louloup"}));
+    assert_sent_fits("put", &sent[0].path, &sent[0].raw);
+
+    // A reload reads it from Vigie, drawn in the Scouts section.
+    let mut listed = vigie_rows();
+    listed.push(vigie_row(id, "Loup,Louloup"));
+    w.fake
+        .route("GET", "/v1/settings", Answer::json(200, &json!(listed)));
+    let page = w.page().await.json();
+    let shown = row(&page, id);
+    assert_eq!(
+        (&shown["value"], &shown["section"], &shown["tab"]),
+        (
+            &json!("Loup,Louloup"),
+            &json!("Scouts"),
+            &json!("integrations")
+        )
+    );
+
+    // Vigie's refusal comes back in its own words, and its reset goes to Vigie too.
+    let refusal = "scout.user-name takes names on one line, comma-separated (\"Camille, Cam\"), not \"a\\nb\"";
+    w.fake.push(
+        "PUT",
+        "/v1/settings/scout.user-name",
+        Answer::json(409, &json!({"error": refusal})),
+    );
+    let refused = w
+        .write(Method::PUT, id, &w.session, Some(&json!({"value": "a\nb"})))
+        .await;
+    assert_eq!(
+        (refused.status, refused.error()),
+        (StatusCode::CONFLICT, refusal.to_owned())
+    );
+    w.fake.push(
+        "DELETE",
+        "/v1/settings/scout.user-name",
+        Answer::json(200, &vigie_row(id, "")),
+    );
+    let unset = w.write(Method::DELETE, id, &w.session, None).await;
+    assert_eq!(unset.status, StatusCode::OK, "{}", unset.text);
+    assert_eq!(
+        w.fake
+            .requests_to("DELETE", "/v1/settings/scout.user-name")
+            .len(),
+        1
+    );
 }
 
 // ── the `vigie.url` row carries Vigie's health (design spec §7) ─────────────────────────────────────────────────────

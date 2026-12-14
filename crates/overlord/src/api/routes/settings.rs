@@ -29,8 +29,8 @@ use crate::config::row::{
 };
 use crate::config::stored::UPGRADE_AUTO;
 use crate::config::{
-    OwnVerb, Planned, Setting, Writer, control_kind, plan_set, plan_unset, reread, settings,
-    written_detail,
+    OwnVerb, Planned, Setting, Writer, control_kind, overlord_writes, plan_set, plan_unset, reread,
+    settings, written_detail,
 };
 use crate::secrets::store::valid_name;
 use crate::secrets::{PutKind, Scope, SecretStore};
