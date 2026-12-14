@@ -2,6 +2,14 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.15.1](https://github.com/Les-Sherpas/overlord/compare/v10.15.0...v10.15.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **ci:** the apt job mints the read token linux-apt.sh downloads the deb with ([1466f98](https://github.com/Les-Sherpas/overlord/commit/1466f9896f687f54f2b321d9f81af051b0adb4b0))
+* **ci:** the apt job relies on the runner's AWS CLI ([10907c3](https://github.com/Les-Sherpas/overlord/commit/10907c38801538d0dc60c25a5df62f628accf454))
+
 ## [10.15.0](https://github.com/Les-Sherpas/overlord/compare/v10.14.0...v10.15.0) (2026-12-14)
 
 
