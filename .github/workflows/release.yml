@@ -384,6 +384,23 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           ref: ${{ env.CI_COMMIT_TAG }}
+      # A token reading this repository: the script downloads the release's deb with it.
+      - name: mint the read token
+        env:
+          GH_APP_ID: ${{ secrets.gh_app_id }}
+          GH_APP_PEM: ${{ secrets.gh_app_pem }}
+        run: |
+          set -eu
+          t=$(mktemp -d)
+          curl -fsSLo "$t/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
+          echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  $t/bun.zip" | sha256sum -c -
+          unzip -q "$t/bun.zip" -d "$t"
+          cp scripts/gh-app-token.ts "$t/"
+          echo "f3e20c8485d7d380d9c570afba00bb84db2786a65926f633a94fe197d76d88e6  $t/gh-app-token.ts" | sha256sum -c -
+          cd "$t"
+          env -i HOME="$t" PATH=/usr/bin:/bin GH_APP_ID="$GH_APP_ID" GH_APP_PEM="$GH_APP_PEM" CI_PIPELINE_EVENT="$CI_PIPELINE_EVENT" \
+            "$t/bun-linux-x64/bun" gh-app-token.ts --repo "$CI_REPO" --permission contents=read \
+            --out "$CI_WORKSPACE/.ci-tokens/release-read"
       # A secret left unset fails the job before anything is uploaded (scripts/ci/linux-apt.sh refuses an empty one).
       - name: publish to apt.sherpas.com
         run: |
