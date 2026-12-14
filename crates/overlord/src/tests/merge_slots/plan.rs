@@ -414,6 +414,7 @@ fn reads(db: &Db, pr: i64, files: &[&str]) {
             files: files.iter().map(|f| (*f).to_owned()).collect(),
             changed_lines: 3,
         },
+        &[],
         T0,
     )
     .unwrap();
