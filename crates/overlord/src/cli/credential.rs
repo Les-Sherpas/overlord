@@ -439,10 +439,13 @@ async fn run_verb(mut ctx: Ctx) -> Result<Output, Error> {
         "stdin": ctx.args.str("stdin").is_some(),
         "timeout_s": ctx.args.int("timeout"),
     });
-    let prepared = asker(&k).and_then(|session| {
-        let cwd = cwd_of(&ctx, &k, session.as_deref())?;
-        run_of(&ctx, cwd)
-    });
+    let env = ctx.env.clone();
+    let cwd = match asker(&k).and_then(|session| run_dir(&ctx, session)) {
+        Ok(RunDir::At(path)) => Ok(path),
+        Ok(RunDir::SessionHome(session)) => session_home(rpc.as_ref(), &session, &env).await,
+        Err(e) => Err(e),
+    };
+    let prepared = cwd.and_then(|cwd| run_of(&ctx, cwd));
     let grant = ctx.args.str("grant").map(str::to_owned);
     drop(ctx);
     let ran = match prepared {
