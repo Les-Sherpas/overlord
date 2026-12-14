@@ -3,8 +3,9 @@
 //! request, named by its session or found on its branch (`attach`), the one GitHub read per repository a round makes
 //! (`gh_batch`), the daemon pass that settles and lands them (`pass`) and pins
 //! a merged PR's reports (`report_pins`), the notices that tell the orchestrator a slot is callable and chase one left
-//! uncalled (`callable`) or that a check failed (`ci_red`), the check that holds back a slot whose migration steps
-//! collide with its base's (`migration_steps`), what a slot lands by (`policy`: `merge.auto-merge`, the `gh` account per
+//! uncalled (`callable`) or that a check failed (`ci_red`), the check of the paths a repository declares sequenced
+//! (`sequenced`: a head whose base changed one since its branch point is renumbered by the orchestrator at its call),
+//! what a slot lands by (`policy`: `merge.auto-merge`, the `gh` account per
 //! owner, the merge method and review gate), what a slot reads off GitHub (`gh`), the merge trains that carry several
 //! slots in one pull request (`train`, settled by `train_pass`), and the gate that refuses a head whose tree deletes the
 //! repository (`mass_deletion`).
@@ -22,12 +23,12 @@ pub mod ladder;
 pub mod land;
 pub mod link_notice;
 pub mod mass_deletion;
-pub mod migration_steps;
 pub mod pass;
 pub mod policy;
 pub mod post_merge;
 pub mod push_grants;
 pub mod report_pins;
+pub mod sequenced;
 pub mod slots;
 pub mod train;
 pub mod train_pass;

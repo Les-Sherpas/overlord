@@ -130,6 +130,7 @@ fn merge_request(db: &Db, key: &str, repo: &str, author: Option<&str>) {
             sha: "h1",
             author,
             pinned: None,
+            delta_from: None,
         },
         &Ask {
             subject: "s".to_owned(),
@@ -632,6 +633,7 @@ fn shows_each_waiting_request_oldest_first_with_its_kind_pin_age_and_what_it_ask
                 sha: "h2",
                 author: Some("Ann"),
                 pinned,
+                delta_from: None,
             },
             &Ask {
                 subject: "s".to_owned(),

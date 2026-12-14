@@ -123,6 +123,7 @@ mod plugins;
 mod pools;
 mod remote_client;
 mod restore_sync_cli;
+mod review_gate;
 mod secrets;
 mod self_close;
 mod spawn_special;

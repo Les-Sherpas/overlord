@@ -4,10 +4,11 @@
 //! session of its call expired. A live slot's head has its changed files read once (`facts`), and a slot waiting on its
 //! review has it asked again until it has a verdict, its own or a rebased-over one. A merged pull request's reports pin
 //! themselves in the user's Documents (`report_pins`); one merged ahead of its review has its verdict acted on (`followup`).
-//! A head that changes the migration list is checked against its base's (`migration_steps`). Each check that turns red
-//! on a live slot's head tells the orchestrator once (`ci_red`). A called slot is taken one step on its land (`land`):
-//! the head its own branch update made is adopted before the settle reads it, and the land's step runs after the
-//! migration check. Last, a slot that became callable tells the orchestrator, and one left uncalled is chased
+//! A head that changes a path its repository declares sequenced is checked against its base (`sequenced`). Each check
+//! that turns red on a live slot's head tells the orchestrator once (`ci_red`). A called slot is taken one step on its
+//! land (`land`): the head its own branch update or the orchestrator's renumber made is adopted before the settle reads
+//! it, and the land's step runs after the sequenced check, on what it found. A renumbered head has its review asked
+//! while it is called. Last, a slot that became callable tells the orchestrator, and one left uncalled is chased
 //! (`callable`).
 
 use std::collections::BTreeMap;
@@ -23,9 +24,9 @@ use super::facts::{HeadOf, ensure_head_facts};
 use super::followup::act_on_late_verdicts;
 use super::gh::{PrView, call_checks, ignored_checks, read_pr};
 use super::gh_batch::{RepoAsk, RepoRead, read_repo_prs};
-use super::migration_steps::{StepReads, check_slot};
 use super::policy::gh_account;
 use super::report_pins::{ReportDeps, pin_reports};
+use super::sequenced::{SequencedReads, check_slot};
 use super::slots::{
     PrNow, ReviewState, Settled, Slot, SlotState, ask_review, live_slots, message_orchestrator,
     orchestrator_name, review_gate, review_state, settle, settlement, slot_of_no, slot_of_pr,
@@ -44,14 +45,14 @@ use overlord_core::github::{Ci, PrState};
 #[derive(Debug)]
 pub struct SlotsPass {
     exec: Arc<dyn Exec>,
-    steps: StepReads,
+    sequenced: SequencedReads,
 }
 
 impl SlotsPass {
     pub fn new(exec: Arc<dyn Exec>) -> SlotsPass {
         SlotsPass {
             exec,
-            steps: StepReads::default(),
+            sequenced: SequencedReads::default(),
         }
     }
 }
@@ -269,11 +270,17 @@ fn carries_verdict(s: &Swarm, key: &str, slot_no: i64) -> bool {
 /// raced the pool. True when a request was made.
 fn ask_pending_review(s: &Swarm, key: &str, slot_no: i64, now: f64) -> Result<bool, Error> {
     let db = s.db();
-    let Some(t) = slot_of_no(&db, key, slot_no)?
-        .filter(|t| matches!(t.state, SlotState::Preparing | SlotState::Ready))
-    else {
+    let Some(t) = slot_of_no(&db, key, slot_no)? else {
         return Ok(false);
     };
+    let asks = match t.state {
+        SlotState::Preparing | SlotState::Ready => true,
+        SlotState::Called => super::land::renumbered_head(&db, &t)?,
+        _ => false,
+    };
+    if !asks {
+        return Ok(false);
+    }
     let gate = review_gate(&db, key, &t.repo)?;
     ask_review(&db, key, &t, gate, now)
 }
@@ -395,7 +402,6 @@ impl Pass for SlotsPass {
     fn run<'a>(&'a mut self, s: &'a Swarm) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let now = s.now();
-            self.steps.new_round();
             let keys: Vec<String> = list_workspaces(&s.db())?
                 .into_iter()
                 .map(|w| w.key)
@@ -481,9 +487,16 @@ impl Pass for SlotsPass {
                         Some((view, _))
                             if t.state == SlotState::Called && view.head != t.head_sha =>
                         {
-                            match super::land::adopt_update(s, &self.exec, &t, &view.head, now)
-                                .await
-                            {
+                            let adopted =
+                                match super::land::adopt_update(s, &self.exec, &t, &view.head, now)
+                                    .await
+                                {
+                                    Ok(false) => {
+                                        super::land::adopt_renumber(&s.db(), &t, &view.head, now)
+                                    }
+                                    other => other,
+                                };
+                            match adopted {
                                 Ok(true) => {
                                     let Some(adopted) = slot_of_no(&s.db(), &key, t.slot_no)?
                                     else {
@@ -574,8 +587,9 @@ impl Pass for SlotsPass {
                         );
                     }
                     read_facts(s, &self.exec, &key, t.slot_no, now).await;
-                    check_slot(s, &self.exec, &mut self.steps, &key, t.slot_no, now).await;
-                    super::land::land_slot(s, &self.exec, &key, t.slot_no, now).await;
+                    let sequenced =
+                        check_slot(s, &self.exec, &mut self.sequenced, &key, t.slot_no, now).await;
+                    super::land::land_slot(s, &self.exec, &key, t.slot_no, &sequenced, now).await;
                     match ask_pending_review(s, &key, t.slot_no, now) {
                         Ok(false) => {}
                         // Handed out now, not on the pool's next tick: an idle reviewer starts on it at once.

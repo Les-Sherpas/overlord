@@ -818,6 +818,7 @@ fn waiting_review(db: &Db) {
             sha: "h1",
             author: Some("Ann"),
             pinned: None,
+            delta_from: None,
         },
         &ReviewAsk {
             subject: "[s1] review".to_owned(),

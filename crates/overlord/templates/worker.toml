@@ -87,8 +87,9 @@ Your pull request merges only through the merge procedure above. Beyond it:
 - The call waits on a pool {{ t_reviewer }}'s verdict approving your head; a push that changes the patch needs a new one,
   a rebase that keeps it does not. A `changes` verdict comes as a notice: fix, push, `merge_update` (`slot`, `head`),
   `ready: true` once the gate is green.
-- What overlord's land sends back (a conflict, a red check, a migration step, a title) is fixed, pushed and marked ready
-  the same way.
+- What overlord's land sends back (a conflict, a red check, a title) is fixed, pushed and marked ready the same way. A
+  migration numbered after a step the base took meanwhile is never yours to renumber: the {{ t_orchestrator }} does it at
+  the call.
 - A slot that must land after another names it in `depends` (a real ordering only: a migration, a library; overlapping
   `areas` order slots by themselves) and the pull request says `Depends on <owner/repo>#<n>`. `merge_update` with
   `depends: []` drops one. A slot a merge train carries cannot be named in `depends`.
