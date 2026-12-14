@@ -312,6 +312,20 @@ impl Probe for HostProbe<'_> {
         git(self.exec, dir, &["config", "--get", key])
     }
 
+    fn config_all(&self, dir: &str, key: &str) -> Result<Vec<String>, ProbeError> {
+        // `-z`: each value ends in `\0`, whatever it holds; a key set with no `=` (boolean true) prints an empty one.
+        let text = run(
+            self.exec,
+            &["git", "-C", dir, "config", "-z", "--get-all", key],
+        )?;
+        Ok(text
+            .as_deref()
+            .unwrap_or("")
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect())
+    }
+
     fn url_rewrites(&self, dir: &str) -> Result<Vec<String>, ProbeError> {
         // `-z`: a record is `key\nvalue\0`, whatever a base URL holds; a key without a value has no `\n`.
         let text = run(

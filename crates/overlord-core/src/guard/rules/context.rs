@@ -393,6 +393,9 @@ pub(crate) mod testing {
         fn config(&self, _dir: &str, _key: &str) -> Result<Option<String>, ProbeError> {
             Ok(None)
         }
+        fn config_all(&self, _dir: &str, _key: &str) -> Result<Vec<String>, ProbeError> {
+            Ok(Vec::new())
+        }
         fn url_rewrites(&self, _dir: &str) -> Result<Vec<String>, ProbeError> {
             Ok(Vec::new())
         }

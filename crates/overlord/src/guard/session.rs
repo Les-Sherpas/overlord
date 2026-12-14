@@ -283,7 +283,7 @@ pub fn reason(hit: &Hit, standing: Option<&Standing>) -> String {
             "A push to main, master or the default branch follows the user's `guard.push` ladder (Settings → Merge): under `on` it is always refused, under an asking level only a plain `git push` after the user's yes to that branch, which the main session gives and you ask for with `merge_push_request` (`repo` owner/name, `branch`). A force push, a branch deletion and a remote that is no github.com repository stay refused; open a pull request instead.".to_owned()
         }
         Rule::OrchestratorPush => {
-            "The orchestrator pushes one thing: the renumber overlord's land asked of it, to the head branch of that called slot's pull request, while that renumber is asked, as `git push --force-with-lease=<branch>:<head> origin HEAD:<branch>`. No other branch or repository, no plain `--force`, deletion or prune; a push to a scratch repository under $TMPDIR stays allowed.".to_owned()
+            "The orchestrator pushes one thing: the renumber overlord's land asked of it, to the head branch of that called slot's pull request, while that renumber is asked, as `git push --force-with-lease=<branch>:<head> origin HEAD:<branch>`. No other branch or repository, no plain `--force`, deletion or prune, no tags (`--tags`, `--follow-tags`, `push.followTags`) or submodules, and nothing a configured `remote.<name>.push`, `push.default` or mirror adds; no `-c` push setting, and no `git config` of `remote.*.push`, `push.*` or `branch.*.merge` outside a scratch repository. A push to a scratch repository under $TMPDIR stays allowed.".to_owned()
         }
         Rule::ParseLimit => {
             guard = "guard";

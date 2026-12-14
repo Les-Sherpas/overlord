@@ -951,6 +951,45 @@ static BLOCKED: &[(&str, &str, Spec)] = &[
             "refs/heads/feat:refs/heads/main",
         )],
     ),
+    // Every configured value counts, and a refspec without `:<dst>` goes where the configured one maps it.
+    (
+        "git push origin",
+        "git-push-protected",
+        &[(
+            "config",
+            "remote.origin.push",
+            "refs/heads/feat:refs/heads/main\nrefs/heads/feat:refs/heads/feat",
+        )],
+    ),
+    (
+        "git push origin feat",
+        "git-push-protected",
+        &[(
+            "config",
+            "remote.origin.push",
+            "refs/heads/feat:refs/heads/main",
+        )],
+    ),
+    (
+        "git -c remote.origin.push=refs/heads/feat:refs/heads/main push origin",
+        "git-push-protected",
+        &[],
+    ),
+    (
+        "git -c push.default=upstream push",
+        "git-push-protected",
+        &[("config", "branch.feat.merge", "refs/heads/main")],
+    ),
+    (
+        "git push origin",
+        "git-push-all",
+        &[("config", "remote.origin.mirror", "true")],
+    ),
+    (
+        "git push origin",
+        "git-push-all",
+        &[("config", "push.default", "matching")],
+    ),
     ("git push origin main:", "git-push-protected", &[]),
     (
         "git worktree add -b main ../y && cd ../y && git push",
@@ -1432,6 +1471,170 @@ fn the_orchestrator_pushes_only_the_renumber_a_land_asked_of_it() {
         None,
         "a worker's own branch is no orchestrator's question"
     );
+}
+
+/// What the orchestrator's push updates is what git reads, its config included: a configured `remote.<name>.push`
+/// (every value of it), `push.default`, `remote.<name>.mirror`, tags (`--tags`, `--follow-tags`, `push.followTags`) and
+/// a `-c` setting that steers a push. Anything past the branch the land asked for is refused, and so is writing such a
+/// setting outside a scratch area.
+#[test]
+fn the_orchestrator_push_reads_what_git_pushes_off_its_config() {
+    let on_fix = |extra: Spec| {
+        let mut spec = vec![
+            ("config", "remote.origin.url", "git@github.com:o/r.git"),
+            ("renumber", "o/r@fix", ""),
+            ("branch", "/w", "fix"),
+        ];
+        spec.extend_from_slice(extra);
+        World::with(&spec)
+    };
+    let refused: &[(&str, Spec)] = &[
+        // A configured forced refspec to another branch, from a push that spells none.
+        (
+            "git push origin",
+            &[(
+                "config",
+                "remote.origin.push",
+                "+refs/heads/fix:refs/heads/colleague",
+            )],
+        ),
+        (
+            "git push --force-with-lease origin",
+            &[(
+                "config",
+                "remote.origin.push",
+                "+refs/heads/fix:refs/heads/colleague",
+            )],
+        ),
+        (
+            "git push",
+            &[(
+                "config",
+                "remote.origin.push",
+                "refs/heads/fix:refs/heads/colleague",
+            )],
+        ),
+        // Every value counts, not only the last one `git config --get` prints.
+        (
+            "git push origin",
+            &[(
+                "config",
+                "remote.origin.push",
+                "refs/heads/fix:refs/heads/colleague\nrefs/heads/fix:refs/heads/fix",
+            )],
+        ),
+        // A refspec without `:<dst>` goes where the configured one maps it.
+        (
+            "git push --force-with-lease origin fix",
+            &[(
+                "config",
+                "remote.origin.push",
+                "refs/heads/fix:refs/heads/colleague",
+            )],
+        ),
+        ("git push --tags origin HEAD:fix", &[]),
+        ("git push --follow-tags origin HEAD:fix", &[]),
+        ("git push --mirror origin", &[]),
+        (
+            "git push --recurse-submodules=on-demand origin HEAD:fix",
+            &[],
+        ),
+        (
+            "git push origin HEAD:fix",
+            &[("config", "push.followTags", "true")],
+        ),
+        (
+            "git push origin HEAD:fix",
+            &[("config", "push.recurseSubmodules", "on-demand")],
+        ),
+        (
+            "git push origin",
+            &[("config", "remote.origin.mirror", "true")],
+        ),
+        ("git push origin", &[("config", "push.default", "matching")]),
+        (
+            "git push origin",
+            &[
+                ("config", "push.default", "upstream"),
+                ("config", "branch.fix.merge", "refs/heads/colleague"),
+            ],
+        ),
+        ("git -c push.followTags=true push origin HEAD:fix", &[]),
+        ("git -c push.followTags push origin HEAD:fix", &[]),
+        (
+            "git -c remote.origin.push=+refs/heads/fix:refs/heads/colleague push origin",
+            &[],
+        ),
+        ("git -c Push.Default=matching push origin", &[]),
+        ("git --config-env=remote.origin.push=SPEC push origin", &[]),
+        (
+            "git config remote.origin.push +refs/heads/fix:refs/heads/colleague",
+            &[],
+        ),
+        (
+            "git config --add remote.origin.push refs/heads/x:refs/heads/y",
+            &[],
+        ),
+        ("git config push.followTags true", &[]),
+        ("git config set push.default matching", &[]),
+        ("git config branch.fix.merge refs/heads/colleague", &[]),
+        ("git config remote.origin.mirror true", &[]),
+    ];
+    for (command, extra) in refused {
+        assert_eq!(
+            check(command, &on_fix(extra), &the_orchestrator()),
+            Some("orchestrator-push"),
+            "{command} with {extra:?}"
+        );
+    }
+    let allowed: &[(&str, Spec)] = &[
+        ("git push origin", &[]),
+        (
+            "git push --force-with-lease origin",
+            &[(
+                "config",
+                "remote.origin.push",
+                "refs/heads/fix:refs/heads/fix",
+            )],
+        ),
+        (
+            "git push origin HEAD:fix",
+            &[(
+                "config",
+                "remote.origin.push",
+                "refs/heads/fix:refs/heads/colleague",
+            )],
+        ),
+        (
+            "git push --no-follow-tags origin HEAD:fix",
+            &[("config", "push.followTags", "true")],
+        ),
+        (
+            "git push origin HEAD:fix",
+            &[("config", "push.followTags", "false")],
+        ),
+        (
+            "git push origin",
+            &[
+                ("config", "push.default", "upstream"),
+                ("config", "branch.fix.merge", "refs/heads/fix"),
+            ],
+        ),
+        ("git config --get remote.origin.push", &[]),
+        ("git config get push.default", &[]),
+        ("git config user.name Orch", &[]),
+        (
+            "git -C /tmp/scratch config remote.origin.push refs/heads/a:refs/heads/b",
+            &[],
+        ),
+    ];
+    for (command, extra) in allowed {
+        assert_eq!(
+            check(command, &on_fix(extra), &the_orchestrator()),
+            None,
+            "{command} with {extra:?}"
+        );
+    }
 }
 
 fn map_branch(dir: &str, branch: &str) -> std::collections::BTreeMap<String, Option<String>> {

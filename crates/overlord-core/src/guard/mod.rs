@@ -149,6 +149,9 @@ pub trait Probe {
     fn default_branch(&self, dir: &str, remote: &str) -> Result<Option<String>, ProbeError>;
     /// One git config value at `dir`, or `None`.
     fn config(&self, dir: &str, key: &str) -> Result<Option<String>, ProbeError>;
+    /// Every value of a multi-valued git config key at `dir`, in git's order (`git config --get-all`); empty when
+    /// unset. `config` gives only the last one, while a push follows every `remote.<name>.push`.
+    fn config_all(&self, dir: &str, key: &str) -> Result<Vec<String>, ProbeError>;
     /// The URL prefixes git rewrites at `dir`: the value of every `url.<base>.insteadOf` and `url.<base>.pushInsteadOf`.
     fn url_rewrites(&self, dir: &str) -> Result<Vec<String>, ProbeError>;
     fn git_aliases(&self, dir: &str) -> Result<BTreeMap<String, String>, ProbeError>;
