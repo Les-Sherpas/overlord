@@ -112,3 +112,25 @@ export const RunningDark: Story = {
   args: ESTIMATED,
   globals: { theme: "dark" },
 };
+
+/** The Status column's line: a short meter, the time left else the time elapsed, a failure by its check's name. */
+export const Compact: Story = {
+  render: () => (
+    <div className="flex flex-col gap-2">
+      <CiProgress {...ESTIMATED} compact />
+      <CiProgress
+        checks={checksOf([
+          run("fmt", "passed"),
+          run("lint", "failed"),
+          run("rust", "passed"),
+          run("web", "passed"),
+        ])}
+        compact
+      />
+      <CiProgress
+        checks={checksOf([run("fmt", "passed"), run("rust", "running"), run("web", "queued")])}
+        compact
+      />
+    </div>
+  ),
+};

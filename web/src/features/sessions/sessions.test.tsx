@@ -307,7 +307,7 @@ describe("the Tasks page", () => {
     expect(within(rowOf("Sweep the README")).getByText("No pull request planned")).toBeTruthy();
   });
 
-  it("shows a pull request's running checks as progress in place of the row's reason, and the reason again once they settle", () => {
+  it("shows a pull request's running or failed checks as the row's first line, the reason under it, and the reason leading again once they pass", () => {
     const run = (name: string, state: string) => ({
       finished: state === "running" ? null : 1_800_000_010,
       name,
@@ -342,17 +342,19 @@ describe("the Tasks page", () => {
     let row = within(rowOf("Bust the asset cache"));
     const progress = row.getByRole("button", { name: /^overlord #117 · Waiting for a reviewer/u });
     expect(progress.getAttribute("aria-label")).toContain("CI 1/2 done · 1 passed, 1 running");
-    expect(row.queryByText(reason)).toBeNull();
-    for (const settled of [
-      [run("lint", "failed"), run("rust", "running")],
-      [run("lint", "passed"), run("rust", "passed")],
-    ]) {
-      cleanup();
-      renderPanel(withRuns(settled));
-      row = within(rowOf("Bust the asset cache"));
-      expect(row.getByText(reason)).toBeTruthy();
-      expect(row.queryByRole("button", { name: /CI \d+\/\d+ done/u })).toBeNull();
-    }
+    expect(progress.textContent).toContain("1/2");
+    const under = row.getByText(reason);
+    expect(progress.compareDocumentPosition(under) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    cleanup();
+    renderPanel(withRuns([run("lint", "failed"), run("rust", "running")]));
+    row = within(rowOf("Bust the asset cache"));
+    expect(row.getByRole("button", { name: /CI 1\/2 done/u }).textContent).toContain("lint failed");
+    expect(row.getByText(reason)).toBeTruthy();
+    cleanup();
+    renderPanel(withRuns([run("lint", "passed"), run("rust", "passed")]));
+    row = within(rowOf("Bust the asset cache"));
+    expect(row.getByText(reason)).toBeTruthy();
+    expect(row.queryByRole("button", { name: /CI \d+\/\d+ done/u })).toBeNull();
   });
 
   it("lists a ticket's pull requests in its panel, every failed check with its step and log", async () => {

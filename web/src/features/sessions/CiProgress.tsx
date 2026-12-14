@@ -33,15 +33,19 @@ const SWEEP_STAGGER_MS = 140;
  * sweep; on a failure or once all passed it settles, static, red or green. Hover or focus lists every check with its
  * state and duration, `reason` (why the ticket waits) first when given. `still` draws it without movement whatever the
  * reader's motion setting; a reader who asked for less motion gets that by default, with the same information.
+ * `compact` (the Status column's one line): a shorter meter, the time left when known else the time elapsed, never both,
+ * and a failure as the failing check's name; the tooltip keeps everything.
  */
 export function CiProgress({
   checks,
   reason = null,
   still = false,
+  compact = false,
 }: {
   readonly checks: LinkChecks;
   readonly reason?: string | null;
   readonly still?: boolean;
+  readonly compact?: boolean;
 }) {
   const now = useNow();
   const reduced = useReducedMotion();
@@ -51,6 +55,12 @@ export function CiProgress({
   }
   const moving = view.verdict === "running" && !still && !reduced;
   const firstRunning = view.segments.indexOf("running");
+  const failedName = view.lines.find((line) => line.state === "failed")?.name;
+  const failedWords =
+    compact && view.failed === 1 && failedName !== undefined
+      ? `${failedName} failed`
+      : `${view.failed} failed`;
+  const time = compact ? (view.left ?? view.elapsed) : view.elapsed;
   return (
     <Tooltip>
       <TooltipTrigger
@@ -62,7 +72,10 @@ export function CiProgress({
             data-verdict={view.verdict}
             type="button"
           >
-            <span aria-hidden="true" className="flex h-1.5 w-20 shrink-0 gap-px">
+            <span
+              aria-hidden="true"
+              className={cn("flex h-1.5 shrink-0 gap-px", compact ? "w-14" : "w-20")}
+            >
               {view.segments.map((state, i) => {
                 const sweep = moving && state === "running";
                 const delay = (i - firstRunning) * SWEEP_STAGGER_MS;
@@ -89,15 +102,21 @@ export function CiProgress({
             <span className="shrink-0 text-foreground">{view.count}</span>
             {view.verdict === "passed" ? <span className="shrink-0 text-ok">passed</span> : null}
             {view.verdict === "failed" ? (
-              <span className="shrink-0 text-destructive">{view.failed} failed</span>
+              <span className={cn("text-destructive", compact ? "min-w-0 truncate" : "shrink-0")}>
+                {failedWords}
+              </span>
             ) : null}
-            {view.elapsed === null ? null : (
-              <span className="shrink-0 text-muted-foreground">{view.elapsed}</span>
+            {time === null ? null : (
+              <span
+                className={cn("text-muted-foreground", compact ? "min-w-0 truncate" : "shrink-0")}
+              >
+                {time}
+              </span>
             )}
             {view.verdict === "running" && view.elapsed === null ? (
               <span className="shrink-0 text-muted-foreground">queued</span>
             ) : null}
-            {view.left === null ? null : (
+            {compact || view.left === null ? null : (
               <span className="min-w-0 truncate text-muted-foreground">{view.left}</span>
             )}
           </button>

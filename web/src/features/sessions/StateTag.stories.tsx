@@ -39,3 +39,16 @@ export const Truncated: Story = {
     </div>
   ),
 };
+
+/** The Status column's two lines: a state as the row's fact in its tone, and muted under another fact. */
+export const Line: Story = {
+  render: () => (
+    <div className="flex flex-col gap-1">
+      <StateTag line="lead" tag="researching" />
+      <StateTag line="lead" tag="blocked" />
+      <StateTag line="lead" tag="ci failed" />
+      <StateTag line="aside" tag="testing" />
+      <StateTag held line="lead" tag="implementing" />
+    </div>
+  ),
+};

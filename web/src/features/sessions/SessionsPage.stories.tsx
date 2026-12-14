@@ -560,6 +560,177 @@ export const EveryPrStateDark: Story = {
   globals: { theme: "dark" },
 };
 
+const BASE_SUBJECT = fixture.table.subjects.find(
+  (s) => s.slug === "cache-bust",
+) as (typeof fixture.table.subjects)[number];
+
+/** A row of the Status column story: `state` the watcher's tag and reason, `waiting` overlordd's fact, `links` its PRs. */
+function statusRow(
+  id: string,
+  slug: string,
+  title: string,
+  over: {
+    readonly session?: string | null;
+    readonly tag?: string;
+    readonly reason?: string;
+    readonly waiting?: {
+      readonly kind: string;
+      readonly text: string;
+      readonly detail: string;
+    } | null;
+    readonly links?: unknown[];
+    readonly progress?: number;
+    readonly summary?: string;
+  },
+) {
+  const state =
+    over.tag === undefined || BASE_SUBJECT.watcher?.state == null
+      ? null
+      : {
+          ...BASE_SUBJECT.watcher.state,
+          current_status: over.tag,
+          progress: over.progress ?? 0.5,
+          summary: over.summary ?? BASE_SUBJECT.watcher.state.summary,
+          ...(over.reason === undefined ? {} : { waiting_on: over.reason }),
+        };
+  const { waiting: _, ...rest } = BASE_SUBJECT;
+  return {
+    ...rest,
+    id,
+    links: over.links ?? [],
+    session: over.session === undefined ? "Bob" : over.session,
+    slug,
+    title,
+    ...(over.waiting == null ? {} : { waiting: over.waiting }),
+    watcher: {
+      ...BASE_SUBJECT.watcher,
+      error: null,
+      last_ok: "2027-01-15T08:00:10Z",
+      stale: false,
+      state,
+    },
+  };
+}
+
+/**
+ * The Status column's every kind of row: waiting on a review, CI running 3/6, CI failed, researching (worked now), idle
+ * between turns, and one nobody holds yet.
+ */
+const STATUS_SNAPSHOT: Snapshot = snapshotOf({
+  ...fixture,
+  asks: [],
+  table: {
+    ...fixture.table,
+    sessions: fixture.table.sessions.map((s) =>
+      s.name === "Ann" ? { ...s, open_subjects: "research-cache" } : s,
+    ),
+    subjects: [
+      statusRow("R1", "review-117", "Guard the merge slot on a force push", {
+        links: [
+          taskLink(31, "les-sherpas/overlord", {
+            checks: withRuns({ fail: [], pass: 6, pending: 0 }),
+            pr: 117,
+            review: "waiting for a reviewer",
+            slot: 117,
+            slot_state: "ready",
+          }),
+        ],
+        progress: 0.85,
+        reason: "review of #117",
+        summary: "Pushed the guard; the gate is green on the head.",
+        tag: "waiting",
+        waiting: {
+          detail: "#117's review waits for a free pool reviewer.",
+          kind: "review_waiting",
+          text: "Waiting for a reviewer · #117",
+        },
+      }),
+      statusRow("R2", "ci-118", "Retry the webhook on a 502", {
+        links: [
+          taskLink(32, "les-sherpas/overlord", {
+            checks: withRuns({ fail: [], pass: 3, pending: 3, queued: 1 }),
+            pr: 118,
+            slot: 118,
+            slot_state: "preparing",
+          }),
+        ],
+        progress: 0.75,
+        reason: "Merge called · #118",
+        summary: "Backoff in place; the slot is called and CI runs.",
+        tag: "waiting",
+        waiting: {
+          detail: "#118's checks run on its head.",
+          kind: "ci_running",
+          text: "CI running · #118",
+        },
+      }),
+      statusRow("R3", "ci-119", "Cap the transcript at 10k lines", {
+        links: [
+          taskLink(33, "les-sherpas/overlord", {
+            checks: withRuns({
+              fail: [{ log: null, name: "lint", step: "biome", url: "https://ci.example/9" }],
+              pass: 5,
+              pending: 0,
+            }),
+            pr: 119,
+            slot: 119,
+            slot_state: "preparing",
+          }),
+        ],
+        progress: 0.7,
+        summary: "Capped the buffer; lint fails on an unused import.",
+        tag: "testing",
+        waiting: {
+          detail: "#119's lint check failed: biome.",
+          kind: "ci_failing",
+          text: "CI failing · #119 · lint",
+        },
+      }),
+      statusRow("R4", "research-cache", "Find why the asset cache misses", {
+        progress: 0.2,
+        session: "Ann",
+        summary: "Reading the cache keys and the CDN logs.",
+        tag: "researching",
+      }),
+      statusRow("R5", "idle-docs", "Document the node approval flow", {
+        progress: 0.4,
+        session: "Cy",
+        summary: "Drafted the section; ended its turn.",
+        tag: "implementing",
+        waiting: {
+          detail:
+            "Cy finished its turn and holds the ticket; nothing runs and nothing it said it waits for.",
+          kind: "unknown",
+          text: "Waiting on: unknown",
+        },
+      }),
+      statusRow("R6", "queued-pr", "Rename the merge train verbs", {
+        session: null,
+        waiting: {
+          detail: "Nobody holds it yet: it waits to be handed to a session.",
+          kind: "unassigned",
+          text: "Not given to a session yet",
+        },
+      }),
+    ],
+  },
+});
+
+/** The Status column's every kind of row, light. */
+export const StatusColumn: Story = { args: { snapshot: STATUS_SNAPSHOT } };
+
+/** The Status column's every kind of row, dark. */
+export const StatusColumnDark: Story = {
+  args: { snapshot: STATUS_SNAPSHOT },
+  globals: { theme: "dark" },
+};
+
+/** The Status column's every kind of row on a phone. */
+export const StatusColumnOnAPhone: Story = {
+  args: { snapshot: STATUS_SNAPSHOT },
+  globals: { viewport: { value: "mobile1" } },
+};
+
 /** A ticket's pull requests in its panel: two repositories, one with a failed check and its step. */
 export const TicketPanelPullRequests: Story = {
   args: { initial: "docs-sweep", snapshot: LINKS_SNAPSHOT },
