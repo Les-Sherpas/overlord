@@ -4,6 +4,7 @@
 pub mod check;
 pub mod facts;
 pub mod host;
+pub mod node_exec;
 pub mod session;
 
 use std::time::Duration;

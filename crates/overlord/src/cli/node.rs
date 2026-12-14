@@ -17,13 +17,13 @@ use overlord_core::state::StateDir;
 use overlord_db::Db;
 use overlord_node_proto::session::{SpawnSpec, StreamingBehavior};
 use overlord_node_proto::{
-    AskApprovalBody, EXEC_TIMEOUT_DEFAULT_S, EXEC_TIMEOUT_MAX_S, ExecBody, Sha256,
+    AskApprovalBody, EXEC_TIMEOUT_DEFAULT_S, EXEC_TIMEOUT_MAX_S, ExecBody, ExecResultBody, Sha256,
 };
 use serde_json::{Value, json};
 
 use super::{Ctx, Handler, Keyed, Output, Registry};
 use crate::api::auth::audit::{AuditEntry, audit};
-use crate::caller::{Gate, require_session};
+use crate::caller::{Gate, Principal, require_session};
 use crate::mimic::{node_keys, sync};
 use crate::node::approval::command_sha256;
 use crate::node::identity::join;
@@ -103,17 +103,23 @@ async fn ask_approval_verb(mut ctx: Ctx) -> Result<Output, Error> {
 }
 
 /// Run one command on `node` directly, with no session ([`crate::node::node_exec`]): its exit code, the start of its
-/// stdout and stderr, and how long it ran. Every call leaves a `web_audit` row `node.exec` on the node: the command,
-/// its directory and timeout, how it ended; never its output or its stdin.
+/// stdout and stderr, and how long it ran. A session's command first goes through the guard a session's own `bash`
+/// goes through ([`guard_refusal`]): a refused one is never sent, its result `not_run` with the guard's text. Every
+/// call leaves a `web_audit` row `node.exec` on the node: the command, its directory and timeout, how it ended; never
+/// its output or its stdin.
 async fn exec_verb(ctx: Ctx) -> Result<Output, Error> {
     let node = ctx.required("node")?;
     let built = exec_body(&ctx);
     let ran = match &built {
-        Ok(exec) => match ctx.rpc()?.links() {
-            Some(links) => links.exec(node, exec.clone()).await,
-            None => Err(Error::Unavailable(
-                "no node uplinks in this process: the verb runs on overlordd, through POST /api/verb".to_owned(),
-            )),
+        Ok(exec) => match guard_refusal(&ctx, exec) {
+            Ok(Some(why)) => Ok(refused_on_central(why)),
+            Ok(None) => match ctx.rpc()?.links() {
+                Some(links) => links.exec(node, exec.clone()).await,
+                None => Err(Error::Unavailable(
+                    "no node uplinks in this process: the verb runs on overlordd, through POST /api/verb".to_owned(),
+                )),
+            },
+            Err(e) => Err(e),
         },
         Err(e) => Err(e.clone()),
     };
@@ -171,6 +177,42 @@ async fn exec_verb(ctx: Ctx) -> Result<Output, Error> {
         "stderr_truncated": result.stderr_truncated,
         "not_run": result.not_run,
     })))
+}
+
+/// The guard's text when a session asked for `exec` and the guard refuses it ([`crate::guard::node_exec`]), with the
+/// session's standing in its workspace (its principal's, else `OVERLORD_KEY`); `None` lets it run. The user and
+/// overlordd are not guarded, as their own shells are not.
+fn guard_refusal(ctx: &Ctx, exec: &ExecBody) -> Result<Option<String>, Error> {
+    let caller = ctx.caller();
+    let Some(session) = caller.claimed_session() else {
+        return Ok(None);
+    };
+    let key = match &caller.principal {
+        Some(Principal::Session { workspace, .. }) => Some(workspace.clone()),
+        _ => ctx.env.get("OVERLORD_KEY").map(str::to_owned),
+    };
+    let Some(key) = key else {
+        return Err(Error::refused(format!(
+            "{session} names no workspace (no token, no OVERLORD_KEY): the guard cannot judge its command"
+        )));
+    };
+    crate::guard::node_exec::refusal(ctx.db()?, &ctx.env, &key, &session, exec, ctx.now)
+}
+
+/// The result of a command the central did not send: it never ran, and `why` says so.
+fn refused_on_central(why: String) -> ExecResultBody {
+    ExecResultBody {
+        request: String::new(),
+        exit_code: None,
+        signal: None,
+        timed_out: false,
+        stdout: String::new(),
+        stdout_truncated: false,
+        stderr: String::new(),
+        stderr_truncated: false,
+        duration_ms: 0,
+        not_run: Some(why),
+    }
 }
 
 /// The `exec` the verb's options describe: `--cmd` as `/bin/sh -c <cmd>`, or `--argv` as it is, exactly one of them;
