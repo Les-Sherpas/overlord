@@ -2,6 +2,13 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.16.0](https://github.com/Les-Sherpas/overlord/compare/v10.15.1...v10.16.0) (2026-12-14)
+
+
+### Features
+
+* **chat:** keep earlier messages loaded across session switches and reloads ([#103](https://github.com/Les-Sherpas/overlord/issues/103)) ([1db37fb](https://github.com/Les-Sherpas/overlord/commit/1db37fb016638654beb745d4735bddd9bfd2e1bb))
+
 ## [10.15.1](https://github.com/Les-Sherpas/overlord/compare/v10.15.0...v10.15.1) (2026-12-14)
 
 
