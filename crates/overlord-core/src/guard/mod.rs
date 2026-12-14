@@ -65,6 +65,7 @@ pub enum Rule {
     OverlordTool,
     ProcessQueue,
     DocumentalistDelivery,
+    OrchestratorPush,
 }
 
 impl Rule {
@@ -90,6 +91,7 @@ impl Rule {
             Rule::OverlordTool => "overlord-tool",
             Rule::ProcessQueue => "process-queue",
             Rule::DocumentalistDelivery => "documentalist-delivery",
+            Rule::OrchestratorPush => "orchestrator-push",
         }
     }
 }
@@ -177,6 +179,12 @@ pub trait Probe {
     /// that cannot record refuses nothing (the push was authorised); the default records nowhere.
     fn record_protected_push(&self, _repo: &str, _branch: &str) -> Result<(), ProbeError> {
         Ok(())
+    }
+    /// Whether the orchestrator may push to `branch` of `repo` (`owner/name`): overlord's land asked it, during the
+    /// current call of the slot whose pull request has that head branch, to renumber that head's sequenced entries.
+    /// The orchestrator pushes nowhere else. The default refuses it.
+    fn renumber_push(&self, _repo: &str, _branch: &str) -> Result<bool, ProbeError> {
+        Ok(false)
     }
     /// `path` with its links resolved (`overlord_core::physical_path`).
     fn physical_path(&self, path: &str) -> Result<String, ProbeError>;

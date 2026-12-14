@@ -378,7 +378,7 @@ pub async fn attach_pr(
             )?;
         }
         let taken = super::train::register_in(&db, key, &slot, &read.carries, false, now)?;
-        // The review runs while the gate does: it is asked as the pull request is attached.
+        // Asked as the pull request is attached; the pool hands it out once the head's checks are green.
         let gate = super::slots::review_gate(&db, key, &slot.repo)?;
         if let Err(e) = ask_review(&db, key, &slot, gate, now) {
             tracing::info!("merge attach: review ask: {}", e.message());

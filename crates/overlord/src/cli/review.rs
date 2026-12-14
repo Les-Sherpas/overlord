@@ -12,6 +12,7 @@ use crate::merge::slots::{
     slug_of_ticket, subject_pr_of, tell_orchestrator, tell_worker, ticket_session_of,
 };
 use crate::notice::RpcNotify;
+use crate::reviewer::requests::fall_back_to_full;
 use crate::store::sessions::main_name;
 
 fn is_full_sha(sha: &str) -> bool {
@@ -65,7 +66,21 @@ async fn verdict(mut ctx: Ctx) -> Result<Output, Error> {
     let severe = ctx.args.flag("severe");
     let note = ctx.args.str("note").unwrap_or("").to_owned();
     let id = ctx.args.str("id").map(str::to_owned);
+    let full_review = ctx.args.str("full-review").map(|w| js_trim(w).to_owned());
 
+    if let Some(why) = full_review {
+        if approve || changes || severe {
+            return Err(Error::refused(
+                "--full-review goes alone: it turns the delta review into a full one; record the verdict after it",
+            ));
+        }
+        if why.is_empty() {
+            return Err(Error::refused(
+                "--full-review names why the change goes beyond the approved intent",
+            ));
+        }
+        return fall_back(&k, &repo, pr, &sha, &why, ctx.now);
+    }
     if approve == changes {
         return Err(Error::refused("one of --approve or --changes"));
     }
@@ -175,6 +190,34 @@ async fn verdict(mut ctx: Ctx) -> Result<Output, Error> {
     serde_json::to_value(out)
         .map(Output::Json)
         .map_err(Error::internal)
+}
+
+/// `--full-review`: the delta review of `sha` its caller holds becomes a full review; the reply says what to review now.
+fn fall_back(
+    k: &Keyed,
+    repo: &str,
+    pr: i64,
+    sha: &str,
+    why: &str,
+    now: f64,
+) -> Result<Output, Error> {
+    let gate = Gate {
+        does: "turns a delta review into a full one",
+        instead: "only the reviewer holding the review does",
+    };
+    let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
+    let db = k.db();
+    let request = fall_back_to_full(&db, &k.key, (repo, pr, sha), &caller, why, now)?;
+    Ok(Output::Json(serde_json::json!({
+        "request": request.id,
+        "full_review": why,
+        "next": format!(
+            "Review the whole diff of {repo}#{pr} {} against its base, then call `review_verdict` with `repo` `{repo}`, \
+             `pr` {pr}, `sha` `{sha}`, and `approve: true` with `note` what you checked, or `changes: true` with \
+             `note` the findings. It is recorded as a full review.",
+            crate::sha::short(sha)
+        ),
+    })))
 }
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {

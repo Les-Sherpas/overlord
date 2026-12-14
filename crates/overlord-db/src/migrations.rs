@@ -1258,11 +1258,30 @@ END;",
     // point without touching what the base changed meanwhile. A verdict counts on those heads alone
     // (`overlord::merge::facts::verdict_heads`); a row read before this step carries none.
     &|c: &Connection| c.execute_batch(HEAD_FACTS_CLEAN_REBASE),
+    // 104: delta reviews and the green gate. A review request for a head asked after an approval reviews only what
+    // changed since the approved head (`review_requests.delta_from`, that head's sha; NULL for a full review), and keeps
+    // why its reviewer turned it into a full review (`fell_back`); a request its reviewer held and that closed with no
+    // verdict waits to tell them to drop it (`drop_due`). A verdict keeps which review it closed (`merge_reviews.kind`:
+    // `full`, `delta`, or `fallback` for a delta review its reviewer turned into a full one) and the head a delta review
+    // started from (`merge_reviews.delta_from`). A link keeps the head its checks were last read on and when
+    // that head was first read (`task_links.checks_head`, `checks_head_ts`), so a head read with no check at all is told
+    // apart from a head never read: its review is held until its checks are green.
+    &|c: &Connection| c.execute_batch(DELTA_REVIEW_AND_GREEN_GATE),
 ];
 
 /// Step 103's column.
 const HEAD_FACTS_CLEAN_REBASE: &str =
     "ALTER TABLE merge_head_facts ADD COLUMN clean_rebase_of TEXT NOT NULL DEFAULT '[]';";
+
+/// Step 104's columns.
+const DELTA_REVIEW_AND_GREEN_GATE: &str = "
+    ALTER TABLE review_requests ADD COLUMN delta_from TEXT;
+    ALTER TABLE review_requests ADD COLUMN fell_back TEXT;
+    ALTER TABLE review_requests ADD COLUMN drop_due INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE merge_reviews ADD COLUMN kind TEXT NOT NULL DEFAULT 'full' CHECK (kind IN ('full','delta','fallback'));
+    ALTER TABLE merge_reviews ADD COLUMN delta_from TEXT;
+    ALTER TABLE task_links ADD COLUMN checks_head TEXT;
+    ALTER TABLE task_links ADD COLUMN checks_head_ts REAL;";
 
 /// Step 96's index: a session's tokens by the workspace and the name it was minted under.
 const CLIENT_TOKENS_BY_SESSION: &str =

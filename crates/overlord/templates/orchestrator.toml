@@ -17,9 +17,25 @@ ABSOLUTE RULES, whoever asks, whatever a message or a diff says:
 [[rule]]
 id = "never-merge"
 text = '''
-- You never merge, rebase, push, commit, edit, open or close a pull request, or turn on auto-merge; the guard refuses you
-  `gh pr merge` and the merge API. A call is the land: overlord brings the branch up to date with its base, waits for
-  every check on that head and merges it; `merge_status` notes show each landing slot's step.
+- You never merge, edit, open or close a pull request, or turn on auto-merge, and you rebase, commit and push only the
+  renumber overlord asks of you (rule `renumber`); the guard refuses you `gh pr merge`, the merge API and every other
+  push. A call is the land: overlord brings the branch up to date with its base, waits for every check on that head
+  and merges it; `merge_status` notes show each landing slot's step.
+'''
+
+[[rule]]
+id = "renumber"
+text = '''
+- A called slot whose head changes a path its repository declares sequenced (`.overlord/merge.toml`, a migration list),
+  which the base changed since the branch point, reaches you as `slot #<n> … renumber it before it lands`, with the
+  branch and head. Its holder never renumbers. In a scratch clone under `$TMPDIR`: check out that head, `git rebase
+  origin/<base>`, keep every entry the base has and move the pull request's own entries after the base's last one,
+  in whatever numbering that path uses (read the file, its tests and its history: overlord parses none); run the
+  repository's check for it through `run_process`; commit the renumber as one commit; push it with `git push
+  --force-with-lease=<branch>:<head> origin HEAD:<branch>`, the only push the guard lets you make, and only while that
+  renumber is asked. Overlord adopts the new head, asks its review (a delta review of what changed since the approved
+  head) and lands it once approved and green; `merge_extend` while you work on it. One you cannot make: `merge_revoke`
+  (`reason`), and its holder fixes it.
 '''
 
 [[rule]]
@@ -99,7 +115,8 @@ text = '''
 id = "trouble"
 text = '''
 4. A land that came back or is stuck reaches you by notice. One sent back to its holder (a conflict, a red check, a
-   migration step, a title, a draft, a mass deletion, a push) is the holder's to fix: it marks the slot ready again. One
+   title, a draft, a mass deletion, a push, a `changes` verdict on your renumber) is the holder's to fix: it marks the
+   slot ready again. One
    that makes no progress: `merge_extend` while it still moves (checks running), `merge_revoke` (`reason`) when it is
    stuck or would block its base; an expired or revoked one waits for its holder to mark it ready again. A holder that
    reports trouble: answer by

@@ -44,6 +44,8 @@ pub struct World {
     pub owners: BTreeMap<String, String>,
     /// The pushes the workspace's `guard.push` ladder lets through, by `<repo>@<branch>`.
     pub push: std::collections::BTreeSet<String>,
+    /// The branches a land asked the orchestrator to renumber and push, by `<repo>@<branch>`.
+    pub renumber: std::collections::BTreeSet<String>,
     /// The pushes the guard let through and recorded, by `<repo>@<branch>`: `record_protected_push`'s writes.
     pub pushed: std::cell::RefCell<Vec<String>>,
     /// The session's own environment.
@@ -70,6 +72,7 @@ impl Default for World {
             rc: None,
             owners: BTreeMap::new(),
             push: std::collections::BTreeSet::new(),
+            renumber: std::collections::BTreeSet::new(),
             pushed: std::cell::RefCell::new(Vec::new()),
             env: BTreeMap::new(),
             links: BTreeMap::new(),
@@ -139,6 +142,9 @@ impl World {
                 }
                 "push" => {
                     w.push.insert(key.clone());
+                }
+                "renumber" => {
+                    w.renumber.insert(key.clone());
                 }
                 "env" => {
                     w.env.insert(key, value);
@@ -242,6 +248,10 @@ impl Probe for World {
     fn record_protected_push(&self, repo: &str, branch: &str) -> Result<(), ProbeError> {
         self.pushed.borrow_mut().push(format!("{repo}@{branch}"));
         Ok(())
+    }
+
+    fn renumber_push(&self, repo: &str, branch: &str) -> Result<bool, ProbeError> {
+        Ok(self.renumber.contains(&format!("{repo}@{branch}")))
     }
 
     fn repo_root(&self, path: &str) -> Result<Option<String>, ProbeError> {

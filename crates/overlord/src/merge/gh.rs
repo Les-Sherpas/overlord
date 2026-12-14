@@ -246,6 +246,39 @@ pub fn holds_commit(
     Ok(compare_status(exec, &env, repo, commit, head)? == CompareStatus::Holds)
 }
 
+/// The newest commit of `git_ref`'s history that changes `path` (a file, or a directory: anything under it), as
+/// `account`; `None` when none does.
+pub fn last_commit_touching(
+    exec: &dyn Exec,
+    account: Option<&str>,
+    repo: &str,
+    git_ref: &str,
+    path: &str,
+) -> Result<Option<String>, Error> {
+    let env = gh_env(exec, account)?;
+    let full = format!("repos/{repo}/commits?sha={git_ref}&path={path}&per_page=1");
+    let read = exec.run(&call_with(
+        &["gh", "api", &full, "--jq", ".[0].sha // \"\""],
+        &env,
+    ));
+    if read.code != 0 {
+        return Err(Error::internal(format!(
+            "gh api {full}: {}",
+            js_trim(&read.err)
+        )));
+    }
+    let sha = js_trim(&read.out);
+    if sha.is_empty() {
+        return Ok(None);
+    }
+    if !crate::sha::is_sha40(sha) {
+        return Err(Error::internal(format!(
+            "gh api {full}: {sha:?} is no full sha"
+        )));
+    }
+    Ok(Some(sha.to_owned()))
+}
+
 /// What `compare/<commit>...<head>` says: `Holds` when `head` has `commit` (`ahead` or `identical`), `Diverged`
 /// otherwise (a squash or a rebase rewrote the history).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,14 +331,15 @@ fn diff_at(exec: &dyn Exec, env: &Env, repo: &str, path: &str) -> Result<String,
 }
 
 /// The raw text of `path` at `git_ref` (a branch or a commit) of `repo` (`gh api …/contents/<path>?ref=<ref>`, raw
-/// media type), with `account`'s token when one is named, else the host's active account.
+/// media type), with `account`'s token when one is named, else the host's active account. `None` when GitHub answers
+/// that `path` does not exist there (HTTP 404).
 pub fn file_at(
     exec: &dyn Exec,
     account: Option<&str>,
     repo: &str,
     path: &str,
     git_ref: &str,
-) -> Result<String, Error> {
+) -> Result<Option<String>, Error> {
     let env = gh_env(exec, account)?;
     let full = format!("repos/{repo}/contents/{path}?ref={git_ref}");
     let read = exec.run(&call_with(
@@ -319,12 +353,15 @@ pub fn file_at(
         &env,
     ));
     if read.code != 0 {
+        if read.err.contains("HTTP 404") {
+            return Ok(None);
+        }
         return Err(Error::internal(format!(
             "gh api {full}: {}",
             js_trim(&read.err)
         )));
     }
-    Ok(read.out)
+    Ok(Some(read.out))
 }
 
 /// Whether the merged train holds the carried pull request `pr`, however its commits were rewritten on the way in:

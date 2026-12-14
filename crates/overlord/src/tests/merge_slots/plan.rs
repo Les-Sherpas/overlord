@@ -220,6 +220,7 @@ fn a_preparing_slot_whose_review_has_waited_a_minute_says_so() {
             sha: &head(11),
             author: None,
             pinned: None,
+            delta_from: None,
         },
         &crate::reviewer::requests::Ask {
             subject: "review".to_owned(),
