@@ -111,8 +111,15 @@ mkdir -m 0700 "$GNUPGHOME"
 gpg --batch --quiet --import .woodpecker/sherpas-apt.asc
 fpr="$(gpg --batch --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
 [ "$fpr" = "$signing_fpr" ] || { echo "FATAL: .woodpecker/sherpas-apt.asc is $fpr, not $signing_fpr" >&2; exit 1; }
-# Prints the primary-key fingerprint of each valid signature gpg reports for its arguments; fails on a bad one.
-signers() { gpg --batch --status-fd 1 "$@" 2>/dev/null | awk '$1 == "[GNUPG:]" && $2 == "VALIDSIG" { print $12 }'; }
+# Prints the primary-key fingerprint of each valid signature gpg reports for its arguments, and nothing when gpg fails
+# or reports any bad, expired, revoked or unverifiable signature beside them.
+signers() {
+  local status
+  status="$(gpg --batch --status-fd 1 "$@" 2>/dev/null)" || return 0
+  awk '$1 == "[GNUPG:]" && $2 ~ /^(BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG|NO_PUBKEY)$/ { bad = 1 }
+    $1 == "[GNUPG:]" && $2 == "VALIDSIG" { fpr = fpr $12 "\n" }
+    END { if (!bad) printf "%s", fpr }' <<<"$status"
+}
 
 # The pool: what the bucket holds, plus the new debs. A deb of a name already there must be the same bytes.
 sha() { sha256sum "$1" | awk '{ print $1 }'; }
