@@ -928,7 +928,9 @@ async fn check_held_reviews(
              limit (`{WORKING_HELD_SETTING}`).\n\nThe supervisor does not nudge {reviewer}: it is mid-turn, and a \
              nudge costs it a model turn. The pool weighs the same setting and does: a reviewer still working on one \
              review past it is nudged to record its verdict, and a window later the review is taken back and handed \
-             on. This notice is so you can look sooner if you want.",
+             on. This notice is so you can look sooner if you want. If you message {reviewer} about a sub-agent it \
+             runs, tell it to kill it (`proc://<name>/kill`) and post from what it has read; never \"abandon it\" or \
+             \"stop waiting on it\", which leave it running.",
             when(since),
             mins(d.now - since),
             mins(thresholds.working_held),

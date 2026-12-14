@@ -263,10 +263,10 @@ fn work_nudge_body(request: &ReviewRequest, working_minutes: i64) -> String {
     format!(
         "You have been working on the review of {} for {working_minutes} min with no verdict. Stop and record it now \
          with your tool `review_verdict`: `repo` `{}`, `pr` {}, `sha` `{}`, and `approve: true` with `note` what you \
-         checked, or `changes: true` with `note` the findings. Post from what you have read: a run of yours still in \
-         flight is killed (`write` to `proc://<name>/kill`, empty) and the verdict posted from your own reading, and \
-         re-reading or re-verifying this same head never changes a verdict you already hold. A review still unanswered \
-         a window from now goes to another reviewer.",
+         checked, or `changes: true` with `note` the findings. Post from what you have read: a sub-agent of yours \
+         still in flight, kill it (`proc://<name>/kill`: `write` to it with empty content) and post the verdict from \
+         your own reading; re-reading or re-verifying this same head never changes a verdict you already hold. A review \
+         still unanswered a window from now goes to another reviewer.",
         describe_request(request),
         request.repo.as_deref().unwrap_or(""),
         request.pr.unwrap_or(0),

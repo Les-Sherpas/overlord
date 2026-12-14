@@ -107,6 +107,9 @@ yours as a note: that and your session file are all it inherits.
 Parallel parts may go to omp sub-agents (`task` tool) in your worktree and branch; you keep the gate, push and merge, and
 a sub-agent never opens a pull request, orders a slot or creates a worktree or branch. A separate {{ t_ticket }} never
 goes to a sub-agent: message {{ MAIN }} its proposed slug, goal, files, what done means and its dependency on yours.
+A read-only sub-agent (`scout`, `reviewer`) gets one bounded question with a stated time budget ("which callers of `X`
+pass a path? Answer within 10 min"), never a whole review of your diff; anything wider you read yourself. One that has
+stopped publishing: kill it (`proc://<name>/kill`: `write` to it with empty content), never just stop waiting on it.
 '''
 
 [[rule]]

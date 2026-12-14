@@ -67,12 +67,16 @@ const EXTENSIONS: [(&str, &str); 6] = [
 /// servers inside the session rather than in omp's per-user daemon, which nothing would stop. Skills are omp's own
 /// loading, `~/.agents/skills` (where `npx skills add` installs) included; omp lists a name given twice once.
 ///
-/// A subagent is bounded too (`task`): one overrunning its wall clock is aborted with omp's own `Subagent runtime
-/// limit exceeded (task.maxRuntimeMs=…)` — a failing `task` call rather than a session that never yields — and a
-/// `reviewer` subagent hands back what it has at 120 requests (omp wraps it up, then force-stops it at 1.5×). A review
-/// child of a wedged reviewer ran 372 requests and 70 min and ignored omp's 200-request wrap-up notice; 45 min of wall
-/// clock covers a thorough review (ordinary ones run 9 to 20 min) and still ends a hang.
-pub const OVERLAY: &str = "compaction:\n  enabled: true\n  autoContinue: true\n  midTurnEnabled: true\ntools:\n  commands: true\nmcp:\n  shared: false\ntask:\n  maxRuntimeMs: 2700000\n  agentSoftRequestBudget:\n    reviewer: 120\n";
+/// A subagent is bounded too (`task`), and a `reviewer` child ends within its parent's review hold
+/// (`reviewers.working-held-minutes`, 30 min by default):
+/// - Its request budget is the binding limit: omp sends the wrap-up notice at 24 requests and force-stops it at 1.5×
+///   (36) with one forced final report, so the parent gets its findings. Review children ran 25 to 33 s a request on
+///   Opus `high` and ignored the wrap-up notice, so only the force-stop ends them: 36 requests is about 20 min.
+/// - The wall clock (`maxRuntimeMs`, 25 min, every subagent) stays below the hold and above the budget's stop: it ends
+///   a hang, but omp hard-aborts there with no report (`Subagent runtime limit exceeded`), so it must never fire first.
+/// - It runs omp's `slow` role at `medium` thinking (`@slow:medium`, the level overriding the role's own), not the
+///   role's `high`: thinking was 97 to 99 % of those children's output.
+pub const OVERLAY: &str = "compaction:\n  enabled: true\n  autoContinue: true\n  midTurnEnabled: true\ntools:\n  commands: true\nmcp:\n  shared: false\ntask:\n  maxRuntimeMs: 1500000\n  agentSoftRequestBudget:\n    reviewer: 24\n  agentModelOverrides:\n    reviewer: \"@slow:medium\"\n";
 
 /// Variables a named omp profile reads; a profile ignores `PI_CODING_AGENT_DIR`.
 const PROFILE_VARS: [&str; 3] = ["OMPCODE", "OMP_PROFILE", "PI_PROFILE"];
@@ -712,10 +716,32 @@ mod tests {
             ["agentSoftRequestBudget", "maxRuntimeMs"],
             "a subagent's wall clock and its request budget"
         );
-        assert_eq!(task["maxRuntimeMs"].as_i64(), Some(2_700_000));
         assert_eq!(
-            task["agentSoftRequestBudget"]["reviewer"].as_i64(),
-            Some(120)
+            task["agentModelOverrides"]["reviewer"].as_str(),
+            Some("@slow:medium")
+        );
+    }
+
+    /// A review child must end with a report inside its parent's review hold: omp's budget force-stop (1.5× the
+    /// budget, with a forced report) at the slowest pace seen (33 s a request) lands before the wall clock, which
+    /// hard-aborts with no report, and the wall clock lands before the hold.
+    #[test]
+    fn a_review_child_is_force_stopped_with_a_report_before_the_cap_inside_the_hold() {
+        use yaml_rust2::YamlLoader;
+        let docs = YamlLoader::load_from_str(OVERLAY).unwrap();
+        let task = &docs[0]["task"];
+        let cap_ms = task["maxRuntimeMs"].as_i64().unwrap();
+        let budget = task["agentSoftRequestBudget"]["reviewer"].as_i64().unwrap();
+        let hold_ms = crate::config::stored::WORKING_HELD_MINUTES * 60_000;
+        assert!(
+            cap_ms < hold_ms,
+            "task.maxRuntimeMs {cap_ms} ms must be below reviewers.working-held-minutes ({hold_ms} ms)"
+        );
+        let force_stop_ms = budget * 3 / 2 * 33_000;
+        assert!(
+            force_stop_ms + 3 * 60_000 <= cap_ms,
+            "the reviewer budget's force-stop ({budget} × 1.5 requests ≈ {force_stop_ms} ms at 33 s) plus 3 min for \
+             its forced report must land before task.maxRuntimeMs ({cap_ms} ms)"
         );
     }
 
