@@ -43,8 +43,8 @@ function stepsOf(job: unknown): unknown[] {
 
 /** Whether a pull request can run the job: the workflow takes pull requests and the job's `if` does not name the event. */
 function reachableFromPullRequest(workflow: unknown, job: unknown): boolean {
-  // The `on` key, which YAML may also have parsed as the boolean `true`.
-  const triggers = field(workflow, "on") ?? field(workflow, true);
+  // The `on` key, which YAML may also have parsed as the boolean `true` — an object key is always its string.
+  const triggers = field(workflow, "on") ?? field(workflow, "true");
   if (field(triggers, "pull_request") === undefined) {
     return false;
   }

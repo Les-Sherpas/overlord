@@ -83,11 +83,11 @@ jobs:
             ~/.cargo/git
           key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'packaging/pins.lock', 'scripts/ci/linux-tools.sh') }}
           restore-keys: rust-${{ runner.os }}-
-      # Each gate runs even when an earlier one failed, so one run reports every failure.
+      # Fail fast: each step runs only when the ones before passed, so a broken tree stops at the cheap check-light
+      # instead of paying for the coverage build and the test run.
       - name: tools
         run: bash scripts/ci/linux-tools.sh rust
       - name: just check-light
-        if: ${{ !cancelled() }}
         run: |
           . scripts/ci/linux-env-rust.sh
           just check-light
@@ -95,7 +95,6 @@ jobs:
       # end of the build (`build.warnings`). The Mac-only overlord-app's bin outside its tests is no test target, so it
       # is linted on its own.
       - name: build, linted
-        if: ${{ !cancelled() }}
         env:
           CARGO_BUILD_WARNINGS: deny
         run: |
@@ -103,10 +102,11 @@ jobs:
           cargo llvm-cov nextest --locked --workspace --no-report -E 'none()' --no-tests=pass
           cargo clippy --locked -p overlord-app -- -D warnings
       - name: just test
-        if: ${{ !cancelled() }}
         run: |
           . scripts/ci/linux-env-rust.sh
           just test
+      # The one exception: oasdiff reads only the committed openapi.json and runs in seconds, so a contract break is
+      # reported even when the build above failed.
       - name: oasdiff breaking against the merge base
         if: ${{ !cancelled() }}
         env:

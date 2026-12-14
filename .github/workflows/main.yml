@@ -33,11 +33,11 @@ jobs:
             ~/.cargo/git
           key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'packaging/pins.lock', 'scripts/ci/linux-tools.sh') }}
           restore-keys: rust-${{ runner.os }}-
-      # Each gate runs even when an earlier one failed, so one run reports every failure.
+      # Fail fast: each step runs only when the ones before passed, so a broken tree stops at the cheap check-light
+      # instead of paying for the coverage build and the test run.
       - name: tools
         run: bash scripts/ci/linux-tools.sh rust
       - name: just check-light
-        if: ${{ !cancelled() }}
         run: |
           . scripts/ci/linux-env-rust.sh
           just check-light
@@ -45,7 +45,6 @@ jobs:
       # end of the build (`build.warnings`). The Mac-only overlord-app's bin outside its tests is no test target, so it
       # is linted on its own.
       - name: build, linted
-        if: ${{ !cancelled() }}
         env:
           CARGO_BUILD_WARNINGS: deny
         run: |
@@ -53,7 +52,6 @@ jobs:
           cargo llvm-cov nextest --locked --workspace --no-report -E 'none()' --no-tests=pass
           cargo clippy --locked -p overlord-app -- -D warnings
       - name: just test
-        if: ${{ !cancelled() }}
         run: |
           . scripts/ci/linux-env-rust.sh
           just test
@@ -90,13 +88,12 @@ jobs:
           restore-keys: macos-rust-${{ runner.os }}-
       - name: tools
         run: bash scripts/ci/macos-tools.sh rust nextest
-      # Each step runs even when the one before failed, so one run reports every failure. The `overlord` lib test
+      # Fail fast: the test run starts only when the build passed. The `overlord` lib test
       # binary's __eh_frame passes the 16 MB limit of Apple's compact unwind table, so ld prints `__eh_frame section
       # too large`, which rustc reports as the linker_messages lint. Unwinding still works (the `-no_compact_unwind`
       # flag broke it: SIGABRT in tests that panic on purpose). The lint has no finer switch, so this allows every
       # linker warning on macOS; Linux keeps denying them.
       - name: cargo build
-        if: ${{ !cancelled() }}
         env:
           CARGO_BUILD_WARNINGS: deny
           RUSTFLAGS: -A linker_messages
@@ -104,7 +101,6 @@ jobs:
           . scripts/ci/macos-env.sh
           cargo build --locked --workspace --all-targets
       - name: cargo nextest
-        if: ${{ !cancelled() }}
         env:
           RUSTFLAGS: -A linker_messages
         run: |
