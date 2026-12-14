@@ -155,6 +155,7 @@ export function Navigator({
   look,
   fluid,
   onButton,
+  loadEarlier,
 }: {
   readonly session: string;
   readonly project: string;
@@ -173,6 +174,11 @@ export function Navigator({
   readonly fluid: boolean;
   /** Told whether the button that opens the sheet shows, so the log keeps room for it below its last row. */
   readonly onButton: (shown: boolean) => void;
+  /**
+   * Reads the page above what the log holds, keeping the reader's place; given only while there is one and none is
+   * being read. The minimap reads pages above until it fills its column.
+   */
+  readonly loadEarlier?: (() => void) | undefined;
 }) {
   const outline = useMemo(() => outlineOf(turns, hidden), [turns, hidden]);
   // A streamed token rebuilds the turns but adds no row: the log is measured again when a row comes or goes, and its
@@ -222,6 +228,13 @@ export function Navigator({
     return () => onButton(false);
   }, [button, onButton]);
   const shown = measured && outline.sections.length > 0;
+  // A minimap with no section in the pages held draws nothing at all: the pages above may hold one.
+  const blankMap = measured && mode === "minimap" && fit === "column" && !shown;
+  useEffect(() => {
+    if (blankMap) {
+      loadEarlier?.();
+    }
+  }, [blankMap, loadEarlier]);
   const reserve = shown ? reserveOf(mode, layout.gutter, fit) : 0;
   // The page's own `.reading` root carries it, so the log (Fluid) and the message box below it start past the column.
   useEffect(() => {
@@ -261,6 +274,7 @@ export function Navigator({
             current={current}
             layout={layout}
             log={log.current}
+            loadEarlier={loadEarlier}
             look={look}
             marks={marks}
             scrollTop={scrollTop}

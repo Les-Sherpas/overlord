@@ -4,14 +4,22 @@ import { longEntries, sampleEntries, turnsOfEntries } from "@overlord/core/chat/
 import { MINIMAP_LOOKS, type MinimapLook } from "@overlord/core/reading/reading";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { cn } from "cn";
-import { useRef } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { expect, userEvent, waitFor, within } from "storybook/test";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { PAGE_MARGIN } from "@/features/shell/PageHeader";
 import { FLASH } from "../Cited";
 import { Legend } from "./kinds";
 import { LOOK_LABELS } from "./looks";
-import { MINIMAP_MAX, MINIMAP_MIN } from "./Minimap";
+import { MINIMAP_MAX, MINIMAP_MIN, mapFillsColumn } from "./Minimap";
 import { Navigator } from "./Navigator";
 
 /** What a model would have kept for the sample's moments: the story answers the titles read with them. */
@@ -80,6 +88,61 @@ async function gapsOf(canvasElement: HTMLElement) {
   };
 }
 
+/** How long the story's server takes to answer for the page above. */
+const PAGE_MS = 120;
+
+/**
+ * The conversation as the chat holds it: whole, or (`page` entries a page) its latest page first, the page above read
+ * on `loadEarlier` after `PAGE_MS`, the reader kept where they read as it lands above them, as the chat keeps them.
+ */
+function usePaged(
+  entries: readonly TranscriptEntry[],
+  page: number | undefined,
+  log: RefObject<HTMLDivElement | null>,
+) {
+  const [from, setFrom] = useState(page === undefined ? 0 : Math.max(0, entries.length - page));
+  const [reading, setReading] = useState(false);
+  // The first row and how far below the log's top it sat as the page above was asked for, as the chat keeps it.
+  const kept = useRef<{ readonly row: Element; readonly top: number } | null>(null);
+  const timer = useRef(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const loadEarlier = useCallback(() => {
+    setReading(true);
+    timer.current = window.setTimeout(() => {
+      const row = log.current?.querySelector("[data-nav-key]");
+      kept.current =
+        log.current == null || row == null
+          ? null
+          : { row, top: row.getBoundingClientRect().top - log.current.getBoundingClientRect().top };
+      setFrom((at) => Math.max(0, at - (page ?? 0)));
+      setReading(false);
+    }, PAGE_MS);
+  }, [log, page]);
+  // Paged, the reader starts at the end, as the chat opens; each page lands above without moving what they read.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `from` moving is a page landing above, what this keeps the reader through.
+  useLayoutEffect(() => {
+    const el = log.current;
+    if (el === null || page === undefined) {
+      return;
+    }
+    const was = kept.current;
+    kept.current = null;
+    el.scrollTop =
+      was === null
+        ? el.scrollHeight
+        : el.scrollTop +
+          was.row.getBoundingClientRect().top -
+          el.getBoundingClientRect().top -
+          was.top;
+  }, [log, page, from]);
+  const turns = useMemo(() => turnsOfEntries(entries.slice(from)), [entries, from]);
+  return {
+    held: entries.length - from,
+    loadEarlier: page !== undefined && from > 0 && !reading ? loadEarlier : undefined,
+    turns,
+  };
+}
+
 /** A log like the chat's, inside the page's margin: rows centred in a reading column, the navigator beside it. */
 function Chat({
   entries,
@@ -87,6 +150,7 @@ function Chat({
   mode,
   look,
   narrow = false,
+  page,
 }: {
   readonly entries: readonly TranscriptEntry[];
   readonly width: number;
@@ -94,12 +158,15 @@ function Chat({
   readonly look?: MinimapLook;
   /** A reading column of 24rem rather than 40rem, so four logs fit side by side with a gutter each. */
   readonly narrow?: boolean;
+  /** The entries a page holds: the log holds the latest page and reads the ones above on demand; whole when unset. */
+  readonly page?: number;
 }) {
   const log = useRef<HTMLDivElement>(null);
-  const turns = turnsOfEntries(entries);
+  const { held, loadEarlier, turns } = usePaged(entries, page, log);
   return (
     <div
       className="flex h-[34rem] flex-col rounded-xl border bg-reading"
+      data-held={held}
       data-testid="panel"
       style={{ padding: PAGE_MARGIN, width }}
     >
@@ -121,6 +188,7 @@ function Chat({
           session="Lead"
           fluid={false}
           hidden={() => false}
+          loadEarlier={loadEarlier}
           log={log}
           look={look}
           mode={mode}
@@ -131,6 +199,32 @@ function Chat({
         />
       </div>
     </div>
+  );
+}
+
+/** The navigator, the log and how many entries the story's chat holds, once the minimap stopped reading pages above. */
+async function settledMap(canvasElement: HTMLElement) {
+  const nav = await within(canvasElement).findByRole("navigation", {
+    name: "Conversation navigator",
+  });
+  const log = within(canvasElement).getByRole("log");
+  const panel = canvasElement.querySelector<HTMLElement>('[data-testid="panel"]') as HTMLElement;
+  const held = () => Number(panel.dataset["held"]);
+  // Settled: no page landed for a few of the server's answers. Timed by hand, as `waitFor` also checks on every DOM
+  // change, a page landing included.
+  let last = -1;
+  while (held() !== last) {
+    last = held();
+    await new Promise((done) => setTimeout(done, PAGE_MS * 4));
+  }
+  return { held: last, log, nav };
+}
+
+/** The map's height at `MAP_SCALE` reaches the column's bottom. */
+function fills(log: HTMLElement, nav: HTMLElement) {
+  return mapFillsColumn(
+    { height: log.scrollHeight, view: log.clientHeight },
+    nav.getBoundingClientRect().height,
   );
 }
 
@@ -295,21 +389,64 @@ export const MinimapPanel900 = panelAt(900);
 export const MinimapPanel1200 = panelAt(1200);
 export const MinimapPanel1600 = panelAt(1600);
 
-/** A long conversation: the map keeps its scale and scrolls with the log, the cursor always on screen. */
+/**
+ * A long conversation held whole: the map keeps its scale, fills the column and scrolls with the log, the cursor
+ * always on screen.
+ */
 export const MinimapLong: Story = {
   args: { entries: longEntries(150), mode: "minimap", width: 1100 },
   play: async ({ canvasElement }) => {
-    const nav = await within(canvasElement).findByRole("navigation", {
-      name: "Conversation navigator",
-    });
+    const { log, nav } = await settledMap(canvasElement);
     const cursor = within(nav).getByRole("slider");
     await expect(cursor.getBoundingClientRect().height).toBeGreaterThanOrEqual(24);
+    await expect(fills(log, nav)).toBe(true);
+  },
+};
+
+/**
+ * A long conversation of which the chat holds its latest page: the minimap reads the pages above until it fills its
+ * column, and no more, while the reader stays at the end.
+ */
+export const MinimapLongPartlyLoaded: Story = {
+  args: { entries: longEntries(150), mode: "minimap", page: 6, width: 1100 },
+  play: async ({ args, canvasElement }) => {
+    const { held, log, nav } = await settledMap(canvasElement);
+    await expect(fills(log, nav)).toBe(true);
+    await expect(held).toBeLessThan(args.entries.length);
+    // The reader still reads the end: the last row is in view.
+    const last = [...log.querySelectorAll("[data-nav-key]")].at(-1) as Element;
+    await expect(last.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      log.getBoundingClientRect().bottom,
+    );
+  },
+};
+
+/** The column grows taller (a taller window): the minimap reads more pages above to fill it. */
+export const MinimapGrowsTaller: Story = {
+  args: { entries: longEntries(150), mode: "minimap", page: 6, width: 1100 },
+  play: async ({ canvasElement }) => {
+    const before = await settledMap(canvasElement);
+    const panel = canvasElement.querySelector<HTMLElement>('[data-testid="panel"]') as HTMLElement;
+    panel.style.height = "56rem";
+    await waitFor(() => expect(fills(before.log, before.nav)).toBe(true), { timeout: 15_000 });
+    const after = await settledMap(canvasElement);
+    await expect(after.held).toBeGreaterThan(before.held);
   },
 };
 
 /** A short conversation: drawn at the top at the same scale, blank below. */
 export const MinimapShort: Story = {
   args: { entries: sampleEntries(), mode: "minimap", width: 1100 },
+};
+
+/** A short conversation held a page at a time: the minimap reads every page above, then stays blank below. */
+export const MinimapShortInPages: Story = {
+  args: { entries: sampleEntries(), mode: "minimap", page: 3, width: 1100 },
+  play: async ({ args, canvasElement }) => {
+    const { held, log, nav } = await settledMap(canvasElement);
+    await expect(held).toBe(args.entries.length);
+    await expect(fills(log, nav)).toBe(false);
+  },
 };
 
 /**

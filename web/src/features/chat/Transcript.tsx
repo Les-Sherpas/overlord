@@ -16,7 +16,7 @@ import { cn } from "cn";
 import { ArrowDownIcon, ArrowUpIcon, ArrowUpToLineIcon, MessagesSquareIcon } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import type { ReactNode } from "react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useReading } from "@/features/reading/reading";
@@ -295,7 +295,7 @@ export function Transcript({
   // The row the reader sees at the top when they ask for the page above, and where: it stays there once the page lands
   // above it.
   const kept = useRef<{ readonly key: string; readonly top: number } | null>(null);
-  const earlier = () => {
+  const earlier = useCallback(() => {
     const log = view.current;
     const row = content.current?.querySelector<HTMLElement>("[data-nav-key]");
     const key = row?.dataset["navKey"];
@@ -306,7 +306,7 @@ export function Transcript({
       };
     }
     loadEarlier();
-  };
+  }, [loadEarlier]);
   const above = history.above;
   // biome-ignore lint/correctness/useExhaustiveDependencies: a page above landing is what moves the rows, and only `above` says it landed.
   useLayoutEffect(() => {
@@ -416,6 +416,9 @@ export function Transcript({
               key="navigator"
               session={session}
               hidden={hidden}
+              loadEarlier={
+                history.more && !history.loading && history.error === null ? earlier : undefined
+              }
               log={view}
               look={minimapLook}
               mode={navigator}
