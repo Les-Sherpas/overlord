@@ -1707,6 +1707,10 @@ fn a_push_with_git_config_the_guard_does_not_read_is_refused_in_every_form() {
             // git hands its own `-c` to an alias, a git one and a shell one alike.
             format!("git -c alias.p='{tail}' -c remote.origin.push=x p"),
             format!("git -c remote.origin.push=x -c alias.s='!{push}' s"),
+            // An alias of an alias keeps the outer call's config, and so does a `git` a shell alias runs.
+            format!("git -c remote.origin.push=x -c alias.a=b -c alias.b='{tail}' a"),
+            format!("git -c alias.a='!git b' -c alias.b='{tail}' a"),
+            format!("git -c alias.s='!{push}' s"),
             format!("bash -c 'GIT_DIR=/elsewhere/.git {push}'"),
         ]);
         for command in &refused {
@@ -1760,6 +1764,8 @@ fn a_push_with_git_config_the_guard_does_not_read_is_refused_in_every_form() {
             format!("GIT_PAGER=cat {push}"),
             format!("GIT_TERMINAL_PROMPT=0 {push}"),
             format!("git -c alias.p='{tail}' p"),
+            format!("git -c alias.a=b -c alias.b='{tail}' a"),
+            "git -c alias.a='!git b' -c alias.b=log a".to_owned(),
             "git -c user.name=x commit -m y".to_owned(),
             "git --git-dir=/elsewhere/.git log".to_owned(),
             "git -c remote.origin.push=x -c alias.s='!git log' s".to_owned(),
