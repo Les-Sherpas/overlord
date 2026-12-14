@@ -191,9 +191,11 @@ impl Run {
             sha: commit.sha.clone(),
             run_id: picked.run_id,
             attempt: picked.attempt,
-            url: (picked.run_id != 0)
-                .then(|| picked.url(repo))
-                .unwrap_or_default(),
+            url: if picked.run_id == 0 {
+                String::new()
+            } else {
+                picked.url(repo)
+            },
             verdict,
             checks: commit.checks.clone(),
         })
@@ -270,7 +272,7 @@ struct AuthorJson {
 /// The check one rollup item is, when it is one of ours: a check run or status named under [`MAIN_CHECK_PREFIX`],
 /// [`RELEASE_CHECK_PREFIX`], or the release workflow itself; the release-please check is a gate, the release
 /// build's are not. Pre-migration Woodpecker statuses are nobody's.
-fn check(item: RollupItem) -> Option<(&'static str, Check)> {
+fn check(item: &RollupItem) -> Option<(&'static str, Check)> {
     let raw = item.label();
     // A pre-migration Woodpecker status (`ci/woodpecker/push/linux-rust`) is not ours any more: Actions never
     // reruns it, so counting it as a gate or release machinery would wedge main on a check that can never clear.
@@ -368,7 +370,7 @@ pub async fn main_history(
             let mut checks = Vec::new();
             let mut release_checks = Vec::new();
             for item in c.status_check_rollup.map_or_default(|r| r.contexts.nodes) {
-                match check(item) {
+                match check(&item) {
                     Some(("gate", one)) => checks.push(one),
                     Some((_, one)) => release_checks.push(one),
                     None => {}
@@ -476,7 +478,7 @@ mod tests {
 
     #[test]
     fn only_the_gate_and_release_checks_are_ours() {
-        let gate = |name: &str, item: RollupItem| check(item).unwrap().1.name == name;
+        let gate = |name: &str, item: RollupItem| check(&item).unwrap().1.name == name;
         assert!(gate(
             "main / rust",
             run_item(
@@ -506,14 +508,14 @@ mod tests {
                 status_item("other ci", "FAILURE", "https://ci.example/x"),
             ),
         ] {
-            assert_eq!(check(item), None, "{name} is not ours");
+            assert_eq!(check(&item), None, "{name} is not ours");
         }
     }
 
     #[test]
     fn conclusions_map_to_check_states() {
         let state = |conclusion: Option<&str>| {
-            check(run_item(
+            check(&run_item(
                 "main / rust",
                 "COMPLETED",
                 conclusion,
@@ -529,7 +531,7 @@ mod tests {
         assert_eq!(state(Some("TIMED_OUT")), CheckState::Failure);
         assert_eq!(state(Some("CANCELLED")), CheckState::Failure);
         assert!(
-            check(run_item(
+            check(&run_item(
                 "main / rust",
                 "COMPLETED",
                 None,
@@ -538,7 +540,7 @@ mod tests {
             .is_none(),
             "a completed run with no conclusion is unreadable"
         );
-        let running = check(run_item(
+        let running = check(&run_item(
             "main / rust",
             "IN_PROGRESS",
             None,
@@ -548,14 +550,13 @@ mod tests {
         .1
         .state;
         assert_eq!(running, CheckState::Pending);
-        assert_eq!(
-            check(status_item("ci/woodpecker/push/linux-rust", "SUCCESS", "")).is_some(),
-            false,
+        assert!(
+            check(&status_item("ci/woodpecker/push/linux-rust", "SUCCESS", "")).is_none(),
             "a Woodpecker status is not ours any more"
         );
     }
 
-    fn commit(checks: Vec<(&str, CheckState, u64)>) -> Commit {
+    fn commit(checks: &[(&str, CheckState, u64)]) -> Commit {
         Commit {
             sha: "a".repeat(40),
             subject: String::new(),
@@ -606,7 +607,7 @@ mod tests {
     fn the_run_is_the_red_checks_when_any_is_red_else_the_newest() {
         use CheckState::{Failure, Success};
         let red = Run::of(
-            &commit(vec![
+            &commit(&[
                 ("main / rust", Failure, 12),
                 ("main / web", Failure, 9),
                 ("release / please", Success, 10),
@@ -618,7 +619,7 @@ mod tests {
         assert_eq!(red.url, "https://github.com/o/r/actions/runs/12");
 
         let green = Run::of(
-            &commit(vec![
+            &commit(&[
                 ("main / rust", Success, 9),
                 ("release / please", Success, 10),
             ]),

@@ -2704,7 +2704,7 @@ fn open_with_checks(head: &str, checks: &[(&str, &str)]) -> Ran {
             json!({
                 "name": name,
                 "status": if *state == "PENDING" { "IN_PROGRESS" } else { "COMPLETED" },
-                "conclusion": (*state != "PENDING").then(|| *state),
+                "conclusion": (*state != "PENDING").then_some(*state),
                 "detailsUrl": "https://ci.example/repos/1/pipeline/9",
             })
         })
