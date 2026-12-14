@@ -30,6 +30,7 @@ pub mod mcp_servers;
 pub mod memory;
 pub mod merge;
 pub mod mesh;
+pub mod mesh_bridge;
 pub mod mimic;
 pub mod model;
 pub mod models_file;

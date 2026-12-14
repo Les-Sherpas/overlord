@@ -78,6 +78,12 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "mesh_bridge": {
+          "description": "The mesh bridge's level: 1 when the node takes `peers`, `irc` and `irc_result` frames (its sessions and the\ncentral's message each other over omp's IRC, `agent://<pid>`, each host's overlordd joining its own omp mesh as\nthe sessions that run elsewhere) and its `load` names its sessions on its mesh (`peers`); 0, or absent, from a\nnode older than it, which the central sends none and whose sessions it reaches by no message.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [

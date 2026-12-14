@@ -1,0 +1,29 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E45",
+  "seq": 45,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "hello",
+  "body": {
+    "majors": [
+      1
+    ],
+    "caps": {
+      "nodes": 1,
+      "session_layer": 1,
+      "self_upgrade": 1,
+      "mesh_bridge": 1
+    },
+    "host": {
+      "os": "macos",
+      "arch": "aarch64",
+      "cpus": 12,
+      "memory_total_bytes": 34359738368,
+      "disk_free_bytes": 214748364800,
+      "tools": [
+        "brew"
+      ]
+    },
+    "version": "10.20.0"
+  }
+}

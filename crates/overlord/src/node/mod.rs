@@ -25,6 +25,7 @@ pub mod http;
 pub mod identity;
 pub mod lease;
 pub mod link;
+pub mod mesh_relay;
 pub mod mirror;
 pub mod r#move;
 pub mod node_exec;

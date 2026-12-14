@@ -15,12 +15,14 @@ use overlord_node_proto::{Body, Frame};
 
 use super::approval::PasswordPrompt;
 use super::follow::{self, Follow, FollowConfig, Install, Quiesce, Started};
-use super::host::{HostProbe, RunningSessions, UpgradeFacts, VaultFacts};
+use super::host::{HostProbe, MeshPeersFacts, RunningSessions, UpgradeFacts, VaultFacts};
 use super::identity::NodeIdentity;
+use super::mesh_relay::NodeMeshRelay;
 use super::node_vault::{self, NodeVault, VaultConfig};
 use super::session::NodeSessions;
 use super::uplink::Probe as _;
 use super::uplink::{Uplink, UplinkConfig, WsDial};
+use crate::mesh_bridge::MeshBridge;
 use crate::mimic::config::{self as mimic_settings, MimicConfig};
 use crate::mimic::sync::{Outcome, SYNC_EVERY, sync_with};
 use crate::rpc::hosting::{Hosting, HostingOptions};
@@ -221,6 +223,11 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         let follow = Arc::clone(&follow);
         Arc::new(move || follow.upgrade())
     };
+    let bridge = MeshBridge::new(Arc::clone(&hosting.mesh), Arc::clone(&clock));
+    let mesh_peers: MeshPeersFacts = {
+        let bridge = Arc::clone(&bridge);
+        Arc::new(move || bridge.local())
+    };
     let probe = Arc::new(HostProbe::new(
         env.clone(),
         home.clone(),
@@ -228,6 +235,7 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         vault_facts,
         follow::RELEASE.to_owned(),
         upgrade_facts,
+        mesh_peers,
     ));
     let uplink = Uplink::connect(
         config,
@@ -237,14 +245,17 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         Arc::clone(&clock),
     );
     let sender = uplink.sender();
-    follow.set_announce({
+    let announce: Arc<dyn Fn() + Send + Sync> = {
         let sender = sender.clone();
         Arc::new(move || {
             if let Err(full) = sender.send(Body::Load(probe.load())) {
                 tracing::warn!("node: a load is dropped: {full}");
             }
         })
-    });
+    };
+    follow.set_announce(Arc::clone(&announce));
+    let mesh_relay = NodeMeshRelay::install(Arc::new(sender.clone()), &bridge);
+    let relaying = tokio::spawn(Arc::clone(&mesh_relay).run(Arc::clone(&clock), announce));
     let node = NodeSessions::new(
         Arc::clone(&hosting.rpc),
         home,
@@ -272,6 +283,7 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     let _ = vault.set(Arc::clone(&node_vault));
     node.set_vault(Arc::clone(&node_vault));
     node.set_follow(Arc::clone(&follow));
+    node.set_mesh_relay(mesh_relay);
     let _ = sessions.set(Arc::clone(&node));
     hosting.resume();
     let signals = crate::daemon::signals()?;
@@ -285,6 +297,7 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     };
     serve(node, uplink, stop, clock.as_ref()).await;
     probes.abort();
+    relaying.abort();
     // Every grant signs out before the node stops: no vault session outlives the daemon that holds it.
     node_vault.close_all().await;
     hosting.close().await;

@@ -372,6 +372,57 @@
       ]
     },
     {
+      "description": "Central to node: the sessions that run elsewhere, which the node joins its omp mesh as. Sent only to a node\nwhose `hello` names `caps.mesh_bridge`.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "peers"
+        },
+        "body": {
+          "$ref": "#/$defs/PeersBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Both directions: a session's IRC message to a session on the other end's side. Sent only to a node whose\n`hello` names `caps.mesh_bridge`.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "irc"
+        },
+        "body": {
+          "$ref": "#/$defs/IrcBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Both directions: the receipt for an `irc`, by its `request`.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "irc_result"
+        },
+        "body": {
+          "$ref": "#/$defs/IrcResultBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
       "description": "Both directions.",
       "type": "object",
       "properties": {
@@ -493,6 +544,12 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "mesh_bridge": {
+          "description": "The mesh bridge's level: 1 when the node takes `peers`, `irc` and `irc_result` frames (its sessions and the\ncentral's message each other over omp's IRC, `agent://<pid>`, each host's overlordd joining its own omp mesh as\nthe sessions that run elsewhere) and its `load` names its sessions on its mesh (`peers`); 0, or absent, from a\nnode older than it, which the central sends none and whose sessions it reaches by no message.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [
@@ -599,6 +656,13 @@
               "type": "null"
             }
           ]
+        },
+        "peers": {
+          "description": "The sessions on the node's omp mesh, as they publish themselves there: the central joins its own mesh as each\nof them, so its sessions message them. Absent from a node older than the mesh bridge.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MeshPeer"
+          }
         }
       },
       "required": [
@@ -704,6 +768,29 @@
           "type": "string",
           "const": "failed"
         }
+      ]
+    },
+    "MeshPeer": {
+      "description": "A session on one host's omp mesh, as another host's overlordd publishes it on its own: the name it goes by (its\nsession's), where it runs and its state.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The session's name: the title its omp publishes, unique across every host.",
+          "type": "string"
+        },
+        "cwd": {
+          "description": "Its working directory on its own host.",
+          "type": "string"
+        },
+        "status": {
+          "description": "The state its omp publishes (`idle`, `running`, …), as omp spells it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "cwd",
+        "status"
       ]
     },
     "SpawnBody": {
@@ -2308,6 +2395,86 @@
         "session",
         "file",
         "from"
+      ]
+    },
+    "PeersBody": {
+      "description": "`peers`: every session the node's sessions may message that runs elsewhere (on the central or another node). The\nnode joins its omp mesh as each of them and leaves for one the list no longer names. Sent on each connection and\nwhenever the list changes, only to a node whose `hello` names `caps.mesh_bridge`.",
+      "type": "object",
+      "properties": {
+        "peers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MeshPeer"
+          }
+        }
+      },
+      "required": [
+        "peers"
+      ]
+    },
+    "IrcBody": {
+      "description": "`irc`: one IRC message from a session to a session on another host, as omp's agent mesh carries it (`write\nagent://<pid>`): the receiving host's overlordd delivers it on its own mesh from its peer named `from`, and answers\n`irc_result` naming `request` with the mesh's receipt.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "description": "The sender's id for this message, unique per message: the `irc_result` names it.",
+          "type": "string"
+        },
+        "from": {
+          "description": "The sending session's name.",
+          "type": "string"
+        },
+        "from_agent": {
+          "description": "The sending agent within its session, as omp names it (`Main`, or a subagent's id).",
+          "type": "string"
+        },
+        "to": {
+          "description": "The receiving session's name.",
+          "type": "string"
+        },
+        "to_agent": {
+          "description": "The receiving agent within its session, as omp names it (`Main`, or a subagent's id).",
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "progress": {
+          "description": "omp's progress note (`agent://<id>?progress`): the receiver's per-peer budget does not count it.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "request",
+        "from",
+        "from_agent",
+        "to",
+        "to_agent",
+        "body"
+      ]
+    },
+    "IrcResultBody": {
+      "description": "`irc_result`: the receiving mesh's receipt for an `irc`, by its `request`.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "string"
+        },
+        "outcome": {
+          "description": "omp's receipt outcome: `injected`, `woken` or `revived` once the agent has the message; `failed` otherwise.",
+          "type": "string"
+        },
+        "error": {
+          "description": "Why it was not delivered, for the sender.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "request",
+        "outcome"
       ]
     },
     "AckBody": {

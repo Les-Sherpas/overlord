@@ -561,6 +561,13 @@ async fn serve(
             let env = env.clone();
             async move { crate::mimic::sync::boot(&env).await }
         });
+        // The mesh bridge: the central's sessions and its nodes' message each other over omp's IRC
+        // (`crate::mesh_bridge`, `crate::node::mesh_relay`).
+        let mesh_relaying = tokio::spawn({
+            let bridge = crate::mesh_bridge::MeshBridge::new(Arc::clone(&hosting.mesh), Arc::clone(&clock));
+            let relay = crate::node::mesh_relay::CentralMeshRelay::install(&rt.nodes, &bridge);
+            relay.run(Arc::clone(&clock))
+        });
         // The Voice an older install kept in Vigie's prompt, carried into the Voice setting once; it waits on Vigie.
         tokio::spawn(crate::prompts::voice::carry_legacy_at_boot(
             env.clone(),
@@ -684,6 +691,7 @@ async fn serve(
             terminals.close_all().await;
         };
         let ran = daemon.run(Some(listener), router, stop).await;
+        mesh_relaying.abort();
         // A fault ended the run without the stop above.
         terminals.close_all().await;
         lavish.shutdown().await;

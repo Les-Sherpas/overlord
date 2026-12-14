@@ -110,6 +110,9 @@ Message types (all typed; failures are typed `error` frames with a code from a c
 | central to node | `approve` / `deny` | the answer to an `approval`, bound to the exact command's SHA-256 |
 | node to central | `event` | session events (state, progress, tool calls, asks, and `transcript` pieces of a tailed session file: file, offset, base64 bytes), in order per session, with `seq` |
 | central to node | `tail` | send a session's session file from byte `from` (the length of the central's copy) and then what it grows by, as `transcript` events: the central's copy under `<state>/node-transcripts/<node>/<bucket>/`, which its panel (conversation, watcher state and progress) reads. Asked when the node links, when a status names another file, and on a gap; the node refuses a file outside its sessions root and stays the file's only writer. Sent only to a node whose `hello` names `caps.transcript_tail` |
+| central to node | `peers` | every session the node's sessions may message that runs elsewhere (the central's, the other nodes'): name, cwd, status. The node joins its own omp mesh as each of them (`crate::mesh_bridge`). Sent on each connection and when the list changes, only to a node whose `hello` names `caps.mesh_bridge`; the node's own sessions travel in its `load`'s `peers` |
+| both | `irc` | one session's IRC message (`write agent://<pid>`) to a session on the other end's side, by session name: `request`, `from`, `from_agent`, `to`, `to_agent`, `body`, `progress`. The receiver delivers it on its own mesh from the sender's proxy; the central carries a node's `irc` on to another node when that node runs its target |
+| both | `irc_result` | the receiving mesh's receipt for an `irc`, by `request`: `injected`, `woken`, `revived`, or `failed` with why |
 | node to central | `artifact` | a bundle or file the central asked for, by digest |
 | node to central | `ask` | a form the node's session raises, delivered as the existing ask |
 | both | `session` | a session's transcript for a move (section 7): central `read`, node `manifest` + `piece`s; central `put` + `piece`s; node `done { have, file, digest }`. Paths relative to the holder's own sessions root; a node whose `hello` lacks `caps.session_move` is sent none |
@@ -132,6 +135,13 @@ Rules:
   model.
 - The existing mesh notice (`mesh.rs`, `Irc::tell`) is carried by `send`. The node's overlordd delivers it on its
   local daemon exactly as the central does today.
+- Each host's omp mesh is a Unix socket of its own, so sessions on two hosts never meet on one. Each overlordd
+  bridges them (`crates/overlord/src/mesh_bridge.rs`, `crates/overlord/src/node/mesh_relay.rs`): it joins its own mesh
+  as one proxy peer per session running elsewhere, titled with that session's name, on a pid at or above
+  4 200 000 000 (no host hands out such a pid, and the daemon keys peers by pid). `agent://peers?all` lists the
+  proxies beside the host's own sessions; a `write agent://<proxy pid>` becomes an `irc`, and its `irc_result` the
+  sender's receipt, so the sender's session file records a delivered send to the receiver's name and the receiver
+  reads it from the sender's name, as between two sessions of one host.
 - `load` replaces a "who is alive" poll; the central never polls a node.
 - Ordering: the envelope `seq` counts the sender's frames, strictly increasing per node and direction and kept across
   reconnects; `ack { through }` names the highest contiguous one taken and a reconnect replays the outbox after it; a

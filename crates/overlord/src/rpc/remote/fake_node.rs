@@ -114,6 +114,7 @@ impl Probe for NodeProbe {
                 session_move: self.caps.session_move,
                 exec: self.caps.exec,
                 transcript_tail: self.caps.transcript_tail,
+                mesh_bridge: 0,
             },
             host: HostFacts {
                 os: "macos".to_owned(),
@@ -140,6 +141,7 @@ impl Probe for NodeProbe {
             queue_len: 0,
             capabilities,
             grants,
+            peers: Vec::new(),
         }
     }
 }

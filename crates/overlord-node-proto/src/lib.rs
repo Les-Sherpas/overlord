@@ -179,6 +179,14 @@ pub enum Body {
     /// `transcript`: the central's copy of it, which its panel reads. Sent only to a node whose `hello` names
     /// `caps.transcript_tail`.
     Tail(TailBody),
+    /// Central to node: the sessions that run elsewhere, which the node joins its omp mesh as. Sent only to a node
+    /// whose `hello` names `caps.mesh_bridge`.
+    Peers(PeersBody),
+    /// Both directions: a session's IRC message to a session on the other end's side. Sent only to a node whose
+    /// `hello` names `caps.mesh_bridge`.
+    Irc(IrcBody),
+    /// Both directions: the receipt for an `irc`, by its `request`.
+    IrcResult(IrcResultBody),
     /// Both directions.
     Ack(AckBody),
     /// Both directions.
@@ -209,12 +217,15 @@ pub enum FrameType {
     Upgrade,
     Vault,
     VaultResult,
+    Peers,
+    Irc,
+    IrcResult,
     Ack,
     Error,
 }
 
 impl FrameType {
-    pub const ALL: [FrameType; 22] = [
+    pub const ALL: [FrameType; 25] = [
         FrameType::Hello,
         FrameType::Load,
         FrameType::Spawn,
@@ -235,6 +246,9 @@ impl FrameType {
         FrameType::Upgrade,
         FrameType::Vault,
         FrameType::VaultResult,
+        FrameType::Peers,
+        FrameType::Irc,
+        FrameType::IrcResult,
         FrameType::Ack,
         FrameType::Error,
     ];
@@ -262,6 +276,9 @@ impl FrameType {
             FrameType::Upgrade => "upgrade",
             FrameType::Vault => "vault",
             FrameType::VaultResult => "vault_result",
+            FrameType::Peers => "peers",
+            FrameType::Irc => "irc",
+            FrameType::IrcResult => "irc_result",
             FrameType::Ack => "ack",
             FrameType::Error => "error",
         }
@@ -292,6 +309,9 @@ impl Body {
             Body::Upgrade(_) => FrameType::Upgrade,
             Body::Vault(_) => FrameType::Vault,
             Body::VaultResult(_) => FrameType::VaultResult,
+            Body::Peers(_) => FrameType::Peers,
+            Body::Irc(_) => FrameType::Irc,
+            Body::IrcResult(_) => FrameType::IrcResult,
             Body::Ack(_) => FrameType::Ack,
             Body::Error(_) => FrameType::Error,
         }
@@ -345,6 +365,12 @@ pub struct NodeCaps {
     /// which the central sends none.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub self_upgrade: u32,
+    /// The mesh bridge's level: 1 when the node takes `peers`, `irc` and `irc_result` frames (its sessions and the
+    /// central's message each other over omp's IRC, `agent://<pid>`, each host's overlordd joining its own omp mesh as
+    /// the sessions that run elsewhere) and its `load` names its sessions on its mesh (`peers`); 0, or absent, from a
+    /// node older than it, which the central sends none and whose sessions it reaches by no message.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub mesh_bridge: u32,
 }
 
 #[allow(
@@ -391,6 +417,61 @@ pub struct LoadBody {
     /// fail, and from a node older than the self-upgrade.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upgrade: Option<NodeUpgrade>,
+    /// The sessions on the node's omp mesh, as they publish themselves there: the central joins its own mesh as each
+    /// of them, so its sessions message them. Absent from a node older than the mesh bridge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peers: Vec<MeshPeer>,
+}
+
+/// A session on one host's omp mesh, as another host's overlordd publishes it on its own: the name it goes by (its
+/// session's), where it runs and its state.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+pub struct MeshPeer {
+    /// The session's name: the title its omp publishes, unique across every host.
+    pub name: String,
+    /// Its working directory on its own host.
+    pub cwd: String,
+    /// The state its omp publishes (`idle`, `running`, …), as omp spells it.
+    pub status: String,
+}
+
+/// `peers`: every session the node's sessions may message that runs elsewhere (on the central or another node). The
+/// node joins its omp mesh as each of them and leaves for one the list no longer names. Sent on each connection and
+/// whenever the list changes, only to a node whose `hello` names `caps.mesh_bridge`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PeersBody {
+    pub peers: Vec<MeshPeer>,
+}
+
+/// `irc`: one IRC message from a session to a session on another host, as omp's agent mesh carries it (`write
+/// agent://<pid>`): the receiving host's overlordd delivers it on its own mesh from its peer named `from`, and answers
+/// `irc_result` naming `request` with the mesh's receipt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct IrcBody {
+    /// The sender's id for this message, unique per message: the `irc_result` names it.
+    pub request: String,
+    /// The sending session's name.
+    pub from: String,
+    /// The sending agent within its session, as omp names it (`Main`, or a subagent's id).
+    pub from_agent: String,
+    /// The receiving session's name.
+    pub to: String,
+    /// The receiving agent within its session, as omp names it (`Main`, or a subagent's id).
+    pub to_agent: String,
+    pub body: String,
+    /// omp's progress note (`agent://<id>?progress`): the receiver's per-peer budget does not count it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub progress: bool,
+}
+
+/// `irc_result`: the receiving mesh's receipt for an `irc`, by its `request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct IrcResultBody {
+    pub request: String,
+    /// omp's receipt outcome: `injected`, `woken` or `revived` once the agent has the message; `failed` otherwise.
+    pub outcome: String,
+    /// Why it was not delivered, for the sender.
+    pub error: Option<String>,
 }
 
 /// `upgrade`: the central's release, which the node must run. The central sends it after a `hello` whose `version`
@@ -929,6 +1010,9 @@ pub fn schemas() -> Vec<(String, Value)> {
             FrameType::Upgrade => schemars::schema_for!(UpgradeBody),
             FrameType::Vault => schemars::schema_for!(VaultBody),
             FrameType::VaultResult => schemars::schema_for!(VaultResultBody),
+            FrameType::Peers => schemars::schema_for!(PeersBody),
+            FrameType::Irc => schemars::schema_for!(IrcBody),
+            FrameType::IrcResult => schemars::schema_for!(IrcResultBody),
             FrameType::Ack => schemars::schema_for!(AckBody),
             FrameType::Error => schemars::schema_for!(ErrorBody),
         };

@@ -141,6 +141,9 @@ pub struct Hosting {
     /// Every op on overlordd's own runtime ([`OnRuntime`]): the API's, the passes', and the verbs', whose runtimes end
     /// with them.
     pub rpc: Arc<dyn Backend>,
+    /// overlordd's peer on its sessions' omp mesh: the supervisor's notices go through it, and the mesh bridge
+    /// ([`crate::mesh_bridge`]) reads the sessions on it.
+    pub mesh: Arc<Mesh>,
     supervisor: Supervisor,
     clock: Arc<dyn Clock>,
     log: LogFn,
@@ -173,11 +176,12 @@ impl Hosting {
         if let Some(asks) = &opts.asks {
             asks.gone(None);
         }
-        let mesh = Mesh::new(
+        let mesh = Arc::new(Mesh::new(
             daemon_dir(&opts.env),
             opts.store.parent().unwrap_or(Path::new("/")),
             Arc::clone(&opts.clock),
-        );
+        ));
+        let irc: Arc<dyn crate::mesh::Irc> = Arc::<Mesh>::clone(&mesh);
         let tmp_root = opts
             .store
             .parent()
@@ -212,7 +216,7 @@ impl Hosting {
             asks: opts.asks,
             log: Arc::clone(&opts.log),
             processes: opts.processes,
-            irc: Some(Arc::new(mesh)),
+            irc: Some(irc),
             on_exit: None,
             access: opts.access,
             tmp_root,
@@ -228,6 +232,7 @@ impl Hosting {
         ));
         Ok(Hosting {
             rpc,
+            mesh,
             supervisor,
             clock: opts.clock,
             log: opts.log,

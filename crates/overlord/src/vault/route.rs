@@ -120,6 +120,7 @@ mod tests {
                 queue_len: 0,
                 capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
                 grants: Vec::new(),
+                peers: Vec::new(),
             }),
             load_ts: Some(1.0),
         }

@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -34,6 +34,7 @@ use tokio::sync::oneshot;
 use tokio::sync::{Notify, Semaphore};
 
 use super::approval::Approvals;
+use super::mesh_relay::CentralMeshRelay;
 use super::mirror::{TranscriptMirrors, Why};
 use super::node_exec::{EXEC_ANSWER_GRACE, Execs, exec_problem};
 use super::offline::ParkReason;
@@ -224,6 +225,8 @@ pub struct Links {
     release: String,
     /// The nodes' failed moves not yet told the main session ([`Links::take_upgrade_failures`]).
     upgrade_failures: Mutex<Vec<UpgradeFailure>>,
+    /// Where the nodes' `irc` and `irc_result` frames go, once given ([`Links::set_mesh_relay`]).
+    mesh_relay: OnceLock<Arc<CentralMeshRelay>>,
 }
 
 impl fmt::Debug for Links {
@@ -308,7 +311,22 @@ impl Links {
             started,
             release: release.to_owned(),
             upgrade_failures: Mutex::new(Vec::new()),
+            mesh_relay: OnceLock::new(),
         }))
+    }
+
+    /// Give the links the central's end of the mesh bridge: the nodes' `irc` and `irc_result` frames go to it from
+    /// now on. Set once; a second is ignored.
+    pub fn set_mesh_relay(&self, relay: Arc<CentralMeshRelay>) {
+        let _ = self.mesh_relay.set(relay);
+    }
+
+    /// Send `body` to `node` without waiting for it to take it: false when the node is not connected.
+    pub fn send_frame(&self, node: &NodeId, body: Body) -> bool {
+        let mut nodes = self.nodes();
+        nodes
+            .get_mut(node)
+            .is_some_and(|link| self.send_on(link, node, body).is_some())
     }
 
     /// The release the central runs.
@@ -1101,6 +1119,10 @@ impl Links {
                     // A node that links again may have restarted and lost every tail.
                     let files = self.placed.files_on(node);
                     self.ask_tails(link, node, files, Why::Linked);
+                    // And every proxy on its mesh: its next `peers` goes whatever it was sent before.
+                    if let Some(relay) = self.mesh_relay.get() {
+                        relay.relinked(node);
+                    }
                 } else {
                     self.send_on(
                         link,
@@ -1256,6 +1278,20 @@ impl Links {
                     );
                 }
             }
+            Body::Irc(irc) => {
+                if let Some(relay) = self.mesh_relay.get() {
+                    relay.from_node(node.clone(), irc);
+                } else {
+                    let result =
+                        crate::mesh_bridge::failed(&irc.request, "the central bridges no mesh");
+                    self.send_on(link, node, Body::IrcResult(result));
+                }
+            }
+            Body::IrcResult(result) => {
+                if let Some(relay) = self.mesh_relay.get() {
+                    relay.answered(node, result);
+                }
+            }
             Body::Artifact(_) | Body::Ask(_) => {
                 tracing::info!(
                     "node {}: its {} frame is not one this central handles yet",
@@ -1267,6 +1303,7 @@ impl Links {
             | Body::Send(_)
             | Body::Stop(_)
             | Body::Tail(_)
+            | Body::Peers(_)
             | Body::Op(_)
             | Body::AskApproval(_)
             | Body::Exec(_)
