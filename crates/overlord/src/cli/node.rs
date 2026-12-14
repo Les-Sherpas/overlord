@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use overlord_core::Error;
+use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_core::state::StateDir;
 use overlord_db::Db;
 use overlord_node_proto::session::{SpawnSpec, StreamingBehavior};

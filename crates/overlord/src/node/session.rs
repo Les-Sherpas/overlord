@@ -43,6 +43,7 @@ use overlord_node_proto::{
 
 use super::approval::{NodeApprovals, PasswordPrompt};
 use super::lease::EpochFloor;
+use super::node_exec::NodeExecs;
 use super::replica;
 use super::transfer::{Sends, Transfers};
 use super::uplink::{OutboxFull, UplinkSender};
@@ -227,6 +228,19 @@ impl NodeSessions {
             Body::Op(op) => self.op(frame.id, op),
             Body::AskApproval(ask) => {
                 self.approvals.ask(ask).await;
+                Ok(())
+            }
+            Body::Exec(exec) => {
+                let (execs, uplink) = (Arc::clone(&self.execs), Arc::clone(&self.uplink));
+                tokio::spawn(async move {
+                    let result = execs.answer(&exec).await;
+                    if let Err(full) = uplink.send(Body::ExecResult(result)) {
+                        tracing::warn!(
+                            "node: the result of exec {} is dropped: {full}",
+                            exec.request
+                        );
+                    }
+                });
                 Ok(())
             }
             Body::Session(session) => {

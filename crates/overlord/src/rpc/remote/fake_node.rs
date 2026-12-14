@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use overlord_core::Env;
 use overlord_core::Error;
 use overlord_core::clock::FakeClock;
 use overlord_db::Db;

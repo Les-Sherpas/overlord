@@ -46,6 +46,14 @@ export type Frame = {
       body: AskApprovalBody;
     }
   | {
+      t: "exec";
+      body: ExecBody;
+    }
+  | {
+      t: "exec_result";
+      body: ExecResultBody;
+    }
+  | {
       t: "approval";
       body: ApprovalBody;
     }
@@ -313,6 +321,11 @@ export interface NodeCaps {
    */
   ask_approval?: number;
   /**
+   * The direct command level: 1 when the node takes `exec` frames (the central runs one command on it and reads
+   * back its exit code and output); 0, or absent, from a node older than it, which the central sends none.
+   */
+  exec?: number;
+  /**
    * The session move's level: 2 when the node takes the `session` frame, so a session's transcript may be read from
    * and written to it (docs/design/distributed-overlord README section 7, plan T9); 0, or absent, from a node older
    * than the frame, which would refuse it `malformed`, and no session is ever moved to or off it. Level 1 named no
@@ -507,6 +520,84 @@ export interface AskApprovalBody {
    * Why, for the user.
    */
   why: string;
+}
+/**
+ * `exec`: one command the central runs on the node directly, with no session: the node daemon's user runs it, in
+ * a process group of its own, with no terminal and no password prompt, and answers `exec_result` naming `request`.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ExecBody".
+ */
+export interface ExecBody {
+  /**
+   * The central's id for this run, unique per run: the `exec_result` names it.
+   */
+  request: string;
+  /**
+   * The program and its arguments, run as they are (no shell); a shell command travels as `["/bin/sh", "-c",
+   * <command>]`.
+   *
+   * @minItems 1
+   */
+  argv: [string, ...string[]];
+  /**
+   * An absolute directory on the node to run in; none: the node daemon's user's home.
+   */
+  cwd?: string | null;
+  /**
+   * The node stops the command's process group past this many seconds.
+   */
+  timeout_s: number;
+  /**
+   * Text for the command's stdin; none: stdin is empty.
+   */
+  stdin?: string | null;
+}
+/**
+ * `exec_result`: how an `exec` ended.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ExecResultBody".
+ */
+export interface ExecResultBody {
+  /**
+   * The `exec`'s `request`.
+   */
+  request: string;
+  /**
+   * The command's exit code; none when it never started, or a signal ended it.
+   */
+  exit_code?: number | null;
+  /**
+   * The signal that ended it, when one did (the node's stop at its timeout among them).
+   */
+  signal?: number | null;
+  /**
+   * True when the node stopped it at its `timeout_s`.
+   */
+  timed_out: boolean;
+  /**
+   * The first [`EXEC_OUTPUT_MAX_BYTES`] of its stdout, as lossy UTF-8.
+   */
+  stdout: string;
+  /**
+   * True when stdout had more than it carries.
+   */
+  stdout_truncated: boolean;
+  /**
+   * The first [`EXEC_OUTPUT_MAX_BYTES`] of its stderr, as lossy UTF-8.
+   */
+  stderr: string;
+  stderr_truncated: boolean;
+  /**
+   * From its start to its end, in milliseconds.
+   */
+  duration_ms: number;
+  /**
+   * Why the node did not run it, when it did not (a `cwd` that is no directory, a program not found, a node daemon
+   * running as root): for a person; `exit_code` and `signal` are then none.
+   */
+  not_run?: string | null;
 }
 /**
  * `approval`: a machine change a node's session wants to make, shown to the user before anything runs.
