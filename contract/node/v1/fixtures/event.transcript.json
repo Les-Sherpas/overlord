@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E32",
+  "seq": 32,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "event",
+  "body": {
+    "session": "BrewInstaller",
+    "seq": 7,
+    "event": {
+      "kind": "transcript",
+      "file": "/Users/ada/.overlord/agent/sessions/--Users-ada-.overlord-home-folders-brew--/2026-12-13T06-15-12-238Z_0c1d2e3f.jsonl",
+      "offset": 4096,
+      "data": "eyJ0eXBlIjoibWVzc2FnZSJ9Cg=="
+    }
+  }
+}

@@ -507,7 +507,8 @@ impl PlacedSessions {
     }
 
     /// One `event` of `node`'s, in its session's `seq` order; dropped unless the central placed that session on it.
-    pub fn event(&self, node: &NodeId, node_name: &str, body: EventBody) {
+    /// What the central's copy of the session's file needs of it comes back ([`EventTaken`]).
+    pub fn event(&self, node: &NodeId, node_name: &str, body: EventBody) -> EventTaken {
         let mut sessions = self.sessions();
         let Some(placed) = sessions
             .get_mut(&body.session)
@@ -517,13 +518,13 @@ impl PlacedSessions {
                 "node {node_name}: an event of session {}, which the central did not place on it: dropped",
                 body.session
             );
-            return;
+            return EventTaken::Nothing;
         };
         if body.seq == 1 {
             placed.events_through = 0;
         }
         if body.seq <= placed.events_through {
-            return;
+            return EventTaken::Nothing;
         }
         placed.events_through = body.seq;
         match body.event {
@@ -538,10 +539,25 @@ impl PlacedSessions {
                     self.persist(&format!("session {}'s end", body.session), |c| {
                         store::delete(c, &body.session)
                     });
-                    return;
+                    return EventTaken::Nothing;
                 }
+                let file = status.session.clone().filter(|f| !f.is_empty());
                 placed.status = Some(status);
                 self.persist_one(&body.session, placed);
+                if let Some(file) = file {
+                    return EventTaken::File {
+                        session: body.session,
+                        file,
+                    };
+                }
+            }
+            SessionEvent::Transcript { file, offset, data } => {
+                return EventTaken::Transcript {
+                    session: body.session,
+                    file,
+                    offset,
+                    data,
+                };
             }
             SessionEvent::Agent { pid, event } => {
                 placed.watch_seq += 1;
@@ -554,11 +570,28 @@ impl PlacedSessions {
             }
             SessionEvent::AskWithdrawn { .. } => {}
         }
+        EventTaken::Nothing
     }
 
-    /// Watch `session`'s agent: a `hello` now, then its events as they come. Refused when it is not placed or its
-    /// child does not run.
-    pub fn watch(&self, session: &str) -> Result<WatchStream, Error> {
+    /// The session file each session placed on `node` last reported, by session: what the central keeps a copy of.
+    pub fn files_on(&self, node: &NodeId) -> Vec<(String, String)> {
+        self.sessions()
+            .iter()
+            .filter(|(_, placed)| &placed.node == node)
+            .filter_map(|(session, placed)| {
+                let file = placed.status.as_ref()?.session.clone()?;
+                (!file.is_empty()).then(|| (session.clone(), file))
+            })
+            .collect()
+    }
+
+    /// Watch `session`'s agent: a `hello` now, its session file the one `local` names for the node's (the central's
+    /// copy), else the node's; then its events as they come. Refused when it is not placed or its child does not run.
+    pub fn watch(
+        &self,
+        session: &str,
+        local: impl FnOnce(&str) -> Option<String>,
+    ) -> Result<WatchStream, Error> {
         let mut sessions = self.sessions();
         let placed = sessions
             .get_mut(session)
@@ -571,7 +604,10 @@ impl PlacedSessions {
             pid: status.pid.unwrap_or_default(),
             busy: status.settled != Some(true),
             queue: Queue::default(),
-            session: status.session.clone(),
+            session: status
+                .session
+                .as_deref()
+                .map(|file| local(file).unwrap_or_else(|| file.to_owned())),
             resumed: false,
         };
         // The receiver is alive: the send cannot fail.
@@ -579,6 +615,24 @@ impl PlacedSessions {
         placed.watchers.push(tx);
         Ok(WatchStream::new(rx, Box::new(())))
     }
+}
+
+/// What an `event` the central took means for its copy of the session's file ([`super::mirror`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventTaken {
+    Nothing,
+    /// A status naming the session file the node's child runs on.
+    File {
+        session: String,
+        file: String,
+    },
+    /// A piece of that file.
+    Transcript {
+        session: String,
+        file: String,
+        offset: u64,
+        data: String,
+    },
 }
 
 /// How a parked session's node stands, in a sentence.

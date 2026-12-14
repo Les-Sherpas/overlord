@@ -1752,6 +1752,90 @@ async fn an_rpc_sessions_transcript_reads_from_its_live_session() {
     );
 }
 
+/// The texts `/api/sessions/Ann/transcript` draws, once it draws `count` of them (at most 5 s).
+async fn transcript_once(api: &axum::Router, count: usize) -> Value {
+    for _ in 0..5_000 {
+        let t = get(api, "/api/sessions/Ann/transcript").await;
+        if t.status == StatusCode::OK && t.json()["entries"].as_array().map(Vec::len) == Some(count)
+        {
+            return t.json();
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    panic!("the transcript never drew {count} entries");
+}
+
+/// A session that runs on a node: its session file is on the node, and the panel reads the central's copy of it, fed
+/// over the node's uplink as the file grows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_sessions_transcript_reaches_the_panel_over_its_uplink_and_follows_it_as_it_grows() {
+    use crate::rpc::remote::fake_node::{FakeCaps, link_fake_node_on};
+    const LAPTOP: &str = "laptop-work-fpwffdbk";
+    let f = Fixture::new();
+    let copies = TempDir::new().unwrap();
+    let links = crate::node::link::Links::new(
+        Arc::new(overlord_core::FixedClock::new(api_support::T0)),
+        Arc::new(std::sync::Mutex::new(f.open_db())),
+        copies.path().to_owned(),
+    )
+    .unwrap();
+    let node = link_fake_node_on(
+        Arc::clone(&links),
+        Arc::new(std::sync::Mutex::new(f.open_db())),
+        LAPTOP,
+        &[],
+        FakeCaps::FULL,
+    )
+    .await;
+    let on_node = node
+        .sessions
+        .path()
+        .join("-.overlord-home-folders-ann")
+        .join("2026_ann.jsonl");
+    fs::create_dir_all(on_node.parent().unwrap()).unwrap();
+    fs::write(
+        &on_node,
+        line(&json!({ "id": "1", "message": { "content": "go", "role": "user", "timestamp": 1 }, "type": "message" }))
+            + &line(&json!({ "id": "2", "message": { "content": [{ "text": "going", "type": "text" }], "role": "assistant", "timestamp": 2 }, "type": "message" })),
+    )
+    .unwrap();
+
+    let routed: Arc<dyn crate::rpc::Backend> = Arc::new(crate::rpc::remote::Routed::new(
+        Arc::new(f.rpc.clone()),
+        Arc::clone(&links),
+    ));
+    routed.place("Ann", LAPTOP, "folders/ann").await.unwrap();
+    let mut spec = overlord_node_proto::session::SpawnSpec::blank("Ann");
+    spec.env = crate::bind::session_layer("Ann", None, false, "/test/w", "ovl_a_test");
+    spec.restore = Some(on_node.to_string_lossy().into_owned());
+    routed.start(&spec).await.unwrap();
+    let api = app(crate::api::ApiDeps::new(
+        f.swarm(api_support::T0),
+        Arc::clone(&routed),
+        TOKEN,
+        Arc::clone(&links),
+    ));
+
+    let t = transcript_once(&api, 2).await;
+    assert_eq!(drawn_texts(&t), ["go", "going"]);
+    let copy = t["session"].as_str().unwrap();
+    assert!(
+        copy.starts_with(copies.path().to_str().unwrap()),
+        "the panel reads the central's copy, not a path on the node: {copy}"
+    );
+    append(
+        &on_node,
+        &line(
+            &json!({ "id": "3", "message": { "content": "more", "role": "user", "timestamp": 3 }, "type": "message" }),
+        ),
+    );
+    let t = transcript_once(&api, 3).await;
+    assert_eq!(drawn_texts(&t), ["go", "going", "more"]);
+    // The session's status names the copy too: what the snapshot records, and the watcher reads.
+    let status = routed.status("Ann").await.unwrap().status.unwrap();
+    assert_eq!(status.session.as_deref(), Some(copy));
+}
+
 /// A conversation longer than three first windows: the root `u0`, an answer `x1` the agent left (written first), then
 /// the kept branch `m1` … `mN` from `u0`, each line about 2 KB.
 fn long_forked_session(f: &Fixture) -> (String, usize) {

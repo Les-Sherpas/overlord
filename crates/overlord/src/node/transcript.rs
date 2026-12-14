@@ -91,6 +91,16 @@ fn check_relative(what: &str, path: &str) -> Result<(), Error> {
     }
 }
 
+/// The session file a spawn's `restore` names on this holder: an absolute path as it is, a path relative to the sessions
+/// root (`<bucket>/<file>.jsonl`, how the central names a file of this node's it holds a copy of) under `root`.
+pub fn restore_on(root: &Path, restore: &str) -> Result<String, Error> {
+    if Path::new(restore).is_absolute() {
+        return Ok(restore.to_owned());
+    }
+    check_relative("restore", restore)?;
+    Ok(root.join(restore).to_string_lossy().into_owned())
+}
+
 /// The bucket `file` sits in, relative to `root`: a session file's own directory under the sessions root, refused when
 /// the file is outside it.
 pub fn dir_of(root: &Path, file: &Path) -> Result<String, Error> {

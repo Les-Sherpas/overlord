@@ -82,6 +82,7 @@ impl Probe for NodeProbe {
                 ask_approval: 1,
                 exec: 1,
                 session_move: 2,
+                transcript_tail: 0,
             },
             host: HostFacts {
                 os: "linux".to_owned(),

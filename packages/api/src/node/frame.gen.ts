@@ -82,6 +82,10 @@ export type Frame = {
       body: SessionBody;
     }
   | {
+      t: "tail";
+      body: TailBody;
+    }
+  | {
       t: "ack";
       body: AckBody;
     }
@@ -220,6 +224,12 @@ export type SessionEvent =
       kind: "ask_withdrawn";
       pid: number;
       request: string;
+    }
+  | {
+      kind: "transcript";
+      file: string;
+      offset: number;
+      data: string;
     };
 /**
  * One step of a transcript transfer. Each file travels as the manifest that names its digest and size, then one
@@ -333,6 +343,12 @@ export interface NodeCaps {
    * half way: a pair below 2 is refused before anything stops.
    */
   session_move?: number;
+  /**
+   * The transcript tail's level: 1 when the node takes `tail` frames and answers them with `transcript` events;
+   * 0, or absent, from a node older than it, which the central sends none and whose sessions it reads no
+   * transcript of.
+   */
+  transcript_tail?: number;
 }
 /**
  * The node's machine, as placement reads it.
@@ -781,6 +797,19 @@ export interface SessionFile {
   path: string;
   size: number;
   sha256: Sha256;
+}
+/**
+ * `tail`: send the session file `file` of `session` from byte `from` on, then what it grows by. `file` is the path the
+ * node's own `status` named, which the node refuses outside its sessions root; `from` is the length of the central's
+ * copy. A later `tail` of the session replaces the earlier one.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "TailBody".
+ */
+export interface TailBody {
+  session: string;
+  file: string;
+  from: number;
 }
 /**
  * `ack`: every frame of the peer up to `through` (its `seq`) is taken; the sender may drop them from its outbox.

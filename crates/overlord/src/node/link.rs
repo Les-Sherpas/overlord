@@ -33,9 +33,10 @@ use tokio::sync::oneshot;
 use tokio::sync::{Notify, Semaphore};
 
 use super::approval::Approvals;
+use super::mirror::{TranscriptMirrors, Why};
 use super::node_exec::{EXEC_ANSWER_GRACE, Execs, exec_problem};
 use super::offline::ParkReason;
-use super::placed::PlacedSessions;
+use super::placed::{EventTaken, PlacedSessions};
 use super::wire::Wire;
 use super::{enroll, registry};
 
@@ -167,6 +168,8 @@ pub struct Links {
     generations: Mutex<u64>,
     /// The sessions the central placed on the nodes, as their `event` frames report them.
     pub placed: PlacedSessions,
+    /// The central's copies of those sessions' session files, which its panel reads.
+    pub mirrors: TranscriptMirrors,
     /// The machine changes the nodes' sessions asked for, as cards for the user.
     pub approvals: Approvals,
     /// The direct commands sent to the nodes, each waiting for its `exec_result` ([`Links::exec`]).
@@ -230,8 +233,13 @@ enum Next {
 
 impl Links {
     /// The uplinks of a central that just started: no node connected yet, and the placements and frames taken that
-    /// `db` kept, which it keeps from now on.
-    pub fn new(clock: Arc<dyn Clock>, db: Arc<Mutex<Db>>) -> Result<Arc<Links>, Error> {
+    /// `db` kept, which it keeps from now on; its copies of the node sessions' files under `transcripts`
+    /// (`StateDir::node_transcripts_dir`).
+    pub fn new(
+        clock: Arc<dyn Clock>,
+        db: Arc<Mutex<Db>>,
+        transcripts: std::path::PathBuf,
+    ) -> Result<Arc<Links>, Error> {
         let placed = PlacedSessions::load(Arc::clone(&db))?;
         let restored = {
             let db = db.lock().unwrap_or_else(PoisonError::into_inner);
@@ -243,6 +251,7 @@ impl Links {
             clock,
             generations: Mutex::new(0),
             placed,
+            mirrors: TranscriptMirrors::new(transcripts),
             approvals: Approvals::default(),
             execs: Execs::default(),
             moves: Mutex::new(BTreeSet::new()),
@@ -254,7 +263,8 @@ impl Links {
         }))
     }
 
-    /// [`Links::new`] on a fresh in-memory db of its own: for a test that does not read the placements back.
+    /// [`Links::new`] on a fresh in-memory db of its own: for a test that does not read the placements back. Its copies
+    /// of the node sessions' files go to a directory of this process's that no test reads.
     ///
     /// # Panics
     ///
@@ -265,7 +275,37 @@ impl Links {
             clippy::expect_used,
             reason = "a fresh test db holds nothing to misread"
         )]
-        Links::new(clock, Arc::new(Mutex::new(overlord_db::testdb()))).expect("an empty db loads")
+        Links::new(
+            clock,
+            Arc::new(Mutex::new(overlord_db::testdb())),
+            std::env::temp_dir().join(format!(
+                "overlord-test-node-transcripts-{}",
+                std::process::id()
+            )),
+        )
+        .expect("an empty db loads")
+    }
+
+    /// `tail` to `node` over `link` for each `(session, file)`, when the node's `hello` takes it.
+    fn ask_tails(
+        &self,
+        link: &mut NodeLink,
+        node: &NodeId,
+        files: Vec<(String, String)>,
+        why: Why,
+    ) {
+        if link
+            .hello
+            .as_ref()
+            .is_none_or(|h| h.caps.transcript_tail < 1)
+        {
+            return;
+        }
+        for (session, file) in files {
+            if let Some(tail) = self.mirrors.ask(node, &session, &file, why) {
+                self.send_on(link, node, Body::Tail(tail));
+            }
+        }
     }
 
     /// When the central started (epoch seconds).
@@ -886,6 +926,9 @@ impl Links {
             Body::Hello(hello) => {
                 if hello.majors.contains(&MAJOR) {
                     link.hello = Some(hello);
+                    // A node that links again may have restarted and lost every tail.
+                    let files = self.placed.files_on(node);
+                    self.ask_tails(link, node, files, Why::Linked);
                 } else {
                     self.send_on(
                         link,
@@ -938,7 +981,28 @@ impl Links {
                     let _ = answered.send(Err(error));
                 }
             }
-            Body::Event(event) => self.placed.event(node, &link.name, event),
+            Body::Event(event) => match self.placed.event(node, &link.name, event) {
+                EventTaken::Nothing => {}
+                EventTaken::File { session, file } => {
+                    self.ask_tails(link, node, vec![(session, file)], Why::Status);
+                }
+                EventTaken::Transcript {
+                    session,
+                    file,
+                    offset,
+                    data,
+                } => match self.mirrors.write(node, &session, &file, offset, &data) {
+                    Ok(None) => {}
+                    Ok(Some(tail)) => {
+                        self.send_on(link, node, Body::Tail(tail));
+                    }
+                    Err(e) => tracing::warn!(
+                        "node {}: a transcript piece of {session} is dropped: {}",
+                        link.name,
+                        e.message()
+                    ),
+                },
+            },
             Body::Approval(approval) => {
                 let placed_here = self
                     .placed
@@ -995,6 +1059,7 @@ impl Links {
             Body::Spawn(_)
             | Body::Send(_)
             | Body::Stop(_)
+            | Body::Tail(_)
             | Body::Op(_)
             | Body::AskApproval(_)
             | Body::Exec(_)

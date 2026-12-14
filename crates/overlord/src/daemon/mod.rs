@@ -330,7 +330,11 @@ pub(crate) fn runtime(
     local: Arc<dyn Backend>,
     events: Arc<DaemonEvents>,
 ) -> Result<Runtime, Error> {
-    let nodes = crate::node::link::Links::new(Arc::clone(clock), shared(open_db()?))?;
+    let nodes = crate::node::link::Links::new(
+        Arc::clone(clock),
+        shared(open_db()?),
+        StateDir::resolve(env)?.node_transcripts_dir(),
+    )?;
     let rpc: Arc<dyn Backend> =
         Arc::new(crate::rpc::remote::Routed::new(local, Arc::clone(&nodes)));
     let open_swarm: OpenSwarm = {

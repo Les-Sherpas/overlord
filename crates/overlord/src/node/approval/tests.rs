@@ -765,6 +765,7 @@ impl Probe for LaptopProbe {
                 ask_approval: 1,
                 exec: 1,
                 session_move: 2,
+                transcript_tail: 0,
             },
             host: HostFacts {
                 os: "macos".to_owned(),

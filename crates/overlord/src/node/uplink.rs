@@ -308,6 +308,11 @@ impl UplinkSender {
         self.0.push(body)
     }
 
+    /// The bytes the outbox holds, not acknowledged yet.
+    pub fn backlog_bytes(&self) -> usize {
+        self.0.outbox().bytes()
+    }
+
     /// The central's final refusal of this node (`unauthenticated`), once it came: the uplink stopped for good.
     pub fn refused(&self) -> Option<String> {
         self.0.refused.get().cloned()
@@ -621,7 +626,8 @@ fn take(shared: &Shared, text: &str, taken_in: &mut u64, inbound: &UnboundedSend
         | Body::Exec(_)
         | Body::Approve(_)
         | Body::Deny(_)
-        | Body::Session(_) => {
+        | Body::Session(_)
+        | Body::Tail(_) => {
             let seq = frame.seq;
             if inbound.send(frame).is_ok() {
                 shared.push_control(Body::Ack(AckBody { through: seq }));

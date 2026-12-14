@@ -105,7 +105,8 @@ Message types (all typed; failures are typed `error` frames with a code from a c
 | node to central | `exec_result` | how an `exec` ended, by request id: exit code or signal, timed out, the first 256 KiB of stdout and of stderr with a truncation flag each, duration, or why it did not run |
 | node to central | `approval` | a machine change a node's session wants to make: request id, session, exact command, script digest, why |
 | central to node | `approve` / `deny` | the answer to an `approval`, bound to the exact command's SHA-256 |
-| node to central | `event` | session events (state, progress, tool calls, asks), in order per session, with `seq` |
+| node to central | `event` | session events (state, progress, tool calls, asks, and `transcript` pieces of a tailed session file: file, offset, base64 bytes), in order per session, with `seq` |
+| central to node | `tail` | send a session's session file from byte `from` (the length of the central's copy) and then what it grows by, as `transcript` events: the central's copy under `<state>/node-transcripts/<node>/<bucket>/`, which its panel (conversation, watcher state and progress) reads. Asked when the node links, when a status names another file, and on a gap; the node refuses a file outside its sessions root and stays the file's only writer. Sent only to a node whose `hello` names `caps.transcript_tail` |
 | node to central | `artifact` | a bundle or file the central asked for, by digest |
 | node to central | `ask` | a form the node's session raises, delivered as the existing ask |
 | both | `session` | a session's transcript for a move (section 7): central `read`, node `manifest` + `piece`s; central `put` + `piece`s; node `done { have, file, digest }`. Paths relative to the holder's own sessions root; a node whose `hello` lacks `caps.session_move` is sent none |

@@ -165,6 +165,10 @@ pub enum Body {
     /// Both directions: the central asks with `read`, the holder answers with `manifest`; `put` puts a session's
     /// transcript on a holder (docs/design/distributed-overlord README section 7, plan T9).
     Session(SessionBody),
+    /// Central to node: send a session's session file from a byte on, and what it grows by after, as `event`s of kind
+    /// `transcript`: the central's copy of it, which its panel reads. Sent only to a node whose `hello` names
+    /// `caps.transcript_tail`.
+    Tail(TailBody),
     /// Both directions.
     Ack(AckBody),
     /// Both directions.
@@ -191,12 +195,13 @@ pub enum FrameType {
     Artifact,
     Ask,
     Session,
+    Tail,
     Ack,
     Error,
 }
 
 impl FrameType {
-    pub const ALL: [FrameType; 18] = [
+    pub const ALL: [FrameType; 19] = [
         FrameType::Hello,
         FrameType::Load,
         FrameType::Spawn,
@@ -213,6 +218,7 @@ impl FrameType {
         FrameType::Artifact,
         FrameType::Ask,
         FrameType::Session,
+        FrameType::Tail,
         FrameType::Ack,
         FrameType::Error,
     ];
@@ -236,6 +242,7 @@ impl FrameType {
             FrameType::Artifact => "artifact",
             FrameType::Ask => "ask",
             FrameType::Session => "session",
+            FrameType::Tail => "tail",
             FrameType::Ack => "ack",
             FrameType::Error => "error",
         }
@@ -262,6 +269,7 @@ impl Body {
             Body::Artifact(_) => FrameType::Artifact,
             Body::Ask(_) => FrameType::Ask,
             Body::Session(_) => FrameType::Session,
+            Body::Tail(_) => FrameType::Tail,
             Body::Ack(_) => FrameType::Ack,
             Body::Error(_) => FrameType::Error,
         }
@@ -302,6 +310,11 @@ pub struct NodeCaps {
     /// half way: a pair below 2 is refused before anything stops.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub session_move: u32,
+    /// The transcript tail's level: 1 when the node takes `tail` frames and answers them with `transcript` events;
+    /// 0, or absent, from a node older than it, which the central sends none and whose sessions it reads no
+    /// transcript of.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub transcript_tail: u32,
 }
 
 #[allow(
@@ -546,6 +559,26 @@ pub enum SessionEvent {
     Agent { pid: u32, event: Map<String, Value> },
     /// The agent withdrew form `request` of child `pid`.
     AskWithdrawn { pid: u32, request: String },
+    /// Bytes of the session file `file` (the path the node's `tail` named) from byte `offset`, base64 in `data`: sent
+    /// only after a `tail` of it, at most one [`TAIL_PIECE_BYTES`] each.
+    Transcript {
+        file: String,
+        offset: u64,
+        data: String,
+    },
+}
+
+/// The most one `transcript` event carries, before base64: under the central's message cap with room to spare.
+pub const TAIL_PIECE_BYTES: usize = 1024 * 1024;
+
+/// `tail`: send the session file `file` of `session` from byte `from` on, then what it grows by. `file` is the path the
+/// node's own `status` named, which the node refuses outside its sessions root; `from` is the length of the central's
+/// copy. A later `tail` of the session replaces the earlier one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TailBody {
+    pub session: String,
+    pub file: String,
+    pub from: u64,
 }
 
 /// `artifact`: a piece of a bundle or file the central asked for; `sha256` is the digest of the whole artifact.
@@ -817,6 +850,7 @@ pub fn schemas() -> Vec<(String, Value)> {
             FrameType::Artifact => schemars::schema_for!(ArtifactBody),
             FrameType::Ask => schemars::schema_for!(Ask),
             FrameType::Session => schemars::schema_for!(SessionBody),
+            FrameType::Tail => schemars::schema_for!(TailBody),
             FrameType::Ack => schemars::schema_for!(AckBody),
             FrameType::Error => schemars::schema_for!(ErrorBody),
         };
