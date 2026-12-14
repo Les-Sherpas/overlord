@@ -194,8 +194,8 @@ function RevokeDialog({
             Revoke the {provider} grant on {grant?.node_name}?
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {grant?.node_name} signs out of {provider} now. An agent that needs it again asks again,
-            and you approve again with Touch ID.
+            {grant?.node_name} drops its {provider} session now, and no agent can use this grant any
+            more. An agent that needs it again asks again, and you approve again with Touch ID.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

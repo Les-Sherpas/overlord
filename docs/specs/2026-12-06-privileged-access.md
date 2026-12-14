@@ -45,18 +45,32 @@ agent that sets out to steal a credential.
 
 ## The op session trap
 
-Reported by the owner: a session key that `op signin --raw` printed in his SSH terminal was refused from any other
-process (`no active session found for account`). 1Password's manual sign-in "stores your session key encrypted on disk
-and the random wrapper key used in the environment of the current shell"
-([docs](https://developer.1password.com/docs/cli/sign-in-manually)); the encrypted session is bound to where it was
-made. So the node signs in itself, and only ever runs `op` as direct children of the node daemon, the process that
-ran `op signin` (no `setsid`, no own process group, no shell in between).
+Reported by the owner: a session key that `op signin --raw` printed in his SSH terminal was refused on another machine
+(`no active session found for account`). 1Password's manual sign-in "stores your session key encrypted on disk and the
+random wrapper key used in the environment of the current shell"
+([docs](https://developer.1password.com/docs/cli/sign-in-manually)).
 
-`scripts/vault/op-session-probe.sh` proves it on a node, run in the node daemon's process tree: it signs in with the
-password typed into a macOS dialog, then runs `op whoami` as a sibling of `op signin` (the node's layout), as a
-grandchild through `sh -c`, and as a launchd job outside the tree, then signs out and checks the session is gone.
+`scripts/vault/op-session-probe.sh`, run on the owner's laptop node through `node exec` on 2026-12-14 (Overlord
+10.17.0, op 2.42.0; he typed the password in the dialog), signed in, then ran `op whoami` in four places:
 
-Result: see [Probe result](#probe-result).
+| Where | Result |
+|---|---|
+| a sibling of `op signin` (the node's layout) | ok |
+| a grandchild through `sh -c` | ok |
+| a launchd job, outside the node daemon's tree | ok |
+| a sibling, after `op signout --account <uuid>` | **still ok** |
+
+So:
+
+1. The session is bound to the machine that signed in (its `op` config), not to a process tree. The node signs in
+   itself, which is the fix for the owner's report; `op` may run anywhere on the node.
+2. Any process on the node that knows the token can use it. The token therefore lives only in the node daemon's
+   memory and reaches an `op` child only in that one call's environment: never a file, argv, a long-lived child's
+   env, or a frame.
+3. **`op signout` does not invalidate the token** (op 2.42). A grant's end is enforced by the node: it refuses every
+   call on a closed grant, stops the keepalive and drops the token, which nobody else holds; 1Password expires the
+   session after 30 idle minutes. The node still runs `op signout` at the close, best effort. The panel says the node
+   *drops* its session, never that 1Password revoked it.
 
 ## Risk test: a Touch ID-gated Keychain item
 
@@ -148,8 +162,9 @@ error text only cut to 300 characters.
 
 ### Closing
 
-At the deadline, on `vault` `revoke` (the panel), on a failed keepalive, or when the node daemon stops: the close
-command runs, the token is dropped, and the node sends `vault_result` `closed {grant, why}` (`expired`, `revoked`,
+At the deadline, on `vault` `revoke` (the panel), on a failed keepalive, or when the node daemon stops: the node
+refuses every later call on the grant, the close command runs (best effort: `op signout` leaves the 1Password token
+valid until its 30-minute idle expiry, see [the op session trap](#the-op-session-trap)), the token is dropped, and the node sends `vault_result` `closed {grant, why}` (`expired`, `revoked`,
 `failed`, `stopped`) unprompted. The central forgets the grant on it, and at its `until_ts` in any case.
 
 ### The helper: `overlord-vault-helper`
@@ -331,10 +346,3 @@ No test reaches a real vault, Keychain item or prompt.
 One pull request, `feat/node-vault-grants`: this spec, the protocol, the node vault and its helper, the central's
 verbs, routing, cleaning, scan, guard rule, prompt rule and panel pane. The optional command checker of the first
 version of this spec is not part of it.
-
-## Probe result
-
-Not run yet (2026-12-14): the laptop node runs overlord 10.16.0, which predates `node exec` (#111), the path the probe
-runs through. It runs once a release carrying #111 is installed there, before the first real grant. Until then the
-design rests on 1Password's documented behaviour (the session bound to where it was made, quoted above) and on the
-node signing in itself, which holds whatever the binding is, as long as every `op` is the signing process's sibling.

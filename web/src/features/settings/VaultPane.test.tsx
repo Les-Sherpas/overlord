@@ -92,7 +92,7 @@ describe("Settings → Vault", () => {
       await screen.findByRole("button", { name: "Revoke the 1Password grant on laptop" }),
     );
     const dialog = await screen.findByRole("alertdialog");
-    expect(dialog.textContent).toContain("laptop signs out of 1Password now");
+    expect(dialog.textContent).toContain("laptop drops its 1Password session now");
     expect(calls.some((c) => c.method === "POST")).toBe(false);
     await userEvent.click(within(dialog).getByRole("button", { name: "Revoke" }));
     expect(await screen.findByText(/^No grant is open/u)).toBeTruthy();

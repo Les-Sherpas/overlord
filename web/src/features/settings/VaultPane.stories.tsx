@@ -80,7 +80,7 @@ export const RevokeConfirm: Story = {
       await screen.findByRole("button", { name: "Revoke the 1Password grant on laptop" }),
     );
     const dialog = within(await screen.findByRole("alertdialog"));
-    await expect(dialog.getByText(/signs out of 1Password now/u)).toBeVisible();
+    await expect(dialog.getByText(/drops its 1Password session now/u)).toBeVisible();
   },
 };
 

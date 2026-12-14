@@ -1,6 +1,7 @@
-//! Running `op` and `bw`: direct children of the node daemon (no shell, no `setsid`, no process group of their own: a
-//! 1Password session is bound to the process tree that signed in), each with an explicit environment and nothing of
-//! the daemon's own. A password reaches them on stdin or in the one variable `--passwordenv` names, never in argv.
+//! Running `op` and `bw`: direct children of the node daemon, no shell, each with an explicit environment and nothing of
+//! the daemon's own. A 1Password session token works for any process on the machine that signed in (probe, spec "The op
+//! session trap"), so it reaches a child only in that one call's environment, never a file, argv or a frame. A password
+//! reaches them on stdin or in the one variable `--passwordenv` names, never in argv.
 //! Their stdout is parsed in memory and never logged; their stderr reaches an error text only through [`cut`].
 
 use std::fmt;

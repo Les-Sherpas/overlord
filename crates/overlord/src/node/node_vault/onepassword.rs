@@ -132,7 +132,8 @@ pub async fn keepalive(clis: &Clis, account: &str, token: &Secret) -> Result<(),
         .map(drop)
 }
 
-/// `op signout --account <account>`: the session ends.
+/// `op signout --account <account>`, best effort: op 2.42 leaves the token itself valid (probe, spec "The op session
+/// trap"); what ends the grant is the node dropping the token, and 1Password expires it after 30 idle minutes.
 pub async fn close(clis: &Clis, account: &str, token: &Secret) -> Result<(), String> {
     in_session(clis, account, token, &["signout", "--account", account])
         .await
