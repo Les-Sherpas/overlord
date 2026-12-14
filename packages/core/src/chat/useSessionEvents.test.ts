@@ -323,6 +323,88 @@ describe("useSessionEvents", () => {
     expect(calls).toHaveLength(3);
   });
 
+  describe("history the user loaded earlier", () => {
+    it("stays loaded while new turns arrive and the stream rejoins", async () => {
+      servePages(() => 3);
+      const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths));
+      await waitFor(() => expect(streams.all).toHaveLength(1));
+      act(() => result.current.loadEarlier());
+      await waitFor(() => expect(result.current.state.entries).toHaveLength(2));
+      act(() => streams.all[0]?.emit("entry", JSON.stringify(said(4)), "310:31:e4"));
+      act(() =>
+        streams.all[0]?.emit("overlord", JSON.stringify({ reason: "lagged", type: "reset" })),
+      );
+      await waitFor(() => expect(streams.all).toHaveLength(2), { timeout: 3_000 });
+      expect(texts(result.current.state.entries)).toEqual(["message 2", "message 3", "message 4"]);
+      expect(result.current.history).toMatchObject({ above: 10, more: true });
+    });
+
+    it("is read again after another session and back, and no further than the user loaded", async () => {
+      const calls = servePages(() => 3);
+      const { result, rerender } = renderHook(
+        ({ session }) => useSessionEvents(session, "workspace", depths),
+        { initialProps: { session: "Ann" } },
+      );
+      await waitFor(() => expect(result.current.state.entries).toHaveLength(1));
+      act(() => result.current.loadEarlier());
+      await waitFor(() => expect(result.current.state.entries).toHaveLength(2));
+      rerender({ session: "Bob" });
+      await waitFor(() => expect(calls).toHaveLength(3));
+      rerender({ session: "Ann" });
+      await waitFor(() =>
+        expect(texts(result.current.state.entries)).toEqual(["message 2", "message 3"]),
+      );
+      expect(calls.map((c) => [c.path.split("/")[3], c.query["before"] ?? "latest"])).toEqual([
+        ["Ann", "latest"],
+        ["Ann", "200:20:e2"],
+        ["Bob", "latest"],
+        ["Ann", "latest"],
+        ["Ann", "200:20:e2"],
+      ]);
+      expect(result.current.history).toMatchObject({ above: 10, loading: false, more: true });
+    });
+
+    it("is read again after a reload from the tab's store, down to the same line of a file that grew since", async () => {
+      let pages = 3;
+      const calls = servePages(() => pages);
+      const first = renderHook(() => useSessionEvents("Ann", "workspace", depths));
+      await waitFor(() => expect(first.result.current.state.entries).toHaveLength(1));
+      act(() => first.result.current.loadEarlier());
+      await waitFor(() => expect(first.result.current.state.entries).toHaveLength(2));
+      first.unmount();
+      pages = 5;
+      calls.length = 0;
+      const reloaded = createTranscriptDepths(tab);
+      const { result } = renderHook(() => useSessionEvents("Ann", "workspace", reloaded));
+      await waitFor(() =>
+        expect(texts(result.current.state.entries)).toEqual([
+          "message 2",
+          "message 3",
+          "message 4",
+          "message 5",
+        ]),
+      );
+      expect(calls.map((c) => c.query["before"] ?? "latest")).toEqual([
+        "latest",
+        "400:40:e4",
+        "300:30:e3",
+        "200:20:e2",
+      ]);
+      expect(result.current.history).toMatchObject({ above: 10, loading: false, more: true });
+    });
+
+    it("is not read again for a conversation the user never loaded earlier, nor after it was forgotten", async () => {
+      const calls = servePages(() => 3);
+      depths.keep("workspace", "Ann", 0);
+      depths.forget("workspace", "Ann");
+      const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths));
+      await waitFor(() => expect(streams.all).toHaveLength(1));
+      expect(texts(result.current.state.entries)).toEqual(["message 3"]);
+      expect(calls).toHaveLength(1);
+      expect(result.current.history.loading).toBe(false);
+    });
+  });
+
   it("says why the page above did not load, and keeps the conversation", async () => {
     serve({
       "GET /api/sessions/:id/transcript": ({ query }) =>
