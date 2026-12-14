@@ -1422,6 +1422,53 @@ async fn a_newer_ask_supersedes_the_open_one_which_refuses_an_answer() {
             .await
         }
     };
+    let snap = get(&api, &format!("/api/snapshot?{}", project()))
+        .await
+        .json();
+    assert_eq!(
+        snap["asks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["call"].clone())
+            .collect::<Vec<_>>(),
+        [json!("toolu_b")],
+        "only the newest ask is open"
+    );
+    let superseded = ask_of(&f.open_db(), first).unwrap().unwrap();
+    assert_eq!(
+        (
+            superseded.state,
+            superseded.answered_ts,
+            superseded.outcome()
+        ),
+        (AskState::Superseded, Some(T0 + 600.0), "superseded")
+    );
+    let calls = f.rpc.calls().len();
+    let res = send(
+        &api,
+        Method::POST,
+        &format!("/api/asks/{first}/answer"),
+        &browser,
+        Some(&json!({ "data": { "go": "now" }, "lines": "- Go: now" }).to_string()),
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::CONFLICT, "{}", res.text);
+    assert!(res.text.contains("is superseded"), "{}", res.text);
+    assert_eq!(
+        dismiss(first).await.status,
+        StatusCode::CONFLICT,
+        "nor can it be dismissed"
+    );
+    assert_eq!(
+        f.rpc.calls().len(),
+        calls,
+        "the main session hears nothing of it"
+    );
+    assert_eq!(
+        ask_of(&f.open_db(), first).unwrap().unwrap().state,
+        AskState::Superseded
+    );
     let res = dismiss(second).await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.text);
     assert_eq!(
