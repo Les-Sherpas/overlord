@@ -629,6 +629,7 @@ fn take(shared: &Shared, text: &str, taken_in: &mut u64, inbound: &UnboundedSend
         | Body::Approve(_)
         | Body::Deny(_)
         | Body::Session(_)
+        | Body::Upgrade(_)
         | Body::Tail(_) => {
             let seq = frame.seq;
             if inbound.send(frame).is_ok() {

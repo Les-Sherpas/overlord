@@ -27,7 +27,7 @@ use overlord_node_proto::enroll::{Challenge, ChallengeAnswer, ChallengeOffer};
 use overlord_node_proto::vault::{Provider, VaultAnswer, VaultBody, VaultCall};
 use overlord_node_proto::{
     AckBody, Body, ErrorBody, ErrorCode, ExecBody, ExecResultBody, Frame, FrameId, HelloBody,
-    LoadBody, MAJOR, NodeId, SessionBody, decode,
+    LoadBody, MAJOR, NodeId, NodeUpgrade, NodeUpgradeState, SessionBody, UpgradeBody, decode,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
@@ -148,6 +148,17 @@ struct NodeLink {
     sent: u64,
     /// The central's frames waiting for the node's `ack` or `error`, by `seq`; dropped with the connection.
     waiting: BTreeMap<u64, (FrameId, oneshot::Sender<Result<(), ErrorBody>>)>,
+    /// The last failed move to the central's release it reported, as `(version, at)`: told the main session once.
+    told_failure: Option<(String, u64)>,
+}
+
+/// A node's move to the central's release that failed, for the main session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpgradeFailure {
+    pub name: String,
+    /// The release it runs still.
+    pub running: Option<String>,
+    pub upgrade: NodeUpgrade,
 }
 
 /// A node as [`Links::live`] reports it.
@@ -161,6 +172,21 @@ pub struct LiveNode {
     pub load: Option<LoadBody>,
     /// When its last `load` came (epoch seconds).
     pub load_ts: Option<f64>,
+    /// It runs the central's release, or has not said which it runs (not linked since the central started, or older
+    /// than the self-upgrade). A node on another release takes no session until it moved.
+    pub on_central_release: bool,
+}
+
+impl LiveNode {
+    /// The release its last `hello` named.
+    pub fn version(&self) -> Option<&str> {
+        self.hello.as_ref().and_then(|h| h.version.as_deref())
+    }
+
+    /// Where its move to the central's release stands, as its last `load` said.
+    pub fn upgrade(&self) -> Option<&NodeUpgrade> {
+        self.load.as_ref().and_then(|l| l.upgrade.as_ref())
+    }
 }
 
 /// The nodes' uplinks, shared by the API that accepts them and what sends them work.
@@ -194,6 +220,10 @@ pub struct Links {
     restored: Mutex<BTreeMap<NodeId, u64>>,
     /// When the central started (epoch seconds): a node it has not heard from since counts from it.
     started: f64,
+    /// The release the central runs, which every node follows ([`super::follow`]).
+    release: String,
+    /// The nodes' failed moves not yet told the main session ([`Links::take_upgrade_failures`]).
+    upgrade_failures: Mutex<Vec<UpgradeFailure>>,
 }
 
 impl fmt::Debug for Links {
@@ -245,6 +275,16 @@ impl Links {
         db: Arc<Mutex<Db>>,
         transcripts: std::path::PathBuf,
     ) -> Result<Arc<Links>, Error> {
+        Links::of_release(clock, db, transcripts, super::follow::RELEASE)
+    }
+
+    /// [`Links::new`] for a central running `release`.
+    pub fn of_release(
+        clock: Arc<dyn Clock>,
+        db: Arc<Mutex<Db>>,
+        transcripts: std::path::PathBuf,
+        release: &str,
+    ) -> Result<Arc<Links>, Error> {
         let placed = PlacedSessions::load(Arc::clone(&db))?;
         let restored = {
             let db = db.lock().unwrap_or_else(PoisonError::into_inner);
@@ -266,7 +306,24 @@ impl Links {
             db,
             restored: Mutex::new(restored),
             started,
+            release: release.to_owned(),
+            upgrade_failures: Mutex::new(Vec::new()),
         }))
+    }
+
+    /// The release the central runs.
+    pub fn release(&self) -> &str {
+        &self.release
+    }
+
+    /// The nodes' failed moves to the central's release reported since the last take, each once.
+    pub fn take_upgrade_failures(&self) -> Vec<UpgradeFailure> {
+        std::mem::take(
+            &mut *self
+                .upgrade_failures
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
     }
 
     /// [`Links::new`] on a fresh in-memory db of its own: for a test that does not read the placements back. Its copies
@@ -410,6 +467,11 @@ impl Links {
                     hello: link.hello.clone(),
                     load: link.load.as_ref().map(|(load, _)| load.clone()),
                     load_ts,
+                    on_central_release: link
+                        .hello
+                        .as_ref()
+                        .and_then(|h| h.version.as_deref())
+                        .is_none_or(|v| v == self.release),
                 }
             })
             .collect()
@@ -1017,7 +1079,25 @@ impl Links {
         match frame.body {
             Body::Hello(hello) => {
                 if hello.majors.contains(&MAJOR) {
+                    let behind = hello.caps.self_upgrade >= 1
+                        && hello.version.as_deref() != Some(self.release.as_str());
+                    if hello.version != link.hello.as_ref().and_then(|h| h.version.clone()) {
+                        tracing::info!(
+                            "node {} runs {}; the central {}",
+                            link.name,
+                            hello
+                                .version
+                                .as_deref()
+                                .unwrap_or("a release older than the self-upgrade"),
+                            self.release
+                        );
+                    }
                     link.hello = Some(hello);
+                    // The central's release, once per connection: a node that failed to move to it tries again here.
+                    if behind {
+                        let version = self.release.clone();
+                        self.send_on(link, node, Body::Upgrade(UpgradeBody { version }));
+                    }
                     // A node that links again may have restarted and lost every tail.
                     let files = self.placed.files_on(node);
                     self.ask_tails(link, node, files, Why::Linked);
@@ -1039,6 +1119,30 @@ impl Links {
             }
             Body::Load(load) => {
                 self.vault.loaded(node, &link.name, &load.grants);
+                if let Some(failed) = load
+                    .upgrade
+                    .as_ref()
+                    .filter(|u| u.state == NodeUpgradeState::Failed)
+                {
+                    let key = (failed.version.clone(), failed.at.to_bits());
+                    if link.told_failure.as_ref() != Some(&key) {
+                        tracing::warn!(
+                            "node {}: its move to {} failed: {}",
+                            link.name,
+                            failed.version,
+                            failed.detail.as_deref().unwrap_or("no detail")
+                        );
+                        link.told_failure = Some(key);
+                        self.upgrade_failures
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(UpgradeFailure {
+                                name: link.name.clone(),
+                                running: link.hello.as_ref().and_then(|h| h.version.clone()),
+                                upgrade: failed.clone(),
+                            });
+                    }
+                }
                 link.load = Some((load, self.clock.now()));
                 // The node is alive and says so: a wait on `node:<name>`, an approval TTL and the offline sweep all
                 // weigh that, so they run now instead of at the round's own wait. Published below, under no lock.
@@ -1166,6 +1270,7 @@ impl Links {
             | Body::Op(_)
             | Body::AskApproval(_)
             | Body::Exec(_)
+            | Body::Upgrade(_)
             | Body::Vault(_)
             | Body::Approve(_)
             | Body::Deny(_) => {

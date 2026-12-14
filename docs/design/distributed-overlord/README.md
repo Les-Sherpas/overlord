@@ -94,8 +94,9 @@ Message types (all typed; failures are typed `error` frames with a code from a c
 
 | Direction | `t` | Purpose |
 |---|---|---|
-| node to central | `hello` | version, node id, capabilities, host facts (os, arch, cpu, memory, disk free, installed tools) |
-| node to central | `load` | heartbeat every 15 s: running sessions, load average, free disk, free memory, queue length; the node's `capabilities` (`vault:1password`, `vault:bitwarden`) and its open vault `grants` (no secret in them) |
+| node to central | `hello` | protocol majors, the Overlord release it runs (`version`), node id, capabilities, host facts (os, arch, cpu, memory, disk free, installed tools) |
+| node to central | `load` | heartbeat every 15 s: running sessions, load average, free disk, free memory, queue length; the node's `capabilities` (`vault:1password`, `vault:bitwarden`) and its open vault `grants` (no secret in them); its move to the central's release (`upgrade`: `installing`, `restarting`, `failed` with why) |
+| central to node | `upgrade` | the central's release, after each `hello` naming another: the node installs it beside its own in the node role's layout (release tarball checked against `SHA256SUMS`; on Debian, the package's root upgrade unit), waits for its sessions' quiet point (bounded as the central's own upgrade), repoints its link and exits for its service manager to start the new binary. Older or newer, the node follows. A node on another release takes no session; a failed move leaves it on its release, is reported in its `load`s and to the main session once, and is tried again on its next connection or the central's next release. Sent only to a node whose `hello` names `caps.self_upgrade` (`crates/overlord/src/node/follow.rs`) |
 | central to node | `spawn` | start an omp session in a named replica, with its session file (or a new one), model role, owner ticket |
 | central to node | `send` | deliver an IRC notice or a user message to a session, by session name, through the node's mesh |
 | central to node | `stop` | stop a session at its quiet point or kill it, with a deadline |

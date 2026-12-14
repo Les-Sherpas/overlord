@@ -21922,6 +21922,45 @@
           }
         }
       },
+      "NodeUpgradeStateView": {
+        "type": "string",
+        "description": "Where a node's move stands: downloading and checking the release, waiting for its sessions' turns to end before\nit restarts into it, or failed (it runs its own release still).",
+        "enum": [
+          "installing",
+          "restarting",
+          "failed"
+        ]
+      },
+      "NodeUpgradeView": {
+        "type": "object",
+        "description": "A node's move to the central's release.",
+        "required": [
+          "state",
+          "version",
+          "detail",
+          "at"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/NodeUpgradeStateView"
+          },
+          "version": {
+            "type": "string",
+            "description": "The release it moves to."
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it failed."
+          },
+          "at": {
+            "type": "number",
+            "description": "When this state began (epoch seconds)."
+          }
+        }
+      },
       "NotJoined": {
         "type": "object",
         "description": "A session that has not joined, with the pane the db records.",
@@ -31990,7 +32029,10 @@
           "node",
           "name",
           "online",
-          "capabilities"
+          "capabilities",
+          "version",
+          "on_central_release",
+          "upgrade"
         ],
         "properties": {
           "node": {
@@ -32011,6 +32053,28 @@
               "type": "string"
             },
             "description": "What its last heartbeat advertised: `vault:1password`, `vault:bitwarden`."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Overlord release it runs, as its last `hello` named it; null when it has not linked since the central\nstarted or predates the self-upgrade."
+          },
+          "on_central_release": {
+            "type": "boolean",
+            "description": "It runs the central's release, or has not said which: a node on another one takes no session until it moved."
+          },
+          "upgrade": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NodeUpgradeView",
+                "description": "Its move to the central's release, while one runs or once one failed."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

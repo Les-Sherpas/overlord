@@ -55,8 +55,10 @@ struct FixedProbe;
 impl Probe for FixedProbe {
     fn hello(&self) -> HelloBody {
         HelloBody {
+            version: None,
             majors: vec![MAJOR],
             caps: NodeCaps {
+                self_upgrade: 0,
                 nodes: 1,
                 session_layer: 1,
                 ask_approval: 1,
@@ -77,6 +79,7 @@ impl Probe for FixedProbe {
 
     fn load(&self) -> LoadBody {
         LoadBody {
+            upgrade: None,
             sessions: Vec::new(),
             load_average: 0.5,
             memory_free_bytes: 8 << 30,

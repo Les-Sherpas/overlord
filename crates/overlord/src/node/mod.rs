@@ -19,6 +19,7 @@
 
 pub mod approval;
 pub mod enroll;
+pub mod follow;
 pub mod host;
 pub mod http;
 pub mod identity;

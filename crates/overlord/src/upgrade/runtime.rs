@@ -111,7 +111,7 @@ fn last_lines(text: &str, n: usize) -> String {
 }
 
 /// Run one command of `name`; a non-zero exit refuses with the step's name and the command's last lines.
-async fn must(
+pub(crate) async fn must(
     exec: &dyn Exec,
     name: &str,
     argv: &[&str],
@@ -370,7 +370,7 @@ pub fn verify(tarball: &Path, sums: &Path) -> Result<(), Error> {
 }
 
 /// The release's tree, unpacked from `tarball` into `into` (`overlord-X.Y.Z/` inside it), modes and links kept.
-fn unpack(tarball: &Path, into: &Path) -> Result<(), Error> {
+pub(crate) fn unpack(tarball: &Path, into: &Path) -> Result<(), Error> {
     let file = std::fs::File::open(tarball).map_err(fs_err)?;
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
     archive.set_preserve_permissions(true);
@@ -382,7 +382,7 @@ fn unpack(tarball: &Path, into: &Path) -> Result<(), Error> {
 
 /// The version a tree's `version.json` names must be `version`: a tarball renamed, or built under another number,
 /// never installs under the wrong one.
-fn check_tree(tree: &Path, version: SemVer) -> Result<Option<String>, Error> {
+pub(crate) fn check_tree(tree: &Path, version: SemVer) -> Result<Option<String>, Error> {
     let pin = read_pin(&tree.join("version.json"));
     let want = version.to_string();
     if pin.version.as_deref() != Some(want.as_str()) {

@@ -11,17 +11,20 @@ use overlord_core::clock::SystemClock;
 use overlord_core::exec::RealExec;
 use overlord_core::state::StateDir;
 use overlord_core::{Clock, Env, Error};
-use overlord_node_proto::Frame;
+use overlord_node_proto::{Body, Frame};
 
 use super::approval::PasswordPrompt;
-use super::host::{HostProbe, RunningSessions, VaultFacts};
+use super::follow::{self, Follow, FollowConfig, Install, Quiesce, Started};
+use super::host::{HostProbe, RunningSessions, UpgradeFacts, VaultFacts};
 use super::identity::NodeIdentity;
 use super::node_vault::{self, NodeVault, VaultConfig};
 use super::session::NodeSessions;
+use super::uplink::Probe as _;
 use super::uplink::{Uplink, UplinkConfig, WsDial};
 use crate::mimic::config::{self as mimic_settings, MimicConfig};
 use crate::mimic::sync::{Outcome, SYNC_EVERY, sync_with};
 use crate::rpc::hosting::{Hosting, HostingOptions};
+use crate::rpc::supervisor::QUIET_BOUND;
 
 /// Where a node keeps its replicas: `OVERLORD_NODE_HOME`, else `~/.overlord/home` (decision D5's layout, the same
 /// relative paths as the central's).
@@ -115,18 +118,63 @@ impl FrameSource for Uplink {
     }
 }
 
-/// Run the node until SIGTERM or SIGINT: its session host (its own children, in its own state dir, resumed at its
-/// start and stopped, kept, at its end) runs the central's frames ([`NodeSessions`]). Ends too, with an error, once the
-/// central refuses the node for good ([`stopped`]).
+/// What the node needs before it reaches its central: each step a new release may fail at, which rolls it back.
+struct Ready {
+    identity: NodeIdentity,
+    mimic: MimicConfig,
+    home: PathBuf,
+    hosting: Hosting,
+}
+
+async fn ready(env: &Env, central: &str) -> Result<Ready, Error> {
+    let identity = identity_for(env, central)?;
+    check_agent_dir(env)?;
+    let mimic = mimic_config(env, &identity)?;
+    let home = node_home(env)?;
+    std::fs::create_dir_all(&home)?;
+    let hosting = Hosting::load(HostingOptions::for_node(env)?).await?;
+    Ok(Ready {
+        identity,
+        mimic,
+        home,
+        hosting,
+    })
+}
+
+/// Run the node until SIGTERM or SIGINT, or until a move to the central's release ([`super::follow`]) stopped its
+/// sessions: its session host (its own children, in its own state dir, resumed at its start and stopped, kept, at its
+/// end) runs the central's frames ([`NodeSessions`]). Ends too, with an error, once the central refuses the node for
+/// good ([`stopped`]).
 pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     // Two TLS providers are built in; the uplink's client takes this one.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let identity = identity_for(&env, central)?;
-    check_agent_dir(&env)?;
-    let mimic = mimic_config(&env, &identity)?;
-    let home = node_home(&env)?;
-    std::fs::create_dir_all(&home)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let state = StateDir::resolve(&env)?;
+    let marker = state.path().join(follow::MARKER);
+    let install = Install::of_running();
+    let started = follow::at_start(&marker, &install, follow::RELEASE, clock.now());
+    if started == Started::RolledBack {
+        return Err(Error::refused(format!(
+            "{} stopped before it was ready to serve on its last start: the node goes back to the release it came from",
+            follow::RELEASE
+        )));
+    }
+    let Ready {
+        identity,
+        mimic,
+        home,
+        hosting,
+    } = match ready(&env, central).await {
+        Ok(ready) => ready,
+        Err(e) => {
+            follow::roll_back(&marker, &install, &started, follow::RELEASE, e.message());
+            return Err(e);
+        }
+    };
+    follow::settle_start(&marker, &install, follow::RELEASE, &started);
+    if let Started::Arrived { from } = &started {
+        tracing::info!("overlordd: node moved from {from} to {}", follow::RELEASE);
+    }
     let first = sync_with(&env, mimic.clone()).await;
     tracing::info!("overlordd: node models.yml {first}, from {}", mimic.url);
     let models = tokio::spawn(keep_models(env.clone(), mimic, Arc::clone(&clock), first));
@@ -138,7 +186,27 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         identity.central(),
         home.display()
     );
-    let hosting = Hosting::load(HostingOptions::for_node(&env)?).await?;
+    let follow = {
+        let rpc = Arc::clone(&hosting.rpc);
+        let quiesce: Quiesce = Arc::new(move || {
+            let rpc = Arc::clone(&rpc);
+            Box::pin(async move { rpc.quiesce(QUIET_BOUND).await.map(|_| ()) })
+        });
+        Follow::new(
+            FollowConfig {
+                running: follow::RELEASE.to_owned(),
+                install,
+                releases: follow::releases_url(),
+                marker,
+                supervised: follow::supervised(&env),
+                env: env.clone(),
+            },
+            &started,
+            Arc::new(RealExec::new(env.clone())),
+            Arc::clone(&clock),
+            quiesce,
+        )
+    };
     let sessions: Arc<OnceLock<Arc<NodeSessions>>> = Arc::default();
     let running: RunningSessions = {
         let sessions = Arc::clone(&sessions);
@@ -149,16 +217,34 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         let vault = Arc::clone(&vault);
         Arc::new(move || vault.get().map_or_else(Default::default, |v| v.facts()))
     };
-    let probe = HostProbe::new(env.clone(), home.clone(), running, vault_facts);
+    let upgrade_facts: UpgradeFacts = {
+        let follow = Arc::clone(&follow);
+        Arc::new(move || follow.upgrade())
+    };
+    let probe = Arc::new(HostProbe::new(
+        env.clone(),
+        home.clone(),
+        running,
+        vault_facts,
+        follow::RELEASE.to_owned(),
+        upgrade_facts,
+    ));
     let uplink = Uplink::connect(
         config,
         Arc::new(identity),
         Arc::new(WsDial::new(Arc::clone(&clock))),
-        Arc::new(probe),
+        Arc::<HostProbe>::clone(&probe),
         Arc::clone(&clock),
     );
     let sender = uplink.sender();
-    let state = StateDir::resolve(&env)?;
+    follow.set_announce({
+        let sender = sender.clone();
+        Arc::new(move || {
+            if let Err(full) = sender.send(Body::Load(probe.load())) {
+                tracing::warn!("node: a load is dropped: {full}");
+            }
+        })
+    });
     let node = NodeSessions::new(
         Arc::clone(&hosting.rpc),
         home,
@@ -185,9 +271,19 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     let probes = tokio::spawn(Arc::clone(&node_vault).run_probes());
     let _ = vault.set(Arc::clone(&node_vault));
     node.set_vault(Arc::clone(&node_vault));
+    node.set_follow(Arc::clone(&follow));
     let _ = sessions.set(Arc::clone(&node));
     hosting.resume();
-    serve(node, uplink, crate::daemon::signals()?, clock.as_ref()).await;
+    let signals = crate::daemon::signals()?;
+    let stop = async {
+        tokio::select! {
+            () = signals => {}
+            to = follow.restart_requested() => {
+                tracing::info!("overlordd: node restarting into {to}: its service manager starts it again");
+            }
+        }
+    };
+    serve(node, uplink, stop, clock.as_ref()).await;
     probes.abort();
     // Every grant signs out before the node stops: no vault session outlives the daemon that holds it.
     node_vault.close_all().await;

@@ -65,6 +65,9 @@ fn view(call: &Call) -> Result<schema::VaultView, ApiError> {
                 capabilities: link
                     .and_then(|n| n.load.as_ref())
                     .map_or_else(Vec::new, |load| load.capabilities.clone()),
+                version: link.and_then(|n| n.version().map(str::to_owned)),
+                on_central_release: link.is_none_or(|n| n.on_central_release),
+                upgrade: link.and_then(|n| n.upgrade().map(schema::NodeUpgradeView::from)),
             }
         })
         .collect();

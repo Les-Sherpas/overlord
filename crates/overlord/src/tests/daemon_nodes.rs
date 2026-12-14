@@ -75,8 +75,10 @@ struct NodeProbe;
 impl Probe for NodeProbe {
     fn hello(&self) -> HelloBody {
         HelloBody {
+            version: None,
             majors: vec![MAJOR],
             caps: NodeCaps {
+                self_upgrade: 0,
                 nodes: 1,
                 session_layer: 1,
                 ask_approval: 1,
@@ -97,6 +99,7 @@ impl Probe for NodeProbe {
 
     fn load(&self) -> LoadBody {
         LoadBody {
+            upgrade: None,
             sessions: Vec::new(),
             load_average: 0.0,
             memory_free_bytes: 1,

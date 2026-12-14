@@ -23,7 +23,10 @@ const LAPTOP: VaultView["nodes"][number] = {
   capabilities: ["exec", "vault:1password"],
   name: "laptop",
   node: "n-1",
+  on_central_release: true,
   online: true,
+  upgrade: null,
+  version: "10.2.0",
 };
 
 const OPEN: VaultView = { grants: [GRANT], nodes: [LAPTOP] };
@@ -132,6 +135,54 @@ describe("Settings → Vault", () => {
     expect(alert.textContent).toContain("Grant not revoked");
     expect(alert.textContent).toContain("laptop is not connected");
     await waitFor(() => expect(calls.filter((c) => c.method === "GET").length).toBe(2));
+  });
+
+  it("shows each node's release, and a move to the central's that runs or failed", async () => {
+    serve({
+      "GET /api/vault": () => ({
+        grants: [],
+        nodes: [
+          { ...LAPTOP, capabilities: [] },
+          {
+            ...LAPTOP,
+            capabilities: [],
+            name: "studio",
+            node: "n-2",
+            on_central_release: false,
+            upgrade: { at: NOW_S, detail: null, state: "restarting", version: "10.2.0" },
+            version: "10.1.0",
+          },
+          {
+            ...LAPTOP,
+            capabilities: [],
+            name: "build",
+            node: "n-3",
+            on_central_release: false,
+            upgrade: {
+              at: NOW_S,
+              detail: "sha256: overlord-10.2.0-darwin-arm64.tar.gz is 00, SHA256SUMS says ff",
+              state: "failed",
+              version: "10.2.0",
+            },
+            version: "10.1.0",
+          },
+        ],
+      }),
+    });
+    draw();
+    const list = within(await screen.findByRole("list", { name: "Nodes" }));
+    const row = (name: string) => within(list.getByText(name).closest("li") as HTMLElement);
+    expect(row("laptop").getByText("Overlord 10.2.0")).toBeTruthy();
+    expect(row("laptop").queryByText(/Restarting|Could not move/u)).toBeNull();
+    expect(
+      row("studio").getByText(
+        "Overlord 10.1.0 · Restarting into 10.2.0 once its sessions' turns end…",
+      ),
+    ).toBeTruthy();
+    expect(row("build").getByText("Overlord 10.1.0")).toBeTruthy();
+    expect(row("build").getByText(/^Could not move to 10\.2\.0: sha256/u).textContent).toMatch(
+      /tries again on its next connection\.$/u,
+    );
   });
 
   it("says why the vault could not be read when overlordd refuses it", async () => {

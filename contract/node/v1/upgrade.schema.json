@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UpgradeBody",
+  "description": "`upgrade`: the central's release, which the node must run. The central sends it after a `hello` whose `version`\ndiffers, only to a node whose `hello` names `caps.self_upgrade`; older or newer, the node moves to it.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "description": "`X.Y.Z`.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "version"
+  ]
+}

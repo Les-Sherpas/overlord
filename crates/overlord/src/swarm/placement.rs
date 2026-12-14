@@ -39,7 +39,8 @@ pub fn placement_policy(db: &Db, key: &str) -> Result<PlacementPolicy, Error> {
 
 /// Every enrolled node as placement reads it: online as `node list` says, its last `load`'s queue, free memory and
 /// free disk (its `hello`'s disk before any `load`), its `hello`'s tools. A pending or revoked node is left out; an
-/// enrolled node that never linked since overlordd started is offline with nothing reported.
+/// enrolled node that never linked since overlordd started is offline with nothing reported, and so is one on
+/// another release than the central's until it moved to it ([`crate::node::follow`]).
 pub fn node_states(db: &Db, live: &[LiveNode]) -> Result<Vec<NodeState>, Error> {
     Ok(registry::list(db)?
         .into_iter()
@@ -49,7 +50,7 @@ pub fn node_states(db: &Db, live: &[LiveNode]) -> Result<Vec<NodeState>, Error> 
             let hello = link.and_then(|node| node.hello.as_ref());
             let load = link.and_then(|node| node.load.as_ref());
             NodeState {
-                online: link.is_some_and(|node| node.online),
+                online: link.is_some_and(|node| node.online && node.on_central_release),
                 tools: hello.map_or_else(Vec::new, |h| h.host.tools.clone()),
                 queue_len: load.map_or(0, |l| l.queue_len),
                 memory_free_bytes: load.map_or(0, |l| l.memory_free_bytes),

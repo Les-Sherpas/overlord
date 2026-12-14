@@ -54,6 +54,10 @@ export type Frame = {
       body: ExecResultBody;
     }
   | {
+      t: "upgrade";
+      body: UpgradeBody;
+    }
+  | {
       t: "vault";
       body: VaultBody;
     }
@@ -123,6 +127,13 @@ export type NodeId = string;
  * via the `definition` "Provider".
  */
 export type Provider = "1password" | "bitwarden";
+/**
+ * Where a node's move to the central's release stands.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "NodeUpgradeState".
+ */
+export type NodeUpgradeState = "installing" | "restarting" | "failed";
 /**
  * What `send` delivers.
  *
@@ -420,6 +431,10 @@ export interface HelloBody {
   majors: number[];
   caps: NodeCaps;
   host: HostFacts;
+  /**
+   * The Overlord release the node runs (`X.Y.Z`); absent from a node older than the self-upgrade.
+   */
+  version?: string | null;
 }
 /**
  * Feature levels of the node's overlordd.
@@ -462,6 +477,12 @@ export interface NodeCaps {
    * transcript of.
    */
   transcript_tail?: number;
+  /**
+   * The self-upgrade's level: 1 when the node takes `upgrade` frames (it installs the central's release and
+   * restarts into it) and reports how that goes in its `load`'s `upgrade`; 0, or absent, from a node older than it,
+   * which the central sends none.
+   */
+  self_upgrade?: number;
 }
 /**
  * The node's machine, as placement reads it.
@@ -516,6 +537,11 @@ export interface LoadBody {
    * The vault grants open on the node, no secret in them: a central that restarted learns them again here.
    */
   grants?: GrantInfo[];
+  /**
+   * Where the node's move to the central's release stands; absent when none is under way and the last did not
+   * fail, and from a node older than the self-upgrade.
+   */
+  upgrade?: NodeUpgrade | null;
 }
 /**
  * An open grant, as the node reports it in `load` and `granted`: no secret in it.
@@ -545,6 +571,27 @@ export interface GrantInfo {
    * When it closes (epoch seconds).
    */
   until_ts: number;
+}
+/**
+ * A node's move to the central's release, as its `load` reports it.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "NodeUpgrade".
+ */
+export interface NodeUpgrade {
+  state: NodeUpgradeState;
+  /**
+   * The release it moves to.
+   */
+  version: string;
+  /**
+   * Why it failed, for a person; absent while it goes on.
+   */
+  detail?: string | null;
+  /**
+   * When this state began (epoch seconds): a new failure of the same release has a new `at`.
+   */
+  at: number;
 }
 /**
  * `spawn`: start an omp session in one of the node's replicas. `spec` is the session host's own spec, unchanged:
@@ -765,6 +812,19 @@ export interface ExecResultBody {
    * running as root): for a person; `exit_code` and `signal` are then none.
    */
   not_run?: string | null;
+}
+/**
+ * `upgrade`: the central's release, which the node must run. The central sends it after a `hello` whose `version`
+ * differs, only to a node whose `hello` names `caps.self_upgrade`; older or newer, the node moves to it.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "UpgradeBody".
+ */
+export interface UpgradeBody {
+  /**
+   * `X.Y.Z`.
+   */
+  version: string;
 }
 /**
  * `vault`: the central asks the node something of its vault.

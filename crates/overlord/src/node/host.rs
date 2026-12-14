@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use overlord_core::Env;
 use overlord_node_proto::vault::GrantInfo;
-use overlord_node_proto::{HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps};
+use overlord_node_proto::{HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps, NodeUpgrade};
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 
 use super::uplink::Probe;
@@ -34,6 +34,9 @@ pub type RunningSessions = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 /// What the node's vault can grant and the grants open on it ([`super::node_vault::NodeVault::facts`]).
 pub type VaultFacts = Arc<dyn Fn() -> (Vec<String>, Vec<GrantInfo>) + Send + Sync>;
 
+/// Where the node's move to the central's release stands ([`super::follow::Follow::upgrade`]).
+pub type UpgradeFacts = Arc<dyn Fn() -> Option<NodeUpgrade> + Send + Sync>;
+
 /// The host's own reading.
 pub struct HostProbe {
     env: Env,
@@ -41,6 +44,9 @@ pub struct HostProbe {
     home: PathBuf,
     sessions: RunningSessions,
     vault: VaultFacts,
+    /// The release this process runs.
+    version: String,
+    upgrade: UpgradeFacts,
 }
 
 impl fmt::Debug for HostProbe {
@@ -52,12 +58,21 @@ impl fmt::Debug for HostProbe {
 }
 
 impl HostProbe {
-    pub fn new(env: Env, home: PathBuf, sessions: RunningSessions, vault: VaultFacts) -> HostProbe {
+    pub fn new(
+        env: Env,
+        home: PathBuf,
+        sessions: RunningSessions,
+        vault: VaultFacts,
+        version: String,
+        upgrade: UpgradeFacts,
+    ) -> HostProbe {
         HostProbe {
             env,
             home,
             sessions,
             vault,
+            version,
+            upgrade,
         }
     }
 
@@ -88,6 +103,7 @@ impl Probe for HostProbe {
                 exec: 1,
                 session_move: 2,
                 transcript_tail: 1,
+                self_upgrade: 1,
             },
             host: HostFacts {
                 os: std::env::consts::OS.to_owned(),
@@ -101,6 +117,7 @@ impl Probe for HostProbe {
                     .map(|tool| (*tool).to_owned())
                     .collect(),
             },
+            version: Some(self.version.clone()),
         }
     }
 
@@ -114,6 +131,7 @@ impl Probe for HostProbe {
             queue_len: 0,
             capabilities,
             grants,
+            upgrade: (self.upgrade)(),
         }
     }
 }

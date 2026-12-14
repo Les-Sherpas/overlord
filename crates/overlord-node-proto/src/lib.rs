@@ -152,6 +152,9 @@ pub enum Body {
     Exec(ExecBody),
     /// Node to central: how an `exec` ended, by its `request`.
     ExecResult(ExecResultBody),
+    /// Central to node: the central's release, which the node installs and restarts into. Sent only to a node whose
+    /// `hello` names `caps.self_upgrade`.
+    Upgrade(UpgradeBody),
     /// Central to node: a vault grant's call (open, search, resolve, revoke). Sent only to a node whose `load`
     /// advertises the provider's `vault:<provider>` capability.
     Vault(VaultBody),
@@ -203,6 +206,7 @@ pub enum FrameType {
     Ask,
     Session,
     Tail,
+    Upgrade,
     Vault,
     VaultResult,
     Ack,
@@ -210,7 +214,7 @@ pub enum FrameType {
 }
 
 impl FrameType {
-    pub const ALL: [FrameType; 21] = [
+    pub const ALL: [FrameType; 22] = [
         FrameType::Hello,
         FrameType::Load,
         FrameType::Spawn,
@@ -228,6 +232,7 @@ impl FrameType {
         FrameType::Ask,
         FrameType::Session,
         FrameType::Tail,
+        FrameType::Upgrade,
         FrameType::Vault,
         FrameType::VaultResult,
         FrameType::Ack,
@@ -254,6 +259,7 @@ impl FrameType {
             FrameType::Ask => "ask",
             FrameType::Session => "session",
             FrameType::Tail => "tail",
+            FrameType::Upgrade => "upgrade",
             FrameType::Vault => "vault",
             FrameType::VaultResult => "vault_result",
             FrameType::Ack => "ack",
@@ -283,6 +289,7 @@ impl Body {
             Body::Ask(_) => FrameType::Ask,
             Body::Session(_) => FrameType::Session,
             Body::Tail(_) => FrameType::Tail,
+            Body::Upgrade(_) => FrameType::Upgrade,
             Body::Vault(_) => FrameType::Vault,
             Body::VaultResult(_) => FrameType::VaultResult,
             Body::Ack(_) => FrameType::Ack,
@@ -298,6 +305,9 @@ pub struct HelloBody {
     pub majors: Vec<u32>,
     pub caps: NodeCaps,
     pub host: HostFacts,
+    /// The Overlord release the node runs (`X.Y.Z`); absent from a node older than the self-upgrade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 /// Feature levels of the node's overlordd.
@@ -330,6 +340,11 @@ pub struct NodeCaps {
     /// transcript of.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub transcript_tail: u32,
+    /// The self-upgrade's level: 1 when the node takes `upgrade` frames (it installs the central's release and
+    /// restarts into it) and reports how that goes in its `load`'s `upgrade`; 0, or absent, from a node older than it,
+    /// which the central sends none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub self_upgrade: u32,
 }
 
 #[allow(
@@ -372,6 +387,44 @@ pub struct LoadBody {
     /// The vault grants open on the node, no secret in them: a central that restarted learns them again here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grants: Vec<GrantInfo>,
+    /// Where the node's move to the central's release stands; absent when none is under way and the last did not
+    /// fail, and from a node older than the self-upgrade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<NodeUpgrade>,
+}
+
+/// `upgrade`: the central's release, which the node must run. The central sends it after a `hello` whose `version`
+/// differs, only to a node whose `hello` names `caps.self_upgrade`; older or newer, the node moves to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UpgradeBody {
+    /// `X.Y.Z`.
+    pub version: String,
+}
+
+/// A node's move to the central's release, as its `load` reports it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeUpgrade {
+    pub state: NodeUpgradeState,
+    /// The release it moves to.
+    pub version: String,
+    /// Why it failed, for a person; absent while it goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// When this state began (epoch seconds): a new failure of the same release has a new `at`.
+    pub at: f64,
+}
+
+/// Where a node's move to the central's release stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeUpgradeState {
+    /// Downloading, checking and unpacking the release beside the running one: its sessions run on.
+    Installing,
+    /// Installed: waiting for its sessions' turns to end, then restarting into it.
+    Restarting,
+    /// The move failed: the node runs its own release still, and tries again on its next connection or on the
+    /// central's next release.
+    Failed,
 }
 
 /// `spawn`: start an omp session in one of the node's replicas. `spec` is the session host's own spec, unchanged:
@@ -873,6 +926,7 @@ pub fn schemas() -> Vec<(String, Value)> {
             FrameType::Ask => schemars::schema_for!(Ask),
             FrameType::Session => schemars::schema_for!(SessionBody),
             FrameType::Tail => schemars::schema_for!(TailBody),
+            FrameType::Upgrade => schemars::schema_for!(UpgradeBody),
             FrameType::Vault => schemars::schema_for!(VaultBody),
             FrameType::VaultResult => schemars::schema_for!(VaultResultBody),
             FrameType::Ack => schemars::schema_for!(AckBody),

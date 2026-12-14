@@ -209,8 +209,22 @@ fn the_job_refreshes_and_installs_overlord_from_the_sherpas_sources_alone() {
         .and_then(|rest| rest.split("|| rc=$?").next())
         .unwrap_or_default();
     assert!(
-        install.contains("install --no-install-recommends \"overlord=$target\"")
+        install.contains("install --no-install-recommends \"${follow[@]}\" \"overlord=$target\"")
             && !install.contains("allow-downgrades"),
         "{install}"
+    );
+    // Only where root marked the host a node following its central may the install go down or change a held package.
+    let follow: Vec<&str> = script
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("follow=") || l.contains("follow-central\" ]"))
+        .collect();
+    assert_eq!(
+        follow,
+        [
+            "follow=()",
+            r#"if [ -f "$dir/follow-central" ] && [ ! -L "$dir/follow-central" ]; then"#,
+            "follow=(--allow-downgrades --allow-change-held-packages)",
+        ]
     );
 }
