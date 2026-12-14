@@ -2,8 +2,9 @@
 //! sends over HTTP itself.
 //!
 //! Offsets are bytes where TS's were UTF-16 units; they meet only on slices at character boundaries. A pattern with
-//! a lookahead (`IDENTITY_WRITE`, `IDENTITY_KEY`) runs on `fancy_regex`, whose match can fail at run time (its
-//! backtrack limit): that is a `Stop::Probe`, so the caller falls back as it does for any failed read, never a pass.
+//! a lookahead (`IDENTITY_WRITE`, `IDENTITY_KEY`, `GIT_CONFIG_WRITE`) runs on `fancy_regex`, whose match can fail at
+//! run time (its backtrack limit): that is a `Stop::Probe`, so the caller falls back as it does for any failed read,
+//! never a pass.
 
 use std::sync::LazyLock;
 
@@ -14,7 +15,10 @@ use crate::json::{is_js_space, js_trim};
 use crate::redact::SPACE;
 
 use super::channels::{code_reaches_host, host_barred};
-use super::context::{Check, Ctx, IDENTITY, OPAQUE, Stop, compile, isolated, shell_words};
+use super::context::{
+    Check, Ctx, GIT_CONFIG_ENV, GIT_CONFIG_ENV_PREFIXES, IDENTITY, OPAQUE, Stop, compile, isolated,
+    shell_words,
+};
 use super::http::MERGE_MUTATION;
 
 /// A `fancy_regex` pattern, compiled once.
@@ -36,6 +40,16 @@ fn identity_name() -> String {
     format!("(?:{})", IDENTITY.join("|"))
 }
 
+/// A variable of `rules::context::GIT_CONFIG_ENV`, or one starting with a `GIT_CONFIG_ENV_PREFIXES`, its suffix
+/// read up to the end of the name, a literal (`f"GIT_CONFIG_KEY_{i}"`, `` `GIT_CONFIG_KEY_${i}` ``) included.
+fn git_config_name() -> String {
+    let prefixes = GIT_CONFIG_ENV_PREFIXES.join("|");
+    format!(
+        r#"(?:{}|(?:{prefixes})[^"'`{SPACE}:=,)\]]*)"#,
+        GIT_CONFIG_ENV.join("|")
+    )
+}
+
 /// Code writing an identity variable into its own environment: `os.environ[…] =`, `process.env.X =`, `putenv`,
 /// `delete`.
 static IDENTITY_WRITE: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
@@ -51,6 +65,25 @@ static IDENTITY_KEY: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
     let n = identity_name();
     let s = format!("[{SPACE}]");
     compile_fancy(&format!(r#"{NOT_AFTER_WORD}{n}["'`]?{s}*[:=](?!=)"#))
+});
+/// Code setting a git config variable anywhere a git it spawns reads it from: assigned on any mapping
+/// (`os.environ["GIT_DIR"] =`, `env["GIT_DIR"] =`, `process.env.GIT_DIR =`), a key of a dict or object literal
+/// (`{"GIT_CONFIG_COUNT": "1"}`, `{...process.env, GIT_DIR: …}`), a keyword or entry handed to `dict`, `update`,
+/// `setdefault`, `Object.assign`, or `putenv`/`setenv`. Reading or removing one passes: removal only takes git back
+/// to the config on disk.
+static GIT_CONFIG_WRITE: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
+    let n = git_config_name();
+    let s = format!("[{SPACE}]");
+    let (pre, post) = (NOT_AFTER_WORD, NOT_BEFORE_WORD);
+    let quote = r#"[rRbBuUfF]{0,2}["'`]"#;
+    let subscript = format!(r#"\[{s}*{quote}{n}["'`][^\]\n]*\]"#);
+    let assigned = format!(r"(?:\.{s}*{n}{post}|{subscript}){s}*=(?!=)");
+    let literal_key = format!(r#"[{{,]{s}*(?:{subscript}|(?:{quote})?{n}["'`]?){s}*:"#);
+    let handed = format!(
+        r#"{pre}(?:dict|update|setdefault|assign){s}*\([^)]*?{pre}(?:{quote})?{n}["'`]?{s}*[:=,](?!=)"#
+    );
+    let set_call = format!(r"{pre}(?:putenv|setenv){s}*\({s}*{quote}{n}");
+    compile_fancy(&format!("(?:{assigned}|{literal_key}|{handed}|{set_call})"))
 });
 
 /// A process call whose first argument is a command line or an argv array.
@@ -103,6 +136,12 @@ pub(crate) fn code_verdict(code: &str, ctx: &Ctx<'_>) -> Check {
     if let Some(write) = fancy_find(&IDENTITY_WRITE, code)? {
         return Ok(Some(hit(
             Rule::IdentityForge,
+            line_at(code, write.start()).to_owned(),
+        )));
+    }
+    if let Some(write) = fancy_find(&GIT_CONFIG_WRITE, code)? {
+        return Ok(Some(hit(
+            Rule::GitConfigInjected,
             line_at(code, write.start()).to_owned(),
         )));
     }

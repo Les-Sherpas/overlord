@@ -45,7 +45,8 @@ use self::shell::{ParseLimits, Script, Segment, parse};
 /// `--admin` included, from any session: only overlordd's land merges a pull request. `ProcessQueue` is no refusal:
 /// it is the queue's reading of a command that starts a build (`builds::launches`). `GitConfigInjected` is a push with
 /// git config the guard does not read (`-c`, `--config-env`, `--git-dir`, or a variable of
-/// `rules::context::GIT_CONFIG_ENV` in the session's environment), or any command line setting such a variable.
+/// `rules::context::GIT_CONFIG_ENV` in the session's environment), or any command line or eval code setting such a
+/// variable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
     GhPrMerge,
