@@ -95,7 +95,7 @@ Message types (all typed; failures are typed `error` frames with a code from a c
 | Direction | `t` | Purpose |
 |---|---|---|
 | node to central | `hello` | version, node id, capabilities, host facts (os, arch, cpu, memory, disk free, installed tools) |
-| node to central | `load` | heartbeat every 15 s: running sessions, load average, free disk, free memory, queue length |
+| node to central | `load` | heartbeat every 15 s: running sessions, load average, free disk, free memory, queue length; the node's `capabilities` (`vault:1password`, `vault:bitwarden`) and its open vault `grants` (no secret in them) |
 | central to node | `spawn` | start an omp session in a named replica, with its session file (or a new one), model role, owner ticket |
 | central to node | `send` | deliver an IRC notice or a user message to a session, by session name, through the node's mesh |
 | central to node | `stop` | stop a session at its quiet point or kill it, with a deadline |
@@ -103,6 +103,8 @@ Message types (all typed; failures are typed `error` frames with a code from a c
 | central to node | `ask_approval` | a node's session asks for a machine change through its overlord MCP tool (`node_ask_approval`): session, exact command, script digest, why; the node makes it a request of its own and answers with its `approval` |
 | central to node | `exec` | one command the main session runs on the node directly, with no session (`node exec` / `node_exec`): request id, argv, cwd, timeout (≤ 600 s), stdin; run as the node daemon's user, never root, in its own process group, no terminal. Sent only to a node whose `hello` names `caps.exec` |
 | node to central | `exec_result` | how an `exec` ended, by request id: exit code or signal, timed out, the first 256 KiB of stdout and of stderr with a truncation flag each, duration, or why it did not run |
+| central to node | `vault` | a vault grant's call: `grant` (the user approves with Touch ID on the node, which signs in itself), `search` (refs only), `resolve` (refs to values), `revoke` (docs/specs/2026-12-06-privileged-access.md) |
+| node to central | `vault_result` | the answer to a `vault` by request id, or a grant closing by itself; `resolved` is the only frame that carries a credential value. The master password and the vault session never leave the node |
 | node to central | `approval` | a machine change a node's session wants to make: request id, session, exact command, script digest, why |
 | central to node | `approve` / `deny` | the answer to an `approval`, bound to the exact command's SHA-256 |
 | node to central | `event` | session events (state, progress, tool calls, asks, and `transcript` pieces of a tailed session file: file, offset, base64 bytes), in order per session, with `seq` |

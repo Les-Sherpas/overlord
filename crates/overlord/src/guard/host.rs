@@ -13,13 +13,19 @@ use super::session::{role_of, state_dir};
 use super::{DEFS_MARKER, PROBE_TIMEOUT, RC_FILES, RC_TIMEOUT};
 use overlord_core::Env;
 use overlord_core::exec::{Call, Exec, Ran};
-use overlord_core::guard::{Defs, Probe, ProbeError, RepoForm, RowRef, Standing, collect_defs};
+use overlord_core::guard::{
+    Defs, Probe, ProbeError, RepoForm, RowRef, ScanHit, ScanKind, Standing, collect_defs,
+};
 use overlord_core::physical_path::physical_path;
+use serde_json::{Value, json};
 
 use crate::cli::tools::{tool_for, tool_name};
 
 /// The largest file the checker reads (TS `FILE_MAX`).
 const FILE_MAX: u64 = 64 * 1024;
+
+/// How long overlordd's secret scan may take: it reads the change of a whole commit or push.
+const SCAN_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Runs a probe's child with the session's environment (`Exec`'s base), stdin closed, within `timeout`: its stdout when
 /// it exits 0, `None` when it answers no (a key not set, a detached HEAD). A run the timeout stopped answered nothing,
@@ -224,6 +230,8 @@ pub struct HostProbe<'a> {
     exec: &'a dyn Exec,
     key: Option<&'a str>,
     rc: &'a RefCell<Option<RcSnapshot>>,
+    /// Why the last secret scan could not run, until [`HostProbe::take_scan_warning`] reads it.
+    scan_warning: RefCell<Option<String>>,
 }
 
 impl<'a> HostProbe<'a> {
@@ -233,7 +241,48 @@ impl<'a> HostProbe<'a> {
         key: Option<&'a str>,
         rc: &'a RefCell<Option<RcSnapshot>>,
     ) -> HostProbe<'a> {
-        HostProbe { env, exec, key, rc }
+        HostProbe {
+            env,
+            exec,
+            key,
+            rc,
+            scan_warning: RefCell::new(None),
+        }
+    }
+
+    /// Why a secret scan of this check could not run (overlordd unreachable, or it answered no hits), once.
+    pub fn take_scan_warning(&self) -> Option<String> {
+        self.scan_warning.borrow_mut().take()
+    }
+
+    /// `POST /api/vault/scan`: the hits of the change `kind` names at `cwd`, or why overlordd gave none.
+    fn scan(&self, cwd: &str, kind: ScanKind) -> Result<Vec<ScanHit>, String> {
+        let body = json!({"cwd": cwd, "kind": kind.as_str()});
+        let (status, answer) = crate::client::api_request(
+            self.env,
+            "POST",
+            "/api/vault/scan",
+            Some(&body),
+            SCAN_TIMEOUT,
+        )
+        .map_err(|e| e.to_string())?;
+        if !(200..300).contains(&status) {
+            return Err(format!("overlordd answered {status}"));
+        }
+        let hits = answer
+            .get("hits")
+            .and_then(Value::as_array)
+            .ok_or("overlordd's answer holds no `hits`")?;
+        hits.iter()
+            .map(|hit| {
+                Some(ScanHit {
+                    file: hit.get("file")?.as_str()?.to_owned(),
+                    line: hit.get("line")?.as_u64()?,
+                    what: hit.get("what")?.as_str()?.to_owned(),
+                })
+            })
+            .collect::<Option<Vec<ScanHit>>>()
+            .ok_or_else(|| "overlordd's answer holds a hit this guard cannot read".to_owned())
     }
 
     fn home(&self) -> PathBuf {
@@ -465,6 +514,16 @@ impl Probe for HostProbe<'_> {
         paths.sort();
         paths.dedup();
         Ok(paths)
+    }
+
+    fn vault_scan(&self, cwd: &str, kind: ScanKind) -> Result<Vec<ScanHit>, ProbeError> {
+        match self.scan(cwd, kind) {
+            Ok(hits) => Ok(hits),
+            Err(why) => {
+                *self.scan_warning.borrow_mut() = Some(why);
+                Ok(Vec::new())
+            }
+        }
     }
 
     fn overlord_tool(&self, standing: Option<&Standing>, words: &[String]) -> Option<String> {

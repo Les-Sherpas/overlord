@@ -46,7 +46,8 @@ use self::shell::{ParseLimits, Script, Segment, parse};
 /// it is the queue's reading of a command that starts a build (`builds::launches`). `GitConfigInjected` is a push with
 /// git config the guard does not read (`-c`, `--config-env`, `--git-dir`, or a variable of
 /// `rules::context::GIT_CONFIG_ENV` in the session's environment), or any command line or eval code setting such a
-/// variable.
+/// variable. `VaultHabit` is a password manager read outside the grant tools (`rules::vault`); `SecretScan` a `git
+/// commit` or `git push` whose change holds a value a grant handed out ([`Probe::vault_scan`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
     GhPrMerge,
@@ -70,6 +71,8 @@ pub enum Rule {
     DocumentalistDelivery,
     OrchestratorPush,
     GitConfigInjected,
+    VaultHabit,
+    SecretScan,
 }
 
 impl Rule {
@@ -97,6 +100,8 @@ impl Rule {
             Rule::DocumentalistDelivery => "documentalist-delivery",
             Rule::OrchestratorPush => "orchestrator-push",
             Rule::GitConfigInjected => "git-config-injected",
+            Rule::VaultHabit => "vault-habit",
+            Rule::SecretScan => "secret-scan",
         }
     }
 }
@@ -134,6 +139,31 @@ pub struct RowRef {
     pub pr: Option<i64>,
     /// With `repo`: a branch, for the push ladder's question (`Probe::protected_push`).
     pub branch: Option<String>,
+}
+
+/// The change a secret scan reads: what `git commit` is about to record, or what `git push` is about to send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanKind {
+    Commit,
+    Push,
+}
+
+impl ScanKind {
+    /// The `kind` of `POST /api/vault/scan`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ScanKind::Commit => "commit",
+            ScanKind::Push => "push",
+        }
+    }
+}
+
+/// An added line that holds a value a grant handed out. `what` names the value's origin, never the value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScanHit {
+    pub file: String,
+    pub line: u64,
+    pub what: String,
 }
 
 /// What git finds at a directory: no repository, a bare one, a clone's own checkout, or a linked worktree (which shares
@@ -203,6 +233,12 @@ pub trait Probe {
     /// worktree) has as a remote, each with its links resolved ([`Probe::physical_path`]): a bare repository among
     /// them is shared, whoever pushes into it.
     fn known_remote_paths(&self) -> Result<Vec<String>, ProbeError>;
+    /// The added lines of the change `kind` names at `cwd` that hold a value a credential grant handed out, as
+    /// overlordd's `POST /api/vault/scan` answers. Empty when none does, when no value was handed out, and when
+    /// overlordd cannot be reached: a scan that cannot run lets the command through. The default: none.
+    fn vault_scan(&self, _cwd: &str, _kind: ScanKind) -> Result<Vec<ScanHit>, ProbeError> {
+        Ok(Vec::new())
+    }
     /// The MCP tool a session of `standing` calls in place of `overlord <words…>` (`words` its verb words): `None` when
     /// none of its tools is that verb. The default: none.
     fn overlord_tool(&self, standing: Option<&Standing>, words: &[String]) -> Option<String> {

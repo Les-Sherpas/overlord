@@ -6,12 +6,14 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+use crate::guard::DEFS_MARKER;
 use crate::guard::check::{SessionState, StandingMemo, check};
 use crate::guard::host::HostProbe;
 use crate::guard::session::{Guard, Identity, MERGE_TOLD, identity, reason};
 use overlord_core::Env;
 use overlord_core::exec::{FakeExec, Ran};
 use overlord_core::guard::{Defs, Hit, Probe, ProbeError, RepoForm, RowRef, Rule, Standing};
+use overlord_core::http::HttpRoute;
 use serde_json::{Value, json};
 
 /// A probe with fixed answers: the checkout's branch, no git or gh facts, no rc definitions.
@@ -718,4 +720,105 @@ fn a_checker_failure_falls_back_to_the_plain_text_and_warns_once() {
     let harmless = check(&request("ls", Value::Null), &env, &exec).unwrap();
     assert_eq!(harmless["block"], false, "{harmless}");
     assert!(harmless["notify"].is_string(), "{harmless}");
+}
+
+// ── the vault rules ─────────────────────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn a_vault_habit_is_refused_with_the_grant_tools_and_what_was_caught() {
+    let text = reason(&hit(Rule::VaultHabit, "op read"), Some(&worker()));
+    assert_eq!(
+        text,
+        "overlord guard: refused before it ran (rule `vault-habit`): op read\nCredentials come only from credential_grant, search_credential and with_credentials. op read was refused."
+    );
+}
+
+#[test]
+fn a_secret_scan_refusal_names_the_lines_and_how_to_clear_them() {
+    let text = reason(
+        &hit(
+            Rule::SecretScan,
+            "git commit: src/db.rs:12 (a value handed out by with_credentials)",
+        ),
+        Some(&worker()),
+    );
+    assert!(text.starts_with(
+        "overlord guard: refused before it ran (rule `secret-scan`): git commit: src/db.rs:12 (a value handed out by with_credentials)\n"
+    ));
+    assert!(text.contains("with_credentials"), "{text}");
+}
+
+/// A worker's `git commit` checked against a fake overlordd that answers `POST /api/vault/scan` with `answer`.
+fn commit_checked_against(answer: HttpRoute) -> Value {
+    let env = env_with(&[
+        ("OVERLORD_SESSION", "Ann"),
+        ("OVERLORD_PROFILE", "worker"),
+        ("OVERLORD_STATE_DIR", "/nonexistent/state"),
+        ("OVERLORD_URL", "http://127.0.0.1:9"),
+        ("OVERLORD_TOKEN", "ovl_a_test"),
+    ])
+    .with_http_route("http://127.0.0.1:9", answer);
+    let exec = FakeExec::new()
+        .on("bash -ic", Ran::ok(format!("\n{DEFS_MARKER}\n")))
+        .otherwise(Ran::code(1));
+    let request = json!({"tool": "bash", "input": {"command": "git commit -m x"}, "cwd": "/w", "state": null});
+    check(&request, &env, &exec).unwrap()
+}
+
+fn json_reply(status: u16, body: &Value) -> http::Response<Vec<u8>> {
+    http::Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(body.to_string().into_bytes())
+        .unwrap()
+}
+
+#[test]
+fn a_commit_holding_a_handed_out_value_is_refused_naming_file_and_line() {
+    let reply = commit_checked_against(HttpRoute::from_fn(|request| {
+        assert_eq!(request.uri().path(), "/api/vault/scan");
+        let body: Value = serde_json::from_slice(request.body()).unwrap();
+        assert_eq!(body, json!({"cwd": "/w", "kind": "commit"}));
+        json_reply(
+            200,
+            &json!({"hits": [{"file": "a/b.rs", "line": 12, "what": "a value handed out by with_credentials"}]}),
+        )
+    }));
+    assert_eq!(reply["block"], true, "{reply}");
+    let reason = reply["reason"].as_str().unwrap();
+    assert!(reason.contains("(rule `secret-scan`)"), "{reason}");
+    assert!(
+        reason.contains("a/b.rs:12 (a value handed out by with_credentials)"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_commit_with_no_hit_runs_without_a_warning() {
+    let reply = commit_checked_against(HttpRoute::from_fn(|_| {
+        json_reply(200, &json!({"hits": []}))
+    }));
+    assert_eq!(
+        (&reply["block"], &reply["notify"]),
+        (&json!(false), &Value::Null),
+        "{reply}"
+    );
+}
+
+#[test]
+fn a_scan_overlordd_cannot_answer_lets_the_commit_run_with_a_warning() {
+    for answer in [
+        HttpRoute::Refused,
+        HttpRoute::from_fn(|_| json_reply(500, &json!({"error": "boom"}))),
+        HttpRoute::from_fn(|_| json_reply(200, &json!({"nothing": true}))),
+    ] {
+        let reply = commit_checked_against(answer);
+        assert_eq!(reply["block"], false, "{reply}");
+        assert!(
+            reply["notify"]
+                .as_str()
+                .is_some_and(|n| n.contains("secret scan unavailable")),
+            "{reply}"
+        );
+    }
 }

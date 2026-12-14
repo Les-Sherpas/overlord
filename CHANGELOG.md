@@ -2,6 +2,20 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.18.0](https://github.com/Les-Sherpas/overlord/compare/v10.17.0...v10.18.0) (2026-12-14)
+
+
+### Features
+
+* **nodes:** overlord-node/1 gains the `vault` and `vault_result` frames and `load.capabilities`/`load.grants` ([#117](https://github.com/Les-Sherpas/overlord/issues/117)) ([20b1328](https://github.com/Les-Sherpas/overlord/commit/20b1328b3e4b87ce9d7463fb2bac4f96547fb61f))
+* **vault:** agents get node-held 1Password and Bitwarden grants approved with Touch ID ([#117](https://github.com/Les-Sherpas/overlord/issues/117)) ([20b1328](https://github.com/Les-Sherpas/overlord/commit/20b1328b3e4b87ce9d7463fb2bac4f96547fb61f))
+
+
+### Bug Fixes
+
+* **asks:** a newer ask supersedes the session's open ones ([#118](https://github.com/Les-Sherpas/overlord/issues/118)) ([c08a25c](https://github.com/Les-Sherpas/overlord/commit/c08a25c5c70b2537524c2e50851e15a59bba1f76))
+* **db:** migration 105 admits the `superseded` ask state ([#118](https://github.com/Les-Sherpas/overlord/issues/118)) ([c08a25c](https://github.com/Les-Sherpas/overlord/commit/c08a25c5c70b2537524c2e50851e15a59bba1f76))
+
 ## [10.17.0](https://github.com/Les-Sherpas/overlord/compare/v10.16.0...v10.17.0) (2026-12-14)
 
 

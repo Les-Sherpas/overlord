@@ -1,0 +1,131 @@
+#!/bin/sh
+# A fake `bw` for the node vault's tests: two items, the user's own data dir under $HOME/.fake-bw-user (its account
+# user@example.com unless $HOME/.fake-bw-no-account exists), the node's own in $BITWARDENCLI_APPDATA_DIR. It refuses a
+# wrong master password (read from the variable --passwordenv names), demands a two-step code (123456) when
+# $HOME/.fake-bw-two-step exists, refuses every vault call whose BW_SESSION is not the token it issued, and logs each
+# call's argv and the NAMES of its environment, never a value, to $FAKE_VAULT_LOG.
+password=bw-master-Battery-Staple-4410
+token=bwsession-TOKEN-3c4d5e6f7a
+names=$(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort | tr '\n' ' ')
+echo "bw $* | env: $names" >>"${FAKE_VAULT_LOG:-/dev/null}"
+if [ -n "${BITWARDENCLI_APPDATA_DIR:-}" ]; then
+  data=$BITWARDENCLI_APPDATA_DIR
+  own=yes
+else
+  data=$HOME/.fake-bw-user
+  own=no
+fi
+mkdir -p "$data"
+
+gh='{"object":"item","id":"bw-gh","folderId":null,"type":1,"name":"GitHub","notes":"bw-notes-FAKE-VALUE","fields":[{"name":"api key","value":"bw-api-FAKE-VALUE-77","type":1}],"login":{"uris":[{"match":null,"uri":"https://github.com/login"}],"username":"octocat-bw","password":"bw-pass-FAKE-VALUE-99","totp":"JBSWY3DPEHPK3PXP"}}'
+aws='{"object":"item","id":"bw-aws","folderId":null,"type":1,"name":"AWS console","notes":null,"login":{"uris":[],"username":"aws-user-bw","password":"bw-aws-pass-FAKE-11","totp":null}}'
+
+need_session() {
+  if [ -f "$data/unlocked" ] && [ "${BW_SESSION:-}" = "$token" ]; then
+    return 0
+  fi
+  echo "You are not logged in." >&2
+  exit 1
+}
+
+# The password in the variable `--passwordenv` names, checked.
+check_password() {
+  var=
+  while [ $# -gt 0 ]; do
+    [ "$1" = --passwordenv ] && var=$2
+    shift
+  done
+  [ -n "$var" ] || { echo "no --passwordenv" >&2; exit 2; }
+  given=$(printenv "$var")
+  if [ "$given" != "$password" ]; then
+    echo "Username or password is incorrect. Try again." >&2
+    exit 1
+  fi
+}
+
+option() {
+  want=$1
+  shift
+  while [ $# -gt 0 ]; do
+    [ "$1" = "$want" ] && { echo "$2"; return; }
+    shift
+  done
+}
+
+case $1 in
+status)
+  if [ $own = no ]; then
+    if [ -f "$HOME/.fake-bw-no-account" ]; then
+      echo '{"serverUrl":null,"lastSync":null,"userEmail":null,"userId":null,"status":"unauthenticated"}'
+    else
+      echo '{"serverUrl":null,"lastSync":null,"userEmail":"user@example.com","userId":"u1","status":"locked"}'
+    fi
+  elif [ -f "$data/unlocked" ]; then
+    echo '{"serverUrl":null,"userEmail":"user@example.com","userId":"u1","status":"unlocked"}'
+  elif [ -f "$data/logged-in" ]; then
+    echo '{"serverUrl":null,"userEmail":"user@example.com","userId":"u1","status":"locked"}'
+  else
+    echo '{"serverUrl":null,"userEmail":null,"userId":null,"status":"unauthenticated"}'
+  fi
+  ;;
+config)
+  [ -f "$data/logged-in" ] && { echo "Logout required before server config update." >&2; exit 1; }
+  echo "Saved setting \`config\`."
+  ;;
+login)
+  [ $own = yes ] || { echo "login only in the node's own data dir" >&2; exit 2; }
+  [ -f "$data/logged-in" ] && { echo "You are already logged in as user@example.com." >&2; exit 1; }
+  [ "$2" = user@example.com ] || { echo "Username or password is incorrect. Try again." >&2; exit 1; }
+  check_password "$@"
+  if [ -f "$HOME/.fake-bw-two-step" ]; then
+    code=$(option --code "$@")
+    [ -n "$code" ] || { echo "Two-step login is required. Use --method and --code." >&2; exit 1; }
+    [ "$code" = 123456 ] || { echo "Two-step token is invalid. Try again." >&2; exit 1; }
+  fi
+  : >"$data/logged-in"
+  : >"$data/unlocked"
+  echo "$token"
+  ;;
+unlock)
+  [ -f "$data/logged-in" ] || { echo "You are not logged in." >&2; exit 1; }
+  check_password "$@"
+  : >"$data/unlocked"
+  echo "$token"
+  ;;
+sync)
+  need_session
+  echo "Syncing complete."
+  ;;
+lock)
+  need_session
+  rm -f "$data/unlocked"
+  echo "Your vault is locked."
+  ;;
+list)
+  need_session
+  [ "$2" = items ] || { echo "unexpected list $2" >&2; exit 2; }
+  query=$(option --search "$@" | tr '[:upper:]' '[:lower:]')
+  out=
+  for item in gh aws; do
+    eval "json=\$$item"
+    case $item in gh) name=github ;; aws) name="aws console" ;; esac
+    case $name in
+    *"$query"*) out=${out:+$out,}$json ;;
+    esac
+  done
+  echo "[$out]"
+  ;;
+get)
+  need_session
+  case "$2 $3" in
+  'item bw-gh') echo "$gh" ;;
+  'item bw-aws') echo "$aws" ;;
+  'totp bw-gh') echo 424242 ;;
+  *) echo "Not found." >&2; exit 1 ;;
+  esac
+  ;;
+*)
+  echo "unknown command $1" >&2
+  exit 2
+  ;;
+esac

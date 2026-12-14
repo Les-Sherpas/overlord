@@ -578,6 +578,13 @@ fn list_verb(ctx: &Ctx) -> Result<Output, Error> {
                 fields.insert("load".to_owned(), json!(link.and_then(|n| n.load.clone())));
                 fields.insert("load_ts".to_owned(), json!(link.and_then(|n| n.load_ts)));
                 fields.insert(
+                    "capabilities".to_owned(),
+                    json!(
+                        link.and_then(|n| n.load.as_ref())
+                            .map(|load| load.capabilities.clone())
+                    ),
+                );
+                fields.insert(
                     "tools".to_owned(),
                     json!(
                         link.and_then(|n| n.hello.as_ref())

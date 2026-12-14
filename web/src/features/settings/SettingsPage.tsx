@@ -40,6 +40,7 @@ import { FOCUSABLE } from "./Row";
 import type { Reveal } from "./roles/RolesPane";
 import { PartList, SectionPane } from "./SectionPane";
 import { SettingsNav, sectionIcon } from "./SettingsNav";
+import { VaultPane } from "./VaultPane";
 
 function shownOf(rows: readonly SettingRow[]): Shown[] {
   return rows.map((row) => ({ row: plainRow(row) }));
@@ -348,6 +349,12 @@ function Panes({
       <section aria-label="Passkeys" hidden={!shown("passkeys")}>
         <PasskeysSection />
       </section>
+      {/* Mounted only while shown: it reads the vault every 15 s. */}
+      {shown("vault") ? (
+        <section aria-label="Vault">
+          <VaultPane />
+        </section>
+      ) : null}
       <section aria-label="Appearance" hidden={!shown("appearance")}>
         <ThemeSection />
         <div className="mt-4 border-t pt-4">

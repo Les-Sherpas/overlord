@@ -14,6 +14,7 @@
 pub mod enroll;
 pub mod replica;
 pub mod session;
+pub mod vault;
 
 use std::borrow::Cow;
 use std::fmt;
@@ -25,6 +26,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use session::{Ask, AskReply, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior};
+use vault::{GrantInfo, VaultBody, VaultResultBody};
 
 /// The protocol's major, the envelope's `v`. A breaking change is a new major and a new `contract/node/v<N>/`.
 pub const MAJOR: u32 = 1;
@@ -150,6 +152,11 @@ pub enum Body {
     Exec(ExecBody),
     /// Node to central: how an `exec` ended, by its `request`.
     ExecResult(ExecResultBody),
+    /// Central to node: a vault grant's call (open, search, resolve, revoke). Sent only to a node whose `load`
+    /// advertises the provider's `vault:<provider>` capability.
+    Vault(VaultBody),
+    /// Node to central: the answer to a `vault`, by its `request`, or a grant closing by itself.
+    VaultResult(VaultResultBody),
     /// Node to central: a machine change waits for the user's answer.
     Approval(ApprovalBody),
     /// Central to node.
@@ -196,12 +203,14 @@ pub enum FrameType {
     Ask,
     Session,
     Tail,
+    Vault,
+    VaultResult,
     Ack,
     Error,
 }
 
 impl FrameType {
-    pub const ALL: [FrameType; 19] = [
+    pub const ALL: [FrameType; 21] = [
         FrameType::Hello,
         FrameType::Load,
         FrameType::Spawn,
@@ -219,6 +228,8 @@ impl FrameType {
         FrameType::Ask,
         FrameType::Session,
         FrameType::Tail,
+        FrameType::Vault,
+        FrameType::VaultResult,
         FrameType::Ack,
         FrameType::Error,
     ];
@@ -243,6 +254,8 @@ impl FrameType {
             FrameType::Ask => "ask",
             FrameType::Session => "session",
             FrameType::Tail => "tail",
+            FrameType::Vault => "vault",
+            FrameType::VaultResult => "vault_result",
             FrameType::Ack => "ack",
             FrameType::Error => "error",
         }
@@ -270,6 +283,8 @@ impl Body {
             Body::Ask(_) => FrameType::Ask,
             Body::Session(_) => FrameType::Session,
             Body::Tail(_) => FrameType::Tail,
+            Body::Vault(_) => FrameType::Vault,
+            Body::VaultResult(_) => FrameType::VaultResult,
             Body::Ack(_) => FrameType::Ack,
             Body::Error(_) => FrameType::Error,
         }
@@ -350,6 +365,13 @@ pub struct LoadBody {
     pub disk_free_bytes: u64,
     /// Spawns waiting to start.
     pub queue_len: u32,
+    /// What the node can do beyond running sessions, as of its last probe: `vault:1password`, `vault:bitwarden`.
+    /// Absent from a node older than it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    /// The vault grants open on the node, no secret in them: a central that restarted learns them again here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<GrantInfo>,
 }
 
 /// `spawn`: start an omp session in one of the node's replicas. `spec` is the session host's own spec, unchanged:
@@ -851,6 +873,8 @@ pub fn schemas() -> Vec<(String, Value)> {
             FrameType::Ask => schemars::schema_for!(Ask),
             FrameType::Session => schemars::schema_for!(SessionBody),
             FrameType::Tail => schemars::schema_for!(TailBody),
+            FrameType::Vault => schemars::schema_for!(VaultBody),
+            FrameType::VaultResult => schemars::schema_for!(VaultResultBody),
             FrameType::Ack => schemars::schema_for!(AckBody),
             FrameType::Error => schemars::schema_for!(ErrorBody),
         };

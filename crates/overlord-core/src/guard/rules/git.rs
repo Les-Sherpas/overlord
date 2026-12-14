@@ -12,7 +12,7 @@ use std::rc::Rc;
 use crate::guard::argv::{ValueOption, option_at};
 use crate::guard::path::{basename, resolve, tilde};
 use crate::guard::target::in_scratch_area;
-use crate::guard::{RepoForm, Rule, Run};
+use crate::guard::{RepoForm, Rule, Run, ScanKind};
 
 use super::context::{
     Check, Ctx, HEADS_PREFIX, OPAQUE, SHORT_FLAGS, Stop, copy_defs, current_branch, deeper,
@@ -318,11 +318,46 @@ fn subcommand(sub: &str, args: &[String], rest: &[String], c: &Ctx<'_>, injected
             if injected || holds_git_config(c)? {
                 return Ok(Some(hit(Rule::GitConfigInjected, &words)));
             }
-            push(rest, c, &words)
+            match push(rest, c, &words)? {
+                Some(refused) => Ok(Some(refused)),
+                None => secret_scan(ScanKind::Push, c),
+            }
         }
+        "commit" => secret_scan(ScanKind::Commit, c),
         _ => Ok(None),
     }
 }
+
+/// A session's `git commit` or `git push` whose change holds a value a credential grant handed out: refused under
+/// `secret-scan`, naming each `file:line` and what the value is, never the value. A command that is not a session's
+/// is not scanned.
+fn secret_scan(kind: ScanKind, c: &Ctx<'_>) -> Check {
+    if !c.who.is_session() {
+        return Ok(None);
+    }
+    let found = c.probe.vault_scan(&c.cwd, kind)?;
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let shown: Vec<String> = found
+        .iter()
+        .take(SCAN_SHOWN)
+        .map(|h| format!("{}:{} ({})", h.file, h.line, h.what))
+        .collect();
+    let more = found.len().saturating_sub(SCAN_SHOWN);
+    let tail = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    Ok(Some(hit(
+        Rule::SecretScan,
+        &[format!("git {}: {}{tail}", kind.as_str(), shown.join(", "))],
+    )))
+}
+
+/// How many hits a `secret-scan` refusal lists.
+const SCAN_SHOWN: usize = 8;
 
 /// `git config` reads that never write: the old-style read flags and the `get`/`list` subcommands.
 const CONFIG_READS: &[&str] = &[
