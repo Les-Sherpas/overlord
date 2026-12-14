@@ -39,7 +39,7 @@ use crate::store::workspaces::assert_workspace;
 use crate::vigie::client::{Request, Timeout};
 use crate::vigie::config;
 use crate::vigie::forward;
-use crate::vigie::merge::{health, health_row, in_workspace_row, merge, owned};
+use crate::vigie::merge::{health, health_row, in_workspace_row, merge};
 
 /// How long one catalog read answers `GET /models`, in seconds.
 const MODELS_TTL: f64 = 60.0;
@@ -115,6 +115,22 @@ fn main_gate(call: &Call, key: &str, id: &str) -> Result<(), Error> {
         )));
     }
     Ok(())
+}
+
+/// Whether the setting `id` of the workspace `key` is Vigie's: Vigie is on and the id is not one of Overlord's own
+/// ([`overlord_writes`]). Vigie's rows are whatever its `GET /v1/settings` lists, so a setting Vigie adds is written to
+/// Vigie with no list to keep here; an id neither knows is refused by Vigie (404). While Vigie is off every id is
+/// Overlord's, and one it does not know is refused in `config set`'s words.
+async fn vigie_owns(call: &Call, key: &str, id: &str) -> Result<bool, Error> {
+    let deps = Arc::clone(&call.deps);
+    let (key, id) = (key.to_owned(), id.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let db = deps.db();
+        assert_workspace(&db, &key)?;
+        Ok(config::enabled(&deps.env)? && !overlord_writes(&db, &deps.env, &key, &id)?)
+    })
+    .await
+    .map_err(Error::internal)?
 }
 
 /// Who writes: a session as the user's panel did, its row's own verb run for it; the bearer as `api`.
@@ -390,8 +406,7 @@ async fn setting_set(
         // Only the upgrade job installs a release and restarts overlord; a host that installs them itself never arms one.
         upgrade_source(&call.deps).ensure_launchd("Upgrade automatically")?;
     }
-    if owned(&id) {
-        assert_workspace(&call.deps.db(), &project)?;
+    if vigie_owns(&call, &project, &id).await? {
         let path = format!("/settings/{}", encode_uri_component(&id));
         let request = Request {
             body: Some(json!({ "value": value }).to_string()),
@@ -488,8 +503,7 @@ async fn setting_unset(
     Path(SettingId { id }): Path<SettingId>,
 ) -> Result<Reply, ApiError> {
     main_gate(&call, &project, &id)?;
-    if owned(&id) {
-        assert_workspace(&call.deps.db(), &project)?;
+    if vigie_owns(&call, &project, &id).await? {
         let path = format!("/settings/{}", encode_uri_component(&id));
         let request = Request::new("DELETE", &path, Timeout::Mutation);
         let forwarded = forward::send_as(&call, request, false).await?;

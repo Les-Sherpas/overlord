@@ -383,10 +383,9 @@ async fn while_vigie_is_off_the_page_is_overlord_s_alone_and_a_write_to_vigie_s_
             )
             .await;
         assert_eq!(put.status, StatusCode::CONFLICT, "{id}: {}", put.text);
-        assert!(
-            put.error().starts_with("to-dos are off"),
-            "{id}: {}",
-            put.text
+        assert_eq!(
+            put.error(),
+            format!("no setting '{id}': overlord config get lists them")
         );
     }
     let unset = w
@@ -698,15 +697,36 @@ async fn the_gates_of_a_write_run_before_it_goes_to_vigie() {
 #[tokio::test]
 async fn a_setting_overlord_owns_is_written_by_overlord_and_vigie_hears_nothing() {
     let w = world().await;
-    for id in ["mimic.url", "prompt.footprint-rank", "titles.model"] {
-        assert!(!crate::vigie::merge::owned(id), "{id}");
+    for (id, value) in [
+        ("prompt.footprint-rank", "Work well."),
+        ("mimic.url", "http://127.0.0.1:8317"),
+        ("navigator.model", "mimic/titles"),
+    ] {
+        let put = w
+            .write(Method::PUT, id, &w.session, Some(&json!({"value": value})))
+            .await;
+        assert_eq!(put.status, StatusCode::OK, "{id}: {}", put.text);
+        assert_eq!(put.json()["value"], value, "{id}");
     }
+    assert!(w.fake.requests().is_empty(), "{:#?}", w.fake.requests());
+}
+
+#[tokio::test]
+async fn a_setting_only_vigie_lists_is_written_to_vigie_and_read_back_from_it() {
+    // `scout.user-name` came with Vigie 0.3.0: Overlord has no row of that id, so it is Vigie's, written and read there.
+    let w = world().await;
+    let id = "scout.user-name";
+    w.fake.push(
+        "PUT",
+        "/v1/settings/scout.user-name",
+        Answer::json(200, &vigie_row(id, "Loup,Louloup")),
+    );
     let put = w
         .write(
             Method::PUT,
-            "prompt.footprint-rank",
+            id,
             &w.session,
-            Some(&json!({"value": "Work well."})),
+            Some(&json!({"value": "Loup,Louloup"})),
         )
         .await;
     assert_eq!(put.status, StatusCode::OK, "{}", put.text);
