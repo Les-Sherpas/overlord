@@ -481,7 +481,7 @@ mod tests {
     const COOLDOWN: f64 = 900.0;
     const GRANT_LAPSE: f64 = 1800.0;
     const VALUE: &str = "tok-0123456789-abcdef-LEAK";
-    const NAME: &str = OVERLORD_SECRETS.woodpecker_token.name;
+    const NAME: &str = OVERLORD_SECRETS.slack_user_token.name;
     const OTHER: &str = OVERLORD_SECRETS.ntfy_token.name;
 
     fn asker(now: f64) -> Asker<'static> {
@@ -527,7 +527,7 @@ mod tests {
         );
         assert!(
             e.message()
-                .contains("overlord secret authorize --scope perso WOODPECKER_TOKEN")
+                .contains(format!("overlord secret authorize --scope perso {NAME}").as_str())
         );
         assert_eq!(stored(&keys, &db, NAME), None);
         let log = audit(&db).unwrap();

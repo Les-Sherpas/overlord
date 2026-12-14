@@ -30,7 +30,6 @@ coverage-rust-report:
     mkdir -p target/llvm-cov target/coverage
     # -v logs the llvm-cov command, whose -object arguments are the objects this report reads: CI checks each was built by this run.
     cargo llvm-cov report -v --lcov --output-path target/llvm-cov/lcov.info --ignore-filename-regex '{{cov_ignore}}' 2> target/llvm-cov/report.log || { cat target/llvm-cov/report.log >&2; exit 1; }
-    [ -z "${CI_RUN_ROOT:-}" ] || bash .woodpecker/scripts/linux-target-rust.sh check-stale target/llvm-cov/report.log
     cargo llvm-cov report --json --output-path target/llvm-cov/export.json --ignore-filename-regex '{{cov_ignore}}'
     cargo llvm-cov report --html --ignore-filename-regex '{{cov_ignore}}'
     bun scripts/coverage-table.ts rust target/llvm-cov/lcov.info target/llvm-cov/export.json {{cov_floor}} --save target/coverage/rust.json
@@ -66,7 +65,7 @@ plugin-sdk-gen:
 check: check-light
     cargo clippy --locked --workspace --all-targets -- -D warnings
 
-# CI lints the workspace inside its test build instead (RUSTC_WORKSPACE_WRAPPER=clippy-driver, .woodpecker/linux-rust.yaml),
+# CI lints the workspace inside its test build instead (RUSTC_WORKSPACE_WRAPPER=clippy-driver, .github/workflows/pr.yml),
 # so the big crate compiles once: it runs this, not `check`.
 [doc("check without the workspace clippy: clippy on overlord-core and overlord-db alone, cargo fmt --check, overlord-db's test-only `unsynced` kept out of the shipped binary's graph, then biome over scripts/ and extension/, tsc over scripts/ and extension/")]
 check-light:
@@ -79,7 +78,7 @@ check-light:
     tree="$(cargo tree --locked -p overlord -e normal,features -i overlord-db)" && ! printf '%s' "$tree" | grep unsynced
     bun run check
 
-[doc("The leak gate CI runs on a pull request (.woodpecker/linux-leaks.yaml), against the merge base of HEAD and BASE: gitleaks over the commits when it is on PATH, then scripts/synthetic-data.ts over the changed files")]
+[doc("The leak gate CI runs on a pull request (.github/workflows/pr.yml), against the merge base of HEAD and BASE: gitleaks over the commits when it is on PATH, then scripts/synthetic-data.ts over the changed files")]
 leaks base="origin/main":
     #!/usr/bin/env bash
     set -euo pipefail

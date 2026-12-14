@@ -1,0 +1,202 @@
+// `bun test scripts/`: the trust boundary of .github/workflows/ (gha-trust.ts), on made-up workflows and on the
+// repository's own.
+import { describe, expect, test as it } from "bun:test";
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { trustViolations } from "./gha-trust.ts";
+
+const SHA = "08c6903cd8c0fde910a37f88322edcfb5dd907a8";
+const SECRET = { GH_APP_PEM: "${{ secrets.gh_app_pem }}" };
+
+const ECHO_LINE = /^echo .*\n/mu;
+
+function check(workflows: Record<string, unknown>): string[] {
+  return trustViolations(new Map(Object.entries(workflows)));
+}
+
+function mintStep(run: string): unknown {
+  return { name: "mint", run };
+}
+
+describe("trustViolations", () => {
+  it("refuses a secret in a job a pull request can run, unless the job's if names the event", () => {
+    expect(
+      check({
+        "gate.yaml": {
+          jobs: { rust: { "runs-on": "ubuntu-24.04", env: SECRET, steps: [] } },
+          on: { pull_request: {}, push: { branches: ["main"] } },
+        },
+        "gated.yaml": {
+          jobs: { release: { if: "github.event_name == 'push'", env: SECRET, steps: [] } },
+          on: { pull_request: {}, push: { branches: ["main"] } },
+        },
+        "push-only.yaml": {
+          jobs: { release: { env: SECRET, steps: [] } },
+          on: { push: { branches: ["main"] } },
+        },
+      }),
+    ).toEqual([
+      expect.stringContaining('gate.yaml: job "rust" can run on pull_request and holds a secret'),
+    ]);
+  });
+
+  it("refuses a GitHub App token where a pull request can run, named by the minter or the token files", () => {
+    expect(
+      check({
+        "gate.yaml": {
+          jobs: {
+            mint: {
+              "runs-on": "ubuntu-24.04",
+              steps: [
+                mintStep(`cp scripts/gh-app-token.ts "$t/"
+echo "sha  $t/gh-app-token.ts" | sha256sum -c -
+env -i bun gh-app-token.ts --repo o/r --out .ci-tokens/release-read`),
+              ],
+            },
+          },
+          on: { pull_request: {} },
+        },
+      }),
+    ).toEqual([
+      expect.stringContaining(
+        'gate.yaml: job "mint" can run on pull_request and holds a GitHub App token',
+      ),
+    ]);
+  });
+
+  it("refuses a token spent where a pull request can run, named by the spender or the token files", () => {
+    expect(
+      check({
+        "gate.yaml": {
+          jobs: {
+            spend: {
+              "runs-on": "ubuntu-24.04",
+              steps: [mintStep('GH_TOKEN="$(cat .ci-tokens/release-read)" gh release view v1')],
+            },
+          },
+          on: { pull_request: {} },
+        },
+      }),
+    ).toEqual([
+      expect.stringContaining(
+        'gate.yaml: job "spend" can run on pull_request and holds a GitHub App token',
+      ),
+    ]);
+  });
+
+  it("refuses a cache restore in the release workflow, whose bytes ship", () => {
+    expect(
+      check({
+        "release.yml": {
+          on: { push: { branches: ["main"] }, workflow_dispatch: {} },
+          jobs: {
+            build: {
+              "runs-on": "macos-15",
+              steps: [
+                { uses: "actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8" },
+                {
+                  uses: "actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809",
+                  with: { path: "~/cache", key: "macos-rust" },
+                },
+              ],
+            },
+          },
+        },
+        "gate.yml": {
+          on: { push: { branches: ["main"] } },
+          jobs: {
+            build: {
+              "runs-on": "ubuntu-24.04",
+              steps: [
+                {
+                  uses: "actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809",
+                  with: { path: "~/.ci-cache", key: "rust" },
+                },
+              ],
+            },
+          },
+        },
+      }),
+    ).toEqual([
+      expect.stringContaining(
+        'release.yml: job "build" restores a cache (actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809)',
+      ),
+    ]);
+  });
+
+  it("refuses a third-party action that is not pinned to a full commit SHA", () => {
+    expect(
+      check({
+        "gate.yaml": {
+          jobs: {
+            rust: {
+              steps: [
+                { uses: `actions/checkout@${SHA}` },
+                { uses: "actions/checkout@v5", name: "loose" },
+                { uses: "./.github/actions/local", name: "local" },
+              ],
+            },
+          },
+        },
+      }),
+    ).toEqual([
+      expect.stringContaining('gate.yaml: job "rust", step "loose" uses actions/checkout@v5'),
+    ]);
+  });
+
+  it("refuses an unpinned container or service image", () => {
+    expect(
+      check({
+        "gate.yaml": {
+          jobs: {
+            rust: {
+              container: { image: "rust:1-bookworm" },
+              services: { postgres: { image: `postgres:17@sha256:${"a".repeat(64)}` } },
+              steps: [],
+            },
+            web: { services: { redis: { image: "redis:8" } }, steps: [] },
+          },
+        },
+      }),
+    ).toEqual([
+      expect.stringContaining('gate.yaml: job "rust" runs the image rust:1-bookworm'),
+      expect.stringContaining('gate.yaml: job "web" runs the image redis:8'),
+    ]);
+  });
+
+  it("holds a token-minting step to the checked copy: a sha256 check and env -i", () => {
+    const good = `t=$(mktemp -d)
+cp scripts/gh-app-token.ts "$t/"
+echo "sha  $t/gh-app-token.ts" | sha256sum -c -
+env -i HOME="$t" bun gh-app-token.ts --out .ci-tokens/release-read`;
+    const noCheck = good.replace(ECHO_LINE, "");
+    const noEnvI = good.replace("env -i HOME=", "env HOME=");
+    expect(
+      check({
+        "good.yaml": { jobs: { mint: { steps: [mintStep(good)] } } },
+        "no-check.yaml": { jobs: { mint: { steps: [mintStep(noCheck)] } } },
+        "no-env-i.yaml": { jobs: { mint: { steps: [mintStep(noEnvI)] } } },
+      }),
+    ).toEqual([
+      expect.stringContaining(
+        'no-check.yaml: job "mint", step "mint" mints or spends a GitHub App token without checking',
+      ),
+      expect.stringContaining(
+        'no-env-i.yaml: job "mint", step "mint" mints or spends a GitHub App token outside',
+      ),
+    ]);
+  });
+});
+
+describe("the repository's workflows", () => {
+  it("keep pull requests away from secrets and tokens, and pin every action and image", async () => {
+    const folder = join(import.meta.dir, "..", ".github", "workflows");
+    const files = (await readdir(folder)).filter((name) => name.endsWith(".yml"));
+    const workflows = new Map<string, unknown>();
+    for (const file of files) {
+      workflows.set(file, Bun.YAML.parse(await readFile(join(folder, file), "utf8")));
+    }
+    expect(workflows.size).toBeGreaterThan(0);
+    expect(trustViolations(workflows)).toEqual([]);
+  });
+});

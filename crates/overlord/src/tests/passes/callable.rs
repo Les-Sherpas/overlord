@@ -33,8 +33,8 @@ fn open_with_checks(fx: &Fx, head: &str, linux: &str) {
                 "headRefName": "fix",
                 "baseRefName": "main",
                 "statusCheckRollup": [
-                    {"context": "ci/woodpecker/pr/linux-rust", "state": linux},
-                    {"context": "ci/woodpecker/pr/macos-rust", "state": "FAILURE"},
+                    {"name": "pr / rust", "status": "COMPLETED", "conclusion": linux},
+                    {"name": "pr / macos", "status": "COMPLETED", "conclusion": "FAILURE"},
                 ],
             })
             .to_string(),
@@ -143,8 +143,8 @@ async fn an_unreviewed_or_red_slot_tells_nothing() {
     assert_eq!(told_orch(&fx), Vec::<String>::new());
     assert_eq!(
         ci_red_of(&fx),
-        [format!("{MERGE_REPO}#5 head {HEAD_A}: linux-rust")],
-        "macos-rust is among merge.ignored-checks by default"
+        [format!("{MERGE_REPO}#5 head {HEAD_A}: rust")],
+        "macos is among merge.ignored-checks by default"
     );
 }
 
@@ -165,7 +165,7 @@ async fn the_macos_check_gates_once_the_user_empties_the_ignored_checks() {
     );
     assert_eq!(
         ci_red_of(&fx),
-        [format!("{MERGE_REPO}#5 head {HEAD_A}: macos-rust")]
+        [format!("{MERGE_REPO}#5 head {HEAD_A}: macos")]
     );
 }
 

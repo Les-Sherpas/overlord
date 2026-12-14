@@ -28,7 +28,10 @@ fn green_approved(fx: &Fx, head: &str, file: &str) {
         Ran::ok(
             json!({
                 "state": "OPEN", "title": "fix: x", "headRefOid": head, "headRefName": "fix", "baseRefName": "main",
-                "statusCheckRollup": [{"context": "ci/woodpecker/pr/linux-rust", "state": "SUCCESS"}],
+                "statusCheckRollup": [{
+                    "name": "pr / rust", "status": "COMPLETED", "conclusion": "SUCCESS",
+                    "detailsUrl": "https://ci.example/repos/1/pipeline/9",
+                }],
             })
             .to_string(),
         ),

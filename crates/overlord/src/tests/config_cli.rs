@@ -417,7 +417,7 @@ fn the_main_session_sets_an_own_secret_only_with_the_users_authorization_and_nev
 fn a_second_secret_change_within_fifteen_minutes_is_refused_with_the_time_left() {
     let s = Suite::new();
     authorize(&s, "NTFY_TOKEN", Action::Set);
-    authorize(&s, "WOODPECKER_TOKEN", Action::Set);
+    authorize(&s, "SCOUT_SLACK_USER_TOKEN", Action::Set);
     let first = s.run(
         MAIN,
         "set",
@@ -427,7 +427,12 @@ fn a_second_secret_change_within_fifteen_minutes_is_refused_with_the_time_left()
     let second = s.run(
         MAIN,
         "set",
-        &["--id", "secret.perso.WOODPECKER_TOKEN", "--value", LEAK],
+        &[
+            "--id",
+            "secret.perso.SCOUT_SLACK_USER_TOKEN",
+            "--value",
+            LEAK,
+        ],
     );
     assert_eq!(second.code, 1, "{} {}", second.out, second.err);
     assert!(
@@ -436,7 +441,7 @@ fn a_second_secret_change_within_fifteen_minutes_is_refused_with_the_time_left()
         second.error()
     );
     assert!(!format!("{}{}", second.out, second.err).contains(LEAK));
-    assert!(!stored(&s, "WOODPECKER_TOKEN"));
+    assert!(!stored(&s, "SCOUT_SLACK_USER_TOKEN"));
     let cleared = s.run(MAIN, "unset", &["--id", "secret.perso.NTFY_TOKEN"]);
     assert!(
         cleared.error().contains("has not authorized"),

@@ -17,23 +17,21 @@
 # Debs are immutable: a deb's name carries its package, version and architecture, so a publish never replaces one, and a
 # deb of that name already in the pool with other content fails the run (a packaging change needs a new version). Only
 # /dists is invalidated: no pool object changes under a cached index, and the pruned debs are removed only after it.
-#   tag event  the pushed vX.Y.Z tag; publishes.
-#   manual     the TAG variable; publishes unless DRY_RUN is set (1): the pool is read and the indexes built and printed,
-#              nothing is uploaded.
-# The workflow's mint step left three files (ci-token.sh), each taken and deleted before the publish starts:
-# release-read, a token reading this repository, which downloads the release's deb; apt-aws, the publishing role's
-# 1 h STS credentials as `export` lines; apt-signing-key, the armored private key of the signing key, fingerprint below.
-# APT_DISTRIBUTION_ID (apt_cloudfront_distribution_id) is the CloudFront distribution in front of the bucket; held at the
-# placeholder UNSET it stops a publish before it uploads. A dry run still reads the pool, so it needs the AWS credentials.
+#   tag event  the vX.Y.Z tag the workflow checked out; publishes unless DRY_RUN is set (1): the pool is read and the
+#              indexes built and printed, nothing is uploaded.
+# The workflow's mint step left a token reading this repository (ci-token.sh): it downloads the release's deb.
+# APT_SIGNING_KEY (apt_signing_key) is the armored private key of the
+# signing key, fingerprint below. APT_AWS_ACCESS_KEY_ID and APT_AWS_SECRET_ACCESS_KEY (apt_aws_access_key_id,
+# apt_aws_secret_access_key) are the publishing IAM user; APT_DISTRIBUTION_ID (apt_cloudfront_distribution_id) is the
+# CloudFront distribution in front of the bucket. A secret held at the placeholder UNSET stops a publish before it
+# uploads. A dry run still reads the pool, so it needs the AWS keys.
 set -euo pipefail
 
 publish=1
 case ${CI_PIPELINE_EVENT:?} in
-  tag) tag=${CI_COMMIT_TAG:?} ;;
-  manual)
-    tag=${TAG:-}
+  tag)
+    tag=${CI_COMMIT_TAG:?}
     case ${DRY_RUN:-} in '' | 0 | false) ;; *) publish=0 ;; esac
-    [ -n "$tag" ] || { echo "FATAL: a manual run needs TAG=vX.Y.Z" >&2; exit 1; }
     ;;
   *) echo "FATAL: $CI_PIPELINE_EVENT is no event this ships on" >&2; exit 1 ;;
 esac
@@ -45,31 +43,29 @@ package=overlord
 arches="amd64"
 signing_fpr=A6D2F762384B4A56BE2A6CD5AE031DE1B9198EFD
 repo=$CI_REPO
+: "${APT_SIGNING_KEY:?the apt_signing_key secret is empty}"
+: "${APT_AWS_ACCESS_KEY_ID:?the apt_aws_access_key_id secret is empty}"
+: "${APT_AWS_SECRET_ACCESS_KEY:?the apt_aws_secret_access_key secret is empty}"
 : "${APT_DISTRIBUTION_ID:?the apt_cloudfront_distribution_id secret is empty}"
 : "${APT_BUCKET:?APT_BUCKET is empty}"
-if [ "$publish" = 1 ] && [ "$APT_DISTRIBUTION_ID" = UNSET ]; then
-  echo "FATAL: the APT_DISTRIBUTION_ID secret is the placeholder UNSET: nothing was published" >&2
-  exit 1
+if [ "$publish" = 1 ]; then
+  for secret in APT_SIGNING_KEY APT_AWS_ACCESS_KEY_ID APT_AWS_SECRET_ACCESS_KEY APT_DISTRIBUTION_ID; do
+    [ "${!secret}" != UNSET ] || { echo "FATAL: the ${secret} secret is the placeholder UNSET: nothing was published" >&2; exit 1; }
+  done
 fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-. .woodpecker/scripts/ci-token.sh
-# A failed ci_token stops here: an assignment carries its command substitution's status, `eval "$(...)"` would not.
-aws_env=$(ci_token apt-aws)
-eval "$aws_env"
-unset aws_env
-: "${AWS_SESSION_TOKEN:?apt-aws holds no session token}"
-export AWS_DEFAULT_REGION=eu-west-3
-APT_SIGNING_KEY=$(ci_token apt-signing-key)
+export AWS_ACCESS_KEY_ID=$APT_AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY=$APT_AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION=eu-west-3
+
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-token.sh"
 GH_TOKEN=$(ci_token release-read)
 export GH_TOKEN
-. .woodpecker/scripts/linux-gh.sh
 mkdir -p "$work/debs"
 gh release download "$tag" --repo "$repo" --dir "$work/debs" --pattern "${package}_${version}_*.deb"
 for arch in $arches; do
   deb="$work/debs/${package}_${version}_${arch}.deb"
-  [ -s "$deb" ] || { echo "FATAL: release $tag lacks ${package}_${version}_${arch}.deb: .woodpecker/linux-release-deb.yaml did not attach it; re-run it (manual, TAG=$tag)" >&2; exit 1; }
+  [ -s "$deb" ] || { echo "FATAL: release $tag lacks ${package}_${version}_${arch}.deb: .github/workflows/release.yml did not attach it; re-run it (manual, TAG=$tag)" >&2; exit 1; }
   [ "$(dpkg-deb -f "$deb" Package)" = "$package" ] || { echo "FATAL: $deb is not $package" >&2; exit 1; }
   [ "$(dpkg-deb -f "$deb" Version)" = "$version" ] || { echo "FATAL: $deb is not version $version" >&2; exit 1; }
   [ "$(dpkg-deb -f "$deb" Architecture)" = "$arch" ] || { echo "FATAL: $deb is not $arch" >&2; exit 1; }

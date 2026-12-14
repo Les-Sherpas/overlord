@@ -18428,7 +18428,7 @@
               "string",
               "null"
             ],
-            "description": "Its failed step, `linux-rust/test`, once overlordd read it from Woodpecker."
+            "description": "Its failed step, `main / rust/test`, once overlordd read it from GitHub Actions."
           },
           "log": {
             "type": [

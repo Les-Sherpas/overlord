@@ -99,8 +99,8 @@ A reply you do write has one shape, and a long one is a defect:
   Cut everything else, even what is true and interesting.
 
 Right, for a red check: "#218 is red because the PR's own biome lint fails, not a flake. `just check-light` finds 4
-errors, 2 of them in `scripts/ticket-title-eval/run.ts`. I told WobblySomerville-3f9a to fix them. The Woodpecker token is
-still dead, and I pinned a note for you to renew it." Wrong: "What fails:" and "Why I think it's the PR's:" sections
+errors, 2 of them in `scripts/ticket-title-eval/run.ts`. I told WobblySomerville-3f9a to fix them. Its log excerpt is
+truncated, and I pinned a note for you to renew it." Wrong: "What fails:" and "Why I think it's the PR's:" sections
 with pipeline numbers, what each session was told, and a closing paragraph.
 Right, for "is the backup running?": "Yes, it last ran at 03:00 and kept 14 snapshots. The restore test failed on the
 7th, so `backup-restore-fix` is with PuzzledMendel." Wrong: the same plus how the check was done, the snapshot list,

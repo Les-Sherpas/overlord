@@ -6,15 +6,17 @@ use super::*;
 use crate::merge::slots::count_events;
 
 impl Suite {
-    /// What `gh pr view` shows of `REPO#pr`'s Woodpecker checks from now on, `(workflow, state)` each.
+    /// What `gh pr view` shows of `REPO#pr`'s checks from now on, `(name, state)` each; a `PENDING` state is a
+    /// running check. Every `detailsUrl` links off Actions, so no log is read.
     fn checks(&self, pr: i64, checks: &[(&str, &str)]) {
         let rollup: Vec<Value> = checks
             .iter()
-            .map(|(workflow, state)| {
+            .map(|(name, state)| {
                 json!({
-                    "context": format!("ci/woodpecker/pr/{workflow}"),
-                    "state": state,
-                    "targetUrl": format!("https://ci.example/repos/1/pipeline/7/{workflow}"),
+                    "name": name,
+                    "status": if *state == "PENDING" { "IN_PROGRESS" } else { "COMPLETED" },
+                    "conclusion": (*state != "PENDING").then(|| *state),
+                    "detailsUrl": "https://ci.example/repos/1/pipeline/7",
                 })
             })
             .collect();
@@ -41,9 +43,9 @@ fn ready_is_refused_while_a_check_is_red_and_names_each_failed_check_with_its_li
     s.checks(
         10,
         &[
-            ("linux-rust", "FAILURE"),
-            ("linux-web", "ERROR"),
-            ("macos-rust", "SUCCESS"),
+            ("pr / rust", "FAILURE"),
+            ("pr / web", "ERROR"),
+            ("pr / macos", "SUCCESS"),
         ],
     );
 
@@ -55,12 +57,12 @@ fn ready_is_refused_while_a_check_is_red_and_names_each_failed_check_with_its_li
         "{error}"
     );
     assert!(
-        error.contains("linux-rust (https://ci.example/repos/1/pipeline/7/linux-rust)")
-            && error.contains("linux-web (https://ci.example/repos/1/pipeline/7/linux-web)"),
+        error.contains("rust (https://ci.example/repos/1/pipeline/7)")
+            && error.contains("web (https://ci.example/repos/1/pipeline/7)"),
         "{error}"
     );
     assert!(
-        !error.contains("macos-rust"),
+        !error.contains("macos"),
         "a green check is not named: {error}"
     );
     assert!(
@@ -73,9 +75,9 @@ fn ready_is_refused_while_a_check_is_red_and_names_each_failed_check_with_its_li
     s.checks(
         10,
         &[
-            ("linux-rust", "SUCCESS"),
-            ("linux-web", "SUCCESS"),
-            ("macos-rust", "SUCCESS"),
+            ("pr / rust", "SUCCESS"),
+            ("pr / web", "SUCCESS"),
+            ("pr / macos", "SUCCESS"),
         ],
     );
     let ready = s.update(slot, &["--ready"]);
@@ -87,13 +89,13 @@ fn ready_is_refused_while_a_check_is_red_and_names_each_failed_check_with_its_li
 fn ready_is_refused_while_a_check_still_runs() {
     let s = Suite::new();
     let slot = s.preparing();
-    s.checks(10, &[("linux-rust", "PENDING"), ("linux-web", "SUCCESS")]);
+    s.checks(10, &[("pr / rust", "PENDING"), ("pr / web", "SUCCESS")]);
     let refused = s.update(slot, &["--ready"]);
     assert_eq!(refused.code, 1, "{}", refused.out);
     assert!(
         refused
             .error()
-            .contains("CI is still running on 1111111: linux-rust ("),
+            .contains("CI is still running on 1111111: rust ("),
         "{}",
         refused.error()
     );
@@ -104,7 +106,7 @@ fn ready_is_refused_while_a_check_still_runs() {
 fn the_ignored_macos_workflows_neither_refuse_ready_nor_need_an_override() {
     let s = Suite::new();
     let slot = s.preparing();
-    s.checks(10, &[("linux-rust", "SUCCESS"), ("macos-rust", "PENDING")]);
+    s.checks(10, &[("pr / rust", "SUCCESS"), ("pr / macos", "PENDING")]);
     let ready = s.update(slot, &["--ready"]);
     assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
 }
@@ -122,7 +124,7 @@ fn a_ci_override_marks_the_slot_ready_logs_its_reason_and_tells_the_main_session
  {
     let s = Suite::new();
     let slot = s.preparing();
-    s.checks(10, &[("linux-rust", "FAILURE")]);
+    s.checks(10, &[("pr / rust", "FAILURE")]);
 
     let ready = s.update(
         slot,
@@ -143,7 +145,7 @@ fn a_ci_override_marks_the_slot_ready_logs_its_reason_and_tells_the_main_session
             .collect();
         assert_eq!(told.len(), 1, "{who}: {told:?}");
         assert!(
-            told[0].contains("the oasdiff job is poisoned") && told[0].contains("linux-rust"),
+            told[0].contains("the oasdiff job is poisoned") && told[0].contains("rust"),
             "{who}: {}",
             told[0]
         );
@@ -154,7 +156,7 @@ fn a_ci_override_marks_the_slot_ready_logs_its_reason_and_tells_the_main_session
 fn a_ci_override_over_a_red_check_marks_that_head_as_overridden() {
     let s = Suite::new();
     let slot = s.preparing();
-    s.checks(10, &[("linux-rust", "FAILURE")]);
+    s.checks(10, &[("pr / rust", "FAILURE")]);
     let ready = s.update(
         slot,
         &[
@@ -167,7 +169,7 @@ fn a_ci_override_over_a_red_check_marks_that_head_as_overridden() {
     let ci = crate::merge::ci::slot_ci(&s.db(), KEY, slot)
         .unwrap()
         .unwrap();
-    assert_eq!(ci.covered_on(SHA), ["linux-rust"]);
+    assert_eq!(ci.covered_on(SHA), ["rust"]);
     assert!(ci.covered_on(HEAD2).is_empty(), "a new head is gated again");
 }
 
@@ -175,7 +177,7 @@ fn a_ci_override_over_a_red_check_marks_that_head_as_overridden() {
 fn a_ci_override_is_refused_while_a_check_still_runs_even_beside_a_red_one() {
     let s = Suite::new();
     let slot = s.preparing();
-    s.checks(10, &[("linux-rust", "FAILURE"), ("linux-web", "PENDING")]);
+    s.checks(10, &[("pr / rust", "FAILURE"), ("pr / web", "PENDING")]);
     let refused = s.update(
         slot,
         &["--ready", "--ci-override", "the oasdiff job is poisoned"],
@@ -184,7 +186,7 @@ fn a_ci_override_is_refused_while_a_check_still_runs_even_beside_a_red_one() {
     assert!(
         refused
             .error()
-            .contains("CI is still running on 1111111: linux-web (")
+            .contains("CI is still running on 1111111: web (")
             && refused
                 .error()
                 .contains("`ci_override` covers only checks that already failed"),
@@ -195,7 +197,7 @@ fn a_ci_override_is_refused_while_a_check_still_runs_even_beside_a_red_one() {
     assert_eq!(count_events(&s.db(), KEY, slot, "ci-override").unwrap(), 0);
 
     // Every check finished: the override covers the red one.
-    s.checks(10, &[("linux-rust", "FAILURE"), ("linux-web", "SUCCESS")]);
+    s.checks(10, &[("pr / rust", "FAILURE"), ("pr / web", "SUCCESS")]);
     let ready = s.update(
         slot,
         &["--ready", "--ci-override", "the oasdiff job is poisoned"],
@@ -207,7 +209,7 @@ fn a_ci_override_is_refused_while_a_check_still_runs_even_beside_a_red_one() {
 fn a_ci_override_on_a_green_head_is_not_logged_and_without_ready_it_is_refused() {
     let s = Suite::new();
     let slot = s.preparing();
-    s.checks(10, &[("linux-rust", "SUCCESS")]);
+    s.checks(10, &[("pr / rust", "SUCCESS")]);
     let ready = s.update(slot, &["--ready", "--ci-override", "just in case"]);
     assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
     assert_eq!(count_events(&s.db(), KEY, slot, "ci-override").unwrap(), 0);

@@ -200,7 +200,7 @@ pub fn ci_gating(rollup: &[RollupItem], ignored: &[String]) -> Ci {
     ci_of(&gating)
 }
 
-/// The names of `checks`, `linux-rust, linux-web`.
+/// The names of `checks`, `rust, web`.
 pub fn names(checks: &[CiCheck]) -> String {
     checks
         .iter()
@@ -209,7 +209,7 @@ pub fn names(checks: &[CiCheck]) -> String {
         .join(", ")
 }
 
-/// The checks with their pages, `linux-rust (https://…), linux-web (https://…)`.
+/// The checks with their pages, `rust (https://…), web (https://…)`.
 pub fn described(checks: &[CiCheck]) -> String {
     checks
         .iter()
@@ -258,12 +258,13 @@ pub fn ready_refusal(slot: &Slot, head: &str, ci: &Ci) -> Option<String> {
     ))
 }
 
-/// A rollup whose `red` Woodpecker workflows failed and whose `pending` ones still run, for tests.
+/// A rollup whose `red` checks failed and whose `pending` ones still run, for tests.
 #[cfg(test)]
 pub(crate) fn rollup_of(red: &[&str], pending: &[&str]) -> Vec<RollupItem> {
     let item = |name: &str, state: &str| RollupItem {
-        context: Some(format!("ci/woodpecker/pr/{name}")),
-        state: Some(state.to_owned()),
+        name: Some(name.to_owned()),
+        status: Some("COMPLETED".to_owned()),
+        conclusion: Some(state.to_owned()),
         ..RollupItem::default()
     };
     red.iter()

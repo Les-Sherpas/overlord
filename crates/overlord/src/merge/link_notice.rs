@@ -95,11 +95,11 @@ pub enum LinkEvent {
         pr: i64,
         /// The full sha the check ran on.
         head: String,
-        /// The check's name (a Woodpecker status's workflow, `linux-rust`).
+        /// The check's name as GitHub shows it (`main / rust`).
         check: String,
         /// The check's page; empty when it has none.
         url: String,
-        /// Its failed step, when Woodpecker could be read.
+        /// Its failed step, when Actions could be read.
         failed_step: Option<StepFacts>,
         /// Which pipeline ran it; absent for the pull request's own.
         #[serde(default, skip_serializing_if = "CheckOn::is_pr")]
@@ -157,7 +157,7 @@ impl TaskLinkNotice {
         }
     }
 
-    /// The subject after `[<slug>] `: `task link: o/r#7 check red: linux-rust`, `task link: o/r#7 merged`, `task
+    /// The subject after `[<slug>] `: `task link: o/r#7 check red: rust`, `task link: o/r#7 merged`, `task
     /// link: o/r#7 closed`, `task link: every pull request merged`.
     pub fn subject(&self) -> String {
         match &self.event {

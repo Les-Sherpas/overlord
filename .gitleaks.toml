@@ -1,4 +1,4 @@
-# gitleaks' default rules, run by .woodpecker/linux-leaks.yaml over each pull request's commits. The allowlist names
+# gitleaks' default rules, run by the leaks job of .github/workflows/pr.yml over each pull request's commits. The allowlist names
 # the exact fake values the tests and the sanitize reports hold, never a path: a real secret pasted beside them still fails.
 [extend]
 useDefault = true

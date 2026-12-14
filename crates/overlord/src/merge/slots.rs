@@ -2316,7 +2316,7 @@ fn standing_ci_override(db: &Db, s: &Slot) -> Result<Option<String>, Error> {
         .map(|(_, reason)| reason))
 }
 
-/// The checks of the slot's own head that failed at the slot pass's last read, `linux-rust, linux-web`.
+/// The checks of the slot's own head that failed at the slot pass's last read, `rust, web`.
 fn red_checks_text(db: &Db, s: &Slot) -> Result<Option<String>, Error> {
     let Some(ci) = super::ci::slot_ci(db, &s.workspace, s.slot_no)? else {
         return Ok(None);

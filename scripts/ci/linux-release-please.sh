@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # `linux-release-please.sh github-release|release-pr`: one command of the release-please CLI that
-# .woodpecker/release-please/ installs, on this repository's main, with the repository's config and manifest.
+# scripts/ci/release-please/ installs, on this repository's main, with the repository's config and manifest.
 # The token is the one the workflow's mint step wrote for this command (ci-token.sh): the GitHub App
 # les-sherpas-woodpecker-ci on this repository; with DRY_RUN set (a manual run) nothing is created or changed.
 #
@@ -10,17 +10,13 @@
 # fails.
 set -euo pipefail
 command=${1:?usage: linux-release-please.sh github-release|release-pr}
-. .woodpecker/scripts/ci-token.sh
-# The token stays in the mint step's 0600 file, never an argument: release-please reads --token from the file a value
-# with a slash names, and curl takes its header on stdin. ci_token checks the file; the trap deletes it.
-token_file=$CI_WORKSPACE/.ci-tokens/release-please-$command
-ci_token "release-please-$command" keep > /dev/null
-trap 'rm -f "$token_file"' EXIT
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-token.sh"
+GH_TOKEN=$(ci_token "release-please-$command")
 dry=()
 case ${DRY_RUN:-} in '' | 0 | false) ;; *) dry=(--dry-run) ;; esac
 run() {
-  .woodpecker/release-please/node_modules/.bin/release-please "$command" \
-    --token="$token_file" \
+  scripts/ci/release-please/node_modules/.bin/release-please "$command" \
+    --token="$GH_TOKEN" \
     --repo-url="$CI_REPO" \
     --target-branch=main \
     --config-file=release-please-config.json \
@@ -33,7 +29,7 @@ if [ "$command" != github-release ]; then
 fi
 
 log=$(mktemp)
-trap 'rm -f "$token_file" "$log"' EXIT
+trap 'rm -f "$log"' EXIT
 set +e
 run 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
@@ -43,8 +39,8 @@ set -e
 mapfile -t tags < <(grep -oE 'Duplicate release tag: [^[:space:]]+' "$log" | sed 's/^Duplicate release tag: //' | sort -u)
 [ "${#tags[@]}" -gt 0 ] || exit "$status"
 for tag in "${tags[@]}"; do
-  code=$({ printf 'Authorization: Bearer '; cat "$token_file"; } | curl -sS -o /dev/null -w '%{http_code}' \
-    -H @- \
+  code=$(curl -sS -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer $GH_TOKEN" \
     -H 'Accept: application/vnd.github+json' \
     "https://api.github.com/repos/$CI_REPO/releases/tags/$tag")
   if [ "$code" != 200 ]; then

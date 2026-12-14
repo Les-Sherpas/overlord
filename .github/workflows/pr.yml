@@ -1,0 +1,244 @@
+# The pull request gates. Every job's check run reads `<workflow> / <job>` (`pr / rust`): the names overlordd's
+# main-CI watch and merge gating read, and `merge.ignored-checks` matches (`pr / macos` is ignored by default: the
+# release packaging's dry run is informational).
+#
+# The `changes` job computes each gate's paths from the pull request's own diff (`base...head`), because GitHub's
+# `paths` filters cannot express "skip only when EVERY changed file matches": an empty diff runs every gate. `leaks`
+# runs whatever the diff is (AGENTS.md "Test data, screenshots and fixtures are synthetic").
+#
+# No job holds a secret: a fork pull request gets none, and none of the gates needs one. Every third-party action is
+# pinned to the commit its name comments; every binary a step downloads is checksummed (scripts/ci/linux-tools.sh).
+name: pr
+on:
+  pull_request:
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-24.04
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+      web: ${{ steps.diff.outputs.web }}
+      macos: ${{ steps.diff.outputs.macos }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          files="$(git diff --name-only "$BASE...$HEAD")"
+          rust=false web=false macos=false
+          # An empty diff runs every gate, as Woodpecker's default-deny path filters did.
+          if [ -z "$files" ]; then rust=true web=true macos=true; fi
+          while IFS= read -r f; do
+            case $f in
+              # The manifests the web layers share with the root gate both ways.
+              web/package.json | web/bun.lock | packages/*/package.json) rust=true ; web=true ;;
+              web/* | packages/*) web=true ;;
+              crates/*) rust=true ;;
+              *) rust=true ; web=true ;;
+            esac
+            case $f in
+              packaging/release/* | packaging/macos/* | packaging/pins.lock | rust-toolchain.toml | \
+                Cargo.toml | Cargo.lock | crates/overlord-app/* | .github/workflows/release.yml | scripts/ci/macos-*)
+                macos=true ;;
+            esac
+          done <<<"$files"
+          {
+            echo "rust=$rust"
+            echo "web=$web"
+            echo "macos=$macos"
+          } >>"$GITHUB_OUTPUT"
+
+  rust:
+    name: rust
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      # fetch-depth: 0: the oasdiff step diffs against the merge base of the head and the target branch.
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          fetch-depth: 0
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            ~/.ci-cache/rust
+            ~/.rustup/toolchains
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'packaging/pins.lock', 'scripts/ci/linux-tools.sh') }}
+          restore-keys: rust-${{ runner.os }}-
+      # Each gate runs even when an earlier one failed, so one run reports every failure.
+      - name: tools
+        run: bash scripts/ci/linux-tools.sh rust
+      - name: just check-light
+        if: ${{ !cancelled() }}
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          just check-light
+      # What `just check`'s workspace clippy checks: every lint of every workspace target, any warning an error at the
+      # end of the build (`build.warnings`). The Mac-only overlord-app's bin outside its tests is no test target, so it
+      # is linted on its own.
+      - name: build, linted
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_BUILD_WARNINGS: deny
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          cargo llvm-cov nextest --locked --workspace --no-report -E 'none()' --no-tests=pass
+          cargo clippy --locked -p overlord-app -- -D warnings
+      - name: just test
+        if: ${{ !cancelled() }}
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          just test
+      - name: oasdiff breaking against the merge base
+        if: ${{ !cancelled() }}
+        env:
+          CI_COMMIT_TARGET_BRANCH: ${{ github.base_ref }}
+        run: bash scripts/ci/linux-oasdiff-breaking.sh
+
+  web:
+    name: web
+    needs: changes
+    if: ${{ needs.changes.outputs.web == 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.ci-cache/web
+          key: web-${{ runner.os }}-${{ hashFiles('web/bun.lock', 'scripts/ci/linux-tools.sh') }}
+          restore-keys: web-${{ runner.os }}-
+      - run: bash scripts/ci/linux-tools.sh web
+      - name: just web-gate
+        run: |
+          . scripts/ci/linux-env-web.sh
+          mkdir -p "$VITEST_FS_MODULE_CACHE_PATH"
+          just web-gate
+
+  leaks:
+    name: leaks
+    runs-on: ubuntu-24.04
+    steps:
+      # No cache and no linux-tools: the job judges the pull request's own commits, so nothing a pull request's
+      # other jobs wrote may reach it; its two binaries are downloaded here, checksummed.
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          fetch-depth: 0
+      # The same gitleaks release the Woodpecker image carried, checksummed, runs in the step.
+      - name: gitleaks over the pull request's own commits
+        env:
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          # The base branch through env, never interpolated into the script text: a branch name is data.
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          tmp=$(mktemp -d)
+          curl -fsSLo "$tmp/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "$GITLEAKS_SHA256  $tmp/gitleaks.tgz" | sha256sum --check --strict
+          tar -xzf "$tmp/gitleaks.tgz" -C "$tmp" gitleaks
+          merge_base=$(git merge-base HEAD "origin/$BASE_REF")
+          echo "scanning $(git rev-list --count "$merge_base..HEAD") commit(s) since $merge_base"
+          "$tmp/gitleaks" git --no-banner --redact --config .gitleaks.toml --log-opts="$merge_base..HEAD" .
+          git diff --name-status --no-renames -z "$merge_base" HEAD > .base.diff
+      - name: synthetic data over the files the pull request touches
+        env:
+          BUN_SHA256: bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
+        run: |
+          tmp=$(mktemp -d)
+          curl -fsSLo "$tmp/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
+          echo "$BUN_SHA256  $tmp/bun.zip" | sha256sum --check --strict
+          unzip -q "$tmp/bun.zip" -d "$tmp"
+          "$tmp/bun-linux-x64/bun" scripts/synthetic-data.ts .base.diff
+
+  macos:
+    name: macos
+    needs: changes
+    if: ${{ needs.changes.outputs.macos == 'true' }}
+    runs-on: macos-15
+    env:
+      CI_PIPELINE_EVENT: pull_request
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/cache
+          key: macos-release-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'packaging/pins.lock') }}
+          restore-keys: macos-release-${{ runner.os }}-
+      # The dry run needs no token: it publishes nothing, and a pull request gets no secret anyway.
+      - name: read the tag
+        run: bash scripts/ci/macos-release-source.sh
+      - name: tools
+        run: |
+          . scripts/ci/macos-release-env.sh
+          bash "$SCRIPTS/macos-tools.sh" rust nextest
+      - name: build the runtime
+        run: |
+          . scripts/ci/macos-release-env.sh
+          "$TREE/packaging/release/build.sh" --tag "$TAG" dist
+      # A tree whose version.json is not the tag's would install under a wrong version.
+      - name: check the tarball
+        run: |
+          . scripts/ci/macos-release-env.sh
+          tarball="dist/overlord-$VERSION-darwin-arm64.tar.gz"
+          (cd dist && shasum -a 256 -c SHA256SUMS)
+          stamped="$(tar -xzOf "$tarball" "overlord-$VERSION/version.json")"
+          echo "$stamped"
+          [ "$(jq -r .version <<<"$stamped")" = "$VERSION" ] \
+            || { echo "FATAL: version.json says $(jq -r .version <<<"$stamped"), the tag $VERSION" >&2; exit 1; }
+          [ "$(jq -r .tag <<<"$stamped")" = "$TAG" ] || { echo "FATAL: version.json names another tag" >&2; exit 1; }
+          [ "$(jq -r .commit <<<"$stamped")" = "$(git rev-parse HEAD)" ] \
+            || { echo "FATAL: version.json names another commit" >&2; exit 1; }
+      # The checkout's build-app.sh assembles the app; its Info.plist says 1.0 at every tag, so the version is stamped
+      # here, and stamping breaks the ad hoc signature, so it is signed again.
+      - name: build Overlord.app
+        run: |
+          . scripts/ci/macos-release-env.sh
+          app="$(packaging/macos/build-app.sh dist/app)"
+          plutil -replace CFBundleShortVersionString -string "$VERSION" "$app/Contents/Info.plist"
+          plutil -replace CFBundleVersion -string "$VERSION" "$app/Contents/Info.plist"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          ditto -c -k --keepParent "$app" "dist/Overlord-$VERSION.zip"
+      # What a Mac unpacks, checked rather than what was zipped: a valid signature, the tag's version, and an
+      # installer the launcher can run.
+      - name: check the app
+        run: |
+          . scripts/ci/macos-release-env.sh
+          unpacked="$(mktemp -d)"
+          ditto -x -k "dist/Overlord-$VERSION.zip" "$unpacked"
+          app="$unpacked/Overlord.app"
+          codesign --verify --strict --verbose=2 "$app"
+          for key in CFBundleShortVersionString CFBundleVersion; do
+            stamped="$(plutil -extract "$key" raw "$app/Contents/Info.plist")"
+            [ "$stamped" = "$VERSION" ] || { echo "FATAL: the app's $key says $stamped, the tag $VERSION" >&2; exit 1; }
+          done
+          [ -x "$app/Contents/MacOS/Overlord" ] && [ -x "$app/Contents/Resources/launcher.sh" ] \
+            && [ -x "$app/Contents/Resources/install" ] && [ -x "$app/Contents/Resources/core-app" ] \
+            || { echo "FATAL: the app's executable, launcher or installer is not executable" >&2; exit 1; }
+          file -b "$app/Contents/MacOS/Overlord" | grep -q '^Mach-O 64-bit executable arm64' \
+            || { echo "FATAL: the app's main executable is not an arm64 Mach-O" >&2; exit 1; }
+      - name: checksum them
+        run: |
+          . scripts/ci/macos-release-env.sh
+          zip="Overlord-$VERSION.zip"
+          (cd dist && shasum -a 256 "$zip" >SHA256SUMS && shasum -a 256 -c SHA256SUMS --ignore-missing)
+          cat dist/SHA256SUMS

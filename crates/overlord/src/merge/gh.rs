@@ -102,8 +102,9 @@ struct PrJson {
 /// `merge.ignored-checks`: patterns of check names (a status context or a check run's name) that never gate a call,
 /// comma separated, matched as [`super::facts::glob_match`] matches paths and in any case: `*` within a `/` segment.
 pub const IGNORED_CHECKS: &str = "merge.ignored-checks";
-/// The macOS Woodpecker workflows, whose CI agent is down and so not trusted to report.
-pub const IGNORED_CHECKS_DEFAULT: &str = "ci/woodpecker/*/macos-*";
+/// The pull request's macOS release dry run: an informational build of the release packaging, never a gate. The
+/// check run's name, spaces and all: `glob_match` matches the name as GitHub shows it.
+pub const IGNORED_CHECKS_DEFAULT: &str = "pr / macos";
 
 /// The workspace's `merge.ignored-checks` patterns, lowercased; empty when the setting was emptied.
 pub fn ignored_checks(db: &Db, key: &str) -> Result<Vec<String>, Error> {
@@ -537,8 +538,10 @@ mod tests {
             "files": [{"path": "a.ts"}, {"path": "b/c.ts"}],
             "body": "Ticket: dock-tabs",
             "statusCheckRollup": [
-                {"context": "ci/woodpecker/pr/linux-rust", "state": "SUCCESS"},
-                {"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                {"name": "pr / rust", "status": "COMPLETED", "conclusion": "SUCCESS",
+                 "detailsUrl": "https://github.com/o/r/actions/runs/9"},
+                {"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS",
+                 "detailsUrl": "https://github.com/o/r/actions/runs/9"},
             ],
         });
         let exec = FakeExec::new()
@@ -560,14 +563,17 @@ mod tests {
                 marker: Some("dock-tabs".to_owned()),
                 rollup: vec![
                     RollupItem {
-                        context: Some("ci/woodpecker/pr/linux-rust".to_owned()),
-                        state: Some("SUCCESS".to_owned()),
+                        name: Some("pr / rust".to_owned()),
+                        status: Some("COMPLETED".to_owned()),
+                        conclusion: Some("SUCCESS".to_owned()),
+                        details_url: Some("https://github.com/o/r/actions/runs/9".to_owned()),
                         ..RollupItem::default()
                     },
                     RollupItem {
                         name: Some("lint".to_owned()),
                         status: Some("COMPLETED".to_owned()),
                         conclusion: Some("SUCCESS".to_owned()),
+                        details_url: Some("https://github.com/o/r/actions/runs/9".to_owned()),
                         ..RollupItem::default()
                     },
                 ],
@@ -593,47 +599,31 @@ mod tests {
             ..RollupItem::default()
         };
         let default = vec![IGNORED_CHECKS_DEFAULT.to_owned()];
-        let linux = check("ci/woodpecker/pr/linux-rust", "SUCCESS");
-        let mac_red = check("ci/woodpecker/pr/macOS-rust", "FAILURE");
-        let mac_pending = check("ci/woodpecker/push/macos-release", "PENDING");
+        let linux = check("pr / rust", "SUCCESS");
+        let mac_red = check("pr / macos", "FAILURE");
+        let mac_pending = check("pr / macos", "PENDING");
         assert_eq!(
             call_checks(&[linux.clone(), mac_red.clone(), mac_pending], &default),
             PrChecks::Pass,
-            "the default ignores every macOS Woodpecker workflow, in any case"
+            "the default ignores the macOS dry run alone, in any case"
         );
         assert_eq!(
-            call_checks(
-                &[
-                    linux.clone(),
-                    check("ci/woodpecker/pr/linux-web", "PENDING")
-                ],
-                &default
-            ),
+            call_checks(&[linux.clone(), check("pr / web", "PENDING")], &default),
             PrChecks::Pending
         );
         assert_eq!(
-            call_checks(
-                &[
-                    linux.clone(),
-                    check("ci/woodpecker/pr/linux-web", "FAILURE")
-                ],
-                &default
-            ),
+            call_checks(&[linux.clone(), check("pr / web", "FAILURE")], &default),
             PrChecks::Fail
         );
         assert_eq!(
-            call_checks(&[check("ci/woodpecker/pr/macos-rust", "FAILURE")], &default),
-            PrChecks::None
-        );
-        assert_eq!(
-            call_checks(&[check("macos-rust", "FAILURE")], &default),
+            call_checks(&[check("main / macos", "FAILURE")], &default),
             PrChecks::Fail,
             "a check outside the pattern gates, macOS in its name or not"
         );
         assert_eq!(
             call_checks(&[linux, mac_red], &[]),
             PrChecks::Fail,
-            "nothing ignored: the macOS check gates again"
+            "nothing ignored: the dry run gates again"
         );
     }
 

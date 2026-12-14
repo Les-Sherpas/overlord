@@ -6,26 +6,23 @@
 # Overlord on the "Les-Sherpas Homebrew Tap" update channel (`upgrade.channel`), which reads the cask's version and
 # downloads the tarball from the tap's release; the first launch of a new Mac still downloads the runtime from this
 # repository with gh. The zip on this repository's release is only read, never rebuilt.
-#   tag event      the pushed vX.Y.Z tag; publishes.
-#   manual         the TAG variable; publishes unless DRY_RUN is set (1). Without TAG there is nothing to ship.
+#   tag event      the vX.Y.Z tag the workflow checked out; publishes unless DRY_RUN is set (1).
 # A dry run checks the zip and prints the cask it would write, and touches nothing in the tap.
 # The workflow's mint step left two tokens (ci-token.sh): release-read reads this repository's release, tap-write writes
 # the tap. Both files are taken (and deleted) first, so a run that ships nothing leaves neither behind.
 set -euo pipefail
-. .woodpecker/scripts/ci-token.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-token.sh"
 release_token=$(ci_token release-read)
 tap_token=$(ci_token tap-write)
 
 publish=1
 case ${CI_PIPELINE_EVENT:?} in
-  tag) tag=${CI_COMMIT_TAG:?} ;;
-  manual)
-    tag=${TAG:-}
+  tag)
+    tag=${CI_COMMIT_TAG:?}
     case ${DRY_RUN:-} in '' | 0 | false) ;; *) publish=0 ;; esac
     ;;
   *) echo "FATAL: $CI_PIPELINE_EVENT is no event this ships on" >&2; exit 1 ;;
 esac
-[ -n "$tag" ] || { echo "no TAG variable: nothing to ship"; exit 0; }
 version="${tag#v}"
 [[ $tag == v* && $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FATAL: $tag is not a vX.Y.Z tag" >&2; exit 1; }
 

@@ -343,8 +343,8 @@ mod tests {
                         "headRefOid": SHA, "headRefName": "feat/t", "baseRefName": "main", "mergeCommit": null,
                         "files": { "nodes": [{ "path": "a.rs" }] },
                         "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "nodes": [
-                            { "context": "ci/woodpecker/pr/linux-rust", "state": "FAILURE", "targetUrl": "https://ci/1" },
-                            { "name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://ci/2" },
+                            { "name": "pr / rust", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://github.com/o/r/actions/runs/7" },
+                            { "name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/o/r/actions/runs/7" },
                             {}
                         ] } } } }] }
                     },
@@ -398,7 +398,7 @@ mod tests {
         let labels: Vec<&str> = view.rollup.iter().map(RollupItem::label).collect();
         assert_eq!(
             labels,
-            ["ci/woodpecker/pr/linux-rust", "lint"],
+            ["pr / rust", "lint"],
             "an empty context node is no check"
         );
         assert!(

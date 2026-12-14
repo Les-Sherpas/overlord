@@ -1,7 +1,7 @@
 //! The update channel (`upgrade.channel`): where the release check reads the newest version and where `overlord
 //! upgrade` downloads the runtime. Mimic's Software Update source, mirrored: Les-Sherpas/overlord's own GitHub
 //! Releases (`vX.Y.Z`), or the copy the Les-Sherpas Homebrew tap keeps of each (`overlord-vX.Y.Z` releases of
-//! Les-Sherpas/homebrew-tap, `.woodpecker/linux-homebrew-tap.yaml`), whose `Casks/overlord.rb` names the version on
+//! Les-Sherpas/homebrew-tap (the `release / tap` job of `.github/workflows/release.yml`), whose `Casks/overlord.rb` names the version on
 //! offer. Both are read with `gh` ([`super::release`]), each needing read access to its own repository only.
 //!
 //! The host workspace stores the choice, as it stores `upgrade.auto`. Switching never downgrades: only a version past

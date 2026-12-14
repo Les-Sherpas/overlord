@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # The API contract: the regenerated openapi.json (`just openapi`, which `just test` holds to the routes) breaks no client
 # generated from the merge base of the pull request and its target branch, so a branch behind the target only reports
-# its own changes. .base/ holds the head's history and origin/$CI_COMMIT_TARGET_BRANCH, cloned by linux-rust.yaml's
-# merge-base step as root: safe.directory lets this step's uid read it.
+# its own changes. The workflow's checkout has fetch-depth: 0, so the merge base of HEAD and the target branch is known
+# here; .base/ is a worktree of this checkout at it.
 set -euo pipefail
-. .woodpecker/scripts/linux-env-rust.sh
-base_git() { git -c safe.directory="$PWD/.base" -C .base "$@"; }
-head=$(base_git rev-parse HEAD)
-merge_base=$(base_git merge-base "$head" "origin/${CI_COMMIT_TARGET_BRANCH:?}")
-base_git checkout --quiet --detach "$merge_base"
-echo "contract diffs against $merge_base, the merge base of $head and origin/$CI_COMMIT_TARGET_BRANCH"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/linux-env-rust.sh"
+target_branch=${CI_COMMIT_TARGET_BRANCH:?}
+git fetch --no-tags origin "$target_branch"
+head=$(git rev-parse HEAD)
+merge_base=$(git merge-base "$head" "origin/$target_branch")
+rm -rf .base
+git worktree add --detach .base "$merge_base"
+trap 'git worktree remove --force .base' EXIT
+echo "contract diffs against $merge_base, the merge base of $head and origin/$target_branch"
 oasdiff breaking .base/openapi.json openapi.json --fail-on ERR --err-ignore .github/oasdiff-err-ignore.txt
 
 # The plugin contract (docs/design/plugin-system/README.md section 8): a breaking change to /api/plugin/v1/ is contract

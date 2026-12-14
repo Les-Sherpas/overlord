@@ -1,0 +1,112 @@
+# The main-branch gates, whose check runs overlordd's main-CI watch reads (`main / rust`, `main / web`,
+# `main / macos`). The release workflow (`release.yml`) cuts releases from main; these gate what lands there.
+#
+# No job holds a secret. Every third-party action is pinned to the commit its name comments; every binary a step
+# downloads is checksummed (scripts/ci/linux-tools.sh).
+name: main
+on:
+  push:
+    branches:
+      - main
+  # A branch can be proven on macOS by hand: dispatch the workflow on the branch's ref.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rust:
+    name: rust
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            ~/.ci-cache/rust
+            ~/.rustup/toolchains
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'packaging/pins.lock', 'scripts/ci/linux-tools.sh') }}
+          restore-keys: rust-${{ runner.os }}-
+      # Each gate runs even when an earlier one failed, so one run reports every failure.
+      - name: tools
+        run: bash scripts/ci/linux-tools.sh rust
+      - name: just check-light
+        if: ${{ !cancelled() }}
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          just check-light
+      # What `just check`'s workspace clippy checks: every lint of every workspace target, any warning an error at the
+      # end of the build (`build.warnings`). The Mac-only overlord-app's bin outside its tests is no test target, so it
+      # is linted on its own.
+      - name: build, linted
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_BUILD_WARNINGS: deny
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          cargo llvm-cov nextest --locked --workspace --no-report -E 'none()' --no-tests=pass
+          cargo clippy --locked -p overlord-app -- -D warnings
+      - name: just test
+        if: ${{ !cancelled() }}
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          just test
+
+  web:
+    name: web
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.ci-cache/web
+          key: web-${{ runner.os }}-${{ hashFiles('web/bun.lock', 'scripts/ci/linux-tools.sh') }}
+          restore-keys: web-${{ runner.os }}-
+      - run: bash scripts/ci/linux-tools.sh web
+      - name: just web-gate
+        run: |
+          . scripts/ci/linux-env-web.sh
+          mkdir -p "$VITEST_FS_MODULE_CACHE_PATH"
+          just web-gate
+
+  macos:
+    name: macos
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/cache
+          key: macos-rust-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: macos-rust-${{ runner.os }}-
+      - name: tools
+        run: bash scripts/ci/macos-tools.sh rust nextest
+      # Each step runs even when the one before failed, so one run reports every failure. The `overlord` lib test
+      # binary's __eh_frame passes the 16 MB limit of Apple's compact unwind table, so ld prints `__eh_frame section
+      # too large`, which rustc reports as the linker_messages lint. Unwinding still works (the `-no_compact_unwind`
+      # flag broke it: SIGABRT in tests that panic on purpose). The lint has no finer switch, so this allows every
+      # linker warning on macOS; Linux keeps denying them.
+      - name: cargo build
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_BUILD_WARNINGS: deny
+          RUSTFLAGS: -A linker_messages
+        run: |
+          . scripts/ci/macos-env.sh
+          cargo build --locked --workspace --all-targets
+      - name: cargo nextest
+        if: ${{ !cancelled() }}
+        env:
+          RUSTFLAGS: -A linker_messages
+        run: |
+          . scripts/ci/macos-env.sh
+          cargo nextest run --locked --workspace --no-fail-fast

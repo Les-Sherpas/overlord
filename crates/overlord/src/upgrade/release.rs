@@ -1,6 +1,7 @@
 //! What overlord installs: the GitHub Releases of the update channel's repository ([`Channel`]), each carrying
-//! `overlord-X.Y.Z-darwin-arm64.tar.gz` and its `SHA256SUMS` (`.woodpecker/macos-release.yaml`, copied to the tap
-//! by `linux-homebrew-tap.yaml`). the repository's newest is read off its release list; the tap's off its cask's version.
+//! `overlord-X.Y.Z-darwin-arm64.tar.gz` and its `SHA256SUMS` (the `release / macos` job of
+//! `.github/workflows/release.yml`, copied to the tap by its `release / tap` job). The repository's newest is read off
+//! its release list; the tap's off its cask's version.
 //!
 //! GitHub is read with `gh`, as each github.com account `gh` is logged in to (the active one first: it may be an
 //! account without access to the repository), then with the token in the Keychain item [`KEYCHAIN_SERVICE`], read

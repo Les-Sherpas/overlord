@@ -1,0 +1,362 @@
+# Cuts a release and ships it: on each push to main, the `please` job releases the merged release pull request and
+# opens the next one; when it cuts a tag, the downstream jobs run in this same run, ordered by `needs`:
+# macos attaches the runtime tarball and Overlord.app, deb the Debian package (apt publishes it to apt.sherpas.com),
+# and tap ships the Homebrew cask. A workflow_dispatch names a `tag` to (re)build and an optional `dry_run`, and
+# checks the tag out itself, so no tag-push webhook relays anything.
+#
+# Only the mint steps hold the `gh_app_id` and `gh_app_pem` repository secrets (the GitHub App
+# les-sherpas-woodpecker-ci, AGENTS.md "CI"): a release-please token set writing this repository (so the pull request
+# it opens carries CI, which a GITHUB_TOKEN's would not), a read token where a job only looks, and write tokens where
+# a job writes. GITHUB_TOKEN does everything else. Every third-party action is pinned to the commit its name
+# comments; every binary a step downloads is checksummed.
+name: release
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The vX.Y.Z tag to build and ship
+        required: true
+        type: string
+      dry_run:
+        description: Build and check, publish nothing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  please:
+    name: please
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    env:
+      CI_PIPELINE_EVENT: ${{ github.event_name }}
+      CI_REPO: ${{ github.repository }}
+      CI_WORKSPACE: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: install release-please
+        run: npm ci --ignore-scripts --prefix scripts/ci/release-please
+      # bun, pinned and checked here, runs the checked copy of the minting script with nothing else in its
+      # environment.
+      - name: mint the tokens
+        env:
+          GH_APP_ID: ${{ secrets.gh_app_id }}
+          GH_APP_PEM: ${{ secrets.gh_app_pem }}
+        run: |
+          set -eu
+          t=$(mktemp -d)
+          curl -q -fsSLo "$t/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
+          echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  $t/bun.zip" | sha256sum -c -
+          unzip -q "$t/bun.zip" -d "$t"
+          cp scripts/gh-app-token.ts "$t/"
+          echo "f3e20c8485d7d380d9c570afba00bb84db2786a65926f633a94fe197d76d88e6  $t/gh-app-token.ts" | sha256sum -c -
+          cd "$t"
+          mint() { env -i HOME="$t" PATH=/usr/bin:/bin GH_APP_ID="$GH_APP_ID" GH_APP_PEM="$GH_APP_PEM" CI_PIPELINE_EVENT="$CI_PIPELINE_EVENT" "$t/bun-linux-x64/bun" gh-app-token.ts "$@"; }
+          for command in github-release release-pr; do
+            mint --repo "$CI_REPO" --permission contents=write --permission pull_requests=write --permission issues=write \
+              --out "$CI_WORKSPACE/.ci-tokens/release-please-$command"
+          done
+      - id: release
+        name: release the merged release pull request, then open or update the next one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          before=$(gh api "repos/$CI_REPO/releases/latest" --jq '[.created_at, .tag_name] | join(" ")' 2>/dev/null || true)
+          bash scripts/ci/linux-release-please.sh github-release
+          bash scripts/ci/linux-release-please.sh release-pr
+          # The tag this run cut, if any: the latest release moved. A run that cut none (no release pull request was
+          # merged) leaves it empty, and no downstream job runs.
+          after=$(gh api "repos/$CI_REPO/releases/latest" --jq '[.created_at, .tag_name] | join(" ")' 2>/dev/null || true)
+          tag=""
+          if [ -n "$after" ] && [ "$after" != "$before" ]; then tag=${after##* }; fi
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+
+  macos:
+    name: macos
+    needs: please
+    # always(): a skipped `please` (manual dispatch, a push that is not main's) must drop the release jobs as skipped,
+    # not cut the chain; a failed `please` reports nothing to build, so the tag guard keeps them skipped.
+    if: ${{ always() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.please.outputs.tag != '') || (github.event_name == 'workflow_dispatch' && inputs.tag != '') || github.ref_type == 'tag') }}
+    runs-on: macos-15
+    env:
+      CI_PIPELINE_EVENT: tag
+      CI_COMMIT_TAG: ${{ github.ref_type == 'tag' && github.ref_name || (github.event_name == 'push' && needs.please.outputs.tag || inputs.tag) }}
+      CI_REPO: ${{ github.repository }}
+      CI_WORKSPACE: ${{ github.workspace }}
+      DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
+    outputs:
+      tag: ${{ env.CI_COMMIT_TAG }}
+    steps:
+      # No cache: a release builds from nothing, so a cache a pull request wrote can never reach the bytes Macs
+      # install (gha-trust.ts holds the gate open). persist-credentials: false: the build runs third-party code (bun
+      # postinstalls, build.rs, proc macros), and the checkout's token must not sit in the workspace's .git/config;
+      # the mint step below provisions the token the upload needs.
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ env.CI_COMMIT_TAG }}
+          persist-credentials: false
+      - name: read the tag
+        run: bash scripts/ci/macos-release-source.sh
+      # bun, pinned and checked here (packaging/pins.lock's darwin build), runs the checked copy of the minting script
+      # with nothing else in its environment. The write token only exists when this run publishes.
+      - name: mint the tokens
+        env:
+          GH_APP_ID: ${{ secrets.gh_app_id }}
+          GH_APP_PEM: ${{ secrets.gh_app_pem }}
+        run: |
+          set -eu
+          . "$HOME/release.env"
+          t=$(mktemp -d)
+          curl -q -fsSLo "$t/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-darwin-aarch64.zip
+          echo "c240d7f0ccb90c263a849fcdb09b7ee62630d921348ed6aafda86b9d577bc510  $t/bun.zip" | shasum -a 256 -c -
+          unzip -q "$t/bun.zip" -d "$t"
+          cp scripts/gh-app-token.ts "$t/"
+          echo "f3e20c8485d7d380d9c570afba00bb84db2786a65926f633a94fe197d76d88e6  $t/gh-app-token.ts" | shasum -a 256 -c -
+          cd "$t"
+          mint() { env -i HOME="$t" PATH=/usr/bin:/bin GH_APP_ID="$GH_APP_ID" GH_APP_PEM="$GH_APP_PEM" CI_PIPELINE_EVENT="$CI_PIPELINE_EVENT" "$t/bun-darwin-aarch64/bun" gh-app-token.ts "$@"; }
+          mint --repo "$CI_REPO" --permission contents=read --out "$CI_WORKSPACE/.ci-tokens/release-read"
+          if [ "$PUBLISH" = 1 ]; then
+            mint --repo "$CI_REPO" --permission contents=write --out "$CI_WORKSPACE/.ci-tokens/release-write"
+          fi
+      - name: tools
+        run: |
+          . scripts/ci/macos-release-env.sh
+          bash "$SCRIPTS/macos-tools.sh" rust nextest
+      - name: look for a runtime already on the release
+        run: |
+          . scripts/ci/macos-release-env.sh
+          . "$SCRIPTS/ci-token.sh"
+          GH_TOKEN=$(ci_token release-read)
+          export GH_TOKEN
+          # A dry run only proves the token reads the release, and builds everything.
+          tarball="overlord-$VERSION-darwin-arm64.tar.gz"
+          if gh release view "$TAG" --repo "$CI_REPO" --json assets --jq '.assets[].name' | grep -qxF "$tarball"; then
+            if [ "$PUBLISH" != 1 ]; then echo "dry run: $TAG already carries $tarball; a real run would add only the app"; exit 0; fi
+            echo "$TAG already carries $tarball: it stays, only the app is added"
+            echo "PUBLISHED=1" >> "$HOME/release.env"
+            gh release download "$TAG" --repo "$CI_REPO" --pattern SHA256SUMS --dir dist/published
+          fi
+      - name: build the runtime
+        run: |
+          . scripts/ci/macos-release-env.sh
+          if [ "${PUBLISHED:-}" = 1 ]; then echo "the release carries its runtime: kept"; exit 0; fi
+          "$TREE/packaging/release/build.sh" --tag "$TAG" dist
+      # A tree whose version.json is not the tag's would install under a wrong version.
+      - name: check the tarball
+        run: |
+          . scripts/ci/macos-release-env.sh
+          if [ "${PUBLISHED:-}" = 1 ]; then exit 0; fi
+          tarball="dist/overlord-$VERSION-darwin-arm64.tar.gz"
+          (cd dist && shasum -a 256 -c SHA256SUMS)
+          stamped="$(tar -xzOf "$tarball" "overlord-$VERSION/version.json")"
+          echo "$stamped"
+          [ "$(jq -r .version <<<"$stamped")" = "$VERSION" ] \
+            || { echo "FATAL: version.json says $(jq -r .version <<<"$stamped"), the tag $VERSION" >&2; exit 1; }
+          [ "$(jq -r .tag <<<"$stamped")" = "$TAG" ] || { echo "FATAL: version.json names another tag" >&2; exit 1; }
+          [ "$(jq -r .commit <<<"$stamped")" = "$(git rev-parse HEAD)" ] \
+            || { echo "FATAL: version.json names another commit" >&2; exit 1; }
+      # The tag's own build-app.sh assembles the app, whatever its age; its Info.plist says 1.0 at every tag, so the
+      # version is stamped here, and stamping breaks the ad hoc signature, so it is signed again.
+      - name: build Overlord.app
+        run: |
+          . scripts/ci/macos-release-env.sh
+          app="$(packaging/macos/build-app.sh dist/app)"
+          plutil -replace CFBundleShortVersionString -string "$VERSION" "$app/Contents/Info.plist"
+          plutil -replace CFBundleVersion -string "$VERSION" "$app/Contents/Info.plist"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          ditto -c -k --keepParent "$app" "dist/Overlord-$VERSION.zip"
+      # What a Mac unpacks, checked rather than what was zipped: a valid signature, the tag's version, and an
+      # installer the launcher can run.
+      - name: check the app
+        run: |
+          . scripts/ci/macos-release-env.sh
+          unpacked="$(mktemp -d)"
+          ditto -x -k "dist/Overlord-$VERSION.zip" "$unpacked"
+          app="$unpacked/Overlord.app"
+          codesign --verify --strict --verbose=2 "$app"
+          for key in CFBundleShortVersionString CFBundleVersion; do
+            stamped="$(plutil -extract "$key" raw "$app/Contents/Info.plist")"
+            [ "$stamped" = "$VERSION" ] || { echo "FATAL: the app's $key says $stamped, the tag $VERSION" >&2; exit 1; }
+          done
+          [ -x "$app/Contents/MacOS/Overlord" ] && [ -x "$app/Contents/Resources/launcher.sh" ] \
+            && [ -x "$app/Contents/Resources/install" ] && [ -x "$app/Contents/Resources/core-app" ] \
+            || { echo "FATAL: the app's executable, launcher or installer is not executable" >&2; exit 1; }
+          file -b "$app/Contents/MacOS/Overlord" | grep -q '^Mach-O 64-bit executable arm64' \
+            || { echo "FATAL: the app's main executable is not an arm64 Mach-O" >&2; exit 1; }
+      # SHA256SUMS gains the zip's line; every reader of it looks its own file up by name. On a release that already
+      # carries its runtime, that is the published SHA256SUMS, so the tarball's line stays the one Macs checked.
+      - name: checksum them
+        run: |
+          . scripts/ci/macos-release-env.sh
+          tarball="overlord-$VERSION-darwin-arm64.tar.gz"
+          zip="Overlord-$VERSION.zip"
+          if [ "${PUBLISHED:-}" = 1 ]; then
+            grep -q " \*\{0,1\}$tarball\$" dist/published/SHA256SUMS \
+              || { echo "FATAL: the published SHA256SUMS has no line for $tarball" >&2; exit 1; }
+            grep -v " \*\{0,1\}$zip\$" dist/published/SHA256SUMS >dist/SHA256SUMS || true
+          fi
+          (cd dist && shasum -a 256 "$zip" >>SHA256SUMS && shasum -a 256 -c SHA256SUMS --ignore-missing)
+          cat dist/SHA256SUMS
+      - name: attach them to the release
+        run: |
+          . scripts/ci/macos-release-env.sh
+          if [ "$PUBLISH" != 1 ]; then echo "dry run: nothing attached to $TAG"; exit 0; fi
+          . "$SCRIPTS/ci-token.sh"
+          GH_TOKEN=$(ci_token release-write)
+          export GH_TOKEN
+          tarball="overlord-$VERSION-darwin-arm64.tar.gz"
+          zip="Overlord-$VERSION.zip"
+          # The zip lands before the SHA256SUMS that names it.
+          if [ "${PUBLISHED:-}" = 1 ]; then
+            gh release upload "$TAG" "dist/$zip" --clobber --repo "$CI_REPO"
+          else
+            gh release upload "$TAG" "dist/$tarball" "dist/$zip" --clobber --repo "$CI_REPO"
+          fi
+          gh release upload "$TAG" dist/SHA256SUMS --clobber --repo "$CI_REPO"
+
+  deb:
+    name: deb
+    needs: macos
+    if: ${{ always() && needs.macos.outputs.tag != '' }}
+    # glibc 2.35, older than the servers the deb installs on (trixie, 2.41), so the binary links against less.
+    runs-on: ubuntu-22.04
+    env:
+      CI_PIPELINE_EVENT: tag
+      CI_COMMIT_TAG: ${{ needs.macos.outputs.tag }}
+      CI_REPO: ${{ github.repository }}
+      CI_WORKSPACE: ${{ github.workspace }}
+      DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
+    outputs:
+      tag: ${{ needs.macos.outputs.tag }}
+    steps:
+      # persist-credentials: false: the build runs third-party code (bun postinstalls, build.rs, proc macros) and the
+      # checkout's token must not sit in the workspace's .git/config; the mint steps below provision what is needed.
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ env.CI_COMMIT_TAG }}
+          persist-credentials: false
+      # A token reading this repository before the build, which runs with no token at all.
+      - name: mint the read token
+        env:
+          GH_APP_ID: ${{ secrets.gh_app_id }}
+          GH_APP_PEM: ${{ secrets.gh_app_pem }}
+        run: |
+          set -eu
+          t=$(mktemp -d)
+          curl -fsSLo "$t/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
+          echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  $t/bun.zip" | sha256sum -c -
+          unzip -q "$t/bun.zip" -d "$t"
+          cp scripts/gh-app-token.ts "$t/"
+          echo "f3e20c8485d7d380d9c570afba00bb84db2786a65926f633a94fe197d76d88e6  $t/gh-app-token.ts" | sha256sum -c -
+          cd "$t"
+          env -i HOME="$t" PATH=/usr/bin:/bin GH_APP_ID="$GH_APP_ID" GH_APP_PEM="$GH_APP_PEM" CI_PIPELINE_EVENT="$CI_PIPELINE_EVENT" \
+            "$t/bun-linux-x64/bun" gh-app-token.ts --repo "$CI_REPO" --permission contents=read \
+            --out "$CI_WORKSPACE/.ci-tokens/release-read"
+      - name: prepare
+        run: bash scripts/ci/linux-release-deb.sh prepare
+      - name: build
+        run: bash scripts/ci/linux-release-deb.sh build
+      # The build ran third-party code in this workspace: the upload runs the copy of gh-release-asset.ts checked
+      # against the sha256 this step pins, never a workspace file the build could have rewritten, from a temporary
+      # directory, with nothing else in its environment; the deb is the only workspace file it reads. The write token
+      # is minted only when there is a deb to attach.
+      - name: attach the package
+        env:
+          GH_APP_ID: ${{ secrets.gh_app_id }}
+          GH_APP_PEM: ${{ secrets.gh_app_pem }}
+        run: |
+          set -eu
+          if [ ! -e dist/deb/ready ]; then echo "no deb to attach (dry run, or the release carries its deb)"; exit 0; fi
+          tag="$CI_COMMIT_TAG"
+          deb="$PWD/dist/deb/overlord_${tag#v}_amd64.deb"
+          t=$(mktemp -d)
+          curl -fsSLo "$t/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
+          echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  $t/bun.zip" | sha256sum -c -
+          unzip -q "$t/bun.zip" -d "$t"
+          cp scripts/gh-app-token.ts "$t/"
+          echo "f3e20c8485d7d380d9c570afba00bb84db2786a65926f633a94fe197d76d88e6  $t/gh-app-token.ts" | sha256sum -c -
+          cp scripts/gh-release-asset.ts "$t/"
+          echo "1b8eed1f0a917ec70a9b31fee0307559cd185bf483b18e27871a9a3524b5277a  $t/gh-release-asset.ts" | sha256sum -c -
+          cd "$t"
+          env -i HOME="$t" PATH=/usr/bin:/bin GH_APP_ID="$GH_APP_ID" GH_APP_PEM="$GH_APP_PEM" CI_PIPELINE_EVENT="$CI_PIPELINE_EVENT" \
+            "$t/bun-linux-x64/bun" gh-app-token.ts --repo "$CI_REPO" --permission contents=write \
+            --out "$CI_WORKSPACE/.ci-tokens/release-write"
+          env -i HOME="$t" PATH=/usr/bin:/bin "$t/bun-linux-x64/bun" gh-release-asset.ts --repo "$CI_REPO" --tag "$tag" \
+            --file "$deb" --token-file "$CI_WORKSPACE/.ci-tokens/release-write"
+
+  apt:
+    name: apt
+    needs: deb
+    if: ${{ always() && needs.deb.outputs.tag != '' }}
+    runs-on: ubuntu-24.04
+    env:
+      CI_PIPELINE_EVENT: tag
+      CI_COMMIT_TAG: ${{ needs.deb.outputs.tag }}
+      CI_REPO: ${{ github.repository }}
+      CI_WORKSPACE: ${{ github.workspace }}
+      DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
+      APT_BUCKET: sherpas-apt
+      APT_SIGNING_KEY: ${{ secrets.apt_signing_key }}
+      APT_AWS_ACCESS_KEY_ID: ${{ secrets.apt_aws_access_key_id }}
+      APT_AWS_SECRET_ACCESS_KEY: ${{ secrets.apt_aws_secret_access_key }}
+      APT_DISTRIBUTION_ID: ${{ secrets.apt_cloudfront_distribution_id }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ env.CI_COMMIT_TAG }}
+      # A secret left unset fails the job before anything is uploaded (scripts/ci/linux-apt.sh refuses an empty one).
+      - name: publish to apt.sherpas.com
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends apt-utils awscli curl git gnupg gzip openssl >/dev/null
+          bash scripts/ci/linux-apt.sh
+
+  tap:
+    name: tap
+    needs: macos
+    if: ${{ always() && needs.macos.outputs.tag != '' }}
+    runs-on: ubuntu-24.04
+    env:
+      CI_PIPELINE_EVENT: tag
+      CI_COMMIT_TAG: ${{ needs.macos.outputs.tag }}
+      CI_REPO: ${{ github.repository }}
+      CI_WORKSPACE: ${{ github.workspace }}
+      DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ env.CI_COMMIT_TAG }}
+      # A token reading this repository and one writing Les-Sherpas/homebrew-tap; the ship step never holds the key.
+      - name: mint the tokens
+        env:
+          GH_APP_ID: ${{ secrets.gh_app_id }}
+          GH_APP_PEM: ${{ secrets.gh_app_pem }}
+        run: |
+          set -eu
+          t=$(mktemp -d)
+          curl -fsSLo "$t/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
+          echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  $t/bun.zip" | sha256sum -c -
+          unzip -q "$t/bun.zip" -d "$t"
+          cp scripts/gh-app-token.ts "$t/"
+          echo "f3e20c8485d7d380d9c570afba00bb84db2786a65926f633a94fe197d76d88e6  $t/gh-app-token.ts" | sha256sum -c -
+          cd "$t"
+          mint() { env -i HOME="$t" PATH=/usr/bin:/bin GH_APP_ID="$GH_APP_ID" GH_APP_PEM="$GH_APP_PEM" CI_PIPELINE_EVENT="$CI_PIPELINE_EVENT" "$t/bun-linux-x64/bun" gh-app-token.ts "$@"; }
+          mint --repo "$CI_REPO" --permission contents=read --out "$CI_WORKSPACE/.ci-tokens/release-read"
+          mint --repo Les-Sherpas/homebrew-tap --permission contents=write --out "$CI_WORKSPACE/.ci-tokens/tap-write"
+      - name: ship to the Homebrew tap
+        run: bash scripts/ci/linux-homebrew-tap.sh

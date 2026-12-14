@@ -1,5 +1,5 @@
 //! A link's checks (docs/design/2026-12-12-task-prs): every check GitHub shows on a task link's current head, by name,
-//! with what it says, since when, and the failed step and its log once overlordd read them from Woodpecker. The slots
+//! with what it says, since when, and the failed step and its log once overlordd read them from GitHub Actions. The slots
 //! pass and the `prs` pass write them from their GitHub reads ([`record`]); the merge flow, the supervisor and the
 //! task table read them. `merge.ignored-checks` applies when a verdict is read (`merge::ci`), not here, so a surface can
 //! show an ignored check greyed.
@@ -18,12 +18,12 @@ pub struct LinkCheck {
     pub state: CheckState,
     /// When it came to say what it says.
     pub since: f64,
-    /// Its failed step (`linux-rust/test`) and that step's log around its cause, once read.
+    /// Its failed step (`rust/test`) and that step's log around its cause, once read.
     pub step: Option<String>,
     pub log: Option<String>,
 }
 
-/// The checks of `reads` by name, a name read twice (a check run and a status both called `linux-rust`) keeping its
+/// The checks of `reads` by name, a name read twice (a check run and a status both called `rust`) keeping its
 /// worst state: failed, then running, then passed.
 fn worst_by_name(reads: &[CheckRead]) -> Vec<&CheckRead> {
     let rank = |s: CheckState| match s {
