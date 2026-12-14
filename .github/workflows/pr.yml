@@ -61,6 +61,9 @@ jobs:
               packaging/release/* | packaging/macos/* | packaging/pins.lock | rust-toolchain.toml | \
                 Cargo.toml | Cargo.lock | crates/overlord-app/* | .github/workflows/release.yml | scripts/ci/macos-*)
                 macos=true ;;
+              # Code that runs a shell or subprocess: its tests meet BSD userland (base64, sed, stat) only on macOS.
+              crates/overlord/src/vault/* | crates/overlord/src/processes/* | crates/overlord/src/models_file.rs)
+                macos=true ;;
             esac
           done <<<"$files"
           {
