@@ -7,9 +7,9 @@
 # already holds with other content. A release that already carries overlord_X.Y.Z_amd64.deb is therefore not built at all:
 # the attached deb is the release's, and this succeeds. Nothing is ever replaced (no --clobber).
 #
-# No phase holds the GitHub App's key: the workflow's mint steps write the tokens (ci-token.sh, AGENTS.md "CI").
-#   prepare  takes release-read (contents read): looks at the release. A release that carries its deb leaves
-#            dist/deb/carried.
+# No phase holds the GitHub App's key.
+#   prepare  takes the workflow's read-only token in GH_TOKEN: looks at the release. A release that carries its deb
+#            leaves dist/deb/carried.
 #   build    no token at all. Runs third-party code (bun install, cargo build.rs and proc macros) without the clone's
 #            credentials: the workflow's checkout action leaves none in the environment, and the step adds no token.
 #            A deb to publish leaves dist/deb/ready, the only case in which the workflow hands it to publish.
@@ -32,15 +32,14 @@ here=$PWD
 deb_name="overlord_${version}_amd64.deb"
 out="$here/dist/deb"
 tree=$here
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-token.sh"
 
 case $phase in
   prepare)
-    token=$(ci_token release-read)
+    : "${GH_TOKEN:?prepare reads the release with the workflow token in GH_TOKEN}"
     rm -rf "$out"
     mkdir -p "$out"
     # Immutable: a release that carries its deb keeps it. A failed gh call stops the run: it is not an answer.
-    assets="$(GH_TOKEN=$token gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name')" \
+    assets="$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name')" \
       || { echo "FATAL: cannot list the assets of $tag" >&2; exit 1; }
     if grep -qxF "$deb_name" <<<"$assets"; then
       echo "$tag already carries $deb_name: it is the release's deb, nothing is built or replaced"

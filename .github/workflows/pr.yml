@@ -6,14 +6,19 @@
 # `paths` filters cannot express "skip only when EVERY changed file matches": an empty diff runs every gate. `leaks`
 # runs whatever the diff is (AGENTS.md "Test data, screenshots and fixtures are synthetic").
 #
+# The release pull request is opened with the workflow token, whose pushes start no workflow: release.yml's release-pr
+# job dispatches these gates on its branch instead, against main. Their check runs land on the branch's head, which is
+# what the pull request's statusCheckRollup reads.
+#
 # No job holds a secret: a fork pull request gets none, and none of the gates needs one. Every third-party action is
 # pinned to the commit its name comments; every binary a step downloads is checksummed (scripts/ci/linux-tools.sh).
 name: pr
 on:
   pull_request:
+  workflow_dispatch:
 
 concurrency:
-  group: pr-${{ github.event.pull_request.number }}
+  group: pr-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -37,8 +42,8 @@ jobs:
           fetch-depth: 0
       - id: diff
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           files="$(git diff --name-only "$BASE...$HEAD")"
           rust=false web=false macos=false
@@ -110,7 +115,7 @@ jobs:
       - name: oasdiff breaking against the merge base
         if: ${{ !cancelled() }}
         env:
-          CI_COMMIT_TARGET_BRANCH: ${{ github.base_ref }}
+          CI_COMMIT_TARGET_BRANCH: ${{ github.base_ref || 'main' }}
         run: bash scripts/ci/linux-oasdiff-breaking.sh
 
   web:
@@ -149,7 +154,7 @@ jobs:
         env:
           GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
           # The base branch through env, never interpolated into the script text: a branch name is data.
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REF: ${{ github.base_ref || 'main' }}
         run: |
           tmp=$(mktemp -d)
           curl -fsSLo "$tmp/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
