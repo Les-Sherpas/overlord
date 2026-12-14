@@ -388,7 +388,9 @@ jobs:
       - name: publish to apt.sherpas.com
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends apt-utils awscli curl git gnupg gzip openssl >/dev/null
+          sudo apt-get install -y -qq --no-install-recommends apt-utils curl git gnupg gzip openssl >/dev/null
+          # The runner ships AWS CLI v2; the distros awscli package has no installation candidate on 24.04.
+          aws --version
           bash scripts/ci/linux-apt.sh
 
   tap:
