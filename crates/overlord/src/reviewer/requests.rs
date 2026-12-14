@@ -554,7 +554,13 @@ fn close_request(
     Ok(())
 }
 
-fn settled(db: &Db, key: &str, r: &ReviewRequest) -> Result<Option<String>, Error> {
+/// Why `r` closes now, and whether its reviewer is told to drop it; `None` while it stands.
+fn settled(
+    db: &Db,
+    key: &str,
+    r: &ReviewRequest,
+    now: f64,
+) -> Result<Option<(String, Drop)>, Error> {
     let repo = r.repo.as_deref().unwrap_or("");
     let pr = r.pr.unwrap_or(0);
     // A slot merged ahead of its review keeps its request open: the verdict follows the merge.

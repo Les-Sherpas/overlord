@@ -1052,7 +1052,7 @@ fn review_ask(db: &Db, key: &str, s: &Slot, delta: Option<&DeltaBase>) -> Result
         )
     };
     Ok(Ask {
-        subject: format!("[{}] review: {name} {}", s.slug, short(&s.head_sha)),
+        subject: format!("[{}] delta review: {name} {}", s.slug, short(&s.head_sha)),
         body: format!(
             "`{name}` {waits}{train}\n\nDelta review of {head}: {approved_short} of this pull request was approved \
              ({reviewer}: {approved_note}), so review only what changed since it, not the whole pull request: does the \
