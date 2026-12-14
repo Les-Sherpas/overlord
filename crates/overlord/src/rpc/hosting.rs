@@ -197,6 +197,14 @@ impl Hosting {
             .max(1) as u64;
             Duration::from_secs(seconds)
         };
+        let hibernate_after = {
+            let minutes = crate::config::daemon::hibernate_after_minutes(&opts.env)
+                .unwrap_or(crate::config::daemon::HIBERNATE_AFTER_DEFAULT);
+            u64::try_from(minutes)
+                .ok()
+                .filter(|m| *m > 0)
+                .map(|m| Duration::from_secs(m.saturating_mul(60)))
+        };
         let supervisor = Supervisor::new(SupervisorOptions {
             env: opts.env,
             clock: Arc::clone(&opts.clock),
@@ -211,6 +219,7 @@ impl Hosting {
             records: opts.records,
             compact_timeout,
             events: opts.events,
+            hibernate_after,
         });
         let to_resume = supervisor.load_stored().await;
         let rpc: Arc<dyn Backend> = Arc::new(OnRuntime::new(

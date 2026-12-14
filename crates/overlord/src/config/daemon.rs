@@ -21,7 +21,7 @@ use crate::secrets::age;
 use crate::telemetry::config as otel;
 
 /// The environment variables the file may set.
-pub const DAEMON_SETTINGS: [&str; 46] = [
+pub const DAEMON_SETTINGS: [&str; 47] = [
     "OVERLORD_JOB_CONSUMERS",
     "OVERLORD_BACKUP_TARGET",
     "backup.workspace",
@@ -68,6 +68,7 @@ pub const DAEMON_SETTINGS: [&str; 46] = [
     BACKUP_KEEP,
     CAPABILITY_TTL,
     COMPACT_TIMEOUT,
+    HIBERNATE_AFTER,
 ];
 
 // ── The timeout policy's host-wide rows ─────────────────────────────────────────────────────────────
@@ -136,6 +137,10 @@ pub const CAPABILITY_TTL_DEFAULT: i64 = 43200;
 /// `rpc.compact-timeout-seconds`: A summarizing (compaction) command may take this long.
 pub const COMPACT_TIMEOUT: &str = "rpc.compact-timeout-seconds";
 pub const COMPACT_TIMEOUT_DEFAULT: i64 = 600;
+/// `rpc.hibernate-after-minutes`: A session's agent idle this long is stopped, its session kept to resume on first use;
+/// 0 never. The main session never is.
+pub const HIBERNATE_AFTER: &str = "rpc.hibernate-after-minutes";
+pub const HIBERNATE_AFTER_DEFAULT: i64 = 10;
 
 /// overlordd's job consumers when neither the file nor `$OVERLORD_JOB_CONSUMERS` names a count.
 pub const JOB_CONSUMERS_DEFAULT: i64 = 2;
@@ -638,6 +643,29 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         control: text_mono,
         fallback: None,
     },
+    DaemonRow {
+        id: HIBERNATE_AFTER,
+        name: HIBERNATE_AFTER,
+        section: Section::Sessions,
+        label: "Hibernate idle sessions after (minutes)",
+        note: || {
+            "For every workspace on this Mac: a session's agent idle this long (no turn, no question, no tool or process running, nobody watching it) is stopped and its build output (CACHEDIR.TAG-signed directories such as target/) trimmed; its conversation is kept, and anything sent to it resumes it first. 0 never hibernates. The main session never hibernates. Read once by each daemon that runs sessions (overlordd and a node's), when it starts: restart it to change this".to_owned()
+        },
+        applies: Applies::Restart,
+        current: |env| Ok(hibernate_after_minutes(env)?.to_string()),
+        check: |_, v| {
+            if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(Error::refused(format!(
+                    "{HIBERNATE_AFTER} takes a whole number of minutes, 0 or more; not {}",
+                    repr(v)
+                )));
+            }
+            Ok(())
+        },
+        warning: None,
+        control: || Control::Number { min: 0 },
+        fallback: Some(|| HIBERNATE_AFTER_DEFAULT.to_string()),
+    },
     // The timeout policy's Sessions row: a summarizing (compaction) command's own timeout.
     DaemonRow {
         id: "rpc.compact-timeout-seconds",
@@ -1116,6 +1144,15 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         fallback: Some(|| CAPABILITY_TTL_DEFAULT.to_string()),
     },
 ];
+
+/// [`HIBERNATE_AFTER`]'s minutes: the number the file or the environment holds, 0 included, else the default. A value
+/// that is no whole number of 0 or more reads as unset.
+pub fn hibernate_after_minutes(env: &Env) -> Result<i64, Error> {
+    let stored = daemon_setting(env, HIBERNATE_AFTER)?;
+    Ok(js_parse_int(stored.as_deref().unwrap_or(""))
+        .filter(|n| *n >= 0)
+        .unwrap_or(HIBERNATE_AFTER_DEFAULT))
+}
 
 /// `OVERLORD_JOB_CONSUMERS` (overlordd.json, else the environment) as JS `parseInt` reads it when it is a count 0 or
 /// more, else [`JOB_CONSUMERS_DEFAULT`]: what the settings row shows and how many consumers overlordd runs.

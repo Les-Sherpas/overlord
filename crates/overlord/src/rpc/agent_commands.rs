@@ -276,7 +276,7 @@ impl AgentCommand {
     }
 
     /// Its agent `type`.
-    fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
             AgentCommand::GetModelPicker { .. } => "get_model_picker",
             AgentCommand::GetAvailableThinkingLevels => "get_available_thinking_levels",
