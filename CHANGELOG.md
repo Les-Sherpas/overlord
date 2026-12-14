@@ -2,6 +2,31 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.17.0](https://github.com/Les-Sherpas/overlord/compare/v10.16.0...v10.17.0) (2026-12-14)
+
+
+### Features
+
+* **merge:** delta reviews, a green gate, and call-time renumbers of colliding migrations ([#107](https://github.com/Les-Sherpas/overlord/issues/107)) ([3e238a9](https://github.com/Les-Sherpas/overlord/commit/3e238a9e8d04ea0dee683cc57385856de06569e3))
+* **merge:** the orchestrator renumbers colliding migrations at call time ([#106](https://github.com/Les-Sherpas/overlord/issues/106)) ([3e238a9](https://github.com/Les-Sherpas/overlord/commit/3e238a9e8d04ea0dee683cc57385856de06569e3))
+* **merge:** the orchestrator renumbers colliding migrations at call time; no worker renumbers by hand ([#107](https://github.com/Les-Sherpas/overlord/issues/107)) ([3e238a9](https://github.com/Les-Sherpas/overlord/commit/3e238a9e8d04ea0dee683cc57385856de06569e3))
+* **nodes:** run a command on a node directly with node_exec ([#111](https://github.com/Les-Sherpas/overlord/issues/111)) ([cfe73bc](https://github.com/Les-Sherpas/overlord/commit/cfe73bc9dc542a17a09ab8c9efc6bda9b180e347))
+* **review:** a new head after an approval gets a delta review, and a review is asked only on a green head ([#107](https://github.com/Les-Sherpas/overlord/issues/107)) ([3e238a9](https://github.com/Les-Sherpas/overlord/commit/3e238a9e8d04ea0dee683cc57385856de06569e3))
+* **review:** a push after an approval gets a delta review of what changed since it, and a review goes out only once the head's checks are green (migration step 104) ([#105](https://github.com/Les-Sherpas/overlord/issues/105)) ([3e238a9](https://github.com/Les-Sherpas/overlord/commit/3e238a9e8d04ea0dee683cc57385856de06569e3))
+* **review:** delta review after an approval, and review only green heads ([#105](https://github.com/Les-Sherpas/overlord/issues/105)) ([3e238a9](https://github.com/Les-Sherpas/overlord/commit/3e238a9e8d04ea0dee683cc57385856de06569e3))
+* **sessions:** hibernate idle sessions and trim their build output ([#108](https://github.com/Les-Sherpas/overlord/issues/108)) ([221e07e](https://github.com/Les-Sherpas/overlord/commit/221e07e35d902666c16329a0ec2fb3d8b684deaf))
+
+
+### Bug Fixes
+
+* **guard:** a push with git config handed in by `-c`, `--config-env`, `--git-dir` or a `GIT_CONFIG_*`/`GIT_DIR` variable is refused ([#113](https://github.com/Les-Sherpas/overlord/issues/113)) ([6877c64](https://github.com/Les-Sherpas/overlord/commit/6877c644291a72ff063701e94f9963f1ec2f8dc3))
+* **guard:** refuse eval code that sets git config variables for the git it spawns ([#114](https://github.com/Les-Sherpas/overlord/issues/114)) ([c0ba697](https://github.com/Les-Sherpas/overlord/commit/c0ba697d28b210d52a6bcf3406cabef00a36eb3e))
+* **guard:** security: orchestrator push reads remote config and refuses tags ([#112](https://github.com/Les-Sherpas/overlord/issues/112)) ([b4a1554](https://github.com/Les-Sherpas/overlord/commit/b4a15545fc3ee452acf07c12e32fe6f3e3f058c8))
+* **guard:** security: refuse a push with env- or command-line-injected git config ([#113](https://github.com/Les-Sherpas/overlord/issues/113)) ([6877c64](https://github.com/Les-Sherpas/overlord/commit/6877c644291a72ff063701e94f9963f1ec2f8dc3))
+* **merge:** attach the pull request of a slot a train carried before it existed ([#109](https://github.com/Les-Sherpas/overlord/issues/109)) ([2757f94](https://github.com/Les-Sherpas/overlord/commit/2757f94f4a0f015649f5051914e1127b8bd5c99b))
+* **nodes:** show a node session's conversation, state and progress in the panel ([#116](https://github.com/Les-Sherpas/overlord/issues/116)) ([cfff17c](https://github.com/Les-Sherpas/overlord/commit/cfff17cc2669e6db620e37bba2b1704b6eab99fb))
+* **settings:** a Vigie setting saved in Settings is written to Vigie ([#115](https://github.com/Les-Sherpas/overlord/issues/115)) ([a07979e](https://github.com/Les-Sherpas/overlord/commit/a07979e8e13689d331cf830d13e6f986f4754f15))
+
 ## [10.16.0](https://github.com/Les-Sherpas/overlord/compare/v10.15.1...v10.16.0) (2026-12-14)
 
 
