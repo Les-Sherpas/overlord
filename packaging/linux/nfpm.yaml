@@ -1,5 +1,5 @@
 # The overlord Debian package, built by packaging/linux/build-deb.sh (which sets the OVERLORD_* variables below) and
-# published to apt.sherpas.com by .woodpecker/linux-apt.yaml. It carries the daemon, the web bundle it serves, the
+# published to apt.sherpas.com by release.yml's apt job. It carries the daemon, the web bundle it serves, the
 # version stamp the runtime reads as its install's identity, the systemd unit, and the upgrade unit the web app's Upgrade
 # now asks for (overlord-upgrade.path watching /var/lib/overlord-upgrade/queue, overlord-upgrade.service running
 # libexec/overlord-upgrade as root). It owns neither /opt/overlord/lib (the host's tools put the ONNX Runtime there) nor
