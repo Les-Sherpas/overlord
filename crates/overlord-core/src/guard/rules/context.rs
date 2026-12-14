@@ -77,7 +77,8 @@ pub(crate) const IDENTITY: [&str; 4] = [
 /// The variables that hand git config the guard never reads: a push run under one may send other refs, or to
 /// another remote, than the repository's config on disk says. Setting one for any command, or exporting it, is
 /// refused; a push is refused while the session's environment holds one. `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>`
-/// count too ([`injects_git_config`]); git reads them only under `GIT_CONFIG_COUNT`, so a push checks that one.
+/// count too ([`GIT_CONFIG_ENV_PREFIXES`], [`injects_git_config`]); git reads them only under `GIT_CONFIG_COUNT`, so a
+/// push checks that one.
 pub(crate) const GIT_CONFIG_ENV: [&str; 8] = [
     "GIT_CONFIG_COUNT",
     "GIT_CONFIG_PARAMETERS",
@@ -89,12 +90,16 @@ pub(crate) const GIT_CONFIG_ENV: [&str; 8] = [
     "GIT_COMMON_DIR",
 ];
 
-/// Whether the variable `name` hands git config: one of [`GIT_CONFIG_ENV`], or a `GIT_CONFIG_KEY_<n>`/
-/// `GIT_CONFIG_VALUE_<n>`.
+/// The prefixes of the numbered variables `GIT_CONFIG_COUNT` makes git read: `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`.
+pub(crate) const GIT_CONFIG_ENV_PREFIXES: [&str; 2] = ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"];
+
+/// Whether the variable `name` hands git config: one of [`GIT_CONFIG_ENV`], or one starting with a
+/// [`GIT_CONFIG_ENV_PREFIXES`].
 pub(crate) fn injects_git_config(name: &str) -> bool {
     GIT_CONFIG_ENV.contains(&name)
-        || name.starts_with("GIT_CONFIG_KEY_")
-        || name.starts_with("GIT_CONFIG_VALUE_")
+        || GIT_CONFIG_ENV_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 pub(crate) const MAX_DEPTH: usize = 8;
