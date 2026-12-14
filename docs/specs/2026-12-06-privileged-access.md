@@ -203,7 +203,9 @@ Answer, refs only:
 ```
 
 - 1Password refs are secret references `op://<vault>/<item>/<field>`; the vault or item id replaces a name holding `/`
-  or shared by several items.
+  or shared by several items. A one-time password field (type `otp`) resolves to its current code: the node reads it
+  with `?attribute=otp`, never handing out the `otpauth://` seed.
+- A ref may hold spaces (`op://Loup/AWS - Sherpas/one-time password`), never a newline, tab or brace.
 - Bitwarden refs are `bw://<item id>/<field>`, the field one of `username`, `password`, `totp`, `notes`, `uri`, or a
   custom field's name.
 
@@ -218,11 +220,12 @@ Answer, refs only:
 | `file` | no, repeated | `NAME=<template>`: the filled template goes into a temporary file whose path becomes `$NAME` |
 | `stdin` | no | a template fed to the command's stdin |
 | `grant` | no | as for `search_credential` |
-| `cwd` | no | default: the calling session's home (its worktree) |
+| `cwd` | no | default: the calling session's own directory, its working directory as the session host last recorded it (a ticket session's worktree), else the directory it starts in |
 | `timeout` | no | seconds; default 300, at most 540, under omp's 10-minute tool-call deadline |
 
 - A **template** is text in which `{{op://…}}` or `{{bw://…}}` marks a value; an `env` or `file` entry whose whole
-  value is one ref may name it bare: `GH_TOKEN=op://Private/GitHub/token`. Every ref must be of the grant's provider.
+  value is one ref may name it bare: `GH_TOKEN=op://Private/GitHub/token`; a `{{…}}` ref ends at `}}`, a bare one is
+  the whole value. Every ref must be of the grant's provider.
 - `command` holding a ref or a value handed out is refused: `refs go in env, file or stdin, never in the command`.
 - Steps:
   1. Validate; at least one ref.

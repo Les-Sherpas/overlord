@@ -70,11 +70,12 @@ pub struct Template {
     parts: Vec<Part>,
 }
 
-/// Whether `text` is one ref: `op://…` or `bw://…`, something after the scheme, no space, no brace.
+/// Whether `text` is one ref: `op://…` or `bw://…`, something after the scheme, no brace and no control character
+/// (newline, tab). Spaces are in: vault, item and field names hold them (`op://Loup/AWS - Sherpas/one-time password`).
 fn is_ref(text: &str) -> bool {
     Provider::of_ref(text).is_some()
-        && text.len() > "op://".len()
-        && !text.contains(|c: char| c.is_whitespace() || c == '{' || c == '}')
+        && !text["op://".len()..].trim().is_empty()
+        && !text.contains(|c: char| c.is_control() || c == '{' || c == '}')
 }
 
 impl Template {
@@ -278,6 +279,24 @@ mod tests {
         assert!(Template::parse("{{op://V/I/pw").is_err(), "an unclosed ref");
         assert!(Template::parse("{{op:// }}").is_err(), "an empty ref");
         assert_eq!(Template::parse("no ref {{ x").unwrap().refs().count(), 0);
+    }
+
+    #[test]
+    fn a_ref_holds_spaces_in_its_vault_item_and_field_but_no_newline_or_brace() {
+        let spaced = "op://Loup Shared/AWS - Sherpas - Loup/one-time password";
+        let template = Template::parse(&format!("code={{{{ {spaced} }}}};")).unwrap();
+        assert_eq!(template.refs().collect::<Vec<_>>(), [spaced]);
+        let (_, bare) = parse_entry(&format!("OTP={spaced}"), "env").unwrap();
+        assert_eq!(
+            bare.refs().collect::<Vec<_>>(),
+            [spaced],
+            "a bare value is the whole ref"
+        );
+        let (_, by_id) = parse_entry("K=bw://bw-gh/api key", "file").unwrap();
+        assert_eq!(by_id.refs().collect::<Vec<_>>(), ["bw://bw-gh/api key"]);
+        assert!(Template::parse("{{op://V/I\n/f}}").is_err(), "a newline");
+        assert!(Template::parse("{{op://V/I\t/f}}").is_err(), "a tab");
+        assert!(Template::parse("{{op://V/{I}/f}}").is_err(), "a brace");
     }
 
     #[test]

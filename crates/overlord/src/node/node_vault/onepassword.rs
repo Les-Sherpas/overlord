@@ -275,7 +275,11 @@ pub fn well_formed(reference: &str) -> bool {
     })
 }
 
-/// Each ref's value, `op read` by `op read`; Err names the first ref that cannot be read.
+/// What `op read` gives for a one-time password field read without an attribute: its seed, never wanted.
+const OTP_SEED_PREFIX: &str = "otpauth://";
+
+/// Each ref's value, `op read` by `op read`; Err names the first ref that cannot be read. A one-time password field
+/// gives its current code: read bare, `op` gives the `otpauth://` seed, so it is read again with `?attribute=otp`.
 pub async fn resolve(
     clis: &Clis,
     account: &str,
@@ -289,9 +293,15 @@ pub async fn resolve(
                 "{reference}: not an op://<vault>/<item>/<field> ref"
             ));
         }
-        let value = in_session(clis, account, token, &["read", "--no-newline", reference])
+        let mut value = in_session(clis, account, token, &["read", "--no-newline", reference])
             .await
             .map_err(|why| format!("{reference}: {why}"))?;
+        if value.starts_with(OTP_SEED_PREFIX) && !reference.contains('?') {
+            let code = format!("{reference}?attribute=otp");
+            value = in_session(clis, account, token, &["read", "--no-newline", &code])
+                .await
+                .map_err(|why| format!("{reference}: {why}"))?;
+        }
         values.push(ResolvedRef {
             reference: reference.clone(),
             value,
