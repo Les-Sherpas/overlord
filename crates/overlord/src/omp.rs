@@ -713,8 +713,12 @@ mod tests {
         let task = &root["task"];
         assert_eq!(
             keys(task),
-            ["agentSoftRequestBudget", "maxRuntimeMs"],
-            "a subagent's wall clock and its request budget"
+            [
+                "agentModelOverrides",
+                "agentSoftRequestBudget",
+                "maxRuntimeMs"
+            ],
+            "a subagent's wall clock, its request budget and the review child's model"
         );
         assert_eq!(
             task["agentModelOverrides"]["reviewer"].as_str(),
