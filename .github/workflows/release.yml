@@ -168,6 +168,8 @@ jobs:
   release-gates:
     name: release-gates
     needs: release-pr
+    # Explicit: the default success() also skips this job when cut, a need of release-pr, was skipped.
+    if: ${{ !cancelled() && needs.release-pr.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       actions: write
