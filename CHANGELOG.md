@@ -2,6 +2,25 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.15.0](https://github.com/Les-Sherpas/overlord/compare/v10.14.0...v10.15.0) (2026-12-14)
+
+
+### Features
+
+* **chat:** minimap draws at a fixed scale, scrolls with the log, thicker cursor ([#94](https://github.com/Les-Sherpas/overlord/issues/94)) ([47ec120](https://github.com/Les-Sherpas/overlord/commit/47ec12061241d47f00c3b21d3e77aa5ecaf9524a))
+* **ci:** migrate CI from Woodpecker to GitHub Actions ([10ca740](https://github.com/Les-Sherpas/overlord/commit/10ca7406d6cd380872e5159b0346cebb948c9de8))
+* **merge:** keep a review verdict across a clean rebase ([#96](https://github.com/Les-Sherpas/overlord/issues/96)) ([e7a9093](https://github.com/Les-Sherpas/overlord/commit/e7a90933b4e91ffe90698679e9d9ba476ef4d251))
+* **merge:** overlord lands every called slot; no session merges ([#98](https://github.com/Les-Sherpas/overlord/issues/98)) ([757cc20](https://github.com/Les-Sherpas/overlord/commit/757cc20e7754872c1831f4a1730816be523d6642))
+
+
+### Bug Fixes
+
+* **ci_main:** clear the clippy findings the build gate denies ([4e1f8fe](https://github.com/Les-Sherpas/overlord/commit/4e1f8fed5a6268752ce79c0f5cd669fefc596e88))
+* **ci:** fail fast within a gate job; index YAML's boolean `on` key as a string ([5ee7fc5](https://github.com/Les-Sherpas/overlord/commit/5ee7fc54b3ae364604f93f083f6f63d612f91ea6))
+* **ci:** the cargo-llvm-cov asset carries no version in its name ([c887e0b](https://github.com/Les-Sherpas/overlord/commit/c887e0bb2806c09962791d6e9ea739e61387e5fd))
+* **merge:** decide slot overlap from changed files, not declared areas ([#95](https://github.com/Les-Sherpas/overlord/issues/95)) ([78a007b](https://github.com/Les-Sherpas/overlord/commit/78a007b297975b854cc876d54f2df34599ca4591))
+* **review:** bound review sub-agents inside the review hold ([#97](https://github.com/Les-Sherpas/overlord/issues/97)) ([96c9d83](https://github.com/Les-Sherpas/overlord/commit/96c9d83f98393f468562abb24ba3821ae3c75197))
+
 ## [10.14.0](https://github.com/Les-Sherpas/overlord/compare/v10.13.0...v10.14.0) (2026-12-13)
 
 
