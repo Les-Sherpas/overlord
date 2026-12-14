@@ -396,7 +396,55 @@ export const Dark: Story = { globals: { theme: "dark" } };
 /** The same page on a phone. */
 export const OnAPhone: Story = { globals: { viewport: { value: "mobile1" } } };
 
-const NO_CHECKS = { fail: [], head: null, ignored: 0, pass: 0, pending: 0 };
+const NO_CHECKS = { fail: [], head: null, ignored: 0, pass: 0, pending: 0, runs: [] };
+
+/** Epoch seconds a few minutes before the story opens, so a running check's time reads as it would live. */
+const NOW_S = Math.floor(Date.now() / 1000);
+
+/**
+ * `checks` with one run per check it counts: `pass` passed, `pending` running (the last `queued` of them not started),
+ * each failed one; running ones started 4m ago and usually take 9m.
+ */
+function withRuns(checks: {
+  readonly pass: number;
+  readonly pending: number;
+  readonly fail: readonly {
+    readonly name: string;
+    readonly step: string | null;
+    readonly url: string;
+    readonly log: string | null;
+  }[];
+  readonly queued?: number;
+}) {
+  const queued = checks.queued ?? 0;
+  const runs = [
+    ...Array.from({ length: checks.pass }, (_, i) => ({
+      finished: NOW_S - 120,
+      name: `check-${i + 1}`,
+      started: NOW_S - 400,
+      state: "passed",
+      usual: null,
+    })),
+    ...checks.fail.map((f) => ({
+      finished: NOW_S - 60,
+      name: f.name,
+      started: NOW_S - 300,
+      state: "failed",
+      usual: null,
+    })),
+    ...Array.from({ length: checks.pending }, (_, i) => {
+      const waits = i >= checks.pending - queued;
+      return {
+        finished: null,
+        name: `job-${i + 1}`,
+        started: waits ? null : NOW_S - 250 + i * 30,
+        state: waits ? "queued" : "running",
+        usual: 540,
+      };
+    }),
+  ];
+  return { ...NO_CHECKS, ...checks, runs };
+}
 
 /** A link of `repo` (owner/name), open with no slot unless `over` says otherwise. */
 function taskLink(link: number, repo: string, over: Record<string, unknown> = {}) {
@@ -433,8 +481,7 @@ const LINKS_BY_SLUG: Readonly<Record<string, unknown[]>> = {
   ],
   "docs-sweep": [
     taskLink(22, "les-sherpas/overlord", {
-      checks: {
-        ...NO_CHECKS,
+      checks: withRuns({
         fail: [
           {
             log: null,
@@ -444,20 +491,21 @@ const LINKS_BY_SLUG: Readonly<Record<string, unknown[]>> = {
           },
         ],
         pass: 8,
-      },
+        pending: 0,
+      }),
       pr: 1080,
       review: "waiting for a reviewer",
       slot: 87,
       slot_state: "preparing",
     }),
     taskLink(23, "acme/web", {
-      checks: { ...NO_CHECKS, pass: 4, pending: 3 },
+      checks: withRuns({ fail: [], pass: 4, pending: 3, queued: 1 }),
       pr: 412,
     }),
   ],
   "fix-login": [
     taskLink(24, "les-sherpas/overlord", {
-      checks: { ...NO_CHECKS, ignored: 2, pass: 12 },
+      checks: { ...withRuns({ fail: [], pass: 12, pending: 0 }), ignored: 2 },
       pr: 1077,
       review: "approved (6df827f)",
       slot: 88,
@@ -466,7 +514,7 @@ const LINKS_BY_SLUG: Readonly<Record<string, unknown[]>> = {
   ],
   "tidy-logs": [
     taskLink(25, "les-sherpas/overlord", {
-      checks: { ...NO_CHECKS, pass: 14 },
+      checks: withRuns({ fail: [], pass: 14, pending: 0 }),
       pr: 1076,
       state: "merged",
     }),

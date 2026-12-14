@@ -67,7 +67,7 @@ function link(id: number, pr: number | null): Row {
     slot: null,
     slot_state: null,
     review: null,
-    checks: { head: null, pass: 0, pending: 0, fail: [], ignored: 0 },
+    checks: { head: null, pass: 0, pending: 0, fail: [], ignored: 0, runs: [] },
   };
 }
 /** Its newest link with a pull request is #599; an older one and a newer pending one do not count. */

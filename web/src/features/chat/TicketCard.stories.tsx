@@ -139,7 +139,7 @@ export const PullRequestOpen: Story = {
             slot: null,
             slot_state: null,
             review: null,
-            checks: { head: null, pass: 0, pending: 0, fail: [], ignored: 0 },
+            checks: { head: null, pass: 0, pending: 0, fail: [], ignored: 0, runs: [] },
           },
         ],
       },

@@ -61,8 +61,8 @@ pub struct RepoRead {
 
 const PR_FRAGMENT: &str = "fragment F on PullRequest { number state title body headRefOid headRefName baseRefName \
 mergeCommit { oid } files(first: 100) { nodes { path } } commits(last: 1) { nodes { commit { statusCheckRollup { \
-contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context \
-state targetUrl } } } } } } } }";
+contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl startedAt completedAt } \
+... on StatusContext { context state targetUrl startedAt: createdAt } } } } } } } }";
 
 /// The query for `ask`: each pull request aliased `p<number>`, each `open_on` branch `b<i>` (variable `$b<i>`), each
 /// `newest_on` branch `n<i>` (variable `$n<i>`), the open list `open`.

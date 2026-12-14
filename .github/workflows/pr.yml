@@ -200,6 +200,13 @@ jobs:
           . scripts/ci/macos-release-env.sh
           tarball="dist/overlord-$VERSION-darwin-arm64.tar.gz"
           (cd dist && shasum -a 256 -c SHA256SUMS)
+          # No signing secret reaches a pull request: the helper is signed ad hoc, under its fixed identifier.
+          helper="overlord-$VERSION/bin/overlord-vault-helper"
+          unpacked="$(mktemp -d)"
+          tar -xzf "$tarball" -C "$unpacked" "$helper"
+          codesign --verify --strict "$unpacked/$helper"
+          codesign -dv --requirements - "$unpacked/$helper" 2>&1 | tee "$unpacked/details"
+          grep -qx "Identifier=io.spare-cycles.overlord.vault-helper" "$unpacked/details"
           stamped="$(tar -xzOf "$tarball" "overlord-$VERSION/version.json")"
           echo "$stamped"
           [ "$(jq -r .version <<<"$stamped")" = "$VERSION" ] \

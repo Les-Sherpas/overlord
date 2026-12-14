@@ -33,7 +33,7 @@ agent that sets out to steal a credential.
 | D1 | The node holds the vault. It signs in itself, keeps the session in its process, and resolves refs for the central. The central never holds a master password or a session token. | the central runs `op`/`bw` (the server has no Touch ID, and a session made elsewhere is refused there: see [the op session trap](#the-op-session-trap)) |
 | D2 | A grant is per provider, host-wide, 1 to 6 hours. A second `credential_grant` while one of the provider is open returns it with no prompt; its deadline stays. The user can revoke it from the panel; it closes by itself at its deadline. | one approval per call; per-session grants |
 | D3 | overlordd picks the node: the first online node advertising `vault:<provider>`, ordered by the workspace setting `vault.node-preference` (node names, comma-separated), then by node id. The agent never names a node. | the agent picks; round robin |
-| D4 | The master password sits in a login-keychain item only the vault helper reads, and only right after the LocalAuthentication approval it draws in the same process. Touch ID-gated Keychain items are out: [the risk test](#risk-test-a-touch-id-gated-keychain-item) shows they fail under Overlord's ad-hoc signing. | data-protection keychain with `biometryCurrentSet`; a password in a setting; a web form |
+| D4 | The master password sits in a login-keychain item only the vault helper reads, and only right after the LocalAuthentication approval it draws in the same process. Touch ID-gated Keychain items are out: [the risk test](#risk-test-a-touch-id-gated-keychain-item) shows they fail under ad-hoc signing. Release builds now sign the helper with a Developer ID; whether that makes them work is an open test (same section), and the design stays as written until it is run. | data-protection keychain with `biometryCurrentSet`; a password in a setting; a web form |
 | D5 | Master passwords and the Bitwarden two-step code are typed only into native macOS prompts the helper draws. | the web app; a terminal prompt |
 | D6 | `with_credentials` runs on the central, in the calling session's directory: values travel node → central in one frame, held in memory, and go only into the child's env, stdin or a temporary file. | running the command on the node (the agent's worktree is on the central) |
 | D7 | Audit rows are `web_audit` rows (`vault.grant`, `vault.search`, `vault.use`, `vault.revoke`, `vault.close`), as `node.exec` writes them: one audit log, no new table. | a `privileged_audit` table |
@@ -83,9 +83,24 @@ everything; no Developer ID, no entitlements) called:
 
 So the master passwords sit in ordinary **login-keychain** generic-password items: service
 `io.spare-cycles.overlord.vault`, account `1password` or `bitwarden`. The helper creates them, so macOS trusts only the
-helper in the item's ACL. The helper reads one only inside `approve`, after the approval it draws. Being signed ad
-hoc, each upgrade changes its code identity: on the first read after an upgrade macOS asks once for the Mac password
-("Always Allow"). The pull request that ships the helper says so in its release notes.
+helper in the item's ACL. The helper reads one only inside `approve`, after the approval it draws.
+
+**Signing.** A release signs the helper with the Les Sherpas Developer ID Application identity (team `2A799699M5`),
+identifier `io.spare-cycles.overlord.vault-helper`, hardened runtime, secure timestamp
+(`packaging/release/vault-helper.sh`, run by `release.yml` with the secrets `MACOS_SIGNING_P12` and
+`MACOS_SIGNING_P12_PASSWORD`). Its designated requirement (`codesign -dr -`) is then that identifier and that team's
+Developer ID certificate, the same at every release, and the item's ACL and partition list (`teamid:2A799699M5`) still
+match it after an upgrade. So the "Always Allow" given once stays valid. An ad-hoc helper (a pull request's or a dev
+build's, or a release whose secrets are missing) has a new code identity at every build: on the first read after an
+upgrade macOS asks once for the Mac password. The first upgrade from an ad-hoc helper to a signed one asks once too.
+
+**Open test: a Touch ID-gated item under Developer ID.** The `-34018` above is the missing
+`keychain-access-groups` entitlement, which an ad-hoc binary cannot carry. A Developer ID binary can carry one, but
+macOS lets a bare executable use that restricted entitlement only when a provisioning profile authorizes it, and a
+bare Mach-O cannot embed a profile. So the probe must be run again before D4 changes: the helper, signed as a release
+signs it, with and without a `keychain-access-groups` entitlement of `2A799699M5.io.spare-cycles.overlord.vault`,
+calling the same `SecItemAdd`. If it succeeds, a data-protection item with `.biometryCurrentSet` could replace the
+login-keychain item and its ACL. Until then the design does not change.
 
 ## 1. Capabilities
 
@@ -170,7 +185,8 @@ valid until its 30-minute idle expiry, see [the op session trap](#the-op-session
 ### The helper: `overlord-vault-helper`
 
 Swift, `packaging/macos/vault-helper/main.swift` (Rust's `unsafe` ban rules out calling LocalAuthentication from Rust).
-`packaging/release/build.sh` builds it with `swiftc -O`, signs it ad hoc, and installs it as
+`packaging/release/vault-helper.sh` builds it with `swiftc -O` and signs it (Developer ID in a release, ad hoc
+otherwise: [signing](#risk-test-a-touch-id-gated-keychain-item)); `packaging/release/build.sh` installs it as
 `<tree>/bin/overlord-vault-helper`; the node finds it next to its own executable. One subcommand per run:
 
 | Subcommand | Does | Exit |

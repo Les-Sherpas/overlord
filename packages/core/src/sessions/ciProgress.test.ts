@@ -1,0 +1,86 @@
+import type { CheckRun, LinkChecks } from "@overlord/api/client/types.gen";
+import { describe, expect, it } from "vitest";
+import { ciProgress, ciRunning } from "./ciProgress";
+
+const T = 1_800_000_000;
+const NOW = (T + 300) * 1000;
+
+function run(name: string, state: CheckRun["state"], over: Partial<CheckRun> = {}): CheckRun {
+  const started = state === "queued" ? null : T;
+  const finished = state === "passed" || state === "failed" ? T + 90 : null;
+  return { finished, name, started, state, usual: null, ...over };
+}
+
+function checks(runs: CheckRun[]): LinkChecks {
+  return { fail: [], head: "h1", ignored: 0, pass: 0, pending: 0, runs };
+}
+
+describe("a link's CI progress", () => {
+  it("is nothing while no check was read", () => {
+    expect(ciProgress(checks([]), NOW)).toBeNull();
+    expect(ciRunning(checks([]))).toBe(false);
+  });
+
+  it("draws passed, failed, running then queued, counts the finished and times the longest running check", () => {
+    const view = ciProgress(
+      checks([
+        run("web", "queued"),
+        run("rust", "running", { started: T + 60 }),
+        run("lint", "passed"),
+        run("e2e", "running"),
+        run("fmt", "passed"),
+      ]),
+      NOW,
+    );
+    expect(view?.segments).toEqual(["passed", "passed", "running", "running", "queued"]);
+    expect(view?.lines.map((l) => l.name)).toEqual(["fmt", "lint", "e2e", "rust", "web"]);
+    expect(view?.count).toBe("2/5");
+    expect(view?.verdict).toBe("running");
+    expect(view?.elapsed).toBe("5m");
+    expect(view?.lines[0]?.duration).toBe("1m 30s");
+    expect(view?.lines[4]?.duration).toBeNull();
+    expect(view?.left).toBeNull();
+    expect(view?.summary).toBe("CI 2/5 done · 2 passed, 2 running, 1 queued · running 5m");
+  });
+
+  it("tells the time left only when every unfinished check runs with a usual duration", () => {
+    const usual = 600;
+    const running = [
+      run("e2e", "running", { usual }),
+      run("rust", "running", { started: T + 120, usual: 420 }),
+    ];
+    const view = ciProgress(checks([run("lint", "passed"), ...running]), NOW);
+    expect(view?.left).toBe("~5m left");
+    expect(view?.lines.map((l) => l.usual)).toEqual([null, "~5m left", "~4m left"]);
+    expect(ciProgress(checks([...running, run("web", "running")]), NOW)?.left).toBeNull();
+    expect(
+      ciProgress(checks([...running, run("web", "queued", { usual })]), NOW)?.left,
+      "a queued check has not started: its end cannot be told",
+    ).toBeNull();
+    expect(ciProgress(checks([run("web", "queued", { usual })]), NOW)?.lines[0]?.usual).toBe(
+      "usually 10m",
+    );
+  });
+
+  it("says a check running past its usual time so, never a negative time left", () => {
+    const view = ciProgress(checks([run("e2e", "running", { usual: 120 })]), NOW);
+    expect(view?.left).toBe("past usual time");
+    expect(view?.lines[0]?.usual).toBe("past its usual 2m");
+  });
+
+  it("settles red on a failure while others still run, and green once all passed", () => {
+    const red = checks([run("lint", "failed"), run("e2e", "running", { usual: 600 })]);
+    const failed = ciProgress(red, NOW);
+    expect([failed?.verdict, failed?.elapsed, failed?.left, failed?.failed]).toEqual([
+      "failed",
+      null,
+      null,
+      1,
+    ]);
+    expect(ciRunning(red)).toBe(false);
+    const green = checks([run("lint", "passed"), run("e2e", "passed")]);
+    expect(ciProgress(green, NOW)?.summary).toBe("CI 2/2 done · 2 passed");
+    expect(ciRunning(green)).toBe(false);
+    expect(ciRunning(checks([run("lint", "passed"), run("e2e", "queued")]))).toBe(true);
+  });
+});
