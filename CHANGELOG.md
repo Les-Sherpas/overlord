@@ -2,6 +2,22 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.20.0](https://github.com/Les-Sherpas/overlord/compare/v10.19.0...v10.20.0) (2026-12-14)
+
+
+### Features
+
+* **node:** node_exec goes through the session guard ([#138](https://github.com/Les-Sherpas/overlord/issues/138)) ([89a0c2a](https://github.com/Les-Sherpas/overlord/commit/89a0c2a8513b54d4322cf7657847d3a7027ebfd8))
+* **tasks:** the Status column leads with the fact that matters now ([#137](https://github.com/Les-Sherpas/overlord/issues/137)) ([eaa628d](https://github.com/Les-Sherpas/overlord/commit/eaa628dd62bb755c6e876ad164fe835e5bf19889))
+
+
+### Bug Fixes
+
+* **chat:** the transcript keeps following its end until the user scrolls away ([#132](https://github.com/Les-Sherpas/overlord/issues/132)) ([db740be](https://github.com/Les-Sherpas/overlord/commit/db740be43d4f5d5f76ad5f8fc5a1248c0c3c3ab4))
+* **guard:** vault-habit refuses setting a vault session variable ([#139](https://github.com/Les-Sherpas/overlord/issues/139)) ([8f6d9ae](https://github.com/Les-Sherpas/overlord/commit/8f6d9ae4940b91a2dab1198833516a45ced07241))
+* **node:** a node session's messages reach the main session ([#140](https://github.com/Les-Sherpas/overlord/issues/140)) ([9830378](https://github.com/Les-Sherpas/overlord/commit/983037809db54d7516762db192f63c98aa2d479d))
+* **vault:** portable base64 in binary-value test, macOS gate on shell-running code ([#133](https://github.com/Les-Sherpas/overlord/issues/133)) ([08d4584](https://github.com/Les-Sherpas/overlord/commit/08d45844ab2b8432671f9021ecef0bf62e120a23))
+
 ## [10.19.0](https://github.com/Les-Sherpas/overlord/compare/v10.18.0...v10.19.0) (2026-12-14)
 
 
