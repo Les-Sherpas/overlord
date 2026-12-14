@@ -1253,7 +1253,16 @@ END;",
     // repaired by the step: a dangling child of a deleted ticket, a dead letter naming no job, a fact body that is
     // not JSON, a stored fire time for a cron that is gone.
     &|c: &Connection| constraint_gaps_step(c),
+    // 103: a head keeps the earlier heads of its pull request whose patch it carries over a clean rebase
+    // (`merge_head_facts.clean_rebase_of`, a JSON array of shas): the same patch id, replayed onto the new head's base
+    // point without touching what the base changed meanwhile. A verdict counts on those heads alone
+    // (`overlord::merge::facts::verdict_heads`); a row read before this step carries none.
+    &|c: &Connection| c.execute_batch(HEAD_FACTS_CLEAN_REBASE),
 ];
+
+/// Step 103's column.
+const HEAD_FACTS_CLEAN_REBASE: &str =
+    "ALTER TABLE merge_head_facts ADD COLUMN clean_rebase_of TEXT NOT NULL DEFAULT '[]';";
 
 /// Step 96's index: a session's tokens by the workspace and the name it was minted under.
 const CLIENT_TOKENS_BY_SESSION: &str =

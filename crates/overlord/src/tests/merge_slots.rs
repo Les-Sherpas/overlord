@@ -73,6 +73,9 @@ struct FakeGh {
     repos: Mutex<BTreeMap<String, Value>>,
     /// `gh api repos/<repo>/git/trees/<sha>?recursive=1` replies, by sha.
     trees: Mutex<BTreeMap<String, Value>>,
+    /// `gh api … repos/<repo>/compare/<from>...<to> …` replies, by every argument after `gh api` joined with spaces,
+    /// lowercased.
+    compares: Mutex<BTreeMap<String, String>>,
 }
 
 /// The recursive tree GitHub lists for a commit a test did not set: a small repository.
@@ -117,6 +120,32 @@ impl FakeGh {
 }
 
 impl FakeGh {
+    /// The diff GitHub answers for `from...to` of `REPO` from now on.
+    fn set_diff(&self, from: &str, to: &str, diff: &str) {
+        self.compares
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                format!(
+                    "-H Accept: application/vnd.github.diff repos/{REPO}/compare/{from}...{to}"
+                )
+                .to_lowercase(),
+                diff.to_owned(),
+            );
+    }
+
+    /// The merge base GitHub answers for `base...head` of `REPO` from now on.
+    fn set_merge_base(&self, base: &str, head: &str, merge_base: &str) {
+        self.compares
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                format!("repos/{REPO}/compare/{base}...{head} --jq .merge_base_commit.sha")
+                    .to_lowercase(),
+                format!("{merge_base}\n"),
+            );
+    }
+
     /// The repository settings `gh api repos/<repo>` shows from now on; without an `id`, one of its name's own.
     fn set_repo(&self, repo: &str, mut view: Value) {
         let named = repo
@@ -177,6 +206,18 @@ impl Exec for FakeGh {
                     .get(&repo)
                 {
                     Some(view) => Program::ok(view.to_string()),
+                    None => Program::code(1).with_err("gh: Not Found (HTTP 404)"),
+                }
+            }
+            ["gh", "api", rest @ ..] if rest.iter().any(|a| a.contains("/compare/")) => {
+                match self
+                    .compares
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    // GitHub resolves owner/repo whatever their case.
+                    .get(&rest.join(" ").to_lowercase())
+                {
+                    Some(out) => Program::ok(out.clone()),
                     None => Program::code(1).with_err("gh: Not Found (HTTP 404)"),
                 }
             }

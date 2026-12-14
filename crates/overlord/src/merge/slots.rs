@@ -27,7 +27,7 @@ use rusqlite::{OptionalExtension as _, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::facts::{AsyncReview, HeadFacts, head_facts, same_patch_heads};
+use super::facts::{AsyncReview, HeadFacts, head_facts, verdict_heads};
 use super::policy::{AutoMerge, ReviewGate, auto_merge, deploys};
 use crate::config::stored::{TICKET_TTL_MINUTES, TICKET_TTL_SETTING};
 use crate::notice::{Notice, Notify, OVERLORD, tell, tell_main};
@@ -837,15 +837,15 @@ pub fn review_gate(_db: &Db, _key: &str, _repo: &str) -> Result<ReviewGate, Erro
 }
 
 /// The verdict that counts on the slot's head: the newest one on the head itself, from its reviewer or the main
-/// session, or on an earlier head of the PR with the same patch (a rebase changed nothing the reviewer judged); a
-/// verdict was recorded by the reviewer then assigned or the main session, so it keeps its value.
+/// session, or on an earlier head the head is a clean rebase of (same patch, no conflict: nothing the reviewer judged
+/// changed); a verdict was recorded by the reviewer then assigned or the main session, so it keeps its value.
 pub fn counted_verdict(db: &Db, key: &str, s: &Slot) -> Result<Option<Review>, Error> {
     let Some(pr) = s.pr else {
         return Ok(None);
     };
     let main_session = main_name(db, key)?;
     let mut best: Option<Review> = None;
-    for sha in same_patch_heads(db, key, &s.repo, pr, &s.head_sha)? {
+    for sha in verdict_heads(db, key, &s.repo, pr, &s.head_sha)? {
         let Some(v) = verdict_on(db, key, &s.repo, pr, &sha)? else {
             continue;
         };

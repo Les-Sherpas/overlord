@@ -1979,6 +1979,29 @@ fn step_101_adds_the_retention_indexes_and_leaves_the_rest_of_the_schema_and_its
     assert_eq!(count(&c, "SELECT count(*) FROM web_audit"), 1);
 }
 
+/// Step 103: a head kept before it is a clean rebase of nothing, so no other head's verdict counts for it.
+#[test]
+fn step_103_gives_each_kept_head_an_empty_clean_rebase_list() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..102]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO merge_head_facts (workspace, repo, pr, sha, patch_id, files, changed_lines, ts)
+           VALUES ('/w', 'acme/one', 10, 'h', 'p', '[]', 3, 0);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..103]).unwrap();
+    assert_eq!(version(&c), 103);
+    let kept: String = c
+        .query_row(
+            "SELECT clean_rebase_of FROM merge_head_facts WHERE sha='h'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, "[]");
+}
+
 /// Step 44: the contract with Vigie adds `vigie_inbox`, `vigie_outbox` and the outbox's index to a db at the schema
 /// just before it, and leaves every other table, index and row as it was.
 #[test]

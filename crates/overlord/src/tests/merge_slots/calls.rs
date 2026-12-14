@@ -17,7 +17,7 @@ impl Suite {
             files: files.iter().map(|f| (*f).to_owned()).collect(),
             changed_lines: 10,
         };
-        save_head_facts(&self.db(), KEY, repo, pr, head, &facts, T0).unwrap();
+        save_head_facts(&self.db(), KEY, repo, pr, head, &facts, &[], T0).unwrap();
     }
 
     /// `REPO#pr` ready on `head`, its files known, and approved: a slot the orchestrator may call.
@@ -422,6 +422,98 @@ fn an_ordered_slot_is_not_called_and_neither_is_one_whose_pull_request_is_not_re
         "slot #1 is preparing: only a ready slot is called"
     );
     assert_eq!(s.states(), [(1, "preparing".to_owned())]);
+}
+
+/// The base point `HEAD2` was rebased onto.
+const ONTO: &str = "0000000000000000000000000000000000000001";
+
+fn diff_of(file: &str, hunk: &str, body: &str) -> String {
+    format!("diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n{hunk}\n{body}")
+}
+
+impl Suite {
+    /// `#10` ready on `SHA`, what it changes read, approved by the main session; then pushed as `HEAD2`, the same
+    /// patch rebased onto `ONTO`, whose base changed `base_change` since `SHA`'s base point. The push's
+    /// `merge update --head`.
+    fn rebase_pushed(&self, new_patch: &str, base_change: &str) -> (i64, Ran) {
+        let patch = diff_of("src/a.rs", "@@ -1,3 +1,3 @@", " a\n-b\n+B\n c\n");
+        self.gh.set_diff("main", SHA, &patch);
+        let slot = self.ready("fix-one", 10, SHA, &[]);
+        assert_eq!(self.approve(MAIN, SHA).code, 0);
+        self.gh.set_diff("main", HEAD2, new_patch);
+        self.gh.set_merge_base("main", HEAD2, ONTO);
+        self.gh.set_diff(ONTO, SHA, &patch);
+        self.gh.set_diff(SHA, ONTO, base_change);
+        self.pr(REPO, 10, "OPEN", "main", HEAD2);
+        let pushed = self.update(slot, &["--head", HEAD2]);
+        assert_eq!(pushed.code, 0, "{}", pushed.err);
+        (slot, pushed)
+    }
+
+    fn asks_on(&self, sha: &str) -> i64 {
+        self.db()
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM review_requests WHERE pr=10 AND sha=?1",
+                [sha],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+}
+
+#[test]
+fn a_clean_rebase_pushed_keeps_the_approval_and_asks_the_pool_nothing() {
+    let s = Suite::new();
+    // The base gained lines at the top of the file, one unchanged line above the PR's: the patch replays, its hunk
+    // merely moved down.
+    let moved = diff_of("src/a.rs", "@@ -7,3 +7,3 @@", " a\n-b\n+B\n c\n");
+    let above = diff_of("src/a.rs", "@@ -0,0 +1,6 @@", "+1\n+2\n+3\n+4\n+5\n+6\n");
+    let (slot, pushed) = s.rebase_pushed(&moved, &above);
+    assert_eq!(
+        pushed.json()["review"],
+        json!(format!("approved ({}, as {})", &HEAD2[..7], &SHA[..7]))
+    );
+    assert_eq!(s.asks_on(HEAD2), 0, "no review is asked of the pool");
+    assert_eq!(s.update(slot, &["--ready"]).json()["state"], "ready");
+    assert_eq!(
+        s.call(slot).code,
+        0,
+        "the approval carried over is the call's"
+    );
+}
+
+#[test]
+fn a_push_whose_patch_changed_asks_the_pool_again() {
+    let s = Suite::new();
+    let edited = diff_of("src/a.rs", "@@ -1,3 +1,3 @@", " a\n-b\n+B2\n c\n");
+    let below = diff_of("src/a.rs", "@@ -20 +20,2 @@", " z\n+1\n");
+    let (slot, pushed) = s.rebase_pushed(&edited, &below);
+    assert_eq!(pushed.json()["review"], json!("waiting for a reviewer"));
+    assert_eq!(s.asks_on(HEAD2), 1);
+    assert_eq!(s.update(slot, &["--ready"]).json()["state"], "ready");
+    assert!(
+        s.call(slot)
+            .error()
+            .contains("no approving verdict on 2222222")
+    );
+}
+
+#[test]
+fn a_rebase_that_conflicted_asks_the_pool_again_though_the_patch_is_the_same() {
+    let s = Suite::new();
+    // The base changed the line right after the PR's: git stopped there, and the resolution kept the PR's lines.
+    let same = diff_of("src/a.rs", "@@ -1,3 +1,3 @@", " a\n-b\n+B\n c\n");
+    let next_line = diff_of("src/a.rs", "@@ -3 +3 @@", "-c\n+c2\n");
+    let (slot, pushed) = s.rebase_pushed(&same, &next_line);
+    assert_eq!(pushed.json()["review"], json!("waiting for a reviewer"));
+    assert_eq!(s.asks_on(HEAD2), 1);
+    assert_eq!(s.update(slot, &["--ready"]).json()["state"], "ready");
+    assert!(
+        s.call(slot)
+            .error()
+            .contains("no approving verdict on 2222222")
+    );
 }
 
 #[test]

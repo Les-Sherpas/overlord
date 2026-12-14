@@ -414,6 +414,7 @@ fn reads(db: &Db, pr: i64, files: &[&str]) {
             files: files.iter().map(|f| (*f).to_owned()).collect(),
             changed_lines: 3,
         },
+        &[],
         T0,
     )
     .unwrap();
@@ -740,6 +741,7 @@ fn called(db: &Db, slot: i64, pr: i64, at: f64) {
             files: vec![format!("file-{pr}.rs")],
             changed_lines: 3,
         },
+        &[],
         T0,
     )
     .unwrap();
