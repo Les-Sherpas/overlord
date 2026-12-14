@@ -2688,13 +2688,6 @@ fn one_line_diff(hunk: &str, line: &str) -> String {
     )
 }
 
-fn open_on(head: &str) -> Ran {
-    Ran::ok(
-        json!({"state": "OPEN", "title": "fix: x", "headRefOid": head, "headRefName": "fix", "baseRefName": "main"})
-            .to_string(),
-    )
-}
-
 /// `gh pr view` of an open `#5` on `head` whose checks are `checks`, `(name, state)` each; a `PENDING` state is a
 /// running check. Every `detailsUrl` links off Actions, so no log is read.
 fn open_with_checks(head: &str, checks: &[(&str, &str)]) -> Ran {
@@ -2783,7 +2776,10 @@ async fn a_slot_marked_ready_over_its_red_checks_stays_ready_on_that_head() {
         "a check the override covers wakes nobody"
     );
     assert!(
-        !crate::merge::ci::head_is_red(&fx.db(), KEY, MERGE_REPO, 5, HEAD_A).unwrap(),
+        matches!(
+            crate::merge::ci::head_checks(&fx.db(), KEY, MERGE_REPO, 5, HEAD_A, T0).unwrap(),
+            crate::merge::ci::HeadChecks::Green { .. }
+        ),
         "its review is not held back"
     );
 }
@@ -3023,7 +3019,10 @@ fn rebased(fx: &Fx, new_diff: &str, base_change: &str) {
         &format!("compare/main...{HEAD_B} --jq .merge_base_commit.sha"),
         Ran::ok(format!("{ONTO}\n")),
     );
-    fx.exec.on("gh pr view", open_on(HEAD_B));
+    fx.exec.on(
+        "gh pr view",
+        open_with_checks(HEAD_B, &[("pr / rust", "SUCCESS")]),
+    );
 }
 
 /// What the base changed far from the PR's line: another file.
@@ -3127,18 +3126,23 @@ async fn an_approved_head_pushed_with_a_new_patch_is_asked_and_handed_to_an_idle
          VALUES ('reviewer', '{KEY}', '1', 'Pool', 'pane-1', {T0}, {T0})"
     ));
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
-    let (state, reviewer): (String, Option<String>) = fx
+    let (state, reviewer, delta_from): (String, Option<String>, Option<String>) = fx
         .db()
         .conn()
         .query_row(
-            "SELECT state, reviewer FROM review_requests WHERE pr=5 AND sha=?1",
+            "SELECT state, reviewer, delta_from FROM review_requests WHERE pr=5 AND sha=?1",
             [HEAD_B],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
     assert_eq!(
         (state.as_str(), reviewer.as_deref()),
         ("assigned", Some("Pool"))
+    );
+    assert_eq!(
+        delta_from.as_deref(),
+        Some(HEAD_A),
+        "a new patch after an approval is reviewed from the approved head"
     );
     assert!(
         fx.told.sent().iter().any(|(to, _)| to == "Pool"),

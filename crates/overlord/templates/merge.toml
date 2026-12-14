@@ -41,10 +41,11 @@ id = "slot-attach"
 text = '''
 2. Attach: automatic. Open the pull request from the slot's branch (a title under `merge.conventional-owners` must be a
    Conventional Commit header, `<type>(<scope>): <description>`); overlord attaches it within a minute and tells you,
-   or tells you why it cannot (fix, push, it tries again). Its head is read off GitHub and its review goes to a pool
-   {{ t_reviewer }} while your gate runs (`preparing`). `merge_attach` (`slot`, `pr`) only for a pull request on another
-   branch. After a push, overlord reads the new head within a minute (`merge_update` with `head` makes it immediate); a
-   push that only rebases, without a conflict, keeps the verdict.
+   or tells you why it cannot (fix, push, it tries again). Its head is read off GitHub and its review is asked at once
+   (`preparing`); it goes to a pool {{ t_reviewer }} only once every check on the head is green, and a push meanwhile
+   replaces it. `merge_attach` (`slot`, `pr`) only for a pull request on another branch. After a push, overlord reads the
+   new head within a minute (`merge_update` with `head` makes it immediate); a push that only rebases, without a
+   conflict, keeps the verdict, and any other push after an approval is reviewed only for what changed since it.
 '''
 
 [[rule]]

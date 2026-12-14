@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use overlord_core::Error;
 use overlord_core::github::{CheckRead, CheckState, CiCheck};
 use overlord_db::Db;
-use rusqlite::params;
+use rusqlite::{OptionalExtension as _, params};
 
 /// One stored check of a link's head.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +55,13 @@ pub fn record(
 ) -> Result<(), Error> {
     let reads = worst_by_name(reads);
     db.atomically(|| -> Result<(), Error> {
+        db.conn().execute(
+            "UPDATE task_links SET
+               checks_head_ts=CASE WHEN checks_head=?1 THEN checks_head_ts ELSE ?2 END,
+               checks_head=?1
+             WHERE workspace=?3 AND link_id=?4",
+            params![head, now, key, link_id],
+        )?;
         db.conn().execute(
             "DELETE FROM task_link_checks WHERE workspace=?1 AND link_id=?2 AND head<>?3",
             params![key, link_id, head],
@@ -147,6 +154,20 @@ fn fold_checks(
         });
     }
     Ok(out)
+}
+
+/// The head link `link_id`'s checks were last read on, with when that head was first read: a head read with no check at
+/// all has no `task_link_checks` row, so this is what tells it from a head never read. `None` when no head was read.
+pub fn checks_head(db: &Db, key: &str, link_id: i64) -> Result<Option<(String, f64)>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT checks_head, checks_head_ts FROM task_links
+             WHERE workspace=?1 AND link_id=?2 AND checks_head IS NOT NULL AND checks_head_ts IS NOT NULL",
+            params![key, link_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
 }
 
 /// The head link `link_id`'s checks were last read on, and those checks by name; `None` when none was read.

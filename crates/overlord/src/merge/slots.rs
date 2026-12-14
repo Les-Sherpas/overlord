@@ -657,6 +657,39 @@ impl Verdict {
     }
 }
 
+/// Which review a verdict closed (`merge_reviews.kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewKind {
+    /// The head's whole diff against its base: every first head, and every head no approval precedes.
+    Full,
+    /// Only what changed since an approved earlier head of the pull request (`delta_from`).
+    Delta,
+    /// A delta review its reviewer found outside the approved intent and turned into a full review.
+    Fallback,
+}
+
+impl ReviewKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ReviewKind::Full => "full",
+            ReviewKind::Delta => "delta",
+            ReviewKind::Fallback => "fallback",
+        }
+    }
+
+    fn from_db(text: &str) -> Result<ReviewKind, Error> {
+        match text {
+            "full" => Ok(ReviewKind::Full),
+            "delta" => Ok(ReviewKind::Delta),
+            "fallback" => Ok(ReviewKind::Fallback),
+            other => Err(Error::internal(format!(
+                "merge_reviews.kind {other:?}: expected full, delta or fallback"
+            ))),
+        }
+    }
+}
+
 /// A recorded verdict. It counts for the sha it names, and for any later head of the PR with the same patch.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Review {
@@ -667,6 +700,10 @@ pub struct Review {
     pub ts: f64,
     /// `changes` the reviewer marks severe: a merged head is reverted, not just fixed.
     pub severe: bool,
+    /// The review it closed: the one asked for `sha`'s open request when it was recorded, else full.
+    pub kind: ReviewKind,
+    /// The approved head a delta review read the change from; none for a full review or a fallback.
+    pub delta_from: Option<String>,
 }
 
 /// What a caller records: the PR, the head it judged, who judged it and what they said.
@@ -681,12 +718,32 @@ pub struct NewVerdict<'a> {
     pub severe: bool,
 }
 
-/// Record a verdict on a head. Recorded rows are never edited: the newest one on a head is the verdict.
+/// Record a verdict on a head, of the kind the head's open request asked for (a delta review, a delta turned into a full
+/// one, or a full review; full with no request). Recorded rows are never edited: the newest one on a head is the
+/// verdict.
 pub fn record_verdict(db: &Db, key: &str, v: &NewVerdict<'_>, now: f64) -> Result<Review, Error> {
-    db.atomically(|| -> Result<(), Error> {
+    let (kind, delta_from) = db.atomically(|| -> Result<_, Error> {
+        let (kind, delta_from) = match open_merge_request(db, key, v.repo, v.pr, v.sha)? {
+            Some(r) if r.fell_back.is_some() => (ReviewKind::Fallback, None),
+            Some(r) if r.delta_from.is_some() => (ReviewKind::Delta, r.delta_from),
+            _ => (ReviewKind::Full, None),
+        };
         db.conn().execute(
-            "INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, note, ts, severe) VALUES (?1,lower(?2),?3,?4,?5,?6,?7,?8,?9)",
-            params![key, v.repo, v.pr, v.sha, v.reviewer, v.verdict.as_str(), v.note, now, v.severe],
+            "INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, note, ts, severe, kind, delta_from)
+             VALUES (?1,lower(?2),?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![
+                key,
+                v.repo,
+                v.pr,
+                v.sha,
+                v.reviewer,
+                v.verdict.as_str(),
+                v.note,
+                now,
+                v.severe,
+                kind.as_str(),
+                delta_from
+            ],
         )?;
         let id = db.conn().last_insert_rowid();
         if let Some(slug) = crate::store::history::slug_of_pr(db.conn(), key, v.repo, v.pr)? {
@@ -704,7 +761,7 @@ pub fn record_verdict(db: &Db, key: &str, v: &NewVerdict<'_>, now: f64) -> Resul
                 ),
             )?;
         }
-        Ok(())
+        Ok((kind, delta_from))
     })?;
     Ok(Review {
         sha: v.sha.to_owned(),
@@ -713,6 +770,8 @@ pub fn record_verdict(db: &Db, key: &str, v: &NewVerdict<'_>, now: f64) -> Resul
         note: v.note.to_owned(),
         ts: now,
         severe: v.severe,
+        kind,
+        delta_from,
     })
 }
 
@@ -727,36 +786,102 @@ pub fn verdict_on(
     let row = db
         .conn()
         .query_row(
-            "SELECT sha, reviewer, verdict, note, ts, severe FROM merge_reviews
-             WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND sha=?4
-             ORDER BY ts DESC, id DESC LIMIT 1",
+            &format!(
+                "SELECT {REVIEW_COLUMNS} FROM merge_reviews
+                 WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND sha=?4
+                 ORDER BY ts DESC, id DESC LIMIT 1"
+            ),
             params![key, repo, pr, sha],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, f64>(4)?,
-                    row.get::<_, bool>(5)?,
-                ))
-            },
+            review_row,
         )
         .optional()?;
-    Ok(
-        row.map(|(sha, reviewer, verdict, note, ts, severe)| Review {
-            sha,
-            reviewer,
-            verdict: if verdict == "approved" {
+    row.map(ReviewRow::into_review).transpose()
+}
+
+const REVIEW_COLUMNS: &str = "sha, reviewer, verdict, note, ts, severe, kind, delta_from";
+
+/// One `merge_reviews` row as [`REVIEW_COLUMNS`] selects it, its kind still the stored text.
+struct ReviewRow {
+    review: Review,
+    kind: String,
+}
+
+impl ReviewRow {
+    fn into_review(self) -> Result<Review, Error> {
+        Ok(Review {
+            kind: ReviewKind::from_db(&self.kind)?,
+            ..self.review
+        })
+    }
+}
+
+fn review_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewRow> {
+    Ok(ReviewRow {
+        review: Review {
+            sha: row.get(0)?,
+            reviewer: row.get(1)?,
+            verdict: if row.get::<_, String>(2)? == "approved" {
                 Verdict::Approved
             } else {
                 Verdict::Changes
             },
-            note,
-            ts,
-            severe,
-        }),
-    )
+            note: row.get(3)?,
+            ts: row.get(4)?,
+            severe: row.get(5)?,
+            kind: ReviewKind::Full,
+            delta_from: row.get(7)?,
+        },
+        kind: row.get(6)?,
+    })
+}
+
+/// Where a new head's review starts: the newest approved head of the pull request other than the head itself, and the
+/// `changes` verdicts recorded on the pull request since that approval, oldest first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeltaBase {
+    pub approved: Review,
+    pub changes_since: Vec<Review>,
+}
+
+/// The [`DeltaBase`] of `sha` of `repo#pr`; none before the pull request's first approval, so a first head, and every
+/// head no approval precedes, gets a full review.
+pub fn delta_base(
+    db: &Db,
+    key: &str,
+    repo: &str,
+    pr: i64,
+    sha: &str,
+) -> Result<Option<DeltaBase>, Error> {
+    let approved = db
+        .conn()
+        .query_row(
+            &format!(
+                "SELECT {REVIEW_COLUMNS} FROM merge_reviews
+                 WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND sha<>?4 AND verdict='approved'
+                 ORDER BY ts DESC, id DESC LIMIT 1"
+            ),
+            params![key, repo, pr, sha],
+            review_row,
+        )
+        .optional()?
+        .map(ReviewRow::into_review)
+        .transpose()?;
+    let Some(approved) = approved else {
+        return Ok(None);
+    };
+    let mut stmt = db.conn().prepare(&format!(
+        "SELECT {REVIEW_COLUMNS} FROM merge_reviews
+         WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND verdict='changes' AND ts>?4
+         ORDER BY ts, id"
+    ))?;
+    let changes_since = stmt
+        .query_map(params![key, repo, pr, approved.ts], review_row)?
+        .map(|row| row.map_err(Error::from).and_then(ReviewRow::into_review))
+        .collect::<Result<Vec<_>, Error>>()?;
+    Ok(Some(DeltaBase {
+        approved,
+        changes_since,
+    }))
 }
 
 /// Hand a slot's review to a reviewer (the pool's assignment), or to nobody until the pool assigns one.
@@ -875,7 +1000,7 @@ pub fn review_label(db: &Db, key: &str, s: &Slot, gate: ReviewGate) -> Result<St
     })
 }
 
-fn review_ask(db: &Db, key: &str, s: &Slot) -> Result<Ask, Error> {
+fn review_ask(db: &Db, key: &str, s: &Slot, delta: Option<&DeltaBase>) -> Result<Ask, Error> {
     let (name, pr) = match s.pr {
         Some(pr) => (s.name(), pr),
         None => (s.name(), 0),
@@ -898,21 +1023,60 @@ fn review_ask(db: &Db, key: &str, s: &Slot) -> Result<Ask, Error> {
             super::train::pr_list(&carried)
         )
     };
+    let verdict = format!(
+        "Call your tool `review_verdict` with `repo` `{}`, `pr` {pr}, `sha` `{}`, and `approve: true` with `note` what \
+         you checked, or `changes: true` with `note` the findings.",
+        s.repo, s.head_sha
+    );
+    let Some(delta) = delta else {
+        return Ok(Ask {
+            subject: format!("[{}] review: {name} {}", s.slug, short(&s.head_sha)),
+            body: format!(
+                "`{name}` {waits}{train}\n\nReview {}.\n\n{verdict}",
+                short(&s.head_sha)
+            ),
+        });
+    };
+    let approved = &delta.approved.sha;
+    let changes = if delta.changes_since.is_empty() {
+        String::new()
+    } else {
+        let notes: Vec<String> = delta
+            .changes_since
+            .iter()
+            .map(|c| format!("- {} on {}: {}", c.reviewer, short(&c.sha), c.note))
+            .collect();
+        format!(
+            "\n\nSince that approval, changes were asked; check this head fixes them:\n{}",
+            notes.join("\n")
+        )
+    };
     Ok(Ask {
         subject: format!("[{}] review: {name} {}", s.slug, short(&s.head_sha)),
         body: format!(
-            "`{name}` {waits}{train}\n\nReview {}.\n\nCall your tool `review_verdict` with `repo` `{}`, `pr` {pr}, \
-             `sha` `{}`, and `approve: true` with `note` what you checked, or `changes: true` with `note` the \
-             findings.",
-            short(&s.head_sha),
-            s.repo,
-            s.head_sha
+            "`{name}` {waits}{train}\n\nDelta review of {head}: {approved_short} of this pull request was approved \
+             ({reviewer}: {approved_note}), so review only what changed since it, not the whole pull request: does the \
+             change stay within the intent that approval judged (a conflict resolved, a migration step renumbered, a \
+             check or a finding fixed), and does it bring any new risk? Read the change between the two heads' patches: \
+             `git fetch origin {base} {approved} {sha}`, then `git range-diff $(git merge-base origin/{base} \
+             {approved})..{approved} $(git merge-base origin/{base} {sha})..{sha}`.{changes}\n\n{verdict}\n\nIf the \
+             change goes beyond the approved intent (new behaviour, a path the approval did not cover, anything you \
+             cannot judge without the whole diff), call `review_verdict` with `repo`, `pr`, `sha` and `full_review` \
+             naming why instead, then review the whole diff against its base and record your verdict on the same `sha`.",
+            head = short(&s.head_sha),
+            approved_short = short(approved),
+            reviewer = delta.approved.reviewer,
+            approved_note = delta.approved.note,
+            base = s.base,
+            sha = s.head_sha,
         ),
     })
 }
 
-/// Ask the pool for the review of a slot's head, so the review runs while its gate does. True when a request was made;
-/// none without an attached pull request, with no gate, on a head already reviewed or already asked for.
+/// Ask the pool for the review of a slot's head. True when a request was made; none without an attached pull request,
+/// with no gate, on a head already reviewed or already asked for. A head an approval of the pull request precedes is
+/// asked a delta review of what changed since that approval ([`delta_base`]); any other head a full one. The pool hands
+/// it out once the head's checks are green (`reviewer::requests::assign`).
 /// The request waits for the PR's live reviewer (`pin_for`), so a new head never drops it; the pool hands it out on its
 /// next dispatch.
 pub fn ask_review(db: &Db, key: &str, s: &Slot, gate: ReviewGate, now: f64) -> Result<bool, Error> {
@@ -929,6 +1093,7 @@ pub fn ask_review(db: &Db, key: &str, s: &Slot, gate: ReviewGate, now: f64) -> R
         reassign_reviewer(db, key, s.slot_no, None, now)?;
     }
     let author = (!s.session.is_empty()).then_some(s.session.as_str());
+    let delta = delta_base(db, key, &s.repo, pr, &s.head_sha)?;
     request_merge(
         db,
         key,
@@ -939,8 +1104,9 @@ pub fn ask_review(db: &Db, key: &str, s: &Slot, gate: ReviewGate, now: f64) -> R
             sha: &s.head_sha,
             author,
             pinned: pinned.as_deref(),
+            delta_from: delta.as_ref().map(|d| d.approved.sha.as_str()),
         },
-        &review_ask(db, key, s)?,
+        &review_ask(db, key, s, delta.as_ref())?,
         now,
     )?;
     Ok(true)
