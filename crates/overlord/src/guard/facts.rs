@@ -29,6 +29,11 @@ pub struct Facts {
     /// predates it sends none: refused, as the default level does.
     #[serde(default)]
     pub protected_push: bool,
+    /// Whether the session that asked, the orchestrator, may push to the row's branch of the row's repository: a land
+    /// asked it to renumber the head of the called slot whose pull request has that branch. An overlordd that predates
+    /// it sends none: refused.
+    #[serde(default)]
+    pub renumber_push: bool,
     /// The repositories overlordd knows, in every workspace: each workspace's own, each ticket's clone, and the
     /// worktree of each open ticket. An overlordd that predates it sends none.
     #[serde(default)]
@@ -55,18 +60,22 @@ pub fn facts_of(
         Some(row) => owner_of(db, key, row)?,
         None => None,
     };
-    let protected_push = match row {
+    let (protected_push, renumber_push) = match row {
         Some(RowRef {
             repo: Some(repo),
             branch: Some(branch),
             ..
-        }) => crate::merge::push_grants::allowed(db, key, repo, branch, session, now)?,
-        _ => false,
+        }) => (
+            crate::merge::push_grants::allowed(db, key, repo, branch, session, now)?,
+            crate::merge::land::renumber_push_allowed(db, key, repo, branch, session)?,
+        ),
+        _ => (false, false),
     };
     Ok(Facts {
         main,
         row_owner,
         protected_push,
+        renumber_push,
         repos: known_repos(db)?,
     })
 }
@@ -318,6 +327,7 @@ mod tests {
                 main: Some("Lead".to_owned()),
                 row_owner: Some("Ann".to_owned()),
                 protected_push: false,
+                renumber_push: false,
                 repos: Vec::new(),
             }
         );

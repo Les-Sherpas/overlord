@@ -1,4 +1,5 @@
-//! git: the directory and branch a command line leaves, and a push to a protected branch.
+//! git: the directory and branch a command line leaves, a push to a protected branch, and the orchestrator's one push:
+//! the renumber a land asked of it ([`orchestrator_push`]).
 //!
 //! Left out (removed with the pipeline): `judgePush`'s `pipelineHit("push", …)` calls; the protected-branch checks
 //! around them stay, and so do the probe reads before them. `physicalPath` is `Probe::physical_path`. A relative
@@ -13,7 +14,7 @@ use crate::guard::{RepoForm, Rule, Run};
 
 use super::context::{
     Check, Ctx, HEADS_PREFIX, SHORT_FLAGS, Stop, current_branch, deeper, documentalist, hit,
-    is_protected, isolated, record, shell_line,
+    is_protected, isolated, orchestrator, record, shell_line,
 };
 use super::expand::split_words;
 
@@ -564,9 +565,83 @@ fn push(
     inline: &BTreeMap<String, String>,
 ) -> Check {
     match parse_push_args(args) {
-        Some(parsed) => judge_push(&parsed, ctx, words, inline),
+        Some(parsed) => {
+            if orchestrator(ctx.who)
+                && orchestrator_push(args, &parsed, ctx, words, inline)?.is_some()
+            {
+                return Ok(Some(hit(Rule::OrchestratorPush, words)));
+            }
+            judge_push(&parsed, ctx, words, inline)
+        }
         None => Ok(None),
     }
+}
+
+/// The orchestrator's push: refused unless it stays on the machine (a scratch area) or it is the renumber a land asked
+/// of it ([`Probe::renumber_push`](crate::guard::Probe::renumber_push)): every branch it updates is one the land asked
+/// it to renumber, of the GitHub repository the remote names; a lease (`--force-with-lease`) may replace the rebased
+/// history, never a plain force (`--force`, `-f`, a `+` refspec), a deletion, a prune or every branch at once.
+fn orchestrator_push(
+    args: &[String],
+    PushArgs {
+        all,
+        del,
+        pos,
+        repo,
+        ..
+    }: &PushArgs,
+    ctx: &Ctx<'_>,
+    words: &[String],
+    inline: &BTreeMap<String, String>,
+) -> Check {
+    let refused = || Ok(Some(hit(Rule::OrchestratorPush, words)));
+    let remote = repo.as_deref().or(pos.first().map(String::as_str));
+    if pushes_to_scratch(remote, ctx, inline)? {
+        return Ok(None);
+    }
+    let plain_force = args.iter().any(|a| {
+        a == "--force"
+            || a == "--prune"
+            || (SHORT_FLAGS.is_match(a) && {
+                let flags = a
+                    .find('o')
+                    .map_or(a.as_str(), |o| a.get(..o).unwrap_or_default());
+                flags.contains('f')
+            })
+    });
+    if *all || *del || plain_force {
+        return refused();
+    }
+    let specs: Vec<String> = if repo.is_none() {
+        pos.get(1..).unwrap_or_default().to_vec()
+    } else {
+        pos.clone()
+    };
+    let mut branches = Vec::new();
+    if specs.is_empty() {
+        let Some(branch) = current_branch(ctx)? else {
+            return refused();
+        };
+        branches.push(branch);
+    }
+    for spec in &specs {
+        if spec.starts_with('+') || spec.contains('*') || spec.starts_with(':') {
+            return refused();
+        }
+        let Some(dst) = push_destination(spec, ctx)? else {
+            return refused();
+        };
+        branches.push(dst);
+    }
+    let Some(slug) = github_repo_of(remote, ctx, inline)? else {
+        return refused();
+    };
+    for branch in &branches {
+        if !ctx.probe.renumber_push(&slug, &branch_name(branch))? {
+            return refused();
+        }
+    }
+    Ok(None)
 }
 
 /// What a parsed push ships, and whether the guard refuses it. A plain push to a protected branch is the user's

@@ -46,8 +46,8 @@ use serde_json::{Value, json};
 
 mod callable;
 mod land;
-mod migration_collision;
 mod pass_wiring;
+mod sequenced;
 mod train_edge;
 mod waits_declare;
 
@@ -308,6 +308,22 @@ impl Exec for Script {
     fn run(&self, call: &Call) -> Ran {
         let line = call.argv.join(" ");
         self.calls.lock().unwrap().push(line.clone());
+        // A file is served only by a rule naming `contents/`; any other is absent, as GitHub answers it (a broad rule
+        // such as `gh api repos/<repo>` never answers for a file).
+        if line.contains("/contents/") {
+            let served = self
+                .rules
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(c, _)| c.contains("contents/") && line.contains(c.as_str()))
+                .map(|(_, ran)| ran.clone());
+            return served.unwrap_or_else(|| Ran {
+                code: 1,
+                err: "gh: Not Found (HTTP 404)".to_owned(),
+                ..Ran::default()
+            });
+        }
         if let Some(ran) = self.answer(&line) {
             return ran;
         }

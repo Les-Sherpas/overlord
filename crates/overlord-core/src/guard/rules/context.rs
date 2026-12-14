@@ -335,6 +335,13 @@ pub fn documentalist(who: &crate::guard::Who<'_>) -> bool {
         .is_some_and(|p| p == "documentalist")
 }
 
+/// Whether the caller is the orchestrator: it calls slots, and pushes only the renumber a land asks of it.
+pub fn orchestrator(who: &crate::guard::Who<'_>) -> bool {
+    who.standing()
+        .and_then(|s| s.profile.as_deref())
+        .is_some_and(|p| p == "orchestrator")
+}
+
 /// JS `\s+`.
 pub static SPACES: LazyLock<Regex> = LazyLock::new(|| compile(&format!("[{SPACE}]+")));
 pub(crate) static SHORT_FLAGS: LazyLock<Regex> = LazyLock::new(|| compile("^-[A-Za-z]+$"));

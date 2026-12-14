@@ -257,6 +257,17 @@ impl<'a> HostProbe<'a> {
         super::facts::fetch(self.env, key, Some(&row)).is_some_and(|facts| facts.protected_push)
     }
 
+    /// Whether the orchestrator may push to `branch` of `repo` for a renumber, as overlordd answers `guard facts` for
+    /// that branch: false when overlordd cannot be reached.
+    fn renumber_push(&self, key: &str, repo: &str, branch: &str) -> bool {
+        let row = RowRef {
+            repo: Some(repo.to_owned()),
+            branch: Some(branch.to_owned()),
+            ..RowRef::default()
+        };
+        super::facts::fetch(self.env, key, Some(&row)).is_some_and(|facts| facts.renumber_push)
+    }
+
     /// Record a push to a protected branch this check let through, through overlordd (`overlord guard push-record`),
     /// which holds the db and the caller's proven identity. A refusal leaves the push allowed: it was authorised already.
     fn record_protected_push(&self, key: &str, repo: &str, branch: &str) -> Option<bool> {
@@ -392,6 +403,12 @@ impl Probe for HostProbe<'_> {
         Ok(self
             .key
             .is_some_and(|key| self.protected_push(key, repo, branch)))
+    }
+
+    fn renumber_push(&self, repo: &str, branch: &str) -> Result<bool, ProbeError> {
+        Ok(self
+            .key
+            .is_some_and(|key| self.renumber_push(key, repo, branch)))
     }
 
     fn record_protected_push(&self, repo: &str, branch: &str) -> Result<(), ProbeError> {
