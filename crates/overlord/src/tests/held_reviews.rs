@@ -464,8 +464,8 @@ async fn a_working_reviewer_is_nudged_once_past_the_window_and_its_review_taken_
     let said = body(&nudge[0]);
     assert!(said.contains("review_verdict"), "{said}");
     assert!(
-        said.contains("proc://"),
-        "the nudge names how to kill a stuck child: {said}"
+        said.contains("kill it (`proc://<name>/kill`"),
+        "the nudge says to kill a stuck child, as the `converge` rule does: {said}"
     );
     assert_eq!(fx.held(), (RequestState::Assigned, Some("Sam".to_owned())));
     // At work a window past its nudge: taken back, Sam passed over, Lead told once.
@@ -688,6 +688,11 @@ async fn a_reviewer_working_past_the_limit_on_one_review_is_told_once_and_escala
     assert!(
         body(&sent[0]).contains("still working on it"),
         "{}",
+        body(&sent[0])
+    );
+    assert!(
+        body(&sent[0]).contains("kill it (`proc://<name>/kill`)"),
+        "the main session is told to say kill, not abandon: {}",
         body(&sent[0])
     );
     // A second pass inside the escalation window: nothing more.

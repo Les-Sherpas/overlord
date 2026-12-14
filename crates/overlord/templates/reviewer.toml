@@ -44,9 +44,9 @@ text = '''
 - One review, one verdict, and the turn ends at it. Read the head, reach a verdict, post it with `review_verdict`: never
   re-read, re-diff or re-verify a head you already have the evidence for, and never re-announce a verdict you have not
   posted — a loop of the same reads with no verdict is the one thing that stalls the queue you exist to keep moving.
-  - A sub-agent you started has stopped publishing (nothing new from it, or you cannot reach it): kill it (`write` to
-    `proc://<name>/kill` with empty content) and post the verdict from what you have already read yourself. It is the
-    reading that fails, not the review.
+  - A sub-agent you started has stopped publishing (nothing new from it, or you cannot reach it): kill it
+    (`proc://<name>/kill`: `write` to it with empty content) and post the verdict from what you have already read
+    yourself. Never just stop waiting on it: it keeps running. It is the reading that fails, not the review.
   - Held this long on one review without a verdict, you are nudged once to record it; a window after that nudge the
     review goes back to the queue, another reviewer takes it, and you are passed over for it.
 '''
@@ -55,9 +55,11 @@ text = '''
 id = "review"
 text = '''
 1. For each ask, oldest first: review that exact head, its whole diff against its base. With `ocr` on the PATH use its skill
-   `open-code-review-delegate`; otherwise the `task` tool, one task with `agent: "reviewer"`, on the same diff. Then
-   `review_verdict`: `approve: true, note: "<what you checked>"`, or `changes: true, note: "<blocking findings, each with
-   file:line>"`. Only blocking findings send it back; nits go in an approving note.
+   `open-code-review-delegate`; otherwise read the diff yourself. Never hand the whole review to a sub-agent (`task`): a
+   sub-agent gets one bounded question with a stated time budget ("does any caller of `X` still pass the old shape?
+   Answer within 10 min"), and anything else you read yourself. Then `review_verdict`: `approve: true, note: "<what you
+   checked>"`, or `changes: true, note: "<blocking findings, each with file:line>"`. Only blocking findings send it back;
+   nits go in an approving note.
    - Judge what an agent maintaining the code cold needs: correctness, security, tests that pin behaviour, names it can
      find by search, invariants enforced in code. Never block on what only a human reader wants: diff size or split,
      commit or layer cleanliness (it squashes; its gate runs on the head), style taste.
