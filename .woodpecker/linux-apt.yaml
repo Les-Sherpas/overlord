@@ -12,8 +12,8 @@
 # installation token with Contents read on this repository, minted right before the download and handed to gh alone,
 # reads the deb; ≤ 1 h credentials of the AWS role apt-publisher: list, get, put and delete on the bucket, CloudFront
 # invalidation on the apt distribution only; the broker's signing oracle signs Release with the ed25519 apt key, which
-# never leaves the broker, and the signatures are checked against the pinned .woodpecker/sherpas-apt.asc; the handle is
-# dropped from the environment once the AWS credentials are fetched and handed to the oracle call alone), and
+# never leaves the broker, and the signatures are checked against the pinned .woodpecker/sherpas-apt.asc; the script
+# drops the handle from its environment first and hands it to each broker call alone), and
 # `apt_cloudfront_distribution_id`. APT_BUCKET is a plain variable. apt_cloudfront_distribution_id holds the placeholder
 # UNSET until the real value is stored; a publish with the placeholder stops before it uploads.
 # Gated: `sesame apt-sign` needs a sesame release with the signing oracle (the image below pinned to it) and the

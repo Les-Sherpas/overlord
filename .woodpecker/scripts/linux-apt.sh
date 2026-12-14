@@ -24,8 +24,8 @@
 # The credential broker (SESAME_URL, SESAME_HANDLE: the sesame_client secret) mints a 1 h installation token (Contents
 # read on this repository) for the wait and the download of the release's deb, which reaches gh alone; then ≤ 1 h
 # credentials of the AWS role apt-publisher; and its signing oracle (`sesame apt-sign`) signs Release with the apt key
-# (fingerprint below), which never leaves the broker. The handle leaves the environment once the AWS credentials are
-# fetched and is passed to the oracle call alone. The oracle's InRelease and Release.gpg are checked against the pinned
+# (fingerprint below), which never leaves the broker. The handle leaves the environment before anything runs and is
+# passed to each of those three broker calls alone. The oracle's InRelease and Release.gpg are checked against the pinned
 # public key .woodpecker/sherpas-apt.asc (the one the servers trust) before anything is uploaded, and InRelease must
 # carry exactly the Release built here.
 # APT_DISTRIBUTION_ID (apt_cloudfront_distribution_id) is the CloudFront distribution in front of the bucket; held at the
@@ -63,24 +63,33 @@ if [ "$publish" = 1 ]; then
   [ "$APT_DISTRIBUTION_ID" != UNSET ] || { echo "FATAL: the apt_cloudfront_distribution_id secret is the placeholder UNSET: nothing was published" >&2; exit 1; }
 fi
 
+# The handle leaves the environment now: each broker call gets it alone, so gh, dpkg-deb, apt-ftparchive and the
+# uploads never see it.
+handle=$SESAME_HANDLE
+unset SESAME_HANDLE
+
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 . .woodpecker/scripts/linux-gh.sh
 # Minted right before the wait and the download; gh gets it per call, nothing else sees it. The wait stays well inside
 # the token's hour.
-app_token=$("$sesame" mint "$repo")
+app_token=$(SESAME_HANDLE=$handle "$sesame" mint "$repo")
 gh() { GH_TOKEN=$app_token command gh "$@"; }
+# A deb not attached yet and a failing gh look alike to the loop, so gh's own error is printed on each try: a token or
+# network failure shows in the log instead of only as the final timeout.
 deadline=$((SECONDS + wait_seconds))
 for arch in $arches; do
   name="${package}_${version}_${arch}.deb"
-  until gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' 2>/dev/null | grep -qxF "$name"; do
-    [ "$SECONDS" -lt "$deadline" ] || break
+  until assets=$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name') \
+    && grep -qxF "$name" <<<"$assets"; do
+    [ "$SECONDS" -lt "$deadline" ] \
+      || { echo "FATAL: release $tag lacks $name after ${wait_seconds}s: .github/workflows/release.yml did not attach it; once it has, re-run this pipeline (manual, TAG=$tag)" >&2; exit 1; }
     echo "waiting for $name on release $tag"
     sleep 30
   done
 done
 mkdir -p "$work/debs"
-gh release download "$tag" --repo "$repo" --dir "$work/debs" --pattern "${package}_${version}_*.deb" || true
+gh release download "$tag" --repo "$repo" --dir "$work/debs" --pattern "${package}_${version}_*.deb"
 unset -f gh
 unset app_token
 for arch in $arches; do
@@ -91,13 +100,10 @@ for arch in $arches; do
   [ "$(dpkg-deb -f "$deb" Architecture)" = "$arch" ] || { echo "FATAL: $deb is not $arch" >&2; exit 1; }
 done
 
-aws_env=$("$sesame" aws apt-publisher --export)
+aws_env=$(SESAME_HANDLE=$handle "$sesame" aws apt-publisher --export)
 eval "$aws_env"
 unset aws_env
 export AWS_DEFAULT_REGION=eu-west-3
-# The handle leaves the environment before dpkg-deb, apt-ftparchive and the uploads; the oracle call alone gets it.
-handle=$SESAME_HANDLE
-unset SESAME_HANDLE
 
 # The public key the servers trust, alone in a throwaway keyring: the oracle's signatures are verified against it.
 export GNUPGHOME="$work/gnupg"
