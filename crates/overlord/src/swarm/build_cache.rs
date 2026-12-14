@@ -161,7 +161,7 @@ fn freed_bytes(dir: &Path) -> u64 {
 }
 
 /// The worktrees open tickets record, in every workspace, links resolved.
-fn open_worktrees(db: &Db) -> Result<Vec<PathBuf>, Error> {
+pub(crate) fn open_worktrees(db: &Db) -> Result<Vec<PathBuf>, Error> {
     let mut stmt = db.conn().prepare(
         "SELECT DISTINCT worktree FROM subjects WHERE closed_ts IS NULL AND worktree IS NOT NULL AND worktree != ''",
     )?;

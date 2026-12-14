@@ -232,6 +232,7 @@ pub fn supervisor(
             crate::config::daemon::COMPACT_TIMEOUT_DEFAULT.unsigned_abs(),
         ),
         events: None,
+        hibernate_after: None,
     };
     extra(&mut options);
     (Supervisor::new(options), logs, exits)

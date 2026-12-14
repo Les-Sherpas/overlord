@@ -8,11 +8,18 @@
 //! Beyond TS (plan decisions 1–3): the watch tail lingers [`WATCH_LINGER`] after its last watcher leaves; a child's
 //! event filter always lets [`QUIET_EVENTS`] through, so the running tool calls are known ([`Supervisor::running_calls`],
 //! [`Supervisor::wait_quiet`]); every wait reads the injected [`Clock`].
+//!
+//! Hibernation ([`SupervisorOptions::hibernate_after`]): a child idle that long (no turn, no form, no running tool call,
+//! no request in flight, no watcher nor lingering tail) is stopped, its entry and session file kept, its build output
+//! trimmed ([`trim`]); the store marks it, so a boot leaves it stopped. Anything addressed to it later resumes it on its
+//! session file first, one child for every concurrent use ([`Supervisor::awake`]); the main session never hibernates.
 
 mod child;
+mod hibernate;
 pub mod process;
 pub mod store;
 pub mod tmpdir;
+pub mod trim;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
@@ -24,8 +31,10 @@ use overlord_core::{Clock, Env, Error};
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use hibernate::{home_paths, own_homes, trim_off_lock};
 use process::Processes;
 use store::{StoredEntry, exited_mid_turn, orphan_alive, read_store, write_store};
+use trim::Descend;
 
 use super::agent_commands::AgentCommand;
 use super::backend::{AskSink, Backend, BoxFuture, WatchStream};
@@ -66,6 +75,9 @@ pub const RECORD_SWEEP: Duration = Duration::from_secs(30);
 pub const RESTART_CAP: u32 = 8;
 /// How long a child's event tail and full event stream outlive its last watcher (plan decision 1).
 pub const WATCH_LINGER: Duration = Duration::from_secs(120);
+/// How often the tick looks for children idle past [`SupervisorOptions::hibernate_after`]: a minute's precision is
+/// plenty against a grace counted in minutes.
+pub const IDLE_SWEEP: Duration = Duration::from_secs(30);
 /// The longest a quiet-point restart waits for the running tool calls to end.
 pub const QUIET_BOUND: Duration = Duration::from_mins(15);
 /// The session events every child forwards, watched or not (plan decision 2): the running tool calls.
@@ -133,6 +145,9 @@ pub struct SupervisorOptions {
     /// weigh them run before their round's own wait ([`crate::daemon::events`]). `None`: nothing is published (the
     /// supervisor tests, and a node's own supervisor, whose boot loop reads no bus).
     pub events: Option<Arc<DaemonEvents>>,
+    /// `rpc.hibernate-after-minutes` (`overlordd.json`), resolved once here: how long a child stays idle before it is
+    /// hibernated (see the module's doc). `None`: never (the setting at 0, the supervisor tests).
+    pub hibernate_after: Option<Duration>,
 }
 
 impl std::fmt::Debug for SupervisorOptions {
@@ -143,6 +158,7 @@ impl std::fmt::Debug for SupervisorOptions {
             .field("asks", &self.asks)
             .field("irc", &self.irc)
             .field("events", &self.events.is_some())
+            .field("hibernate_after", &self.hibernate_after)
             .finish_non_exhaustive()
     }
 }
@@ -189,6 +205,26 @@ struct State {
     closing: bool,
     /// The clock time of the next [`Supervisor::stop_unrecorded`] sweep (0: the first tick sweeps).
     records_due_at: f64,
+    /// The clock time of the next idle sweep ([`Supervisor::hibernate_idle`]; 0: the first tick sweeps).
+    idle_due_at: f64,
+    /// An idle sweep runs: the next tick starts none.
+    sweeping: bool,
+}
+
+/// Where an entry stands in its hibernation (see the module's doc).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Nap {
+    /// Not hibernating: its child runs or starts, or it backs off as any child does.
+    #[default]
+    Awake,
+    /// The idle sweep chose it and asks its agent whether a turn runs: anything addressed to it cancels this.
+    Checking,
+    /// Its child is being stopped and its build output trimmed: a use waits for the end of it.
+    Stopping,
+    /// Hibernated: no child, its session file kept, marked in the store; the first use resumes it.
+    Asleep,
+    /// A use resumes it: every other use waits for that one child.
+    Waking,
 }
 
 /// The child an entry runs.
@@ -261,6 +297,55 @@ struct Entry {
     linger: u64,
     /// The tool calls the current child runs (`toolCallId`).
     calls: BTreeSet<String>,
+    /// Where it stands in its hibernation.
+    nap: Nap,
+    /// The clock time its child last became idle: ready, a turn or a tool call ended, a use, a watch ended.
+    idle_since: f64,
+}
+
+impl Entry {
+    /// The workspace's main session (`OVERLORD_MAIN=1`): never hibernated, its home never trimmed.
+    fn main(&self) -> bool {
+        self.spec.env.get("OVERLORD_MAIN").is_some_and(|m| m == "1")
+    }
+
+    /// Something to start it on again: a session file, a restore, or a brief.
+    fn resumable(&self) -> bool {
+        self.session.is_some()
+            || self.spec.restore.is_some()
+            || !self.spec.append_system_prompt.is_empty()
+    }
+
+    /// Its child runs ready and does nothing the host can see: no form, no tool call, no request in flight, nobody
+    /// watching nor a lingering tail; not the main session, and resumable. Whether a turn runs is the agent's to say.
+    fn idle(&self) -> bool {
+        self.child.is_some()
+            && self.ready
+            && !self.stopping
+            && self.failing.is_none()
+            && self.forms.is_empty()
+            && self.calls.is_empty()
+            && self.pending.is_empty()
+            && self.watchers.is_empty()
+            && self.tail.is_none()
+            && !self.main()
+            && self.resumable()
+    }
+
+    /// Hibernated or on its way in or out of it, with no child: its status reads as an idle running session.
+    fn dormant(&self) -> bool {
+        self.child.is_none() && matches!(self.nap, Nap::Stopping | Nap::Asleep | Nap::Waking)
+    }
+}
+
+/// What [`Supervisor::awake`] does with one look at an entry.
+enum Wake {
+    /// Nothing to resume.
+    Ready,
+    /// Another use or the hibernation itself is under way.
+    Wait,
+    /// This use resumes it.
+    Start,
 }
 
 /// A request written to a child, its answer not yet in.
@@ -434,13 +519,15 @@ impl Supervisor {
             tail_id: 0,
             linger: 0,
             calls: BTreeSet::new(),
+            nap: Nap::Awake,
+            idle_since: self.0.opts.clock.now(),
         }
     }
 
     /// Load every kept entry, before the socket is served: a child the previous host left running is stopped first
     /// (at most [`ORPHAN_TIMEOUT`] each, all at once), so one session never has two agent processes. Returns the
     /// sessions to [`Supervisor::resume`]: those with something to start on. A home whose session was never started
-    /// stays a home.
+    /// stays a home, and a hibernated session stays hibernated, one log line each: its first use resumes it.
     ///
     /// An entry is kept only while it still names a live session ([`SupervisorOptions::records`]): one whose row is gone
     /// or retired is dropped, with a log line naming it, its session file and why, and never starts a child. Two entries
@@ -496,6 +583,7 @@ impl Supervisor {
             })
             .collect();
         let mut to_start = Vec::new();
+        let mut asleep = Vec::new();
         let mut state = self.lock();
         for (session, stored) in kept {
             let mut entry = self.new_entry(&session);
@@ -504,21 +592,29 @@ impl Supervisor {
                     .known
                     .insert(session.clone(), (cwd.clone(), stored.label.clone()));
             }
-            let startable = stored.session.is_some()
-                || stored.spec.restore.is_some()
-                || !stored.spec.append_system_prompt.is_empty();
-            if startable {
-                to_start.push(session.clone());
-            }
             entry.spec = stored.spec;
             entry.label = stored.label;
             entry.session = stored.session;
+            if entry.resumable() {
+                if stored.hibernated {
+                    entry.nap = Nap::Asleep;
+                    entry.settled = Some(true);
+                    asleep.push(session.clone());
+                } else {
+                    to_start.push(session.clone());
+                }
+            }
             state.entries.insert(session, entry);
         }
         if !unrecorded.is_empty() {
             self.persist(&state);
         }
         drop(state);
+        for session in asleep {
+            self.log(&format!(
+                "rpc: {session} stays hibernated: its first use resumes it"
+            ));
+        }
         for dropped in unrecorded {
             self.log(&unrecorded_line(
                 &dropped.session,
@@ -691,6 +787,7 @@ impl Supervisor {
                         pid: e.pid,
                         session: e.session.clone(),
                         spec: e.spec.clone(),
+                        hibernated: e.nap == Nap::Asleep,
                     },
                 )
             })
@@ -811,11 +908,38 @@ impl Supervisor {
     }
 
     /// SIGTERM the child and wait for its exit (SIGKILL after [`STOP_TIMEOUT`]); the entry is gone once this returns
-    /// `None`, and so is its temp directory (but on overlordd's own stop, whose sessions resume): the session ends.
-    /// `Some` names a child that outlived both. A stop followed by a start on the same session file is
-    /// [`Supervisor::stop_for_relaunch`].
+    /// `None`, and so is its temp directory, and the build output in the homes that are its own alone is trimmed,
+    /// but on overlordd's own stop, whose sessions resume: the session ends. `Some` names a child that outlived both. A
+    /// stop followed by a start on the same session file is [`Supervisor::stop_for_relaunch`].
     pub async fn stop(&self, session: &str) -> Result<Option<String>, Error> {
+        let homes = {
+            let state = self.lock();
+            state
+                .entries
+                .get(session)
+                .filter(|e| !e.main())
+                .map_or_else(Vec::new, |e| home_paths(&state, session, e))
+        };
         let outlived = self.stop_child(session).await?;
+        if outlived.is_none() {
+            let roots: Vec<(PathBuf, Descend)> = {
+                let state = self.lock();
+                if state.closing || state.entries.contains_key(session) {
+                    Vec::new()
+                } else {
+                    own_homes(&state, session, homes)
+                }
+            };
+            if !roots.is_empty() {
+                let trimmed = trim_off_lock(roots).await?;
+                if !trimmed.is_empty() {
+                    self.log(&format!(
+                        "rpc: {session} closed: trimmed {}",
+                        trimmed.summary()
+                    ));
+                }
+            }
+        }
         if outlived.is_none()
             && let Some(trash) = self.detach_tmpdir(session)
         {
@@ -949,7 +1073,8 @@ impl Supervisor {
     }
 
     /// The session's child as the host knows it; a ready child is asked its session first (a switch since is recorded
-    /// and resets the watchers).
+    /// and resets the watchers). A hibernated session is not woken: it reads as a settled running one with no pid, its
+    /// session the file it resumes on.
     pub async fn status(&self, session: &str) -> Result<StatusReply, Error> {
         let asked = {
             let mut state = self.lock();
@@ -990,11 +1115,12 @@ impl Supervisor {
             .cwd
             .clone()
             .or_else(|| state.known.get(session).map(|(cwd, _)| cwd.clone()));
+        let dormant = entry.dormant();
         Ok(StatusReply {
             known: true,
             status: Some(SessionStatus {
-                running: entry.child.is_some(),
-                ready: entry.ready,
+                running: entry.child.is_some() || dormant,
+                ready: entry.ready || dormant,
                 session: entry.session.clone(),
                 settled: entry.settled,
                 context: entry.context,
@@ -1042,7 +1168,7 @@ impl Supervisor {
         behavior: Option<StreamingBehavior>,
         images: &[ImageContent],
     ) -> Result<(), Error> {
-        let id = self.ready(session)?;
+        let id = self.ready_awake(session, "a prompt").await?;
         self.request(
             session,
             Some(id),
@@ -1056,7 +1182,7 @@ impl Supervisor {
     /// One of overlordd's notices: over omp's IRC to the child's pid when the supervisor has a mesh, else, and when IRC
     /// cannot carry it (logged), as a follow-up prompt. A child that is not ready refuses it either way.
     pub async fn notify(&self, session: &str, text: &str) -> Result<(), Error> {
-        self.ready(session)?;
+        self.ready_awake(session, "a notice").await?;
         let pid = self
             .lock()
             .entries
@@ -1082,7 +1208,7 @@ impl Supervisor {
         text: &str,
         images: &[ImageContent],
     ) -> Result<(), Error> {
-        let id = self.ready(session)?;
+        let id = self.ready_awake(session, "a steer").await?;
         self.request(
             session,
             Some(id),
@@ -1093,8 +1219,11 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Abort the session's turn.
+    /// Abort the session's turn; a hibernated session runs none, so there is nothing to wake it for.
     pub async fn abort(&self, session: &str) -> Result<(), Error> {
+        if self.lock().entries.get(session).is_some_and(Entry::dormant) {
+            return Ok(());
+        }
         let id = self.ready(session)?;
         self.request(
             session,
@@ -1147,6 +1276,7 @@ impl Supervisor {
         session: &str,
         after: Option<WatchCursor>,
     ) -> Result<WatchStream, Error> {
+        self.awake(session, "a watch").await?;
         let (tx, rx) = mpsc::unbounded_channel();
         let watcher = self.next_id();
         let (entry_id, tail_id, first) = {
@@ -1290,6 +1420,8 @@ impl Supervisor {
                 return;
             };
             entry.tail = None;
+            // Nobody watches any more: the session's idle time starts now.
+            entry.idle_since = sup.0.opts.clock.now();
             if entry.child.is_some() && entry.ready {
                 sup.quiet_filter(entry, &session);
             }
@@ -1305,6 +1437,7 @@ impl Supervisor {
         let watchers = std::mem::take(&mut entry.watchers);
         entry.tail = None;
         entry.linger = entry.linger.wrapping_add(1);
+        entry.idle_since = self.0.opts.clock.now();
         if entry.child.is_some() && entry.ready {
             self.quiet_filter(entry, session);
         }
@@ -1364,9 +1497,9 @@ impl Supervisor {
             .ok_or_else(|| Error::refused(format!("rpc {session} is not running")))
     }
 
-    /// The child's pid and argv, while it runs.
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // a Backend op: async like the others
+    /// The child's pid and argv, while it runs; a hibernated session is resumed first, so its pid is the one it runs.
     pub async fn foreground(&self, session: &str) -> Result<Option<Foreground>, Error> {
+        self.awake(session, "its foreground").await?;
         Ok(self.lock().entries.get(session).and_then(|e| {
             let pid = e.pid.filter(|_| e.child.is_some())?;
             Some(Foreground {
@@ -1394,7 +1527,7 @@ impl Supervisor {
                 Value::from(model)
             )));
         };
-        let id = self.ready(session)?;
+        let id = self.ready_awake(session, "a model switch").await?;
         self.request(
             session,
             Some(id),
@@ -1430,7 +1563,7 @@ impl Supervisor {
         } else {
             COMMAND_TIMEOUT
         };
-        let id = self.ready(session)?;
+        let id = self.ready_awake(session, command.kind()).await?;
         self.request(session, Some(id), command.to_json(), timeout)
             .await
     }
@@ -1440,6 +1573,7 @@ impl Supervisor {
     /// `new_session` aborts the turn; `overlord-peers` vetoes a switch while a turn runs, which covers one started
     /// between the two requests and which the agent answers `cancelled`. Returns the new session file.
     pub async fn fresh_session(&self, session: &str) -> Result<String, Error> {
+        self.awake(session, "a fresh session").await?;
         let (id, parent) = {
             let state = self.lock();
             let entry = state
@@ -1499,6 +1633,7 @@ impl Supervisor {
     /// back; refused unless that is `dir`. The entry's spec then runs in `dir`, so a crash restart stays there. Refused
     /// while it runs a turn or holds a form. Returns the cwd read back.
     pub async fn move_session(&self, session: &str, dir: &str) -> Result<String, Error> {
+        self.awake(session, "a move").await?;
         let id = {
             let state = self.lock();
             let entry = state
@@ -1568,10 +1703,11 @@ impl Supervisor {
     }
 
     /// Start every entry whose restart delay has elapsed, one after the other. Before them, every [`RECORD_SWEEP`],
-    /// stop the children whose `sessions` row went while they ran.
+    /// stop the children whose `sessions` row went while they ran, and every [`IDLE_SWEEP`] hibernate the idle ones.
     pub async fn tick(&self) {
         let now = self.0.opts.clock.now();
         self.stop_unrecorded(now);
+        self.sweep_idle(now);
         let sessions: Vec<String> = self.lock().entries.keys().cloned().collect();
         for session in sessions {
             if self.would_spawn(&session, &Mode::Tick(now))
