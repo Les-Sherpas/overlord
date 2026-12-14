@@ -396,6 +396,10 @@ struct RepoView {
     default_branch: String,
     full_name: String,
     id: i64,
+    #[serde(default)]
+    squash_merge_commit_title: Option<String>,
+    #[serde(default)]
+    squash_merge_commit_message: Option<String>,
 }
 
 /// Squash when the repo allows it, else a merge commit, else a rebase; `None` when it allows none.
@@ -421,6 +425,11 @@ pub struct RepoFacts {
     pub repo: String,
     pub default_branch: String,
     pub method: MergeMethod,
+    /// The repository's default squash commit title and message (`PR_TITLE`, `COMMIT_OR_PR_TITLE`; `PR_BODY`,
+    /// `COMMIT_MESSAGES`, `BLANK`): what GitHub's merge queue squashes with, since it takes no message of its own.
+    /// `None` when GitHub did not give it.
+    pub squash_title: Option<String>,
+    pub squash_message: Option<String>,
 }
 
 /// Read [`RepoFacts`] for `repo`; a refusal names the fact GitHub did not give.
@@ -456,6 +465,8 @@ pub fn read_repo(exec: &dyn Exec, repo: &str, account: Option<&str>) -> Result<R
         repo: view.full_name,
         default_branch: view.default_branch,
         method,
+        squash_title: view.squash_merge_commit_title,
+        squash_message: view.squash_merge_commit_message,
     })
 }
 
@@ -711,6 +722,8 @@ mod tests {
                 repo: "Acme/New-Thing".to_owned(),
                 default_branch: "main".to_owned(),
                 method: MergeMethod::Squash,
+                squash_title: None,
+                squash_message: None,
             }
         );
     }

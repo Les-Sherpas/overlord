@@ -26,6 +26,7 @@ use crate::merge::attach::{
 };
 use crate::merge::ci::{ci_gating, override_refusal, ready_refusal};
 use crate::merge::gh::ignored_checks;
+use crate::merge::land::dequeue_ended;
 use crate::merge::mass_deletion;
 use crate::merge::policy::merge_account;
 use crate::merge::slots::{
@@ -661,12 +662,22 @@ async fn cancel(mut ctx: Ctx) -> Result<Output, Error> {
         instead: "a slot is cancelled by its work ticket's session, or the main session",
     };
     let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
-    let slot = {
+    let (slot, was_called) = {
         let db = k.db();
         let slot = live_slot(&db, &k.key, slot_no)?;
         own_slot(&db, &k.key, &caller, &slot)?;
-        cancel_slot(&db, &k.key, slot_no, note.as_deref(), ctx.now)?
+        let was_called = slot.state == SlotState::Called;
+        (
+            cancel_slot(&db, &k.key, slot_no, note.as_deref(), ctx.now)?,
+            was_called,
+        )
     };
+    if was_called
+        && let Err(e) =
+            dequeue_ended(&k.db, &ctx.exec, &slot, "its slot was cancelled", ctx.now).await
+    {
+        tracing::info!("merge cancel: merge queue: {}", e.message());
+    }
     let body = format!("{caller} cancelled slot {}: nothing to call.", slot.label());
     if let Err(e) = tell_orchestrator(&k.db, &notify, &slot, Some(&caller), &body).await {
         tracing::info!("merge cancel: orchestrator: {}", e.message());
@@ -966,6 +977,9 @@ async fn revoke(mut ctx: Ctx) -> Result<Output, Error> {
         let slot = revoke_slot(&db, &k.key, slot_no, &reason, ctx.now)?;
         (slot, orchestrator_name(&db, &k.key)?)
     };
+    if let Err(e) = dequeue_ended(&k.db, &ctx.exec, &slot, "its call was revoked", ctx.now).await {
+        tracing::info!("merge revoke: merge queue: {}", e.message());
+    }
     let by = revoker.as_deref().unwrap_or("the user");
     let body = format!(
         "slot {}'s call is revoked by {by}: {reason}\n\nOverlord no longer lands it. Run `merge_status`, then {} \

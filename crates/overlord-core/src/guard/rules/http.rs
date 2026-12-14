@@ -29,7 +29,9 @@ pub(crate) fn blind_write(endpoint: &str) -> Option<Rule> {
 }
 
 pub(crate) static MERGE_MUTATION: LazyLock<Regex> = LazyLock::new(|| {
-    compile(r"(?-u:\b)(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch)(?-u:\b)")
+    compile(
+        r"(?-u:\b)(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)(?-u:\b)",
+    )
 });
 static REF_MUTATION: LazyLock<Regex> =
     LazyLock::new(|| compile(r"(?-u:\b)(?:updateRefs?|createCommitOnBranch)(?-u:\b)"));

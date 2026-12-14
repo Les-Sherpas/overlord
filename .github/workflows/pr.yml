@@ -10,11 +10,16 @@
 # job dispatches these gates on its branch instead, against main. Their check runs land on the branch's head, which is
 # what the pull request's statusCheckRollup reads.
 #
+# GitHub's merge queue runs the same gates on each queue entry's temporary branch (`merge_group`), the commit that
+# merges if they pass: the ruleset's required checks are these jobs' names. There the diff is
+# `merge_group.base_sha...head_sha`: every pull request queued ahead of the entry, plus its own.
+#
 # No job holds a secret: a fork pull request gets none, and none of the gates needs one. Every third-party action is
 # pinned to the commit its name comments; every binary a step downloads is checksummed (scripts/ci/linux-tools.sh).
 name: pr
 on:
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 concurrency:
@@ -42,8 +47,8 @@ jobs:
           fetch-depth: 0
       - id: diff
         env:
-          BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
-          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || 'origin/main' }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
         run: |
           files="$(git diff --name-only "$BASE...$HEAD")"
           rust=false web=false macos=false

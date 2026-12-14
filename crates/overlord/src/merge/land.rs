@@ -26,11 +26,22 @@
 //! is the orchestrator's to raise, unless `merge.admin` lets overlord land past it for the slot's session
 //! (`admin_grants::allowed`), when the merge runs and is recorded as an admin merge. The step a land is at is the
 //! slot's `note` (`landing: …`), what `merge_status` and the board show.
+//!
+//! A repository `merge.github-queue` lists lands through GitHub's merge queue instead ([`QueueView`]): no update and
+//! no merge, the land enqueues the green, approved head (`enqueuePullRequest`, pinned to it) and GitHub tests it on
+//! top of its base and of the pull requests queued ahead of it, then merges it; the settle sees it merged. While it is
+//! queued the call's deadline keeps restarting. One GitHub removes from its queue goes back to its session with
+//! GitHub's reason ([`SendBack::Dequeued`]); one whose call ends while it is queued is taken out ([`dequeue_ended`]).
+//! The queue takes no commit message: a squash takes the repository's default, which must be the pull request's title
+//! and description, so the nested commits the squash message would carry are written into the pull request's body
+//! first (`conventional::queue_body`).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use overlord_core::Error;
-use overlord_core::conventional::{MergedPr, SquashMessage, squash_message};
+use overlord_core::conventional::{
+    MergedPr, SquashMessage, nested_commits, queue_body, squash_message,
+};
 use overlord_core::exec::Exec;
 use overlord_core::github::{Ci, CiCheck, PrState, RollupItem};
 use overlord_core::json::js_trim;
@@ -41,8 +52,9 @@ use serde::Deserialize;
 use super::attach::{not_conventional, read_now, read_repo_now, squash_subject_required};
 use super::ci::{ci_gating, slot_ci, uncovered};
 use super::facts::head_facts;
+use super::gh::RepoFacts;
 use super::gh::{Env, call_with, gh_env};
-use super::policy::{MergeMethod, gh_account};
+use super::policy::{MergeMethod, gh_account, github_queue};
 use super::sequenced::{Collision, Sequenced};
 use super::slots::{
     ReviewState, Settled, Slot, SlotState, event, minutes_to_seconds, review_gate, review_state,
@@ -68,6 +80,10 @@ pub const REFUSED: &str = "land-refused";
 pub const RENUMBER_ASKED: &str = "land-renumber-asked";
 /// The orchestrator's renumber fix-up became the slot's head: detail, that head.
 pub const RENUMBERED: &str = "land-renumbered";
+/// The land put the pull request in GitHub's merge queue: detail, `<head> <when GitHub queued it, in its own time>`.
+pub const ENQUEUED: &str = "land-enqueued";
+/// The land took the pull request out of GitHub's merge queue, its call over: detail, `<head> <why>`.
+pub const DEQUEUED: &str = "land-dequeued";
 
 /// How long a head the land's own update made may show no check at all before the land takes it for a head that has
 /// none: GitHub registers the checks of a new commit a few seconds after it, CI hooks later still.
@@ -251,6 +267,162 @@ fn merge_pr(
     }
 }
 
+/// A pull request as GitHub's merge queue holds it: its node id (what the queue's mutations name), its entry while it
+/// is queued, and the last time it was removed from the queue.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct QueueView {
+    pub id: String,
+    pub entry: Option<QueueEntry>,
+    pub removed: Option<QueueRemoval>,
+}
+
+/// A queued pull request's entry: GitHub's `MergeQueueEntryState` (`QUEUED`, `AWAITING_CHECKS`, `MERGEABLE`,
+/// `UNMERGEABLE`, `LOCKED`) and its place, 0 first.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct QueueEntry {
+    pub state: String,
+    #[serde(default)]
+    pub position: Option<i64>,
+}
+
+/// A `RemovedFromMergeQueueEvent`: when, in GitHub's ISO 8601 time, and why, in GitHub's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueRemoval {
+    pub at: String,
+    pub reason: String,
+}
+
+const QUEUE_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { \
+     repository(owner:$owner,name:$name) { pullRequest(number: $number) { id mergeQueueEntry { state position } \
+     timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { \
+     ... on RemovedFromMergeQueueEvent { createdAt reason } } } } } }";
+
+const ENQUEUE_MUTATION: &str = "mutation($id: ID!, $head: GitObjectID!) { \
+     enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head}) { mergeQueueEntry { enqueuedAt } } }";
+
+const DEQUEUE_MUTATION: &str =
+    "mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { mergeQueueEntry { state } } }";
+
+/// `repo#pr` as GitHub's merge queue holds it.
+fn read_queue(exec: &dyn Exec, env: &Env, repo: &str, pr: i64) -> Result<QueueView, Error> {
+    let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
+    let (query, owner, name, number) = (
+        format!("query={QUEUE_QUERY}"),
+        format!("owner={owner}"),
+        format!("name={name}"),
+        format!("number={pr}"),
+    );
+    let read = exec.run(&call_with(
+        &[
+            "gh", "api", "graphql", "-f", &query, "-f", &owner, "-f", &name, "-F", &number,
+        ],
+        env,
+    ));
+    if read.code != 0 {
+        return Err(Error::internal(format!(
+            "merge queue of {repo}#{pr}: {}",
+            js_trim(&read.err)
+        )));
+    }
+    let malformed = |what: &str| Error::internal(format!("merge queue of {repo}#{pr}: {what}"));
+    let reply: serde_json::Value =
+        serde_json::from_str(&read.out).map_err(|e| malformed(&format!("malformed reply: {e}")))?;
+    let node = reply
+        .pointer("/data/repository/pullRequest")
+        .filter(|n| n.is_object())
+        .ok_or_else(|| malformed("no pull request in the reply"))?;
+    let id = node
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| malformed("the pull request has no id"))?
+        .to_owned();
+    let entry = match node.get("mergeQueueEntry") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(e) => Some(
+            serde_json::from_value::<QueueEntry>(e.clone())
+                .map_err(|e| malformed(&format!("malformed queue entry: {e}")))?,
+        ),
+    };
+    let removed = node.pointer("/timelineItems/nodes/0").and_then(|n| {
+        Some(QueueRemoval {
+            at: n.get("createdAt")?.as_str()?.to_owned(),
+            reason: n
+                .get("reason")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("no reason given")
+                .to_owned(),
+        })
+    });
+    Ok(QueueView { id, entry, removed })
+}
+
+/// `enqueuePullRequest` of pull request `id`, pinned to `head`: done with when GitHub queued it.
+fn enqueue_pr(exec: &dyn Exec, env: &Env, id: &str, head: &str) -> Asked {
+    let (query, id, head) = (
+        format!("query={ENQUEUE_MUTATION}"),
+        format!("id={id}"),
+        format!("head={head}"),
+    );
+    let ran = exec.run(&call_with(
+        &["gh", "api", "graphql", "-f", &query, "-f", &id, "-f", &head],
+        env,
+    ));
+    if ran.code != 0 {
+        let why = refused_text(&ran.err);
+        return if why.to_ascii_lowercase().contains("conflict") {
+            Asked::Conflict(why)
+        } else {
+            Asked::Refused(why)
+        };
+    }
+    let at = serde_json::from_str::<serde_json::Value>(&ran.out)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/data/enqueuePullRequest/mergeQueueEntry/enqueuedAt")?
+                .as_str()
+                .map(str::to_owned)
+        });
+    match at {
+        Some(at) => Asked::Done(at),
+        None => Asked::Refused(format!(
+            "enqueued, but its reply names no queue entry: {}",
+            js_trim(&ran.out)
+        )),
+    }
+}
+
+/// `PATCH /repos/<repo>/pulls/<pr>` with `body`.
+fn write_body(exec: &dyn Exec, env: &Env, repo: &str, pr: i64, body: &str) -> Result<(), String> {
+    let path = format!("repos/{repo}/pulls/{pr}");
+    let field = format!("body={body}");
+    let ran = exec.run(&call_with(
+        &["gh", "api", "-X", "PATCH", &path, "-f", &field],
+        env,
+    ));
+    if ran.code == 0 {
+        Ok(())
+    } else {
+        Err(refused_text(&ran.err))
+    }
+}
+
+/// Why `repo` cannot squash through GitHub's merge queue as a Conventional Commit: the queue squashes with the
+/// repository's default message, which must be the pull request's title and description; `None` when it is.
+fn queue_squash_unset(repo: &RepoFacts) -> Option<String> {
+    let (title, message) = (
+        repo.squash_title.as_deref().unwrap_or("unknown"),
+        repo.squash_message.as_deref().unwrap_or("unknown"),
+    );
+    (title != "PR_TITLE" || message != "PR_BODY").then(|| {
+        format!(
+            "{name} squash-merges with the default title {title} and message {message}, and GitHub's merge queue takes \
+             no other: set them to the pull request's title and description (`gh api -X PATCH repos/{name} -f \
+             squash_merge_commit_title=PR_TITLE -f squash_merge_commit_message=PR_BODY`)",
+            name = repo.repo
+        )
+    })
+}
+
 /// What the land knows of a called slot this round, the input of [`decide`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct LandFacts<'a> {
@@ -273,6 +445,11 @@ pub struct LandFacts<'a> {
     pub renumber_asked_at: Option<f64>,
     /// The head is the orchestrator's renumber fix-up: its review on that head, `None` for any other head.
     pub renumber_review: Option<ReviewState>,
+    /// The repository lands through GitHub's merge queue: the pull request as that queue holds it now. `None`: the
+    /// land updates and merges it itself.
+    pub queue: Option<&'a QueueView>,
+    /// When the land enqueued this head during this call, in GitHub's time; `None` when it has not.
+    pub enqueued_at: Option<&'a str>,
 }
 
 /// What only the slot's session can fix: the slot goes back to `preparing`.
@@ -287,6 +464,8 @@ pub enum SendBack {
     NotConventional(String),
     /// The review of the orchestrator's renumber fix-up asked for changes.
     RenumberChanges,
+    /// GitHub removed it from its merge queue, in GitHub's words.
+    Dequeued(String),
 }
 
 impl SendBack {
@@ -302,6 +481,7 @@ impl SendBack {
             SendBack::RenumberChanges => {
                 "the review of the orchestrator's renumber asked for changes".to_owned()
             }
+            SendBack::Dequeued(why) => format!("GitHub removed it from its merge queue: {why}"),
         }
     }
 
@@ -333,6 +513,16 @@ impl SendBack {
                 base = t.base,
                 head = short(&t.head_sha)
             ),
+            SendBack::Dequeued(why) => format!(
+                "GitHub removed its pull request from its merge queue ({why}). The queue tested {head} on top of {base} \
+                 and of the pull requests queued ahead of it: read the failed check of that merge group (`gh pr checks \
+                 {pr} --repo {repo}` and the queue's `gh-readonly-queue/{base}/…` run) or the conflict, fix it, rerun \
+                 your gate, push, give the slot its new `head` (`merge_update`) and mark it ready again once every \
+                 check on it is green.",
+                base = t.base,
+                head = short(&t.head_sha),
+                repo = t.repo
+            ),
         };
         format!("slot {label} came back from its land: {fix}")
     }
@@ -355,6 +545,10 @@ pub enum LandStep {
     Blocked,
     /// Merge it now.
     Merge,
+    /// Put it in GitHub's merge queue.
+    Enqueue,
+    /// It waits in GitHub's merge queue: why, as the slot's note says it. Its call's deadline restarts.
+    Queued(String),
 }
 
 /// The land's next step from what it read. Pure: the order of the checks is the land's contract.
@@ -368,6 +562,17 @@ pub fn decide(f: &LandFacts<'_>) -> LandStep {
     }
     if v.is_draft || v.merge_state_status == "DRAFT" {
         return LandStep::SendBack(SendBack::Draft);
+    }
+    // Queued, GitHub owns it: it tests the head against the newest base and merges it or removes it.
+    if let Some(entry) = f.queue.and_then(|q| q.entry.as_ref()) {
+        let place = entry
+            .position
+            .map_or_else(String::new, |p| format!(" at position {}", p + 1));
+        return LandStep::Queued(format!(
+            "{} is in GitHub's merge queue{place}: {}",
+            short(&v.head),
+            entry.state.to_ascii_lowercase().replace('_', " ")
+        ));
     }
     // Before the conflict and the update: a renumber is what resolves the conflict a sequenced entry makes.
     match f.sequenced {
@@ -386,11 +591,24 @@ pub fn decide(f: &LandFacts<'_>) -> LandStep {
         }
         Sequenced::Unread | Sequenced::Clear => {}
     }
+    if let (Some(q), Some(at)) = (f.queue, f.enqueued_at) {
+        return match &q.removed {
+            // ISO 8601 UTC times as GitHub writes them compare as text.
+            Some(r) if r.at.as_str() >= at => {
+                LandStep::SendBack(SendBack::Dequeued(r.reason.clone()))
+            }
+            _ => LandStep::Wait(format!(
+                "{} was enqueued; waiting for GitHub's merge queue to show it",
+                short(&v.head)
+            )),
+        };
+    }
     if v.mergeable == "CONFLICTING" || v.merge_state_status == "DIRTY" {
         return LandStep::SendBack(SendBack::Conflict(String::new()));
     }
+    // GitHub's merge queue tests the head on top of the newest base itself: never updated.
     let behind = f.behind_by.is_some_and(|n| n > 0);
-    if v.merge_state_status == "BEHIND" || (!f.updated_this_call && behind) {
+    if f.queue.is_none() && (v.merge_state_status == "BEHIND" || (!f.updated_this_call && behind)) {
         return LandStep::Update;
     }
     if f.ci.is_red() {
@@ -421,6 +639,10 @@ pub fn decide(f: &LandFacts<'_>) -> LandStep {
             ));
         }
         Some(ReviewState::Approved | ReviewState::None) | None => {}
+    }
+    // A pull request the queue rule requires is `BLOCKED` until it is queued; GitHub's enqueue answers whether it may be.
+    if f.queue.is_some() {
+        return LandStep::Enqueue;
     }
     if v.merge_state_status == "BLOCKED" && !f.admin_allowed {
         return LandStep::Blocked;
@@ -777,7 +999,7 @@ async fn land(
     sequenced: &Sequenced,
     now: f64,
 ) -> Result<(), Error> {
-    let (t, pr, account, ignored, covered, updated_this_call, adopted_ago) = {
+    let (t, pr, account, ignored, covered, updated_this_call, adopted_ago, queue_lane, enqueued_at) = {
         let db = s.db();
         let Some(t) = slot_of_no(&db, key, slot_no)?.filter(|t| t.state == SlotState::Called)
         else {
@@ -794,7 +1016,19 @@ async fn land(
             slot_ci(&db, key, slot_no)?.map_or_default(|c| c.covered_on(&t.head_sha).to_vec());
         let account = gh_account(&db, key, &t.repo)?;
         let ignored = super::gh::ignored_checks(&db, key)?;
-        (t, pr, account, ignored, covered, updated, adopted)
+        let queue_lane = github_queue(&db, key, &t.repo)?;
+        let enqueued_at = enqueued_on(&db, &t)?;
+        (
+            t,
+            pr,
+            account,
+            ignored,
+            covered,
+            updated,
+            adopted,
+            queue_lane,
+            enqueued_at,
+        )
     };
     let (reader, repo, head, who) = (
         Arc::clone(exec),
@@ -802,25 +1036,31 @@ async fn land(
         t.head_sha.clone(),
         account.clone(),
     );
-    let (view, behind) =
-        tokio::task::spawn_blocking(move || -> Result<(LandView, Option<i64>), Error> {
-            let env = gh_env(reader.as_ref(), who.as_deref())?;
-            let view = read_view(reader.as_ref(), &env, &repo, pr)?;
-            let behind = if updated_this_call || view.head != head || view.state != PrState::Open {
-                None
-            } else {
-                Some(behind_by(
-                    reader.as_ref(),
-                    &env,
-                    &repo,
-                    &view.base,
-                    &view.head,
-                )?)
-            };
-            Ok((view, behind))
-        })
-        .await
-        .map_err(Error::internal)??;
+    let (view, behind, queue) = tokio::task::spawn_blocking(move || -> Result<LandRead, Error> {
+        let env = gh_env(reader.as_ref(), who.as_deref())?;
+        let view = read_view(reader.as_ref(), &env, &repo, pr)?;
+        if view.head != head || view.state != PrState::Open {
+            return Ok((view, None, None));
+        }
+        if queue_lane {
+            let queue = read_queue(reader.as_ref(), &env, &repo, pr)?;
+            return Ok((view, None, Some(queue)));
+        }
+        let behind = if updated_this_call {
+            None
+        } else {
+            Some(behind_by(
+                reader.as_ref(),
+                &env,
+                &repo,
+                &view.base,
+                &view.head,
+            )?)
+        };
+        Ok((view, behind, None))
+    })
+    .await
+    .map_err(Error::internal)??;
     // A head that moved is the settle's (`adopt_update`, else back to preparing), never merged here.
     if view.head != t.head_sha {
         return Ok(());
@@ -856,6 +1096,8 @@ async fn land(
         sequenced,
         renumber_asked_at,
         renumber_review,
+        queue: queue.as_ref(),
+        enqueued_at: enqueued_at.as_deref(),
     });
     match step {
         LandStep::Wait(text) => note_step(&s.db(), &t, &text),
@@ -877,7 +1119,206 @@ async fn land(
         LandStep::Update => update(s, exec, &t, pr, account, now).await,
         LandStep::Renumber(c) => ask_renumber(s, &t, &view.branch, &c, now).await,
         LandStep::Merge => merge(s, exec, &t, pr, &view, account, now).await,
+        LandStep::Queued(text) => queued(s, &t, &text, now),
+        LandStep::Enqueue => match queue {
+            Some(queue) => enqueue(s, exec, &t, pr, &view, &queue.id, account, now).await,
+            None => Ok(()),
+        },
     }
+}
+
+/// What a land round reads off GitHub: the pull request, how far behind its base it is (the land's own lane), and how
+/// GitHub's merge queue holds it (the queue lane).
+type LandRead = (LandView, Option<i64>, Option<QueueView>);
+
+/// When the land enqueued called slot `t`'s head during its current call, in GitHub's time; `None` when it has not.
+fn enqueued_on(db: &Db, t: &Slot) -> Result<Option<String>, Error> {
+    let prefix = format!("{} ", t.head_sha);
+    let detail: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT detail FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3 AND ts>=?4
+               AND substr(detail, 1, length(?5)) = ?5
+             ORDER BY ts DESC, id DESC LIMIT 1",
+            params![t.workspace, t.slot_no, ENQUEUED, t.called_ts.unwrap_or(f64::MAX), prefix],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(detail.and_then(|d| d.strip_prefix(&prefix).map(str::to_owned)))
+}
+
+/// Called slot `t` waits in GitHub's merge queue: its note says where, and its call's deadline restarts, since GitHub,
+/// not a session, decides when it lands.
+fn queued(s: &Swarm, t: &Slot, text: &str, now: f64) -> Result<(), Error> {
+    let db = s.db();
+    let expires = now + minutes_to_seconds(ttl_minutes(&db, &t.workspace)?)?;
+    db.conn().execute(
+        "UPDATE merge_slot SET note=?1, expires_ts=?2
+          WHERE workspace=?3 AND slot_no=?4 AND state='called' AND head_sha=?5",
+        params![
+            format!("landing: {text}"),
+            expires,
+            t.workspace,
+            t.slot_no,
+            t.head_sha
+        ],
+    )?;
+    Ok(())
+}
+
+/// Put called slot `t`'s pull request in GitHub's merge queue, pinned to its head. The mass-deletion gate runs first;
+/// under Conventional Commit owners the repository must squash with the pull request's title and description (the
+/// queue takes no message), and the nested commits the squash message carries are written into the body first.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the slot, its pull request as read now, its node id and the account: one enqueue"
+)]
+async fn enqueue(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    t: &Slot,
+    pr: i64,
+    view: &LandView,
+    pr_id: &str,
+    account: Option<String>,
+    now: f64,
+) -> Result<(), Error> {
+    let key = t.workspace.as_str();
+    if let Some(refusal) =
+        super::mass_deletion::gate(&s.db, exec, key, t, Some(&t.head_sha), "cannot merge").await?
+    {
+        return send_back(s, t, &SendBack::MassDeletion(refusal), now).await;
+    }
+    let repo_facts = read_repo_now(&s.db, exec, key, &t.repo).await?;
+    let body = if squash_subject_required(&s.db(), key, &t.repo, repo_facts.method)? {
+        if let Some(why) = queue_squash_unset(&repo_facts) {
+            return refused(s, t, "enqueue it", &why, now).await;
+        }
+        let carried = carried_prs(&s.db(), key, &t.repo, pr)?;
+        let mut views = Vec::with_capacity(carried.len());
+        for c in carried {
+            views.push((c, read_now(&s.db, exec, key, &t.repo, c).await?));
+        }
+        let carried: Vec<MergedPr<'_>> = views.iter().map(|(c, v)| v.merged_as(*c)).collect();
+        let own = MergedPr {
+            number: pr,
+            title: &view.title,
+            body: &view.body,
+        };
+        match squash_message(&own, &carried).and_then(|_| nested_commits(&own, &carried)) {
+            Ok(nested) => queue_body(&view.body, &nested),
+            Err(e) => {
+                let why = SendBack::NotConventional(not_conventional(&t.repo, &e));
+                return send_back(s, t, &why, now).await;
+            }
+        }
+    } else {
+        None
+    };
+    let (reader, repo, head, id) = (
+        Arc::clone(exec),
+        t.repo.clone(),
+        t.head_sha.clone(),
+        pr_id.to_owned(),
+    );
+    let asked = tokio::task::spawn_blocking(move || -> Result<Asked, Error> {
+        let env = gh_env(reader.as_ref(), account.as_deref())?;
+        if let Some(body) = body
+            && let Err(why) = write_body(reader.as_ref(), &env, &repo, pr, &body)
+        {
+            return Ok(Asked::Refused(format!(
+                "its body could not carry the squash's changelog entries: {why}"
+            )));
+        }
+        Ok(enqueue_pr(reader.as_ref(), &env, &id, &head))
+    })
+    .await
+    .map_err(Error::internal)??;
+    match asked {
+        Asked::Done(at) => {
+            let db = s.db();
+            note_step(
+                &db,
+                t,
+                &format!("{} put in GitHub's merge queue", short(&t.head_sha)),
+            )?;
+            event(
+                &db,
+                key,
+                t.slot_no,
+                now,
+                ENQUEUED,
+                &format!("{} {at}", t.head_sha),
+            )?;
+            tracing::info!(
+                "overlordd: slots {key}: {} enqueued {} in GitHub's merge queue",
+                t.label(),
+                t.name()
+            );
+            Ok(())
+        }
+        Asked::Conflict(why) => send_back(s, t, &SendBack::Conflict(why), now).await,
+        Asked::Refused(why) => refused(s, t, "enqueue it", &why, now).await,
+    }
+}
+
+/// Take slot `t`'s pull request out of GitHub's merge queue when its call ended (revoked, cancelled) while it was
+/// queued, so nothing lands that overlord no longer lands; logged [`DEQUEUED`] with `why`. Nothing for a repository
+/// that does not land through the queue, or a pull request not queued. True when it took it out.
+pub async fn dequeue_ended(
+    db: &Arc<Mutex<Db>>,
+    exec: &Arc<dyn Exec>,
+    t: &Slot,
+    why: &str,
+    now: f64,
+) -> Result<bool, Error> {
+    let Some(pr) = t.pr else {
+        return Ok(false);
+    };
+    let account = {
+        let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+        if !github_queue(&db, &t.workspace, &t.repo)? {
+            return Ok(false);
+        }
+        gh_account(&db, &t.workspace, &t.repo)?
+    };
+    let (reader, repo) = (Arc::clone(exec), t.repo.clone());
+    let taken = tokio::task::spawn_blocking(move || -> Result<bool, Error> {
+        let env = gh_env(reader.as_ref(), account.as_deref())?;
+        let queue = read_queue(reader.as_ref(), &env, &repo, pr)?;
+        if queue.entry.is_none() {
+            return Ok(false);
+        }
+        let (query, id) = (
+            format!("query={DEQUEUE_MUTATION}"),
+            format!("id={}", queue.id),
+        );
+        let ran = reader.run(&call_with(
+            &["gh", "api", "graphql", "-f", &query, "-f", &id],
+            &env,
+        ));
+        if ran.code != 0 {
+            return Err(Error::internal(format!(
+                "take {repo}#{pr} out of GitHub's merge queue: {}",
+                refused_text(&ran.err)
+            )));
+        }
+        Ok(true)
+    })
+    .await
+    .map_err(Error::internal)??;
+    if taken {
+        let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+        event(
+            &db,
+            &t.workspace,
+            t.slot_no,
+            now,
+            DEQUEUED,
+            &format!("{} {why}", t.head_sha),
+        )?;
+    }
+    Ok(taken)
 }
 
 async fn update(
@@ -1182,6 +1623,8 @@ mod tests {
             sequenced: &Sequenced::Clear,
             renumber_asked_at: None,
             renumber_review: None,
+            queue: None,
+            enqueued_at: None,
         }
     }
 
@@ -1395,5 +1838,99 @@ mod tests {
             ..facts(&v, &ci)
         };
         assert_eq!(decide(&allowed), LandStep::Merge);
+    }
+
+    fn queue_view(entry: Option<(&str, i64)>, removed: Option<(&str, &str)>) -> QueueView {
+        QueueView {
+            id: "PR_node".to_owned(),
+            entry: entry.map(|(state, position)| QueueEntry {
+                state: state.to_owned(),
+                position: Some(position),
+            }),
+            removed: removed.map(|(at, reason)| QueueRemoval {
+                at: at.to_owned(),
+                reason: reason.to_owned(),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_queue_lane_enqueues_a_green_head_even_behind_or_blocked_and_never_updates_it() {
+        let ci = green();
+        let q = queue_view(None, None);
+        for status in ["BEHIND", "BLOCKED", "CLEAN"] {
+            let v = view("MERGEABLE", status);
+            let f = LandFacts {
+                behind_by: Some(3),
+                queue: Some(&q),
+                ..facts(&v, &ci)
+            };
+            assert_eq!(decide(&f), LandStep::Enqueue, "{status}");
+        }
+        let v = view("MERGEABLE", "CLEAN");
+        let red = Ci {
+            red: vec![check("rust")],
+            ..green()
+        };
+        let f = LandFacts {
+            queue: Some(&q),
+            ..facts(&v, &red)
+        };
+        assert_eq!(decide(&f), LandStep::Red(vec![check("rust")]));
+        let conflicting = view("CONFLICTING", "DIRTY");
+        let f = LandFacts {
+            queue: Some(&q),
+            ..facts(&conflicting, &ci)
+        };
+        assert_eq!(
+            decide(&f),
+            LandStep::SendBack(SendBack::Conflict(String::new()))
+        );
+    }
+
+    #[test]
+    fn a_queued_head_waits_on_github_and_one_removed_after_its_enqueue_goes_back_with_githubs_reason()
+     {
+        let (v, ci) = (view("MERGEABLE", "BLOCKED"), green());
+        let queued = queue_view(Some(("AWAITING_CHECKS", 1)), None);
+        let f = LandFacts {
+            queue: Some(&queued),
+            enqueued_at: Some("2026-12-14T10:00:00Z"),
+            ..facts(&v, &ci)
+        };
+        assert_eq!(
+            decide(&f),
+            LandStep::Queued(
+                "aaaaaaa is in GitHub's merge queue at position 2: awaiting checks".to_owned()
+            )
+        );
+        let ejected = queue_view(None, Some(("2026-12-14T10:07:00Z", "CI failed")));
+        let f = LandFacts {
+            queue: Some(&ejected),
+            enqueued_at: Some("2026-12-14T10:00:00Z"),
+            ..facts(&v, &ci)
+        };
+        assert_eq!(
+            decide(&f),
+            LandStep::SendBack(SendBack::Dequeued("CI failed".to_owned()))
+        );
+        let earlier = queue_view(None, Some(("2026-12-14T09:00:00Z", "CI failed")));
+        let f = LandFacts {
+            queue: Some(&earlier),
+            enqueued_at: Some("2026-12-14T10:00:00Z"),
+            ..facts(&v, &ci)
+        };
+        assert_eq!(
+            decide(&f),
+            LandStep::Wait(
+                "aaaaaaa was enqueued; waiting for GitHub's merge queue to show it".to_owned()
+            ),
+            "a removal from before this enqueue is an older call's, and enqueueing twice is never asked"
+        );
+        let f = LandFacts {
+            queue: Some(&earlier),
+            ..facts(&v, &ci)
+        };
+        assert_eq!(decide(&f), LandStep::Enqueue, "a new call enqueues again");
     }
 }

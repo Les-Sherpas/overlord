@@ -324,6 +324,7 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
         crate::merge::policy::GITHUB_ACCOUNTS,
         crate::merge::policy::CONVENTIONAL_OWNERS,
         crate::merge::policy::DEPLOYS,
+        crate::merge::policy::GITHUB_QUEUE,
         crate::ci_main::pass::REPO_SETTING,
         crate::merge::facts::ASYNC_REPOS,
         crate::merge::facts::ASYNC_ALLOW,

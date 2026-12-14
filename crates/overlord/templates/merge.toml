@@ -77,7 +77,10 @@ text = '''
    base's last one and pushes one fix-up commit, reviewed on its own; never renumber by hand, and push nothing meanwhile.
    Overlord brings the branch up to date with its base through GitHub when it is behind, waits for every check on that
    head to be green, re-checks the mass-deletion gate and the squash message, and merges it as the repository's merge
-   account, pinned to that head (a squash's subject is the title with `(#n)`, its body the `Changelog:` lines).
+   account, pinned to that head (a squash's subject is the title with `(#n)`, its body the `Changelog:` lines). A
+   repository on GitHub's merge queue (`merge.github-queue`) is not updated or merged by overlord: it enqueues the green
+   head and GitHub tests it on the newest base with the pull requests queued ahead, then merges it (the `Changelog:`
+   entries are written into your body first); one GitHub removes comes back with its reason, like a red check.
    `merge_status` shows the land's current step in the slot's note. What it cannot land comes back to you by notice, the slot
    `preparing`; fix it, then `merge_update` (`slot`, `head`) and `ready: true` once the gate is green:
    - a conflict with the base: `git fetch origin`, `git rebase origin/<base>`, resolve every conflict, rerun your gate,

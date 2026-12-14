@@ -3,7 +3,7 @@
 //! on the head GitHub made are green; a conflict and a red check send the slot back to its session, which never merges.
 
 use super::*;
-use crate::merge::land::{ADOPTED, MERGED, SENT_BACK, UPDATED};
+use crate::merge::land::{ADOPTED, DEQUEUED, ENQUEUED, MERGED, SENT_BACK, UPDATED};
 
 const MERGE_SHA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const BASE_TIP: &str = "cccccccccccccccccccccccccccccccccccccccc";
@@ -18,28 +18,7 @@ fn called(fx: &Fx) {
         T0 + 3600.0
     ));
     crate::store::stored::store_value(&fx.db(), KEY, "merge.conventional-owners", "", T0).unwrap();
-    fx.exec.on(
-        &format!("gh api repos/{MERGE_REPO}"),
-        Ran::ok(
-            json!({
-                "id": 1, "full_name": MERGE_REPO, "default_branch": "main", "allow_squash_merge": true,
-            })
-            .to_string(),
-        ),
-    );
-    fx.exec.on(
-        "git/trees/",
-        Ran::ok(
-            json!({
-                "truncated": false,
-                "tree": [
-                    { "path": "Cargo.toml", "type": "blob" }, { "path": "src", "type": "tree" },
-                    { "path": "src/a.rs", "type": "blob" },
-                ],
-            })
-            .to_string(),
-        ),
-    );
+    repo_is(fx, json!({}));
     for head in [HEAD_A, HEAD_B] {
         fx.exec.on(
             &format!("compare/main...{head}"),
@@ -58,6 +37,34 @@ fn called(fx: &Fx) {
     fx.exec.on(
         &format!("repos/{MERGE_REPO}/pulls/5/update-branch"),
         Ran::ok(json!({ "message": "Updating pull request branch." }).to_string()),
+    );
+}
+
+/// `MERGE_REPO`'s settings, a squash repository with `extra`'s fields, and the tree that keeps it: the settings' rule
+/// names every `gh api repos/<repo>…` read, so the tree's rule goes ahead of it.
+fn repo_is(fx: &Fx, extra: Value) {
+    let mut settings = json!({
+        "id": 1, "full_name": MERGE_REPO, "default_branch": "main", "allow_squash_merge": true,
+    });
+    if let (Some(s), Value::Object(e)) = (settings.as_object_mut(), extra) {
+        s.extend(e);
+    }
+    fx.exec.on(
+        &format!("gh api repos/{MERGE_REPO}"),
+        Ran::ok(settings.to_string()),
+    );
+    fx.exec.on(
+        "git/trees/",
+        Ran::ok(
+            json!({
+                "truncated": false,
+                "tree": [
+                    { "path": "Cargo.toml", "type": "blob" }, { "path": "src", "type": "tree" },
+                    { "path": "src/a.rs", "type": "blob" },
+                ],
+            })
+            .to_string(),
+        ),
     );
 }
 
@@ -363,4 +370,255 @@ async fn a_merge_the_base_branch_policy_blocks_goes_back_to_ready_and_the_orches
         "{orch:?}"
     );
     assert_eq!(told(&fx, "Ann"), Vec::<String>::new());
+}
+
+/// `MERGE_REPO` lands through GitHub's merge queue, its squash defaults the pull request's title and description.
+fn queue_lane(fx: &Fx) {
+    crate::store::stored::store_value(&fx.db(), KEY, "merge.github-queue", MERGE_REPO, T0).unwrap();
+    repo_is(
+        fx,
+        json!({ "squash_merge_commit_title": "PR_TITLE", "squash_merge_commit_message": "PR_BODY" }),
+    );
+    fx.exec.on(
+        "enqueuePullRequest",
+        Ran::ok(
+            json!({ "data": { "enqueuePullRequest": { "mergeQueueEntry": { "enqueuedAt": "2026-12-14T10:00:00Z" } } } })
+                .to_string(),
+        ),
+    );
+    fx.exec.on(
+        "dequeuePullRequest",
+        Ran::ok(json!({ "data": { "dequeuePullRequest": { "mergeQueueEntry": { "state": "QUEUED" } } } }).to_string()),
+    );
+    in_queue(fx, None, None);
+}
+
+/// `#5` as GitHub's merge queue holds it: its entry `(state, position)` while queued, its last removal `(at, reason)`.
+fn in_queue(fx: &Fx, entry: Option<(&str, i64)>, removed: Option<(&str, &str)>) {
+    let entry = entry.map_or(
+        Value::Null,
+        |(state, position)| json!({ "state": state, "position": position }),
+    );
+    let nodes: Vec<Value> = removed
+        .map(|(at, reason)| json!({ "createdAt": at, "reason": reason }))
+        .into_iter()
+        .collect();
+    fx.exec.on(
+        "REMOVED_FROM_MERGE_QUEUE_EVENT",
+        Ran::ok(
+            json!({ "data": { "repository": { "pullRequest": {
+                "id": "PR_kw5", "mergeQueueEntry": entry, "timelineItems": { "nodes": nodes },
+            } } } })
+            .to_string(),
+        ),
+    );
+}
+
+fn enqueues(fx: &Fx) -> Vec<String> {
+    fx.exec.calls("enqueuePullRequest")
+}
+
+#[tokio::test]
+async fn a_queue_lane_enqueues_the_called_head_then_github_merges_it_and_overlord_never_updates_or_merges()
+ {
+    let fx = Fx::new();
+    called(&fx);
+    queue_lane(&fx);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "BLOCKED",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    behind(&fx, 4);
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    let asked = enqueues(&fx);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].contains("-f id=PR_kw5") && asked[0].contains(&format!("-f head={HEAD_A}")),
+        "{asked:?}"
+    );
+    assert!(merges(&fx).is_empty(), "GitHub's queue merges it");
+    assert!(
+        fx.exec.calls("update-branch").is_empty(),
+        "the queue tests it on the newest base"
+    );
+    assert_eq!(count_events(&fx.db(), KEY, 1, ENQUEUED).unwrap(), 1);
+    assert_eq!(
+        merge_slot_now(&fx).note.as_deref(),
+        Some("landing: aaaaaaa put in GitHub's merge queue")
+    );
+
+    // Not shown in the queue yet: waits, never enqueues twice.
+    round(&fx, &mut pass, T0 + 30.0).await;
+    assert_eq!(enqueues(&fx).len(), 1);
+
+    in_queue(&fx, Some(("AWAITING_CHECKS", 0)), None);
+    round(&fx, &mut pass, T0 + 3000.0).await;
+    let slot = merge_slot_now(&fx);
+    assert_eq!(
+        slot.note.as_deref(),
+        Some("landing: aaaaaaa is in GitHub's merge queue at position 1: awaiting checks")
+    );
+    assert_eq!(
+        slot.expires_ts,
+        Some(T0 + 3000.0 + 20.0 * 60.0),
+        "GitHub decides when: the call stays alive"
+    );
+    round(&fx, &mut pass, T0 + 3000.0 + 1000.0).await;
+    assert_eq!(
+        merge_slot_now(&fx).state,
+        SlotState::Called,
+        "never expires while queued"
+    );
+
+    assert!(
+        told(&fx, "Ann").is_empty(),
+        "the session is never asked to merge"
+    );
+
+    fx.exec.on("gh pr view", merged_on_head_a(MERGE_SHA));
+    round(&fx, &mut pass, T0 + 5000.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Merged);
+    assert_eq!(enqueues(&fx).len(), 1);
+}
+
+#[tokio::test]
+async fn a_head_github_removes_from_its_queue_goes_back_to_its_session_with_githubs_reason() {
+    let fx = Fx::new();
+    called(&fx);
+    queue_lane(&fx);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "BLOCKED",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+    assert_eq!(enqueues(&fx).len(), 1);
+
+    in_queue(
+        &fx,
+        None,
+        Some(("2026-12-14T10:09:00Z", "The merge group failed: pr / rust")),
+    );
+    round(&fx, &mut pass, T0 + 600.0).await;
+    let slot = merge_slot_now(&fx);
+    assert_eq!(slot.state, SlotState::Preparing);
+    assert_eq!(
+        slot.note.as_deref(),
+        Some(
+            "sent back from its land: GitHub removed it from its merge queue: The merge group failed: pr / rust"
+        )
+    );
+    let ann = told(&fx, "Ann");
+    assert_eq!(ann.len(), 1, "{ann:?}");
+    assert!(
+        ann[0].starts_with(
+            "slot #1 came back from its land: GitHub removed its pull request from its merge queue (The merge group \
+             failed: pr / rust)."
+        ),
+        "{ann:?}"
+    );
+    assert_eq!(
+        enqueues(&fx).len(),
+        1,
+        "a removed head is never enqueued again by itself"
+    );
+}
+
+#[tokio::test]
+async fn a_queue_squash_under_conventional_owners_needs_the_repos_title_and_body_defaults_and_carries_its_changelog_in_the_body()
+ {
+    let fx = Fx::new();
+    called(&fx);
+    queue_lane(&fx);
+    crate::store::stored::store_value(&fx.db(), KEY, "merge.conventional-owners", "alice-dev", T0)
+        .unwrap();
+    repo_is(
+        &fx,
+        json!({
+            "squash_merge_commit_title": "COMMIT_OR_PR_TITLE", "squash_merge_commit_message": "COMMIT_MESSAGES",
+        }),
+    );
+    fx.exec.on(
+        "gh pr view",
+        Ran::ok(
+            json!({
+                "state": "OPEN", "title": "feat(merge): queue", "body": "Ticket: fix\nChangelog: fix(db): step 99",
+                "headRefOid": HEAD_A, "headRefName": "fix", "baseRefName": "main", "baseRefOid": BASE_TIP,
+                "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "BLOCKED", "statusCheckRollup": [],
+                "additions": 1, "deletions": 0, "changedFiles": 1,
+            })
+            .to_string(),
+        ),
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+    assert!(
+        enqueues(&fx).is_empty(),
+        "GitHub would squash with the commit messages"
+    );
+    let orch = told(&fx, "Orch");
+    assert_eq!(orch.len(), 1, "{orch:?}");
+    assert!(
+        orch[0]
+            .contains("squash_merge_commit_title=PR_TITLE -f squash_merge_commit_message=PR_BODY"),
+        "{orch:?}"
+    );
+
+    queue_lane(&fx);
+    fx.exec.on(
+        &format!("-X PATCH repos/{MERGE_REPO}/pulls/5"),
+        Ran::ok("{}"),
+    );
+    round(&fx, &mut pass, T0 + 60.0).await;
+    assert_eq!(
+        fx.exec.calls("-X PATCH"),
+        [format!(
+            "gh api -X PATCH repos/{MERGE_REPO}/pulls/5 -f body=Ticket: fix\nChangelog: fix(db): step 99\n\n\
+             BEGIN_NESTED_COMMIT\nfix(db): step 99 (#5)\nEND_NESTED_COMMIT"
+        )]
+    );
+    assert_eq!(enqueues(&fx).len(), 1);
+}
+
+#[tokio::test]
+async fn a_revoked_call_takes_its_pull_request_out_of_githubs_queue() {
+    let fx = Fx::new();
+    called(&fx);
+    queue_lane(&fx);
+    in_queue(&fx, Some(("QUEUED", 2)), None);
+    let slot = crate::merge::slots::revoke(&fx.db(), KEY, 1, "stuck", T0 + 10.0).unwrap();
+    let taken = crate::merge::land::dequeue_ended(
+        &fx.swarm.db,
+        &fx.exec(),
+        &slot,
+        "its call was revoked",
+        T0 + 10.0,
+    )
+    .await
+    .unwrap();
+    assert!(taken);
+    assert_eq!(fx.exec.calls("dequeuePullRequest").len(), 1);
+    assert_eq!(count_events(&fx.db(), KEY, 1, DEQUEUED).unwrap(), 1);
+
+    in_queue(&fx, None, None);
+    let again =
+        crate::merge::land::dequeue_ended(&fx.swarm.db, &fx.exec(), &slot, "again", T0 + 20.0)
+            .await
+            .unwrap();
+    assert!(!again, "a pull request no longer queued is left alone");
+    crate::store::stored::store_value(&fx.db(), KEY, "merge.github-queue", "", T0).unwrap();
+    in_queue(&fx, Some(("QUEUED", 0)), None);
+    let off = crate::merge::land::dequeue_ended(&fx.swarm.db, &fx.exec(), &slot, "off", T0 + 30.0)
+        .await
+        .unwrap();
+    assert!(!off, "a repository off the queue lane is never touched");
+    assert_eq!(fx.exec.calls("dequeuePullRequest").len(), 1);
 }

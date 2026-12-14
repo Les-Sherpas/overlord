@@ -555,6 +555,22 @@ impl Pass for SlotsPass {
                             false
                         };
                         tell(s, &t, &settled, carried, &train).await;
+                        if matches!(settled, Settled::Expired)
+                            && let Err(e) = super::land::dequeue_ended(
+                                &s.db,
+                                &self.exec,
+                                &t,
+                                "its call expired",
+                                now,
+                            )
+                            .await
+                        {
+                            tracing::info!(
+                                "overlordd: slots {key}: {}: merge queue: {}",
+                                t.label(),
+                                e.message()
+                            );
+                        }
                         if let (Settled::Merged { .. }, Some((view, account))) = (&settled, &read) {
                             if let Some(sha) = view.merge_sha.as_deref()
                                 && let Err(e) = crate::store::task_links::record_merge_sha(

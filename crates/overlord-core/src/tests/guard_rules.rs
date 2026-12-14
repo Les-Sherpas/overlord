@@ -171,6 +171,11 @@ static BLOCKED: &[(&str, &str, Spec)] = &[
         &[],
     ),
     (
+        r#"gh api graphql -f query='mutation{enqueuePullRequest(input:{pullRequestId:"x"}){mergeQueueEntry{id}}}'"#,
+        "gh-api-graphql",
+        &[],
+    ),
+    (
         "gh api graphql -F query=@m.graphql",
         "gh-api-graphql",
         &[(

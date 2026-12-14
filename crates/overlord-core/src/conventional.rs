@@ -190,7 +190,20 @@ pub fn squash_message(
     if !own.is_empty() {
         parts.push(own.join("\n"));
     }
-    parts.extend(changelog_blocks(pr)?);
+    parts.extend(nested_commits(pr, carried)?);
+    Ok(SquashMessage {
+        subject,
+        body: parts.join("\n\n"),
+    })
+}
+
+/// The release-please nested commits of [`squash_message`]'s body: one per `Changelog:` line of `pr`'s body, then per
+/// carried pull request one of its title and footers and one per `Changelog:` line of its own.
+pub fn nested_commits(
+    pr: &MergedPr<'_>,
+    carried: &[MergedPr<'_>],
+) -> Result<Vec<String>, NotConventional> {
+    let mut parts = changelog_blocks(pr)?;
     for c in carried {
         let title = squash_subject(c)?;
         let mut lines = vec![title.as_str()];
@@ -198,10 +211,32 @@ pub fn squash_message(
         parts.push(nested(&lines));
         parts.extend(changelog_blocks(c)?);
     }
-    Ok(SquashMessage {
-        subject,
-        body: parts.join("\n\n"),
-    })
+    Ok(parts)
+}
+
+/// The pull request body GitHub's merge queue must squash with: the queue takes no commit message, it squashes with the
+/// repository's default (the pull request's title and body), so the nested commits [`squash_message`] would have put in
+/// the body are written into the pull request's own body instead. `body` with every nested commit it holds replaced by
+/// `nested`, appended; `None` when `body` already is that.
+pub fn queue_body(body: &str, nested: &[String]) -> Option<String> {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut inside = false;
+    for line in body.lines() {
+        match line.trim() {
+            "BEGIN_NESTED_COMMIT" => inside = true,
+            "END_NESTED_COMMIT" if inside => inside = false,
+            _ if inside => {}
+            _ => kept.push(line),
+        }
+    }
+    let kept = kept.join("\n");
+    let kept = kept.trim_end();
+    let wanted = match (kept.is_empty(), nested.is_empty()) {
+        (_, true) => kept.to_owned(),
+        (true, false) => nested.join("\n\n"),
+        (false, false) => format!("{kept}\n\n{}", nested.join("\n\n")),
+    };
+    (wanted != body.replace("\r\n", "\n").trim_end()).then_some(wanted)
 }
 
 #[cfg(test)]
@@ -212,7 +247,47 @@ pub fn squash_message(
     clippy::indexing_slicing
 )]
 mod tests {
-    use super::{Header, LineOf, MergedPr, parse, required_for, squash_message, squash_subject};
+    use super::{
+        Header, LineOf, MergedPr, nested_commits, parse, queue_body, required_for, squash_message,
+        squash_subject,
+    };
+
+    #[test]
+    fn the_queue_body_appends_the_nested_commits_once_and_replaces_stale_ones() {
+        let own = pr(
+            20,
+            "feat(merge): queue",
+            "Lands through the queue.\r\nTicket: q\r\nChangelog: fix(db): migration 90",
+        );
+        let nested = nested_commits(&own, &[pr(12, "fix(web): tab", "")]).unwrap();
+        let body = queue_body(own.body, &nested).unwrap();
+        assert_eq!(
+            body,
+            "Lands through the queue.\nTicket: q\nChangelog: fix(db): migration 90\n\n\
+             BEGIN_NESTED_COMMIT\nfix(db): migration 90 (#20)\nEND_NESTED_COMMIT\n\n\
+             BEGIN_NESTED_COMMIT\nfix(web): tab (#12)\nEND_NESTED_COMMIT"
+        );
+        assert_eq!(queue_body(&body, &nested), None, "written once");
+        let fewer = nested_commits(
+            &pr(20, "feat(merge): queue", "Changelog: fix(db): migration 91"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            queue_body(&body, &fewer).unwrap(),
+            "Lands through the queue.\nTicket: q\nChangelog: fix(db): migration 90\n\n\
+             BEGIN_NESTED_COMMIT\nfix(db): migration 91 (#20)\nEND_NESTED_COMMIT"
+        );
+        assert_eq!(
+            queue_body(&body, &[]).unwrap(),
+            "Lands through the queue.\nTicket: q\nChangelog: fix(db): migration 90"
+        );
+        assert_eq!(
+            queue_body("plain\r\nbody\r\n", &[]),
+            None,
+            "nothing to add leaves the body alone"
+        );
+    }
 
     #[test]
     fn conventional_subjects_are_required_on_the_listed_owners_repositories_only() {

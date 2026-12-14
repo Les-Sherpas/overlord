@@ -1195,6 +1195,21 @@ pub const STORED: &[StoredSpec] = &[
         )
     },
     StoredSpec {
+        label: |_| "Repositories that land through GitHub's merge queue".to_owned(),
+        note: |_| {
+            "The repositories (`owner/repo`, or `owner/*` for every repository of an owner), comma separated, whose called slots land through GitHub's merge queue: the land enqueues the pull request and GitHub tests it together with the ones queued with it, then merges it; one GitHub removes from its queue goes back to its session with GitHub's reason. Their base branch needs the ruleset's merge queue rule, and a squash needs the repository's default squash message set to the pull request's title and description. Empty: none, overlord updates and merges every pull request itself.".to_owned()
+        },
+        ..plain(
+            crate::merge::policy::GITHUB_QUEUE,
+            Section::Merge,
+            StoredKind::Text {
+                fallback: "",
+                check: Some(crate::merge::policy::check_queue_patterns),
+                empty: Empty::Default,
+            },
+        )
+    },
+    StoredSpec {
         label: |_| "Main CI watch: repository".to_owned(),
         note: |_| {
             "The repository (`owner/name`) whose main branch overlordd watches on GitHub Actions: a red head has its run restarted once, then opens a fix ticket working in this repository's clone. A head red only in the release workflow, on a release commit whose GitHub Release already exists, is no failure. Empty: no watch.".to_owned()

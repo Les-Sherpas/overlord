@@ -20,7 +20,8 @@ text = '''
 - You never merge, edit, open or close a pull request, or turn on auto-merge, and you rebase, commit and push only the
   renumber overlord asks of you (rule `renumber`); the guard refuses you `gh pr merge`, the merge API and every other
   push. A call is the land: overlord brings the branch up to date with its base, waits for every check on that head
-  and merges it; `merge_status` notes show each landing slot's step.
+  and merges it; on a repository `merge.github-queue` lists, it puts the green head in GitHub's merge queue instead,
+  which tests the slots you called together and merges them. `merge_status` notes show each landing slot's step.
 '''
 
 [[rule]]

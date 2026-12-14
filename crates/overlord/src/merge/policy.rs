@@ -1,6 +1,6 @@
 //! What a merge slot lands by: the workspace's `merge.auto-merge` option (`yes`, `no`, `ask`), the `gh` account that reads
-//! and merges each owner's repositories (`github.accounts`), the merge method and review gate, and the repositories
-//! whose merge deploys (`merge.deploys`).
+//! and merges each owner's repositories (`github.accounts`), the merge method and review gate, the repositories whose
+//! merge deploys (`merge.deploys`), and those whose called slots land through GitHub's merge queue (`merge.github-queue`).
 
 use overlord_core::Error;
 use overlord_db::Db;
@@ -18,6 +18,10 @@ pub const CONVENTIONAL_OWNERS: &str = "merge.conventional-owners";
 /// `merge.deploys`: `owner/repo` or `owner/*` patterns, comma separated, of the repositories whose merge deploys or
 /// applies to machines; empty for none. A merge there never goes ahead of its review.
 pub const DEPLOYS: &str = "merge.deploys";
+/// `merge.github-queue`: `owner/repo` or `owner/*` patterns, comma separated, of the repositories whose called slots land
+/// through GitHub's merge queue: the land enqueues the pull request there, and GitHub tests it with the ones queued
+/// with it and merges it. Empty: none, every land updates and merges the pull request itself.
+pub const GITHUB_QUEUE: &str = "merge.github-queue";
 /// `merge.auto-merge`: whether the orchestrator calls a ready merge slot (`yes`), never does (`no`), or asks the user
 /// before each call (`ask`). Read live, so a change applies to the next call.
 pub const AUTO_MERGE: &str = "merge.auto-merge";
@@ -71,15 +75,39 @@ fn is_pattern(text: &str) -> bool {
         .is_some_and(|(owner, name)| is_name(owner) && (name == "*" || is_name(name)))
 }
 
-/// Refuses a `merge.deploys` value that is not comma separated `owner/repo` or `owner/*` patterns.
-pub fn check_patterns(text: &str) -> Result<(), Error> {
+/// Refuses a value of `setting` that is not comma separated `owner/repo` or `owner/*` patterns.
+fn check_pattern_list(setting: &str, text: &str) -> Result<(), Error> {
     match list(text).into_iter().find(|p| !is_pattern(p)) {
         Some(bad) => Err(Error::refused(format!(
-            "{DEPLOYS} takes owner/repo or owner/* patterns, comma separated, not {}",
+            "{setting} takes owner/repo or owner/* patterns, comma separated, not {}",
             overlord_core::json::repr(&bad)
         ))),
         None => Ok(()),
     }
+}
+
+/// Refuses a `merge.deploys` value that is not comma separated `owner/repo` or `owner/*` patterns.
+pub fn check_patterns(text: &str) -> Result<(), Error> {
+    check_pattern_list(DEPLOYS, text)
+}
+
+/// Refuses a `merge.github-queue` value that is not comma separated `owner/repo` or `owner/*` patterns.
+pub fn check_queue_patterns(text: &str) -> Result<(), Error> {
+    check_pattern_list(GITHUB_QUEUE, text)
+}
+
+/// Whether the `owner/repo` or `owner/*` patterns of `setting` name `repo` (GitHub names ignore case).
+fn listed(db: &Db, key: &str, setting: &str, repo: &str) -> Result<bool, Error> {
+    let name = repo.to_lowercase();
+    Ok(list(&stored_text(db, key, setting, "")?)
+        .into_iter()
+        .any(|pattern| {
+            let m = pattern.to_lowercase();
+            match m.strip_suffix('*') {
+                Some(prefix) if prefix.ends_with('/') => name.starts_with(prefix),
+                _ => name == m,
+            }
+        }))
 }
 
 /// The workspace's `github.accounts` pairs; an entry that is no pair (a value `check_accounts` would have refused) is
@@ -179,16 +207,12 @@ pub enum ReviewGate {
 /// Whether a merge into `repo` deploys or applies to machines: `merge.deploys` lists it (GitHub names ignore case).
 /// GitHub cannot say so itself.
 pub fn deploys(db: &Db, key: &str, repo: &str) -> Result<bool, Error> {
-    let name = repo.to_lowercase();
-    Ok(list(&stored_text(db, key, DEPLOYS, "")?)
-        .into_iter()
-        .any(|pattern| {
-            let m = pattern.to_lowercase();
-            match m.strip_suffix('*') {
-                Some(prefix) if prefix.ends_with('/') => name.starts_with(prefix),
-                _ => name == m,
-            }
-        }))
+    listed(db, key, DEPLOYS, repo)
+}
+
+/// Whether `repo`'s called slots land through GitHub's merge queue: `merge.github-queue` lists it.
+pub fn github_queue(db: &Db, key: &str, repo: &str) -> Result<bool, Error> {
+    listed(db, key, GITHUB_QUEUE, repo)
 }
 
 /// The `gh` account that can see `repo` (`owner/name`): `github.accounts`' for its owner; `None` when none is named:
@@ -320,6 +344,23 @@ mod tests {
         // `acme/dotfiles` names one repo, not a prefix; an owner that merely starts like `widgets` is not it.
         assert!(!deploys(&db, KEY, "acme/dotfiles-other").unwrap());
         assert!(!deploys(&db, KEY, "widgets-fan/x").unwrap());
+    }
+
+    #[test]
+    fn a_repo_lands_through_github_queue_only_when_merge_github_queue_lists_it() {
+        let db = fresh();
+        assert!(!github_queue(&db, KEY, "Les-Sherpas/overlord").unwrap());
+        set(&db, GITHUB_QUEUE, "les-sherpas/overlord");
+        assert!(github_queue(&db, KEY, "Les-Sherpas/overlord").unwrap());
+        assert!(!github_queue(&db, KEY, "Les-Sherpas/mimic").unwrap());
+        assert!(!deploys(&db, KEY, "Les-Sherpas/overlord").unwrap());
+        assert!(check_queue_patterns("acme/*, acme/app").is_ok());
+        assert!(
+            check_queue_patterns("acme")
+                .unwrap_err()
+                .message()
+                .starts_with("merge.github-queue takes owner/repo")
+        );
     }
 
     #[test]
