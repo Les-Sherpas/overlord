@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ExecResultBody",
+  "description": "`exec_result`: how an `exec` ended.",
+  "type": "object",
+  "properties": {
+    "request": {
+      "description": "The `exec`'s `request`.",
+      "type": "string"
+    },
+    "exit_code": {
+      "description": "The command's exit code; none when it never started, or a signal ended it.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "int32"
+    },
+    "signal": {
+      "description": "The signal that ended it, when one did (the node's stop at its timeout among them).",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "int32"
+    },
+    "timed_out": {
+      "description": "True when the node stopped it at its `timeout_s`.",
+      "type": "boolean"
+    },
+    "stdout": {
+      "description": "The first [`EXEC_OUTPUT_MAX_BYTES`] of its stdout, as lossy UTF-8.",
+      "type": "string"
+    },
+    "stdout_truncated": {
+      "description": "True when stdout had more than it carries.",
+      "type": "boolean"
+    },
+    "stderr": {
+      "description": "The first [`EXEC_OUTPUT_MAX_BYTES`] of its stderr, as lossy UTF-8.",
+      "type": "string"
+    },
+    "stderr_truncated": {
+      "type": "boolean"
+    },
+    "duration_ms": {
+      "description": "From its start to its end, in milliseconds.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "not_run": {
+      "description": "Why the node did not run it, when it did not (a `cwd` that is no directory, a program not found, a node daemon\nrunning as root): for a person; `exit_code` and `signal` are then none.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "request",
+    "timed_out",
+    "stdout",
+    "stdout_truncated",
+    "stderr",
+    "stderr_truncated",
+    "duration_ms"
+  ]
+}

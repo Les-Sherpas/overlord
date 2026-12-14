@@ -25,14 +25,15 @@ use overlord_core::{Clock, Error};
 use overlord_db::Db;
 use overlord_node_proto::enroll::{Challenge, ChallengeAnswer, ChallengeOffer};
 use overlord_node_proto::{
-    AckBody, Body, ErrorBody, ErrorCode, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId,
-    SessionBody, decode,
+    AckBody, Body, ErrorBody, ErrorCode, ExecBody, ExecResultBody, Frame, FrameId, HelloBody,
+    LoadBody, MAJOR, NodeId, SessionBody, decode,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use tokio::sync::{Notify, Semaphore};
 
 use super::approval::Approvals;
+use super::node_exec::{EXEC_ANSWER_GRACE, Execs, exec_problem};
 use super::offline::ParkReason;
 use super::placed::PlacedSessions;
 use super::wire::Wire;
@@ -168,6 +169,8 @@ pub struct Links {
     pub placed: PlacedSessions,
     /// The machine changes the nodes' sessions asked for, as cards for the user.
     pub approvals: Approvals,
+    /// The direct commands sent to the nodes, each waiting for its `exec_result` ([`Links::exec`]).
+    execs: Execs,
     /// The sessions a move is under way for: one move of a session at a time, so two callers cannot both stop it and
     /// both start it again on different holders.
     moves: Mutex<BTreeSet<String>>,
@@ -241,6 +244,7 @@ impl Links {
             generations: Mutex::new(0),
             placed,
             approvals: Approvals::default(),
+            execs: Execs::default(),
             moves: Mutex::new(BTreeSet::new()),
             transfers: Mutex::new(BTreeMap::new()),
             handshakes: Semaphore::new(HANDSHAKES_MAX),
@@ -401,6 +405,7 @@ impl Links {
             .placed
             .park_node(node, ParkReason::Revoked, self.clock.now());
         self.approvals.forget_node(node);
+        self.execs.forget_node(node);
         if link.is_some() || !parked.is_empty() {
             tracing::info!("node {} unlinked: revoked", node.0);
         }
@@ -466,6 +471,48 @@ impl Links {
                     "node_unavailable: node {}: no answer to the {t} within {} s",
                     node.0,
                     CALL_WITHIN.as_secs()
+                )))
+            }
+        }
+    }
+
+    /// Run `exec` on the node named `node` and wait for how it ended: its `exec_result`, the frame's `request` a fresh
+    /// id (whatever the caller put there). Refused before anything is sent for a command [`exec_problem`] names, a node
+    /// that is not online, and a node whose `hello` lacks `caps.exec` (an overlordd older than it, which would refuse
+    /// the frame's `t`); refused when the node refuses the frame. Unanswered when the node took it but its answer did
+    /// not come within its `timeout_s` and [`EXEC_ANSWER_GRACE`]: the command may still have run.
+    pub async fn exec(&self, node: &str, mut exec: ExecBody) -> Result<ExecResultBody, Error> {
+        if let Some(problem) = exec_problem(&exec) {
+            return Err(Error::refused(problem));
+        }
+        let Some(live) = self.node_named(node).filter(|n| n.online) else {
+            return Err(Error::Unavailable(format!(
+                "node_unavailable: node {node} is not online: `overlord node list` shows the nodes and their state"
+            )));
+        };
+        if live.hello.as_ref().map_or(0, |hello| hello.caps.exec) == 0 {
+            return Err(Error::refused(format!(
+                "node {node} runs an overlordd that takes no direct command (its hello names no caps.exec): update \
+                 overlord on that node, then run it again"
+            )));
+        }
+        exec.request = self.new_frame_id().0;
+        let request = exec.request.clone();
+        let within = Duration::from_secs(u64::from(exec.timeout_s)) + EXEC_ANSWER_GRACE;
+        let answer = self.execs.wait(&live.id, &request);
+        if let Err(e) = self.call(&live.id, Body::Exec(exec)).await {
+            self.execs.forget(&request);
+            return Err(e);
+        }
+        tokio::select! {
+            answered = answer => answered.map_err(|_| Error::Unanswered(format!(
+                "node_unavailable: node {node} was revoked before it answered exec {request}"
+            ))),
+            () = self.clock.sleep(within) => {
+                self.execs.forget(&request);
+                Err(Error::Unanswered(format!(
+                    "node {node} took exec {request} and did not answer within {} s: the command may have run",
+                    within.as_secs()
                 )))
             }
         }
@@ -914,6 +961,15 @@ impl Links {
                     );
                 }
             }
+            Body::ExecResult(result) => {
+                let request = result.request.clone();
+                if let Err(why) = self.execs.answered(node, result) {
+                    tracing::warn!(
+                        "node {}: its exec_result {request} is dropped: {why}",
+                        link.name
+                    );
+                }
+            }
             Body::Session(session) => {
                 let name = session.session.clone();
                 let sent = self
@@ -941,6 +997,7 @@ impl Links {
             | Body::Stop(_)
             | Body::Op(_)
             | Body::AskApproval(_)
+            | Body::Exec(_)
             | Body::Approve(_)
             | Body::Deny(_) => {
                 let t = frame.body.frame_type().as_str();

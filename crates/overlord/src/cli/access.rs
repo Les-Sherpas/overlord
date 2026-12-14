@@ -191,6 +191,9 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "node choose"
         | "node move"
         | "node sessions"
+        // A command on a node, run as the node daemon's user with no approval: the main session's, as a session's
+        // spawn there is.
+        | "node exec"
         | "panel-read" => Access::Main,
 
         // A cron's job runs with any payload it is given.

@@ -601,6 +601,7 @@ fn take(shared: &Shared, text: &str, taken_in: &mut u64, inbound: &UnboundedSend
         Body::Hello(_)
         | Body::Load(_)
         | Body::Approval(_)
+        | Body::ExecResult(_)
         | Body::Event(_)
         | Body::Artifact(_)
         | Body::Ask(_) => {
@@ -617,6 +618,7 @@ fn take(shared: &Shared, text: &str, taken_in: &mut u64, inbound: &UnboundedSend
         | Body::Stop(_)
         | Body::Op(_)
         | Body::AskApproval(_)
+        | Body::Exec(_)
         | Body::Approve(_)
         | Body::Deny(_)
         | Body::Session(_) => {

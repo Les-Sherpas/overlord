@@ -725,6 +725,14 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::positional("session").help("the session's name"),
                 Opt::string("to").required().help("a node's name, or central"),
             ])),
+            ("exec", db_verb("Run one command on a node now, with no session: as the node daemon's user (never root), no terminal, no password prompt. Main session only; audited without its output. Prints {node, exit_code, signal, timed_out, duration_ms, stdout, stdout_truncated, stderr, stderr_truncated, not_run}: each stream's first 256 KiB.", vec![
+                Opt::positional("node").help("the node's name, as `node list` lists it"),
+                Opt::string("cmd").help("a shell command, run as /bin/sh -c; or give `argv`"),
+                Opt::strings("argv").help("a program and its arguments, no shell; or give `cmd`"),
+                Opt::string("cwd").help("an absolute directory on the node; default: its user's home"),
+                Opt::int("timeout-s").default_int(60).help("seconds before its process group is stopped, 1 to 600"),
+                Opt::string("stdin").help("text for its stdin"),
+            ])),
             ("sessions", db_verb("List the sessions placed on nodes: [{session, node, running, status (working, idle, blocked), pid, file, cwd, parked}], as their nodes report them; `parked` is null, or {since, reason (silent, revoked), choice (wait, fail), events_through} once the node went silent or was revoked. Main session only.", vec![])),
             ("ask-approval", keyed_verb("Ask the user to let this session change the machine it runs on: install something, run a `sudo`, anything outside the replica. The session must run on a node; its request becomes a card in the user's chat on the central, showing the exact command and the why, and nothing runs before they approve it.\n\nApproved, the command runs on the node in the session's directory, once, with no stdin; a `sudo` in it asks for the password in the node's own dialog, and a cancelled dialog runs nothing. The result (its exit code and the end of its output) reaches the session as a notice, as does a denial. Prints {node, command_sha256}.", vec![
                 Opt::string("command").required().help("the exact command line the user approves and the node runs, as one shell command (`sh -c`), e.g. `sh -c 'apt-get install -y jq'`"),

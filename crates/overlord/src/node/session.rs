@@ -21,6 +21,8 @@
 //!   request of this node's ([`NodeApprovals::ask`]).
 //! - `approve`, `deny` and `op` `run`: the answers to the sessions' machine-change requests ([`NodeApprovals`]); an
 //!   approved run goes on beside the frames, which it never holds.
+//! - `exec`: one command the central runs here directly, with no session ([`NodeExecs`]): it runs beside the frames
+//!   and its `exec_result` goes back on the uplink.
 //!
 //! A session's events are numbered from 1 in this process, its status first: the central starts its count again on
 //! an event 1.
@@ -41,6 +43,7 @@ use overlord_node_proto::{
 
 use super::approval::{NodeApprovals, PasswordPrompt};
 use super::lease::EpochFloor;
+use super::node_exec::NodeExecs;
 use super::replica;
 use super::transfer::{Sends, Transfers};
 use super::uplink::{OutboxFull, UplinkSender};
@@ -118,6 +121,8 @@ pub struct NodeSessions {
     state: Mutex<State>,
     /// The sessions' machine-change requests, each waiting for the central's answer.
     approvals: NodeApprovals,
+    /// The central's direct commands running here.
+    execs: Arc<NodeExecs>,
 }
 
 impl NodeSessions {
@@ -161,6 +166,7 @@ impl NodeSessions {
             sessions_root,
             state: Mutex::new(State::default()),
             approvals,
+            execs: Arc::new(NodeExecs::new(env.clone())),
         })
     }
 
@@ -222,6 +228,19 @@ impl NodeSessions {
             Body::Op(op) => self.op(frame.id, op),
             Body::AskApproval(ask) => {
                 self.approvals.ask(ask).await;
+                Ok(())
+            }
+            Body::Exec(exec) => {
+                let (execs, uplink) = (Arc::clone(&self.execs), Arc::clone(&self.uplink));
+                tokio::spawn(async move {
+                    let result = execs.answer(&exec).await;
+                    if let Err(full) = uplink.send(Body::ExecResult(result)) {
+                        tracing::warn!(
+                            "node: the result of exec {} is dropped: {full}",
+                            exec.request
+                        );
+                    }
+                });
                 Ok(())
             }
             Body::Session(session) => {

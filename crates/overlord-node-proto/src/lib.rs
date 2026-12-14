@@ -145,6 +145,11 @@ pub enum Body {
     /// central; the node makes it a request of its own and answers with its `approval`. Sent only to a node whose
     /// `hello` names `caps.ask_approval`.
     AskApproval(AskApprovalBody),
+    /// Central to node: run one command on the node now, as the node daemon's user, and answer `exec_result`. Sent
+    /// only to a node whose `hello` names `caps.exec`.
+    Exec(ExecBody),
+    /// Node to central: how an `exec` ended, by its `request`.
+    ExecResult(ExecResultBody),
     /// Node to central: a machine change waits for the user's answer.
     Approval(ApprovalBody),
     /// Central to node.
@@ -177,6 +182,8 @@ pub enum FrameType {
     Stop,
     Op,
     AskApproval,
+    Exec,
+    ExecResult,
     Approval,
     Approve,
     Deny,
@@ -189,7 +196,7 @@ pub enum FrameType {
 }
 
 impl FrameType {
-    pub const ALL: [FrameType; 16] = [
+    pub const ALL: [FrameType; 18] = [
         FrameType::Hello,
         FrameType::Load,
         FrameType::Spawn,
@@ -197,6 +204,8 @@ impl FrameType {
         FrameType::Stop,
         FrameType::Op,
         FrameType::AskApproval,
+        FrameType::Exec,
+        FrameType::ExecResult,
         FrameType::Approval,
         FrameType::Approve,
         FrameType::Deny,
@@ -218,6 +227,8 @@ impl FrameType {
             FrameType::Stop => "stop",
             FrameType::Op => "op",
             FrameType::AskApproval => "ask_approval",
+            FrameType::Exec => "exec",
+            FrameType::ExecResult => "exec_result",
             FrameType::Approval => "approval",
             FrameType::Approve => "approve",
             FrameType::Deny => "deny",
@@ -242,6 +253,8 @@ impl Body {
             Body::Stop(_) => FrameType::Stop,
             Body::Op(_) => FrameType::Op,
             Body::AskApproval(_) => FrameType::AskApproval,
+            Body::Exec(_) => FrameType::Exec,
+            Body::ExecResult(_) => FrameType::ExecResult,
             Body::Approval(_) => FrameType::Approval,
             Body::Approve(_) => FrameType::Approve,
             Body::Deny(_) => FrameType::Deny,
@@ -278,6 +291,10 @@ pub struct NodeCaps {
     /// through the central); 0, or absent, from a node older than it, which the central sends none.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub ask_approval: u32,
+    /// The direct command level: 1 when the node takes `exec` frames (the central runs one command on it and reads
+    /// back its exit code and output); 0, or absent, from a node older than it, which the central sends none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub exec: u32,
     /// The session move's level: 2 when the node takes the `session` frame, so a session's transcript may be read from
     /// and written to it (docs/design/distributed-overlord README section 7, plan T9); 0, or absent, from a node older
     /// than the frame, which would refuse it `malformed`, and no session is ever moved to or off it. Level 1 named no
@@ -425,6 +442,62 @@ pub struct AskApprovalBody {
     pub script_sha256: Option<Sha256>,
     /// Why, for the user.
     pub why: String,
+}
+
+/// The longest an `exec` may run, in seconds: the node stops it past its `timeout_s`, which is at most this.
+pub const EXEC_TIMEOUT_MAX_S: u32 = 600;
+/// An `exec`'s `timeout_s` when its caller names none.
+pub const EXEC_TIMEOUT_DEFAULT_S: u32 = 60;
+/// How much of each of an `exec`'s output streams the node keeps and sends back: the first this many bytes; the rest
+/// is read and dropped, and the result says so.
+pub const EXEC_OUTPUT_MAX_BYTES: usize = 256 * 1024;
+/// The largest `stdin` an `exec` carries.
+pub const EXEC_STDIN_MAX_BYTES: usize = 1024 * 1024;
+/// The largest command an `exec` carries: its argv's bytes, together.
+pub const EXEC_ARGV_MAX_BYTES: usize = 64 * 1024;
+
+/// `exec`: one command the central runs on the node directly, with no session: the node daemon's user runs it, in
+/// a process group of its own, with no terminal and no password prompt, and answers `exec_result` naming `request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExecBody {
+    /// The central's id for this run, unique per run: the `exec_result` names it.
+    pub request: String,
+    /// The program and its arguments, run as they are (no shell); a shell command travels as `["/bin/sh", "-c",
+    /// <command>]`.
+    #[schemars(length(min = 1))]
+    pub argv: Vec<String>,
+    /// An absolute directory on the node to run in; none: the node daemon's user's home.
+    pub cwd: Option<String>,
+    /// The node stops the command's process group past this many seconds.
+    #[schemars(range(min = 1, max = EXEC_TIMEOUT_MAX_S))]
+    pub timeout_s: u32,
+    /// Text for the command's stdin; none: stdin is empty.
+    pub stdin: Option<String>,
+}
+
+/// `exec_result`: how an `exec` ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExecResultBody {
+    /// The `exec`'s `request`.
+    pub request: String,
+    /// The command's exit code; none when it never started, or a signal ended it.
+    pub exit_code: Option<i32>,
+    /// The signal that ended it, when one did (the node's stop at its timeout among them).
+    pub signal: Option<i32>,
+    /// True when the node stopped it at its `timeout_s`.
+    pub timed_out: bool,
+    /// The first [`EXEC_OUTPUT_MAX_BYTES`] of its stdout, as lossy UTF-8.
+    pub stdout: String,
+    /// True when stdout had more than it carries.
+    pub stdout_truncated: bool,
+    /// The first [`EXEC_OUTPUT_MAX_BYTES`] of its stderr, as lossy UTF-8.
+    pub stderr: String,
+    pub stderr_truncated: bool,
+    /// From its start to its end, in milliseconds.
+    pub duration_ms: u64,
+    /// Why the node did not run it, when it did not (a `cwd` that is no directory, a program not found, a node daemon
+    /// running as root): for a person; `exit_code` and `signal` are then none.
+    pub not_run: Option<String>,
 }
 
 /// `approval`: a machine change a node's session wants to make, shown to the user before anything runs.
@@ -735,6 +808,8 @@ pub fn schemas() -> Vec<(String, Value)> {
             FrameType::Stop => schemars::schema_for!(StopBody),
             FrameType::Op => schemars::schema_for!(OpBody),
             FrameType::AskApproval => schemars::schema_for!(AskApprovalBody),
+            FrameType::Exec => schemars::schema_for!(ExecBody),
+            FrameType::ExecResult => schemars::schema_for!(ExecResultBody),
             FrameType::Approval => schemars::schema_for!(ApprovalBody),
             FrameType::Approve => schemars::schema_for!(ApproveBody),
             FrameType::Deny => schemars::schema_for!(DenyBody),

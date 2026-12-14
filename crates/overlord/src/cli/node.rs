@@ -4,20 +4,25 @@
 //! and started with its own session token so it runs under the Overlord extensions and the merge guard and has the
 //! `overlord` MCP tools; `overlord node ask-approval`: a node session asks the user for a machine change; `overlord
 //! node move`: a session moved between this machine and a node, or between nodes, at its quiet point
-//! ([`crate::node::r#move`]); `overlord node join`: this machine enrolls as a node of a central.
+//! ([`crate::node::r#move`]); `overlord node exec`: one command run on a node directly, with no session
+//! ([`crate::node::node_exec`]); `overlord node join`: this machine enrolls as a node of a central.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use overlord_core::Error;
+use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_core::state::StateDir;
 use overlord_db::Db;
 use overlord_node_proto::session::{SpawnSpec, StreamingBehavior};
-use overlord_node_proto::{AskApprovalBody, Sha256};
+use overlord_node_proto::{
+    AskApprovalBody, EXEC_TIMEOUT_DEFAULT_S, EXEC_TIMEOUT_MAX_S, ExecBody, Sha256,
+};
 use serde_json::{Value, json};
 
 use super::{Ctx, Handler, Keyed, Output, Registry};
+use crate::api::auth::audit::{AuditEntry, audit};
 use crate::caller::{Gate, require_session};
 use crate::mimic::{node_keys, sync};
 use crate::node::approval::command_sha256;
@@ -50,6 +55,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("node move", Handler::async_fn(move_verb))?;
     registry.set("node sessions", Handler::async_fn(sessions_verb))?;
     registry.set("node ask-approval", Handler::async_fn(ask_approval_verb))?;
+    registry.set("node exec", Handler::async_fn(exec_verb))?;
     registry.set("node join", Handler::async_fn(join_verb))
 }
 
@@ -93,6 +99,110 @@ async fn ask_approval_verb(mut ctx: Ctx) -> Result<Output, Error> {
         "node": node,
         "command_sha256": command_sha256.as_str(),
     })))
+}
+
+/// Run one command on `node` directly, with no session ([`crate::node::node_exec`]): its exit code, the start of its
+/// stdout and stderr, and how long it ran. Every call leaves a `web_audit` row `node.exec` on the node: the command,
+/// its directory and timeout, how it ended; never its output or its stdin.
+async fn exec_verb(ctx: Ctx) -> Result<Output, Error> {
+    let node = ctx.required("node")?;
+    let built = exec_body(&ctx);
+    let ran = match &built {
+        Ok(exec) => match ctx.rpc()?.links() {
+            Some(links) => links.exec(node, exec.clone()).await,
+            None => Err(Error::Unavailable(
+                "no node uplinks in this process: the verb runs on overlordd, through POST /api/verb".to_owned(),
+            )),
+        },
+        Err(e) => Err(e.clone()),
+    };
+    let exec = built.as_ref().ok();
+    let mut detail = json!({
+        "argv": exec.map(|exec| &exec.argv),
+        "cwd": exec.and_then(|exec| exec.cwd.as_ref()),
+        "timeout_s": exec.map(|exec| exec.timeout_s),
+    });
+    let ended = match &ran {
+        Ok(result) => json!({
+            "exit_code": result.exit_code,
+            "signal": result.signal,
+            "timed_out": result.timed_out,
+            "duration_ms": result.duration_ms,
+            "not_run": result.not_run,
+        }),
+        Err(e) => json!({ "error": e.message() }),
+    };
+    if let (Value::Object(fields), Value::Object(ended)) = (&mut detail, ended) {
+        fields.extend(ended);
+    }
+    let outcome = match &ran {
+        Ok(result) if result.not_run.is_none() => "ok",
+        Ok(_) => "refused",
+        Err(e) if e.is_refusal() => "refused",
+        Err(_) => "error",
+    };
+    audit(
+        ctx.db()?,
+        &AuditEntry {
+            subject: Some(
+                ctx.caller()
+                    .claimed_session()
+                    .map_or_else(|| USER_PRINCIPAL.to_owned(), |s| format!("session:{s}")),
+            ),
+            verb: "node.exec".to_owned(),
+            target: Some(node.to_owned()),
+            ip: None,
+            outcome,
+            detail: Some(detail.to_string()),
+        },
+        ctx.now,
+    );
+    let result = ran?;
+    Ok(Output::Json(json!({
+        "node": node,
+        "exit_code": result.exit_code,
+        "signal": result.signal,
+        "timed_out": result.timed_out,
+        "duration_ms": result.duration_ms,
+        "stdout": result.stdout,
+        "stdout_truncated": result.stdout_truncated,
+        "stderr": result.stderr,
+        "stderr_truncated": result.stderr_truncated,
+        "not_run": result.not_run,
+    })))
+}
+
+/// The `exec` the verb's options describe: `--cmd` as `/bin/sh -c <cmd>`, or `--argv` as it is, exactly one of them;
+/// its `request` is filled in when it is sent ([`crate::node::link::Links::exec`]).
+fn exec_body(ctx: &Ctx) -> Result<ExecBody, Error> {
+    let argv = match (ctx.args.str("cmd"), ctx.args.strs("argv")) {
+        (Some(cmd), None) => vec!["/bin/sh".to_owned(), "-c".to_owned(), cmd.to_owned()],
+        (None, Some(argv)) => argv.to_vec(),
+        _ => {
+            return Err(Error::refused(
+                "node exec takes exactly one of --cmd (a shell command) and --argv (a program and its arguments)",
+            ));
+        }
+    };
+    let timeout = ctx
+        .args
+        .int("timeout-s")
+        .unwrap_or(i64::from(EXEC_TIMEOUT_DEFAULT_S));
+    let timeout_s = u32::try_from(timeout)
+        .ok()
+        .filter(|s| (1..=EXEC_TIMEOUT_MAX_S).contains(s))
+        .ok_or_else(|| {
+            Error::refused(format!(
+                "--timeout-s {timeout}: it is 1 to {EXEC_TIMEOUT_MAX_S} seconds"
+            ))
+        })?;
+    Ok(ExecBody {
+        request: String::new(),
+        argv,
+        cwd: ctx.args.str("cwd").map(str::to_owned),
+        timeout_s,
+        stdin: ctx.args.str("stdin").map(str::to_owned),
+    })
 }
 
 /// Record `session` as a worker of the workspace running on `node`, place it there, give it its home in its replica,

@@ -48,6 +48,12 @@
           "format": "uint32",
           "minimum": 0
         },
+        "exec": {
+          "description": "The direct command level: 1 when the node takes `exec` frames (the central runs one command on it and reads\nback its exit code and output); 0, or absent, from a node older than it, which the central sends none.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
         "session_move": {
           "description": "The session move's level: 2 when the node takes the `session` frame, so a session's transcript may be read from\nand written to it (docs/design/distributed-overlord README section 7, plan T9); 0, or absent, from a node older\nthan the frame, which would refuse it `malformed`, and no session is ever moved to or off it. Level 1 named no\nfile in its `read`, so a central would ask a stopped session where its transcript is and the move would fail\nhalf way: a pair below 2 is refused before anything stops.",
           "type": "integer",

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ExecBody",
+  "description": "`exec`: one command the central runs on the node directly, with no session: the node daemon's user runs it, in\na process group of its own, with no terminal and no password prompt, and answers `exec_result` naming `request`.",
+  "type": "object",
+  "properties": {
+    "request": {
+      "description": "The central's id for this run, unique per run: the `exec_result` names it.",
+      "type": "string"
+    },
+    "argv": {
+      "description": "The program and its arguments, run as they are (no shell); a shell command travels as `[\"/bin/sh\", \"-c\",\n<command>]`.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "cwd": {
+      "description": "An absolute directory on the node to run in; none: the node daemon's user's home.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "timeout_s": {
+      "description": "The node stops the command's process group past this many seconds.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1,
+      "maximum": 600
+    },
+    "stdin": {
+      "description": "Text for the command's stdin; none: stdin is empty.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "request",
+    "argv",
+    "timeout_s"
+  ]
+}

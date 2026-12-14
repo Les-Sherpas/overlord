@@ -301,6 +301,84 @@ async fn a_session_on_a_node_asks_it_for_an_approval_and_a_session_of_the_centra
     );
 }
 
+/// `overlord node exec`: the main session runs a command on the node and reads its result; any other session is
+/// refused before anything reaches the node; each call leaves an audit row naming the command, never its output.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_main_session_runs_a_command_on_a_node_and_no_other_session_does() {
+    let s = NodeSuite::new().await;
+    let (code, ran) = s.as_session(
+        "Lead",
+        &[
+            "node",
+            "exec",
+            LAPTOP,
+            "--cmd",
+            "printf secret-output; exit 4",
+        ],
+    );
+    assert_eq!(code, 0, "{ran}");
+    assert_eq!(ran["node"], json!(LAPTOP));
+    assert_eq!(ran["exit_code"], json!(4));
+    assert_eq!(ran["stdout"], json!("secret-output"));
+    assert_eq!(ran["timed_out"], json!(false));
+    assert_eq!(ran["not_run"], json!(null));
+    assert_eq!(
+        s.node.execs.lock().unwrap()[0].timeout_s,
+        60,
+        "the default timeout"
+    );
+
+    let (code, refused) = s.as_session("Ann", &["node", "exec", LAPTOP, "--cmd", "true"]);
+    assert_ne!(code, 0, "{refused}");
+    let (code, refused) = s.as_session(
+        "Lead",
+        &["node", "exec", LAPTOP, "--cmd", "true", "--argv", "true"],
+    );
+    assert_ne!(code, 0, "{refused}");
+    assert!(
+        refused.to_string().contains("exactly one of --cmd"),
+        "{refused}"
+    );
+    assert_eq!(
+        s.node.execs.lock().unwrap().len(),
+        1,
+        "only the main session's command reached the node"
+    );
+
+    let db =
+        overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env).unwrap();
+    let rows: Vec<(String, String, String, String)> = db
+        .conn()
+        .prepare(
+            "SELECT subject, target, outcome, detail FROM web_audit WHERE verb = 'node.exec' ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let (subject, target, outcome, detail) = &rows[0];
+    assert_eq!(
+        (subject.as_str(), target.as_str(), outcome.as_str()),
+        ("session:Lead", LAPTOP, "ok")
+    );
+    let detail: Value = serde_json::from_str(detail).unwrap();
+    assert_eq!(
+        detail["argv"],
+        json!(["/bin/sh", "-c", "printf secret-output; exit 4"])
+    );
+    assert_eq!(detail["exit_code"], json!(4));
+    assert!(detail["duration_ms"].is_u64(), "{detail}");
+    assert!(
+        detail.get("stdout").is_none() && detail.get("stderr").is_none(),
+        "the output is never audited: {detail}"
+    );
+    assert_eq!(rows[1].2, "refused", "{rows:?}");
+}
+
 #[test]
 fn node_stop_ends_only_a_node_session_of_the_caller_s_workspace() {
     let s = Suite::new();

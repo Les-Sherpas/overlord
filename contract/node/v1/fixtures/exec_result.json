@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E25",
+  "seq": 25,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "exec_result",
+  "body": {
+    "request": "01JF7Q8M2X3Y4Z5A6B7C8D9EX1",
+    "exit_code": 0,
+    "signal": null,
+    "timed_out": false,
+    "stdout": "restarted\n",
+    "stdout_truncated": false,
+    "stderr": "",
+    "stderr_truncated": false,
+    "duration_ms": 412,
+    "not_run": null
+  }
+}

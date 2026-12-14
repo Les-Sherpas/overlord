@@ -151,6 +151,40 @@
       ]
     },
     {
+      "description": "Central to node: run one command on the node now, as the node daemon's user, and answer `exec_result`. Sent\nonly to a node whose `hello` names `caps.exec`.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "exec"
+        },
+        "body": {
+          "$ref": "#/$defs/ExecBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Node to central: how an `exec` ended, by its `request`.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "exec_result"
+        },
+        "body": {
+          "$ref": "#/$defs/ExecResultBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
       "description": "Node to central: a machine change waits for the user's answer.",
       "type": "object",
       "properties": {
@@ -357,6 +391,12 @@
         },
         "ask_approval": {
           "description": "The approval asks' level: 1 when the node takes `ask_approval` frames (its sessions ask for a machine change\nthrough the central); 0, or absent, from a node older than it, which the central sends none.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "exec": {
+          "description": "The direct command level: 1 when the node takes `exec` frames (the central runs one command on it and reads\nback its exit code and output); 0, or absent, from a node older than it, which the central sends none.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -947,6 +987,117 @@
         "session",
         "command",
         "why"
+      ]
+    },
+    "ExecBody": {
+      "description": "`exec`: one command the central runs on the node directly, with no session: the node daemon's user runs it, in\na process group of its own, with no terminal and no password prompt, and answers `exec_result` naming `request`.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "description": "The central's id for this run, unique per run: the `exec_result` names it.",
+          "type": "string"
+        },
+        "argv": {
+          "description": "The program and its arguments, run as they are (no shell); a shell command travels as `[\"/bin/sh\", \"-c\",\n<command>]`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "cwd": {
+          "description": "An absolute directory on the node to run in; none: the node daemon's user's home.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout_s": {
+          "description": "The node stops the command's process group past this many seconds.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1,
+          "maximum": 600
+        },
+        "stdin": {
+          "description": "Text for the command's stdin; none: stdin is empty.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "request",
+        "argv",
+        "timeout_s"
+      ]
+    },
+    "ExecResultBody": {
+      "description": "`exec_result`: how an `exec` ended.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "description": "The `exec`'s `request`.",
+          "type": "string"
+        },
+        "exit_code": {
+          "description": "The command's exit code; none when it never started, or a signal ended it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "signal": {
+          "description": "The signal that ended it, when one did (the node's stop at its timeout among them).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "timed_out": {
+          "description": "True when the node stopped it at its `timeout_s`.",
+          "type": "boolean"
+        },
+        "stdout": {
+          "description": "The first [`EXEC_OUTPUT_MAX_BYTES`] of its stdout, as lossy UTF-8.",
+          "type": "string"
+        },
+        "stdout_truncated": {
+          "description": "True when stdout had more than it carries.",
+          "type": "boolean"
+        },
+        "stderr": {
+          "description": "The first [`EXEC_OUTPUT_MAX_BYTES`] of its stderr, as lossy UTF-8.",
+          "type": "string"
+        },
+        "stderr_truncated": {
+          "type": "boolean"
+        },
+        "duration_ms": {
+          "description": "From its start to its end, in milliseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "not_run": {
+          "description": "Why the node did not run it, when it did not (a `cwd` that is no directory, a program not found, a node daemon\nrunning as root): for a person; `exit_code` and `signal` are then none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "request",
+        "timed_out",
+        "stdout",
+        "stdout_truncated",
+        "stderr",
+        "stderr_truncated",
+        "duration_ms"
       ]
     },
     "ApprovalBody": {

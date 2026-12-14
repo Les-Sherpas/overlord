@@ -157,6 +157,7 @@ impl Rig {
                 session_layer: 1,
                 ask_approval: 1,
                 session_move,
+                exec: 1,
             },
         )
         .await
