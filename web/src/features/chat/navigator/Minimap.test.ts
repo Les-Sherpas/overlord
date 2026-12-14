@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { grabOffset, sectionAt, sliderPercent, sliderStep, wheelPixels } from "./Minimap";
+import {
+  CURSOR_MIN,
+  MAP_SCALE,
+  mapView,
+  scrollForCursor,
+  scrollForPoint,
+  sectionAt,
+  sliderPercent,
+  sliderStep,
+  wheelPixels,
+} from "./Minimap";
 
 describe("sliderStep", () => {
   it("moves a tenth of the view on an arrow, a view on a page key", () => {
@@ -20,37 +30,18 @@ describe("sliderStep", () => {
   });
 });
 
-describe("grabOffset", () => {
-  it("keeps the box where it was taken when pressed on it", () => {
-    expect(grabOffset(130, 100, 60)).toBe(30);
-    expect(grabOffset(100, 100, 60)).toBe(0);
-    expect(grabOffset(160, 100, 60)).toBe(60);
-  });
-
-  it("takes the box by its middle when pressed anywhere else", () => {
-    expect(grabOffset(99, 100, 60)).toBe(30);
-    expect(grabOffset(161, 100, 60)).toBe(30);
-  });
-});
-
 describe("sectionAt", () => {
   const tops = [0, 100, 250];
 
-  it("names the last section that starts at or above the pixel, scaled to the log", () => {
-    expect(sectionAt(tops, 0, 1)).toBe(0);
-    expect(sectionAt(tops, 99, 1)).toBe(0);
-    expect(sectionAt(tops, 100, 1)).toBe(1);
-    expect(sectionAt(tops, 500, 1)).toBe(2);
-    // Drawn at half size, a map pixel is two log pixels.
-    expect(sectionAt(tops, 60, 0.5)).toBe(1);
+  it("names the last section that starts at or above the map pixel, a map pixel being ten log pixels", () => {
+    expect(sectionAt(tops, 0)).toBe(0);
+    expect(sectionAt(tops, 9.9)).toBe(0);
+    expect(sectionAt(tops, 10)).toBe(1);
+    expect(sectionAt(tops, 50)).toBe(2);
   });
 
   it("names none above the first section", () => {
-    expect(sectionAt([40, 100], 10, 1)).toBe(-1);
-  });
-
-  it("reads a map not yet scaled as one to one", () => {
-    expect(sectionAt(tops, 120, 0)).toBe(1);
+    expect(sectionAt([40, 100], 1)).toBe(-1);
   });
 });
 
@@ -78,5 +69,63 @@ describe("sliderPercent", () => {
 
   it("is the whole of a log that fits", () => {
     expect(sliderPercent(0, 0)).toBe(100);
+  });
+});
+
+describe("the map's scale and scroll", () => {
+  const COLUMN = 300;
+  const view = (height: number) => ({ height, view: 500 });
+
+  it("draws a log pixel as a tenth of a map pixel, whatever the column", () => {
+    expect(MAP_SCALE).toBe(0.1);
+    expect(mapView(view(1_000), 100, 800).top).toBeCloseTo(10);
+  });
+
+  it("sits a short conversation at the top, nothing scrolled, blank below", () => {
+    const short = view(1_500);
+    expect(mapView(short, 0, COLUMN).shift).toBe(0);
+    expect(mapView(short, 1_000, COLUMN)).toEqual({ height: 50, shift: 0, top: 100 });
+  });
+
+  it("holds a long conversation at its top, middle and bottom with the cursor on screen", () => {
+    const long = view(10_500);
+    const max = 10_000;
+    const top = mapView(long, 0, COLUMN);
+    expect(top).toEqual({ height: 50, shift: 0, top: 0 });
+    const middle = mapView(long, max / 2, COLUMN);
+    expect(middle.shift).toBeCloseTo(((max * 0.1 + 50 - COLUMN) * 1) / 2);
+    expect(middle.top).toBeCloseTo((COLUMN - 50) / 2);
+    const bottom = mapView(long, max, COLUMN);
+    expect(bottom.top).toBeCloseTo(COLUMN - 50);
+    expect(bottom.shift).toBeCloseTo(max * 0.1 + 50 - COLUMN);
+  });
+
+  it("keeps the cursor at least 24 px tall", () => {
+    expect(mapView({ height: 2_000, view: 100 }, 0, COLUMN).height).toBe(CURSOR_MIN);
+  });
+
+  it("keeps the view where it is when older rows load above: the same ratio, a taller map", () => {
+    // Loading older rows grows the log and the scroll by the same amount; the cursor stays inside the column.
+    const before = mapView(view(10_500), 10_000, COLUMN);
+    const after = mapView(view(20_500), 20_000, COLUMN);
+    expect(after.top).toBeCloseTo(before.top);
+    expect(after.shift).toBeGreaterThan(before.shift);
+  });
+
+  it("maps a dragged cursor back to the scroll that put it there, scrolled or not", () => {
+    for (const height of [1_500, 10_500]) {
+      for (const scrollTop of [0, 300, height - 500]) {
+        const at = mapView(view(height), scrollTop, COLUMN);
+        expect(scrollForCursor(view(height), at.top, COLUMN)).toBeCloseTo(scrollTop);
+      }
+    }
+    expect(scrollForCursor(view(10_500), -40, COLUMN)).toBe(0);
+    expect(scrollForCursor(view(10_500), 999, COLUMN)).toBe(10_000);
+  });
+
+  it("centres the log on the map point pressed, shifted map included", () => {
+    expect(scrollForPoint(view(10_500), 100, 0)).toBe(750);
+    expect(scrollForPoint(view(10_500), 100, 200)).toBe(2_750);
+    expect(scrollForPoint(view(10_500), 0, 0)).toBe(0);
   });
 });

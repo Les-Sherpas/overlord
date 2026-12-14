@@ -42,7 +42,7 @@ type Scene = {
   readonly width: number;
   readonly column: number;
   readonly scale: number;
-  /** Map pixels above the first row the log holds: the part of the conversation not loaded. */
+  /** Map pixels from the column's top to the log's top: negative once the map has scrolled. */
   readonly offset: number;
   /** Device pixels per CSS pixel: marks are snapped to this grid. */
   readonly ratio: number;

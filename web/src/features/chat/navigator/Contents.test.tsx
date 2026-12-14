@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { PAGE_MARGIN } from "@/features/shell/PageHeader";
 import { Contents, LINE, lineTitle, WINDOW_FROM } from "./Contents";
-import { MINIMAP_MAX, MINIMAP_MIN, scaleOf } from "./Minimap";
+import { MINIMAP_MAX, MINIMAP_MIN } from "./Minimap";
 import {
   CONTENTS_GUTTER,
   columnLeft,
@@ -292,14 +292,6 @@ describe("where the reader is", () => {
     expect(currentIndex(tops, 899)).toBe(2);
     expect(currentIndex(tops, 5000)).toBe(3);
     expect(currentIndex([], 10)).toBe(0);
-  });
-
-  it("draws the conversation over the whole column, short or long, so it reaches the composer", () => {
-    // A short conversation drawn at a capped scale stopped part way down the column, dead space under it.
-    expect(scaleOf(771, 5392) * 5392).toBeCloseTo(771);
-    expect(scaleOf(800, 1000) * 1000).toBeCloseTo(800);
-    expect(scaleOf(800, 40_000) * 40_000).toBeCloseTo(800);
-    expect(scaleOf(800, 0)).toBe(0);
   });
 
   it("draws the contents in any gutter the icon column fits, their titles back once a column of them fits", () => {
