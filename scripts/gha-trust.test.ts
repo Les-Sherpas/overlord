@@ -23,20 +23,57 @@ describe("trustViolations", () => {
     expect(
       check({
         "gate.yaml": {
-          jobs: { rust: { "runs-on": "ubuntu-24.04", env: SECRET, steps: [] } },
+          jobs: {
+            rust: { "runs-on": "ubuntu-24.04", environment: "release", env: SECRET, steps: [] },
+          },
           on: { pull_request: {}, push: { branches: ["main"] } },
         },
         "gated.yaml": {
-          jobs: { release: { if: "github.event_name == 'push'", env: SECRET, steps: [] } },
+          jobs: {
+            release: {
+              if: "github.event_name == 'push'",
+              environment: "release",
+              env: SECRET,
+              steps: [],
+            },
+          },
           on: { pull_request: {}, push: { branches: ["main"] } },
         },
         "push-only.yaml": {
-          jobs: { release: { env: SECRET, steps: [] } },
+          jobs: { release: { environment: "release", env: SECRET, steps: [] } },
           on: { push: { branches: ["main"] } },
         },
       }),
     ).toEqual([
       expect.stringContaining('gate.yaml: job "rust" can run on pull_request and holds a secret'),
+    ]);
+  });
+
+  it("refuses a secret in a job outside the release environment, whatever triggers it", () => {
+    expect(
+      check({
+        "release.yml": {
+          on: { push: { branches: ["main"] }, workflow_dispatch: {} },
+          jobs: {
+            plain: { env: SECRET, steps: [] },
+            other: { environment: "staging", steps: [{ run: "x", env: SECRET }] },
+            reusable: { uses: "./.github/workflows/ship.yml", secrets: "inherit" },
+            named: { environment: { name: "release" }, env: SECRET, steps: [] },
+            bare: { environment: "release", env: SECRET, steps: [] },
+            build: { steps: [{ run: "make", env: { GH_TOKEN: "${{ github.token }}" } }] },
+          },
+        },
+      }),
+    ).toEqual([
+      expect.stringContaining(
+        'release.yml: job "plain" references a secret outside the `release` environment',
+      ),
+      expect.stringContaining(
+        'release.yml: job "other" references a secret outside the `release` environment',
+      ),
+      expect.stringContaining(
+        'release.yml: job "reusable" references a secret outside the `release` environment',
+      ),
     ]);
   });
 
