@@ -463,6 +463,60 @@ impl Suite {
 }
 
 #[test]
+fn a_clean_rebase_pushed_keeps_the_approval_and_asks_the_pool_nothing() {
+    let s = Suite::new();
+    // The base gained lines at the top of the file, one unchanged line above the PR's: the patch replays, its hunk
+    // merely moved down.
+    let moved = diff_of("src/a.rs", "@@ -7,3 +7,3 @@", " a\n-b\n+B\n c\n");
+    let above = diff_of("src/a.rs", "@@ -0,0 +1,6 @@", "+1\n+2\n+3\n+4\n+5\n+6\n");
+    let (slot, pushed) = s.rebase_pushed(&moved, &above);
+    assert_eq!(
+        pushed.json()["review"],
+        json!(format!("approved ({}, as {})", &HEAD2[..7], &SHA[..7]))
+    );
+    assert_eq!(s.asks_on(HEAD2), 0, "no review is asked of the pool");
+    assert_eq!(s.update(slot, &["--ready"]).json()["state"], "ready");
+    assert_eq!(
+        s.call(slot).code,
+        0,
+        "the approval carried over is the call's"
+    );
+}
+
+#[test]
+fn a_push_whose_patch_changed_asks_the_pool_again() {
+    let s = Suite::new();
+    let edited = diff_of("src/a.rs", "@@ -1,3 +1,3 @@", " a\n-b\n+B2\n c\n");
+    let below = diff_of("src/a.rs", "@@ -20 +20,2 @@", " z\n+1\n");
+    let (slot, pushed) = s.rebase_pushed(&edited, &below);
+    assert_eq!(pushed.json()["review"], json!("waiting for a reviewer"));
+    assert_eq!(s.asks_on(HEAD2), 1);
+    assert_eq!(s.update(slot, &["--ready"]).json()["state"], "ready");
+    assert!(
+        s.call(slot)
+            .error()
+            .contains("no approving verdict on 2222222")
+    );
+}
+
+#[test]
+fn a_rebase_that_conflicted_asks_the_pool_again_though_the_patch_is_the_same() {
+    let s = Suite::new();
+    // The base changed the line right after the PR's: git stopped there, and the resolution kept the PR's lines.
+    let same = diff_of("src/a.rs", "@@ -1,3 +1,3 @@", " a\n-b\n+B\n c\n");
+    let next_line = diff_of("src/a.rs", "@@ -3 +3 @@", "-c\n+c2\n");
+    let (slot, pushed) = s.rebase_pushed(&same, &next_line);
+    assert_eq!(pushed.json()["review"], json!("waiting for a reviewer"));
+    assert_eq!(s.asks_on(HEAD2), 1);
+    assert_eq!(s.update(slot, &["--ready"]).json()["state"], "ready");
+    assert!(
+        s.call(slot)
+            .error()
+            .contains("no approving verdict on 2222222")
+    );
+}
+
+#[test]
 fn a_push_sends_a_ready_slot_back_to_preparing_on_its_new_head() {
     let s = Suite::new();
     let slot = s.ready("fix-one", 10, SHA, &[]);

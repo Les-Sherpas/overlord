@@ -3026,6 +3026,12 @@ fn rebased(fx: &Fx, new_diff: &str, base_change: &str) {
     fx.exec.on("gh pr view", open_on(HEAD_B));
 }
 
+/// What the base changed far from the PR's line: another file.
+fn elsewhere() -> String {
+    "diff --git a/src/b.rs b/src/b.rs\n--- a/src/b.rs\n+++ b/src/b.rs\n@@ -1 +1 @@\n-x\n+y\n"
+        .to_owned()
+}
+
 fn asked_on(fx: &Fx, sha: &str) -> i64 {
     fx.db()
         .conn()
@@ -3065,7 +3071,11 @@ async fn a_rebase_that_leaves_the_patch_alone_keeps_the_verdict_and_tells_the_or
 #[tokio::test]
 async fn a_push_that_changes_the_patch_asks_a_new_review() {
     let fx = Fx::new();
-    rebased(&fx, &one_line_diff("@@ -1,2 +1,2 @@", "newer"));
+    rebased(
+        &fx,
+        &one_line_diff("@@ -1,2 +1,2 @@", "newer"),
+        &elsewhere(),
+    );
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
     assert_eq!(asked_on(&fx, HEAD_B), 1);
     let sent = fx.told.sent();
@@ -3074,10 +3084,44 @@ async fn a_push_that_changes_the_patch_asks_a_new_review() {
 }
 
 #[tokio::test]
+async fn a_rebase_that_met_the_bases_change_asks_a_new_review_though_the_patch_is_the_same() {
+    let fx = Fx::new();
+    // The base changed the line just above the PR's: git stops on that conflict, and the hand that resolved it left
+    // the PR's own lines as they were.
+    let adjacent = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n-ctx\n+context\n old\n";
+    rebased(&fx, &one_line_diff("@@ -1,2 +1,2 @@", "new"), adjacent);
+    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    assert_eq!(asked_on(&fx, HEAD_B), 1);
+    let sent = fx.told.sent();
+    let moved = sent.iter().find(|s| s.1.contains("head moved")).unwrap();
+    assert!(moved.1.contains("its review is asked again"), "{moved:?}");
+}
+
+#[tokio::test]
+async fn a_same_patch_whose_base_cannot_be_diffed_asks_a_new_review() {
+    let fx = Fx::new();
+    rebased(&fx, &one_line_diff("@@ -1,2 +1,2 @@", "new"), &elsewhere());
+    fx.exec
+        .on(&format!("compare/{HEAD_A}...{ONTO}"), Ran::code(1));
+    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    assert_eq!(asked_on(&fx, HEAD_B), 1);
+    assert!(
+        crate::merge::facts::head_facts(&fx.db(), KEY, MERGE_REPO, 5, HEAD_B)
+            .unwrap()
+            .is_some(),
+        "its files and lines are kept all the same"
+    );
+}
+
+#[tokio::test]
 async fn an_approved_head_pushed_with_a_new_patch_is_asked_and_handed_to_an_idle_reviewer_in_the_same_pass()
  {
     let fx = Fx::new();
-    rebased(&fx, &one_line_diff("@@ -1,2 +1,2 @@", "newer"));
+    rebased(
+        &fx,
+        &one_line_diff("@@ -1,2 +1,2 @@", "newer"),
+        &elsewhere(),
+    );
     fx.sql(&format!(
         "INSERT INTO sessions (profile, workspace, instance, name, pane, created_ts, idle_ts)
          VALUES ('reviewer', '{KEY}', '1', 'Pool', 'pane-1', {T0}, {T0})"

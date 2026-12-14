@@ -120,6 +120,32 @@ impl FakeGh {
 }
 
 impl FakeGh {
+    /// The diff GitHub answers for `from...to` of `REPO` from now on.
+    fn set_diff(&self, from: &str, to: &str, diff: &str) {
+        self.compares
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                format!(
+                    "-H Accept: application/vnd.github.diff repos/{REPO}/compare/{from}...{to}"
+                )
+                .to_lowercase(),
+                diff.to_owned(),
+            );
+    }
+
+    /// The merge base GitHub answers for `base...head` of `REPO` from now on.
+    fn set_merge_base(&self, base: &str, head: &str, merge_base: &str) {
+        self.compares
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                format!("repos/{REPO}/compare/{base}...{head} --jq .merge_base_commit.sha")
+                    .to_lowercase(),
+                format!("{merge_base}\n"),
+            );
+    }
+
     /// The repository settings `gh api repos/<repo>` shows from now on; without an `id`, one of its name's own.
     fn set_repo(&self, repo: &str, mut view: Value) {
         let named = repo

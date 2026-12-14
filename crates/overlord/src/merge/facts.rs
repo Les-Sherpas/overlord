@@ -434,8 +434,45 @@ pub async fn ensure_head_facts(
     })
     .await
     .map_err(Error::internal)??;
+    let same_patch = {
+        let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+        heads_of_patch(&db, key, t.repo, t.pr, &facts.patch_id)?
+    };
+    let clean_rebase_of = if same_patch.is_empty() {
+        Vec::new()
+    } else {
+        let reader = Arc::clone(exec);
+        let account = {
+            let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+            gh_account(&db, key, t.repo)?
+        };
+        let (repo, base, sha, pr) = (t.repo.to_owned(), t.base.to_owned(), t.sha.to_owned(), t.pr);
+        let read = tokio::task::spawn_blocking(move || {
+            let head = HeadOf {
+                repo: &repo,
+                pr,
+                base: &base,
+                sha: &sha,
+            };
+            clean_rebases_onto(reader.as_ref(), account.as_deref(), &head, &same_patch)
+        })
+        .await
+        .map_err(Error::internal)?;
+        // The files and lines stand on their own: a base GitHub cannot diff (too large, unreadable) carries no
+        // verdict, and the head's review is asked again, which is the safe side.
+        read.unwrap_or_else(|e| {
+            tracing::info!(
+                "merge facts {key}: {}#{} {}: clean rebase not read, no verdict carried: {}",
+                t.repo,
+                t.pr,
+                crate::sha::short(t.sha),
+                e.message()
+            );
+            Vec::new()
+        })
+    };
     let db = db.lock().unwrap_or_else(PoisonError::into_inner);
-    save_head_facts(&db, key, t.repo, t.pr, t.sha, &facts, now)
+    save_head_facts(&db, key, t.repo, t.pr, t.sha, &facts, &clean_rebase_of, now)
 }
 
 /// A head of a PR, with the base its diff is read against.
@@ -745,6 +782,36 @@ index 0000..333
 
     fn one_change(file: &str, hunk: &str, body: &str) -> String {
         format!("diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n{hunk}\n{body}")
+    }
+
+    #[test]
+    fn a_diffs_spans_are_its_removed_runs_and_insertion_points_in_old_numbering() {
+        let diff = one_change("f", "@@ -10,5 +10,5 @@", " a\n-b\n-c\n+B\n d\n+e\n f\n");
+        let spans = |diff: &str| changed_spans(diff).remove("f").unwrap_or_default();
+        assert_eq!(spans(&diff), [(11, 13), (14, 14)]);
+        let added = one_change("f", "@@ -3,0 +4,2 @@", "+x\n+y\n");
+        assert_eq!(spans(&added), [(4, 4)]);
+        let moved = "diff --git a/f b/g\nsimilarity index 100%\nrename from f\nrename to g\n";
+        assert_eq!(spans(moved), [WHOLE_FILE]);
+    }
+
+    #[test]
+    fn a_rebase_conflicts_where_both_sides_change_overlapping_or_adjacent_lines_of_one_file() {
+        let patch = one_change("f", "@@ -10,3 +10,3 @@", " a\n-b\n+B\n c\n");
+        // Line 11 changed on both sides, or line 12 right after it: git stops on both.
+        let same = one_change("f", "@@ -11 +11 @@", "-b\n+b2\n");
+        let adjacent = one_change("f", "@@ -12 +12 @@", "-c\n+c2\n");
+        assert!(rebase_conflicts(&patch, &same));
+        assert!(rebase_conflicts(&patch, &adjacent));
+        // One unchanged line between them, another file, or a base that changed nothing: a clean replay.
+        let apart = one_change("f", "@@ -13 +13 @@", "-d\n+d2\n");
+        let other = one_change("g", "@@ -11 +11 @@", "-b\n+b2\n");
+        assert!(!rebase_conflicts(&patch, &apart));
+        assert!(!rebase_conflicts(&patch, &other));
+        assert!(!rebase_conflicts(&patch, ""));
+        // The base renamed or deleted the file the patch edits.
+        let gone = "diff --git a/f b/f\ndeleted file mode 100644\nindex 1..0\n";
+        assert!(rebase_conflicts(&patch, gone));
     }
 
     #[test]
