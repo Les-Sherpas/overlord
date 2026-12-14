@@ -45,6 +45,17 @@
       "items": {
         "$ref": "#/$defs/GrantInfo"
       }
+    },
+    "upgrade": {
+      "description": "Where the node's move to the central's release stands; absent when none is under way and the last did not\nfail, and from a node older than the self-upgrade.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NodeUpgrade"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -100,6 +111,56 @@
       "enum": [
         "1password",
         "bitwarden"
+      ]
+    },
+    "NodeUpgrade": {
+      "description": "A node's move to the central's release, as its `load` reports it.",
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/NodeUpgradeState"
+        },
+        "version": {
+          "description": "The release it moves to.",
+          "type": "string"
+        },
+        "detail": {
+          "description": "Why it failed, for a person; absent while it goes on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "description": "When this state began (epoch seconds): a new failure of the same release has a new `at`.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "state",
+        "version",
+        "at"
+      ]
+    },
+    "NodeUpgradeState": {
+      "description": "Where a node's move to the central's release stands.",
+      "oneOf": [
+        {
+          "description": "Downloading, checking and unpacking the release beside the running one: its sessions run on.",
+          "type": "string",
+          "const": "installing"
+        },
+        {
+          "description": "Installed: waiting for its sessions' turns to end, then restarting into it.",
+          "type": "string",
+          "const": "restarting"
+        },
+        {
+          "description": "The move failed: the node runs its own release still, and tries again on its next connection or on the\ncentral's next release.",
+          "type": "string",
+          "const": "failed"
+        }
       ]
     }
   }

@@ -185,6 +185,23 @@
       ]
     },
     {
+      "description": "Central to node: the central's release, which the node installs and restarts into. Sent only to a node whose\n`hello` names `caps.self_upgrade`.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "upgrade"
+        },
+        "body": {
+          "$ref": "#/$defs/UpgradeBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
       "description": "Central to node: a vault grant's call (open, search, resolve, revoke). Sent only to a node whose `load`\nadvertises the provider's `vault:<provider>` capability.",
       "type": "object",
       "properties": {
@@ -416,6 +433,13 @@
         },
         "host": {
           "$ref": "#/$defs/HostFacts"
+        },
+        "version": {
+          "description": "The Overlord release the node runs (`X.Y.Z`); absent from a node older than the self-upgrade.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -460,6 +484,12 @@
         },
         "transcript_tail": {
           "description": "The transcript tail's level: 1 when the node takes `tail` frames and answers them with `transcript` events;\n0, or absent, from a node older than it, which the central sends none and whose sessions it reads no\ntranscript of.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "self_upgrade": {
+          "description": "The self-upgrade's level: 1 when the node takes `upgrade` frames (it installs the central's release and\nrestarts into it) and reports how that goes in its `load`'s `upgrade`; 0, or absent, from a node older than it,\nwhich the central sends none.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -558,6 +588,17 @@
           "items": {
             "$ref": "#/$defs/GrantInfo"
           }
+        },
+        "upgrade": {
+          "description": "Where the node's move to the central's release stands; absent when none is under way and the last did not\nfail, and from a node older than the self-upgrade.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeUpgrade"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -613,6 +654,56 @@
       "enum": [
         "1password",
         "bitwarden"
+      ]
+    },
+    "NodeUpgrade": {
+      "description": "A node's move to the central's release, as its `load` reports it.",
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/NodeUpgradeState"
+        },
+        "version": {
+          "description": "The release it moves to.",
+          "type": "string"
+        },
+        "detail": {
+          "description": "Why it failed, for a person; absent while it goes on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "description": "When this state began (epoch seconds): a new failure of the same release has a new `at`.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "state",
+        "version",
+        "at"
+      ]
+    },
+    "NodeUpgradeState": {
+      "description": "Where a node's move to the central's release stands.",
+      "oneOf": [
+        {
+          "description": "Downloading, checking and unpacking the release beside the running one: its sessions run on.",
+          "type": "string",
+          "const": "installing"
+        },
+        {
+          "description": "Installed: waiting for its sessions' turns to end, then restarting into it.",
+          "type": "string",
+          "const": "restarting"
+        },
+        {
+          "description": "The move failed: the node runs its own release still, and tries again on its next connection or on the\ncentral's next release.",
+          "type": "string",
+          "const": "failed"
+        }
       ]
     },
     "SpawnBody": {
@@ -1216,6 +1307,19 @@
         "stderr",
         "stderr_truncated",
         "duration_ms"
+      ]
+    },
+    "UpgradeBody": {
+      "description": "`upgrade`: the central's release, which the node must run. The central sends it after a `hello` whose `version`\ndiffers, only to a node whose `hello` names `caps.self_upgrade`; older or newer, the node moves to it.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "`X.Y.Z`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
       ]
     },
     "VaultBody": {
