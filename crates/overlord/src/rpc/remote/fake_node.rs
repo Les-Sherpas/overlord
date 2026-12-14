@@ -13,13 +13,14 @@ use overlord_core::clock::FakeClock;
 use overlord_db::Db;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
 use overlord_node_proto::{
-    AskApprovalBody, Body, EventBody, HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps, SendMessage,
-    SessionEvent,
+    AskApprovalBody, Body, EventBody, ExecBody, HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps,
+    SendMessage, SessionEvent,
 };
 
 use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
 use crate::node::link::Links;
+use crate::node::node_exec;
 use crate::node::transfer::{Sends, Transfers};
 use crate::node::uplink::{Dial, Probe, Uplink, UplinkConfig, UplinkSender};
 use crate::node::wire::Wire;
@@ -51,14 +52,16 @@ pub struct FakeCaps {
     pub session_layer: u32,
     pub ask_approval: u32,
     pub session_move: u32,
+    pub exec: u32,
 }
 
 impl FakeCaps {
-    /// A node of this release: it takes a session's layer, a session's approval ask, and a transcript.
+    /// A node of this release: it takes a session's layer, a session's approval ask, a transcript and a direct command.
     pub const FULL: FakeCaps = FakeCaps {
         session_layer: 1,
         ask_approval: 1,
         session_move: 2,
+        exec: 1,
     };
 }
 
@@ -78,6 +81,7 @@ impl Probe for NodeProbe {
                 session_layer: self.caps.session_layer,
                 ask_approval: self.caps.ask_approval,
                 session_move: self.caps.session_move,
+                exec: self.caps.exec,
             },
             host: HostFacts {
                 os: "macos".to_owned(),
@@ -137,11 +141,13 @@ impl Sends for UplinkSends {
 
 /// The fake node: each frame of the central's played on `host`, the node's home `/node/home`, its sessions root
 /// `sessions`. An `ask_approval` is recorded in `asks` and answers nothing: a real node mints a request and sends its
-/// own `approval` frame, which is `node::approval`'s own business.
+/// own `approval` frame, which is `node::approval`'s own business. An `exec` runs on this machine as a node's does
+/// ([`node_exec::run`], with this process's `PATH`, in `sessions` when it names no directory), recorded in `execs`.
 async fn play(
     mut uplink: Uplink,
     host: FakeHost,
     asks: Arc<Mutex<Vec<AskApprovalBody>>>,
+    execs: Arc<Mutex<Vec<ExecBody>>>,
     sessions: PathBuf,
 ) {
     let sends = UplinkSends(uplink.sender());
@@ -152,6 +158,16 @@ async fn play(
         match frame.body {
             Body::AskApproval(ask) => {
                 asks.lock().unwrap().push(ask);
+            }
+            Body::Exec(exec) => {
+                execs.lock().unwrap().push(exec.clone());
+                let (sender, home) = (uplink.sender(), sessions.clone());
+                tokio::spawn(async move {
+                    let path = std::env::var("PATH").unwrap_or_default();
+                    let env = Env::empty().with("PATH", path);
+                    let result = node_exec::run(&exec, &env, &home).await;
+                    sender.send(Body::ExecResult(result)).unwrap();
+                });
             }
             Body::Session(body) => {
                 transfers.take(&sessions, &sends, body);
@@ -215,6 +231,8 @@ pub struct FakeNode {
     pub sender: UplinkSender,
     /// Every approval ask the central sent it, in order.
     pub asks: Arc<Mutex<Vec<AskApprovalBody>>>,
+    /// Every `exec` the central sent it, in order.
+    pub execs: Arc<Mutex<Vec<ExecBody>>>,
     /// The node's omp sessions root, where a transcript moved to it lands.
     pub sessions: tempfile::TempDir,
     pub task: tokio::task::JoinHandle<()>,
@@ -255,6 +273,7 @@ pub async fn link_fake_node_with(
             session_layer,
             ask_approval: 1,
             session_move,
+            exec: 1,
         },
     )
     .await
@@ -312,11 +331,13 @@ pub async fn link_fake_node_on(
     let rpc = Arc::new(Mutex::new(FakeRpc::new()));
     let sender = uplink.sender();
     let asks = Arc::new(Mutex::new(Vec::new()));
+    let execs = Arc::new(Mutex::new(Vec::new()));
     let sessions = tempfile::tempdir().unwrap();
     let task = tokio::spawn(play(
         uplink,
         FakeHost::of(Arc::clone(&rpc)),
         Arc::clone(&asks),
+        Arc::clone(&execs),
         sessions.path().to_owned(),
     ));
     let online = Arc::clone(&links);
@@ -326,6 +347,7 @@ pub async fn link_fake_node_on(
         rpc,
         sender,
         asks,
+        execs,
         sessions,
         task,
     }

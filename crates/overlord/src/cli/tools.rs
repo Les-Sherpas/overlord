@@ -306,6 +306,7 @@ const TABLE: &[Entry] = &[
     entry("node choose", MAIN),
     entry("node move", MAIN),
     entry("node sessions", MAIN),
+    entry("node exec", MAIN),
     // A node session's own ask: every role holds it, and only a session placed on a node does.
     node_tool("node ask-approval", ALL),
     // Settings, schedules, the user's notifications. `stdin` is the CLI's way to keep a secret out of argv.
@@ -1207,7 +1208,7 @@ mod tests {
             .map(Tool::listed)
             .collect();
         let size = serde_json::to_string(&listed).unwrap().len();
-        assert!(size < 60_000, "the main session's tools are {size} bytes");
+        assert!(size < 62_000, "the main session's tools are {size} bytes");
     }
 
     #[test]

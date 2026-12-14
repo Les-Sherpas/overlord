@@ -101,6 +101,8 @@ Message types (all typed; failures are typed `error` frames with a code from a c
 | central to node | `stop` | stop a session at its quiet point or kill it, with a deadline |
 | central to node | `op` | file and process operations on a replica, with its lease epoch: `snapshot`, `restore`, `fetch`, `run` (a command approved by an `approve`) |
 | central to node | `ask_approval` | a node's session asks for a machine change through its overlord MCP tool (`node_ask_approval`): session, exact command, script digest, why; the node makes it a request of its own and answers with its `approval` |
+| central to node | `exec` | one command the main session runs on the node directly, with no session (`node exec` / `node_exec`): request id, argv, cwd, timeout (≤ 600 s), stdin; run as the node daemon's user, never root, in its own process group, no terminal. Sent only to a node whose `hello` names `caps.exec` |
+| node to central | `exec_result` | how an `exec` ended, by request id: exit code or signal, timed out, the first 256 KiB of stdout and of stderr with a truncation flag each, duration, or why it did not run |
 | node to central | `approval` | a machine change a node's session wants to make: request id, session, exact command, script digest, why |
 | central to node | `approve` / `deny` | the answer to an `approval`, bound to the exact command's SHA-256 |
 | node to central | `event` | session events (state, progress, tool calls, asks), in order per session, with `seq` |
@@ -135,6 +137,9 @@ Rules:
   support is refused with `version_unsupported` and its sessions park. Additive fields are minor and ignored when
   unknown.
 - No free text is parsed anywhere. Log lines are data in `event` bodies, never a field the central reads by pattern.
+- `exec` is not a machine change: it runs nothing as root and sets up no password prompt, so a `sudo` asking for a
+  password gets no answer. What needs a privilege still goes through an approval (section 9.1). Each `node exec` leaves
+  a `web_audit` row `node.exec` on the central (node, argv, cwd, timeout, exit code, duration), never the output.
 
 ## 5. Where work runs (placement)
 

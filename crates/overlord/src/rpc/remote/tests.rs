@@ -64,6 +64,7 @@ async fn rig_with(session_layer: u32) -> Rig {
         session_layer,
         ask_approval: 1,
         session_move: 2,
+        exec: 1,
     })
     .await
 }
@@ -553,6 +554,7 @@ async fn an_approval_ask_reaches_the_node_only_from_a_session_placed_on_it() {
         session_layer: 1,
         ask_approval: 0,
         session_move: 0,
+        exec: 0,
     })
     .await;
     old.routed.place("A", LAPTOP, "folders/a").await.unwrap();

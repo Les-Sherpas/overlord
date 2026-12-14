@@ -81,6 +81,16 @@ Dependency legend: `after T1` means the ticket needs T1's types or tables.
   (`node ask-approval` / `node_ask_approval`, the `ask_approval` frame, `caps.ask_approval`), which the central serves
   and its node makes a request of its own (README section 8).
 
+## T7b. Direct commands on a node
+
+- Files: `crates/overlord/src/node/node_exec.rs` (central: the runs waiting for their `exec_result`; node: the run
+  itself), the `exec` and `exec_result` frames and `caps.exec` in `overlord_node_proto`, the verb `overlord node exec`
+  (`node_exec`, main session only) in `crates/overlord/src/cli/node.rs`.
+- Interfaces: `Links::exec(node, ExecBody) -> ExecResultBody`; `NodeExecs::answer(&ExecBody) -> ExecResultBody`.
+- Acceptance: a command's exit code, stdout, stderr and stdin round-trip through an in-process fake node; a timeout
+  stops the whole process group; each stream keeps its first 256 KiB and flags the rest; a non-main session is refused
+  before anything reaches the node; each call leaves a `web_audit` row without the output.
+
 ## T8. Replicas, leases and snapshots
 
 - Files: `crates/overlord/src/node/replica.rs` (manifest with digests; the generated-content rule of README section 6
