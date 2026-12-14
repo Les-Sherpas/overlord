@@ -1,0 +1,138 @@
+// overlord-clean: a value a credential grant handed out never stays in a tool result. While overlordd's cleaner is
+// active (a value was handed out since it started), every tool result of the session passes through `POST
+// /api/vault/clean` before it is saved in the session file, sent to the provider or relayed to Mimic: each text block
+// comes back with every form of every handed-out value replaced by `[secret]`, and `content` is patched with the answer.
+//
+// Cleaning is inactive until the first grant, which is the common case: the extension then costs one cheap `GET
+// /api/vault/clean` at most every `ACTIVE_TTL_MS`. Once the answer is active it stays so (the cleaner is active until
+// overlordd restarts, and the next POST would say as much). Unreachable overlordd, or an answer this file cannot read:
+// the result stays as it is, with one warning per outage (as `overlord-merge-guard.ts` fails open).
+//
+// Active in a session overlord started (`OVERLORD_URL` and `OVERLORD_TOKEN` from its environment); registers
+// `/overlord-clean`, which overlordd's supervisor reads from `get_available_commands` to log whether it loaded.
+import process from "node:process";
+import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@oh-my-pi/pi-coding-agent";
+import { endpointOf, identity } from "./lib/overlord.ts";
+
+/** How long an answer of "not active" holds before overlordd is asked again. */
+const ACTIVE_TTL_MS = 5000;
+/** How long one call to overlordd's cleaner may take. */
+const CLEAN_TIMEOUT_MS = 10_000;
+
+type Block = ToolResultEvent["content"][number];
+
+/** The `texts` of a `{ "texts": [...] }` answer, or null for any other shape. */
+function textsOf(value: unknown): string[] | null {
+  const texts =
+    typeof value === "object" && value !== null ? Reflect.get(value, "texts") : undefined;
+  return Array.isArray(texts) && texts.every((t) => typeof t === "string")
+    ? (texts as string[])
+    : null;
+}
+
+/** `fetcher`'s JSON answer from the cleaner, or a thrown reason. */
+async function ask(
+  fetcher: typeof fetch,
+  base: string,
+  token: string,
+  method: "GET" | "POST",
+  body?: unknown,
+): Promise<unknown> {
+  const res = await fetcher(`${base}/api/vault/clean`, {
+    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    method,
+    signal: AbortSignal.timeout(CLEAN_TIMEOUT_MS),
+  });
+  if (!res.ok) {
+    throw new Error(`overlordd answered ${res.status}`);
+  }
+  return res.json();
+}
+
+/** `fetcher` and `now` are the network and the clock: tests hand in their own. */
+export default function (
+  pi: ExtensionAPI,
+  fetcher: typeof fetch = fetch,
+  now: () => number = Date.now,
+): void {
+  const endpoint = identity(process.env) === null ? null : endpointOf(process.env);
+  if (endpoint === null) {
+    return;
+  }
+  const base = endpoint.url.replace(/\/+$/u, "");
+  let active = false;
+  let checkedAt = Number.NEGATIVE_INFINITY;
+  let checking: Promise<boolean> | null = null;
+  let warned = false;
+
+  pi.registerCommand("overlord-clean", {
+    description: "Show whether tool results are being cleaned of handed-out credential values",
+    handler: async (_args, ctx) => {
+      ctx.ui.notify(`overlord-clean: ${active ? "active" : "inactive"} (${base})`, "info");
+    },
+  });
+  const warn = (ctx: ExtensionContext, e: unknown) => {
+    if (!warned) {
+      warned = true;
+      const why = e instanceof Error ? e.message : String(e);
+      ctx.ui.notify(
+        `overlord-clean: overlordd cannot clean tool results (${why}); results pass as they are`,
+        "warning",
+      );
+    }
+  };
+
+  /** Whether cleaning is active: the answer held for `ACTIVE_TTL_MS` when not, for good when so. */
+  const isActive = (ctx: ExtensionContext): Promise<boolean> => {
+    if (active) {
+      return Promise.resolve(true);
+    }
+    if (now() - checkedAt < ACTIVE_TTL_MS) {
+      return Promise.resolve(false);
+    }
+    checking ??= (async () => {
+      try {
+        const answer = await ask(fetcher, base, endpoint.token, "GET");
+        active =
+          typeof answer === "object" && answer !== null && Reflect.get(answer, "active") === true;
+        warned = false;
+      } catch (e) {
+        warn(ctx, e);
+      }
+      checkedAt = now();
+      checking = null;
+      return active;
+    })();
+    return checking;
+  };
+
+  pi.on("tool_result", async (event: ToolResultEvent, ctx: ExtensionContext) => {
+    if (!(await isActive(ctx))) {
+      return undefined;
+    }
+    const at = event.content.flatMap((b, i) => (b.type === "text" ? [i] : []));
+    if (at.length === 0) {
+      return undefined;
+    }
+    try {
+      const sent = at.map((i) => (event.content[i] as { text: string }).text);
+      const cleaned = textsOf(await ask(fetcher, base, endpoint.token, "POST", { texts: sent }));
+      if (cleaned === null || cleaned.length !== sent.length) {
+        throw new Error("overlordd answered texts this extension cannot read");
+      }
+      warned = false;
+      if (cleaned.every((t, n) => t === sent[n])) {
+        return undefined;
+      }
+      const content: Block[] = [...event.content];
+      at.forEach((i, n) => {
+        content[i] = { text: cleaned[n] as string, type: "text" };
+      });
+      return { content };
+    } catch (e) {
+      warn(ctx, e);
+      return undefined;
+    }
+  });
+}

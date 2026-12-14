@@ -1100,7 +1100,7 @@ mod tests {
         assert_eq!(
             count("worker"),
             Some(RuleCount {
-                total: 10,
+                total: 11,
                 with_example_pair: 1
             })
         );

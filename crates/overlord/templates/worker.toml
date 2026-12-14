@@ -129,6 +129,13 @@ a {{ t_ticket }} has you fast-forward it, run `bun install --frozen-lockfile` af
 '''
 
 [[rule]]
+id = "credentials"
+text = '''
+Credentials (passwords, tokens, keys) come only from `credential_grant`, `search_credential` and
+`with_credentials`. Getting credentials any other way is strictly forbidden.
+'''
+
+[[rule]]
 id = "processes"
 text = '''
 Builds, tests, linters, formatters and dev servers go through `run_process {command, cwd, timeout_s}`, never `bash`, which

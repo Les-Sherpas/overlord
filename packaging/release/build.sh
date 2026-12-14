@@ -5,6 +5,7 @@
 # The tarball holds one directory, overlord-X.Y.Z/, laid out as a runtime version (`<root>/versions/X.Y.Z`) is, and
 # nothing else: the commit is built in a scratch checkout (`git archive HEAD`), and only what the runtime reads ships:
 #   bin/overlord         the release binary (`cargo build --locked --release -p overlord --bin overlord`)
+#   bin/overlord-vault-helper  the node's vault helper (packaging/macos/vault-helper/main.swift), signed ad hoc
 #   web/dist/            the SPA bundle
 #   packaging/macos/     the installer, the LaunchAgent templates and the jobs' scripts (`running_tree` looks for it)
 #   packaging/pins.lock  the tool pins, the bun of the tree's own `.bun` among them
@@ -97,6 +98,11 @@ case $target in /*) ;; *) target=$repo/$target ;; esac
 
 mkdir -p "$tree/bin" "$tree/web" "$tree/packaging"
 install -m 0755 "$target/release/overlord" "$tree/bin/overlord"
+# The vault helper (docs/specs/2026-12-06-privileged-access.md section 3): Touch ID and the login keychain for a node's
+# vault grants, next to the binary that runs it. Signed ad hoc, as everything of Overlord's is.
+swiftc -O -o "$work/overlord-vault-helper" "$src/packaging/macos/vault-helper/main.swift"
+codesign --force --sign - "$work/overlord-vault-helper"
+install -m 0755 "$work/overlord-vault-helper" "$tree/bin/overlord-vault-helper"
 cp -R "$src/web/dist" "$tree/web/dist"
 cp -R "$src/packaging/macos" "$tree/packaging/macos"
 cp "$src/packaging/pins.lock" "$tree/packaging/pins.lock"

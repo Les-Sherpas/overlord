@@ -69,6 +69,19 @@ declare module "@oh-my-pi/pi-coding-agent" {
     input: unknown;
   }
 
+  /** A block of a tool result: text, or an image. */
+  export type ContentBlock =
+    | { type: "text"; text: string }
+    | { type: "image"; data: string; mimeType: string };
+
+  export interface ToolResultEvent {
+    toolName: string;
+    toolCallId: string;
+    input: unknown;
+    content: ContentBlock[];
+    isError?: boolean;
+  }
+
   export interface ExtensionAPI {
     readonly typebox: Typebox;
     readonly zod: Zod;
@@ -83,6 +96,13 @@ declare module "@oh-my-pi/pi-coding-agent" {
     on(
       event: "tool_call",
       handler: (event: ToolCallEvent, ctx: ExtensionContext) => Promise<unknown>,
+    ): void;
+    on(
+      event: "tool_result",
+      handler: (
+        event: ToolResultEvent,
+        ctx: ExtensionContext,
+      ) => Promise<{ content?: ContentBlock[] } | undefined>,
     ): void;
     on(event: "session_shutdown", handler: () => Promise<void>): void;
     on(

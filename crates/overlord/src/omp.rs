@@ -35,7 +35,7 @@ use crate::mcp_auth::strip_legacy_token_headers;
 
 /// The extensions, as shipped in `extension/`: `(relative path, source)`. Top-level files load with `-e`; `lib/` is
 /// what they import.
-const EXTENSIONS: [(&str, &str); 6] = [
+const EXTENSIONS: [(&str, &str); 7] = [
     (
         "lib/overlord.ts",
         include_str!("../../../extension/lib/overlord.ts"),
@@ -43,6 +43,10 @@ const EXTENSIONS: [(&str, &str); 6] = [
     (
         "overlord-ask.ts",
         include_str!("../../../extension/overlord-ask.ts"),
+    ),
+    (
+        "overlord-clean.ts",
+        include_str!("../../../extension/overlord-clean.ts"),
     ),
     (
         "overlord-merge-guard.ts",
@@ -480,7 +484,8 @@ fn ensure_extensions(dir: &Path) -> Result<(), Error> {
 pub struct Contained {
     /// `PI_CODING_AGENT_DIR`, `OMP_DAEMON_DIR`, `OMP_CREDENTIAL_KEY_FILE`, `OMP_AUTH_ENCRYPT`.
     pub env: BTreeMap<String, String>,
-    /// `OMPCODE`, `OMP_PROFILE`, `PI_PROFILE`, `OMP_DAEMON_TCP`.
+    /// `OMPCODE`, `OMP_PROFILE`, `PI_PROFILE`, `OMP_DAEMON_TCP`, and the vault's variables
+    /// ([`overlord_core::env::vault_names`]): no agent opens a password manager on its own.
     pub unset: Vec<String>,
 }
 
@@ -507,6 +512,7 @@ pub fn contained(env: &Env) -> Contained {
         .iter()
         .chain([OMP_DAEMON_TCP].iter())
         .map(|v| (*v).to_owned())
+        .chain(overlord_core::env::vault_names(env))
         .collect();
     Contained { env: vars, unset }
 }
@@ -601,7 +607,7 @@ mod tests {
                 p[1].as_str()
             })
             .collect();
-        assert_eq!(exts.len(), 5);
+        assert_eq!(exts.len(), 6);
         for e in &exts {
             assert!(Path::new(e).is_file(), "{e}");
             assert!(
@@ -619,7 +625,13 @@ mod tests {
             omp_dir(&env).join("root/run/daemon").to_string_lossy()
         );
         assert_eq!(launch.env["OVERLORD_EXE"], "/bin/overlord");
-        for v in ["OMPCODE", "OMP_PROFILE", "PI_PROFILE", "OMP_DAEMON_TCP"] {
+        for v in [
+            "OMPCODE",
+            "OMP_PROFILE",
+            "PI_PROFILE",
+            "OMP_DAEMON_TCP",
+            "BW_SESSION",
+        ] {
             assert!(launch.unset.contains(&v.to_owned()), "{v}");
         }
     }

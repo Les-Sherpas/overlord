@@ -3,6 +3,7 @@
 
 pub mod call_markup;
 pub mod citation;
+pub mod clean;
 pub mod cli;
 pub mod clock;
 pub mod compare;

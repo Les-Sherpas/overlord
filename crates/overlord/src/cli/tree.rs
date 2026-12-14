@@ -745,6 +745,26 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::positional("code").help("the one-time code `overlord node enroll <name>` printed on the central (15 minutes, single use)"),
             ])),
         ])),
+        ("credential", group("credentials from the user's password manager, through a grant a node holds (1Password, Bitwarden)", vec![
+            ("grant", keyed_verb("Ask for time-boxed access to the user's password manager and wait: the user approves with Touch ID on a node. An open grant of that provider is returned at once. Prints {grant, node, provider, opened_ts, until_ts, reused, how}.", vec![
+                Opt::string("provider").help("1password or bitwarden; default: either"),
+                Opt::string("duration").required().help("1h to 6h, or 60m to 360m"),
+                Opt::string("reason").required().help("why, shown on the approval (1 to 200 characters)"),
+            ])),
+            ("search", keyed_verb("Find items of the granted vault by title: their fields' refs, never a value. Prints {grant, items: [{provider, vault, item, id, fields: [{label, type, ref}]}]}.", vec![
+                Opt::positional("query").help("words of the item's title"),
+                Opt::string("grant").help("the grant's id; default: the only one open"),
+            ])),
+            ("run", keyed_verb("Run one command with credentials filled from refs into env, files or stdin, never into the command; values in its output read [secret]. Prints {exit_code, signal, timed_out, stdout, stderr, stdout_truncated, stderr_truncated}, 1 MiB per stream.", vec![
+                Opt::string("command").required().help("run by /bin/bash -c; it reads the values from env, files or stdin"),
+                Opt::strings("env").help("NAME=<template>, e.g. GH_TOKEN=op://Private/GitHub/token or AUTH=Bearer {{op://Private/API/token}}"),
+                Opt::strings("file").help("NAME=<template>: filled into a temporary file whose path is $NAME, removed after"),
+                Opt::string("stdin").help("a template fed to stdin, e.g. {{bw://<id>/password}}"),
+                Opt::string("grant").help("the grant's id; default: the only one open"),
+                Opt::string("cwd").help("an absolute directory; default: the session's worktree"),
+                Opt::int("timeout").default_int(300).help("seconds, 1 to 540"),
+            ])),
+        ])),
         ("config", group("settings: every runtime setting, and how each one changes", vec![
             ("get", keyed_verb("Read every runtime setting: its id, value, where it lives, whether a change applies live or at restart, and the verb that changes it; secrets read null.", vec![])),
             ("set", keyed_verb(&format!("Change one runtime setting that no dedicated verb covers, by its id from `config_get`.\n\nMain session only for {}; a setting a dedicated verb changes is refused naming that verb, and a secret setting is refused unless the main session sets one of the secrets overlord reads itself with the user's authorization (`overlord secret authorize`, one per change, 15 minutes between changes); the user sets any other from a shell. Returns the setting, never its value.", main_only_list()), vec![

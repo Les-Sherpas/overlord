@@ -1,0 +1,254 @@
+// `bun test` from this directory. The extension against a fake omp and a fake overlordd (a real HTTP server on a free
+// port): what it posts, what it patches, and what it leaves alone. The cleaner itself is `overlord_core::clean`'s tests.
+import { afterEach, describe, expect, test as it } from "bun:test";
+import process from "node:process";
+import register from "./overlord-clean.ts";
+
+type Block = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+type Event = { toolName: string; toolCallId: string; input: unknown; content: Block[] };
+type Handler = (event: Event, ctx: unknown) => Promise<{ content?: Block[] } | undefined>;
+
+const saved = { ...process.env };
+const servers: { stop: (force: boolean) => void }[] = [];
+
+afterEach(() => {
+  process.env = { ...saved };
+  for (const s of servers.splice(0)) {
+    s.stop(true);
+  }
+});
+
+/** What the fake overlordd saw, and what it answers: `active` for the GET, each text with `secret` cut for the POST. */
+type Fake = {
+  url: string;
+  gets: number;
+  posts: unknown[];
+  tokens: (string | null)[];
+  active: boolean;
+};
+
+function overlordd(active: boolean): Fake {
+  const fake: Fake = { active, gets: 0, posts: [], tokens: [], url: "" };
+  const server = Bun.serve({
+    fetch: async (req) => {
+      expect(new URL(req.url).pathname).toBe("/api/vault/clean");
+      fake.tokens.push(req.headers.get("authorization"));
+      if (req.method === "GET") {
+        fake.gets += 1;
+        return Response.json({ active: fake.active });
+      }
+      const body = (await req.json()) as { texts: string[] };
+      fake.posts.push(body);
+      return Response.json({
+        texts: body.texts.map((t) => t.replaceAll("hunter2hunter2", "[secret]")),
+      });
+    },
+    port: 0,
+  });
+  servers.push(server);
+  fake.url = `http://127.0.0.1:${server.port}`;
+  return fake;
+}
+
+const notices = () => {
+  const said: { text: string; level: string }[] = [];
+  return {
+    ctx: { ui: { notify: (text: string, level: string) => said.push({ level, text }) } },
+    said,
+  };
+};
+
+function load(url: string, now: () => number = Date.now) {
+  process.env = {
+    HOME: "/nonexistent",
+    OVERLORD_PROFILE: "worker",
+    OVERLORD_SESSION: "Ann",
+    OVERLORD_TOKEN: "ovl_a_tok",
+    OVERLORD_URL: url,
+  };
+  const loaded: { handler: Handler | undefined; commands: string[] } = {
+    commands: [],
+    handler: undefined,
+  };
+  register(
+    {
+      on: (name: string, h: Handler) => {
+        if (name === "tool_result") loaded.handler = h;
+      },
+      registerCommand: (name: string) => {
+        loaded.commands.push(name);
+      },
+    } as never,
+    fetch,
+    now,
+  );
+  return loaded;
+}
+
+const result = (...texts: string[]): Event => ({
+  content: texts.map((text) => ({ text, type: "text" as const })),
+  input: {},
+  toolCallId: "c1",
+  toolName: "bash",
+});
+
+describe("overlord-clean", () => {
+  it("registers nothing outside a session that has a token", () => {
+    process.env = { HOME: "/nonexistent" };
+    const none = { commands: [] as string[] };
+    register({
+      on: () => none.commands.push("on"),
+      registerCommand: () => none.commands.push("cmd"),
+    } as never);
+    expect(none.commands).toEqual([]);
+    process.env = { HOME: "/nonexistent", OVERLORD_PROFILE: "worker", OVERLORD_SESSION: "Ann" };
+    register({
+      on: () => none.commands.push("on"),
+      registerCommand: () => none.commands.push("cmd"),
+    } as never);
+    expect(none.commands).toEqual([]);
+  });
+
+  it("patches the text blocks with what overlordd cleaned, the others as they were", async () => {
+    const fake = overlordd(true);
+    const loaded = load(fake.url);
+    const { ctx, said } = notices();
+    const image: Block = { data: "AAAA", mimeType: "image/png", type: "image" };
+    const event = result("token=hunter2hunter2 ok", "nothing here");
+    event.content.splice(1, 0, image);
+    const patch = await loaded.handler?.(event, ctx);
+    expect(patch).toEqual({
+      content: [
+        { text: "token=[secret] ok", type: "text" },
+        image,
+        { text: "nothing here", type: "text" },
+      ],
+    });
+    expect(fake.posts).toEqual([{ texts: ["token=hunter2hunter2 ok", "nothing here"] }]);
+    expect(fake.tokens.every((t) => t === "Bearer ovl_a_tok")).toBe(true);
+    expect(said).toEqual([]);
+  });
+
+  it("leaves a result alone when nothing in it was cleaned", async () => {
+    const fake = overlordd(true);
+    const loaded = load(fake.url);
+    expect(await loaded.handler?.(result("fine"), notices().ctx)).toBeUndefined();
+    expect(fake.posts).toHaveLength(1);
+  });
+
+  it("posts nothing for a result without text", async () => {
+    const fake = overlordd(true);
+    const loaded = load(fake.url);
+    const imageOnly: Event = {
+      content: [{ data: "AAAA", mimeType: "image/png", type: "image" }],
+      input: {},
+      toolCallId: "c2",
+      toolName: "read",
+    };
+    expect(await loaded.handler?.(imageOnly, notices().ctx)).toBeUndefined();
+    expect(fake.posts).toEqual([]);
+  });
+
+  it("leaves every result untouched and posts nothing while cleaning is inactive", async () => {
+    const fake = overlordd(false);
+    const loaded = load(fake.url);
+    const { ctx, said } = notices();
+    expect(await loaded.handler?.(result("token=hunter2hunter2"), ctx)).toBeUndefined();
+    expect(await loaded.handler?.(result("again hunter2hunter2"), ctx)).toBeUndefined();
+    expect(fake.posts).toEqual([]);
+    expect(fake.gets).toBe(1);
+    expect(said).toEqual([]);
+  });
+
+  it("asks again after the answer's five seconds, and cleans from the grant on", async () => {
+    const fake = overlordd(false);
+    let clock = 1000;
+    const loaded = load(fake.url, () => clock);
+    const ctx = notices().ctx;
+    expect(await loaded.handler?.(result("hunter2hunter2"), ctx)).toBeUndefined();
+    clock += 4900;
+    expect(await loaded.handler?.(result("hunter2hunter2"), ctx)).toBeUndefined();
+    expect(fake.gets).toBe(1);
+    fake.active = true;
+    clock += 200;
+    expect(await loaded.handler?.(result("hunter2hunter2"), ctx)).toEqual({
+      content: [{ text: "[secret]", type: "text" }],
+    });
+    expect(fake.gets).toBe(2);
+    await loaded.handler?.(result("hunter2hunter2"), ctx);
+    expect(fake.gets).toBe(2);
+  });
+
+  it("asks overlordd once for results that arrive together", async () => {
+    const fake = overlordd(false);
+    const loaded = load(fake.url);
+    const ctx = notices().ctx;
+    await Promise.all([1, 2, 3].map(() => loaded.handler?.(result("x"), ctx)));
+    expect(fake.gets).toBe(1);
+  });
+
+  it("leaves the result as it is with one warning when overlordd cannot be reached", async () => {
+    const fake = overlordd(true);
+    const url = fake.url;
+    servers.pop()?.stop(true);
+    const loaded = load(url);
+    const { ctx, said } = notices();
+    expect(await loaded.handler?.(result("token=hunter2hunter2"), ctx)).toBeUndefined();
+    expect(await loaded.handler?.(result("token=hunter2hunter2"), ctx)).toBeUndefined();
+    expect(said).toHaveLength(1);
+    expect(said[0]?.level).toBe("warning");
+    expect(said[0]?.text).toContain("results pass as they are");
+  });
+
+  it("leaves the result as it is with a warning when the cleaner fails while active", async () => {
+    let failing = false;
+    const server = Bun.serve({
+      fetch: (req) =>
+        req.method === "GET"
+          ? Response.json({ active: true })
+          : failing
+            ? new Response("boom", { status: 500 })
+            : Response.json({ texts: ["not the same count", "x"] }),
+      port: 0,
+    });
+    servers.push(server);
+    const loaded = load(`http://127.0.0.1:${server.port}`);
+    const { ctx, said } = notices();
+    expect(await loaded.handler?.(result("a"), ctx)).toBeUndefined();
+    expect(said).toHaveLength(1);
+    failing = true;
+    expect(await loaded.handler?.(result("a"), ctx)).toBeUndefined();
+    expect(said).toHaveLength(1);
+  });
+
+  it("warns again after overlordd was back in between", async () => {
+    let up = false;
+    const server = Bun.serve({
+      fetch: async (req) => {
+        if (!up) return new Response("down", { status: 503 });
+        if (req.method === "GET") return Response.json({ active: true });
+        const body = (await req.json()) as { texts: string[] };
+        return Response.json({ texts: body.texts });
+      },
+      port: 0,
+    });
+    servers.push(server);
+    let clock = 0;
+    const loaded = load(`http://127.0.0.1:${server.port}`, () => clock);
+    const { ctx, said } = notices();
+    await loaded.handler?.(result("a"), ctx);
+    expect(said).toHaveLength(1);
+    up = true;
+    clock += 6000;
+    await loaded.handler?.(result("a"), ctx);
+    expect(said).toHaveLength(1);
+    up = false;
+    await loaded.handler?.(result("a"), ctx);
+    expect(said).toHaveLength(2);
+  });
+
+  it("registers its status command", () => {
+    const loaded = load("http://127.0.0.1:1");
+    expect(loaded.commands).toEqual(["overlord-clean"]);
+  });
+});

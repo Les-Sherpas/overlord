@@ -260,6 +260,17 @@ pub fn reason(hit: &Hit, standing: Option<&Standing>) -> String {
             guard = "process guard";
             "The host is shared: a kill by name or pattern also stops other sessions' runs, and overlordd's jobs. Stop only what you started, by the PID you recorded (`cmd & pid=$!`, then `kill $pid`, or `%1`); bound a build or a suite with `run_process`'s `timeout_s`.".to_owned()
         }
+        Rule::VaultHabit => {
+            guard = "overlord guard";
+            format!(
+                "Credentials come only from credential_grant, search_credential and with_credentials. {} was refused.",
+                redact(&hit.matched)
+            )
+        }
+        Rule::SecretScan => {
+            guard = "overlord guard";
+            "The change holds a value a credential grant handed out, at the lines named above: a secret never goes into a commit or a push. Take it out (the code reads it from its environment, which `with_credentials` fills at run time), stage that, and run the command again.".to_owned()
+        }
         Rule::OverlordTool => {
             guard = "overlord guard";
             let role = role_of(standing);

@@ -31,6 +31,20 @@
       "type": "integer",
       "format": "uint32",
       "minimum": 0
+    },
+    "capabilities": {
+      "description": "What the node can do beyond running sessions, as of its last probe: `vault:1password`, `vault:bitwarden`.\nAbsent from a node older than it.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "grants": {
+      "description": "The vault grants open on the node, no secret in them: a central that restarted learns them again here.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GrantInfo"
+      }
     }
   },
   "required": [
@@ -39,5 +53,54 @@
     "memory_free_bytes",
     "disk_free_bytes",
     "queue_len"
-  ]
+  ],
+  "$defs": {
+    "GrantInfo": {
+      "description": "An open grant, as the node reports it in `load` and `granted`: no secret in it.",
+      "type": "object",
+      "properties": {
+        "grant": {
+          "description": "The node's id for the grant (a ULID).",
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/Provider"
+        },
+        "session": {
+          "description": "The session that asked for it.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why, as the session said it.",
+          "type": "string"
+        },
+        "opened_ts": {
+          "description": "When the user approved it (epoch seconds).",
+          "type": "number",
+          "format": "double"
+        },
+        "until_ts": {
+          "description": "When it closes (epoch seconds).",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "grant",
+        "provider",
+        "session",
+        "reason",
+        "opened_ts",
+        "until_ts"
+      ]
+    },
+    "Provider": {
+      "description": "A password manager a node can grant access to.",
+      "type": "string",
+      "enum": [
+        "1password",
+        "bitwarden"
+      ]
+    }
+  }
 }
