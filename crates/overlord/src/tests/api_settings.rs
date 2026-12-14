@@ -878,7 +878,10 @@ async fn a_setting_vigie_owns_is_refused_while_vigie_is_off_and_nothing_is_writt
         .call(Method::PUT, &path, Some(json!({"value": "on"})), true)
         .await;
     assert_eq!(set.status, StatusCode::CONFLICT, "{}", set.text);
-    assert!(set.error().starts_with("to-dos are off"), "{}", set.error());
+    assert_eq!(
+        set.error(),
+        "no setting 'scout.source.slack': overlord config get lists them"
+    );
     let unset = a.call(Method::DELETE, &path, None, true).await;
     assert_eq!(unset.status, StatusCode::CONFLICT, "{}", unset.text);
     let (_, verb, _, outcome, _) = a.last_audit();

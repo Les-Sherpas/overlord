@@ -17,7 +17,7 @@ use overlord_core::main_only::main_only;
 use overlord_core::{Env, Error};
 use overlord_db::Db;
 
-use super::daemon::{DaemonFile, daemon_row, daemon_spec, write_daemon_row};
+use super::daemon::{DaemonFile, DaemonRow, daemon_row, daemon_spec, write_daemon_row};
 use super::own_verb::OwnVerb;
 use super::panel::announce_section;
 use super::prompt_rows::prompt_rows;
@@ -34,10 +34,11 @@ use super::stored::{
     RESUME_SETTLE_POLL_SETTING, RESUME_SETTLE_SETTING, SPAWN_BACKOFF_SETTING,
     STALL_ESCALATE_SETTING, STALL_HELD_SETTING, STALL_HUNG_SESSION_SETTING, STALL_HUNG_SETTING,
     STALL_PROGRESS_SETTING, STARVED_BACKOFF_SETTING, STUCK_SETTING, SWEEPER_ENABLED,
-    SWEEPER_RECHECK_SETTING, SWEEPER_TURN_SETTING, TICKET_NUDGE_SETTING, TICKET_TTL_SETTING,
-    TITLES_ENABLED, TITLES_MODEL, TOOL_CALL_GRACE_SETTING, UPGRADE_AUTO, UPGRADE_CHANNEL,
-    USAGE_RESET, WAIT_STALL_SETTING, WATCHER_HISTORY_SETTING, WATCHERS_ENABLED, WATCHERS_INTERVAL,
-    WATCHERS_MODEL, WORKING_HELD_SETTING, forget_stored, stored_row, stored_spec, write_stored,
+    SWEEPER_RECHECK_SETTING, SWEEPER_TURN_SETTING, StoredSpec, TICKET_NUDGE_SETTING,
+    TICKET_TTL_SETTING, TITLES_ENABLED, TITLES_MODEL, TOOL_CALL_GRACE_SETTING, UPGRADE_AUTO,
+    UPGRADE_CHANNEL, USAGE_RESET, WAIT_STALL_SETTING, WATCHER_HISTORY_SETTING, WATCHERS_ENABLED,
+    WATCHERS_INTERVAL, WATCHERS_MODEL, WORKING_HELD_SETTING, forget_stored, stored_row,
+    stored_spec, write_stored,
 };
 use super::vocab_rows::{vocab_rows, vocab_term, write_vocab};
 use crate::profile::Profile;
@@ -475,6 +476,35 @@ fn own_argv(row: &Setting, value: &str) -> Result<Option<Vec<String>>, Error> {
     }))
 }
 
+/// An id [`plan_set`] writes by its kind, with no row lookup.
+enum StaticRow {
+    Stored(&'static StoredSpec),
+    MimicKey,
+    VigieToken,
+    VigieWebhookKey,
+    Daemon(&'static DaemonRow),
+    Vocab,
+}
+
+fn static_row(id: &str) -> Option<StaticRow> {
+    if let Some(spec) = stored_spec(id) {
+        return Some(StaticRow::Stored(spec));
+    }
+    if id == crate::mimic::config::KEY_ROW {
+        return Some(StaticRow::MimicKey);
+    }
+    if id == crate::vigie::config::TOKEN_ROW {
+        return Some(StaticRow::VigieToken);
+    }
+    if id == crate::vigie::config::WEBHOOK_KEY_ROW {
+        return Some(StaticRow::VigieWebhookKey);
+    }
+    if let Some(spec) = daemon_spec(id) {
+        return Some(StaticRow::Daemon(spec));
+    }
+    vocab_term(id).map(|_| StaticRow::Vocab)
+}
+
 /// The write of an id no other verb covers, or none.
 fn static_write(
     db: &Db,
@@ -485,22 +515,20 @@ fn static_write(
     v: &Vocabulary,
     now: f64,
 ) -> Option<Result<(), Error>> {
-    if let Some(spec) = stored_spec(id) {
-        return Some(write_stored(db, key, spec, value, v, now));
-    }
-    if id == crate::mimic::config::KEY_ROW {
-        return Some(crate::mimic::config::write_key(env, value));
-    }
-    if id == crate::vigie::config::TOKEN_ROW {
-        return Some(crate::vigie::config::write_token(env, value));
-    }
-    if id == crate::vigie::config::WEBHOOK_KEY_ROW {
-        return Some(crate::vigie::config::write_webhook_key(env, value));
-    }
-    if let Some(spec) = daemon_spec(id) {
-        return Some(write_daemon_row(env, spec, value));
-    }
-    vocab_term(id).map(|_| write_vocab(db, key, id, value, now))
+    static_row(id).map(|row| match row {
+        StaticRow::Stored(spec) => write_stored(db, key, spec, value, v, now),
+        StaticRow::MimicKey => crate::mimic::config::write_key(env, value),
+        StaticRow::VigieToken => crate::vigie::config::write_token(env, value),
+        StaticRow::VigieWebhookKey => crate::vigie::config::write_webhook_key(env, value),
+        StaticRow::Daemon(spec) => write_daemon_row(env, spec, value),
+        StaticRow::Vocab => write_vocab(db, key, id, value, now),
+    })
+}
+
+/// Whether `id` is one of Overlord's own settings in the workspace `key`: written by its kind ([`static_write`]) or a
+/// row [`settings`] builds. Every other id is Vigie's to write while Vigie is on (`GET /v1/settings` lists them).
+pub fn overlord_writes(db: &Db, env: &Env, key: &str, id: &str) -> Result<bool, Error> {
+    Ok(static_row(id).is_some() || setting(db, env, key, id)?.is_some())
 }
 
 /// A write as far as it goes under the db's guard: done, or a row's own verb for the caller to run before it reads the
