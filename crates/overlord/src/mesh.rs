@@ -611,7 +611,12 @@ mod tests {
                 {"title": "no pid", "agents": [{"status": "running"}]}
             ]}),
         );
-        assert_eq!(roster, HashMap::from([(501, 2), (502, 0), (503, 0)]));
+        assert_eq!(
+            running(&roster),
+            HashMap::from([(501, 2), (502, 0), (503, 0)])
+        );
+        assert_eq!(roster[&501].title.as_deref(), Some("A"));
+        assert_eq!(roster[&502].title, None);
     }
 
     fn running(roster: &HashMap<u32, MeshPeerFacts>) -> HashMap<u32, usize> {

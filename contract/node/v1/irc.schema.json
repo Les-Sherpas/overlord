@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "IrcBody",
+  "description": "`irc`: one IRC message from a session to a session on another host, as omp's agent mesh carries it (`write\nagent://<pid>`): the receiving host's overlordd delivers it on its own mesh from its peer named `from`, and answers\n`irc_result` naming `request` with the mesh's receipt.",
+  "type": "object",
+  "properties": {
+    "request": {
+      "description": "The sender's id for this message, unique per message: the `irc_result` names it.",
+      "type": "string"
+    },
+    "from": {
+      "description": "The sending session's name.",
+      "type": "string"
+    },
+    "from_agent": {
+      "description": "The sending agent within its session, as omp names it (`Main`, or a subagent's id).",
+      "type": "string"
+    },
+    "to": {
+      "description": "The receiving session's name.",
+      "type": "string"
+    },
+    "to_agent": {
+      "description": "The receiving agent within its session, as omp names it (`Main`, or a subagent's id).",
+      "type": "string"
+    },
+    "body": {
+      "type": "string"
+    },
+    "progress": {
+      "description": "omp's progress note (`agent://<id>?progress`): the receiver's per-peer budget does not count it.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "request",
+    "from",
+    "from_agent",
+    "to",
+    "to_agent",
+    "body"
+  ]
+}

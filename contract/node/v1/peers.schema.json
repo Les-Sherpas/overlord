@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PeersBody",
+  "description": "`peers`: every session the node's sessions may message that runs elsewhere (on the central or another node). The\nnode joins its omp mesh as each of them and leaves for one the list no longer names. Sent on each connection and\nwhenever the list changes, only to a node whose `hello` names `caps.mesh_bridge`.",
+  "type": "object",
+  "properties": {
+    "peers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MeshPeer"
+      }
+    }
+  },
+  "required": [
+    "peers"
+  ],
+  "$defs": {
+    "MeshPeer": {
+      "description": "A session on one host's omp mesh, as another host's overlordd publishes it on its own: the name it goes by (its\nsession's), where it runs and its state.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The session's name: the title its omp publishes, unique across every host.",
+          "type": "string"
+        },
+        "cwd": {
+          "description": "Its working directory on its own host.",
+          "type": "string"
+        },
+        "status": {
+          "description": "The state its omp publishes (`idle`, `running`, …), as omp spells it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "cwd",
+        "status"
+      ]
+    }
+  }
+}

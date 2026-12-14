@@ -98,6 +98,18 @@ export type Frame = {
       body: TailBody;
     }
   | {
+      t: "peers";
+      body: PeersBody;
+    }
+  | {
+      t: "irc";
+      body: IrcBody;
+    }
+  | {
+      t: "irc_result";
+      body: IrcResultBody;
+    }
+  | {
       t: "ack";
       body: AckBody;
     }
@@ -483,6 +495,13 @@ export interface NodeCaps {
    * which the central sends none.
    */
   self_upgrade?: number;
+  /**
+   * The mesh bridge's level: 1 when the node takes `peers`, `irc` and `irc_result` frames (its sessions and the
+   * central's message each other over omp's IRC, `agent://<pid>`, each host's overlordd joining its own omp mesh as
+   * the sessions that run elsewhere) and its `load` names its sessions on its mesh (`peers`); 0, or absent, from a
+   * node older than it, which the central sends none and whose sessions it reaches by no message.
+   */
+  mesh_bridge?: number;
 }
 /**
  * The node's machine, as placement reads it.
@@ -542,6 +561,11 @@ export interface LoadBody {
    * fail, and from a node older than the self-upgrade.
    */
   upgrade?: NodeUpgrade | null;
+  /**
+   * The sessions on the node's omp mesh, as they publish themselves there: the central joins its own mesh as each
+   * of them, so its sessions message them. Absent from a node older than the mesh bridge.
+   */
+  peers?: MeshPeer[];
 }
 /**
  * An open grant, as the node reports it in `load` and `granted`: no secret in it.
@@ -592,6 +616,27 @@ export interface NodeUpgrade {
    * When this state began (epoch seconds): a new failure of the same release has a new `at`.
    */
   at: number;
+}
+/**
+ * A session on one host's omp mesh, as another host's overlordd publishes it on its own: the name it goes by (its
+ * session's), where it runs and its state.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "MeshPeer".
+ */
+export interface MeshPeer {
+  /**
+   * The session's name: the title its omp publishes, unique across every host.
+   */
+  name: string;
+  /**
+   * Its working directory on its own host.
+   */
+  cwd: string;
+  /**
+   * The state its omp publishes (`idle`, `running`, …), as omp spells it.
+   */
+  status: string;
 }
 /**
  * `spawn`: start an omp session in one of the node's replicas. `spec` is the session host's own spec, unchanged:
@@ -1093,6 +1138,69 @@ export interface TailBody {
   session: string;
   file: string;
   from: number;
+}
+/**
+ * `peers`: every session the node's sessions may message that runs elsewhere (on the central or another node). The
+ * node joins its omp mesh as each of them and leaves for one the list no longer names. Sent on each connection and
+ * whenever the list changes, only to a node whose `hello` names `caps.mesh_bridge`.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "PeersBody".
+ */
+export interface PeersBody {
+  peers: MeshPeer[];
+}
+/**
+ * `irc`: one IRC message from a session to a session on another host, as omp's agent mesh carries it (`write
+ * agent://<pid>`): the receiving host's overlordd delivers it on its own mesh from its peer named `from`, and answers
+ * `irc_result` naming `request` with the mesh's receipt.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "IrcBody".
+ */
+export interface IrcBody {
+  /**
+   * The sender's id for this message, unique per message: the `irc_result` names it.
+   */
+  request: string;
+  /**
+   * The sending session's name.
+   */
+  from: string;
+  /**
+   * The sending agent within its session, as omp names it (`Main`, or a subagent's id).
+   */
+  from_agent: string;
+  /**
+   * The receiving session's name.
+   */
+  to: string;
+  /**
+   * The receiving agent within its session, as omp names it (`Main`, or a subagent's id).
+   */
+  to_agent: string;
+  body: string;
+  /**
+   * omp's progress note (`agent://<id>?progress`): the receiver's per-peer budget does not count it.
+   */
+  progress?: boolean;
+}
+/**
+ * `irc_result`: the receiving mesh's receipt for an `irc`, by its `request`.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "IrcResultBody".
+ */
+export interface IrcResultBody {
+  request: string;
+  /**
+   * omp's receipt outcome: `injected`, `woken` or `revived` once the agent has the message; `failed` otherwise.
+   */
+  outcome: string;
+  /**
+   * Why it was not delivered, for the sender.
+   */
+  error?: string | null;
 }
 /**
  * `ack`: every frame of the peer up to `through` (its `seq`) is taken; the sender may drop them from its outbox.

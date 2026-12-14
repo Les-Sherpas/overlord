@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "IrcResultBody",
+  "description": "`irc_result`: the receiving mesh's receipt for an `irc`, by its `request`.",
+  "type": "object",
+  "properties": {
+    "request": {
+      "type": "string"
+    },
+    "outcome": {
+      "description": "omp's receipt outcome: `injected`, `woken` or `revived` once the agent has the message; `failed` otherwise.",
+      "type": "string"
+    },
+    "error": {
+      "description": "Why it was not delivered, for the sender.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "request",
+    "outcome"
+  ]
+}
