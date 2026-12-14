@@ -1,11 +1,12 @@
 //! What a node says of its machine: the `hello` facts placement reads (os, arch, cpus, memory, free disk, tools) and
-//! each `load`. Read from the host itself ([`HostProbe`]).
+//! each `load`, with the vault grants it can open and holds. Read from the host itself ([`HostProbe`]).
 
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use overlord_core::Env;
+use overlord_node_proto::vault::GrantInfo;
 use overlord_node_proto::{HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps};
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 
@@ -30,12 +31,16 @@ pub const TOOLS: [&str; 11] = [
 /// The node's sessions whose child runs now, by name.
 pub type RunningSessions = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
+/// What the node's vault can grant and the grants open on it ([`super::node_vault::NodeVault::facts`]).
+pub type VaultFacts = Arc<dyn Fn() -> (Vec<String>, Vec<GrantInfo>) + Send + Sync>;
+
 /// The host's own reading.
 pub struct HostProbe {
     env: Env,
     /// Where the node keeps its replicas: the disk whose free space it reports.
     home: PathBuf,
     sessions: RunningSessions,
+    vault: VaultFacts,
 }
 
 impl fmt::Debug for HostProbe {
@@ -47,11 +52,12 @@ impl fmt::Debug for HostProbe {
 }
 
 impl HostProbe {
-    pub fn new(env: Env, home: PathBuf, sessions: RunningSessions) -> HostProbe {
+    pub fn new(env: Env, home: PathBuf, sessions: RunningSessions, vault: VaultFacts) -> HostProbe {
         HostProbe {
             env,
             home,
             sessions,
+            vault,
         }
     }
 
@@ -99,12 +105,15 @@ impl Probe for HostProbe {
     }
 
     fn load(&self) -> LoadBody {
+        let (capabilities, grants) = (self.vault)();
         LoadBody {
             sessions: (self.sessions)(),
             load_average: System::load_average().map_or(0.0, |load| load.one),
             memory_free_bytes: HostProbe::memory().1,
             disk_free_bytes: self.disk_free(),
             queue_len: 0,
+            capabilities,
+            grants,
         }
     }
 }

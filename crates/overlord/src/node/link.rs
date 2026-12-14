@@ -24,6 +24,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use overlord_core::{Clock, Error};
 use overlord_db::Db;
 use overlord_node_proto::enroll::{Challenge, ChallengeAnswer, ChallengeOffer};
+use overlord_node_proto::vault::{Provider, VaultAnswer, VaultBody, VaultCall};
 use overlord_node_proto::{
     AckBody, Body, ErrorBody, ErrorCode, ExecBody, ExecResultBody, Frame, FrameId, HelloBody,
     LoadBody, MAJOR, NodeId, SessionBody, decode,
@@ -39,6 +40,7 @@ use super::offline::ParkReason;
 use super::placed::{EventTaken, PlacedSessions};
 use super::wire::Wire;
 use super::{enroll, registry};
+use crate::vault::{CentralGrant, CentralVault};
 
 /// A node whose last `load` is older than this is offline: three heartbeats missed.
 pub const LOAD_STALE: Duration = Duration::from_secs(45);
@@ -174,6 +176,9 @@ pub struct Links {
     pub approvals: Approvals,
     /// The direct commands sent to the nodes, each waiting for its `exec_result` ([`Links::exec`]).
     execs: Execs,
+    /// The vault grants the nodes hold, the calls waiting for their `vault_result` ([`Links::vault_call`]), and the
+    /// cleaner every value handed out joins.
+    pub vault: CentralVault,
     /// The sessions a move is under way for: one move of a session at a time, so two callers cannot both stop it and
     /// both start it again on different holders.
     moves: Mutex<BTreeSet<String>>,
@@ -254,6 +259,7 @@ impl Links {
             mirrors: TranscriptMirrors::new(transcripts),
             approvals: Approvals::default(),
             execs: Execs::default(),
+            vault: CentralVault::new(),
             moves: Mutex::new(BTreeSet::new()),
             transfers: Mutex::new(BTreeMap::new()),
             handshakes: Semaphore::new(HANDSHAKES_MAX),
@@ -446,6 +452,7 @@ impl Links {
             .park_node(node, ParkReason::Revoked, self.clock.now());
         self.approvals.forget_node(node);
         self.execs.forget_node(node);
+        self.vault.forget_node(node);
         if link.is_some() || !parked.is_empty() {
             tracing::info!("node {} unlinked: revoked", node.0);
         }
@@ -556,6 +563,91 @@ impl Links {
                 )))
             }
         }
+    }
+
+    /// Every vault grant the nodes hold open now, by grant id.
+    pub fn vault_grants(&self) -> Vec<CentralGrant> {
+        self.vault.grants(self.clock.now())
+    }
+
+    /// Ask `node` `call` and wait for its `vault_result`, at most `within` (the node's taking of the frame included).
+    /// Refused before anything is sent for a node that is not online, a `search`, `resolve` or `revoke` of a grant that
+    /// node does not hold open, and a node whose last `load` does not advertise the provider's capability; refused
+    /// when the node refuses the frame. Unanswered, naming the node and the seconds, when no answer came in time: a
+    /// `grant` may still open (the node's next `load` reports it).
+    pub async fn vault_call(
+        &self,
+        node: &NodeId,
+        call: VaultCall,
+        within: Duration,
+    ) -> Result<VaultAnswer, Error> {
+        let Some(live) = self.live().into_iter().find(|n| n.id == *node) else {
+            return Err(Error::Unavailable(format!(
+                "node_unavailable: node {} is not linked: `overlord node list` shows the nodes and their state",
+                node.0
+            )));
+        };
+        let name = live.name.clone();
+        if !live.online {
+            return Err(Error::Unavailable(format!(
+                "node_unavailable: node {name} is not online: `overlord node list` shows the nodes and their state"
+            )));
+        }
+        let provider = self.vault_provider(node, &name, &call)?;
+        if !crate::vault::route::capable_of(&live).contains(&provider) {
+            return Err(Error::refused(format!(
+                "node {name} does not advertise {}: its vault is not available now",
+                provider.capability()
+            )));
+        }
+        let request = self.new_frame_id().0;
+        let answer = self.vault.wait(node, &request);
+        let exchange = async {
+            self.call(
+                node,
+                Body::Vault(VaultBody {
+                    request: request.clone(),
+                    call,
+                }),
+            )
+            .await?;
+            answer.await.map_err(|_| {
+                Error::Unanswered(format!(
+                    "node_unavailable: node {name} was revoked before it answered vault {request}"
+                ))
+            })
+        };
+        let answered = tokio::select! {
+            answered = exchange => answered,
+            () = self.clock.sleep(within) => Err(Error::Unanswered(format!(
+                "no answer from node {name} to vault {request} within {} s",
+                within.as_secs()
+            ))),
+        };
+        if answered.is_err() {
+            self.vault.forget(&request);
+        }
+        answered
+    }
+
+    /// The provider `call` acts on: a grant's own, or the provider of the grant it names, which `node` must hold.
+    fn vault_provider(
+        &self,
+        node: &NodeId,
+        name: &str,
+        call: &VaultCall,
+    ) -> Result<Provider, Error> {
+        let grant = match call {
+            VaultCall::Grant { provider, .. } => return Ok(*provider),
+            VaultCall::Search { grant, .. }
+            | VaultCall::Resolve { grant, .. }
+            | VaultCall::Revoke { grant } => grant,
+        };
+        self.vault
+            .grant(grant, self.clock.now())
+            .filter(|open| open.node == *node)
+            .map(|open| open.info.provider)
+            .ok_or_else(|| Error::refused(format!("no vault grant {grant} is open on node {name}")))
     }
 
     /// Run a node's end of a transcript transfer: every `session` frame of `session`'s first. The inbox is taken
@@ -946,6 +1038,7 @@ impl Links {
                 }
             }
             Body::Load(load) => {
+                self.vault.loaded(node, &link.name, &load.grants);
                 link.load = Some((load, self.clock.now()));
                 // The node is alive and says so: a wait on `node:<name>`, an approval TTL and the offline sweep all
                 // weigh that, so they run now instead of at the round's own wait. Published below, under no lock.
@@ -1049,6 +1142,16 @@ impl Links {
                     );
                 }
             }
+            Body::VaultResult(result) => {
+                // Never logged whole: a `resolved` answer carries values.
+                let request = result.request.clone().unwrap_or_default();
+                if let Err(why) = self.vault.answered(node, &link.name, result) {
+                    tracing::warn!(
+                        "node {}: its vault_result {request} is dropped: {why}",
+                        link.name
+                    );
+                }
+            }
             Body::Artifact(_) | Body::Ask(_) => {
                 tracing::info!(
                     "node {}: its {} frame is not one this central handles yet",
@@ -1063,6 +1166,7 @@ impl Links {
             | Body::Op(_)
             | Body::AskApproval(_)
             | Body::Exec(_)
+            | Body::Vault(_)
             | Body::Approve(_)
             | Body::Deny(_) => {
                 let t = frame.body.frame_type().as_str();

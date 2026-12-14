@@ -647,6 +647,22 @@ pub const STORED: &[StoredSpec] = &[
         )
     },
     StoredSpec {
+        label: |_| "Nodes: where a vault grant goes first".to_owned(),
+        note: |_| {
+            "Node names, comma-separated: a credential grant goes to the first of them that is online and can grant the password manager asked for, then to any other such node by id. Empty: by node id alone."
+                .to_owned()
+        },
+        ..plain(
+            crate::vault::route::NODE_PREFERENCE_SETTING,
+            Section::Capacity,
+            StoredKind::Text {
+                fallback: "",
+                check: Some(crate::vault::route::check_preference),
+                empty: Empty::Default,
+            },
+        )
+    },
+    StoredSpec {
         label: |v| {
             format!(
                 "{} in the pool",

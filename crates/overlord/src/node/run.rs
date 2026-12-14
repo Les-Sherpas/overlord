@@ -2,6 +2,7 @@
 //! README section 3). No API, no board, no loops of its own: the node keeps its uplink to the central up and runs the
 //! sessions the central sends it on its own session host. The central is the one `node join` enrolled this machine
 //! with; its omp calls models through the central's Mimic hub alone, with the node's own hub key ([`mimic_config`]).
+//! Its vault ([`super::node_vault`]) probes what it can grant beside it, and signs every grant out when it stops.
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -13,8 +14,9 @@ use overlord_core::{Clock, Env, Error};
 use overlord_node_proto::Frame;
 
 use super::approval::PasswordPrompt;
-use super::host::{HostProbe, RunningSessions};
+use super::host::{HostProbe, RunningSessions, VaultFacts};
 use super::identity::NodeIdentity;
+use super::node_vault::{self, NodeVault, VaultConfig};
 use super::session::NodeSessions;
 use super::uplink::{Uplink, UplinkConfig, WsDial};
 use crate::mimic::config::{self as mimic_settings, MimicConfig};
@@ -142,7 +144,12 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         let sessions = Arc::clone(&sessions);
         Arc::new(move || sessions.get().map_or_else(Vec::new, |s| s.running()))
     };
-    let probe = HostProbe::new(env.clone(), home.clone(), running);
+    let vault: Arc<OnceLock<Arc<NodeVault>>> = Arc::default();
+    let vault_facts: VaultFacts = {
+        let vault = Arc::clone(&vault);
+        Arc::new(move || vault.get().map_or_else(Default::default, |v| v.facts()))
+    };
+    let probe = HostProbe::new(env.clone(), home.clone(), running, vault_facts);
     let uplink = Uplink::connect(
         config,
         Arc::new(identity),
@@ -164,9 +171,26 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         PasswordPrompt::for_node(&env, state.node_approval_runs_dir()),
         &env,
     );
+    let node_vault = NodeVault::new(
+        VaultConfig {
+            env: env.clone(),
+            dir: state.path().join("vault"),
+            node: node_vault::machine_name(),
+            extra_env: Vec::new(),
+        },
+        node_vault::platform::for_node(&env),
+        Arc::new(sender.clone()),
+        Arc::clone(&clock),
+    );
+    let probes = tokio::spawn(Arc::clone(&node_vault).run_probes());
+    let _ = vault.set(Arc::clone(&node_vault));
+    node.set_vault(Arc::clone(&node_vault));
     let _ = sessions.set(Arc::clone(&node));
     hosting.resume();
     serve(node, uplink, crate::daemon::signals()?, clock.as_ref()).await;
+    probes.abort();
+    // Every grant signs out before the node stops: no vault session outlives the daemon that holds it.
+    node_vault.close_all().await;
     hosting.close().await;
     models.abort();
     tracing::info!("overlordd: node stopped");

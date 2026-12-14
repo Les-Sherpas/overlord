@@ -28,6 +28,7 @@ pub mod stream;
 pub mod terminals;
 pub mod titles;
 pub mod upgrade;
+pub mod vault;
 pub mod verb;
 pub mod vigie;
 
@@ -48,6 +49,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .merge(panel::router())
         .merge(host_alerts::router())
         .merge(node_approvals::router())
+        .merge(vault::router())
         .merge(settings::router())
         .merge(setup::router())
         .merge(sources::router())

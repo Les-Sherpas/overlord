@@ -304,6 +304,7 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
     rows.push(stored(PLACEMENT_LONG_TASK_SETTING)?);
     rows.push(stored(PLACEMENT_MIN_DISK_SETTING)?);
     rows.push(stored(crate::node::replica::GENERATED_SETTING)?);
+    rows.push(stored(crate::vault::route::NODE_PREFERENCE_SETTING)?);
     // `merge.auto-merge` leads the Merge section, then the user's ladders: `--admin`, then a push to a protected branch.
     rows.push(stored(crate::merge::policy::AUTO_MERGE)?);
     rows.push(stored(crate::config::stored::ADMIN_MERGE)?);

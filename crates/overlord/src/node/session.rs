@@ -23,6 +23,8 @@
 //!   approved run goes on beside the frames, which it never holds.
 //! - `exec`: one command the central runs here directly, with no session ([`NodeExecs`]): it runs beside the frames
 //!   and its `exec_result` goes back on the uplink.
+//! - `vault`: a vault grant's call, answered by the node's vault ([`NodeVault::handle`]) in a task of its own; a node
+//!   given no vault ([`NodeSessions::set_vault`]) refuses it `unavailable`.
 //! - `tail`: the central's copy of a session's session file, fed as `transcript` events ([`NodeTails`]) on each of
 //!   the session's agent events, on each poll and before its last status. A spawn's `restore` relative to the sessions
 //!   root (how the central names a file it holds a copy of) is read under it.
@@ -32,13 +34,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use overlord_core::exec::Exec;
 use overlord_core::{Clock, Env, Error};
 use overlord_node_proto::replica::GeneratedEntry;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
+use overlord_node_proto::vault::{VaultAnswer, VaultRefusal, VaultResultBody};
 use overlord_node_proto::{
     Body, ErrorCode, EventBody, Frame, FrameId, Op, OpBody, Refusal, SendBody, SendMessage,
     SessionEvent, SpawnBody, StopBody, StopMode,
@@ -47,6 +50,7 @@ use overlord_node_proto::{
 use super::approval::{NodeApprovals, PasswordPrompt};
 use super::lease::EpochFloor;
 use super::node_exec::NodeExecs;
+use super::node_vault::NodeVault;
 use super::replica;
 use super::tail::NodeTails;
 use super::transcript;
@@ -139,6 +143,8 @@ pub struct NodeSessions {
     approvals: NodeApprovals,
     /// The central's direct commands running here.
     execs: Arc<NodeExecs>,
+    /// The vault grants this node holds, once given ([`NodeSessions::set_vault`]).
+    vault: OnceLock<Arc<NodeVault>>,
 }
 
 impl NodeSessions {
@@ -184,7 +190,13 @@ impl NodeSessions {
             state: Mutex::new(State::default()),
             approvals,
             execs: Arc::new(NodeExecs::new(env.clone())),
+            vault: OnceLock::new(),
         })
+    }
+
+    /// Give the node its vault: the `vault` frames go to it from now on. Set once; a second is ignored.
+    pub fn set_vault(&self, vault: Arc<NodeVault>) {
+        let _ = self.vault.set(vault);
     }
 
     /// The sessions' machine-change requests.
@@ -271,6 +283,23 @@ impl NodeSessions {
                         );
                     }
                 });
+                Ok(())
+            }
+            Body::Vault(vault) => {
+                if let Some(node_vault) = self.vault.get() {
+                    node_vault.handle(vault);
+                } else {
+                    let answer = Body::VaultResult(VaultResultBody {
+                        request: Some(vault.request),
+                        answer: VaultAnswer::Refused {
+                            code: VaultRefusal::Unavailable,
+                            detail: "this node holds no vault".to_owned(),
+                        },
+                    });
+                    if let Err(full) = self.uplink.send(answer) {
+                        tracing::warn!("node: a vault refusal is dropped: {full}");
+                    }
+                }
                 Ok(())
             }
             Body::Session(session) => {

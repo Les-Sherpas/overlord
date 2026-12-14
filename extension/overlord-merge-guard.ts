@@ -18,7 +18,13 @@
 //     or a terminal, `osascript`'s shell, `at`, `batch`, `crontab`, `screen -dm`, tmux);
 //   - for any session but the main session, naming the session host's socket or overlordd's API token, or a bearer call to overlordd's
 //     API (`session-host-reach`): how one session would prompt another, the main session included, in the user's place;
-//   - an `overlord` verb that is one of its role's MCP tools (`overlord-tool`): the tool is the one path.
+//   - an `overlord` verb that is one of its role's MCP tools (`overlord-tool`): the tool is the one path;
+//   - a password manager read outside the grant tools (`vault-habit`: `op read`, `bw get`, a `--session` token, an
+//     expanded `$BW_SESSION`, ...): credentials come only from `credential_grant`, `search_credential` and
+//     `with_credentials`;
+//   - a `git commit` or `git push` whose change holds a value a grant handed out (`secret-scan`): the binary asks
+//     overlordd's `POST /api/vault/scan` (with the session's own token) and names `file:line`, never the value; an
+//     overlordd that cannot answer lets the command through, with a warning.
 // The same tools typed as commands in bash (`github …`) are read as those tool calls. Any other session — the user's own,
 // overlordd — registers nothing.
 //
