@@ -1,4 +1,5 @@
-//! The settings page while Vigie is on: Vigie owns the to-do settings, and its rows (`GET /v1/settings`) join
+//! The settings page while Vigie is on: Vigie owns every setting Overlord builds no row for (the routes write those to
+//! `/v1/settings/{id}`), and its rows (`GET /v1/settings`) join
 //! Overlord's, each drawn where Overlord decides: the scout model among the model rows, its prompts in Task prompts
 //! beside Overlord's (Sessions tab), the delivery settings in the Vigie section, and every other row (the scouts'
 //! switches, sources, limits) in the Scouts section, both on the Integrations tab. Vigie off or down, the page shows
@@ -35,31 +36,6 @@ const MODEL_ROWS: [&str; 3] = ["scout.model", "models.default", "replies.model"]
 
 /// The delivery settings: where Vigie sends what it announces. They belong to the Vigie section.
 const DELIVERY_PREFIX: &str = "delivery.";
-
-/// Vigie's settings besides the model rows, the delivery settings and the prompts.
-const SCOUT_ROWS: [&str; 10] = [
-    "scout.fetch-limit",
-    "scout.slack-max-calls",
-    "scout.backfill-days",
-    "scout.sources",
-    "scout.add",
-    "scout.whatsapp",
-    "scout.imessage",
-    "scout.slack",
-    "scout.ntfy-url",
-    "scout.ntfy-topic",
-];
-
-/// Whether Vigie owns the setting `id`: its writes forward to `/v1/settings/{id}`.
-pub fn owned(id: &str) -> bool {
-    MODEL_ROWS.contains(&id)
-        || SCOUT_ROWS.contains(&id)
-        || id.starts_with("scout.source.")
-        || id.starts_with(DELIVERY_PREFIX)
-        || id
-            .strip_prefix("prompt.")
-            .is_some_and(|prompt| PROMPTS.contains(&prompt))
-}
 
 /// The section and tab the page draws a row of Vigie's in.
 fn place(id: &str) -> (Section, Tab) {
@@ -323,36 +299,11 @@ pub fn health_row(rows: &mut [SettingRow], found: &Health, now: f64) {
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod tests {
-    use super::{PROMPTS, in_workspace_row, merge, owned};
+    use super::{PROMPTS, in_workspace_row, merge};
     use crate::config::row::{Applies, Control, Section, Setting, SettingRow, Tab, Toggle};
 
     fn ids(rows: &[SettingRow]) -> Vec<&str> {
         rows.iter().map(|r| r.row.id.as_str()).collect()
-    }
-
-    #[test]
-    fn owns_the_todo_rows_and_leaves_overlord_its_own() {
-        for id in [
-            "scout.model",
-            "models.default",
-            "replies.model",
-            "scout.source.slack",
-            "scout.add",
-            "delivery.ntfy-url",
-            "prompt.reply-draft",
-        ] {
-            assert!(owned(id), "{id}");
-        }
-        assert!(!owned("prompt.voice"), "the Voice is Overlord's own");
-        for id in [
-            "vigie.enabled",
-            "vigie.url",
-            "prompt.worker",
-            "panel.section.todos",
-            "mimic.url",
-        ] {
-            assert!(!owned(id), "{id}");
-        }
     }
 
     fn row(id: &str, section: Section, tab: Tab, note: &str) -> SettingRow {
