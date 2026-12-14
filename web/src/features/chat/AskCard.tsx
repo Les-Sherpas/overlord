@@ -221,7 +221,8 @@ function Open({
 /**
  * One of the main session's asks in her chat: the form she wrote, answerable in place while overlordd keeps it (`pending`, the
  * snapshot's row for its call); once answered, the answers as she got them. Not kept yet, it shows read-only as
- * opening; no longer kept and never answered (her session moved on), as closed.
+ * opening; no longer kept and never answered, as superseded when a later ask replaced it, else as closed (her session
+ * moved on).
  */
 export const AskCard = memo(function AskCard({
   session,
@@ -229,6 +230,7 @@ export const AskCard = memo(function AskCard({
   pending,
   answer,
   followed,
+  superseded,
   project,
   act,
 }: {
@@ -238,6 +240,8 @@ export const AskCard = memo(function AskCard({
   readonly answer: Answer | undefined;
   /** The user wrote to her after it: an ask with no row is closed, not opening. */
   readonly followed: boolean;
+  /** A later ask of hers follows it: overlordd closed it for that one, so with no row it is superseded. */
+  readonly superseded: boolean;
   readonly project: string;
   readonly act: (a: Act) => void;
 }) {
@@ -248,5 +252,11 @@ export const AskCard = memo(function AskCard({
   if (pending !== undefined) {
     return <Open act={act} ask={pending} project={project} />;
   }
-  return <Frozen session={session} html={html} note={followed ? "No longer open" : "Opening…"} />;
+  let note = "Opening…";
+  if (superseded) {
+    note = "Superseded";
+  } else if (followed) {
+    note = "No longer open";
+  }
+  return <Frozen session={session} html={html} note={note} />;
 });

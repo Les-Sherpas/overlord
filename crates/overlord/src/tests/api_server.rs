@@ -1382,10 +1382,10 @@ async fn the_users_answer_to_the_main_sessions_ask_reaches_it_as_a_message_and_a
     );
 }
 
-/// Two asks open at once: The user dismisses the second, a new version of the first. The dismissal settles that one alone,
-/// by the row the web named, and its message names it by its tool call id; the first stays open.
+/// The main session asks twice: the second ask supersedes the first, which leaves the snapshot and refuses an answer
+/// (409) without telling the main session anything; the second is answered as usual, by its own row and tool call id.
 #[tokio::test]
-async fn dismissing_one_of_two_open_asks_settles_that_one_alone() {
+async fn a_newer_ask_supersedes_the_open_one_which_refuses_an_answer() {
     let f = Fixture::new();
     let now = T0 + 1200.0;
     let first = raise_tool_ask(
@@ -1422,6 +1422,53 @@ async fn dismissing_one_of_two_open_asks_settles_that_one_alone() {
             .await
         }
     };
+    let snap = get(&api, &format!("/api/snapshot?{}", project()))
+        .await
+        .json();
+    assert_eq!(
+        snap["asks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["call"].clone())
+            .collect::<Vec<_>>(),
+        [json!("toolu_b")],
+        "only the newest ask is open"
+    );
+    let superseded = ask_of(&f.open_db(), first).unwrap().unwrap();
+    assert_eq!(
+        (
+            superseded.state,
+            superseded.answered_ts,
+            superseded.outcome()
+        ),
+        (AskState::Superseded, Some(T0 + 600.0), "superseded")
+    );
+    let calls = f.rpc.calls().len();
+    let res = send(
+        &api,
+        Method::POST,
+        &format!("/api/asks/{first}/answer"),
+        &browser,
+        Some(&json!({ "data": { "go": "now" }, "lines": "- Go: now" }).to_string()),
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::CONFLICT, "{}", res.text);
+    assert!(res.text.contains("is superseded"), "{}", res.text);
+    assert_eq!(
+        dismiss(first).await.status,
+        StatusCode::CONFLICT,
+        "nor can it be dismissed"
+    );
+    assert_eq!(
+        f.rpc.calls().len(),
+        calls,
+        "the main session hears nothing of it"
+    );
+    assert_eq!(
+        ask_of(&f.open_db(), first).unwrap().unwrap().state,
+        AskState::Superseded
+    );
     let res = dismiss(second).await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.text);
     assert_eq!(
@@ -1441,21 +1488,6 @@ async fn dismissing_one_of_two_open_asks_settles_that_one_alone() {
             dismissed.answered_by.as_deref()
         ),
         ("toolu_b", AskState::Cancelled, Some("the user"))
-    );
-    assert_eq!(
-        ask_of(&f.open_db(), first).unwrap().unwrap().state,
-        AskState::Pending
-    );
-    let res = dismiss(first).await;
-    assert_eq!(res.status, StatusCode::OK, "{}", res.text);
-    assert_eq!(
-        f.rpc.calls().last().cloned(),
-        Some(json!([
-            "steer",
-            "Lead",
-            "[ask toolu_a] the user dismissed your ask without answering it. Don't ask it again unless something changed.",
-            []
-        ]))
     );
 }
 

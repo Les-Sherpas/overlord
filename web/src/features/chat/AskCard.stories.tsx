@@ -36,6 +36,7 @@ const meta = {
     session: "Lead",
     answer: undefined,
     followed: false,
+    superseded: false,
     html: YES_NO,
     pending: pending(YES_NO),
     project: "/test/x",
@@ -121,6 +122,9 @@ export const Dismissed: Story = { args: { answer: { kind: "dismissed" }, pending
 
 /** Her session moved on before the user answered: the form stays, read-only. */
 export const Closed: Story = { args: { followed: true, pending: undefined } };
+
+/** She asked again before the user answered: the newer ask replaced this one, which stays read-only. */
+export const Superseded: Story = { args: { superseded: true, pending: undefined } };
 
 /** Just asked: overlordd keeps it in a moment. */
 export const Opening: Story = { args: { pending: undefined } };
