@@ -699,7 +699,8 @@ async fn serve(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    use std::thread::ThreadId;
 
     use overlord_core::Env;
     use overlord_core::clock::SystemClock;
@@ -712,7 +713,7 @@ mod tests {
 
     /// The API's own db handle is overlordd's like any other: one that cannot open ends the daemon with that error,
     /// where a daemon that ran on without an API would look healthy to its supervisor.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn an_api_db_that_cannot_open_ends_the_daemon_instead_of_running_on_without_an_api() {
         let world = World::new();
         let env = world
@@ -720,26 +721,31 @@ mod tests {
             .clone()
             .with("OVERLORD_API_HOST", "127.0.0.1")
             .with("OVERLORD_API_PORT", "0");
-        let broken = Arc::new(AtomicBool::new(false));
+        // Armed with the thread the start runs on: the boot's detached threads (the build-cache sweep) open their own
+        // handles meanwhile and must not consume the failure meant for the API's.
+        let broken_on: Arc<Mutex<Option<ThreadId>>> = Arc::new(Mutex::new(None));
         let real = state_db(&env);
         let open: OpenDb = {
-            let broken = Arc::clone(&broken);
+            let broken_on = Arc::clone(&broken_on);
             Arc::new(move || {
-                if broken.swap(false, Ordering::SeqCst) {
+                let mut armed = broken_on.lock().unwrap();
+                if *armed == Some(std::thread::current().id()) {
+                    *armed = None;
                     Err(Error::internal("database is locked"))
                 } else {
+                    drop(armed);
                     real()
                 }
             })
         };
-        // The start's schedules run just before the API's handle opens: the next open fails.
+        // The start's schedules run just before the API's handle opens, on the same thread: its next open fails.
         let mut startup = Startup::new();
-        let flag = Arc::clone(&broken);
+        let arm = Arc::clone(&broken_on);
         startup.set(
             ScheduleSlot::Backup,
             "test",
             Box::new(move |_, _, _| {
-                flag.store(true, Ordering::SeqCst);
+                *arm.lock().unwrap() = Some(std::thread::current().id());
                 Box::pin(async { Ok(Value::Null) })
             }),
         );
