@@ -69,11 +69,13 @@ impl Supervisor {
     /// Resume the hibernated `session` (its entry marked [`Nap::Waking`]) the way the boot does, then mark it awake;
     /// a resume that started no child leaves it hibernated, for the next use to try again.
     async fn wake(&self, session: &str, what: &str) -> Result<(), Error> {
-        let started = if self.drop_unrecorded(session, "not woken") {
-            Ok(())
-        } else {
-            self.spawn_child(session, Mode::Resume).await
-        };
+        // A session whose row is gone is forgotten, not woken: `drop_unrecorded` logged it, and the request then finds
+        // no session, as it would have without the hibernation.
+        if self.drop_unrecorded(session, "not woken") {
+            self.changed();
+            return Ok(());
+        }
+        let started = self.spawn_child(session, Mode::Resume).await;
         {
             let mut state = self.lock();
             let now = self.0.opts.clock.now();
@@ -120,8 +122,15 @@ impl Supervisor {
         }
         let sup = self.clone();
         spawn(async move {
-            sup.hibernate_idle().await;
-            sup.lock().sweeping = false;
+            // Cleared on every way out of the task, a panic included, or no sweep would ever run again.
+            struct Sweeping(Supervisor);
+            impl Drop for Sweeping {
+                fn drop(&mut self) {
+                    self.0.lock().sweeping = false;
+                }
+            }
+            let guard = Sweeping(sup);
+            guard.0.hibernate_idle().await;
         });
     }
 
@@ -211,27 +220,28 @@ impl Supervisor {
             entry.nap = Nap::Stopping;
             child_id
         };
-        let Some(mut exited) = self.exit_of(session, entry_id, child_id) else {
-            return false;
-        };
-        self.signal_child(session, child_id, rustix::process::Signal::TERM);
-        if !self.wait_exit(&mut exited, STOP_TIMEOUT).await {
-            self.signal_child(session, child_id, rustix::process::Signal::KILL);
-            if !self.wait_exit(&mut exited, KILL_TIMEOUT).await {
-                self.log(&format!(
-                    "rpc: {session} not hibernated: it did not exit within {}s after SIGTERM",
-                    STOP_TIMEOUT.as_secs()
-                ));
-                if let Some(entry) = self
-                    .lock()
-                    .entries
-                    .get_mut(session)
-                    .filter(|e| e.id == entry_id && e.nap == Nap::Stopping)
-                {
-                    entry.nap = Nap::Awake;
+        // No child to stop: it exited on its own since the lock was released, and its exit kept the entry
+        // ([`Nap::Stopping`]); the hibernation goes on to the trim, or the entry would stay `Stopping` for good.
+        if let Some(mut exited) = self.exit_of(session, entry_id, child_id) {
+            self.signal_child(session, child_id, rustix::process::Signal::TERM);
+            if !self.wait_exit(&mut exited, STOP_TIMEOUT).await {
+                self.signal_child(session, child_id, rustix::process::Signal::KILL);
+                if !self.wait_exit(&mut exited, KILL_TIMEOUT).await {
+                    self.log(&format!(
+                        "rpc: {session} not hibernated: it did not exit within {}s after SIGTERM",
+                        STOP_TIMEOUT.as_secs()
+                    ));
+                    if let Some(entry) = self
+                        .lock()
+                        .entries
+                        .get_mut(session)
+                        .filter(|e| e.id == entry_id && e.nap == Nap::Stopping)
+                    {
+                        entry.nap = Nap::Awake;
+                    }
+                    self.changed();
+                    return false;
                 }
-                self.changed();
-                return false;
             }
         }
         // The exit kept the entry ([`Nap::Stopping`]): the trim runs before any wake may start a child on it again.
