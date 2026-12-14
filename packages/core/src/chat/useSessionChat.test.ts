@@ -9,6 +9,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it } from "vitest";
+import { createTranscriptDepths } from "./transcriptDepth";
 import { useSessionChat } from "./useSessionChat";
 
 const running: SessionStatus = {
@@ -70,9 +71,11 @@ function renderChat(session = "Ann") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { readonly children: ReactNode }) =>
     createElement(QueryClientProvider, { client }, children);
-  return renderHook(() => useSessionChat(session, "/test/workspace", { predictions: false }), {
-    wrapper,
-  });
+  const depths = createTranscriptDepths({ read: () => null, write: () => false });
+  return renderHook(
+    () => useSessionChat(session, "/test/workspace", { depths, predictions: false }),
+    { wrapper },
+  );
 }
 
 beforeEach(() => {

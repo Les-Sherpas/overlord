@@ -13,6 +13,7 @@ import { type Citation, type PendingCitation, withCited } from "./cite";
 import { liveEntries } from "./fold";
 import { notReady } from "./notReady";
 import { echoes } from "./outbox";
+import type { TranscriptDepths } from "./transcriptDepth";
 import { useComposerPrediction } from "./useComposerPrediction";
 import { useSessionEvents } from "./useSessionEvents";
 
@@ -22,12 +23,13 @@ const NO_ASKS: readonly AskJson[] = [];
  * Everything a chat with `session` shows and does, but its markup: the conversation (`useSessionEvents`), the session's
  * status and its snapshot, what the next message cites, and the writes (prompt, resend, abort, compact, new conversation, queued
  * deliver and remove) with the outbox that draws a sent message before the agent echoes it. `predictions` is the user's
- * choice to see omp's proposed next message (Settings → Reading): off, omp is never asked for one.
+ * choice to see omp's proposed next message (Settings → Reading): off, omp is never asked for one. `depths` keeps how far
+ * back the user loaded each conversation; a new conversation forgets it.
  */
 export function useSessionChat(
   session: string,
   project: string,
-  { predictions }: { readonly predictions: boolean },
+  { depths, predictions }: { readonly depths: TranscriptDepths; readonly predictions: boolean },
 ) {
   const writes = useChatWrites(session, project);
   // What the next message cites; another session's chat starts with none.
@@ -51,7 +53,12 @@ export function useSessionChat(
   );
   const status = useQuery(sessionStatusQuery(session, project));
   const stopped = status.data === null || status.data?.running === false;
-  const chat = useSessionEvents(session, project, status.data === undefined ? undefined : !stopped);
+  const chat = useSessionEvents(
+    session,
+    project,
+    depths,
+    status.data === undefined ? undefined : !stopped,
+  );
   const prediction = useComposerPrediction(session, project, {
     connected: chat.connected,
     enabled: predictions,
@@ -60,7 +67,11 @@ export function useSessionChat(
   // The snapshot every page reads under the same key: the workspace's words, and the session's state.
   const panel = useQuery(snapshotQuery(project));
   const { begin, dismiss, resend: markSending, sent, settle } = chat;
-  const { prompt: post } = writes;
+  const { prompt: post, startNew: postNew } = writes;
+  const startNew = useCallback(() => {
+    depths.forget(project, session);
+    return postNew();
+  }, [depths, project, session, postNew]);
   // The answer lands on the message the page drew, which shows a refusal with its retry: this never rejects.
   const postSent = useCallback(
     (cid: string, body: PromptBody) =>
@@ -156,7 +167,7 @@ export function useSessionChat(
     resend,
     setCited,
     state,
-    startNew: writes.startNew,
+    startNew,
     /** The session has no running process (known once its status is read). */
     stopped,
     words,
