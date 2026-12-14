@@ -773,7 +773,13 @@ fn a_called_slot_s_areas_do_not_keep_apart_a_slot_whose_files_differ_but_shared_
         &["crates/overlord/src/merge/slots.rs"],
         &["--areas", "crates/overlord/src/merge/slots.rs"],
     );
-    let apart = s.callable("fix-one", 12, HEAD3, &["docs/c.md"], &["--areas", "docs"]);
+    let shares = s.callable(
+        "fix-one",
+        12,
+        HEAD3,
+        &["openapi.json"],
+        &["--areas", "docs"],
+    );
     assert_eq!(s.call(first).code, 0);
     let beside = s.call(near);
     assert_eq!(beside.code, 0, "{}{}", beside.out, beside.err);
