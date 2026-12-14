@@ -619,6 +619,53 @@ fn discard_worktree_held(exec: &dyn Exec, w: &Worktree) {
     untrack_remote_branch(exec, &w.repo, &w.branch);
 }
 
+/// What [`remove_clean_worktree`] did with a closed ticket's worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeRemoval {
+    /// Clean, so removed (`git worktree remove`); its branch and commits stay.
+    Removed,
+    /// Kept: it holds uncommitted or untracked changes, the first few of `git status --porcelain` here.
+    Dirty(String),
+    /// Kept: not a linked worktree `repo` lists (the repository's own checkout, another repository's, already gone).
+    NotLinked,
+    /// Kept: git could not say or could not remove it, why here.
+    Failed(String),
+}
+
+/// How many `git status` lines [`WorktreeRemoval::Dirty`] names.
+const DIRTY_LINES: usize = 3;
+
+/// Remove `path`, a linked worktree of `repo`, when it is clean: nothing uncommitted and nothing untracked (ignored
+/// files, the build output among them, do not count). Never forced: git itself refuses a dirty one too. The branch is
+/// kept, so its commits stay reachable. Under the repository's lock, as every other worktree change.
+pub fn remove_clean_worktree(exec: &dyn Exec, repo: &str, path: &str) -> WorktreeRemoval {
+    let lock = repo_lock(repo);
+    let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(listed) = worktrees_of(exec, repo) else {
+        return WorktreeRemoval::Failed(format!("git lists no worktree of {repo}"));
+    };
+    if same_path(path, repo) || !listed.iter().any(|w| same_path(w, path)) {
+        return WorktreeRemoval::NotLinked;
+    }
+    let status = git(
+        exec,
+        path,
+        &["status", "--porcelain", "--untracked-files=all"],
+    );
+    if status.code != 0 {
+        return WorktreeRemoval::Failed(format!("git status: {}", tail(&status.err)));
+    }
+    if !status.out.is_empty() {
+        let lines: Vec<&str> = status.out.lines().take(DIRTY_LINES).collect();
+        return WorktreeRemoval::Dirty(lines.join(", "));
+    }
+    let removed = git(exec, repo, &["worktree", "remove", path]);
+    if removed.code != 0 {
+        return WorktreeRemoval::Failed(format!("git worktree remove: {}", tail(&removed.err)));
+    }
+    WorktreeRemoval::Removed
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -1039,6 +1086,33 @@ mod tests {
             err.message()
         );
         assert!(no_branch(&f, "feat/nope"));
+    }
+
+    #[test]
+    fn only_a_clean_linked_worktree_is_removed_never_the_repository_itself() {
+        let f = fx();
+        let wt = subject_worktree(&f.exec, &f.env, &f.repo, "tidy", false).unwrap();
+        std::fs::write(Path::new(&wt.path).join("draft.txt"), "x\n").unwrap();
+        assert_eq!(
+            remove_clean_worktree(&f.exec, &f.repo, &wt.path),
+            WorktreeRemoval::Dirty("?? draft.txt".to_owned())
+        );
+        assert!(Path::new(&wt.path).is_dir());
+        assert_eq!(
+            remove_clean_worktree(&f.exec, &f.repo, &f.repo),
+            WorktreeRemoval::NotLinked
+        );
+        std::fs::remove_file(Path::new(&wt.path).join("draft.txt")).unwrap();
+        assert_eq!(
+            remove_clean_worktree(&f.exec, &f.repo, &wt.path),
+            WorktreeRemoval::Removed
+        );
+        assert!(!Path::new(&wt.path).exists());
+        assert!(!no_branch(&f, "feat/tidy"));
+        assert_eq!(
+            remove_clean_worktree(&f.exec, &f.repo, &wt.path),
+            WorktreeRemoval::NotLinked
+        );
     }
 
     #[test]

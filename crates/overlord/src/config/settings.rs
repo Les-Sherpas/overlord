@@ -252,6 +252,7 @@ pub fn settings(db: &Db, env: &Env, key: &str) -> Result<Vec<Setting>, Error> {
     // and the MCP logins pass's two clocks. They close the Sessions group and open the MCP logins one, in section
     // order before the schedules.
     rows.push(daemon(env, key, crate::config::daemon::COMPACT_TIMEOUT)?);
+    rows.push(daemon(env, key, crate::config::daemon::HIBERNATE_AFTER)?);
     rows.push(daemon(env, key, crate::config::daemon::MCP_CHECK_EVERY)?);
     rows.push(daemon(env, key, crate::config::daemon::MCP_RELOAD_LIMIT)?);
     rows.extend(slot_rows(Slot::Schedules, db, env, key, &v)?);

@@ -100,13 +100,10 @@ fn ensure_root(root: &Path) -> io::Result<()> {
 /// a private directory of overlordd's user (a link, a file, a wrong mode or owner) is never used.
 pub fn session_tmpdir(root: &Path, session: &str) -> io::Result<PathBuf> {
     ensure_root(root)?;
-    let prefix = encoded(session);
-    for entry in fs::read_dir(root)? {
-        let entry = entry?;
-        if owner_of(&entry.file_name()) == Some(prefix.as_str()) && private_dir(&entry.path())? {
-            return Ok(entry.path());
-        }
+    if let Some(dir) = existing(root, session)? {
+        return Ok(dir);
     }
+    let prefix = encoded(session);
     let dir = tempfile::Builder::new()
         .prefix(&format!("{prefix}."))
         .rand_bytes(RANDOM_LEN)
@@ -118,6 +115,21 @@ pub fn session_tmpdir(root: &Path, session: &str) -> io::Result<PathBuf> {
         fs::set_permissions(&dir, Permissions::from_mode(MODE))?;
     }
     Ok(dir)
+}
+
+/// The session's directory under `root` when it has one, made by nothing: the one [`session_tmpdir`] would use.
+pub fn existing(root: &Path, session: &str) -> io::Result<Option<PathBuf>> {
+    if !root_present(root)? {
+        return Ok(None);
+    }
+    let prefix = encoded(session);
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if owner_of(&entry.file_name()) == Some(prefix.as_str()) && private_dir(&entry.path())? {
+            return Ok(Some(entry.path()));
+        }
+    }
+    Ok(None)
 }
 
 /// Move every entry of the root the session owns into a fresh `.removing.*` directory of the root, out of the
