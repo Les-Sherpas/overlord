@@ -2,9 +2,11 @@
 # opens the next one; it outputs the tag to ship (the one it cut, or a workflow_dispatch's), and the downstream jobs
 # run in this same run, ordered by `needs`: macos builds the runtime tarball and Overlord.app while deb builds the
 # Debian package, each handing its files over as a run artifact and attaching nothing. Only when both builds passed
-# does publish attach them to the release, then apt publishes the deb to apt.sherpas.com and tap ships the Homebrew
-# cask: a failed build releases nothing anywhere. A workflow_dispatch names a `tag` to (re)build and an optional
-# `dry_run`, and checks the tag out itself, so no tag-push webhook relays anything.
+# does publish attach them to the release, then tap ships the Homebrew cask: a failed build releases nothing anywhere.
+# The apt repository is not published here: .woodpecker/linux-apt.yaml, on the tag, waits for the deb publish attaches
+# and publishes it to apt.sherpas.com through the credential broker, whose signing oracle holds the apt key (no apt or
+# AWS key is a GitHub secret). A workflow_dispatch names a `tag` to (re)build and an optional `dry_run`, and checks the
+# tag out itself; it does not reach apt (run that pipeline manually with TAG).
 #
 # Only the mint steps hold the `gh_app_id` and `gh_app_pem` repository secrets (the GitHub App
 # les-sherpas-woodpecker-ci, AGENTS.md "CI"): a release-please token set writing this repository (so the pull request
@@ -289,8 +291,9 @@ jobs:
 
   publish:
     name: publish
-    # Nothing is attached unless every build passed: a failed or skipped macos or deb skips publish, and with it apt
-    # and tap. No step here runs repository or third-party build code: it attaches the builds' files as they are.
+    # Nothing is attached unless every build passed: a failed or skipped macos or deb skips publish, and with it tap
+    # (and leaves the apt pipeline waiting for a deb that never comes). No step here runs repository or third-party
+    # build code: it attaches the builds' files as they are.
     needs: [please, macos, deb]
     runs-on: ubuntu-24.04
     env:
@@ -364,51 +367,6 @@ jobs:
           cd "$t"
           env -i HOME="$t" PATH=/usr/bin:/bin "$t/bun-linux-x64/bun" gh-release-asset.ts --repo "$CI_REPO" --tag "$tag" \
             --file "$deb" --token-file "$CI_WORKSPACE/.ci-tokens/deb-write"
-
-  apt:
-    name: apt
-    needs: [please, publish]
-    runs-on: ubuntu-24.04
-    env:
-      CI_PIPELINE_EVENT: tag
-      CI_COMMIT_TAG: ${{ needs.please.outputs.tag }}
-      CI_REPO: ${{ github.repository }}
-      CI_WORKSPACE: ${{ github.workspace }}
-      DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
-      APT_BUCKET: sherpas-apt
-      APT_SIGNING_KEY: ${{ secrets.apt_signing_key }}
-      APT_AWS_ACCESS_KEY_ID: ${{ secrets.apt_aws_access_key_id }}
-      APT_AWS_SECRET_ACCESS_KEY: ${{ secrets.apt_aws_secret_access_key }}
-      APT_DISTRIBUTION_ID: ${{ secrets.apt_cloudfront_distribution_id }}
-    steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-        with:
-          ref: ${{ env.CI_COMMIT_TAG }}
-      # A token reading this repository: the script downloads the release's deb with it.
-      - name: mint the read token
-        env:
-          GH_APP_ID: ${{ secrets.gh_app_id }}
-          GH_APP_PEM: ${{ secrets.gh_app_pem }}
-        run: |
-          set -eu
-          t=$(mktemp -d)
-          curl -fsSLo "$t/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
-          echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  $t/bun.zip" | sha256sum -c -
-          unzip -q "$t/bun.zip" -d "$t"
-          cp scripts/gh-app-token.ts "$t/"
-          echo "f3e20c8485d7d380d9c570afba00bb84db2786a65926f633a94fe197d76d88e6  $t/gh-app-token.ts" | sha256sum -c -
-          cd "$t"
-          env -i HOME="$t" PATH=/usr/bin:/bin GH_APP_ID="$GH_APP_ID" GH_APP_PEM="$GH_APP_PEM" CI_PIPELINE_EVENT="$CI_PIPELINE_EVENT" \
-            "$t/bun-linux-x64/bun" gh-app-token.ts --repo "$CI_REPO" --permission contents=read \
-            --out "$CI_WORKSPACE/.ci-tokens/release-read"
-      # A secret left unset fails the job before anything is uploaded (scripts/ci/linux-apt.sh refuses an empty one).
-      - name: publish to apt.sherpas.com
-        run: |
-          sudo apt-get update -qq
-          # AWS CLI v2 ships on the runner image (ubuntu-24.04 has no awscli package to install).
-          sudo apt-get install -y -qq --no-install-recommends apt-utils curl git gnupg gzip openssl >/dev/null
-          aws --version
-          bash scripts/ci/linux-apt.sh
 
   tap:
     name: tap
