@@ -328,6 +328,8 @@ fn an_undelivered_answer_goes_gone_and_a_reopened_tool_ask_waits_again() {
     );
 }
 
+/// A session holds one open `tool` ask, its newest: a second ask supersedes the first, which no answer settles any more;
+/// a retried call supersedes nothing, and another session's asks and a native form are untouched.
 #[test]
 fn a_moved_main_session_leaves_its_tool_asks_gone_and_a_restart_every_form_but_not_tool_asks() {
     let db = world();

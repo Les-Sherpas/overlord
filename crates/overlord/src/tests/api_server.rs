@@ -1382,10 +1382,10 @@ async fn the_users_answer_to_the_main_sessions_ask_reaches_it_as_a_message_and_a
     );
 }
 
-/// Two asks open at once: The user dismisses the second, a new version of the first. The dismissal settles that one alone,
-/// by the row the web named, and its message names it by its tool call id; the first stays open.
+/// The main session asks twice: the second ask supersedes the first, which leaves the snapshot and refuses an answer
+/// (409) without telling the main session anything; the second is answered as usual, by its own row and tool call id.
 #[tokio::test]
-async fn dismissing_one_of_two_open_asks_settles_that_one_alone() {
+async fn a_newer_ask_supersedes_the_open_one_which_refuses_an_answer() {
     let f = Fixture::new();
     let now = T0 + 1200.0;
     let first = raise_tool_ask(
@@ -1441,21 +1441,6 @@ async fn dismissing_one_of_two_open_asks_settles_that_one_alone() {
             dismissed.answered_by.as_deref()
         ),
         ("toolu_b", AskState::Cancelled, Some("the user"))
-    );
-    assert_eq!(
-        ask_of(&f.open_db(), first).unwrap().unwrap().state,
-        AskState::Pending
-    );
-    let res = dismiss(first).await;
-    assert_eq!(res.status, StatusCode::OK, "{}", res.text);
-    assert_eq!(
-        f.rpc.calls().last().cloned(),
-        Some(json!([
-            "steer",
-            "Lead",
-            "[ask toolu_a] the user dismissed your ask without answering it. Don't ask it again unless something changed.",
-            []
-        ]))
     );
 }
 

@@ -1267,6 +1267,23 @@ END;",
     // that head was first read (`task_links.checks_head`, `checks_head_ts`), so a head read with no check at all is told
     // apart from a head never read: its review is held until its checks are green.
     &|c: &Connection| c.execute_batch(DELTA_REVIEW_AND_GREEN_GATE),
+    // 105: a session holds at most one open `tool` ask: a newer one closes the older as `superseded`
+    // (`overlord::store::asks::raise_tool_ask`), so `asks.state` admits it. Every open `tool` ask a newer `tool` ask
+    // of its session follows is superseded now, as it would have been when that newer one was raised.
+    &|c: &Connection| {
+        edit_table_sql(
+            c,
+            "asks",
+            "CHECK (state IN ('pending','answered','cancelled','gone'))",
+            "CHECK (state IN ('pending','answered','cancelled','gone','superseded'))",
+            105,
+        )?;
+        c.execute_batch(&format!(
+            "UPDATE asks SET state = 'superseded', answered_ts = {NOW_SQL}
+              WHERE kind = 'tool' AND state = 'pending'
+                AND EXISTS (SELECT 1 FROM asks n WHERE n.session = asks.session AND n.kind = 'tool' AND n.id > asks.id);"
+        ))
+    },
 ];
 
 /// Step 103's column.

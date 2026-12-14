@@ -4772,3 +4772,49 @@ fn step_102_rebuilds_every_table_on_an_empty_db_too_and_a_second_run_changes_not
         ]
     );
 }
+
+/// Step 105: `asks.state` admits `superseded`, and every open `tool` ask a newer `tool` ask of its session follows is
+/// superseded, whatever that newer one's state; the newest open one, another session's, and a native form stay open.
+#[test]
+fn step_105_admits_superseded_and_supersedes_the_open_tool_asks_a_newer_one_follows() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..104]).unwrap();
+    c.execute_batch(
+        "INSERT INTO asks (id, session, pid, request, html, created_ts, state, kind) VALUES
+           (1, 'Lead', 0, 'a', '', 1, 'pending', 'tool'),
+           (2, 'Lead', 0, 'b', '', 2, 'pending', 'tool'),
+           (3, 'Lead', 7, 'n', '', 3, 'pending', 'form'),
+           (4, 'Lead', 0, 'c', '', 4, 'pending', 'tool'),
+           (5, 'Q', 0, 'd', '', 5, 'pending', 'tool'),
+           (6, 'Q', 0, 'e', '', 6, 'answered', 'tool'),
+           (7, 'R', 0, 'f', '', 7, 'pending', 'tool');",
+    )
+    .unwrap();
+    assert!(
+        c.execute("UPDATE asks SET state = 'superseded' WHERE id = 7", [])
+            .is_err(),
+        "the state is the step's"
+    );
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT id || ' ' || state || ' ' || (answered_ts IS NOT NULL) FROM asks ORDER BY id"
+        ),
+        [
+            "1 superseded 1",
+            "2 superseded 1",
+            "3 pending 0",
+            "4 pending 0",
+            "5 superseded 1",
+            "6 answered 0",
+            "7 pending 0"
+        ]
+    );
+    c.execute("UPDATE asks SET state = 'superseded' WHERE id = 7", [])
+        .unwrap();
+    assert!(
+        c.execute("UPDATE asks SET state = 'stale' WHERE id = 7", [])
+            .is_err()
+    );
+}

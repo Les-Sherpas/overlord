@@ -39,6 +39,11 @@ type AskOutcomes = {
   readonly answers: ReadonlyMap<string, Answer>;
   /** The asks some later message of the user's follows: one still unanswered with no row waiting is closed, not opening. */
   readonly followed: ReadonlySet<string>;
+  /**
+   * The asks a later ask follows: overlordd keeps one open ask per session, its newest, so one of these still unanswered
+   * with no row waiting was superseded by it.
+   */
+  readonly superseded: ReadonlySet<string>;
   /** Every ask drawn, by call id: an answer to one of them is its card's to show. */
   readonly asked: ReadonlySet<string>;
 };
@@ -47,10 +52,16 @@ type AskOutcomes = {
 export function outcomesOf(entries: readonly TranscriptEntry[]): AskOutcomes {
   const answers = new Map<string, Answer>();
   const followed = new Set<string>();
+  const superseded = new Set<string>();
   const open: string[] = [];
   const asked = new Set<string>();
+  let newest: string | null = null;
   for (const entry of entries) {
     if (entry.role === "ask" && entry.call !== undefined && entry.call !== null) {
+      if (newest !== null && newest !== entry.call.id) {
+        superseded.add(newest);
+      }
+      newest = entry.call.id;
       open.push(entry.call.id);
       asked.add(entry.call.id);
     } else if (entry.role === "user") {
@@ -64,7 +75,7 @@ export function outcomesOf(entries: readonly TranscriptEntry[]): AskOutcomes {
       }
     }
   }
-  return { answers, asked, followed };
+  return { answers, asked, followed, superseded };
 }
 
 /**
