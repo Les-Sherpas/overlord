@@ -364,7 +364,7 @@ pub const CALLABLE_NUDGE_SECONDS: i64 = 600;
 /// Same slot idle this long: the main session gets a Keep in mind pin.
 pub const CALLABLE_PIN_SETTING: &str = "merge.callable-pin-seconds";
 pub const CALLABLE_PIN_SECONDS: i64 = 900;
-/// A pushed main commit with no Woodpecker status after this long counts as having no pipeline.
+/// A pushed main commit with no check after this long counts as having no pipeline.
 pub const CI_STALE_AFTER_SETTING: &str = "ci-main.stale-after-seconds";
 pub const CI_STALE_AFTER_SECONDS: i64 = 900;
 /// A Keep in mind note with no end condition lives this long.
@@ -1594,7 +1594,7 @@ pub const STORED: &[StoredSpec] = &[
             "Stale main CI: seconds before a commit with no status counts as no pipeline".to_owned()
         },
         note: |_| {
-            "A pushed main commit with no Woodpecker status after this long counts as having no pipeline. 8 min = 6 (the measured pipeline: rust 259 s, web 135 s) + 2 slack".to_owned()
+            "A pushed main commit with no check after this long counts as having no pipeline. GitHub Actions lists a queued check within seconds of the push; the margin covers a slow runner queue".to_owned()
         },
         ..plain(
             CI_STALE_AFTER_SETTING,
