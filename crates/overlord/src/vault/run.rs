@@ -397,7 +397,7 @@ mod tests {
         let out = tmp.path().join("copied");
         let binary = Run {
             command: format!(
-                r#"cp "$P12" "{0}.file"; cat > "{0}.stdin"; cat "$P12"; base64 -w0 "$P12""#,
+                r#"cp "$P12" "{0}.file"; cat > "{0}.stdin"; cat "$P12"; base64 < "$P12" | tr -d '\n'"#,
                 out.display()
             ),
             env: Vec::new(),
