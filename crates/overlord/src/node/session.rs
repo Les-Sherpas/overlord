@@ -25,6 +25,8 @@
 //!   and its `exec_result` goes back on the uplink.
 //! - `vault`: a vault grant's call, answered by the node's vault ([`NodeVault::handle`]) in a task of its own; a node
 //!   given no vault ([`NodeSessions::set_vault`]) refuses it `unavailable`.
+//! - `peers`, `irc` and `irc_result`: the mesh bridge's ([`NodeMeshRelay`]): the sessions elsewhere this node's mesh
+//!   shows, and the messages between them and this node's sessions.
 //! - `tail`: the central's copy of a session's session file, fed as `transcript` events ([`NodeTails`]) on each of
 //!   the session's agent events, on each poll and before its last status. A spawn's `restore` relative to the sessions
 //!   root (how the central names a file it holds a copy of) is read under it.
@@ -50,6 +52,7 @@ use overlord_node_proto::{
 use super::approval::{NodeApprovals, PasswordPrompt};
 use super::follow::Follow;
 use super::lease::EpochFloor;
+use super::mesh_relay::NodeMeshRelay;
 use super::node_exec::NodeExecs;
 use super::node_vault::NodeVault;
 use super::replica;
@@ -148,6 +151,8 @@ pub struct NodeSessions {
     vault: OnceLock<Arc<NodeVault>>,
     /// How the node moves to the central's release, once given ([`NodeSessions::set_follow`]).
     follow: OnceLock<Arc<Follow>>,
+    /// The node's end of the mesh bridge, once given ([`NodeSessions::set_mesh_relay`]).
+    mesh_relay: OnceLock<Arc<NodeMeshRelay>>,
 }
 
 impl NodeSessions {
@@ -195,7 +200,14 @@ impl NodeSessions {
             execs: Arc::new(NodeExecs::new(env.clone())),
             vault: OnceLock::new(),
             follow: OnceLock::new(),
+            mesh_relay: OnceLock::new(),
         })
+    }
+
+    /// Give the node its end of the mesh bridge: the `peers`, `irc` and `irc_result` frames go to it from now on. Set
+    /// once; a second is ignored.
+    pub fn set_mesh_relay(&self, relay: Arc<NodeMeshRelay>) {
+        let _ = self.mesh_relay.set(relay);
     }
 
     /// Give the node its vault: the `vault` frames go to it from now on. Set once; a second is ignored.
@@ -343,6 +355,15 @@ impl NodeSessions {
             Body::Deny(deny) => {
                 self.approvals.deny(&deny).await;
                 Ok(())
+            }
+            body @ (Body::Peers(_) | Body::Irc(_) | Body::IrcResult(_)) => {
+                match self.mesh_relay.get() {
+                    Some(relay) => {
+                        relay.take(body);
+                        Ok(())
+                    }
+                    None => Err(Error::refused("this node bridges no mesh")),
+                }
             }
             _ => Err(Error::refused(format!(
                 "a node does not run {t} frames yet"

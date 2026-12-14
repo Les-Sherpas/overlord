@@ -630,7 +630,10 @@ fn take(shared: &Shared, text: &str, taken_in: &mut u64, inbound: &UnboundedSend
         | Body::Deny(_)
         | Body::Session(_)
         | Body::Upgrade(_)
-        | Body::Tail(_) => {
+        | Body::Tail(_)
+        | Body::Peers(_)
+        | Body::Irc(_)
+        | Body::IrcResult(_) => {
             let seq = frame.seq;
             if inbound.send(frame).is_ok() {
                 shared.push_control(Body::Ack(AckBody { through: seq }));

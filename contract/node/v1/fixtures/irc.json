@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E41",
+  "seq": 41,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "irc",
+  "body": {
+    "request": "5f2a9c1e7b3d4a60-7",
+    "from": "QuietWolf",
+    "from_agent": "Main",
+    "to": "RubyGorge",
+    "to_agent": "Main",
+    "body": "QUESTION: 3 or 5 retries? I recommend 3."
+  }
+}

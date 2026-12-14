@@ -167,6 +167,7 @@ impl Probe for NodeProbe {
                 session_move: 2,
                 transcript_tail: 1,
                 self_upgrade: 1,
+                mesh_bridge: 0,
             },
             host: HostFacts {
                 os: "macos".to_owned(),
@@ -190,6 +191,7 @@ impl Probe for NodeProbe {
             capabilities: Vec::new(),
             grants: Vec::new(),
             upgrade: self.follow.upgrade(),
+            peers: Vec::new(),
         }
     }
 }

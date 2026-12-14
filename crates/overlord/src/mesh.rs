@@ -92,13 +92,31 @@ impl Drop for Conn {
 
 /// The sends waiting on their receipt, by id.
 type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>;
-/// Each peer's running subagents, by pid, as the daemon's `roster` and `peer` frames last said.
-type Roster = Arc<Mutex<HashMap<u32, usize>>>;
+/// Each peer as the daemon's `roster` and `peer` frames last said, by pid.
+type Roster = Arc<Mutex<HashMap<u32, MeshPeerFacts>>>;
 
-/// A peer's pid and how many of its published `agents` (its subagents) are `running`; omp's other states (`idle`,
-/// `parked`, `aborted`) hold no turn. `None` for a peer with no pid.
-fn peer_subagents(peer: &Value) -> Option<(u32, usize)> {
+/// What a peer on the mesh publishes of itself, as overlordd reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MeshPeerFacts {
+    /// Its title: an Overlord session's omp is titled with the session's name (`overlord-peers`).
+    pub title: Option<String>,
+    pub cwd: String,
+    /// The state its omp publishes (`idle`, `running`, …).
+    pub status: String,
+    /// How many of its published `agents` (its subagents) are `running`; omp's other states (`idle`, `parked`,
+    /// `aborted`) hold no turn.
+    pub running: usize,
+}
+
+/// A peer's pid and its facts. `None` for a peer with no pid.
+fn peer_facts(peer: &Value) -> Option<(u32, MeshPeerFacts)> {
     let pid = u32::try_from(peer.get("pid")?.as_u64()?).ok()?;
+    let text = |name: &str| {
+        peer.get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
     let running = peer
         .get("agents")
         .and_then(Value::as_array)
@@ -108,24 +126,37 @@ fn peer_subagents(peer: &Value) -> Option<(u32, usize)> {
                 .filter(|a| a.get("status").and_then(Value::as_str) == Some("running"))
                 .count()
         });
-    Some((pid, running))
+    let title = peer
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned);
+    Some((
+        pid,
+        MeshPeerFacts {
+            title,
+            cwd: text("cwd"),
+            status: text("status"),
+            running,
+        },
+    ))
 }
 
 /// A tunnel frame folded into `roster`: `roster` replaces it (sent on every join and leave), `peer` replaces one
 /// peer's entry (sent on each of its state changes); any other frame leaves it.
-fn fold_roster(roster: &mut HashMap<u32, usize>, frame: &Value) {
+fn fold_roster(roster: &mut HashMap<u32, MeshPeerFacts>, frame: &Value) {
     match frame.get("t").and_then(Value::as_str) {
         Some("roster") => {
             *roster = frame
                 .get("peers")
                 .and_then(Value::as_array)
                 .map_or_else(HashMap::new, |peers| {
-                    peers.iter().filter_map(peer_subagents).collect()
+                    peers.iter().filter_map(peer_facts).collect()
                 });
         }
         Some("peer") => {
-            if let Some((pid, running)) = frame.get("peer").and_then(peer_subagents) {
-                roster.insert(pid, running);
+            if let Some((pid, facts)) = frame.get("peer").and_then(peer_facts) {
+                roster.insert(pid, facts);
             }
         }
         _ => {}
@@ -136,7 +167,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-async fn write_line(w: &mut OwnedWriteHalf, frame: &Value) -> std::io::Result<()> {
+pub(crate) async fn write_line(w: &mut OwnedWriteHalf, frame: &Value) -> std::io::Result<()> {
     let mut line = frame.to_string();
     line.push('\n');
     w.write_all(line.as_bytes()).await
@@ -253,6 +284,64 @@ async fn read_tunnel(
     lock(&pending).clear();
 }
 
+/// One join's connections, past the `state` that publishes the peer: the control connection that holds the unit's
+/// lease, and the tunnel the mesh frames run on, both still to be read.
+pub(crate) struct Joined {
+    pub control: (Lines<BufReader<OwnedReadHalf>>, OwnedWriteHalf),
+    pub tunnel_lines: Lines<BufReader<OwnedReadHalf>>,
+    pub tunnel: OwnedWriteHalf,
+}
+
+/// Join the mesh of the daemon in `dir` as the peer `pid`, publishing `state` (a `{"t": "state", …}` frame): the
+/// daemon keys its peers by the pid each hello names, and a second join as one pid closes the first.
+pub(crate) async fn join_as(dir: &Path, pid: u32, state: &Value) -> Result<Joined, String> {
+    let token_file = dir.join("token");
+    let token = tokio::fs::read_to_string(&token_file)
+        .await
+        .map_err(|e| format!("{}: {e}", token_file.display()))?;
+    let exe = std::env::current_exe().map_or_else(
+        |_| "overlord".to_owned(),
+        |p| p.to_string_lossy().into_owned(),
+    );
+    let hello = json!({
+        "v": 1,
+        "token": token.trim(),
+        "client": {
+            "pid": pid,
+            "build": concat!("overlord ", env!("CARGO_PKG_VERSION")),
+            "exe": [exe],
+        },
+    });
+    let socket = dir.join("daemon.sock");
+    let (mut cl, mut cw) = handshake(&socket, &hello).await?;
+    let opened = request(
+        &mut cl,
+        &mut cw,
+        &json!({"id": "open", "op": "open", "kind": "agents", "scope": {"kind": "global"}, "key": "room", "label": "agent mesh"}),
+    )
+    .await?;
+    let unit = opened
+        .pointer("/unit/id")
+        .and_then(Value::as_str)
+        .ok_or("open: no unit id")?
+        .to_owned();
+    let (mut tl, mut tw) = handshake(&socket, &hello).await?;
+    request(
+        &mut tl,
+        &mut tw,
+        &json!({"id": "attach", "op": "attach", "unit": unit}),
+    )
+    .await?;
+    write_line(&mut tw, state)
+        .await
+        .map_err(|e| format!("state: {e}"))?;
+    Ok(Joined {
+        control: (cl, cw),
+        tunnel_lines: tl,
+        tunnel: tw,
+    })
+}
+
 impl Mesh {
     /// The peer for the daemon in `dir`; `home` (overlordd's state dir) is the project and cwd it publishes.
     pub fn new(dir: PathBuf, home: &Path, clock: Arc<dyn Clock>) -> Mesh {
@@ -329,43 +418,6 @@ impl Mesh {
     }
 
     async fn join(&self) -> Result<Conn, String> {
-        let token_file = self.dir.join("token");
-        let token = tokio::fs::read_to_string(&token_file)
-            .await
-            .map_err(|e| format!("{}: {e}", token_file.display()))?;
-        let exe = std::env::current_exe().map_or_else(
-            |_| "overlord".to_owned(),
-            |p| p.to_string_lossy().into_owned(),
-        );
-        let hello = json!({
-            "v": 1,
-            "token": token.trim(),
-            "client": {
-                "pid": std::process::id(),
-                "build": concat!("overlord ", env!("CARGO_PKG_VERSION")),
-                "exe": [exe],
-            },
-        });
-        let socket = self.dir.join("daemon.sock");
-        let (mut cl, mut cw) = handshake(&socket, &hello).await?;
-        let opened = request(
-            &mut cl,
-            &mut cw,
-            &json!({"id": "open", "op": "open", "kind": "agents", "scope": {"kind": "global"}, "key": "room", "label": "agent mesh"}),
-        )
-        .await?;
-        let unit = opened
-            .pointer("/unit/id")
-            .and_then(Value::as_str)
-            .ok_or("open: no unit id")?
-            .to_owned();
-        let (mut tl, mut tw) = handshake(&socket, &hello).await?;
-        request(
-            &mut tl,
-            &mut tw,
-            &json!({"id": "attach", "op": "attach", "unit": unit}),
-        )
-        .await?;
         let state = json!({"t": "state", "state": {
             "project": self.home,
             "sessionFile": null,
@@ -375,28 +427,47 @@ impl Mesh {
             "agents": [],
             "title": TITLE,
         }});
-        write_line(&mut tw, &state)
-            .await
-            .map_err(|e| format!("state: {e}"))?;
-        let tunnel = Arc::new(tokio::sync::Mutex::new(tw));
-        let pending = Pending::default();
+        let mut joined = join_as(&self.dir, std::process::id(), &state).await?;
+        // The daemon sends the roster on every attach: read it before the join counts, so the peers read right after
+        // a join are the mesh's, not an empty list.
         let roster = Roster::default();
+        loop {
+            let frame = next_frame(&mut joined.tunnel_lines).await?;
+            fold_roster(&mut lock(&roster), &frame);
+            if frame.get("t").and_then(Value::as_str) == Some("roster") {
+                break;
+            }
+        }
+        let tunnel = Arc::new(tokio::sync::Mutex::new(joined.tunnel));
+        let pending = Pending::default();
         let closed = Arc::new(AtomicBool::new(false));
         let reader = tokio::spawn(read_tunnel(
-            tl,
+            joined.tunnel_lines,
             Arc::clone(&tunnel),
             Arc::clone(&pending),
             Arc::clone(&roster),
             Arc::clone(&closed),
         ));
         Ok(Conn {
-            _control: (cl, cw),
+            _control: joined.control,
             tunnel,
             pending,
             roster,
             closed,
             reader,
         })
+    }
+
+    /// Every peer on the mesh as it last published itself, by pid (overlordd itself and the peers it publishes for
+    /// sessions on other hosts included); `Err` when the mesh cannot be reached.
+    pub async fn peers(&self) -> Result<HashMap<u32, MeshPeerFacts>, Error> {
+        let conn = self.joined().await?;
+        Ok(lock(&conn.roster).clone())
+    }
+
+    /// The daemon's directory: what a peer overlordd publishes for another host's session joins too.
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     async fn send(&self, pid: u32, body: &str) -> Result<(), Error> {
@@ -462,8 +533,11 @@ impl Irc for Mesh {
     }
     fn subagents(&self) -> BoxFuture<'_, HashMap<u32, usize>> {
         Box::pin(async move {
-            let conn = self.joined().await?;
-            Ok(lock(&conn.roster).clone())
+            let peers = self.peers().await?;
+            Ok(peers
+                .into_iter()
+                .map(|(pid, facts)| (pid, facts.running))
+                .collect())
         })
     }
 }
@@ -521,7 +595,7 @@ mod tests {
 
     #[test]
     fn the_roster_frame_replaces_every_peer_and_counts_only_running_subagents() {
-        let mut roster = HashMap::from([(7, 3)]);
+        let mut roster = HashMap::from([(7, with_running(3))]);
         fold_roster(
             &mut roster,
             &json!({"t": "roster", "peers": [
@@ -540,9 +614,20 @@ mod tests {
         assert_eq!(roster, HashMap::from([(501, 2), (502, 0), (503, 0)]));
     }
 
+    fn running(roster: &HashMap<u32, MeshPeerFacts>) -> HashMap<u32, usize> {
+        roster.iter().map(|(pid, f)| (*pid, f.running)).collect()
+    }
+
+    fn with_running(running: usize) -> MeshPeerFacts {
+        MeshPeerFacts {
+            running,
+            ..MeshPeerFacts::default()
+        }
+    }
+
     #[test]
     fn a_peer_frame_replaces_that_peer_alone_and_other_frames_leave_the_roster() {
-        let mut roster = HashMap::from([(501, 2), (502, 0)]);
+        let mut roster = HashMap::from([(501, with_running(2)), (502, with_running(0))]);
         fold_roster(
             &mut roster,
             &json!({"t": "peer", "peer": {"pid": 502, "agents": [{"status": "running"}]}}),
@@ -552,6 +637,6 @@ mod tests {
             &mut roster,
             &json!({"t": "peer", "peer": {"title": "no pid"}}),
         );
-        assert_eq!(roster, HashMap::from([(501, 2), (502, 1)]));
+        assert_eq!(running(&roster), HashMap::from([(501, 2), (502, 1)]));
     }
 }

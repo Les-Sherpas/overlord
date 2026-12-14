@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use overlord_core::Env;
 use overlord_node_proto::vault::GrantInfo;
-use overlord_node_proto::{HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps, NodeUpgrade};
+use overlord_node_proto::{HelloBody, HostFacts, LoadBody, MAJOR, MeshPeer, NodeCaps, NodeUpgrade};
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 
 use super::uplink::Probe;
@@ -37,6 +37,9 @@ pub type VaultFacts = Arc<dyn Fn() -> (Vec<String>, Vec<GrantInfo>) + Send + Syn
 /// Where the node's move to the central's release stands ([`super::follow::Follow::upgrade`]).
 pub type UpgradeFacts = Arc<dyn Fn() -> Option<NodeUpgrade> + Send + Sync>;
 
+/// The node's sessions on its omp mesh ([`crate::mesh_bridge::MeshBridge::local`]).
+pub type MeshPeersFacts = Arc<dyn Fn() -> Vec<MeshPeer> + Send + Sync>;
+
 /// The host's own reading.
 pub struct HostProbe {
     env: Env,
@@ -47,6 +50,7 @@ pub struct HostProbe {
     /// The release this process runs.
     version: String,
     upgrade: UpgradeFacts,
+    peers: MeshPeersFacts,
 }
 
 impl fmt::Debug for HostProbe {
@@ -65,6 +69,7 @@ impl HostProbe {
         vault: VaultFacts,
         version: String,
         upgrade: UpgradeFacts,
+        peers: MeshPeersFacts,
     ) -> HostProbe {
         HostProbe {
             env,
@@ -73,6 +78,7 @@ impl HostProbe {
             vault,
             version,
             upgrade,
+            peers,
         }
     }
 
@@ -104,6 +110,7 @@ impl Probe for HostProbe {
                 session_move: 2,
                 transcript_tail: 1,
                 self_upgrade: 1,
+                mesh_bridge: 1,
             },
             host: HostFacts {
                 os: std::env::consts::OS.to_owned(),
@@ -132,6 +139,7 @@ impl Probe for HostProbe {
             capabilities,
             grants,
             upgrade: (self.upgrade)(),
+            peers: (self.peers)(),
         }
     }
 }
