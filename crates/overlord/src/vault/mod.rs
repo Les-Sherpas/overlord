@@ -15,9 +15,11 @@ pub mod template;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use overlord_core::clean::Cleaner;
 use overlord_node_proto::NodeId;
-use overlord_node_proto::vault::{GrantInfo, VaultAnswer, VaultResultBody};
+use overlord_node_proto::vault::{GrantInfo, ResolvedRef, VaultAnswer, VaultResultBody};
 use serde::Serialize;
 use tokio::sync::oneshot;
 

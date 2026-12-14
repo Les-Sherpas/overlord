@@ -520,12 +520,13 @@ async fn use_credentials(
         }
         other => return Err(unexpected(&grant.node_name, &other)),
     };
-    let values: BTreeMap<String, String> = values
+    let values: BTreeMap<String, Vec<u8>> = values
         .into_iter()
-        .map(|resolved| (resolved.reference, resolved.value))
-        .collect();
+        .map(crate::vault::value_of)
+        .collect::<Result<_, _>>()
+        .map_err(|why| Error::internal(format!("node {}: {why}", grant.node_name)))?;
     for value in values.values() {
-        cleaner.add(value);
+        crate::vault::run::hold(cleaner, value);
     }
     if let Some(missing) = refs.iter().find(|r| !values.contains_key(*r)) {
         return Err(Error::internal(format!(

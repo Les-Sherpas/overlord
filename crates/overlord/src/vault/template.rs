@@ -272,10 +272,14 @@ mod tests {
             ["op://V/I/user", "op://V/I/pw"]
         );
         let values = BTreeMap::from([
-            ("op://V/I/user".to_owned(), "bob".to_owned()),
-            ("op://V/I/pw".to_owned(), "hunter22".to_owned()),
+            ("op://V/I/user".to_owned(), b"bob".to_vec()),
+            ("op://V/I/pw".to_owned(), vec![0x00, 0xff, 0x80]),
         ]);
-        assert_eq!(template.fill(&values), "user=bob&p=hunter22 {{name}}");
+        assert_eq!(
+            template.fill(&values),
+            b"user=bob&p=\x00\xff\x80 {{name}}",
+            "a value's bytes go in as they are"
+        );
         assert!(Template::parse("{{op://V/I/pw").is_err(), "an unclosed ref");
         assert!(Template::parse("{{op:// }}").is_err(), "an empty ref");
         assert_eq!(Template::parse("no ref {{ x").unwrap().refs().count(), 0);

@@ -531,6 +531,23 @@ async fn resolve_reads_each_ref_and_names_one_it_cannot() {
         ]
     );
 
+    let attachment = rig
+        .vault
+        .answer(VaultCall::Resolve {
+            grant: op.clone(),
+            refs: vec!["op://Loup Shared/awsl1/cert.p12".to_owned()],
+        })
+        .await;
+    let VaultAnswer::Resolved { values: binary } = attachment else {
+        panic!("{attachment:?}")
+    };
+    let (_, bytes) = crate::vault::value_of(binary.into_iter().next().unwrap()).unwrap();
+    assert_eq!(
+        bytes,
+        (0..=255).collect::<Vec<u8>>(),
+        "a binary attachment travels byte for byte"
+    );
+
     for (grant, wrong) in [
         (&op, "op://Private/GitHub/nothing"),
         (&op, "bw://bw-gh/password"),

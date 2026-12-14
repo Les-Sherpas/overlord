@@ -78,6 +78,9 @@ read)
     printf %s 'otpauth://totp/Sherpas:loup?secret=OTPSEEDFAKEVALUE7&issuer=Sherpas' ;;
   'op://Loup Shared/AWS - Sherpas - Loup/one-time password?attribute=otp' | 'op://Loup Shared/awsl1/one-time password?attribute=otp')
     printf %s 246810 ;;
+  'op://Loup Shared/awsl1/cert.p12')
+    i=0
+    while [ $i -le 255 ]; do printf "\\$(printf %03o $i)"; i=$((i + 1)); done ;;
   *) echo "[ERROR] could not read secret '$2': no such item or field" >&2; exit 1 ;;
   esac
   ;;

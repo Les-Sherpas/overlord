@@ -230,8 +230,12 @@ Answer, refs only:
 - Steps:
   1. Validate; at least one ref.
   2. Send `vault` `resolve {grant, refs}` to the grant's node. It answers `resolved` with each ref's value (`op read
-     <ref>`, or the field out of `bw get item <id>`), or `refused` naming the ref it cannot read.
-  3. The values join the cleaner (section 6) before the child starts.
+     <ref>`, or the field out of `bw get item <id>`), or `refused` naming the ref it cannot read. A value is bytes: one
+     that is not UTF-8 (a binary file attachment, a DER certificate) also travels as `value_base64`, its exact bytes.
+  3. The values join the cleaner (section 6) before the child starts; a binary one by its base64 and its text with
+     each invalid sequence replaced.
+  3b. `file` and `stdin` get each value's bytes as they are. An `env` entry whose value is not UTF-8 or holds a NUL is
+     refused, naming the variable and the ref: no environment variable carries it.
   4. Spawn `/bin/bash -c <command>` in its own process group, in `cwd`. Its env is overlordd's less the vault names
      (section 8), plus the filled `env` entries and the `file` paths; temporary files go in a fresh 0700 directory.
   5. Collect stdout and stderr, the first 1 MiB of each.
@@ -312,7 +316,7 @@ setting `vault.node-preference` sits in Settings → Capacity with the other nod
 |---|---|---|
 | node to central | `load` | gains `capabilities: [string]` and `grants: [{grant, provider, session, reason, opened_ts, until_ts}]`, both absent from an older node |
 | central to node | `vault` | `{request, call}`, `call` one of `grant {provider, duration_s, reason, session}`, `search {grant, query}`, `resolve {grant, refs}`, `revoke {grant}`. Sent only to a node whose `load` advertises the provider |
-| node to central | `vault_result` | `{request, answer}`, `answer` one of `granted {grant info, reused}`, `found {items}`, `resolved {values: [{ref, value}]}`, `revoked {grant}`, `closed {grant, why}` (unprompted, `request` none), `refused {code, detail}` with `code` one of `denied`, `cancelled`, `timed_out`, `unavailable`, `sign_in_failed`, `no_grant`, `bad_ref`, `busy` |
+| node to central | `vault_result` | `{request, answer}`, `answer` one of `granted {grant info, reused}`, `found {items}`, `resolved {values: [{ref, value, value_base64?}]}` (`value_base64` only for bytes that are not UTF-8), `revoked {grant}`, `closed {grant, why}` (unprompted, `request` none), `refused {code, detail}` with `code` one of `denied`, `cancelled`, `timed_out`, `unavailable`, `sign_in_failed`, `no_grant`, `bad_ref`, `busy` |
 
 A `resolved` frame is the only frame that carries a value. The node's outbox holds frames in memory only, and the
 central never logs a frame's body.
