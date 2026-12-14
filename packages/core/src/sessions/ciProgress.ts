@@ -59,6 +59,11 @@ export function ciRunning(checks: LinkChecks): boolean {
   );
 }
 
+/** Whether a link's checks are read and one of them failed. */
+export function ciFailed(checks: LinkChecks): boolean {
+  return checks.runs.some((r) => r.state === "failed");
+}
+
 /** Milliseconds a running `run` has run at `now`; null when it is not running. */
 function runningMs(run: CheckRun, now: number): number | null {
   return run.state === "running" && run.started !== null
