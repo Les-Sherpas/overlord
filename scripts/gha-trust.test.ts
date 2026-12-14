@@ -57,6 +57,7 @@ describe("trustViolations", () => {
           jobs: {
             plain: { env: SECRET, steps: [] },
             other: { environment: "staging", steps: [{ run: "x", env: SECRET }] },
+            reusable: { uses: "./.github/workflows/ship.yml", secrets: "inherit" },
             named: { environment: { name: "release" }, env: SECRET, steps: [] },
             bare: { environment: "release", env: SECRET, steps: [] },
             build: { steps: [{ run: "make", env: { GH_TOKEN: "${{ github.token }}" } }] },
@@ -69,6 +70,9 @@ describe("trustViolations", () => {
       ),
       expect.stringContaining(
         'release.yml: job "other" references a secret outside the `release` environment',
+      ),
+      expect.stringContaining(
+        'release.yml: job "reusable" references a secret outside the `release` environment',
       ),
     ]);
   });

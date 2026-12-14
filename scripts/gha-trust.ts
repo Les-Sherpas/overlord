@@ -15,9 +15,10 @@
  *   shape; a pull request must reach neither.
  * - The release workflow (`release.yml`) restores no cache: its bytes ship to Macs and servers, so nothing a pull
  *   request's runs wrote may reach a release build.
- * - A job that references a secret runs in the `release` environment, the only place the secrets live. That
- *   environment deploys from `main` and `v*` tags only, and only once Loup approves the run. A repository secret would
- *   reach the workflow of any branch, which any member with write access can push.
+ * - A job that references a secret, or passes secrets to a reusable workflow (`secrets:`), runs in the `release`
+ *   environment, the only place the secrets live. That environment deploys from `main` and `v*` tags only, and only
+ *   once Loup approves the job. A repository secret would reach the workflow of any branch, which any member with
+ *   write access can push.
  *
  * `trustViolations` names each break with its file, job or step, rule and fix; gha-trust.test.ts runs it over made-up
  * workflows and over the repository's own in the gate.
@@ -67,6 +68,11 @@ function environmentOf(job: unknown): unknown {
   return typeof environment === "object" ? field(environment, "name") : environment;
 }
 
+/** Whether `job` references a secret or hands secrets to a reusable workflow (`secrets: inherit` names none). */
+function usesSecrets(job: unknown): boolean {
+  return SECRET_TEXT.test(JSON.stringify(job ?? {})) || field(job, "secrets") !== undefined;
+}
+
 /** What `job` holds that a fork pull request must not get: a secret, a token, or nothing. */
 function heldOf(job: unknown): string | null {
   const text = JSON.stringify(job ?? {});
@@ -92,10 +98,7 @@ export function trustViolations(workflows: ReadonlyMap<string, unknown>): string
           );
         }
       }
-      if (
-        SECRET_TEXT.test(JSON.stringify(job ?? {})) &&
-        environmentOf(job) !== RELEASE_ENVIRONMENT
-      ) {
+      if (usesSecrets(job) && environmentOf(job) !== RELEASE_ENVIRONMENT) {
         violations.push(
           `${where} references a secret outside the \`${RELEASE_ENVIRONMENT}\` environment: a repository secret reaches any branch's workflow, which any member with write access can push. Run the job in \`environment: ${RELEASE_ENVIRONMENT}\` (main and v* tags only, after Loup approves), where the secrets live.`,
         );

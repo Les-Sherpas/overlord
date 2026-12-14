@@ -19,6 +19,7 @@ Every secret lives in the GitHub environment `release`, never in the repository'
 `v*` tags only, after Loup approves the run, so the workflow of a pushed branch gets none. Only the jobs that need a
 secret run in it (`release / cut`, `release / apt`, `release / tap`); `scripts/gha-trust.test.ts` fails the gate when a
 job references a secret outside it. Everything else uses the workflow's own token, read-only by default, with a
-job-level `permissions` where a job writes (`release / release-pr` opens the release pull request with it and
+job-level `permissions` where a job writes (`release / release-pr` opens the release pull request with it, so the
+repository setting "Allow GitHub Actions to create and approve pull requests" stays on; `release / release-gates`
 dispatches `pr.yml` on its branch, since a pull request that token opens starts no workflow; `release / publish`
 attaches the release's files).
