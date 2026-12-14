@@ -1,31 +1,11 @@
 //! The mass-deletion gate through the verbs (`merge::mass_deletion`): a head whose tree deletes the repository is not
-//! marked ready, not called and not merged (`guard merge-head`), until the main session allows its slot.
+//! marked ready, not called and not merged, until the main session allows its slot.
 
 use super::*;
 
 /// What a commit made with an empty index lists: nothing.
 fn empty_tree() -> Value {
     tree_of(&[])
-}
-
-/// `guard merge-head` for `REPO#10` on `head`, as `session` proves itself: overlordd's refusal, `None` when it may
-/// merge.
-fn merge_head(s: &Suite, session: &str, head: &str) -> Option<String> {
-    let argv = [
-        "guard",
-        "merge-head",
-        "--project",
-        KEY,
-        "--repo",
-        REPO,
-        "--pr",
-        "10",
-        "--head",
-        head,
-    ];
-    let ran = s.post_verb(session, &argv, "/work/checkout", None);
-    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
-    ran.json()["refusal"].as_str().map(str::to_owned)
 }
 
 #[test]
@@ -87,32 +67,6 @@ fn a_normal_pull_request_and_an_images_only_cleanup_are_marked_ready_called_and_
     let called = s.call(slot);
     assert_eq!(called.code, 0, "{}{}", called.out, called.err);
     assert_eq!(s.slot(slot).state.as_str(), "called");
-    assert_eq!(merge_head(&s, ANN, SHA), None);
-}
-
-#[test]
-fn the_merge_guard_refuses_a_called_merge_of_an_emptied_head_and_anyone_but_the_holder() {
-    let s = Suite::new();
-    let slot = s.ready("fix-one", 10, SHA, &[]);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
-    assert_eq!(s.call(slot).code, 0);
-    // The call's rebase pushed a head made with an empty index: the head the merge pins is read, not the slot's.
-    s.gh.set_tree(HEAD3, empty_tree());
-    let refusal = merge_head(&s, ANN, HEAD3).expect("an empty head is refused");
-    assert!(
-        refusal.starts_with(
-            "slot #1 cannot merge: head 3333333 deletes the repository: its tree holds no file, where main holds 3. A \
-             commit made with an empty index"
-        ),
-        "{refusal}"
-    );
-    assert_eq!(
-        merge_head(&s, REV, SHA).as_deref(),
-        Some(
-            "no live merge slot of yours holds Alice-Dev/minutier#10: a merge runs under the slot its session holds \
-             called"
-        )
-    );
 }
 
 #[test]
@@ -157,37 +111,4 @@ fn a_mass_deletion_the_main_session_allows_is_marked_ready_called_and_merged() {
     assert_eq!(s.approve(MAIN, HEAD2).code, 0);
     let called = s.call(slot);
     assert_eq!(called.code, 0, "{}{}", called.out, called.err);
-    assert_eq!(merge_head(&s, ANN, HEAD2), None);
-}
-
-#[test]
-fn the_merge_guard_refuses_a_head_that_is_no_commit_sha_before_reading_github() {
-    let s = Suite::new();
-    let slot = s.ready("fix-one", 10, SHA, &[]);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
-    assert_eq!(s.call(slot).code, 0);
-    let long = "a".repeat(41);
-    for head in ["../../contents", "abc12", long.as_str(), "1234567g"] {
-        let argv = [
-            "guard",
-            "merge-head",
-            "--project",
-            KEY,
-            "--repo",
-            REPO,
-            "--pr",
-            "10",
-            "--head",
-            head,
-        ];
-        let ran = s.post_verb(ANN, &argv, "/work/checkout", None);
-        assert_eq!(ran.code, 1, "{head}: {}{}", ran.out, ran.err);
-        assert_eq!(
-            ran.error(),
-            format!(
-                "guard merge-head: --head {head:?} is no commit sha: give 7 to 40 hex digits, as \
-                 --match-head-commit pins"
-            )
-        );
-    }
 }

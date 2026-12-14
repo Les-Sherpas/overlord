@@ -56,7 +56,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** The Merge section: the auto-merge option first, then the `--admin` ladder and the other merge rows. */
+/** The Merge section: the auto-merge option first, then the admin merge ladder and the other merge rows. */
 export const Merge: Story = {};
 
 /** A row in each state the page draws. */

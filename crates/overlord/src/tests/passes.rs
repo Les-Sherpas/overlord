@@ -45,6 +45,7 @@ use overlord_testkit::fake_vigie::{Answer, FakeVigie};
 use serde_json::{Value, json};
 
 mod callable;
+mod land;
 mod migration_collision;
 mod pass_wiring;
 mod train_edge;
@@ -495,11 +496,10 @@ fn started(fx: &Fx, slug: &str) {
     ));
 }
 
-/// A ready slot waits on its review and its call, others' work: its idle session is neither nudged nor stalled (the
-/// supervisor's stuck rule watches a slot that stops moving). A called slot is its session's to rebase and merge before
-/// the call runs out, so idling on it still stalls.
+/// A ready or called slot waits on its review, its call and overlord's land, others' work: its idle session is neither
+/// nudged nor stalled (the supervisor's stuck rule watches a slot that stops moving).
 #[tokio::test]
-async fn an_idle_session_on_a_ready_slot_never_stalls_and_on_a_called_one_still_does() {
+async fn an_idle_session_on_a_ready_or_called_slot_never_stalls() {
     let fx = Fx::new();
     fx.session("Ann");
     fx.ticket("a", "Ann", T0, None);
@@ -522,10 +522,10 @@ async fn an_idle_session_on_a_ready_slot_never_stalls_and_on_a_called_one_still_
     fx.sql(&format!(
         "UPDATE merge_slot SET state='called' WHERE workspace='{KEY}' AND slot_no=1"
     ));
-    assert_eq!(
-        fx.reconcile(T0 + 10000.0).await.opened,
-        strings(&["a:stall"]),
-        "idle on a called slot is a stall"
+    let out = fx.reconcile(T0 + 10000.0).await;
+    assert!(
+        out.nudged.is_empty() && out.opened.is_empty(),
+        "a landing slot is no stall: {out:?}"
     );
 }
 
@@ -2552,8 +2552,8 @@ async fn an_expired_call_of_a_retired_worker_is_told_to_the_orchestrator_alone()
         [(
             "Orch".to_owned(),
             format!(
-                "[merge] #1 {MERGE_REPO}#5\nfrom overlord\n\nslot #1's call expired unmerged: extend it, revoke it \
-                 or call the base's next."
+                "[merge] #1 {MERGE_REPO}#5\nfrom overlord\n\nslot #1's land ran out of time unmerged (no step \
+                 recorded): call it again once its session marks it ready, or call the base's next."
             )
         )]
     );

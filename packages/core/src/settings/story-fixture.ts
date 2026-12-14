@@ -262,7 +262,7 @@ export const STORY_SETTINGS: Settings = {
       control: {
         k: "submenu",
         options: [
-          { description: "Never `--admin`.", label: "On", value: "on" },
+          { description: "Never: a blocked pull request waits.", label: "On", value: "on" },
           {
             description: "A yes per pull request.",
             label: "Ask every time",
@@ -274,13 +274,13 @@ export const STORY_SETTINGS: Settings = {
             value: "ask-until-revoked",
           },
           { description: "A yes for the repository, kept.", label: "Ask once", value: "ask-once" },
-          { description: "Any pull request.", label: "Off", value: "off" },
+          { description: "Any blocked pull request.", label: "Off", value: "off" },
         ],
       },
       direct: true,
       id: "merge.admin",
-      label: "`gh pr merge --admin` (skips code-owner review)",
-      note: "On: refused, always. Ask every time: refused until the user says yes to that pull request, which spends the yes. Ask once until revoked: one yes covers the repository until it lapses (the window below) or is revoked. Ask once: the same, never lapsing. Off: any pull request merges with `--admin`, and its ticket records that the review was skipped.",
+      label: "Land past the base branch policy (skips code-owner review)",
+      note: "Whether overlord's land may merge a called pull request that GitHub's base branch policy blocks (a required code-owner review). On: never; the slot waits until the policy is met. Ask every time: only after the user says yes to that pull request, which its merge spends. Ask once until revoked: one yes covers the repository until it lapses (the window below) or is revoked. Ask once: the same, never lapsing. Off: always, and its ticket records that the review was skipped. No session ever merges itself: `gh pr merge` is refused to all.",
       section: "Merge",
       tab: "merge",
       value: "ask-until-revoked",
@@ -300,10 +300,10 @@ export const STORY_SETTINGS: Settings = {
       control: { k: "number", min: 1 },
       direct: true,
       id: "merge.ticket-ttl-minutes",
-      label: "Minutes a merge call lasts",
+      label: "Minutes a land may go without progress",
       section: "Merge",
       tab: "merge",
-      value: "45",
+      value: "20",
     }),
     row({
       id: "vigie.enabled",

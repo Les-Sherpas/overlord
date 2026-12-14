@@ -1,8 +1,9 @@
 //! `overlord merge order|attach|update|cancel|status|plan|call|approve|allow-mass-deletion|extend|revoke|waive|train …`:
 //! the merge slots a session orders as soon as it knows it will open a pull request, attaches to it, and marks ready; the
 //! orchestrator alone calls them, extends a call and revokes one. A session cancels its own slot (or the main session
-//! any); the orchestrator, the main session and the user revoke a call and waive a dependency. Nothing here merges: the
-//! called session runs `gh pr merge`. A head whose tree deletes the repository is neither marked ready nor called
+//! any); the orchestrator, the main session and the user revoke a call and waive a dependency. Nothing here merges: a
+//! call starts overlord's land of the slot (`merge::land`, run by the slots pass), and no session ever merges. A head
+//! whose tree deletes the repository is neither marked ready nor called
 //! (`merge::mass_deletion`) unless the main session, on the user's word, or the user allowed its slot.
 
 use std::collections::BTreeMap;
@@ -862,7 +863,6 @@ fn require_orchestrator_caller(
 
 async fn call(mut ctx: Ctx) -> Result<Output, Error> {
     let k = Keyed::of(&mut ctx)?;
-    let notify = RpcNotify::new(ctx.rpc()?);
     let slot_no = named_slot(&ctx)?;
     let caller = require_orchestrator_caller(&k.db, &k.key, &k.caller, "calls a merge slot")?;
     let (before, ttl, pr) = {
@@ -892,64 +892,34 @@ async fn call(mut ctx: Ctx) -> Result<Output, Error> {
         return Err(Error::refused(refusal));
     }
     let method = read_repo_now(&k.db, &ctx.exec, &k.key, &repo).await?.method;
-    // The squash message is read now, before the call: a title or body edited since the attach is refused here, never
-    // merged.
-    let message = if squash_subject_required(&k.db(), &k.key, &repo, method)? {
+    // The squash message is checked now, before the call: a title or body that is no Conventional Commit goes back to
+    // its session here, not at the land (which reads and checks it again before it merges).
+    if squash_subject_required(&k.db(), &k.key, &repo, method)? {
         let carried_numbers = carried_prs(&k.db(), &k.key, &repo, pr)?;
         let mut views = Vec::with_capacity(carried_numbers.len());
         for c in carried_numbers {
             views.push((c, read_now(&k.db, &ctx.exec, &k.key, &repo, c).await?));
         }
         let carried: Vec<MergedPr<'_>> = views.iter().map(|(c, v)| v.merged_as(*c)).collect();
-        let message = squash_message(&read.merged_as(pr), &carried).map_err(|e| {
+        squash_message(&read.merged_as(pr), &carried).map_err(|e| {
             Error::refused(format!(
                 "slot #{slot_no}: {}; its session does it, then the slot is called again",
                 not_conventional(&repo, &e)
             ))
         })?;
-        Some(message)
-    } else {
-        None
-    };
-    let (slot, body) = {
-        let db = k.db();
-        let slot = call_slot(
-            &db,
-            &k.key,
-            &Call {
-                slot_no,
-                caller: &caller,
-                current_head: &read.head,
-                depends: read.depends,
-                ttl_minutes: ttl,
-            },
-            ctx.now,
-        )?;
-        let account = merge_account(&db, &k.key, &slot.repo)?;
-        let orchestrator = orchestrator_name(&db, &k.key)?.unwrap_or_else(|| caller.clone());
-        let carries = carried_prs(&db, &k.key, &slot.repo, pr)?;
-        let body = crate::merge::slots::call_body(
-            &slot,
-            &crate::merge::slots::CallMerge {
-                orchestrator: &orchestrator,
-                account: &account,
-                method: method.as_str(),
-                message: message.as_ref(),
-                carries: &carries,
-            },
-            ctx.now,
-        );
-        (slot, body)
-    };
-    tell_worker(&k.db, &notify, &slot, Some(&caller), &body)
-        .await
-        .map_err(|e| {
-            Error::Unavailable(format!(
-                "slot {} is called, but its session was not told: {}. Tell it yourself.",
-                slot.label(),
-                e.message()
-            ))
-        })?;
+    }
+    let slot = call_slot(
+        &k.db(),
+        &k.key,
+        &Call {
+            slot_no,
+            caller: &caller,
+            current_head: &read.head,
+            depends: read.depends,
+            ttl_minutes: ttl,
+        },
+        ctx.now,
+    )?;
     let out = slot_json(&k.db(), &slot, ctx.now)?;
     Ok(Output::Json(out))
 }
@@ -998,8 +968,8 @@ async fn revoke(mut ctx: Ctx) -> Result<Output, Error> {
     };
     let by = revoker.as_deref().unwrap_or("the user");
     let body = format!(
-        "slot {}'s call is revoked by {by}: {reason}\n\nDo not merge it. Run `merge_status`, then {} before you mark \
-         it ready again (`merge_update` with `ready: true`).",
+        "slot {}'s call is revoked by {by}: {reason}\n\nOverlord no longer lands it. Run `merge_status`, then {} \
+         before you mark it ready again (`merge_update` with `ready: true`).",
         slot.label(),
         message_orchestrator(orchestrator.as_deref())
     );

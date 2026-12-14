@@ -1,15 +1,16 @@
 //! Merge slots: a session orders one as soon as it knows it will open a pull request ([`order`]), attaches the pull
 //! request when it exists ([`attach`]), refreshes it and marks it ready when its gate is green ([`refresh`]), and the
-//! orchestrator alone calls it ([`call`]) for a while ([`extend`] renews it, [`revoke`] takes it back). Overlordd merges
-//! nothing: the called session rebases and runs `gh pr merge` itself, and the guard opens that command to it alone.
+//! orchestrator alone calls it ([`call`]) for a while ([`extend`] renews it, [`revoke`] takes it back). A call starts
+//! overlord's land of the slot ([`super::land`]): overlordd brings its branch up to date, waits for its checks and merges
+//! it through the GitHub API. No session ever merges, and the guard refuses every `gh pr merge`.
 //!
-//! A call that runs out is `expired`; the session's `merge update --ready` requeues the slot on its current head, keeping
-//! its place in the queue. The settle pass ([`super::pass`]) follows GitHub: merged, closed, and a head that moved while
-//! the slot waited (which sends it back to its review). [`plan`] is the order the orchestrator calls slots in: called
-//! ones first, then ready (small before large), then preparing and ordered, a ready slot that shares a change with an
-//! earlier ready or called one deferred behind it (see [`shared_change`]: the files both heads change once read, else the
-//! declared areas; a slot with no pull request never defers one), `merge.auto-merge` being `no` and a dependency that is
-//! not merged keeping a slot out of the order.
+//! A land that runs out is `expired`; the session's `merge update --ready` requeues the slot on its current head, keeping
+//! its place in the queue. The settle pass ([`super::pass`]) follows GitHub: merged, closed, a head that moved while the
+//! slot waited or landed (which sends it back to its review), a red check. [`plan`] is the order the orchestrator calls
+//! slots in: called ones first, then ready (small before large), then preparing and ordered, a ready slot that shares a
+//! change with an earlier ready or called one deferred behind it (see [`shared_change`]: the files both heads change once
+//! read, else the declared areas; a slot with no pull request never defers one), `merge.auto-merge` being `no` and a
+//! dependency that is not merged keeping a slot out of the order.
 //!
 //! The review gate lives here too: the pool reviews the slot's attached head, and a call needs that head's `approved`
 //! from the slot's reviewer or the main session. `merge_event` is the slots' log,
@@ -18,7 +19,6 @@
 use std::collections::BTreeMap;
 
 use overlord_core::Error;
-use overlord_core::conventional::SquashMessage;
 use overlord_core::ids::did_you_mean;
 use overlord_core::json::repr;
 use overlord_db::Db;
@@ -34,7 +34,6 @@ use crate::notice::{Notice, Notify, OVERLORD, tell, tell_main};
 use crate::profile::Profile;
 use crate::reviewer::requests::{Ask, MergeAsk, open_merge_request, pin_for, request_merge};
 use crate::sha::short;
-use crate::shell::quote;
 use crate::store::sessions::{main_name, read_session};
 use crate::store::stored::stored_int;
 use crate::vocab::{Say, TermId, vocabulary, word};
@@ -54,10 +53,10 @@ pub enum SlotState {
     Preparing,
     /// Gate green on the attached head: callable.
     Ready,
-    /// The orchestrator called it: its session may merge until its deadline.
+    /// The orchestrator called it: overlord lands it ([`super::land`]) until its deadline.
     Called,
     Merged,
-    /// A call whose deadline passed: `ready` again once its session refreshes it.
+    /// A land whose deadline passed, or a revoked call: `ready` again once its session refreshes it.
     Expired,
     Cancelled,
 }
@@ -155,7 +154,8 @@ pub struct Slot {
     pub repo: String,
     pub base: String,
     pub slug: String,
-    /// The session that ordered it and merges it; '' for a slot nobody held when the merge tickets were converted to slots.
+    /// The session that ordered it, fixes what comes back and marks it ready; '' for a slot nobody held when the merge
+    /// tickets were converted to slots.
     pub session: String,
     /// The attached pull request; `None` while only ordered.
     pub pr: Option<i64>,
@@ -167,7 +167,7 @@ pub struct Slot {
     pub eta_minutes: Option<i64>,
     /// The slots it must land after.
     pub depends: Vec<i64>,
-    /// Why it was revoked or cancelled, or what last happened to it.
+    /// Why it was revoked or cancelled, what last happened to it, or the step its land is at.
     pub note: Option<String>,
     pub reviewer: Option<String>,
     pub called_ts: Option<f64>,
@@ -376,21 +376,20 @@ pub fn slots_of_slug(db: &Db, key: &str, slug: &str) -> Result<Vec<Slot>, Error>
 /// The event a live slot logs when its work ticket goes to another session; its detail is `from <old> to <new>`.
 pub const HOLDER_MOVED: &str = "holder-moved";
 
-/// A live slot that followed its work ticket to another session ([`move_live_slots`]): who held it before, whether its
-/// call was taken back, and the merge trains whose driver it took along.
+/// A live slot that followed its work ticket to another session ([`move_live_slots`]): who held it before, and the
+/// merge trains whose driver it took along.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MovedSlot {
     pub from: String,
     pub slot: Slot,
-    pub revoked: bool,
     pub trains: Vec<i64>,
 }
 
 /// Give `slug`'s live slots (ordered … expired) to `session`, the ticket's new holder, each logging [`HOLDER_MOVED`]: a
-/// slot's session is who updates, marks ready and merges it, and whom its notices reach. A called slot's call is
-/// revoked (its notice went to the old session): the new one marks it ready again to be called. The trains the old
-/// session drove for a moved slot follow it ([`super::train::move_driver_in`]). Merged and cancelled slots keep the
-/// session that held them. Joins the caller's transaction.
+/// slot's session is who updates it and marks it ready, and whom its notices reach. A called slot goes on landing:
+/// overlord lands it whoever holds it. The trains the old session drove for a moved slot follow it
+/// ([`super::train::move_driver_in`]). Merged and cancelled slots keep the session that held them. Joins the caller's
+/// transaction.
 pub fn move_live_slots(
     db: &Db,
     key: &str,
@@ -423,22 +422,11 @@ pub fn move_live_slots(
                 HOLDER_MOVED,
                 &format!("from {from} to {session}"),
             )?;
-            let revoked = s.state == SlotState::Called;
-            if revoked {
-                revoke_in(
-                    db,
-                    key,
-                    s.slot_no,
-                    &format!("its ticket moved from {from} to {session}, who marks it ready again"),
-                    now,
-                )?;
-            }
             let slot = live_or_refused(db, key, s.slot_no)?;
             let trains = super::train::move_driver_in(db, key, &s.session, &slot, now)?;
             moved.push(MovedSlot {
                 from: s.session,
                 slot,
-                revoked,
                 trains,
             });
         }
@@ -469,18 +457,6 @@ pub fn mark_async_settled(
         params![now, key, s.slot_no],
     )?;
     event(db, key, s.slot_no, now, kind, detail)
-}
-
-/// Whether `session` holds a called, unexpired slot for `repo#pr`: what opens `gh pr merge` to it.
-pub fn holds_call(
-    db: &Db,
-    key: &str,
-    session: &str,
-    repo: &str,
-    pr: i64,
-    now: f64,
-) -> Result<bool, Error> {
-    Ok(slot_of_pr(db, key, repo, pr)?.is_some_and(|s| s.session == session && s.called_at(now)))
 }
 
 /// Append one event to a slot's log (`merge_event`).
@@ -986,7 +962,7 @@ pub fn ttl_minutes(db: &Db, key: &str) -> Result<i64, Error> {
     stored_int(db, key, TICKET_TTL_SETTING, TICKET_TTL_MINUTES)
 }
 
-fn minutes_to_seconds(minutes: i64) -> Result<f64, Error> {
+pub(crate) fn minutes_to_seconds(minutes: i64) -> Result<f64, Error> {
     i32::try_from(minutes)
         .map(|m| f64::from(m) * 60.0)
         .map_err(|_| Error::refused(format!("{minutes} minutes is too long a call")))
@@ -1204,15 +1180,19 @@ pub struct Update {
     pub ci_override: Option<(String, Vec<String>)>,
 }
 
-/// Refresh a slot: a new attached head (which sends it back to its review), the edits the plan reads, and `ready` when
-/// the session's gate is green. A `ready` on an expired slot requeues it, keeping its age and place. A called slot
-/// refuses every change but `ready`, which leaves it called; a terminal one refuses all.
+/// Refresh a slot: a new attached head (which sends it back to its review, a landing one included), the edits the plan
+/// reads, and `ready` when the session's gate is green. A `ready` on an expired slot requeues it, keeping its age and
+/// place. A called slot refuses every change but a new head, which ends its land; a terminal one refuses all.
 pub fn refresh(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<Slot, Error> {
     db.tx(|_| {
         let s = live_or_refused(db, key, slot_no)?;
-        if s.state == SlotState::Called && !u.ready {
+        if s.state == SlotState::Called && u.head.as_deref().is_none_or(|h| h == s.head_sha) {
+            if u.ready {
+                return Ok(s);
+            }
             return Err(Error::refused(format!(
-                "slot {} is called: merge it within its deadline, or `merge_revoke` it first",
+                "slot {} is called: overlord is landing it. Change nothing; a push of a fix to its branch (then \
+                 `merge_update` with the new `head`) sends it back to preparing",
                 s.label()
             )));
         }
@@ -1239,8 +1219,8 @@ pub fn refresh(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result
                 event(db, key, slot_no, now, "head-completed", head)?;
             } else {
                 db.conn().execute(
-                    "UPDATE merge_slot SET head_sha=?1, reviewer=NULL, state=CASE WHEN state='called' THEN state \
-                     ELSE 'preparing' END, note=NULL, phase_ts=?2, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
+                    "UPDATE merge_slot SET head_sha=?1, reviewer=NULL, state='preparing', note=NULL, phase_ts=?2, \
+                     updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
                     params![head, now, key, slot_no],
                 )?;
                 event(db, key, slot_no, now, "head-moved", head)?;
@@ -1351,7 +1331,7 @@ pub struct Call<'a> {
     pub ttl_minutes: i64,
 }
 
-/// Call a `ready` slot: its session may merge until `expires_ts`. Refused for a slot that is not ready, `merge.auto-merge`
+/// Call a `ready` slot: overlord lands it ([`super::land`]) until `expires_ts`. Refused for a slot that is not ready, `merge.auto-merge`
 /// being `no` (or `ask` while the user has not approved the slot), a head that is no longer the PR's, a review that
 /// neither approved that head nor lets it merge first (a low-risk head), a dependency that has not merged, a slot of the
 /// same base already called whose files this one's share, a slot riding a merge train, and a slot the calling session
@@ -1897,12 +1877,13 @@ pub enum Settled {
     Closed,
     /// A call past its deadline.
     Expired,
-    /// A slot whose PR's head moved: it now waits on the new head's review.
+    /// A slot whose PR's head moved (a push, also while it was landing): it now waits on the new head's review.
     HeadMoved {
         from: String,
         to: String,
     },
-    /// A ready slot whose head's checks are red: back to `preparing` until its session fixes and marks it ready again.
+    /// A ready or landing slot whose head's checks are red: back to `preparing` until its session fixes and marks it
+    /// ready again.
     CiRed {
         head: String,
         checks: Vec<overlord_core::github::CiCheck>,
@@ -1922,9 +1903,10 @@ fn completes_head(stored: &str, head: &str) -> bool {
 
 /// How a live slot settles on its PR's state (`None` when GitHub could not be read): merged → `merged`, closed →
 /// `cancelled`, a call past `expires_ts` → `expired`, a slot whose head moved → `preparing` on the new head, a stored
-/// head that names GitHub's short or not at all → completed to its full sha, a ready slot whose head is red →
-/// `preparing`. `None` when nothing changes, or when GitHub's head is no full sha. A slot with no pull request never
-/// settles.
+/// head that names GitHub's short or not at all → completed to its full sha, a ready or called slot whose head is red
+/// → `preparing`. `None` when nothing changes, or when GitHub's head is no full sha. A slot with no pull request never
+/// settles. A called slot's head that the land's own branch update made is adopted before this reads it
+/// ([`super::land::adopt_update`]).
 pub fn settlement(s: &Slot, pr: Option<PrNow<'_>>, now: f64) -> Option<Settled> {
     if !s.state.is_live() || s.pr.is_none() {
         return None;
@@ -1948,14 +1930,18 @@ pub fn settlement(s: &Slot, pr: Option<PrNow<'_>>, now: f64) -> Option<Settled> 
             to: head.to_owned(),
         });
     }
-    if matches!(s.state, SlotState::Preparing | SlotState::Ready) && head != s.head_sha {
+    if matches!(
+        s.state,
+        SlotState::Preparing | SlotState::Ready | SlotState::Called
+    ) && head != s.head_sha
+    {
         return Some(Settled::HeadMoved {
             from: s.head_sha.clone(),
             to: head.to_owned(),
         });
     }
     let ci = pr.ci.filter(|ci| ci.is_red())?;
-    (s.state == SlotState::Ready).then(|| Settled::CiRed {
+    matches!(s.state, SlotState::Ready | SlotState::Called).then(|| Settled::CiRed {
         head: head.to_owned(),
         checks: ci.red.clone(),
     })
@@ -2551,22 +2537,9 @@ pub async fn tell_slots_moved(
     moved: &[MovedSlot],
     sender: Option<&str>,
 ) {
-    for MovedSlot {
-        from,
-        slot,
-        revoked,
-        trains,
-    } in moved
-    {
+    for MovedSlot { from, slot, trains } in moved {
         let to = &slot.session;
         let from = if from.is_empty() { "nobody" } else { from };
-        let recall = if *revoked {
-            format!(
-                " Its call had gone to {from}, so it was revoked: call it again once {to} marks it ready."
-            )
-        } else {
-            String::new()
-        };
         let driven = if trains.is_empty() {
             String::new()
         } else {
@@ -2574,7 +2547,7 @@ pub async fn tell_slots_moved(
             format!(" {to} now drives merge train {} too.", ids.join(", "))
         };
         let body = format!(
-            "Slot {} of `{}` moved from {from} to {to} with its ticket: {to} now updates, marks ready and merges it.{recall}{driven}",
+            "Slot {} of `{}` moved from {from} to {to} with its ticket: {to} now updates it and marks it ready.{driven}",
             slot.label(),
             slot.slug,
         );
@@ -2597,13 +2570,7 @@ pub async fn tell_moved_holders(
     notify: &dyn Notify,
     moved: &[MovedSlot],
 ) {
-    for MovedSlot {
-        from,
-        slot,
-        revoked,
-        trains,
-    } in moved
-    {
+    for MovedSlot { from, slot, trains } in moved {
         let to = &slot.session;
         let ids: Vec<String> = trains.iter().map(i64::to_string).collect();
         let (yours, theirs) = if ids.is_empty() {
@@ -2614,22 +2581,15 @@ pub async fn tell_moved_holders(
                 format!(" {to} now drives merge train {} too.", ids.join(", ")),
             )
         };
-        let (again, recalled) = if *revoked {
-            (
-                " Its call was revoked: once your gate is green on its head, `merge_update` it with `ready` to be called again.",
-                " Its call was revoked: never merge it.",
-            )
-        } else {
-            ("", "")
-        };
         let shown_from = if from.is_empty() { "nobody" } else { from };
         let new = format!(
-            "Slot {} of `{}` is yours now: it came from {shown_from} with its ticket. You update, mark ready and merge it.{again}{yours}",
+            "Slot {} of `{}` is yours now: it came from {shown_from} with its ticket. You update it and mark it ready; \
+             overlord lands it once it is called.{yours}",
             slot.label(),
             slot.slug,
         );
         let old = format!(
-            "Slot {} of `{}` moved to {to} with its ticket: {to} now updates, marks ready and merges it, not you.{recalled}{theirs}",
+            "Slot {} of `{}` moved to {to} with its ticket: {to} now updates it and marks it ready, not you.{theirs}",
             slot.label(),
             slot.slug,
         );
@@ -2760,86 +2720,5 @@ pub fn message_orchestrator(orchestrator: Option<&str>) -> String {
     orchestrator.map_or_else(
         || "message the orchestrator (`write` to its `agent://<pid>`)".to_owned(),
         |o| format!("message the orchestrator {o} (`write` to its `agent://<pid>`)"),
-    )
-}
-
-/// What a call notice tells its session to merge with: the repository's `gh` account and method, the squash message it
-/// requires (`overlord_core::conventional`, else none), the pull requests a train carries, and the orchestrator
-/// to message.
-#[derive(Debug)]
-pub struct CallMerge<'a> {
-    pub orchestrator: &'a str,
-    pub account: &'a str,
-    pub method: &'a str,
-    pub message: Option<&'a SquashMessage>,
-    pub carries: &'a [i64],
-}
-
-/// The `gh pr merge` a called session runs, pinned to `<the head you pushed>`: a squash names its subject and body,
-/// shell-quoted, so the commit release-please reads is the one overlord checked.
-fn merge_command(s: &Slot, merge: &CallMerge<'_>) -> String {
-    let mut command = format!(
-        "GH_TOKEN=$(gh auth token -u {account}) gh pr merge {pr} --repo {repo} --{method}",
-        account = merge.account,
-        pr = s.pr.unwrap_or(0),
-        repo = s.repo,
-        method = merge.method,
-    );
-    if let Some(message) = merge.message {
-        command.push_str(" --subject ");
-        command.push_str(&quote(&message.subject));
-        if !message.body.is_empty() {
-            command.push_str(" --body ");
-            command.push_str(&quote(&message.body));
-        }
-    }
-    command.push_str(" --match-head-commit <the head you pushed>");
-    command
-}
-
-/// The call notice: the exact steps, with the merge command to run ([`merge_command`]).
-pub fn call_body(s: &Slot, merge: &CallMerge<'_>, now: f64) -> String {
-    let minutes_left = s.expires_ts.map_or(0, |e| minutes(e - now));
-    let pr = s.pr.unwrap_or(0);
-    let train = if merge.carries.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "\n\nThis is a merge train: its merge carries {}. Overlord closes each carried pull request with \
-             \"Merged in #{pr}\" and closes its task once this one merged; never close or merge them yourself. A \
-             carried pull request you cannot fix: `merge_train_drop` it, remove its commits from the train branch, \
-             push, and merge the rest.\n",
-            super::train::pr_list(merge.carries)
-        )
-    };
-    let review = if s.async_review {
-        "\n\nIts review verdict is still pending: this low-risk pull request merges ahead of it. The review follows \
-         the merge; a `changes` verdict opens a follow-up task.\n"
-    } else {
-        ""
-    };
-    let subject = if merge.message.is_some() {
-        " Run it as given: its `--subject` is the changelog line release-please writes, checked when the slot was \
-         called."
-    } else {
-        ""
-    };
-    format!(
-        "Slot {label} is called: merge `{name}` now, within {minutes_left} minutes.\n\n\
-         1. `git fetch origin` and rebase your branch on `origin/{base}`; resolve any conflict.\n\
-         2. Run your local gate on the rebased head (rule `gate`: format, lint, typecheck and the tests your change \
-         touches); never wait for CI.\n\
-         3. `git push --force-with-lease`.\n\
-         4. As soon as that gate is green, merge pinned to the head you pushed, `<the head you pushed>` replaced by \
-         its sha.{subject}\n\n\
-         ```sh\n{command}\n```\n\n\
-         A red gate after the rebase: fix it, push, and mark the slot ready again; never merge red. A refusal or a call \
-         running out: run `merge_status`, then {message}; never retry blind. Once merged, end your turn; close your \
-         task once its last pull request merged.{review}{train}",
-        label = s.label(),
-        name = s.name(),
-        base = s.base,
-        command = merge_command(s, merge),
-        message = message_orchestrator(Some(merge.orchestrator)),
     )
 }

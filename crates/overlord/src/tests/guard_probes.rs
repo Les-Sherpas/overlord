@@ -1,6 +1,6 @@
 //! The host the guard reads: `HostProbe` (a live session: git and gh through their CLIs, the rc snapshot, merge
 //! slots from overlordd). overlordd is a verb server over a world with the workspace `KEY`, its main session `Q` and a
-//! worker `Ann` holding a called slot for `o/r#5`.
+//! worker `Ann` holding the merge slot of `o/r#5`.
 
 use std::cell::RefCell;
 
@@ -19,7 +19,7 @@ use crate::store::sessions::{NewSession, add_worker};
 const KEY: &str = "/test/guard-probes";
 const NOW: f64 = 1_764_000_000.0;
 
-/// A world with the workspace `KEY` (main `Q`, worker `Ann`), and Ann's called merge slot #1 for `o/r#5`.
+/// A world with the workspace `KEY` (main `Q`, worker `Ann`), and Ann's merge slot #1 for `o/r#5`.
 fn world() -> World {
     let mut world = World::new();
     world.env = world.env.clone().with("OVERLORD_NOW", "1764000000");
@@ -85,7 +85,7 @@ fn words(w: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn a_slot_s_owner_and_the_callers_call_are_overlordds_answer() {
+fn a_slot_s_owner_is_overlordds_answer() {
     forget();
     let world = world();
     let server = VerbServer::start(&world.env);
@@ -97,125 +97,15 @@ fn a_slot_s_owner_and_the_callers_call_are_overlordds_answer() {
     assert_eq!(ann.owner(&row("o/r", 6)), Ok(None));
     assert_eq!(ann.owner(&slot(1)), Ok(Some("Ann".to_owned())));
     assert_eq!(ann.owner(&slot(2)), Ok(None));
-    assert_eq!(ann.holds_call("o/r", 5), Ok(true));
-    assert_eq!(ann.holds_call("o/r", 6), Ok(false));
-    assert_eq!(ann.holds_call("other/r", 5), Ok(false));
 
     forget();
     let main_env = client_env(&world, &server, "Q");
     let main = HostProbe::new(&main_env, &exec, Some(KEY), &rc);
     assert_eq!(main.owner(&row("o/r", 5)), Ok(Some("Ann".to_owned())));
-    assert_eq!(main.holds_call("o/r", 5), Ok(false), "Q holds no call");
 
     forget();
     let keyless = HostProbe::new(&ann_env, &exec, None, &rc);
     assert_eq!(keyless.owner(&row("o/r", 5)), Ok(None));
-    assert_eq!(keyless.holds_call("o/r", 5), Ok(false));
-    assert_eq!(
-        keyless.admin_merge("o/r", Some(5)),
-        Ok(false),
-        "no workspace, no ladder"
-    );
-}
-
-#[test]
-fn the_ladder_and_its_yes_are_overlordds_answer_at_each_check() {
-    forget();
-    let world = world();
-    let server = VerbServer::start(&world.env);
-    let exec = FakeExec::new();
-    let rc = RefCell::new(None);
-    let ann_env = client_env(&world, &server, "Ann");
-    // The default level, `on`: refused, whatever the pull request.
-    let ann = HostProbe::new(&ann_env, &exec, Some(KEY), &rc);
-    assert_eq!(ann.admin_merge("o/r", Some(5)), Ok(false));
-    assert_eq!(ann.admin_merge("o/r", None), Ok(false));
-    // `off`: every pull request of every repository, named or not.
-    let db = Db::open(&overlord_db::path_in(&world.state_dir()), &world.env).unwrap();
-    crate::store::stored::store_value(&db, KEY, crate::config::stored::ADMIN_MERGE, "off", NOW)
-        .unwrap();
-    forget();
-    let ann = HostProbe::new(&ann_env, &exec, Some(KEY), &rc);
-    assert_eq!(ann.admin_merge("o/r", Some(5)), Ok(true));
-    assert_eq!(ann.admin_merge("o/r", Some(6)), Ok(true));
-    assert_eq!(ann.admin_merge("o/r", None), Ok(true));
-    // An asking level answers for its own pull request once Ann's ask is stored.
-    crate::store::stored::store_value(
-        &db,
-        KEY,
-        crate::config::stored::ADMIN_MERGE,
-        "ask-every-time",
-        NOW,
-    )
-    .unwrap();
-    forget();
-    let ann = HostProbe::new(&ann_env, &exec, Some(KEY), &rc);
-    assert_eq!(ann.admin_merge("o/r", Some(5)), Ok(false), "no yes yet");
-    crate::merge::admin_grants::grant(&db, KEY, "o/r", 5, "Ann", "Lead", NOW).unwrap();
-    forget();
-    let ann = HostProbe::new(&ann_env, &exec, Some(KEY), &rc);
-    assert_eq!(ann.admin_merge("o/r", Some(5)), Ok(true), "Ann's yes");
-    assert_eq!(ann.admin_merge("o/r", Some(6)), Ok(false), "not another's");
-    assert_eq!(
-        ann.admin_merge("o/r", None),
-        Ok(false),
-        "a yes names a pull request"
-    );
-}
-
-/// A merge the guard lets through with `--admin` is recorded by overlordd as the caller its token proves, on the pull
-/// request's ticket, and an `ask-every-time` yes is spent on it.
-#[test]
-fn an_admin_merge_the_guard_lets_through_is_recorded_as_the_session_its_token_proves() {
-    forget();
-    let world = world();
-    let server = VerbServer::start(&world.env);
-    let exec = FakeExec::new();
-    let rc = RefCell::new(None);
-    let db = Db::open(&overlord_db::path_in(&world.state_dir()), &world.env).unwrap();
-    crate::store::stored::store_value(
-        &db,
-        KEY,
-        crate::config::stored::ADMIN_MERGE,
-        "ask-every-time",
-        NOW,
-    )
-    .unwrap();
-    crate::merge::admin_grants::grant(&db, KEY, "o/r", 5, "Ann", "Lead", NOW).unwrap();
-    let ann_env = client_env(&world, &server, "Ann");
-    let ann = HostProbe::new(&ann_env, &exec, Some(KEY), &rc);
-    assert_eq!(ann.record_admin_merge("o/r", 5), Ok(()));
-    let (kind, text, by): (String, String, Option<String>) = db
-        .conn()
-        .query_row(
-            "SELECT kind, text, author FROM ticket_history
-              WHERE workspace=?1 AND slug='s' AND kind='pr_merged'",
-            [KEY],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(kind, "pr_merged");
-    assert!(text.contains("merged with `--admin`"), "{text}");
-    assert_eq!(by.as_deref(), Some("Ann"), "the caller the token proves");
-    forget();
-    assert_eq!(
-        ann.admin_merge("o/r", Some(5)),
-        Ok(false),
-        "the yes is spent"
-    );
-    // A caller whose token proves no session records nothing, and is no refusal either.
-    let user_env = world.env.clone();
-    let nobody = HostProbe::new(&user_env, &exec, Some(KEY), &rc);
-    assert_eq!(nobody.record_admin_merge("o/r", 6), Ok(()));
-    let logged: i64 = db
-        .conn()
-        .query_row(
-            "SELECT COUNT(*) FROM admin_merge_event WHERE workspace=?1 AND kind='merged'",
-            [KEY],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(logged, 1);
 }
 
 /// The `guard.push` ladder is overlordd's answer at each check, bound to a repository, a branch and the session its
@@ -299,7 +189,7 @@ fn the_push_ladder_is_overlordds_answer_and_a_push_the_guard_lets_through_is_rec
 }
 
 #[test]
-fn an_overlordd_nobody_answers_owns_no_slot_and_calls_nothing() {
+fn an_overlordd_nobody_answers_owns_no_slot_and_knows_no_repository() {
     forget();
     let env = Env::empty()
         .with("OVERLORD_URL", "http://127.0.0.1:1")
@@ -309,7 +199,6 @@ fn an_overlordd_nobody_answers_owns_no_slot_and_calls_nothing() {
     let rc = RefCell::new(None);
     let probe = HostProbe::new(&env, &exec, Some(KEY), &rc);
     assert_eq!(probe.owner(&row("o/r", 5)), Ok(None));
-    assert_eq!(probe.holds_call("o/r", 5), Ok(false));
     let e = probe.known_remote_paths().unwrap_err();
     assert_eq!(e.0, "overlordd's known repositories could not be read");
 }

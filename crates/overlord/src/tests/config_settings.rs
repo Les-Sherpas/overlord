@@ -428,13 +428,13 @@ fn the_update_channel_offers_mimics_two_sources_round_trips_and_refuses_any_othe
 }
 
 #[test]
-fn a_merge_call_lasts_from_five_minutes_to_a_day() {
+fn a_land_may_go_from_five_minutes_to_a_day_without_progress() {
     let ws = Ws::new();
     assert_eq!(
         ws.set("merge.ticket-ttl-minutes", "1441")
             .unwrap_err()
             .message(),
-        "'Minutes a merge call lasts' takes a whole number from 5 to 1440, not '1441'"
+        "'Minutes a land may go without progress' takes a whole number from 5 to 1440, not '1441'"
     );
     assert!(ws.set("merge.ticket-ttl-minutes", "4").is_err());
     assert_eq!(

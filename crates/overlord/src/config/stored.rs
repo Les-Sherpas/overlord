@@ -162,16 +162,17 @@ pub const STALL_ESCALATE_MINUTES: i64 = 15;
 /// long and stays on the central, and the free disk under which a node takes no work by locality, capability or load.
 pub const PLACEMENT_LONG_TASK_SETTING: &str = "nodes.placement.long-task-minutes";
 pub const PLACEMENT_MIN_DISK_SETTING: &str = "nodes.placement.min-disk-free-gib";
-/// How long a merge call lasts when the orchestrator names no time.
+/// How long overlord's land of a called slot may go without progress when the orchestrator names no time; each update
+/// of the branch restarts it.
 pub const TICKET_TTL_SETTING: &str = "merge.ticket-ttl-minutes";
 /// Minutes a documentalist's ticket, which has no pull request, stays open while its session is idle, before overlord
 /// closes it.
 pub const DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING: &str = "tickets.documentalist_close_after_idle";
 pub const DOCUMENTALIST_CLOSE_AFTER_IDLE_MINUTES: i64 = 60;
-/// Who may merge with `gh pr merge --admin`, the user's ladder (`crate::merge::admin_grants`): `on` refuses it always,
-/// `ask-every-time` waits for a go on each pull request, `ask-until-revoked` and `ask-once` for one on the repository
-/// (the first lapsing after [`ADMIN_MERGE_WINDOW`] minutes), `off` lets every merge through. Main only, so a session
-/// never loosens its own guard.
+/// Whether overlord's land may merge a pull request GitHub's base branch policy blocks (skipping code-owner review), the
+/// user's ladder (`crate::merge::admin_grants`): `on` never, `ask-every-time` after a yes on each pull request,
+/// `ask-until-revoked` and `ask-once` after one on the repository (the first lapsing after [`ADMIN_MERGE_WINDOW`]
+/// minutes), `off` always. Main only, so a session never loosens its own guard.
 pub const ADMIN_MERGE: &str = "merge.admin";
 /// The minutes an `ask-until-revoked` go lasts: 24 hours by default, the user's configuration.
 pub const ADMIN_MERGE_WINDOW: &str = "merge.admin.window-minutes";
@@ -228,12 +229,12 @@ const ADMIN_MERGE_OPTIONS: &[StoredOption] = &[
     StoredOption {
         value: "on",
         label: "On",
-        description: "Never `--admin`: the merge guard refuses it, and a called merge slot is the only way through.",
+        description: "Never: a pull request the base branch policy blocks waits until the policy is met.",
     },
     StoredOption {
         value: "ask-every-time",
         label: "Ask every time",
-        description: "Refused until the user says yes to that pull request, and that yes is spent on its merge.",
+        description: "Only after the user says yes to that pull request, and that yes is spent on its merge.",
     },
     StoredOption {
         value: "ask-until-revoked",
@@ -248,7 +249,7 @@ const ADMIN_MERGE_OPTIONS: &[StoredOption] = &[
     StoredOption {
         value: "off",
         label: "Off",
-        description: "Any pull request merges with `--admin`, as the user would; the ticket records the skipped review.",
+        description: "Overlord lands any blocked pull request past the policy, as the user would; the ticket records the skipped review.",
     },
 ];
 /// Each `merge.auto-merge` option as the Merge section's submenu describes it.
@@ -288,7 +289,7 @@ pub const POOL_SIZE_DEFAULT: i64 = 3;
 pub const FOOTPRINT_DEFAULT: &str = "mimic/claude-haiku-5-5";
 /// Minutes a change may wait to merge with no progress before the main session hears (12).
 pub const STUCK_MINUTES: i64 = 15;
-/// Minutes a merge call lasts when the workspace stores none, and the least and most a call may last.
+/// Minutes a land may go without progress when the workspace stores none, and the least and most a call may name.
 pub const TICKET_TTL_MINUTES: i64 = 20;
 pub const TICKET_TTL_MIN: i64 = 5;
 pub const TICKET_TTL_MAX: i64 = 24 * 60;
@@ -1020,13 +1021,14 @@ pub const STORED: &[StoredSpec] = &[
         )
     },
     StoredSpec {
-        label: |_| "`gh pr merge --admin` (skips code-owner review)".to_owned(),
+        label: |_| "Land past the base branch policy (skips code-owner review)".to_owned(),
         note: |_| {
-            "On: refused, always. Ask every time: refused until the user says yes to that pull request, which spends the \
-             yes. Ask once until revoked: one yes covers the repository until it lapses (the window below) or is \
-             revoked. Ask once: the same, never lapsing. Off: any pull request merges with `--admin`, and its ticket \
-             records that the review was skipped. The called merge slot is still the only pull request a session may \
-             merge, and `--auto` stays refused."
+            "Whether overlord's land may merge a called pull request that GitHub's base branch policy blocks (a required \
+             code-owner review). On: never; the slot waits until the policy is met. Ask every time: only after the user \
+             says yes to that pull request, which its merge spends. Ask once until revoked: one yes covers the \
+             repository until it lapses (the window below) or is revoked. Ask once: the same, never lapsing. Off: \
+             always, and its ticket records that the review was skipped. No session ever merges itself: `gh pr merge` \
+             is refused to all."
                 .to_owned()
         },
         options: ADMIN_MERGE_OPTIONS,
@@ -1082,9 +1084,9 @@ pub const STORED: &[StoredSpec] = &[
         )
     },
     StoredSpec {
-        label: |_| "Minutes a merge call lasts".to_owned(),
+        label: |_| "Minutes a land may go without progress".to_owned(),
         note: |_| {
-            "A merge call lasts this long unless the orchestrator extends it. The session must rebase, run its gate and merge within it, or mark the slot ready again."
+            "How long overlord's land of a called slot may go without progress before the call expires, unless the orchestrator extends it. Each update of the branch restarts it."
                 .to_owned()
         },
         ..plain(
@@ -1100,7 +1102,7 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |_| "Checks a call ignores".to_owned(),
         note: |_| {
-            "Check names that never keep a slot from being called, comma separated, case-insensitive; `*` stays inside a `/` segment. The default ignores the pull request's macOS release dry run; empty it to wait on it.".to_owned()
+            "Check names that never keep a slot from being called or landed, comma separated, case-insensitive; `*` stays inside a `/` segment. The default ignores the pull request's macOS release dry run; empty it to wait on it.".to_owned()
         },
         ..plain(
             crate::merge::gh::IGNORED_CHECKS,

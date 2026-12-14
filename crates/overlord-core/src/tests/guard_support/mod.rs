@@ -24,7 +24,8 @@ pub const CWD: &str = "/w";
 pub const STATE: &str = "/home/ann/.local/state/overlord";
 
 /// A world's facts as a table row can hold them: `(field, key, value)`, field one of `branch`, `defaults`, `config`,
-/// `git_aliases`, `gh_aliases`, `files`, `owners`, `calls`, `emptied`, `env`, `links`, `forms` (see `World::with`).
+/// `git_aliases`, `gh_aliases`, `files`, `owners`, `push`, `env`, `links`, `forms`, `known_remotes` (see
+/// `World::with`).
 pub type Spec = &'static [(&'static str, &'static str, &'static str)];
 
 /// A host where every checkout is on `feat` unless `branch` says otherwise.
@@ -41,23 +42,10 @@ pub struct World {
     pub rc: Option<String>,
     /// Merge slots' owners: by `slot:<n>`, by slug, by id, and by `<repo>#<pr>`.
     pub owners: BTreeMap<String, String>,
-    /// The session holding a called, unexpired merge slot, by `<repo>#<pr>`.
-    pub calls: BTreeMap<String, String>,
-    /// The pull requests the workspace's `merge.admin` level lets through with `--admin`, by `<repo>#<pr>`.
-    pub admin: std::collections::BTreeSet<String>,
-    /// The `--admin` merges the guard let through and recorded, by `<repo>#<pr>`: `record_admin_merge`'s writes.
-    pub recorded: std::cell::RefCell<Vec<String>>,
     /// The pushes the workspace's `guard.push` ladder lets through, by `<repo>@<branch>`.
     pub push: std::collections::BTreeSet<String>,
     /// The pushes the guard let through and recorded, by `<repo>@<branch>`: `record_protected_push`'s writes.
     pub pushed: std::cell::RefCell<Vec<String>>,
-    /// The heads overlordd refuses to merge as mass deletions, by `<repo>#<pr>@<head>` (`-` for no pinned head).
-    pub emptied: std::collections::BTreeSet<String>,
-    /// The owners whose squash subjects must be Conventional Commits (`conventional` in a spec); `None` while the
-    /// setting is unset (`conventional_unset`).
-    pub conventional_owners: Option<Vec<String>>,
-    /// The session the probe answers for: `ann()`'s.
-    pub caller: String,
     /// The session's own environment.
     pub env: BTreeMap<String, String>,
     /// Symbolic links, by the link's path: `physical_path` replaces the longest one prefixing a path by its target.
@@ -81,14 +69,8 @@ impl Default for World {
             files: BTreeMap::new(),
             rc: None,
             owners: BTreeMap::new(),
-            calls: BTreeMap::new(),
-            admin: std::collections::BTreeSet::new(),
-            recorded: std::cell::RefCell::new(Vec::new()),
             push: std::collections::BTreeSet::new(),
             pushed: std::cell::RefCell::new(Vec::new()),
-            emptied: std::collections::BTreeSet::new(),
-            conventional_owners: Some(Vec::new()),
-            caller: "Ann".to_owned(),
             env: BTreeMap::new(),
             links: BTreeMap::new(),
             forms: BTreeMap::new(),
@@ -110,9 +92,6 @@ impl fmt::Debug for World {
             .field("files", &self.files)
             .field("rc", &self.rc)
             .field("owners", &self.owners)
-            .field("calls", &self.calls)
-            .field("conventional_owners", &self.conventional_owners)
-            .field("caller", &self.caller)
             .field("env", &self.env)
             .field("links", &self.links)
             .field("forms", &self.forms)
@@ -158,23 +137,8 @@ impl World {
                 "owners" => {
                     w.owners.insert(key, value);
                 }
-                "calls" => {
-                    w.calls.insert(key, value);
-                }
-                "admin" => {
-                    w.admin.insert(key.clone());
-                }
-                "emptied" => {
-                    w.emptied.insert(key.clone());
-                }
                 "push" => {
                     w.push.insert(key.clone());
-                }
-                "conventional" => {
-                    w.conventional_owners.get_or_insert_with(Vec::new).push(key);
-                }
-                "conventional_unset" => {
-                    w.conventional_owners = None;
                 }
                 "env" => {
                     w.env.insert(key, value);
@@ -271,36 +235,6 @@ impl Probe for World {
         Ok(self.owners.get(&key).cloned())
     }
 
-    fn holds_call(&self, repo: &str, pr: i64) -> Result<bool, ProbeError> {
-        Ok(self.calls.get(&format!("{repo}#{pr}")) == Some(&self.caller))
-    }
-
-    /// The pull requests the workspace's ladder lets through with `--admin`, by `<repo>#<pr>`: the level's answer for a
-    /// pull request, as `guard facts` reads it; an absent one is refused.
-    fn admin_merge(&self, repo: &str, pr: Option<i64>) -> Result<bool, ProbeError> {
-        Ok(pr.is_some_and(|pr| self.admin.contains(&format!("{repo}#{pr}"))))
-    }
-
-    /// The merges `record_admin_merge` recorded, so a test reads what the guard let through.
-    fn record_admin_merge(&self, repo: &str, pr: i64) -> Result<(), ProbeError> {
-        self.recorded.borrow_mut().push(format!("{repo}#{pr}"));
-        Ok(())
-    }
-
-    /// overlordd's refusal of a mass deletion: the heads `emptied` names.
-    fn merge_head_refusal(
-        &self,
-        repo: &str,
-        pr: i64,
-        head: Option<&str>,
-    ) -> Result<Option<String>, ProbeError> {
-        let key = format!("{repo}#{pr}@{}", head.unwrap_or("-"));
-        Ok(self
-            .emptied
-            .contains(&key)
-            .then(|| format!("{key} deletes the repository")))
-    }
-
     fn protected_push(&self, repo: &str, branch: &str) -> Result<bool, ProbeError> {
         Ok(self.push.contains(&format!("{repo}@{branch}")))
     }
@@ -308,10 +242,6 @@ impl Probe for World {
     fn record_protected_push(&self, repo: &str, branch: &str) -> Result<(), ProbeError> {
         self.pushed.borrow_mut().push(format!("{repo}@{branch}"));
         Ok(())
-    }
-
-    fn conventional_owners(&self) -> Result<Option<Vec<String>>, ProbeError> {
-        Ok(self.conventional_owners.clone())
     }
 
     fn repo_root(&self, path: &str) -> Result<Option<String>, ProbeError> {
@@ -422,26 +352,6 @@ impl Probe for Broken<'_> {
     fn owner(&self, row: &RowRef) -> Result<Option<String>, ProbeError> {
         self.read("owner")?;
         self.inner.owner(row)
-    }
-
-    fn holds_call(&self, repo: &str, pr: i64) -> Result<bool, ProbeError> {
-        self.read("holds_call")?;
-        self.inner.holds_call(repo, pr)
-    }
-
-    fn admin_merge(&self, repo: &str, pr: Option<i64>) -> Result<bool, ProbeError> {
-        self.read("admin_merge")?;
-        self.inner.admin_merge(repo, pr)
-    }
-
-    fn record_admin_merge(&self, repo: &str, pr: i64) -> Result<(), ProbeError> {
-        self.read("record_admin_merge")?;
-        self.inner.record_admin_merge(repo, pr)
-    }
-
-    fn conventional_owners(&self) -> Result<Option<Vec<String>>, ProbeError> {
-        self.read("conventional_owners")?;
-        self.inner.conventional_owners()
     }
 
     fn repo_root(&self, path: &str) -> Result<Option<String>, ProbeError> {

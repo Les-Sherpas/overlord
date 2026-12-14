@@ -5,8 +5,10 @@
 //! review has it asked again until it has a verdict, its own or a rebased-over one. A merged pull request's reports pin
 //! themselves in the user's Documents (`report_pins`); one merged ahead of its review has its verdict acted on (`followup`).
 //! A head that changes the migration list is checked against its base's (`migration_steps`). Each check that turns red
-//! on a live slot's head tells the orchestrator once (`ci_red`). Last, a slot that became callable tells the
-//! orchestrator, and one left uncalled is chased (`callable`).
+//! on a live slot's head tells the orchestrator once (`ci_red`). A called slot is taken one step on its land (`land`):
+//! the head its own branch update made is adopted before the settle reads it, and the land's step runs after the
+//! migration check. Last, a slot that became callable tells the orchestrator, and one left uncalled is chased
+//! (`callable`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -186,8 +188,9 @@ async fn tell(s: &Swarm, t: &Slot, settled: &Settled, carried: bool, train: &[i6
                 None
             });
             let worker = format!(
-                "slot {slot}'s call expired: do not merge it. Run `merge_status`, then {} for a new call; decide for \
-                 yourself whether it is still ready (`merge_update` with `ready: true`), never merge an uncalled slot.",
+                "slot {slot}'s land ran out of time unmerged. Run `merge_status`: once your gate and every check are \
+                 green on its head, mark it ready again (`merge_update` with `ready: true`) to be called again; {} if \
+                 something holds it.",
                 message_orchestrator(who.as_deref())
             );
             if let Err(e) = tell_worker(&s.db, notify, t, None, &worker).await {
@@ -198,7 +201,9 @@ async fn tell(s: &Swarm, t: &Slot, settled: &Settled, carried: bool, train: &[i6
                 );
             }
             let body = format!(
-                "slot {slot}'s call expired unmerged: extend it, revoke it or call the base's next."
+                "slot {slot}'s land ran out of time unmerged ({}): call it again once its session marks it ready, or \
+                 call the base's next.",
+                t.note.as_deref().unwrap_or("no step recorded")
             );
             orchestrator(body, "expired").await;
         }
@@ -468,6 +473,34 @@ impl Pass for SlotsPass {
                     if t.updated_ts.to_bits() != read_from.updated_ts.to_bits() {
                         continue;
                     }
+                    // The merge commit the land's own update made is the landing head, never a push.
+                    let t = match &read {
+                        Some((view, _))
+                            if t.state == SlotState::Called && view.head != t.head_sha =>
+                        {
+                            match super::land::adopt_update(s, &self.exec, &t, &view.head, now)
+                                .await
+                            {
+                                Ok(true) => {
+                                    let Some(adopted) = slot_of_no(&s.db(), &key, t.slot_no)?
+                                    else {
+                                        continue;
+                                    };
+                                    adopted
+                                }
+                                Ok(false) => t,
+                                Err(e) => {
+                                    tracing::info!(
+                                        "overlordd: slots {key}: {}: adopt its update: {}",
+                                        t.label(),
+                                        e.message()
+                                    );
+                                    continue;
+                                }
+                            }
+                        }
+                        _ => t,
+                    };
                     if let Some((view, _)) = &read {
                         heads.insert(
                             t.slot_no,
@@ -539,6 +572,7 @@ impl Pass for SlotsPass {
                     }
                     read_facts(s, &self.exec, &key, t.slot_no, now).await;
                     check_slot(s, &self.exec, &mut self.steps, &key, t.slot_no, now).await;
+                    super::land::land_slot(s, &self.exec, &key, t.slot_no, now).await;
                     match ask_pending_review(s, &key, t.slot_no, now) {
                         Ok(false) => {}
                         // Handed out now, not on the pool's next tick: an idle reviewer starts on it at once.

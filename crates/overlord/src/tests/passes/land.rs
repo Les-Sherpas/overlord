@@ -1,0 +1,366 @@
+//! The land: a called slot is merged by overlordd itself, one step per round of the slots pass. A green, up-to-date
+//! head merges through the GitHub API; a head behind its base is brought up to date first and merges once the checks
+//! on the head GitHub made are green; a conflict and a red check send the slot back to its session, which never merges.
+
+use super::*;
+use crate::merge::land::{ADOPTED, MERGED, SENT_BACK, UPDATED};
+
+const MERGE_SHA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const BASE_TIP: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+/// Ann's slot #1 called on `HEAD_A` until `T0 + 3600`, the orchestrator `Orch` running, a squash repository whose
+/// owner needs no Conventional Commit title, a tree that keeps the repository, and the diff of each head.
+fn called(fx: &Fx) {
+    merge_slot(fx, "called");
+    orchestrator(fx);
+    fx.sql(&format!(
+        "UPDATE merge_slot SET expires_ts={} WHERE workspace='{KEY}' AND slot_no=1",
+        T0 + 3600.0
+    ));
+    crate::store::stored::store_value(&fx.db(), KEY, "merge.conventional-owners", "", T0).unwrap();
+    fx.exec.on(
+        &format!("gh api repos/{MERGE_REPO}"),
+        Ran::ok(
+            json!({
+                "id": 1, "full_name": MERGE_REPO, "default_branch": "main", "allow_squash_merge": true,
+            })
+            .to_string(),
+        ),
+    );
+    fx.exec.on(
+        "git/trees/",
+        Ran::ok(
+            json!({
+                "truncated": false,
+                "tree": [
+                    { "path": "Cargo.toml", "type": "blob" }, { "path": "src", "type": "tree" },
+                    { "path": "src/a.rs", "type": "blob" },
+                ],
+            })
+            .to_string(),
+        ),
+    );
+    for head in [HEAD_A, HEAD_B] {
+        fx.exec.on(
+            &format!("compare/main...{head}"),
+            Ran::ok(
+                "diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,2 @@\n \
+                 ctx\n+new\n"
+                    .to_owned(),
+            ),
+        );
+    }
+    behind(fx, 0);
+    fx.exec.on(
+        &format!("repos/{MERGE_REPO}/pulls/5/merge"),
+        Ran::ok(json!({ "sha": MERGE_SHA, "merged": true }).to_string()),
+    );
+    fx.exec.on(
+        &format!("repos/{MERGE_REPO}/pulls/5/update-branch"),
+        Ran::ok(json!({ "message": "Updating pull request branch." }).to_string()),
+    );
+}
+
+/// How many commits `main` has that the head lacks.
+fn behind(fx: &Fx, n: i64) {
+    fx.exec.on("--jq .behind_by", Ran::ok(n.to_string()));
+}
+
+/// `#5` open on `head`, as both the round's batched read and the land read it: `mergeable` and `status` as GitHub
+/// computes them, `checks` each `(name, conclusion)` (`None`: still running).
+fn open(fx: &Fx, head: &str, mergeable: &str, status: &str, checks: &[(&str, Option<&str>)]) {
+    let rollup: Vec<Value> = checks
+        .iter()
+        .map(|(name, conclusion)| match conclusion {
+            Some(c) => json!({
+                "name": name, "status": "COMPLETED", "conclusion": c, "detailsUrl": "https://ci.example/run/9",
+            }),
+            None => json!({ "name": name, "status": "IN_PROGRESS", "conclusion": "", "detailsUrl": "" }),
+        })
+        .collect();
+    fx.exec.on(
+        "gh pr view",
+        Ran::ok(
+            json!({
+                "state": "OPEN", "title": "fix: x", "body": "", "headRefOid": head, "headRefName": "fix",
+                "baseRefName": "main", "baseRefOid": BASE_TIP, "isDraft": false, "mergeable": mergeable,
+                "mergeStateStatus": status, "statusCheckRollup": rollup,
+                "additions": 1, "deletions": 0, "changedFiles": 1,
+            })
+            .to_string(),
+        ),
+    );
+}
+
+async fn round(fx: &Fx, pass: &mut SlotsPass, at: f64) {
+    fx.at(at);
+    pass.run(&fx.swarm).await.unwrap();
+}
+
+fn merges(fx: &Fx) -> Vec<String> {
+    fx.exec.calls(&format!("repos/{MERGE_REPO}/pulls/5/merge"))
+}
+
+fn told(fx: &Fx, who: &str) -> Vec<String> {
+    fx.told
+        .sent()
+        .iter()
+        .filter(|(to, _)| to == who)
+        .map(|sent| body(sent).to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_green_up_to_date_called_slot_is_merged_by_overlord_pinned_to_its_head() {
+    let fx = Fx::new();
+    called(&fx);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    assert_eq!(
+        merges(&fx),
+        [format!(
+            "gh api -X PUT repos/{MERGE_REPO}/pulls/5/merge -f merge_method=squash -f sha={HEAD_A}"
+        )]
+    );
+    assert_eq!(count_events(&fx.db(), KEY, 1, MERGED).unwrap(), 1);
+    assert_eq!(
+        merge_slot_now(&fx).note.as_deref(),
+        Some("landing: merged as eeeeeee")
+    );
+    assert!(
+        told(&fx, "Ann").is_empty(),
+        "the session is never asked to merge"
+    );
+
+    fx.exec.on("gh pr view", merged_on_head_a(MERGE_SHA));
+    round(&fx, &mut pass, T0 + 60.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Merged);
+    assert_eq!(merges(&fx).len(), 1, "merged once");
+}
+
+#[tokio::test]
+async fn a_squash_under_conventional_owners_lands_its_title_and_changelog_lines_as_the_commit() {
+    let fx = Fx::new();
+    called(&fx);
+    crate::store::stored::store_value(&fx.db(), KEY, "merge.conventional-owners", "alice-dev", T0)
+        .unwrap();
+    fx.exec.on(
+        "gh pr view",
+        Ran::ok(
+            json!({
+                "state": "OPEN", "title": "feat(merge): land", "body": "Ticket: fix\nChangelog: fix(db): step 99\n",
+                "headRefOid": HEAD_A, "headRefName": "fix", "baseRefName": "main", "baseRefOid": BASE_TIP,
+                "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "statusCheckRollup": [],
+                "additions": 1, "deletions": 0, "changedFiles": 1,
+            })
+            .to_string(),
+        ),
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    assert_eq!(
+        merges(&fx),
+        [format!(
+            "gh api -X PUT repos/{MERGE_REPO}/pulls/5/merge -f merge_method=squash -f sha={HEAD_A} \
+             -f commit_title=feat(merge): land (#5) \
+             -f commit_message=BEGIN_NESTED_COMMIT\nfix(db): step 99 (#5)\nEND_NESTED_COMMIT"
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_branch_behind_its_base_is_updated_then_lands_once_the_new_heads_checks_are_green() {
+    let fx = Fx::new();
+    called(&fx);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    behind(&fx, 2);
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    assert_eq!(
+        fx.exec.calls("update-branch"),
+        [format!(
+            "gh api -X PUT repos/{MERGE_REPO}/pulls/5/update-branch -f expected_head_sha={HEAD_A}"
+        )]
+    );
+    assert!(merges(&fx).is_empty(), "never merged behind its base");
+    let slot = merge_slot_now(&fx);
+    assert_eq!(slot.state, SlotState::Called);
+    assert_eq!(
+        slot.expires_ts,
+        Some(T0 + 1.0 + 20.0 * 60.0),
+        "an update restarts the call's deadline"
+    );
+    assert_eq!(count_events(&fx.db(), KEY, 1, UPDATED).unwrap(), 1);
+
+    // GitHub merged main into the branch: HEAD_B, whose first parent is HEAD_A. Its checks run.
+    fx.exec.on(
+        &format!("commits/{HEAD_B}"),
+        Ran::ok(format!("{HEAD_A} {BASE_TIP}")),
+    );
+    open(&fx, HEAD_B, "MERGEABLE", "UNSTABLE", &[("pr / rust", None)]);
+    round(&fx, &mut pass, T0 + 60.0).await;
+    let slot = merge_slot_now(&fx);
+    assert_eq!(
+        (slot.state, slot.head_sha.as_str()),
+        (SlotState::Called, HEAD_B),
+        "the land's own update is no push"
+    );
+    assert_eq!(count_events(&fx.db(), KEY, 1, ADOPTED).unwrap(), 1);
+    assert_eq!(
+        slot.note.as_deref(),
+        Some("landing: waiting for 1 check on bbbbbbb")
+    );
+    assert!(merges(&fx).is_empty(), "never merged before its checks");
+    assert_eq!(
+        fx.exec.calls("update-branch").len(),
+        1,
+        "updated once per call"
+    );
+
+    open(
+        &fx,
+        HEAD_B,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    round(&fx, &mut pass, T0 + 120.0).await;
+    assert_eq!(
+        merges(&fx),
+        [format!(
+            "gh api -X PUT repos/{MERGE_REPO}/pulls/5/merge -f merge_method=squash -f sha={HEAD_B}"
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_conflict_sends_the_slot_back_to_its_session_with_the_rebase_to_do() {
+    let fx = Fx::new();
+    called(&fx);
+    open(
+        &fx,
+        HEAD_A,
+        "CONFLICTING",
+        "DIRTY",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    let slot = merge_slot_now(&fx);
+    assert_eq!(slot.state, SlotState::Preparing);
+    assert_eq!(
+        slot.note.as_deref(),
+        Some("sent back from its land: it conflicts with main")
+    );
+    assert_eq!(count_events(&fx.db(), KEY, 1, SENT_BACK).unwrap(), 1);
+    assert_eq!(merges(&fx), Vec::<String>::new());
+    assert_eq!(fx.exec.calls("update-branch"), Vec::<String>::new());
+    let ann = told(&fx, "Ann");
+    assert_eq!(ann.len(), 1, "{ann:?}");
+    assert!(
+        ann[0].starts_with("slot #1 came back from its land: it conflicts with main ")
+            && ann[0].contains("`git rebase origin/main`"),
+        "{ann:?}"
+    );
+    assert_eq!(
+        told(&fx, "Orch"),
+        [format!(
+            "slot #1 (`{MERGE_REPO}#5`) came back from its land to its session: it conflicts with main. It is \
+             preparing until its session fixes it and marks it ready again; call it then."
+        )]
+    );
+    round(&fx, &mut pass, T0 + 60.0).await;
+    assert_eq!(told(&fx, "Ann").len(), 1, "sent back once");
+}
+
+#[tokio::test]
+async fn a_red_check_on_the_landing_head_sends_it_back_and_is_never_merged() {
+    let fx = Fx::new();
+    called(&fx);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "UNSTABLE",
+        &[
+            ("pr / rust", Some("FAILURE")),
+            ("pr / web", Some("SUCCESS")),
+        ],
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    let slot = merge_slot_now(&fx);
+    assert_eq!(slot.state, SlotState::Preparing);
+    assert_eq!(count_events(&fx.db(), KEY, 1, "ci-red").unwrap(), 1);
+    assert_eq!(merges(&fx), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_push_during_the_land_sends_the_slot_back_to_preparing() {
+    let fx = Fx::new();
+    called(&fx);
+    open(
+        &fx,
+        HEAD_B,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    let slot = merge_slot_now(&fx);
+    assert_eq!(
+        (slot.state, slot.head_sha.as_str()),
+        (SlotState::Preparing, HEAD_B)
+    );
+    assert_eq!(merges(&fx), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_merge_the_base_branch_policy_blocks_goes_back_to_ready_and_the_orchestrator_raises_it() {
+    let fx = Fx::new();
+    called(&fx);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "BLOCKED",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    let slot = merge_slot_now(&fx);
+    assert_eq!(slot.state, SlotState::Ready);
+    assert!(
+        merges(&fx).is_empty(),
+        "`merge.admin` is `on`: overlord never lands past it"
+    );
+    let orch = told(&fx, "Orch");
+    assert_eq!(orch.len(), 1, "{orch:?}");
+    assert!(
+        orch[0].contains("GitHub's branch policy on main blocks its merge")
+            && orch[0].contains("`BLOCKED:`"),
+        "{orch:?}"
+    );
+    assert_eq!(told(&fx, "Ann"), Vec::<String>::new());
+}

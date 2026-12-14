@@ -1,5 +1,5 @@
 //! What the merge guard asks of overlordd's db, as one answer: the workspace's main session, the owner of a merge
-//! slot, and whether the asking session holds a live call for a pull request. overlordd reads them (`overlord guard
+//! slot, and whether the asking session may push to a protected branch. overlordd reads them (`overlord guard
 //! facts`, run through `POST /api/verb` as the session's own token proves it); the guard, on the session's machine,
 //! never opens the db.
 
@@ -14,8 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::PROBE_TIMEOUT;
 
-use crate::merge::policy::conventional_owners;
-use crate::merge::slots::{holds_call, slot_of_no, slot_of_pr, ticket_session_of};
+use crate::merge::slots::{slot_of_no, slot_of_pr, ticket_session_of};
 
 /// The guard's facts about one workspace (and one row, when asked).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,15 +24,6 @@ pub struct Facts {
     /// The session that owns the slot the row names: by slot number or PR the slot's own session, by slug or id the
     /// work ticket's session.
     pub row_owner: Option<String>,
-    /// Whether the session that asked holds the called, unexpired merge slot of the row's repository and PR. An
-    /// overlordd that predates it sends none: false, so its merges stay refused while `main` and `row_owner` still read.
-    #[serde(default)]
-    pub called: bool,
-    /// Whether `gh pr merge --admin` may run for the row's pull request: the workspace's `merge.admin` level, and the
-    /// authorisation an ask stored for that pull request or its repository, read now so a go or a revoke takes effect on
-    /// the next check. An overlordd that predates it sends none: refused, as the default level does.
-    #[serde(default)]
-    pub admin_merge: bool,
     /// Whether a plain `git push` to the row's branch of the row's repository may run for the session that asked: the
     /// workspace's `guard.push` level and the yes stored for that session and branch, read now. An overlordd that
     /// predates it sends none: refused, as the default level does.
@@ -43,10 +33,6 @@ pub struct Facts {
     /// worktree of each open ticket. An overlordd that predates it sends none.
     #[serde(default)]
     pub repos: Vec<String>,
-    /// The workspace's `merge.conventional-owners`: `None` while it is unset, which an overlordd that predates it also
-    /// sends, so a squash merge is refused until the setting exists and is set.
-    #[serde(default)]
-    pub conventional_owners: Option<Vec<String>>,
 }
 
 /// The facts as overlordd's db holds them, for `session` (the caller overlordd proved, if any) at `now`.
@@ -69,26 +55,6 @@ pub fn facts_of(
         Some(row) => owner_of(db, key, row)?,
         None => None,
     };
-    let called = match (session, row) {
-        (
-            Some(session),
-            Some(RowRef {
-                repo: Some(repo),
-                pr: Some(pr),
-                ..
-            }),
-        ) => holds_call(db, key, session, repo, *pr, now)?,
-        _ => false,
-    };
-    let admin_merge = match row {
-        Some(RowRef {
-            repo: Some(repo),
-            pr: Some(pr),
-            ..
-        }) => crate::merge::admin_grants::allowed(db, key, repo, *pr, session, now)?,
-        // No pull request named: `off` is the one level that allows one without an authorisation.
-        _ => crate::merge::admin_grants::level(db, key)? == "off",
-    };
     let protected_push = match row {
         Some(RowRef {
             repo: Some(repo),
@@ -100,11 +66,8 @@ pub fn facts_of(
     Ok(Facts {
         main,
         row_owner,
-        called,
-        admin_merge,
         protected_push,
         repos: known_repos(db)?,
-        conventional_owners: conventional_owners(db, key)?,
     })
 }
 
@@ -225,66 +188,6 @@ pub fn fetch(env: &Env, key: &str, row: Option<&RowRef>) -> Option<Facts> {
     facts
 }
 
-/// overlordd's answer to `overlord guard merge-head`: why the asking session's called merge would land a mass deletion
-/// (`crate::merge::mass_deletion`); `None` when it may merge.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MergeHead {
-    pub refusal: Option<String>,
-}
-
-/// How long the guard waits for `guard merge-head`: overlordd reads GitHub three times for it, far past a db read's
-/// [`PROBE_TIMEOUT`], and only a called session's `gh pr merge` asks. It stays well under the omp hook's deadline for
-/// the whole `overlord guard check` (`JSON_VERB_TIMEOUT_MS` in `extension/lib/overlord.ts`): a hook that times out first
-/// refuses the merge with its generic reason instead of overlordd's.
-pub const MERGE_HEAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
-
-/// The argv of `overlord guard merge-head` for `repo#pr` on `head` (none: the pull request's head now).
-pub fn merge_head_argv(key: &str, repo: &str, pr: i64, head: Option<&str>) -> Vec<String> {
-    let mut argv: Vec<String> = [
-        "guard",
-        "merge-head",
-        "--project",
-        key,
-        "--repo",
-        repo,
-        "--pr",
-        &pr.to_string(),
-    ]
-    .map(str::to_owned)
-    .into();
-    if let Some(head) = head {
-        argv.extend(["--head".to_owned(), head.to_owned()]);
-    }
-    argv
-}
-
-/// Why overlordd refuses the merge of `repo#pr` on `head`, as the session's token proves it. Fails closed: an
-/// overlordd that cannot be reached, refuses the question or answers what is no [`MergeHead`] refuses the merge, saying
-/// why.
-pub fn merge_head_refusal(
-    env: &Env,
-    key: &str,
-    repo: &str,
-    pr: i64,
-    head: Option<&str>,
-) -> Option<String> {
-    let argv = merge_head_argv(key, repo, pr, head);
-    let unchecked = |why: String| {
-        Some(format!(
-            "overlordd could not check that {repo}#{pr}'s head keeps the repository ({why}), so the merge did not run: \
-             run the merge command again; if it fails the same way, message the orchestrator"
-        ))
-    };
-    match crate::client::run_remote(env, &argv, MERGE_HEAD_TIMEOUT) {
-        Ok((0, out)) => match serde_json::from_str::<MergeHead>(&out) {
-            Ok(answer) => answer.refusal,
-            Err(e) => unchecked(format!("its answer is unreadable: {e}")),
-        },
-        Ok((code, out)) => unchecked(format!("exit {code}: {}", out.trim())),
-        Err(e) => unchecked(e.message().to_owned()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -331,45 +234,6 @@ mod tests {
             pr: Some(pr),
             ..RowRef::default()
         }
-    }
-
-    fn called(db: &Db, session: Option<&str>, repo: &str, pr: i64, now: f64) -> bool {
-        facts_of(db, KEY, Some(&row(repo, pr)), session, now)
-            .unwrap()
-            .called
-    }
-
-    #[test]
-    fn only_the_slot_holder_is_called_for_that_pull_request_while_the_call_lasts() {
-        let db = testdb();
-        init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
-        slot(&db, 1, "o/r", 5, "Ann", "called", Some(T0 + 60.0));
-        slot(&db, 2, "o/r", 6, "Bob", "called", Some(T0 + 60.0));
-        slot(&db, 3, "o/r", 7, "Ann", "ready", None);
-        slot(&db, 4, "o/r", 8, "Ann", "expired", Some(T0 + 60.0));
-        assert!(called(&db, Some("Ann"), "o/r", 5, T0));
-        // The repository's case is GitHub's: it names the same slot.
-        assert!(called(&db, Some("Ann"), "O/R", 5, T0));
-        // Another session's slot, another pull request's, one not called, one expired, one past its deadline.
-        assert!(!called(&db, Some("Bob"), "o/r", 5, T0));
-        assert!(!called(&db, Some("Ann"), "o/r", 6, T0));
-        assert!(!called(&db, Some("Ann"), "o/r", 7, T0));
-        assert!(!called(&db, Some("Ann"), "o/r", 8, T0));
-        assert!(!called(&db, Some("Ann"), "o/r", 5, T0 + 60.0));
-        assert!(!called(&db, Some("Ann"), "other/r", 5, T0));
-        // No session proven, no slot, no repository: never called.
-        assert!(!called(&db, None, "o/r", 5, T0));
-        assert!(!called(&db, Some("Ann"), "o/r", 99, T0));
-        let no_repo = RowRef {
-            pr: Some(5),
-            ..RowRef::default()
-        };
-        assert!(
-            !facts_of(&db, KEY, Some(&no_repo), Some("Ann"), T0)
-                .unwrap()
-                .called
-        );
-        assert!(!facts_of(&db, KEY, None, Some("Ann"), T0).unwrap().called);
     }
 
     #[test]
@@ -443,18 +307,18 @@ mod tests {
     }
 
     #[test]
-    fn facts_from_an_overlordd_that_predates_calls_keep_their_owners_and_call_nothing() {
-        let facts: Facts = serde_json::from_str(r#"{"main":"Lead","row_owner":"Ann"}"#).unwrap();
+    fn facts_from_an_older_overlordd_keep_their_owners_and_allow_no_push() {
+        let facts: Facts = serde_json::from_str(
+            r#"{"main":"Lead","row_owner":"Ann","called":true,"admin_merge":true,"conventional_owners":[]}"#,
+        )
+        .unwrap();
         assert_eq!(
             facts,
             Facts {
                 main: Some("Lead".to_owned()),
                 row_owner: Some("Ann".to_owned()),
-                called: false,
-                admin_merge: false,
                 protected_push: false,
                 repos: Vec::new(),
-                conventional_owners: None,
             }
         );
     }
@@ -490,31 +354,6 @@ mod tests {
         assert_eq!(
             facts.repos,
             ["/code/other", "/code/overlord", "/wt/open"].map(str::to_owned)
-        );
-    }
-
-    /// `JSON_VERB_TIMEOUT_MS` of the extension's `lib/overlord.ts`, in milliseconds.
-    fn hook_deadline() -> std::time::Duration {
-        let source = include_str!("../../../../extension/lib/overlord.ts");
-        let ms = source
-            .lines()
-            .find_map(|l| l.strip_prefix("const JSON_VERB_TIMEOUT_MS = "))
-            .and_then(|v| v.strip_suffix(';'))
-            .map(|v| v.replace('_', ""))
-            .expect("extension/lib/overlord.ts declares `const JSON_VERB_TIMEOUT_MS = <ms>;`");
-        std::time::Duration::from_millis(
-            ms.parse()
-                .expect("JSON_VERB_TIMEOUT_MS is whole milliseconds"),
-        )
-    }
-
-    #[test]
-    fn merge_head_answers_before_the_hook_deadline_with_room_for_the_rest_of_guard_check() {
-        let hook = hook_deadline();
-        assert!(
-            MERGE_HEAD_TIMEOUT + std::time::Duration::from_secs(10) <= hook,
-            "MERGE_HEAD_TIMEOUT {MERGE_HEAD_TIMEOUT:?} must leave 10 s of the hook's {hook:?} (JSON_VERB_TIMEOUT_MS) for \
-             the rest of `guard check`, or a slow GitHub refuses the merge with the hook's generic reason"
         );
     }
 }

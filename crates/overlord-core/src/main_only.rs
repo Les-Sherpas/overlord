@@ -1,6 +1,6 @@
 //! The settings only the main session changes from the CLI, by prefix, and what its gate says:
-//! whether merge slots are called (`merge.auto-merge`) and how long a merge call lasts, whether overlord
-//! upgrades itself, which panel sections show (`panel.section.todos` off pauses every scout), where and to whom backups
+//! whether merge slots are called (`merge.auto-merge`) and how long overlord's land may go without progress, whether
+//! overlord upgrades itself, which panel sections show (`panel.section.todos` off pauses every scout), where and to whom backups
 //! and the secrets store are sealed, the reviewer pool, the footprint model, where telemetry goes, and which Mimic every
 //! model call goes to (`mimic.`) and which Vigie holds the to-dos (`vigie.`). The panel writes them in its own process (`direct`): the settings page
 //! is the user's keypress. One list, read by the `config` verbs' gate and by the guard (layer 08), so a write the verb
@@ -12,7 +12,7 @@
 pub const MAIN_ONLY: [(&str, &str); 14] = [
     (
         "merge.",
-        "changes whether merge slots are called, how long a merge call lasts, and who may merge with `--admin`",
+        "changes whether merge slots are called, how long a land may go without progress, and whether overlord's land may merge past a blocking base branch policy",
     ),
     (
         "guard.",

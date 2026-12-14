@@ -146,7 +146,7 @@ describe("overlord-merge-guard", () => {
 
 type Vectors = {
   heading: string;
-  own: { session: string; main: string };
+  own: string;
   cases: { tool: string; input: unknown; matched: string | null }[];
 };
 
@@ -169,27 +169,22 @@ describe("overlord-merge-guard when `overlord guard check` cannot answer", () =>
     return { handler: (tool: string, input: unknown) => handler({ input, toolName: tool }, ctx) };
   }
 
-  it("refuses a session's plain merge in the binary's words and lets the rest run", async () => {
+  it("refuses a plain merge to every session in the binary's words and lets the rest run", async () => {
     const v = await vectors();
-    const { handler } = failing(false, "overlord guard check failed (boom)");
-    const own =
-      "Overlord's merge guard could not check this command, so no merge passes; run the merge procedure from your system prompt (`merge_order`, `merge_attach`, `merge_update` with `ready: true`, then wait for the call notice) and retry once the guard answers.";
-    for (const c of v.cases) {
-      const want =
-        c.matched === null ? undefined : { block: true, reason: [v.heading, own].join("\n") };
-      expect({ case: c, got: await handler(c.tool, c.input) }).toEqual({ case: c, got: want });
+    for (const main of [false, true]) {
+      const { handler } = failing(main, "overlord guard check failed (boom)");
+      for (const c of v.cases) {
+        const want =
+          c.matched === null ? undefined : { block: true, reason: [v.heading, v.own].join("\n") };
+        expect({ case: c, main, got: await handler(c.tool, c.input) }).toEqual({
+          case: c,
+          main,
+          got: want,
+        });
+      }
     }
     expect(v.cases.some((c) => c.matched !== null)).toBeTrue();
     expect(v.cases.some((c) => c.matched === null)).toBeTrue();
-  });
-
-  it("tells the main session it never merges", async () => {
-    const v = await vectors();
-    const { handler } = failing(true, "boom");
-    expect(await handler("bash", { command: "gh pr merge 5" })).toEqual({
-      block: true,
-      reason: [v.heading, v.own.main].join("\n"),
-    });
   });
 
   it("warns once per failure, not once per call, and again after the checker has answered in between", async () => {

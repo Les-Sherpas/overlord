@@ -655,7 +655,7 @@ fn branch_name(dst: &str) -> String {
 
 /// The verdict on a push that updates the protected branches `aims`: none, it is no push to a protected branch; else
 /// refused when it deletes or forces, or the remote is no GitHub repository, or the ladder allows a branch to none
-/// (the push is then queued for the record, as an `--admin` merge is).
+/// (the push is then queued for the record, written once the whole command line passes).
 fn settle_push(
     aims: &[(String, bool)],
     (del, force): (bool, bool),

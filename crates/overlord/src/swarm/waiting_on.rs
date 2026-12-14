@@ -46,7 +46,7 @@ pub enum WaitingKind {
     CiFailing,
     /// `merge.auto-merge` keeps its merge for the user: `no`, or `ask` with the slot not yet approved.
     MergeAwaitsUser,
-    /// Its merge slot is called: its session rebases and merges.
+    /// Its merge slot is called: overlord lands it.
     MergeCalled,
     /// Its merge slot's call ran out: its session marks it ready again to requeue it.
     MergeExpired,
@@ -549,8 +549,12 @@ fn merge_fact(
             WaitingKind::MergeCalled,
             format!("Merge called · {pr}"),
             format!(
-                "Slot {} is called: {session} rebases and merges {pr}{expires}.",
-                m.label()
+                "Slot {} is called: overlord lands {pr}{expires}{step}.",
+                m.label(),
+                step = m
+                    .note
+                    .as_deref()
+                    .map_or_else(String::new, |n| format!(" ({n})"))
             ),
             format!("merge of {pr}"),
         ));
@@ -1254,7 +1258,7 @@ mod tests {
     }
 
     #[test]
-    fn a_called_slot_waits_on_its_session_and_the_slots_of_its_base_wait_behind_it() {
+    fn a_called_slot_waits_on_overlords_land_and_the_slots_of_its_base_wait_behind_it() {
         let db = fresh();
         let slot = requested(&db, "i");
         approve(&db);
@@ -1274,7 +1278,7 @@ mod tests {
         let i = of(&db, "i");
         assert_eq!(i.kind, WaitingKind::MergeCalled);
         assert!(
-            i.detail.contains("Ann rebases and merges #10 within 35m"),
+            i.detail.contains("overlord lands #10 within 35m"),
             "{}",
             i.detail
         );

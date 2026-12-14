@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use crate::guard::check::{SessionState, StandingMemo, check};
 use crate::guard::host::HostProbe;
-use crate::guard::session::{Guard, Identity, identity, reason};
+use crate::guard::session::{Guard, Identity, MERGE_TOLD, identity, reason};
 use overlord_core::Env;
 use overlord_core::exec::{FakeExec, Ran};
 use overlord_core::guard::{Defs, Hit, Probe, ProbeError, RepoForm, RowRef, Rule, Standing};
@@ -48,12 +48,6 @@ impl Probe for Fixed {
     }
     fn owner(&self, _: &RowRef) -> Result<Option<String>, ProbeError> {
         Ok(None)
-    }
-    fn holds_call(&self, _: &str, _: i64) -> Result<bool, ProbeError> {
-        Ok(false)
-    }
-    fn conventional_owners(&self) -> Result<Option<Vec<String>>, ProbeError> {
-        Ok(Some(Vec::new()))
     }
     fn repo_root(&self, _: &str) -> Result<Option<String>, ProbeError> {
         Ok(None)
@@ -107,12 +101,6 @@ impl Probe for Failing {
     fn owner(&self, _: &RowRef) -> Result<Option<String>, ProbeError> {
         Ok(None)
     }
-    fn holds_call(&self, _: &str, _: i64) -> Result<bool, ProbeError> {
-        Ok(false)
-    }
-    fn conventional_owners(&self) -> Result<Option<Vec<String>>, ProbeError> {
-        Ok(Some(Vec::new()))
-    }
     fn repo_root(&self, _: &str) -> Result<Option<String>, ProbeError> {
         Ok(None)
     }
@@ -137,7 +125,6 @@ fn hit(rule: Rule, matched: &str) -> Hit {
         rule,
         matched: matched.to_owned(),
         in_text: false,
-        detail: None,
     }
 }
 
@@ -234,79 +221,27 @@ fn reason_says_a_command_runs_under_the_sessions_own_identity() {
 }
 
 #[test]
-fn reason_for_a_merge_names_the_slot_and_the_main_is_told_it_never_merges() {
-    let session = reason(&hit(Rule::GhPrMerge, "gh pr merge 5"), Some(&worker()));
-    assert_eq!(
-        session,
-        "merge guard: refused before it ran (rule `gh-pr-merge`): gh pr merge 5\nMerges need a called merge slot: run the merge procedure from your system prompt (`merge_order`, `merge_attach`, `merge_update` with `ready: true`, then wait for the call notice); once called, name the pull request by number and --repo."
-    );
-    let main_session = reason(
-        &hit(Rule::GhPrMerge, "gh pr merge 5"),
-        Some(&main_session()),
-    );
-    assert!(main_session.contains("The main session never merges"));
-}
-
-#[test]
-fn reason_for_an_admin_merge_names_the_ladder_and_how_to_ask_and_a_plain_merge_does_not() {
-    for command in [
-        "gh pr merge 5 --repo o/r --admin",
-        "gh pr merge 5 --repo o/r --admin=true --squash",
-    ] {
-        let text = reason(&hit(Rule::GhPrMerge, command), Some(&worker()));
-        assert!(
-            text.starts_with(&format!(
-                "merge guard: refused before it ran (rule `gh-pr-merge`): {command}\n"
-            )) && text.contains("`merge.admin` ladder")
-                && text.contains("merge admin request --repo <owner/name> --pr <n>"),
-            "{command}: {text}"
-        );
+fn reason_for_a_merge_is_the_same_for_every_session_and_names_overlord_s_land() {
+    let orchestrator = Standing::new(Some("orchestrator"), false);
+    for standing in [worker(), orchestrator, main_session()] {
+        for (rule, command) in [
+            (Rule::GhPrMerge, "gh pr merge 5 --repo o/r --squash"),
+            (Rule::GhPrMerge, "gh pr merge 5 --repo o/r --admin"),
+            (Rule::GhApiMerge, "gh api -X PUT repos/o/r/pulls/5/merge"),
+        ] {
+            assert_eq!(
+                reason(&hit(rule, command), Some(&standing)),
+                format!(
+                    "merge guard: refused before it ran (rule `{}`): {command}\n{MERGE_TOLD}",
+                    rule.as_str()
+                ),
+                "{standing:?}"
+            );
+        }
     }
-    // `--admin=false` asks for no admin merge, and a word after `--` is a target: the ordinary reason.
-    for command in ["gh pr merge 5 --admin=false", "gh pr merge -- --admin"] {
-        let text = reason(&hit(Rule::GhPrMerge, command), Some(&worker()));
-        assert!(
-            text.contains("Merges need a called merge slot"),
-            "{command}: {text}"
-        );
-    }
-}
-
-#[test]
-fn reason_for_a_squash_without_a_conventional_subject_points_at_the_call_notice_s_command() {
-    let text = reason(
-        &hit(Rule::GhPrMergeSubject, "gh pr merge 5 --squash"),
-        Some(&worker()),
-    );
-    assert!(
-        text.starts_with(
-            "merge guard: refused before it ran (rule `gh-pr-merge-subject`): gh pr merge 5 --squash\n"
-        ) && text.contains("run the merge command of your call notice as given, its `--subject` included")
-            && text.contains("type one of feat, fix,"),
-        "{text}"
-    );
-}
-
-#[test]
-fn reason_for_a_mass_deletion_is_overlordd_s_refusal_as_it_names_the_counts() {
-    let refusal = "slot #3 cannot merge: head 01ef4ed deletes the repository: its tree holds no file, where main holds 3433";
-    let text = reason(
-        &Hit {
-            detail: Some(refusal.to_owned()),
-            ..hit(
-                Rule::GhPrMergeMassDeletion,
-                "gh pr merge 5 --repo o/r --match-head-commit 01ef4ed",
-            )
-        },
-        Some(&worker()),
-    );
-    assert_eq!(
-        text,
-        format!(
-            "merge guard: refused before it ran (rule `gh-pr-merge-mass-deletion`): gh pr merge 5 --repo o/r \
-             --match-head-commit 01ef4ed\n{refusal}"
-        )
-    );
+    assert!(MERGE_TOLD.contains("`merge_update` with `ready: true`"));
+    assert!(MERGE_TOLD.contains("`merge_call`"));
+    assert!(!MERGE_TOLD.contains("--admin"));
 }
 
 #[test]
@@ -341,7 +276,6 @@ fn reason_quotes_an_in_text_command_as_text_not_a_command() {
         rule: Rule::OverlordMainVerb,
         matched: "overlord subject reassign --slug ticket".to_owned(),
         in_text: true,
-        detail: None,
     };
     let text = reason(&quoted, Some(&worker()));
     assert!(text.contains("double quotes"));
@@ -602,7 +536,6 @@ fn a_probe_read_that_fails_is_the_error_and_the_fallback_answers() {
             rule: Rule::UnparsedMerge,
             matched: "gh pr merge 5".to_owned(),
             in_text: false,
-            detail: None,
         })
     );
     assert_eq!(
@@ -627,11 +560,11 @@ fn the_fallback_answers_every_shared_vector_in_the_guards_words() {
             .map(|m| hit(Rule::UnparsedMerge, m));
         assert_eq!(got, want, "{case}");
         let Some(got) = got else { continue };
-        for (role, standing) in [("session", worker()), ("main", main_session())] {
+        for standing in [worker(), main_session()] {
             let text = reason(&got, Some(&standing));
             let lines: Vec<&str> = text.split('\n').collect();
             assert!(lines[0].starts_with(&format!("{heading}: ")), "{text}");
-            assert_eq!(lines[1..], [vectors["own"][role].as_str().unwrap()]);
+            assert_eq!(lines[1..], [vectors["own"].as_str().unwrap()]);
         }
     }
 }

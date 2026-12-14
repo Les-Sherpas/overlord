@@ -9,7 +9,7 @@ use crate::json::is_js_space;
 
 /// Each main-session-only verb (`rules/overlord` `MAIN_SWARM_VERBS`, `MAIN_SUBJECT_VERBS`, `RELAUNCH_VERBS`): whose it
 /// is and what to do instead.
-const MAIN_VERBS: [(&str, &str); 10] = [
+const MAIN_VERBS: [(&str, &str); 9] = [
     (
         "dispatch",
         "The main session dispatches tickets: message it what you found, and it dispatches the ticket.",
@@ -19,10 +19,6 @@ const MAIN_VERBS: [(&str, &str); 10] = [
         "The main session spawns sessions: message it for the one you need.",
     ),
     ("retire", "The main session retires sessions."),
-    (
-        "admin-merge",
-        "The merge guard records a `--admin` merge it let through by itself: never run it, it would forge the record.",
-    ),
     (
         "push-record",
         "The merge guard records a push to a protected branch it let through by itself: never run it, it would forge the record.",

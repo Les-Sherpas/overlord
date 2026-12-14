@@ -329,7 +329,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Merge open: the auto-merge option first, then the `--admin` ladder and the other merge rows. */
+/** Merge open: the auto-merge option first, then the admin merge ladder and the other merge rows. */
 export const Merge: Story = {};
 
 /** Every row that differs from its default, under its section's name. */

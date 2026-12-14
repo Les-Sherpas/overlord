@@ -26,12 +26,12 @@ Answer with exactly these fields and no others:
 - previous_status: the status before this update (overlord sets it).
 - summary: one or two sentences, cumulative, on what has been done so far. Empty turns mean no work yet.
 - remaining: "about N minutes left: <what is left>", naming every stage ahead (the pull request, its review and changes,
-  the rebase, the wait for the merge call, the merge, the close). Never restate what is done; never empty.
+  the wait for the merge call, overlord's land, the close). Never restate what is done; never empty.
 - remaining_minutes: minutes of wall clock the whole remainder takes, those stages included, estimated from how the turns
-  show this session works, not optimism: code written but pull request, review, rebase and merge ahead is at least ~20.
+  show this session works, not optimism: code written but pull request, review and merge ahead is at least ~20.
   Only the close left is 0.
 - progress: 0 to 1, the share of the whole delivery done, agreeing with the two fields above: `progress ≈ 1 −
-  remaining_minutes / (minutes already spent + remaining_minutes)`. Count the pull request, review, rebase and merge.
+  remaining_minutes / (minutes already spent + remaining_minutes)`. Count the pull request, review and merge.
 - confidence: {"value": 0 to 1, "reason": one sentence}.
 
 About a third of every ticket's wall clock comes after its work reads "done", so overlord cuts progress to a band; claim
