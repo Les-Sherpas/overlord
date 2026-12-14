@@ -725,7 +725,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::positional("session").help("the session's name"),
                 Opt::string("to").required().help("a node's name, or central"),
             ])),
-            ("exec", db_verb("Run one command on a node now, with no session: as the node daemon's user (never root), no terminal, no password prompt. Main session only; audited without its output. Guarded as a session's own shell commands are, on the central before it is sent: a command the guard refuses (a merge, a protected push, a vault read outside the grant tools…) never runs, and `not_run` holds the guard's text. Prints {node, exit_code, signal, timed_out, duration_ms, stdout, stdout_truncated, stderr, stderr_truncated, not_run}: each stream's first 256 KiB.", vec![
+            ("exec", db_verb("Run one command on a node now, with no session: as the node daemon's user (never root), no terminal, no password prompt. Main session only; audited without its output. Prints {node, exit_code, signal, timed_out, duration_ms, stdout, stdout_truncated, stderr, stderr_truncated, not_run}: each stream's first 256 KiB.\n\nThe guard of a session's own shell commands judges it on the central before it is sent: a command it refuses (a merge, a protected push, a password manager read) never runs, and not_run holds the guard's text.", vec![
                 Opt::positional("node").help("the node's name, as `node list` lists it"),
                 Opt::string("cmd").help("a shell command, run as /bin/sh -c; or give `argv`"),
                 Opt::strings("argv").help("a program and its arguments, no shell; or give `cmd`"),
