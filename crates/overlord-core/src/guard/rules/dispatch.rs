@@ -29,7 +29,7 @@ use super::programs::{
     runs_code, sets_git_config, starts_harness, unwrap, xargs_placeholder,
 };
 use super::tools::{TOOL_COMMANDS, tool_input, tool_verdict};
-use super::vault::{expands_vault_session, vault_habit};
+use super::vault::{assigns_vault_session, expands_vault_session, sets_vault_session, vault_habit};
 
 /// The flags whose value is prose: a note, a body, a title, a reason, a status line.
 const TEXT_FLAGS: &[&str] = &[

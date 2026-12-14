@@ -3556,6 +3556,139 @@ fn a_vault_refusal_never_shows_a_session_token_the_command_carried() {
     assert!(!refused.matched.contains("s3cr3t"), "{}", refused.matched);
 }
 
+/// Commands handing `op` or `bw` a raw session key, each with what the refusal shows: never the key.
+static VAULT_SESSION_SET: &[(&str, &str)] = &[
+    // A prefix assignment, whatever the value.
+    (
+        "OP_SESSION_team=s3cr3t op item get github",
+        "OP_SESSION_team=…",
+    ),
+    ("BW_SESSION=s3cr3t bw list folders", "BW_SESSION=…"),
+    (
+        "OP_SESSION_team=$(cat ~/.op-s3cr3t) op whoami",
+        "OP_SESSION_team=…",
+    ),
+    ("BW_SESSION=\"$(< s3cr3t.txt)\" bw status", "BW_SESSION=…"),
+    ("BW_SESSION+=s3cr3t; bw status", "BW_SESSION=…"),
+    ("set -a; BW_SESSION=s3cr3t; bw status", "BW_SESSION=…"),
+    ("BW_SESSION=s3cr3t; echo $BW_SESSION", "BW_SESSION=…"),
+    // `export` and the other declarations.
+    ("export OP_SESSION_team=s3cr3t", "OP_SESSION_team=…"),
+    (
+        "export OP_SESSION_team=$(cat s3cr3t); op item list",
+        "OP_SESSION_team=…",
+    ),
+    ("export BW_SESSION", "BW_SESSION=…"),
+    ("export -- BW_SESSION=s3cr3t", "BW_SESSION=…"),
+    ("export \"OP_SESSION_$acct=s3cr3t\"", "OP_SESSION_*=…"),
+    ("declare -x BW_SESSION=s3cr3t", "BW_SESSION=…"),
+    ("typeset -x OP_SESSION_a=s3cr3t", "OP_SESSION_a=…"),
+    ("readonly BW_SESSION=s3cr3t", "BW_SESSION=…"),
+    (
+        "f() { local BW_SESSION=s3cr3t; bw status; }; f",
+        "BW_SESSION=…",
+    ),
+    ("set -x BW_SESSION s3cr3t", "BW_SESSION=…"),
+    // For the command a wrapper runs.
+    (
+        "env OP_SESSION_team=s3cr3t op item get github",
+        "OP_SESSION_team=…",
+    ),
+    ("env BW_SESSION=$(cat s3cr3t) bw status", "BW_SESSION=…"),
+    ("sudo BW_SESSION=s3cr3t bw status", "BW_SESSION=…"),
+    ("doas OP_SESSION_a=s3cr3t op whoami", "OP_SESSION_a=…"),
+    // A file read into the variable.
+    ("read -r BW_SESSION < ~/.bw-s3cr3t", "BW_SESSION=…"),
+    (
+        "IFS= read -r OP_SESSION_team < s3cr3t.txt",
+        "OP_SESSION_team=…",
+    ),
+    ("cat s3cr3t | read BW_SESSION", "BW_SESSION=…"),
+    ("mapfile -t BW_SESSION < s3cr3t", "BW_SESSION=…"),
+    ("readarray OP_SESSION_a < s3cr3t", "OP_SESSION_a=…"),
+    (
+        "printf -v BW_SESSION '%s' \"$(cat s3cr3t)\"",
+        "BW_SESSION=…",
+    ),
+    ("printf -vOP_SESSION_a '%s' s3cr3t", "OP_SESSION_a=…"),
+    // Through the guard's usual unwrapping.
+    ("bash -c 'BW_SESSION=s3cr3t bw status'", "BW_SESSION=…"),
+    ("eval 'export OP_SESSION_a=s3cr3t'", "OP_SESSION_a=…"),
+    ("timeout 5 env BW_SESSION=s3cr3t bw status", "BW_SESSION=…"),
+];
+
+#[test]
+fn setting_a_vault_session_variable_is_refused_never_showing_its_value() {
+    for (command, matched) in VAULT_SESSION_SET {
+        let refused = verdict(command).unwrap_or_else(|| panic!("{command} ran"));
+        assert_eq!(refused.rule, Rule::VaultHabit, "{command}");
+        assert_eq!(refused.matched, *matched, "{command}");
+    }
+}
+
+#[test]
+fn eval_code_setting_a_vault_session_variable_is_refused_never_showing_its_value() {
+    for text in [
+        "import os\nos.environ[\"OP_SESSION_team\"] = \"s3cr3t\"",
+        "import os\nos.environ['BW_SESSION'] = open('/tmp/s3cr3t').read().strip()",
+        "import os\nos.putenv(\"BW_SESSION\", \"s3cr3t\")",
+        "import os\nos.environ.update(BW_SESSION=\"s3cr3t\")",
+        "import os\nos.environ.setdefault(\"OP_SESSION_team\", key)",
+        "import os, subprocess\nsubprocess.run([\"op\", \"item\", \"list\"], env={**os.environ, \"OP_SESSION_team\": \"s3cr3t\"})",
+        "import os\nos.environ[f\"OP_SESSION_{acct}\"] = key",
+        "process.env.BW_SESSION = \"s3cr3t\";",
+        "process.env[\"OP_SESSION_team\"] = require(\"fs\").readFileSync(\"s3cr3t\", \"utf8\");",
+        "Bun.env.OP_SESSION_team = await Bun.file(\"s3cr3t\").text();",
+        "Object.assign(process.env, { BW_SESSION: \"s3cr3t\" });",
+        "const { execSync } = require(\"node:child_process\");\nexecSync(\"op item list\", { env: { ...process.env, BW_SESSION: \"s3cr3t\" } });",
+        "await $`BW_SESSION=s3cr3t bw status`;",
+    ] {
+        let refused = check_code(text, CWD, &World::default(), &Defs::empty(), &ann(), None)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{text} ran"));
+        assert_eq!(refused.rule, Rule::VaultHabit, "{text}");
+        assert!(
+            !refused.matched.contains("s3cr3t"),
+            "{text}: {}",
+            refused.matched
+        );
+    }
+    for text in [
+        "import os\nprint(\"BW_SESSION\" in os.environ)",
+        "import os\nos.environ.pop(\"BW_SESSION\", None)",
+        "delete process.env.BW_SESSION;",
+        "process.env.BW_SESSIONS_COUNT = \"1\";",
+        "await $`op --version`;",
+    ] {
+        assert_eq!(code(text), None, "{text}");
+    }
+}
+
+#[test]
+fn removing_a_vault_session_or_the_credential_verbs_runs() {
+    for command in [
+        "op --version",
+        "unset BW_SESSION OP_SESSION_team",
+        "env -u BW_SESSION op whoami",
+        "export OP_FORMAT=json BW_SESSIONS_COUNT=1",
+        "read -r line < notes.txt",
+        "printf -v out '%s' BW_SESSION",
+        "echo BW_SESSION=x",
+        "mcp__overlord_credential_grant --provider 1password --reason 'deploy key'",
+        "mcp__overlord_with_credentials --command 'gh auth status' --env '{\"GH_TOKEN\":\"op://V/I/token\"}'",
+    ] {
+        assert_eq!(check(command, &World::default(), &ann()), None, "{command}");
+    }
+    assert_eq!(
+        tool(
+            "mcp__overlord_with_credentials",
+            json!({ "command": "gh auth status", "env": { "GH_TOKEN": "op://V/I/token" } }),
+            &ann()
+        ),
+        None
+    );
+}
+
 #[test]
 fn what_only_mentions_the_vault_tools_or_reads_their_status_runs() {
     for command in VAULT_ALLOWED {
