@@ -757,33 +757,38 @@ fn two_slots_of_a_lane_are_called_together_only_when_they_change_disjoint_files(
 }
 
 #[test]
-fn a_ready_slot_whose_areas_meet_a_called_one_s_is_not_called_beside_it() {
+fn a_called_slot_s_areas_do_not_keep_apart_a_slot_whose_files_differ_but_shared_files_do() {
     let s = Suite::new();
     let first = s.callable(
         "fix-one",
         10,
         SHA,
-        &["src/a.rs"],
-        &["--areas", "crates/overlord/src/merge"],
+        &["crates/overlord/src/merge/a.rs", "openapi.json"],
+        &["--areas", "crates"],
     );
     let near = s.callable(
         "fix-two",
         11,
         HEAD2,
-        &["docs/b.md"],
+        &["crates/overlord/src/merge/slots.rs"],
         &["--areas", "crates/overlord/src/merge/slots.rs"],
     );
-    let apart = s.callable("fix-one", 12, HEAD3, &["docs/c.md"], &["--areas", "docs"]);
+    let shares = s.callable(
+        "fix-one",
+        12,
+        HEAD3,
+        &["openapi.json"],
+        &["--areas", "docs"],
+    );
     assert_eq!(s.call(first).code, 0);
-    let refused = s.call(near);
+    let beside = s.call(near);
+    assert_eq!(beside.code, 0, "{}{}", beside.out, beside.err);
+    let refused = s.call(shares);
     assert_eq!(refused.code, 1, "{}", refused.err);
     assert_eq!(
         refused.error(),
-        "slot #2 cannot be called beside #1: both say they touch crates/overlord/src/merge/slots.rs; call it once \
-         that slot merged or was revoked"
+        "slot #3 cannot be called beside #1: both change openapi.json; call it once that slot merged or was revoked"
     );
-    let ok = s.call(apart);
-    assert_eq!(ok.code, 0, "{}{}", ok.out, ok.err);
 }
 
 /// A ready slot of `acme/app` (open on `main` at `SHA`) and the suite it lives in, `merge.auto-merge` set to `mode`.

@@ -401,6 +401,138 @@ fn a_ready_slot_whose_areas_meet_a_called_one_waits_behind_it() {
     assert_eq!(waiting(&plan, other), "ready to call");
 }
 
+/// What `pr`'s head changes, as overlordd would have read it off GitHub.
+fn reads(db: &Db, pr: i64, files: &[&str]) {
+    crate::merge::facts::save_head_facts(
+        db,
+        KEY,
+        REPO,
+        pr,
+        &head(u32::try_from(pr).unwrap()),
+        &crate::merge::facts::HeadFacts {
+            patch_id: format!("patch-{pr}"),
+            files: files.iter().map(|f| (*f).to_owned()).collect(),
+            changed_lines: 3,
+        },
+        T0,
+    )
+    .unwrap();
+}
+
+#[test]
+fn ready_slots_whose_areas_meet_but_whose_files_differ_are_callable_side_by_side() {
+    let s = Suite::new();
+    let db = s.db();
+    // 2026-12-13: a slot declaring `crates` froze every ready slot though it shared only `openapi.json` with them.
+    let wide = ready(
+        &db,
+        Want {
+            areas: &["crates"],
+            ..Want::default()
+        },
+        10,
+        1.0,
+    );
+    reads(
+        &db,
+        10,
+        &["crates/overlord/src/api/routes.rs", "openapi.json"],
+    );
+    let narrow = ready(
+        &db,
+        Want {
+            areas: &["crates/overlord/src/cli"],
+            ..Want::default()
+        },
+        11,
+        2.0,
+    );
+    reads(&db, 11, &["crates/overlord/src/cli/tree.rs"]);
+
+    let plan = plan(&db, KEY, T0 + 1000.0).unwrap();
+    assert_eq!(plan.callable, [wide, narrow]);
+    assert_eq!(waiting(&plan, narrow), "ready to call");
+}
+
+#[test]
+fn ready_slots_whose_files_meet_wait_behind_each_other_whatever_their_areas() {
+    let s = Suite::new();
+    let db = s.db();
+    let first = ready(
+        &db,
+        Want {
+            areas: &["crates/overlord/src/api"],
+            ..Want::default()
+        },
+        10,
+        1.0,
+    );
+    reads(
+        &db,
+        10,
+        &["crates/overlord/src/api/routes.rs", "openapi.json"],
+    );
+    let second = ready(
+        &db,
+        Want {
+            areas: &["web"],
+            ..Want::default()
+        },
+        11,
+        2.0,
+    );
+    reads(&db, 11, &["web/src/api.ts", "openapi.json"]);
+
+    let plan = plan(&db, KEY, T0 + 1000.0).unwrap();
+    assert_eq!(plan.callable, [first]);
+    assert_eq!(
+        waiting(&plan, second),
+        "after slot #1: both change openapi.json"
+    );
+}
+
+#[test]
+fn a_ready_slot_whose_files_are_not_read_yet_is_kept_apart_by_its_areas() {
+    let s = Suite::new();
+    let db = s.db();
+    let read = ready(
+        &db,
+        Want {
+            areas: &["crates/overlord"],
+            ..Want::default()
+        },
+        10,
+        1.0,
+    );
+    reads(&db, 10, &["crates/overlord/src/lib.rs"]);
+    // Its head was never read: only what its session declared can tell it apart.
+    let unread = ready(
+        &db,
+        Want {
+            areas: &["crates/overlord/src/cli"],
+            ..Want::default()
+        },
+        11,
+        2.0,
+    );
+    let unread_apart = ready(
+        &db,
+        Want {
+            areas: &["docs"],
+            ..Want::default()
+        },
+        12,
+        3.0,
+    );
+
+    let plan = plan(&db, KEY, T0 + 1000.0).unwrap();
+    assert_eq!(plan.callable, [read, unread_apart]);
+    assert_eq!(
+        waiting(&plan, unread),
+        "after slot #1: both say they touch crates/overlord"
+    );
+}
+
 #[test]
 fn a_slot_without_a_pull_request_never_holds_back_a_ready_one_whose_areas_meet_its_own() {
     let s = Suite::new();
