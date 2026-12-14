@@ -183,8 +183,20 @@ impl Probe for World {
         Ok(self.defaults.get(remote).cloned())
     }
 
+    /// The last line of the `config` entry: a multi-valued key holds its values one per line, as `config_all` reads it.
     fn config(&self, _dir: &str, key: &str) -> Result<Option<String>, ProbeError> {
-        Ok(self.config.get(key).cloned())
+        Ok(self
+            .config
+            .get(key)
+            .and_then(|values| values.lines().last())
+            .map(str::to_owned))
+    }
+
+    fn config_all(&self, _dir: &str, key: &str) -> Result<Vec<String>, ProbeError> {
+        Ok(self
+            .config
+            .get(key)
+            .map_or_default(|values| values.lines().map(str::to_owned).collect()))
     }
 
     /// The `config` entries named `url.<base>.insteadof` or `url.<base>.pushinsteadof`.
@@ -327,6 +339,11 @@ impl Probe for Broken<'_> {
     fn config(&self, dir: &str, key: &str) -> Result<Option<String>, ProbeError> {
         self.read("config")?;
         self.inner.config(dir, key)
+    }
+
+    fn config_all(&self, dir: &str, key: &str) -> Result<Vec<String>, ProbeError> {
+        self.read("config")?;
+        self.inner.config_all(dir, key)
     }
 
     fn url_rewrites(&self, dir: &str) -> Result<Vec<String>, ProbeError> {

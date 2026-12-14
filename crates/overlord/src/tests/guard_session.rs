@@ -28,6 +28,9 @@ impl Probe for Fixed {
     fn config(&self, _: &str, _: &str) -> Result<Option<String>, ProbeError> {
         Ok(None)
     }
+    fn config_all(&self, _: &str, _: &str) -> Result<Vec<String>, ProbeError> {
+        Ok(Vec::new())
+    }
     fn url_rewrites(&self, _: &str) -> Result<Vec<String>, ProbeError> {
         Ok(Vec::new())
     }
@@ -79,6 +82,9 @@ impl Probe for Failing {
     }
     fn config(&self, _: &str, _: &str) -> Result<Option<String>, ProbeError> {
         Ok(None)
+    }
+    fn config_all(&self, _: &str, _: &str) -> Result<Vec<String>, ProbeError> {
+        Ok(Vec::new())
     }
     fn url_rewrites(&self, _: &str) -> Result<Vec<String>, ProbeError> {
         Ok(Vec::new())
@@ -630,6 +636,35 @@ fn the_host_probe_reads_every_url_rewrite_git_has() {
     });
     let probe = HostProbe::new(&env, &none, None, &rc);
     assert_eq!(probe.url_rewrites("/w"), Ok(vec![]));
+}
+
+#[test]
+fn the_host_probe_reads_every_value_of_a_config_key_an_empty_one_too() {
+    let env = env_with(&[]);
+    let rc = RefCell::new(None);
+    let exec = FakeExec::new().on(
+        "--get-all",
+        Ran {
+            code: 0,
+            out: "refs/heads/a:refs/heads/b\0\0+x y\nz\0".to_owned(),
+            ..Ran::default()
+        },
+    );
+    let probe = HostProbe::new(&env, &exec, None, &rc);
+    assert_eq!(
+        probe.config_all("/w", "remote.origin.push"),
+        Ok(vec![
+            "refs/heads/a:refs/heads/b".to_owned(),
+            String::new(),
+            "+x y\nz".to_owned()
+        ])
+    );
+    let unset = FakeExec::new().otherwise(Ran {
+        code: 1,
+        ..Ran::default()
+    });
+    let probe = HostProbe::new(&env, &unset, None, &rc);
+    assert_eq!(probe.config_all("/w", "remote.origin.push"), Ok(vec![]));
 }
 
 // ── the checker failing ──────────────────────────────────────────────────────────────────────────────────────────
