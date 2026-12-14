@@ -1325,8 +1325,9 @@ impl Reader<'_> {
             None => (None, None),
             Some((op, value)) => (
                 Some(op),
-                Some(Box::new(parse_nested(
+                Some(Box::new(self.default_script(
                     value.as_deref().unwrap_or_default(),
+                    quoted,
                 )?)),
             ),
         };
@@ -1336,6 +1337,29 @@ impl Reader<'_> {
             op,
             arg,
         })
+    }
+
+    /// The word of `${X:-word}` and its kin, read as a command line so its words are fields; text that is no command
+    /// line (`<no output>`, a lone `<`) is one word, as bash reads it there.
+    fn default_script(&mut self, text: &str, quoted: bool) -> Result<Script, ParseError> {
+        match parse_nested(text) {
+            Err(ParseError::Syntax(_)) => {
+                let pieces = if quoted {
+                    word::parse_double_quoted_text(
+                        text,
+                        DoubleQuotedTextKind::WordInDoubleQuotes,
+                        self.options,
+                    )
+                } else {
+                    word::parse(text, self.options)
+                }
+                .map_err(syntax)?;
+                let mut words = Vec::new();
+                self.pieces(&pieces, quoted, &mut words)?;
+                Ok(one_word_script(words))
+            }
+            read => read,
+        }
     }
 
     /// A parameter form this checker does not evaluate: what bash expands in its index and in `texts` is kept.
@@ -1361,18 +1385,7 @@ impl Reader<'_> {
     /// The parameters and substitutions bash expands in `texts`, words that are no command line (an arithmetic
     /// body, a pattern, a replacement, an index), as one command's one word; the text around them is dropped.
     fn embedded(&mut self, texts: &[&str], quoted: bool) -> Result<Script, ParseError> {
-        Ok(Script {
-            commands: vec![Command {
-                words: vec![self.embedded_word(texts, quoted)?],
-                stdin: None,
-                herestring: None,
-                piped_from: None,
-                in_function: None,
-                writes: Vec::new(),
-                reads: Vec::new(),
-            }],
-            functions: Vec::new(),
-        })
+        Ok(one_word_script(self.embedded_word(texts, quoted)?))
     }
 
     fn embedded_word(&mut self, texts: &[&str], quoted: bool) -> Result<Word, ParseError> {
@@ -1394,6 +1407,22 @@ impl Reader<'_> {
             .into_iter()
             .filter(|segment| !matches!(segment, Segment::Lit { .. }))
             .collect())
+    }
+}
+
+/// A script of one command that is `word` alone.
+fn one_word_script(word: Word) -> Script {
+    Script {
+        commands: vec![Command {
+            words: vec![word],
+            stdin: None,
+            herestring: None,
+            piped_from: None,
+            in_function: None,
+            writes: Vec::new(),
+            reads: Vec::new(),
+        }],
+        functions: Vec::new(),
     }
 }
 

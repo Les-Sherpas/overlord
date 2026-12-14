@@ -2707,6 +2707,35 @@ fn scratch_refuses_a_temp_path_git_rewrites_to_another_url() {
 }
 
 #[test]
+fn reads_valid_shell_the_checker_must_not_refuse_as_parse_limit() {
+    let long_pipeline = format!("echo a{}", " | cat".repeat(60));
+    for command in [
+        "echo \"${status:-<no output>}\"",
+        "echo \"x ${s:-<}\" ${t:-<a b>}",
+        "x=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"; echo \"$x\"",
+        "ls | while read -r f; do echo \"$f\"; done",
+        "cat <<EOF\nhello $(echo x)\nEOF",
+        "if ((failed)); then exit 1; fi",
+        long_pipeline.as_str(),
+    ] {
+        assert_eq!(check(command, &World::default(), &ann()), None, "{command}");
+    }
+    // What is inside a default word is still checked.
+    assert_eq!(
+        check(
+            "echo \"${s:-<$(gh pr merge 5)>}\"",
+            &World::default(),
+            &ann()
+        ),
+        Some("gh-pr-merge")
+    );
+    assert_eq!(
+        check("echo \"${s:-<", &World::default(), &ann()),
+        Some("parse-limit")
+    );
+}
+
+#[test]
 fn refuses_a_command_nested_past_the_checker_s_depth_rather_than_letting_it_through() {
     let evals = format!("{}gh pr merge 5", "eval ".repeat(10));
     assert_eq!(
