@@ -156,11 +156,28 @@ jobs:
             echo "PUBLISHED=1" >> "$HOME/release.env"
             gh release download "$TAG" --repo "$CI_REPO" --pattern SHA256SUMS --dir dist/published
           fi
+      # The vault helper, signed with the Les Sherpas Developer ID (team 2A799699M5) so its code identity, and with it
+      # the "Always Allow" on its login-keychain item, survives upgrades. The only step holding the signing secrets: it
+      # runs swiftc and codesign on the tag's own helper and script, nothing third-party, and the script deletes its
+      # throwaway keychain. Without the secrets the script signs ad hoc; a tag older than the script skips this step,
+      # and its own build.sh signs ad hoc.
+      - name: sign the vault helper
+        env:
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+        run: |
+          . scripts/ci/macos-release-env.sh
+          if [ "${PUBLISHED:-}" = 1 ]; then echo "the release carries its runtime: kept"; exit 0; fi
+          if [ ! -x packaging/release/vault-helper.sh ]; then echo "$TAG predates vault-helper.sh: build.sh signs ad hoc"; exit 0; fi
+          if [ -z "$MACOS_SIGNING_P12" ]; then echo "::warning::no MACOS_SIGNING_P12 secret: the vault helper is signed ad hoc"; fi
+          packaging/release/vault-helper.sh "$RUNNER_TEMP/overlord-vault-helper"
       - name: build the runtime
         run: |
           . scripts/ci/macos-release-env.sh
           if [ "${PUBLISHED:-}" = 1 ]; then echo "the release carries its runtime: kept"; exit 0; fi
-          "$TREE/packaging/release/build.sh" --tag "$TAG" dist
+          helper=()
+          if [ -f "$RUNNER_TEMP/overlord-vault-helper" ]; then helper=(--vault-helper "$RUNNER_TEMP/overlord-vault-helper"); fi
+          "$TREE/packaging/release/build.sh" --tag "$TAG" ${helper[@]+"${helper[@]}"} dist
       # A tree whose version.json is not the tag's would install under a wrong version.
       - name: check the tarball
         run: |
@@ -168,6 +185,14 @@ jobs:
           if [ "${PUBLISHED:-}" = 1 ]; then exit 0; fi
           tarball="dist/overlord-$VERSION-darwin-arm64.tar.gz"
           (cd dist && shasum -a 256 -c SHA256SUMS)
+          # The helper as a Mac unpacks it: the identifier and team its keychain item's "Always Allow" is bound to.
+          helper="overlord-$VERSION/bin/overlord-vault-helper"
+          if tar -tzf "$tarball" | grep -xF "$helper" >/dev/null; then
+            unpacked="$(mktemp -d)"
+            tar -xzf "$tarball" -C "$unpacked" "$helper"
+            codesign --verify --strict "$unpacked/$helper"
+            codesign -dv --requirements - "$unpacked/$helper" 2>&1
+          fi
           stamped="$(tar -xzOf "$tarball" "overlord-$VERSION/version.json")"
           echo "$stamped"
           [ "$(jq -r .version <<<"$stamped")" = "$VERSION" ] \
