@@ -591,6 +591,8 @@ mod tests {
                 memory_free_bytes: 0,
                 disk_free_bytes: 0,
                 queue_len: 0,
+                capabilities: Vec::new(),
+                grants: Vec::new(),
             }),
             load_ts: load.map(|(ts, _)| ts),
         }

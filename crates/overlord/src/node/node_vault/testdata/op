@@ -1,0 +1,82 @@
+#!/bin/sh
+# A fake `op` for the node vault's tests: one account, a fixed vault of three items, the session in
+# $HOME/.fake-op/session. It refuses a wrong master password (read from stdin, as `op signin` reads it), refuses every
+# vault call whose OP_SESSION_USERUUID1 is not the token it issued, and logs each call's argv and the NAMES of its
+# environment, never a value, to $FAKE_VAULT_LOG.
+password=op-master-Correct-Horse-7731
+token=opsession-TOKEN-8a7f1c2e9b
+names=$(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort | tr '\n' ' ')
+echo "op $* | env: $names" >>"${FAKE_VAULT_LOG:-/dev/null}"
+state=$HOME/.fake-op
+mkdir -p "$state"
+
+[ "${OP_BIOMETRIC_UNLOCK_ENABLED:-}" = false ] || { echo "[ERROR] the app integration must be off" >&2; exit 1; }
+
+need_session() {
+  if [ -f "$state/session" ] && [ "${OP_SESSION_USERUUID1:-}" = "$token" ]; then
+    return 0
+  fi
+  echo "[ERROR] You are not currently signed in. Please run \`op signin --help\` for instructions" >&2
+  exit 1
+}
+
+case $1 in
+account)
+  cat <<'J'
+[{"url":"my.1password.com","email":"user@example.com","user_uuid":"USERUUID1","account_uuid":"ACCTUUID1"}]
+J
+  ;;
+signin)
+  [ "$2 $3 $4" = "--account USERUUID1 --raw" ] || { echo "[ERROR] unexpected signin $*" >&2; exit 2; }
+  IFS= read -r given || true
+  if [ "$given" != "$password" ]; then
+    echo "[ERROR] 2026/12/14 401: Unauthorized: You aren't authorized to perform this action." >&2
+    exit 1
+  fi
+  : >"$state/session"
+  echo "$token"
+  ;;
+whoami)
+  need_session
+  echo '{"url":"my.1password.com","email":"user@example.com","user_uuid":"USERUUID1"}'
+  ;;
+signout)
+  need_session
+  rm -f "$state/session"
+  ;;
+item)
+  need_session
+  case $2 in
+  list)
+    cat <<'J'
+[{"id":"gh1","title":"GitHub","vault":{"id":"v1","name":"Private"}},{"id":"gh2","title":"GitHub Enterprise","vault":{"id":"v1","name":"Private"}},{"id":"aws1","title":"AWS prod","vault":{"id":"v2","name":"Work"}}]
+J
+    ;;
+  get)
+    case $3 in
+    gh1) echo '{"id":"gh1","title":"GitHub","vault":{"id":"v1","name":"Private"},"fields":[{"id":"username","type":"STRING","purpose":"USERNAME","label":"username","value":"octocat-op"},{"id":"tok","type":"CONCEALED","label":"token","value":"ghp_FAKEVALUE0000000000000000001"}]}' ;;
+    gh2) echo '{"id":"gh2","title":"GitHub Enterprise","vault":{"id":"v1","name":"Private"},"fields":[{"id":"tok","type":"CONCEALED","label":"token","value":"ghe_FAKEVALUE000002"}]}' ;;
+    aws1) echo '{"id":"aws1","title":"AWS prod","vault":{"id":"v2","name":"Work"},"fields":[{"id":"key","type":"STRING","label":"access key","value":"AKIAFAKEVALUE0003"},{"id":"secret","type":"CONCEALED","label":"secret","value":"aws-secret-FAKE-VALUE-42"}]}' ;;
+    *) echo "[ERROR] \"$3\" isn't an item." >&2; exit 1 ;;
+    esac
+    ;;
+  *) echo "[ERROR] unexpected item $2" >&2; exit 2 ;;
+  esac
+  ;;
+read)
+  need_session
+  [ "$2" = --no-newline ] && shift
+  case $2 in
+  'op://Private/GitHub/token') printf %s ghp_FAKEVALUE0000000000000000001 ;;
+  'op://Private/GitHub/username') printf %s octocat-op ;;
+  'op://Private/GitHub Enterprise/token') printf %s ghe_FAKEVALUE000002 ;;
+  'op://Work/AWS prod/access key') printf %s AKIAFAKEVALUE0003 ;;
+  'op://Work/AWS prod/secret') printf %s aws-secret-FAKE-VALUE-42 ;;
+  *) echo "[ERROR] could not read secret '$2': no such item or field" >&2; exit 1 ;;
+  esac
+  ;;
+*)
+  echo "[ERROR] unknown command \"$1\"" >&2
+  exit 2
+  ;;
+esac

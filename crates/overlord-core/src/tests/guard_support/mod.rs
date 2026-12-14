@@ -14,7 +14,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::guard::{
-    Defs, Probe, ProbeError, RepoForm, RowRef, Standing, Who, check_bash, collect_defs,
+    Defs, Probe, ProbeError, RepoForm, RowRef, ScanHit, ScanKind, Standing, Who, check_bash,
+    collect_defs,
 };
 
 /// The directory every command runs in.
@@ -58,6 +59,10 @@ pub struct World {
     pub known_remotes: Vec<String>,
     pub repo_root: fn(&str) -> Option<String>,
     pub state_dir: String,
+    /// What overlordd's secret scan answers for every commit and push.
+    pub scan_hits: Vec<ScanHit>,
+    /// The scans asked, as `<kind> <cwd>`.
+    pub scanned: std::cell::RefCell<Vec<String>>,
 }
 
 impl Default for World {
@@ -80,6 +85,8 @@ impl Default for World {
             known_remotes: Vec::new(),
             repo_root: |_| None,
             state_dir: STATE.to_owned(),
+            scan_hits: Vec::new(),
+            scanned: std::cell::RefCell::new(Vec::new()),
         }
     }
 }
@@ -298,6 +305,13 @@ impl Probe for World {
     fn known_remote_paths(&self) -> Result<Vec<String>, ProbeError> {
         Ok(self.known_remotes.clone())
     }
+
+    fn vault_scan(&self, cwd: &str, kind: ScanKind) -> Result<Vec<ScanHit>, ProbeError> {
+        self.scanned
+            .borrow_mut()
+            .push(format!("{} {cwd}", kind.as_str()));
+        Ok(self.scan_hits.clone())
+    }
 }
 
 /// A probe that answers as `inner`, except that the reads named in `fails` (`branch`, `repo_root`, `shell_defs`, …:
@@ -404,6 +418,11 @@ impl Probe for Broken<'_> {
     fn known_remote_paths(&self) -> Result<Vec<String>, ProbeError> {
         self.read("known_remote_paths")?;
         self.inner.known_remote_paths()
+    }
+
+    fn vault_scan(&self, cwd: &str, kind: ScanKind) -> Result<Vec<ScanHit>, ProbeError> {
+        self.read("vault_scan")?;
+        self.inner.vault_scan(cwd, kind)
     }
 }
 

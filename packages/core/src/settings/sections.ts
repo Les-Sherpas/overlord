@@ -143,10 +143,14 @@ export const OWN_PANES: Readonly<
     lead: "The passkeys that sign in here: add one for your phone or another computer.",
     title: "Passkeys",
   },
+  vault: {
+    lead: "The password-manager grants open on your nodes, and the nodes that can open one.",
+    title: "Vault",
+  },
 };
 
 /** The ids of the entries past the payload's sections, drawn by the page itself, in the order the column lists them. */
-export const PERSONAL_IDS = ["passkeys", "appearance", "reading", "install"] as const;
+export const PERSONAL_IDS = ["passkeys", "vault", "appearance", "reading", "install"] as const;
 
 /** The own panes listed under a tab rather than under Personal: the tab label each one sits in. */
 export const OWN_TAB: Readonly<Record<string, string>> = { passkeys: "Security" };

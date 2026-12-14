@@ -29,6 +29,7 @@ use super::programs::{
     runs_code, sets_git_config, starts_harness, unwrap, xargs_placeholder,
 };
 use super::tools::{TOOL_COMMANDS, tool_input, tool_verdict};
+use super::vault::{expands_vault_session, vault_habit};
 
 /// The flags whose value is prose: a note, a body, a title, a reason, a status line.
 const TEXT_FLAGS: &[&str] = &[
@@ -104,6 +105,9 @@ pub(crate) fn run_text(text: &str, ctx: &Ctx<'_>) -> Check {
 }
 
 fn run_command(cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
+    if let Some(refused) = expands_vault_session(cmd) {
+        return Ok(Some(refused));
+    }
     // Substitutions run before the command that holds them, process substitutions in redirections too.
     let holders = cmd
         .words
@@ -569,6 +573,9 @@ fn dispatch(words: &[String], cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
     }
     if let Some(wrapped) = dispatch_unwrapped(&name, rest, cmd, ctx)? {
         return Ok(wrapped);
+    }
+    if let Some(refused) = vault_habit(&name, rest) {
+        return Ok(Some(refused));
     }
     if kills_by_pattern(&name, rest) {
         let shown: Vec<String> = words.iter().map(|w| shown(w)).collect();

@@ -132,7 +132,12 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "ask show"
         | "ask list"
         // The caller's own ask, refused unless it is a session placed on a node (checked in the verb).
-        | "node ask-approval" => Access::Any,
+        | "node ask-approval"
+        // The user's password manager: the verbs admit the user, builders and the main session, and refuse every other
+        // session (reviewers, the orchestrator, the sweeper, documentalists).
+        | "credential grant"
+        | "credential search"
+        | "credential run" => Access::Any,
 
         "ask raise"
         | "create"

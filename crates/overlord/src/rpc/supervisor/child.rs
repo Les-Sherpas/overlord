@@ -34,12 +34,16 @@ const NOTHING_TO_RESUME: &str = "Nothing to resume";
 const LOAD_FAILURE: &str = "Failed to load extension";
 /// The Overlord extensions an omp child should run, each by the status command it registers once active, and what the
 /// child lacks without it. Missing from `get_available_commands` is a log line, never a refusal.
-const OVERLORD_EXTENSIONS: [(&str, &str); 5] = [
+const OVERLORD_EXTENSIONS: [(&str, &str); 6] = [
     ("overlord-ask", "no ask cards"),
     ("overlord-merge-guard", "no merge guard"),
     ("overlord-processes", "no processing queue"),
     ("overlord-ticket-card", "no ticket cards"),
     ("overlord-peers", "no peer names, no busy-switch veto"),
+    (
+        "overlord-clean",
+        "no cleaning of handed-out credential values from tool results",
+    ),
 ];
 /// The dialogs a tool's UI context may open besides a form: each answered at once with the default it would get.
 const DEFAULTED_DIALOGS: [&str; 5] = ["ask", "confirm", "editor", "input", "select"];

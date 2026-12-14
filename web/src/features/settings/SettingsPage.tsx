@@ -348,6 +348,12 @@ function Panes({
       <section aria-label="Passkeys" hidden={!shown("passkeys")}>
         <PasskeysSection />
       </section>
+      {/* Mounted only while shown: it reads the vault every 15 s. */}
+      {shown("vault") ? (
+        <section aria-label="Vault">
+          <VaultPane />
+        </section>
+      ) : null}
       <section aria-label="Appearance" hidden={!shown("appearance")}>
         <ThemeSection />
         <div className="mt-4 border-t pt-4">

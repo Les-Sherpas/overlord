@@ -54,6 +54,14 @@ export type Frame = {
       body: ExecResultBody;
     }
   | {
+      t: "vault";
+      body: VaultBody;
+    }
+  | {
+      t: "vault_result";
+      body: VaultResultBody;
+    }
+  | {
       t: "approval";
       body: ApprovalBody;
     }
@@ -108,6 +116,13 @@ export type FrameId = string;
  * via the `definition` "NodeId".
  */
 export type NodeId = string;
+/**
+ * A password manager a node can grant access to.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "Provider".
+ */
+export type Provider = "1password" | "bitwarden";
 /**
  * What `send` delivers.
  *
@@ -202,6 +217,104 @@ export type GeneratedKind = "build_output" | "dependencies" | "cache";
  * via the `definition` "Sha256".
  */
 export type Sha256 = string;
+/**
+ * What a `vault` asks.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "VaultCall".
+ */
+export type VaultCall =
+  | {
+      kind: "grant";
+      provider: Provider;
+      duration_s: number;
+      /**
+       * Why, shown to the user: 1 to 200 characters.
+       */
+      reason: string;
+      /**
+       * The session that asks, shown to the user.
+       */
+      session: string;
+    }
+  | {
+      kind: "search";
+      grant: string;
+      query: string;
+    }
+  | {
+      kind: "resolve";
+      grant: string;
+      /**
+       * @minItems 1
+       * @maxItems 32
+       */
+      refs: [string, ...string[]];
+    }
+  | {
+      kind: "revoke";
+      grant: string;
+    };
+/**
+ * What a `vault_result` says.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "VaultAnswer".
+ */
+export type VaultAnswer =
+  | {
+      kind: "granted";
+      grant: GrantInfo;
+      /**
+       * True when the grant was open already: no prompt was shown.
+       */
+      reused: boolean;
+    }
+  | {
+      kind: "found";
+      items: FoundItem[];
+    }
+  | {
+      kind: "resolved";
+      values: ResolvedRef[];
+    }
+  | {
+      kind: "revoked";
+      grant: string;
+    }
+  | {
+      kind: "closed";
+      grant: string;
+      why: ClosedWhy;
+    }
+  | {
+      kind: "refused";
+      code: VaultRefusal;
+      detail: string;
+    };
+/**
+ * Why a grant closed by itself.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ClosedWhy".
+ */
+export type ClosedWhy = "expired" | "failed" | "stopped";
+/**
+ * Why the node refused a `vault`. Closed: a central refuses a code it does not know.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "VaultRefusal".
+ */
+export type VaultRefusal =
+  | "denied"
+  | "cancelled"
+  | "timed_out"
+  | "unavailable"
+  | "sign_in_failed"
+  | "no_grant"
+  | "bad_ref"
+  | "busy"
+  | "invalid";
 /**
  * What `event` reports.
  *
@@ -394,6 +507,44 @@ export interface LoadBody {
    * Spawns waiting to start.
    */
   queue_len: number;
+  /**
+   * What the node can do beyond running sessions, as of its last probe: `vault:1password`, `vault:bitwarden`.
+   * Absent from a node older than it.
+   */
+  capabilities?: string[];
+  /**
+   * The vault grants open on the node, no secret in them: a central that restarted learns them again here.
+   */
+  grants?: GrantInfo[];
+}
+/**
+ * An open grant, as the node reports it in `load` and `granted`: no secret in it.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "GrantInfo".
+ */
+export interface GrantInfo {
+  /**
+   * The node's id for the grant (a ULID).
+   */
+  grant: string;
+  provider: Provider;
+  /**
+   * The session that asked for it.
+   */
+  session: string;
+  /**
+   * Why, as the session said it.
+   */
+  reason: string;
+  /**
+   * When the user approved it (epoch seconds).
+   */
+  opened_ts: number;
+  /**
+   * When it closes (epoch seconds).
+   */
+  until_ts: number;
 }
 /**
  * `spawn`: start an omp session in one of the node's replicas. `spec` is the session host's own spec, unchanged:
@@ -614,6 +765,69 @@ export interface ExecResultBody {
    * running as root): for a person; `exit_code` and `signal` are then none.
    */
   not_run?: string | null;
+}
+/**
+ * `vault`: the central asks the node something of its vault.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "VaultBody".
+ */
+export interface VaultBody {
+  /**
+   * The central's id for this call; the `vault_result` names it.
+   */
+  request: string;
+  call: VaultCall;
+}
+/**
+ * `vault_result`: the node's answer to a `vault`, or a grant closing by itself (`request` none).
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "VaultResultBody".
+ */
+export interface VaultResultBody {
+  request?: string | null;
+  answer: VaultAnswer;
+}
+/**
+ * One item `search` found.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "FoundItem".
+ */
+export interface FoundItem {
+  provider: Provider;
+  /**
+   * The vault (1Password) or folder (Bitwarden) it is in, when it has one.
+   */
+  vault?: string | null;
+  item: string;
+  id: string;
+  fields: FoundField[];
+}
+/**
+ * One field of a found item: its label, type and ref; never its value.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "FoundField".
+ */
+export interface FoundField {
+  label: string;
+  /**
+   * The vault's own field type (`concealed`, `string`, `password`…).
+   */
+  type: string;
+  ref: string;
+}
+/**
+ * One resolved ref.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ResolvedRef".
+ */
+export interface ResolvedRef {
+  ref: string;
+  value: string;
 }
 /**
  * `approval`: a machine change a node's session wants to make, shown to the user before anything runs.

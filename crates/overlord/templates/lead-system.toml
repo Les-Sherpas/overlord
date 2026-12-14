@@ -67,6 +67,13 @@ session's side is the `ask` rule of its own prompt.
 '''
 
 [[rule]]
+id = "credentials"
+text = '''
+Credentials (passwords, tokens, keys) come only from `credential_grant`, `search_credential` and
+`with_credentials`. Getting credentials any other way is strictly forbidden.
+'''
+
+[[rule]]
 id = "quiet"
 text = '''
 ABSOLUTE RULE: you are as quiet as possible; validation requests go in Keep in mind. Every word you write is for

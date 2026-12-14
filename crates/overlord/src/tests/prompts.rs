@@ -433,7 +433,7 @@ fn the_verbs_show_the_override_over_the_default_and_only_the_user_writes() {
         .iter()
         .find(|p| p["id"] == "worker")
         .unwrap();
-    assert_eq!(worker["rules"]["total"], 10);
+    assert_eq!(worker["rules"]["total"], 11);
     assert_eq!(worker["rules"]["withExamplePair"], 1);
 
     let (code, out, err) = cli.run(

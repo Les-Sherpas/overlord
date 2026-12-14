@@ -3811,3 +3811,81 @@ pub struct AssemblyV1 {
     pub text: String,
     pub parts: Vec<PartTextV1>,
 }
+
+/// A password manager a node grants access to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub enum VaultProvider {
+    #[serde(rename = "1password")]
+    OnePassword,
+    #[serde(rename = "bitwarden")]
+    Bitwarden,
+}
+
+/// An enrolled node as the vault pane shows it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultNode {
+    /// The node's id (`nd_…`).
+    pub node: String,
+    /// The node's name, as it enrolled.
+    pub name: String,
+    /// Connected, with a heartbeat within 45 s.
+    pub online: bool,
+    /// What its last heartbeat advertised: `vault:1password`, `vault:bitwarden`.
+    pub capabilities: Vec<String>,
+}
+
+/// A grant a node holds open: no secret in it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultGrant {
+    /// The node's id for the grant.
+    pub grant: String,
+    /// The id of the node that holds it.
+    pub node: String,
+    pub node_name: String,
+    pub provider: VaultProvider,
+    /// The session that asked for it (`user` for the user).
+    pub session: String,
+    /// Why, as the session said it.
+    pub reason: String,
+    /// When the user approved it (epoch seconds).
+    pub opened_ts: f64,
+    /// When it closes (epoch seconds).
+    pub until_ts: f64,
+}
+
+/// The nodes and the grants they hold open.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultView {
+    pub nodes: Vec<VaultNode>,
+    pub grants: Vec<VaultGrant>,
+}
+
+/// Whether output cleaning is on: from the first credential value handed out until overlordd restarts.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultCleanState {
+    pub active: bool,
+}
+
+/// Texts to clean, or cleaned, in the same order.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VaultTexts {
+    pub texts: Vec<String>,
+}
+
+/// The body of `POST /vault/scan`: the checkout, and which change of it.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VaultScanBody {
+    /// The checkout's absolute directory.
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub cwd: String,
+    pub kind: crate::vault::scan::ScanKind,
+}
+
+/// The added lines holding a value handed out: where, never the value.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultScan {
+    pub hits: Vec<crate::vault::scan::Hit>,
+}

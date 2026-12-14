@@ -6,13 +6,14 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use overlord_core::Env;
 use overlord_core::Error;
 use overlord_core::clock::FakeClock;
 use overlord_db::Db;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
+use overlord_node_proto::vault::{VaultAnswer, VaultRefusal, VaultResultBody};
 use overlord_node_proto::{
     AskApprovalBody, Body, EventBody, ExecBody, HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps,
     SendMessage, SessionEvent,
@@ -22,9 +23,12 @@ use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
 use crate::node::link::Links;
 use crate::node::node_exec;
+use crate::node::node_vault::NodeVault;
+use crate::node::node_vault::fake::FakeVaultWorld;
+use crate::node::session::Outgoing;
 use crate::node::tail::NodeTails;
 use crate::node::transfer::{Sends, Transfers};
-use crate::node::uplink::{Dial, Probe, Uplink, UplinkConfig, UplinkSender};
+use crate::node::uplink::{Dial, OutboxFull, Probe, Uplink, UplinkConfig, UplinkSender};
 use crate::node::wire::Wire;
 use crate::rpc::backend::{Backend, BoxFuture};
 use crate::rpc::fake::{FakeHost, FakeRpc};
@@ -70,11 +74,31 @@ impl FakeCaps {
     };
 }
 
-/// The fake node's `hello` and `load`: the tools and the levels its `hello` says.
+/// The fake node's `hello` and `load`: the tools and the levels its `hello` says, and its vault's capabilities and
+/// grants when it holds one.
 #[derive(Debug)]
 struct NodeProbe {
     tools: Vec<String>,
     caps: FakeCaps,
+    vault: Option<Arc<NodeVault>>,
+}
+
+/// The fake node's uplink as its vault sends on it: the vault is built and probed before the uplink connects, so the
+/// first `load` carries its capabilities.
+#[derive(Debug, Default)]
+struct LateUplink(OnceLock<UplinkSender>);
+
+impl Outgoing for LateUplink {
+    fn send(&self, body: Body) -> Result<u64, OutboxFull> {
+        match self.0.get() {
+            Some(sender) => sender.send(body),
+            None => Err(OutboxFull {
+                bytes: 0,
+                frame_bytes: 0,
+                max_bytes: 0,
+            }),
+        }
+    }
 }
 
 impl Probe for NodeProbe {
@@ -107,6 +131,8 @@ impl Probe for NodeProbe {
             memory_free_bytes: FAKE_NODE_FREE_BYTES,
             disk_free_bytes: FAKE_NODE_FREE_BYTES,
             queue_len: 0,
+            capabilities,
+            grants,
         }
     }
 }
@@ -165,13 +191,15 @@ fn push_tails(tails: &NodeTails, sender: &UplinkSender, seqs: &mut BTreeMap<Stri
 /// own `approval` frame, which is `node::approval`'s own business. An `exec` runs on this machine as a node's does
 /// ([`node_exec::run`], with this process's `PATH`, in `sessions` when it names no directory), recorded in `execs`. A
 /// `tail` is run as a node's ([`NodeTails`]), what the files grew by sent after each frame and every 5 ms, as a node's
-/// poll does.
+/// poll does. A `vault` goes to the node's vault when it holds one ([`link_fake_vault_node`]), else it is refused
+/// `unavailable` as a node with no vault refuses it.
 async fn play(
     mut uplink: Uplink,
     host: FakeHost,
     asks: Arc<Mutex<Vec<AskApprovalBody>>>,
     execs: Arc<Mutex<Vec<ExecBody>>>,
     sessions: PathBuf,
+    vault: Option<Arc<NodeVault>>,
 ) {
     let sends = UplinkSends(uplink.sender());
     let transfers = Transfers::new();
@@ -209,6 +237,20 @@ async fn play(
             Body::Session(body) => {
                 transfers.take(&sessions, &sends, body);
             }
+            Body::Vault(body) => match &vault {
+                Some(vault) => vault.handle(body),
+                None => {
+                    sender
+                        .send(Body::VaultResult(VaultResultBody {
+                            request: Some(body.request),
+                            answer: VaultAnswer::Refused {
+                                code: VaultRefusal::Unavailable,
+                                detail: "this node holds no vault".to_owned(),
+                            },
+                        }))
+                        .unwrap();
+                }
+            },
             Body::Spawn(spawn) => {
                 let session = spawn.spec.session.clone();
                 let cwd = format!("/node/home/{}", spawn.replica);
@@ -273,6 +315,8 @@ pub struct FakeNode {
     pub execs: Arc<Mutex<Vec<ExecBody>>>,
     /// The node's omp sessions root, where a transcript moved to it lands.
     pub sessions: tempfile::TempDir,
+    /// The vault it holds ([`link_fake_vault_node`]): a real [`NodeVault`] on a fake platform and fake CLIs.
+    pub vault: Option<Arc<NodeVault>>,
     pub task: tokio::task::JoinHandle<()>,
 }
 
@@ -339,6 +383,42 @@ pub async fn link_fake_node_on(
     tools: &[&str],
     caps: FakeCaps,
 ) -> FakeNode {
+    link(links, db, name, tools, caps, None).await
+}
+
+/// [`link_fake_node_on`] for a node that holds a vault: a real [`NodeVault`] on `world`'s [`FakePlatform`] and its
+/// fake `op` and `bw` (whose log `world.log()` reads), probed before the node connects, so its first `load` advertises
+/// what it can grant. Its grants' timers run on `world.clock`.
+///
+/// [`FakePlatform`]: crate::node::node_vault::fake::FakePlatform
+pub async fn link_fake_vault_node(
+    links: Arc<Links>,
+    db: Arc<Mutex<Db>>,
+    name: &str,
+    caps: FakeCaps,
+    world: &FakeVaultWorld,
+) -> FakeNode {
+    link(links, db, name, &[], caps, Some(world)).await
+}
+
+async fn link(
+    links: Arc<Links>,
+    db: Arc<Mutex<Db>>,
+    name: &str,
+    tools: &[&str],
+    caps: FakeCaps,
+    world: Option<&FakeVaultWorld>,
+) -> FakeNode {
+    let late = Arc::new(LateUplink::default());
+    let vault = match world {
+        Some(world) => {
+            let uplink: Arc<dyn Outgoing> = late.clone();
+            let vault = world.vault(uplink);
+            vault.probe().await;
+            Some(vault)
+        }
+        None => None,
+    };
     let pkcs8 = generate_key().unwrap();
     let node = {
         let db = db.lock().unwrap();
@@ -364,9 +444,11 @@ pub async fn link_fake_node_on(
         Arc::new(NodeProbe {
             tools: tools.iter().map(|t| (*t).to_owned()).collect(),
             caps,
+            vault: vault.clone(),
         }),
         Arc::new(clock),
     );
+    let _ = late.0.set(uplink.sender());
     let rpc = Arc::new(Mutex::new(FakeRpc::new()));
     let sender = uplink.sender();
     let asks = Arc::new(Mutex::new(Vec::new()));
@@ -378,6 +460,7 @@ pub async fn link_fake_node_on(
         Arc::clone(&asks),
         Arc::clone(&execs),
         sessions.path().to_owned(),
+        vault.clone(),
     ));
     let online = Arc::clone(&links);
     until(|| online.node_named(name).is_some_and(|n| n.online)).await;
@@ -388,6 +471,7 @@ pub async fn link_fake_node_on(
         asks,
         execs,
         sessions,
+        vault,
         task,
     }
 }
