@@ -740,6 +740,7 @@ fn called(db: &Db, slot: i64, pr: i64, at: f64) {
             files: vec![format!("file-{pr}.rs")],
             changed_lines: 3,
         },
+        &[],
         T0,
     )
     .unwrap();

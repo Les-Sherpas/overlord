@@ -1,12 +1,16 @@
 //! What a head of a pull request changes, read once per head off GitHub's three-dot diff and kept in
 //! `merge_head_facts`: its patch id, its changed files and its changed lines.
 //!
-//! Three readers: a verdict keeps its value across a rebase that leaves the patch unchanged (`same_patch_heads`); a
+//! Three readers: a verdict keeps its value across a clean rebase that leaves the patch unchanged (`verdict_heads`); a
 //! base calls two slots at once only when their files are disjoint (`overlap`); and a low-risk head merges before
 //! its verdict lands (`AsyncReview::low_risk`).
 //!
 //! The patch id hashes what the PR changes (file names, modes, each added or removed line) and nothing around it: hunk
 //! positions and context lines move when the base moves, and a rebase is expected to move them.
+//!
+//! A rebase is clean when the patch replays onto the new head's base point without meeting what the base changed
+//! meanwhile (`rebase_conflicts`, git's 3-way rule: changed spans that overlap or touch conflict). A same patch reached
+//! through a conflict was resolved by hand next to the base's changes, so its review is asked again.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -179,6 +183,82 @@ pub fn holds_patch(outer: &str, inner: &str) -> bool {
     true
 }
 
+/// A span of a file's lines in its old side's numbering, `[start, end)`: removed lines are a run, an insertion before
+/// line `n` is `[n, n)`.
+type Span = (i64, i64);
+
+/// A file a diff changes with no hunk to place it (a rename, a mode change, a binary, an empty file): every line.
+const WHOLE_FILE: Span = (0, i64::MAX);
+
+/// The spans a diff changes, by the file's old-side name (the header's `a/` side, which a new file shares with its new
+/// side): what a 3-way merge compares two changes of one ancestor by.
+pub fn changed_spans(diff: &str) -> HashMap<String, Vec<Span>> {
+    fn close(out: &mut HashMap<String, Vec<Span>>, file: &str, run: &mut Option<i64>, at: i64) {
+        if let Some(start) = run.take() {
+            out.entry(file.to_owned()).or_default().push((start, at));
+        }
+    }
+    let mut out: HashMap<String, Vec<Span>> = HashMap::new();
+    let mut file = String::new();
+    let mut placed = true;
+    let mut in_hunk = false;
+    let mut run: Option<i64> = None;
+    let mut at = 0_i64;
+    for line in diff.lines() {
+        if let Some(names) = line.strip_prefix("diff --git ") {
+            close(&mut out, &file, &mut run, at);
+            if !placed {
+                out.entry(file.clone()).or_default().push(WHOLE_FILE);
+            }
+            file = header_names(names).first().cloned().unwrap_or_default();
+            placed = false;
+            in_hunk = false;
+        } else if let Some(header) = line.strip_prefix("@@ -") {
+            close(&mut out, &file, &mut run, at);
+            // `@@ -start,count +…`: an empty old side (`count` 0) inserts after `start`, so before `start + 1`.
+            let old = header.split(' ').next().unwrap_or_default();
+            let (start, count) = old.split_once(',').unwrap_or((old, "1"));
+            let start = start.parse::<i64>().unwrap_or(0);
+            at = if count == "0" { start + 1 } else { start };
+            placed = true;
+            in_hunk = true;
+        } else if in_hunk {
+            match line.as_bytes().first() {
+                Some(b'-') => {
+                    run.get_or_insert(at);
+                    at += 1;
+                }
+                Some(b'+') => {
+                    run.get_or_insert(at);
+                }
+                Some(b'\\') => {}
+                _ => {
+                    close(&mut out, &file, &mut run, at);
+                    at += 1;
+                }
+            }
+        }
+    }
+    close(&mut out, &file, &mut run, at);
+    if !placed {
+        out.entry(file).or_default().push(WHOLE_FILE);
+    }
+    out
+}
+
+/// Whether replaying `patch` onto a base whose changes since their common ancestor are `base` conflicts: both diffs
+/// read from that one ancestor, a file both change with spans that overlap or touch (no unchanged line between them),
+/// as git's merge refuses them.
+pub fn rebase_conflicts(patch: &str, base: &str) -> bool {
+    let base = changed_spans(base);
+    changed_spans(patch).into_iter().any(|(file, ours)| {
+        base.get(&file).is_some_and(|theirs| {
+            ours.iter()
+                .any(|&(a, b)| theirs.iter().any(|&(c, d)| a <= d && c <= b))
+        })
+    })
+}
+
 /// The paths a `diff --git` header names: `a/<x> b/<y>`, either side quoted when its name needs it. An unquoted name
 /// with spaces is split where both halves name the same file (every header but a rename's), else at the last ` b/`.
 fn header_names(names: &str) -> Vec<String> {
@@ -254,29 +334,85 @@ pub fn read_head_facts(
     sha: &str,
 ) -> Result<HeadFacts, Error> {
     let env = gh_env(exec, account)?;
+    compare_diff(exec, &env, repo, base, sha).map(|diff| parse_diff(&diff))
+}
+
+/// GitHub's three-dot diff `from...to`: what `to` changes since its merge base with `from`.
+fn compare_diff(
+    exec: &dyn Exec,
+    env: &[(String, String)],
+    repo: &str,
+    from: &str,
+    to: &str,
+) -> Result<String, Error> {
+    let range = format!("repos/{repo}/compare/{from}...{to}");
+    gh_api(
+        exec,
+        env,
+        &["-H", "Accept: application/vnd.github.diff", &range],
+    )
+}
+
+/// The merge base of `base` and `sha`: the commit `sha`'s diff is read from.
+fn merge_base(
+    exec: &dyn Exec,
+    env: &[(String, String)],
+    repo: &str,
+    base: &str,
+    sha: &str,
+) -> Result<String, Error> {
     let range = format!("repos/{repo}/compare/{base}...{sha}");
+    let out = gh_api(exec, env, &[&range, "--jq", ".merge_base_commit.sha"])?;
+    let mb = js_trim(&out);
+    if !crate::sha::is_sha40(mb) {
+        return Err(Error::internal(format!(
+            "gh api {range}: merge base {mb:?} is no full sha"
+        )));
+    }
+    Ok(mb.to_owned())
+}
+
+fn gh_api(exec: &dyn Exec, env: &[(String, String)], args: &[&str]) -> Result<String, Error> {
     let call = env.iter().fold(
-        Call::new([
-            "gh",
-            "api",
-            "-H",
-            "Accept: application/vnd.github.diff",
-            &range,
-        ]),
+        Call::new(["gh", "api"].iter().chain(args).copied()),
         |call, (name, value)| call.env_add(name, value.clone()),
     );
     let read = exec.run(&call);
     if read.code != 0 {
         return Err(Error::internal(format!(
-            "gh api {range}: {}",
+            "gh api {}: {}",
+            args.join(" "),
             js_trim(&read.err)
         )));
     }
-    Ok(parse_diff(&read.out))
+    Ok(read.out)
 }
 
-/// Read and keep what `sha` of the PR changes unless it is kept already: the one `gh` call per head that a verdict's
-/// carry, a parallel call and the low-risk rule all rest on.
+/// The heads of `from` whose patch replays onto `sha`'s base point without a conflict (`rebase_conflicts`): `from`
+/// diffed against that point, and that point against `from`, share one ancestor, so their spans compare as git's merge
+/// compares them.
+pub fn clean_rebases_onto(
+    exec: &dyn Exec,
+    account: Option<&str>,
+    t: &HeadOf<'_>,
+    from: &[String],
+) -> Result<Vec<String>, Error> {
+    let env = gh_env(exec, account)?;
+    let onto = merge_base(exec, &env, t.repo, t.base, t.sha)?;
+    let mut clean = Vec::new();
+    for earlier in from {
+        let patch = compare_diff(exec, &env, t.repo, &onto, earlier)?;
+        let base = compare_diff(exec, &env, t.repo, earlier, &onto)?;
+        if !rebase_conflicts(&patch, &base) {
+            clean.push(earlier.clone());
+        }
+    }
+    Ok(clean)
+}
+
+/// Read and keep what `sha` of the PR changes unless it is kept already, with the earlier heads of the same patch it
+/// is a clean rebase of: the `gh` reads a verdict's carry, a parallel call and the low-risk rule all rest on. A diff
+/// that cannot be read keeps nothing, so the next round tries again.
 pub async fn ensure_head_facts(
     db: &Arc<Mutex<Db>>,
     exec: &Arc<dyn Exec>,
@@ -311,7 +447,8 @@ pub struct HeadOf<'a> {
     pub sha: &'a str,
 }
 
-/// Keep what a head changes; the same head read again is the same row.
+/// Keep what a head changes and the earlier heads it is a clean rebase of; the same head read again is the same row.
+#[allow(clippy::too_many_arguments)]
 pub fn save_head_facts(
     db: &Db,
     key: &str,
@@ -319,12 +456,14 @@ pub fn save_head_facts(
     pr: i64,
     sha: &str,
     facts: &HeadFacts,
+    clean_rebase_of: &[String],
     now: f64,
 ) -> Result<(), Error> {
     let files = serde_json::to_string(&facts.files).map_err(Error::internal)?;
+    let clean = serde_json::to_string(clean_rebase_of).map_err(Error::internal)?;
     db.conn().execute(
-        "INSERT INTO merge_head_facts (workspace, repo, pr, sha, patch_id, files, changed_lines, ts)
-         VALUES (?1, lower(?2), ?3, ?4, ?5, ?6, ?7, ?8)
+        "INSERT INTO merge_head_facts (workspace, repo, pr, sha, patch_id, files, changed_lines, clean_rebase_of, ts)
+         VALUES (?1, lower(?2), ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT (workspace, repo, pr, sha) DO NOTHING",
         params![
             key,
@@ -334,10 +473,28 @@ pub fn save_head_facts(
             facts.patch_id,
             files,
             facts.changed_lines,
+            clean,
             now
         ],
     )?;
     Ok(())
+}
+
+/// The heads of the PR whose facts are kept with `patch_id`.
+fn heads_of_patch(
+    db: &Db,
+    key: &str,
+    repo: &str,
+    pr: i64,
+    patch_id: &str,
+) -> Result<Vec<String>, Error> {
+    let mut stmt = db.conn().prepare(
+        "SELECT sha FROM merge_head_facts WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND patch_id=?4",
+    )?;
+    let heads = stmt
+        .query_map(params![key, repo, pr, patch_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(heads)
 }
 
 /// What `sha` of the PR changes, when it was read.
@@ -374,24 +531,29 @@ pub fn head_facts(
     .transpose()
 }
 
-/// Every head of the PR, `sha` included, whose patch is the one `sha` has; just `[sha]` while `sha` has no facts.
-pub fn same_patch_heads(
+/// The heads of the PR whose verdict counts on `sha`: `sha` itself, then each earlier head it was read as a clean
+/// rebase of (same patch, no conflict); just `[sha]` while `sha` has no facts or was read before step 103.
+pub fn verdict_heads(
     db: &Db,
     key: &str,
     repo: &str,
     pr: i64,
     sha: &str,
 ) -> Result<Vec<String>, Error> {
-    let Some(facts) = head_facts(db, key, repo, pr, sha)? else {
-        return Ok(vec![sha.to_owned()]);
+    let clean: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT clean_rebase_of FROM merge_head_facts
+             WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND sha=?4",
+            params![key, repo, pr, sha],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let clean: Vec<String> = match clean {
+        Some(text) => serde_json::from_str(&text).map_err(Error::internal)?,
+        None => Vec::new(),
     };
-    let mut stmt = db.conn().prepare(
-        "SELECT sha FROM merge_head_facts WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND patch_id=?4",
-    )?;
-    let heads = stmt
-        .query_map(params![key, repo, pr, facts.patch_id], |r| r.get(0))?
-        .collect::<rusqlite::Result<Vec<String>>>()?;
-    Ok(heads)
+    Ok(std::iter::once(sha.to_owned()).chain(clean).collect())
 }
 
 /// Whether two heads' file sets share a file.
@@ -579,6 +741,10 @@ index 0000..333
         assert_eq!(parse_diff(&moved).patch_id, parse_diff(DIFF).patch_id);
         let edited = DIFF.replace("+new\n", "+newer\n");
         assert_ne!(parse_diff(&edited).patch_id, parse_diff(DIFF).patch_id);
+    }
+
+    fn one_change(file: &str, hunk: &str, body: &str) -> String {
+        format!("diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n{hunk}\n{body}")
     }
 
     #[test]

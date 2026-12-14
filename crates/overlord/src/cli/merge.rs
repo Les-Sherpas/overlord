@@ -564,9 +564,27 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
         }
     }
     // A new head is asked for its review as it is recorded, and handed to an idle reviewer at once, as an attach does:
-    // waiting for the slots pass left the head with no request for up to a minute. A head whose patch is unchanged
-    // keeps its verdict and asks nothing.
+    // waiting for the slots pass left the head with no request for up to a minute. A clean rebase of an approved head
+    // keeps its verdict and asks nothing, so what the head changes is read first; the ask goes out anyway when that
+    // read fails.
     if edits.head.is_some() {
+        if let Some(pr) = slot.pr
+            && let Err(e) = crate::merge::facts::ensure_head_facts(
+                &k.db,
+                &ctx.exec,
+                &k.key,
+                &crate::merge::facts::HeadOf {
+                    repo: &slot.repo,
+                    pr,
+                    base: &slot.base,
+                    sha: &slot.head_sha,
+                },
+                ctx.now,
+            )
+            .await
+        {
+            tracing::info!("merge update: head facts: {}", e.message());
+        }
         let asked = {
             let db = k.db();
             let gate = crate::merge::slots::review_gate(&db, &k.key, &slot.repo)?;

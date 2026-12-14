@@ -2991,13 +2991,25 @@ async fn the_slot_pass_records_the_red_checks_and_since_when_until_the_head_is_g
     assert_eq!(recorded.red_since, None);
 }
 
-/// `#5` ready on `HEAD_A`, its diff read, approved by Rev; GitHub now reads its head as `HEAD_B` with `new_diff`.
-fn rebased(fx: &Fx, new_diff: &str) {
+/// The commit `HEAD_B` sits on: the base moved from `HEAD_A`'s base point to it.
+const ONTO: &str = "0000000000000000000000000000000000000001";
+
+/// `#5` ready on `HEAD_A`, its diff read, approved by Rev; GitHub now reads its head as `HEAD_B` with `new_diff`, based
+/// on `ONTO`, which changed `base_change` since `HEAD_A`'s base point.
+fn rebased(fx: &Fx, new_diff: &str, base_change: &str) {
     merge_slot(fx, "ready");
     orchestrator(fx);
     fx.exec.on("gh auth token", Ran::ok("token"));
-    let read = crate::merge::facts::parse_diff(&one_line_diff("@@ -1,2 +1,2 @@", "new"));
-    crate::merge::facts::save_head_facts(&fx.db(), KEY, MERGE_REPO, 5, HEAD_A, &read, T0).unwrap();
+    let old_diff = one_line_diff("@@ -1,2 +1,2 @@", "new");
+    let read = crate::merge::facts::parse_diff(&old_diff);
+    crate::merge::facts::save_head_facts(&fx.db(), KEY, MERGE_REPO, 5, HEAD_A, &read, &[], T0)
+        .unwrap();
+    fx.exec
+        .on(&format!("compare/{ONTO}...{HEAD_A}"), Ran::ok(old_diff));
+    fx.exec.on(
+        &format!("compare/{HEAD_A}...{ONTO}"),
+        Ran::ok(base_change.to_owned()),
+    );
     fx.sql(&format!(
         "UPDATE merge_slot SET reviewer='Rev' WHERE pr=5;
          INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, note, ts)
@@ -3006,6 +3018,10 @@ fn rebased(fx: &Fx, new_diff: &str) {
     fx.exec.on(
         &format!("compare/main...{HEAD_B}"),
         Ran::ok(new_diff.to_owned()),
+    );
+    fx.exec.on(
+        &format!("compare/main...{HEAD_B} --jq .merge_base_commit.sha"),
+        Ran::ok(format!("{ONTO}\n")),
     );
     fx.exec.on("gh pr view", open_on(HEAD_B));
 }
@@ -3025,7 +3041,16 @@ fn asked_on(fx: &Fx, sha: &str) -> i64 {
 async fn a_rebase_that_leaves_the_patch_alone_keeps_the_verdict_and_tells_the_orchestrator_so() {
     let fx = Fx::new();
     // The base moved under the PR: the hunk sits elsewhere, the change is the same.
-    rebased(&fx, &one_line_diff("@@ -40,2 +40,2 @@ fn moved()", "new"));
+    let base_change = format!(
+        "{}{}",
+        elsewhere(),
+        "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,0 +11 @@\n+added\n"
+    );
+    rebased(
+        &fx,
+        &one_line_diff("@@ -40,2 +40,2 @@ fn moved()", "new"),
+        &base_change,
+    );
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
     assert_eq!(merge_slot_now(&fx).head_sha, HEAD_B);
     assert_eq!(asked_on(&fx, HEAD_B), 0, "no new review is asked");

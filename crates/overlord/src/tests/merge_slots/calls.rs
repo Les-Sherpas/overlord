@@ -17,7 +17,7 @@ impl Suite {
             files: files.iter().map(|f| (*f).to_owned()).collect(),
             changed_lines: 10,
         };
-        save_head_facts(&self.db(), KEY, repo, pr, head, &facts, T0).unwrap();
+        save_head_facts(&self.db(), KEY, repo, pr, head, &facts, &[], T0).unwrap();
     }
 
     /// `REPO#pr` ready on `head`, its files known, and approved: a slot the orchestrator may call.
@@ -422,6 +422,44 @@ fn an_ordered_slot_is_not_called_and_neither_is_one_whose_pull_request_is_not_re
         "slot #1 is preparing: only a ready slot is called"
     );
     assert_eq!(s.states(), [(1, "preparing".to_owned())]);
+}
+
+/// The base point `HEAD2` was rebased onto.
+const ONTO: &str = "0000000000000000000000000000000000000001";
+
+fn diff_of(file: &str, hunk: &str, body: &str) -> String {
+    format!("diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n{hunk}\n{body}")
+}
+
+impl Suite {
+    /// `#10` ready on `SHA`, what it changes read, approved by the main session; then pushed as `HEAD2`, the same
+    /// patch rebased onto `ONTO`, whose base changed `base_change` since `SHA`'s base point. The push's
+    /// `merge update --head`.
+    fn rebase_pushed(&self, new_patch: &str, base_change: &str) -> (i64, Ran) {
+        let patch = diff_of("src/a.rs", "@@ -1,3 +1,3 @@", " a\n-b\n+B\n c\n");
+        self.gh.set_diff("main", SHA, &patch);
+        let slot = self.ready("fix-one", 10, SHA, &[]);
+        assert_eq!(self.approve(MAIN, SHA).code, 0);
+        self.gh.set_diff("main", HEAD2, new_patch);
+        self.gh.set_merge_base("main", HEAD2, ONTO);
+        self.gh.set_diff(ONTO, SHA, &patch);
+        self.gh.set_diff(SHA, ONTO, base_change);
+        self.pr(REPO, 10, "OPEN", "main", HEAD2);
+        let pushed = self.update(slot, &["--head", HEAD2]);
+        assert_eq!(pushed.code, 0, "{}", pushed.err);
+        (slot, pushed)
+    }
+
+    fn asks_on(&self, sha: &str) -> i64 {
+        self.db()
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM review_requests WHERE pr=10 AND sha=?1",
+                [sha],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
 }
 
 #[test]

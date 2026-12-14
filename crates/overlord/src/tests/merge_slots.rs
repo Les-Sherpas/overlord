@@ -73,6 +73,9 @@ struct FakeGh {
     repos: Mutex<BTreeMap<String, Value>>,
     /// `gh api repos/<repo>/git/trees/<sha>?recursive=1` replies, by sha.
     trees: Mutex<BTreeMap<String, Value>>,
+    /// `gh api … repos/<repo>/compare/<from>...<to> …` replies, by every argument after `gh api` joined with spaces,
+    /// lowercased.
+    compares: Mutex<BTreeMap<String, String>>,
 }
 
 /// The recursive tree GitHub lists for a commit a test did not set: a small repository.
@@ -177,6 +180,18 @@ impl Exec for FakeGh {
                     .get(&repo)
                 {
                     Some(view) => Program::ok(view.to_string()),
+                    None => Program::code(1).with_err("gh: Not Found (HTTP 404)"),
+                }
+            }
+            ["gh", "api", rest @ ..] if rest.iter().any(|a| a.contains("/compare/")) => {
+                match self
+                    .compares
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    // GitHub resolves owner/repo whatever their case.
+                    .get(&rest.join(" ").to_lowercase())
+                {
+                    Some(out) => Program::ok(out.clone()),
                     None => Program::code(1).with_err("gh: Not Found (HTTP 404)"),
                 }
             }
