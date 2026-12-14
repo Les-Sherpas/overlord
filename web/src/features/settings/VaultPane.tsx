@@ -1,7 +1,8 @@
 /**
  * Settings → Vault: the grants open now on the nodes' password managers, each with its Revoke, then each node with the
- * vaults it can open and whether it is online. An agent asks for a grant with `credential_grant`; the user approves it
- * with Touch ID on the Mac node, which signs in and holds the session. Nothing here takes a password.
+ * vaults it can open, whether it is online, the release it runs and its move to the central's release. An agent asks
+ * for a grant with `credential_grant`; the user approves it with Touch ID on the Mac node, which signs in and holds the
+ * session. Nothing here takes a password.
  */
 
 import { messageOf } from "@overlord/api/errors";
@@ -121,13 +122,50 @@ function OnlineMark({ online }: { readonly online: boolean }) {
   );
 }
 
+/**
+ * The release a node runs and its move to the central's: a node follows the central's release by itself, and takes
+ * no session while it runs another.
+ */
+function ReleaseLine({ node }: { readonly node: VaultNodeView }) {
+  const { upgrade, version } = node;
+  if (version === null && upgrade === null) {
+    return null;
+  }
+  const move =
+    upgrade === null
+      ? node.on_central_release
+        ? null
+        : "Moves to the central's release on its next connection"
+      : upgrade.state === "installing"
+        ? `Installing ${upgrade.version}…`
+        : upgrade.state === "restarting"
+          ? `Restarting into ${upgrade.version} once its sessions' turns end…`
+          : null;
+  return (
+    <span className="flex basis-full flex-col gap-0.5 text-muted-foreground text-xs">
+      <span>
+        {version === null ? "Release unknown" : `Overlord ${version}`}
+        {move === null ? null : ` · ${move}`}
+      </span>
+      {upgrade?.state === "failed" ? (
+        // The node's own words: a URL or a path may have no break in it.
+        <span className="max-w-[65ch] text-pretty text-warn wrap-anywhere">
+          Could not move to {upgrade.version}: {upgrade.detail ?? "no detail"}. It takes no session
+          and tries again on its next connection.
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 function NodeRow({ node }: { readonly node: VaultNodeView }) {
   const vaults = vaultCapabilities(node);
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3.5 text-sm">
-      <span className="flex min-w-0 flex-[1_1_12rem] flex-wrap items-center gap-x-2">
+      <span className="flex min-w-0 flex-[1_1_12rem] flex-wrap items-center gap-x-2 gap-y-0.5">
         <span className="min-w-0 font-medium wrap-anywhere">{node.name}</span>
         <OnlineMark online={node.online} />
+        <ReleaseLine node={node} />
       </span>
       {vaults.length === 0 ? (
         <span className="ms-auto text-muted-foreground text-xs">No vault</span>

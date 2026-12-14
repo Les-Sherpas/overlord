@@ -104,8 +104,10 @@ impl Outgoing for LateUplink {
 impl Probe for NodeProbe {
     fn hello(&self) -> HelloBody {
         HelloBody {
+            version: None,
             majors: vec![MAJOR],
             caps: NodeCaps {
+                self_upgrade: 0,
                 nodes: 1,
                 session_layer: self.caps.session_layer,
                 ask_approval: self.caps.ask_approval,
@@ -130,6 +132,7 @@ impl Probe for NodeProbe {
             .as_ref()
             .map_or_else(Default::default, |v| v.facts());
         LoadBody {
+            upgrade: None,
             sessions: Vec::new(),
             load_average: 0.0,
             memory_free_bytes: FAKE_NODE_FREE_BYTES,

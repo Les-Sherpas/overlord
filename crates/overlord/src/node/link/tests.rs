@@ -34,8 +34,10 @@ const LAPTOP: &str = "laptop-work-fpwffdbk";
 
 fn hello(majors: Vec<u32>) -> HelloBody {
     HelloBody {
+        version: None,
         majors,
         caps: NodeCaps {
+            self_upgrade: 0,
             nodes: 1,
             session_layer: 1,
             ask_approval: 1,
@@ -56,6 +58,7 @@ fn hello(majors: Vec<u32>) -> HelloBody {
 
 fn load() -> LoadBody {
     LoadBody {
+        upgrade: None,
         sessions: vec!["A".to_owned()],
         load_average: 1.5,
         memory_free_bytes: 2,

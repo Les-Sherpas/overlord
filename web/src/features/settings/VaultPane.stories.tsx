@@ -35,17 +35,51 @@ const POPULATED: VaultView = {
       capabilities: ["exec", "vault:1password", "vault:bitwarden"],
       name: "laptop",
       node: "n-laptop",
+      on_central_release: true,
       online: true,
+      upgrade: null,
+      version: "10.19.0",
     },
-    { capabilities: ["vault:1password"], name: "studio", node: "n-studio", online: false },
-    { capabilities: ["exec"], name: "build", node: "n-build", online: true },
+    {
+      capabilities: ["vault:1password"],
+      name: "studio",
+      node: "n-studio",
+      on_central_release: false,
+      online: true,
+      upgrade: { at: NOW_S - 20, detail: null, state: "installing", version: "10.19.0" },
+      version: "10.18.0",
+    },
+    {
+      capabilities: ["exec"],
+      name: "build",
+      node: "n-build",
+      on_central_release: false,
+      online: true,
+      upgrade: {
+        at: NOW_S - 600,
+        detail: "sha256: overlord-10.19.0-darwin-arm64.tar.gz is 3f9a…, SHA256SUMS says 07c1…",
+        state: "failed",
+        version: "10.19.0",
+      },
+      version: "10.18.0",
+    },
   ],
 };
 
 /** One Linux node, no vault anywhere, nothing open. */
 const EMPTY: VaultView = {
   grants: [],
-  nodes: [{ capabilities: ["exec"], name: "build", node: "n-build", online: true }],
+  nodes: [
+    {
+      capabilities: ["exec"],
+      name: "build",
+      node: "n-build",
+      on_central_release: true,
+      online: true,
+      upgrade: null,
+      version: null,
+    },
+  ],
 };
 
 const meta = {

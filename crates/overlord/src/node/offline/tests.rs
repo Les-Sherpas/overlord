@@ -216,6 +216,7 @@ impl NodeEnd {
 
 fn load() -> Body {
     Body::Load(LoadBody {
+        upgrade: None,
         sessions: vec!["S".to_owned()],
         load_average: 0.1,
         memory_free_bytes: 1,
@@ -251,6 +252,7 @@ fn live(id: &str, online: bool, load_ts: Option<f64>) -> LiveNode {
         hello: None,
         load: None,
         load_ts,
+        on_central_release: true,
     }
 }
 
@@ -847,8 +849,10 @@ async fn a_fail_made_while_the_nodes_pass_runs_never_gets_its_wait_back() {
 
 fn hello_body() -> HelloBody {
     HelloBody {
+        version: None,
         majors: vec![MAJOR],
         caps: NodeCaps {
+            self_upgrade: 0,
             nodes: 1,
             session_layer: 1,
             ask_approval: 1,

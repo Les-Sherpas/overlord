@@ -27,7 +27,7 @@ use overlord_db::Db;
 use overlord_node_proto::{Body, NodeId, StopBody, StopMode};
 use serde::{Deserialize, Serialize};
 
-use super::link::{LOAD_STALE, Links, LiveNode};
+use super::link::{LOAD_STALE, Links, LiveNode, UpgradeFailure};
 use super::placed::{PlacedSessions, PlacedView};
 use crate::notice::OVERLORD;
 
@@ -433,9 +433,53 @@ impl NodesPass {
     }
 }
 
+/// The notice that tells the main session a node did not move to the central's release.
+fn upgrade_failure_notice(failure: &UpgradeFailure) -> (String, String) {
+    let upgrade = &failure.upgrade;
+    let subject = format!("node {} did not move to {}", failure.name, upgrade.version);
+    let body = format!(
+        "It runs {} still and takes no session until it moves: {}\n\nIt tries again on its next connection to the central, or on the central's next release. `overlord node list` shows its state.",
+        failure.running.as_deref().unwrap_or("its own release"),
+        upgrade.detail.as_deref().unwrap_or("no detail"),
+    );
+    (subject, body)
+}
+
+/// Tell the host workspace's main session each failed move `links` heard of since the last pass.
+async fn tell_upgrade_failures(links: &Links, s: &crate::swarm::Swarm) -> Result<(), Error> {
+    let failures = links.take_upgrade_failures();
+    if failures.is_empty() {
+        return Ok(());
+    }
+    let key = {
+        let db = s.db.lock().unwrap_or_else(PoisonError::into_inner);
+        crate::store::workspaces::host_workspace(&db, &s.env, "OVERLORD_UPGRADE_WORKSPACE")?
+    };
+    if key.is_empty() {
+        return Ok(());
+    }
+    for failure in &failures {
+        let (subject, body) = upgrade_failure_notice(failure);
+        let notice = crate::notice::Notice {
+            tag: "node",
+            subject: &subject,
+            from: OVERLORD,
+            body: &body,
+        };
+        if let Err(e) = crate::notice::tell_main(s.notify.as_ref(), &s.db, &key, &notice).await {
+            tracing::warn!(
+                "nodes: {subject}: the main session was not told: {}",
+                e.message()
+            );
+        }
+    }
+    Ok(())
+}
+
 impl crate::daemon::boot::Pass for NodesPass {
     fn run<'a>(&'a mut self, s: &'a crate::swarm::Swarm) -> crate::rpc::backend::BoxFuture<'a, ()> {
         Box::pin(async move {
+            tell_upgrade_failures(&self.links, s).await?;
             let out = settle(&self.links, &s.db, s.now()).await?;
             if !out.parked.is_empty() {
                 tracing::info!(

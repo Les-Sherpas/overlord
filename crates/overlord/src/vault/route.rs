@@ -106,11 +106,13 @@ mod tests {
 
     fn node(id: &str, name: &str, online: bool, capabilities: &[&str]) -> LiveNode {
         LiveNode {
+            on_central_release: true,
             id: NodeId(id.to_owned()),
             name: name.to_owned(),
             online,
             hello: None,
             load: Some(LoadBody {
+                upgrade: None,
                 sessions: Vec::new(),
                 load_average: 0.0,
                 memory_free_bytes: 0,

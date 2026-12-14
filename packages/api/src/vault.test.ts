@@ -21,7 +21,10 @@ const VIEW: VaultView = {
       capabilities: ["exec", "vault:1password", "vault:bitwarden"],
       name: "laptop",
       node: "n-1",
+      on_central_release: true,
       online: true,
+      upgrade: null,
+      version: "10.19.0",
     },
   ],
 };

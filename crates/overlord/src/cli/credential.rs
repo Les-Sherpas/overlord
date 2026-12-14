@@ -173,6 +173,7 @@ fn routable(db: &Db, links: &Links) -> Result<Vec<LiveNode>, Error> {
             hello: None,
             load: None,
             load_ts: None,
+            on_central_release: true,
         })
         .collect();
     nodes.extend(unlinked);

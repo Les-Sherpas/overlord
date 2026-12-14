@@ -48,6 +48,7 @@ use overlord_node_proto::{
 };
 
 use super::approval::{NodeApprovals, PasswordPrompt};
+use super::follow::Follow;
 use super::lease::EpochFloor;
 use super::node_exec::NodeExecs;
 use super::node_vault::NodeVault;
@@ -145,6 +146,8 @@ pub struct NodeSessions {
     execs: Arc<NodeExecs>,
     /// The vault grants this node holds, once given ([`NodeSessions::set_vault`]).
     vault: OnceLock<Arc<NodeVault>>,
+    /// How the node moves to the central's release, once given ([`NodeSessions::set_follow`]).
+    follow: OnceLock<Arc<Follow>>,
 }
 
 impl NodeSessions {
@@ -191,12 +194,19 @@ impl NodeSessions {
             approvals,
             execs: Arc::new(NodeExecs::new(env.clone())),
             vault: OnceLock::new(),
+            follow: OnceLock::new(),
         })
     }
 
     /// Give the node its vault: the `vault` frames go to it from now on. Set once; a second is ignored.
     pub fn set_vault(&self, vault: Arc<NodeVault>) {
         let _ = self.vault.set(vault);
+    }
+
+    /// Give the node its follower: the `upgrade` frames go to it from now on, and no spawn starts while it moves. Set
+    /// once; a second is ignored.
+    pub fn set_follow(&self, follow: Arc<Follow>) {
+        let _ = self.follow.set(follow);
     }
 
     /// The sessions' machine-change requests.
@@ -314,6 +324,17 @@ impl NodeSessions {
                 self.tails
                     .ask(&self.sessions_root, tail)
                     .map(|()| self.push_tails(Some(&session)))
+            }
+            Body::Upgrade(upgrade) => {
+                if let Some(follow) = self.follow.get() {
+                    follow.want(&upgrade.version);
+                } else {
+                    tracing::warn!(
+                        "node: the central runs {}: this node does not follow it",
+                        upgrade.version
+                    );
+                }
+                Ok(())
             }
             Body::Approve(approve) => {
                 self.approvals.approve(&frame.id, &approve);
@@ -444,6 +465,23 @@ impl NodeSessions {
         if self.state().stopping.contains(&session) {
             return Err(Error::refused(format!(
                 "{session} is stopping on this node: spawn it again once it stopped"
+            )));
+        }
+        if let Some(to) = self
+            .follow
+            .get()
+            .filter(|f| f.moving())
+            .and_then(|f| f.upgrade())
+        {
+            self.emit(
+                &session,
+                SessionEvent::Status {
+                    status: SessionStatus::not_running(None),
+                },
+            );
+            return Err(Error::refused(format!(
+                "{session} not started: this node is moving to the central's release {}",
+                to.version
             )));
         }
         let cwd = match self.replica_dir(&spawn.replica, true) {

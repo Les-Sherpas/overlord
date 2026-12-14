@@ -27,6 +27,7 @@ use crate::caller::{Gate, require_session};
 use crate::mimic::{node_keys, sync};
 use crate::node::approval::command_sha256;
 use crate::node::identity::join;
+use crate::node::link::LiveNode;
 use crate::node::r#move::{Launches, MoveDeps, Place, Target, move_session};
 use crate::node::offline::{OfflineChoice, drop_waits};
 use crate::node::run::{mimic_config, node_home};
@@ -565,7 +566,9 @@ fn enroll_verb(ctx: &Ctx) -> Result<Output, Error> {
     })))
 }
 
-/// Every node of the registry, with what its uplink said since overlordd started: `online`, its last `load` and when.
+/// Every node of the registry, with what its uplink said since overlordd started: `online`, its last `load` and when,
+/// the release it runs (`version`), whether that is the central's (`on_central_release`), and its move to the
+/// central's release (`upgrade`).
 fn list_verb(ctx: &Ctx) -> Result<Output, Error> {
     let live = ctx.rpc.as_ref().map_or_else(Vec::new, |rpc| rpc.nodes());
     let rows = registry::list(ctx.db()?)?
@@ -577,6 +580,18 @@ fn list_verb(ctx: &Ctx) -> Result<Output, Error> {
                 fields.insert("online".to_owned(), json!(link.is_some_and(|n| n.online)));
                 fields.insert("load".to_owned(), json!(link.and_then(|n| n.load.clone())));
                 fields.insert("load_ts".to_owned(), json!(link.and_then(|n| n.load_ts)));
+                fields.insert(
+                    "version".to_owned(),
+                    json!(link.and_then(LiveNode::version)),
+                );
+                fields.insert(
+                    "on_central_release".to_owned(),
+                    json!(link.is_none_or(|n| n.on_central_release)),
+                );
+                fields.insert(
+                    "upgrade".to_owned(),
+                    json!(link.and_then(LiveNode::upgrade)),
+                );
                 fields.insert(
                     "capabilities".to_owned(),
                     json!(

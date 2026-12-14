@@ -3832,6 +3832,54 @@ pub struct VaultNode {
     pub online: bool,
     /// What its last heartbeat advertised: `vault:1password`, `vault:bitwarden`.
     pub capabilities: Vec<String>,
+    /// The Overlord release it runs, as its last `hello` named it; null when it has not linked since the central
+    /// started or predates the self-upgrade.
+    #[schema(required = true)]
+    pub version: Option<String>,
+    /// It runs the central's release, or has not said which: a node on another one takes no session until it moved.
+    pub on_central_release: bool,
+    /// Its move to the central's release, while one runs or once one failed.
+    #[schema(required = true)]
+    pub upgrade: Option<NodeUpgradeView>,
+}
+
+/// A node's move to the central's release.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct NodeUpgradeView {
+    pub state: NodeUpgradeStateView,
+    /// The release it moves to.
+    pub version: String,
+    /// Why it failed.
+    #[schema(required = true)]
+    pub detail: Option<String>,
+    /// When this state began (epoch seconds).
+    pub at: f64,
+}
+
+/// Where a node's move stands: downloading and checking the release, waiting for its sessions' turns to end before
+/// it restarts into it, or failed (it runs its own release still).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeUpgradeStateView {
+    Installing,
+    Restarting,
+    Failed,
+}
+
+impl From<&overlord_node_proto::NodeUpgrade> for NodeUpgradeView {
+    fn from(u: &overlord_node_proto::NodeUpgrade) -> NodeUpgradeView {
+        use overlord_node_proto::NodeUpgradeState as S;
+        NodeUpgradeView {
+            state: match u.state {
+                S::Installing => NodeUpgradeStateView::Installing,
+                S::Restarting => NodeUpgradeStateView::Restarting,
+                S::Failed => NodeUpgradeStateView::Failed,
+            },
+            version: u.version.clone(),
+            detail: u.detail.clone(),
+            at: u.at,
+        }
+    }
 }
 
 /// A grant a node holds open: no secret in it.
