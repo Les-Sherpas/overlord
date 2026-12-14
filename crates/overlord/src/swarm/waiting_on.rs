@@ -759,6 +759,9 @@ mod tests {
                     url: String::new(),
                 },
                 state,
+                queued: false,
+                started: None,
+                finished: None,
             })
             .into_iter()
             .collect();

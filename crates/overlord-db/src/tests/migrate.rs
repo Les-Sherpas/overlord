@@ -4818,3 +4818,39 @@ fn step_105_admits_superseded_and_supersedes_the_open_tool_asks_a_newer_one_foll
             .is_err()
     );
 }
+
+/// Step 106: a link's stored check keeps its row, not queued and with no GitHub times until the next read writes them,
+/// and `check_durations` refuses a negative duration.
+#[test]
+fn step_106_keeps_a_stored_check_and_adds_its_times_and_the_duration_history() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..105]).unwrap();
+    c.execute_batch(
+        "INSERT INTO task_link_checks (workspace, link_id, head, name, state, since)
+           VALUES ('w', 1, 'h1', 'rust', 'pending', 10.0);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT name || ' ' || state || ' ' || queued || ' ' || (started IS NULL) || ' ' || (finished IS NULL)
+               FROM task_link_checks"
+        ),
+        ["rust pending 0 1 1"]
+    );
+    c.execute(
+        "INSERT INTO check_durations (workspace, repo, name, head, seconds, finished)
+           VALUES ('w', 'o/r', 'rust', 'h1', 300.0, 20.0)",
+        [],
+    )
+    .unwrap();
+    assert!(
+        c.execute(
+            "INSERT INTO check_durations (workspace, repo, name, head, seconds, finished)
+               VALUES ('w', 'o/r', 'rust', 'h2', -1.0, 20.0)",
+            [],
+        )
+        .is_err()
+    );
+}
