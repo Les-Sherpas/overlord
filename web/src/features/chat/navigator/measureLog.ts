@@ -13,6 +13,7 @@ import {
 } from "@overlord/core/chat/navigator/layout";
 import { type RefObject, useEffect, useLayoutEffect, useState } from "react";
 import { scrollBehavior } from "@/lib/motion";
+import { userScrolls } from "../useStickToBottom";
 
 const EMPTY: LogLayout = { boxes: new Map(), gutter: 0, height: 0, view: 0 };
 
@@ -108,6 +109,7 @@ export function jumpTo(log: HTMLElement, key: string): void {
     return;
   }
   const top = row.getBoundingClientRect().top - log.getBoundingClientRect().top + log.scrollTop;
+  userScrolls(log);
   log.scrollTo({ behavior: scrollBehavior(), top: Math.max(0, top - ABOVE) });
   row.dataset["flash"] = "";
   window.setTimeout(() => delete row.dataset["flash"], FLASH_HOLD_MS);

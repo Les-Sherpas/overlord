@@ -3,6 +3,7 @@ import type { LogLayout } from "@overlord/core/chat/navigator/layout";
 import type { MinimapLook } from "@overlord/core/reading/reading";
 import { cn } from "cn";
 import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
+import { userScrolls } from "../useStickToBottom";
 import { KIND_STYLE } from "./kinds";
 import { drawLook, type Palette } from "./looks";
 
@@ -300,6 +301,7 @@ export function Minimap({
     } else {
       // On the map: the log centres on what is drawn there, and a drag goes on from where the cursor lands.
       const scroll = scrollForPoint(layout, y, shift);
+      userScrolls(log);
       log.scrollTop = scroll;
       drag.current = y - mapView(layout, scroll, column).top;
     }
@@ -308,6 +310,7 @@ export function Minimap({
   const moveTo = (event: PointerEvent<HTMLDivElement>) => {
     const y = event.clientY - event.currentTarget.getBoundingClientRect().top;
     if (drag.current !== null && log !== null) {
+      userScrolls(log);
       log.scrollTop = scrollForCursor(layout, y - drag.current, column);
     }
     const i = sectionAt(tops, y + shift);
@@ -319,6 +322,7 @@ export function Minimap({
       return;
     }
     event.preventDefault();
+    userScrolls(log);
     log.scrollTop = withinLog(log.scrollTop + step, max);
   };
 
@@ -336,7 +340,10 @@ export function Minimap({
         drag.current = null;
       }}
       onWheel={(event) => {
-        log?.scrollBy({ top: wheelPixels(event.deltaY, event.deltaMode, layout.view) });
+        if (log !== null) {
+          userScrolls(log);
+          log.scrollBy({ top: wheelPixels(event.deltaY, event.deltaMode, layout.view) });
+        }
       }}
       ref={box}
       style={{ width }}
