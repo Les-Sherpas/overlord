@@ -2,6 +2,23 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.19.0](https://github.com/Les-Sherpas/overlord/compare/v10.18.0...v10.19.0) (2026-12-14)
+
+
+### Features
+
+* **chat:** minimap fills its column on long conversations ([#121](https://github.com/Les-Sherpas/overlord/issues/121)) ([75adb06](https://github.com/Les-Sherpas/overlord/commit/75adb06d2d5c55552a5c7c8dec7a5c160fff6083))
+* **db:** migration 106 stores check times and recent passed durations (check_durations) ([#122](https://github.com/Les-Sherpas/overlord/issues/122)) ([50a4a53](https://github.com/Les-Sherpas/overlord/commit/50a4a53f00e5d2adcca840aaecb552583e24c234))
+* **nodes:** every node follows its central's release ([#128](https://github.com/Les-Sherpas/overlord/issues/128)) ([c485af4](https://github.com/Les-Sherpas/overlord/commit/c485af44c4c26d485e11d847dba85465d5a685e2))
+* **release:** sign the vault helper with the Les Sherpas Developer ID ([#125](https://github.com/Les-Sherpas/overlord/issues/125)) ([3edd080](https://github.com/Les-Sherpas/overlord/commit/3edd0808b0a2c2af926227a40f43e2b90923cfba))
+* **tasks:** animated CI progress in the task row and ticket panel ([#122](https://github.com/Les-Sherpas/overlord/issues/122)) ([50a4a53](https://github.com/Les-Sherpas/overlord/commit/50a4a53f00e5d2adcca840aaecb552583e24c234))
+
+
+### Bug Fixes
+
+* **ci:** release-gates runs when cut is skipped ([#130](https://github.com/Les-Sherpas/overlord/issues/130)) ([c45e3c7](https://github.com/Les-Sherpas/overlord/commit/c45e3c7afe4fc54b0dcfdeb653dbade9384df5a7))
+* **vault:** refs with spaces, OTP codes, binary values and the default cwd of with_credentials ([#126](https://github.com/Les-Sherpas/overlord/issues/126)) ([f75a008](https://github.com/Les-Sherpas/overlord/commit/f75a00829d999b2a0ec4f19329a22aa67762836d))
+
 ## [10.18.0](https://github.com/Les-Sherpas/overlord/compare/v10.17.0...v10.18.0) (2026-12-14)
 
 
