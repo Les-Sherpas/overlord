@@ -153,7 +153,10 @@ export const OWN_PANES: Readonly<
 export const PERSONAL_IDS = ["passkeys", "vault", "appearance", "reading", "install"] as const;
 
 /** The own panes listed under a tab rather than under Personal: the tab label each one sits in. */
-export const OWN_TAB: Readonly<Record<string, string>> = { passkeys: "Security" };
+export const OWN_TAB: Readonly<Record<string, string>> = {
+  passkeys: "Security",
+  vault: "Security",
+};
 
 /** The ids a pane can be opened at: the payload's sections, Changed while it lists something, the personal ones. */
 export function paneIds(sections: readonly SettingsSection[], anyChanged: boolean): Set<string> {

@@ -41,6 +41,7 @@ use overlord_core::exec::Exec;
 use overlord_core::{Clock, Env, Error};
 use overlord_node_proto::replica::GeneratedEntry;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
+use overlord_node_proto::vault::{VaultAnswer, VaultRefusal, VaultResultBody};
 use overlord_node_proto::{
     Body, ErrorCode, EventBody, Frame, FrameId, Op, OpBody, Refusal, SendBody, SendMessage,
     SessionEvent, SpawnBody, StopBody, StopMode,

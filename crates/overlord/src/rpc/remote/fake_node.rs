@@ -125,6 +125,10 @@ impl Probe for NodeProbe {
     }
 
     fn load(&self) -> LoadBody {
+        let (capabilities, grants) = self
+            .vault
+            .as_ref()
+            .map_or_else(Default::default, |v| v.facts());
         LoadBody {
             sessions: Vec::new(),
             load_average: 0.0,

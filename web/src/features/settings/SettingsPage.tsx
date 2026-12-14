@@ -40,6 +40,7 @@ import { FOCUSABLE } from "./Row";
 import type { Reveal } from "./roles/RolesPane";
 import { PartList, SectionPane } from "./SectionPane";
 import { SettingsNav, sectionIcon } from "./SettingsNav";
+import { VaultPane } from "./VaultPane";
 
 function shownOf(rows: readonly SettingRow[]): Shown[] {
   return rows.map((row) => ({ row: plainRow(row) }));

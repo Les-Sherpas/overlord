@@ -16,6 +16,7 @@ use overlord_node_proto::Frame;
 use super::approval::PasswordPrompt;
 use super::host::{HostProbe, RunningSessions, VaultFacts};
 use super::identity::NodeIdentity;
+use super::node_vault::{self, NodeVault, VaultConfig};
 use super::session::NodeSessions;
 use super::uplink::{Uplink, UplinkConfig, WsDial};
 use crate::mimic::config::{self as mimic_settings, MimicConfig};

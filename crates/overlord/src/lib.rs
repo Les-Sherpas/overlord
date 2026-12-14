@@ -66,6 +66,7 @@ pub mod titles;
 pub mod tool_pins;
 pub mod upgrade;
 pub mod usage;
+pub mod vault;
 pub mod vigie;
 pub mod vocab;
 pub mod watch429;

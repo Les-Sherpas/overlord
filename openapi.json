@@ -7267,6 +7267,271 @@
         }
       }
     },
+    "/api/vault": {
+      "get": {
+        "tags": [
+          "vault"
+        ],
+        "responses": {
+          "200": {
+            "description": "Every enrolled node with its online state and vault capabilities, and every grant the nodes hold open",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/vault/grants/{grant}/revoke": {
+      "post": {
+        "tags": [
+          "vault"
+        ],
+        "responses": {
+          "200": {
+            "description": "The pane after the revoke: the node signed the grant out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's token, or a passkey session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such grant open",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not the user's passkey session, or the node refused the revoke",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The grant's node is not connected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The node took the revoke and did not answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "grant",
+            "in": "path",
+            "description": "The grant's id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/vault/clean": {
+      "get": {
+        "tags": [
+          "vault"
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether cleaning is on: from the first credential value handed out until overlordd restarts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultCleanState"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "vault"
+        ],
+        "responses": {
+          "200": {
+            "description": "Each text with every form of every value handed out replaced by [secret], in the same order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultTexts"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than the cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VaultTexts"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/vault/scan": {
+      "post": {
+        "tags": [
+          "vault"
+        ],
+        "responses": {
+          "200": {
+            "description": "Every added line of the change holding a value handed out, as file and line; none at once while cleaning is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultScan"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The directory is no git checkout git can read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VaultScanBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/settings": {
       "get": {
         "tags": [
@@ -19323,6 +19588,27 @@
           }
         }
       },
+      "Hit": {
+        "type": "object",
+        "description": "One added line holding a value handed out.",
+        "required": [
+          "file",
+          "line",
+          "what"
+        ],
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "what": {
+            "type": "string"
+          }
+        }
+      },
       "HomeView": {
         "type": "object",
         "description": "What the session host says of one home.",
@@ -26290,6 +26576,14 @@
           }
         }
       },
+      "ScanKind": {
+        "type": "string",
+        "description": "Which change a scan reads.",
+        "enum": [
+          "commit",
+          "push"
+        ]
+      },
       "ScheduleRow": {
         "type": "object",
         "description": "A schedule as the panel and `cron list` print it: its stored row and its next run. Vigie's schedules (`GET\n/v1/schedules`) have this same shape, in the same order.",
@@ -31570,6 +31864,175 @@
         "properties": {
           "value": {
             "type": "string"
+          }
+        }
+      },
+      "VaultCleanState": {
+        "type": "object",
+        "description": "Whether output cleaning is on: from the first credential value handed out until overlordd restarts.",
+        "required": [
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VaultGrant": {
+        "type": "object",
+        "description": "A grant a node holds open: no secret in it.",
+        "required": [
+          "grant",
+          "node",
+          "node_name",
+          "provider",
+          "session",
+          "reason",
+          "opened_ts",
+          "until_ts"
+        ],
+        "properties": {
+          "grant": {
+            "type": "string",
+            "description": "The node's id for the grant."
+          },
+          "node": {
+            "type": "string",
+            "description": "The id of the node that holds it."
+          },
+          "node_name": {
+            "type": "string"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/VaultProvider"
+          },
+          "session": {
+            "type": "string",
+            "description": "The session that asked for it (`user` for the user)."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why, as the session said it."
+          },
+          "opened_ts": {
+            "type": "number",
+            "description": "When the user approved it (epoch seconds)."
+          },
+          "until_ts": {
+            "type": "number",
+            "description": "When it closes (epoch seconds)."
+          }
+        }
+      },
+      "VaultNode": {
+        "type": "object",
+        "description": "An enrolled node as the vault pane shows it.",
+        "required": [
+          "node",
+          "name",
+          "online",
+          "capabilities"
+        ],
+        "properties": {
+          "node": {
+            "type": "string",
+            "description": "The node's id (`nd_…`)."
+          },
+          "name": {
+            "type": "string",
+            "description": "The node's name, as it enrolled."
+          },
+          "online": {
+            "type": "boolean",
+            "description": "Connected, with a heartbeat within 45 s."
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What its last heartbeat advertised: `vault:1password`, `vault:bitwarden`."
+          }
+        }
+      },
+      "VaultProvider": {
+        "type": "string",
+        "description": "A password manager a node grants access to.",
+        "enum": [
+          "1password",
+          "bitwarden"
+        ]
+      },
+      "VaultScan": {
+        "type": "object",
+        "description": "The added lines holding a value handed out: where, never the value.",
+        "required": [
+          "hits"
+        ],
+        "properties": {
+          "hits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Hit"
+            }
+          }
+        }
+      },
+      "VaultScanBody": {
+        "type": "object",
+        "description": "The body of `POST /vault/scan`: the checkout, and which change of it.",
+        "required": [
+          "cwd",
+          "kind"
+        ],
+        "properties": {
+          "cwd": {
+            "type": "string",
+            "description": "The checkout's absolute directory.",
+            "minLength": 1
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ScanKind"
+          }
+        },
+        "additionalProperties": false
+      },
+      "VaultTexts": {
+        "type": "object",
+        "description": "Texts to clean, or cleaned, in the same order.",
+        "required": [
+          "texts"
+        ],
+        "properties": {
+          "texts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "VaultView": {
+        "type": "object",
+        "description": "The nodes and the grants they hold open.",
+        "required": [
+          "nodes",
+          "grants"
+        ],
+        "properties": {
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VaultNode"
+            }
+          },
+          "grants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VaultGrant"
+            }
           }
         }
       },

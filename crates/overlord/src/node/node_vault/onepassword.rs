@@ -1,0 +1,300 @@
+//! 1Password through `op` (spec section 3 and 4): the account, the sign-in with the password on stdin, the keepalive,
+//! the sign-out, the search for refs and the reads of refs. Every call runs with `OP_BIOMETRIC_UNLOCK_ENABLED=false`
+//! ([`Clis`]): the CLI's own sign-in, never the desktop app's.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use overlord_node_proto::vault::{FoundField, FoundItem, Provider, ResolvedRef};
+use serde::Deserialize;
+
+use super::cli::{Clis, Tool};
+use super::matching;
+use super::secret::Secret;
+
+/// The node setting naming the 1Password account when `op` knows several: a user uuid, account uuid, URL or email.
+pub const ACCOUNT_SETTING: &str = "OVERLORD_VAULT_OP_ACCOUNT";
+
+/// One account of `op account list --format json`.
+#[derive(Debug, Deserialize)]
+struct OpAccount {
+    user_uuid: Option<String>,
+    account_uuid: Option<String>,
+    url: Option<String>,
+    email: Option<String>,
+}
+
+impl OpAccount {
+    fn names(&self, setting: &str) -> bool {
+        [&self.user_uuid, &self.account_uuid, &self.url, &self.email]
+            .into_iter()
+            .flatten()
+            .any(|name| name.eq_ignore_ascii_case(setting))
+    }
+}
+
+/// The user uuid of the account `listed` (`op account list --format json`) names: the one `setting` names, else the
+/// only one.
+pub fn pick_account(listed: &str, setting: Option<&str>) -> Result<String, String> {
+    let accounts: Vec<OpAccount> =
+        serde_json::from_str(listed).map_err(|e| format!("`op account list` is not JSON: {e}"))?;
+    let chosen = match setting.filter(|s| !s.is_empty()) {
+        Some(setting) => accounts
+            .iter()
+            .find(|account| account.names(setting))
+            .ok_or_else(|| {
+                format!(
+                    "{ACCOUNT_SETTING}={setting} names none of op's {} accounts",
+                    accounts.len()
+                )
+            })?,
+        None => match accounts.as_slice() {
+            [one] => one,
+            [] => return Err("`op` knows no account: `op account add` adds one".to_owned()),
+            many => {
+                return Err(format!(
+                    "`op` knows {} accounts: set {ACCOUNT_SETTING} on the node to the one to grant",
+                    many.len()
+                ));
+            }
+        },
+    };
+    chosen
+        .user_uuid
+        .clone()
+        .filter(|uuid| !uuid.is_empty())
+        .ok_or_else(|| "the 1Password account has no user uuid".to_owned())
+}
+
+/// The account the node grants: the user uuid of `op account list`'s account.
+pub async fn account(clis: &Clis) -> Result<String, String> {
+    let ran = clis
+        .run(
+            Tool::Op,
+            &["account", "list", "--format", "json"],
+            &[],
+            None,
+        )
+        .await?;
+    if !ran.ok() {
+        return Err(format!("`op account list`: {}", ran.why()));
+    }
+    pick_account(&ran.stdout, clis.env().get(ACCOUNT_SETTING))
+}
+
+/// The variable `op` reads the session token of `account` from.
+pub fn session_var(account: &str) -> String {
+    format!("OP_SESSION_{account}")
+}
+
+/// `op signin --account <account> --raw`, `password` on stdin: the session token.
+pub async fn sign_in(clis: &Clis, account: &str, password: &Secret) -> Result<Secret, String> {
+    let ran = clis
+        .run(
+            Tool::Op,
+            &["signin", "--account", account, "--raw"],
+            &[],
+            Some(password),
+        )
+        .await?;
+    let token = ran.stdout.trim();
+    if !ran.ok() || token.is_empty() {
+        return Err(format!("`op signin`: {}", ran.why()));
+    }
+    Ok(Secret::new(token))
+}
+
+/// Run `op` with `args` in `account`'s session `token`; its stdout when it succeeded.
+async fn in_session(
+    clis: &Clis,
+    account: &str,
+    token: &Secret,
+    args: &[&str],
+) -> Result<String, String> {
+    let var = session_var(account);
+    let ran = clis
+        .run(Tool::Op, args, &[(var.as_str(), token)], None)
+        .await?;
+    if ran.ok() {
+        Ok(ran.stdout)
+    } else {
+        Err(format!(
+            "`op {}`: {}",
+            args.first().copied().unwrap_or_default(),
+            ran.why()
+        ))
+    }
+}
+
+/// `op whoami`: the session still works (1Password drops one after 30 idle minutes).
+pub async fn keepalive(clis: &Clis, account: &str, token: &Secret) -> Result<(), String> {
+    in_session(clis, account, token, &["whoami", "--account", account])
+        .await
+        .map(drop)
+}
+
+/// `op signout --account <account>`: the session ends.
+pub async fn close(clis: &Clis, account: &str, token: &Secret) -> Result<(), String> {
+    in_session(clis, account, token, &["signout", "--account", account])
+        .await
+        .map(drop)
+}
+
+#[derive(Debug, Deserialize)]
+struct OpVault {
+    id: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// One item of `op item list`: no value in it.
+#[derive(Debug, Deserialize)]
+struct OpListed {
+    id: String,
+    #[serde(default)]
+    title: String,
+    vault: OpVault,
+}
+
+/// One field of `op item get`: its value is never read into memory beyond the raw output.
+#[derive(Debug, Deserialize)]
+struct OpField {
+    id: String,
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    label: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpItem {
+    #[serde(default)]
+    fields: Vec<OpField>,
+}
+
+/// A name usable as a ref segment: none holding `/`, and unique among its peers.
+fn segment<'a>(name: &'a str, id: &'a str, shared: bool) -> &'a str {
+    if name.is_empty() || name.contains('/') || shared {
+        id
+    } else {
+        name
+    }
+}
+
+/// Items whose title matches `query`, each with its fields' refs (`op://<vault>/<item>/<field>`): no value.
+pub async fn search(
+    clis: &Clis,
+    account: &str,
+    token: &Secret,
+    query: &str,
+) -> Result<Vec<FoundItem>, String> {
+    let listed = in_session(clis, account, token, &["item", "list", "--format", "json"]).await?;
+    let listed: Vec<OpListed> =
+        serde_json::from_str(&listed).map_err(|e| format!("`op item list` is not JSON: {e}"))?;
+    let mut vault_ids: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    let mut titles: BTreeMap<(&str, String), usize> = BTreeMap::new();
+    for item in &listed {
+        vault_ids
+            .entry(item.vault.name.to_lowercase())
+            .or_default()
+            .insert(&item.vault.id);
+        *titles
+            .entry((item.vault.id.as_str(), item.title.to_lowercase()))
+            .or_default() += 1;
+    }
+    let shown: Vec<&str> = listed.iter().map(|item| item.title.as_str()).collect();
+    let mut found = Vec::new();
+    for at in matching::pick(&shown, query) {
+        let Some(item) = listed.get(at) else { continue };
+        let got = in_session(
+            clis,
+            account,
+            token,
+            &["item", "get", &item.id, "--format", "json"],
+        )
+        .await?;
+        let got: OpItem = serde_json::from_str(&got)
+            .map_err(|e| format!("`op item get {}` is not JSON: {e}", item.id))?;
+        drop_values_and_build(item, &got, &vault_ids, &titles, &mut found);
+    }
+    Ok(found)
+}
+
+fn drop_values_and_build(
+    item: &OpListed,
+    got: &OpItem,
+    vault_ids: &BTreeMap<String, BTreeSet<&str>>,
+    titles: &BTreeMap<(&str, String), usize>,
+    found: &mut Vec<FoundItem>,
+) {
+    let vault_shared = vault_ids
+        .get(&item.vault.name.to_lowercase())
+        .is_some_and(|ids| ids.len() > 1);
+    let title_shared = titles
+        .get(&(item.vault.id.as_str(), item.title.to_lowercase()))
+        .is_some_and(|n| *n > 1);
+    let vault = segment(&item.vault.name, &item.vault.id, vault_shared);
+    let title = segment(&item.title, &item.id, title_shared);
+    let mut labels: BTreeMap<String, usize> = BTreeMap::new();
+    for field in &got.fields {
+        *labels.entry(field.label.to_lowercase()).or_default() += 1;
+    }
+    let fields = got
+        .fields
+        .iter()
+        .map(|field| {
+            let shared = labels
+                .get(&field.label.to_lowercase())
+                .is_some_and(|n| *n > 1);
+            let name = segment(&field.label, &field.id, shared);
+            FoundField {
+                label: if field.label.is_empty() {
+                    field.id.clone()
+                } else {
+                    field.label.clone()
+                },
+                kind: field.kind.to_lowercase(),
+                reference: format!("op://{vault}/{title}/{name}"),
+            }
+        })
+        .collect();
+    found.push(FoundItem {
+        provider: Provider::OnePassword,
+        vault: Some(item.vault.name.clone()),
+        item: item.title.clone(),
+        id: item.id.clone(),
+        fields,
+    });
+}
+
+/// Whether `reference` has the shape of a 1Password secret reference: `op://<vault>/<item>/[<section>/]<field>`.
+pub fn well_formed(reference: &str) -> bool {
+    reference.strip_prefix("op://").is_some_and(|rest| {
+        let parts: Vec<&str> = rest.split('/').collect();
+        (3..=4).contains(&parts.len()) && parts.iter().all(|p| !p.is_empty())
+    })
+}
+
+/// Each ref's value, `op read` by `op read`; Err names the first ref that cannot be read.
+pub async fn resolve(
+    clis: &Clis,
+    account: &str,
+    token: &Secret,
+    refs: &[String],
+) -> Result<Vec<ResolvedRef>, String> {
+    let mut values = Vec::with_capacity(refs.len());
+    for reference in refs {
+        if !well_formed(reference) {
+            return Err(format!(
+                "{reference}: not an op://<vault>/<item>/<field> ref"
+            ));
+        }
+        let value = in_session(clis, account, token, &["read", "--no-newline", reference])
+            .await
+            .map_err(|why| format!("{reference}: {why}"))?;
+        values.push(ResolvedRef {
+            reference: reference.clone(),
+            value,
+        });
+    }
+    Ok(values)
+}
