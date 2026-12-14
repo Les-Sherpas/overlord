@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::context::{FOUND, IDENTITY, SPACES, assignment, compile};
+use super::context::{FOUND, IDENTITY, SPACES, assignment, compile, injects_git_config};
 
 pub(crate) const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "fish"];
 pub(crate) static PYTHON: LazyLock<Regex> =
@@ -86,6 +86,15 @@ pub(crate) fn forges_identity(name: &str, args: &[String]) -> bool {
     }
     args.iter()
         .any(|a| assignment(a).is_some_and(|(n, _)| IDENTITY.contains(&n.as_str())))
+}
+
+/// `env`, `sudo` or `doas` setting a variable that hands git config ([`injects_git_config`]) for the command it runs.
+pub(crate) fn sets_git_config(name: &str, args: &[String]) -> bool {
+    if name != "env" && name != "sudo" && name != "doas" {
+        return false;
+    }
+    args.iter()
+        .any(|a| assignment(a).is_some_and(|(n, _)| injects_git_config(&n)))
 }
 
 /// Session harnesses: one started without overlord's identity variables runs with no merge guard loaded (omp's guard

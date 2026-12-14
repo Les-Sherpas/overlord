@@ -15,8 +15,8 @@ use crate::json::js_integer;
 use super::channels::{host_barred, host_files, host_reach, names_host_file};
 use super::code::code_verdict;
 use super::context::{
-    Check, Ctx, FOUND, IDENTITY, OPAQUE, Stop, assignment, deeper, guard_path, hit, isolated,
-    record, shell_line, within_depth,
+    Check, Ctx, FOUND, IDENTITY, OPAQUE, Stop, assignment, deeper, guard_path, hit,
+    injects_git_config, isolated, record, shell_line, within_depth,
 };
 use super::expand::{fed_found, fields, output_found, process_texts, stdin_text};
 use super::gh::{gh, hub};
@@ -26,7 +26,7 @@ use super::launchers::launches_unseen;
 use super::overlord::overlord;
 use super::programs::{
     AS_TEXT, HTTP, JS, PYTHON, SHELLS, as_text, env_strips, forges_identity, kills_by_pattern,
-    runs_code, starts_harness, unwrap, xargs_placeholder,
+    runs_code, sets_git_config, starts_harness, unwrap, xargs_placeholder,
 };
 use super::tools::{TOOL_COMMANDS, tool_input, tool_verdict};
 
@@ -218,6 +218,11 @@ fn run_outer(cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
     {
         return Ok(Some(hit(Rule::IdentityForge, &words)));
     }
+    // A variable that hands git config, set for one command or for the shell (which keeps it for the session's
+    // later calls, exported or not): the guard never reads the config it gives a push.
+    if assigned.iter().any(|(name, _)| injects_git_config(name)) {
+        return Ok(Some(hit(Rule::GitConfigInjected, &words)));
+    }
     if start == words.len() {
         ctx.defs.borrow_mut().vars.extend(assigned);
         return Ok(None);
@@ -257,6 +262,13 @@ fn declare_builtin(rest: &[String], words: &[String], ctx: &Ctx<'_>) -> Option<H
         .any(|(name, _)| IDENTITY.contains(&name.as_str()))
     {
         return Some(hit(Rule::IdentityForge, words));
+    }
+    // `export GIT_DIR` exports a value set before as much as `export GIT_DIR=x` does.
+    if rest.iter().zip(&pairs).any(|(word, pair)| match pair {
+        Some((name, _)) => injects_git_config(name),
+        None => injects_git_config(word),
+    }) {
+        return Some(hit(Rule::GitConfigInjected, words));
     }
     ctx.defs
         .borrow_mut()
@@ -548,6 +560,9 @@ fn dispatch(words: &[String], cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
         || (ctx.who.is_session() && launches_unseen(&name, rest, cmd, ctx)?)
     {
         return Ok(Some(hit(Rule::IdentityForge, words)));
+    }
+    if sets_git_config(&name, rest) {
+        return Ok(Some(hit(Rule::GitConfigInjected, words)));
     }
     if name == "xargs" {
         return xargs(rest, cmd, ctx);

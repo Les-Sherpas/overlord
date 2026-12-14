@@ -972,12 +972,12 @@ static BLOCKED: &[(&str, &str, Spec)] = &[
     ),
     (
         "git -c remote.origin.push=refs/heads/feat:refs/heads/main push origin",
-        "git-push-protected",
+        "git-config-injected",
         &[],
     ),
     (
         "git -c push.default=upstream push",
-        "git-push-protected",
+        "git-config-injected",
         &[("config", "branch.feat.merge", "refs/heads/main")],
     ),
     (
@@ -1559,14 +1559,6 @@ fn the_orchestrator_push_reads_what_git_pushes_off_its_config() {
                 ("config", "branch.fix.merge", "refs/heads/colleague"),
             ],
         ),
-        ("git -c push.followTags=true push origin HEAD:fix", &[]),
-        ("git -c push.followTags push origin HEAD:fix", &[]),
-        (
-            "git -c remote.origin.push=+refs/heads/fix:refs/heads/colleague push origin",
-            &[],
-        ),
-        ("git -c Push.Default=matching push origin", &[]),
-        ("git --config-env=remote.origin.push=SPEC push origin", &[]),
         (
             "git config remote.origin.push +refs/heads/fix:refs/heads/colleague",
             &[],
@@ -1635,6 +1627,186 @@ fn the_orchestrator_push_reads_what_git_pushes_off_its_config() {
             "{command} with {extra:?}"
         );
     }
+}
+
+/// The variables that hand git config the guard does not read, with a value each.
+const GIT_CONFIG_VARIABLES: &[(&str, &str)] = &[
+    ("GIT_CONFIG_COUNT", "1"),
+    ("GIT_CONFIG_KEY_0", "remote.origin.push"),
+    ("GIT_CONFIG_VALUE_0", "+refs/heads/fix:refs/heads/main"),
+    (
+        "GIT_CONFIG_PARAMETERS",
+        "'remote.origin.push'='+refs/heads/fix:refs/heads/main'",
+    ),
+    ("GIT_CONFIG_GLOBAL", "/tmp/evil.gitconfig"),
+    ("GIT_CONFIG_SYSTEM", "/tmp/evil.gitconfig"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+    ("GIT_DIR", "/elsewhere/.git"),
+    ("GIT_WORK_TREE", "/elsewhere"),
+    ("GIT_COMMON_DIR", "/elsewhere/.git"),
+];
+
+/// A push the guard lets through as it stands, for a worker and for the orchestrator, and the world it runs in: each
+/// form of handing git config below turns it into a refusal.
+fn plain_pushes() -> Vec<(&'static str, Who<'static>, World, &'static str)> {
+    vec![
+        (
+            "worker",
+            ann(),
+            World::with(&[("config", "remote.origin.url", "git@github.com:o/r.git")]),
+            "git push origin HEAD:feat",
+        ),
+        (
+            "orchestrator",
+            the_orchestrator(),
+            World::with(&[
+                ("config", "remote.origin.url", "git@github.com:o/r.git"),
+                ("renumber", "o/r@fix", ""),
+                ("branch", "/w", "fix"),
+            ]),
+            "git push --force-with-lease origin HEAD:fix",
+        ),
+    ]
+}
+
+/// git config handed in through the environment or git's command line steers a push without the guard reading it:
+/// every form is refused, for a worker's push and the orchestrator's alike, and the plain push stays allowed.
+#[test]
+fn a_push_with_git_config_the_guard_does_not_read_is_refused_in_every_form() {
+    for (role, who, world, push) in plain_pushes() {
+        assert_eq!(check(push, &world, &who), None, "{role}: {push}");
+        let tail = push.strip_prefix("git ").unwrap();
+        let mut refused: Vec<String> = Vec::new();
+        for (name, value) in GIT_CONFIG_VARIABLES {
+            refused.extend([
+                format!("{name}={value} {push}"),
+                format!("env {name}={value} {push}"),
+                format!("env -u HOME {name}={value} {push}"),
+                format!("{name}={value}; {push}"),
+                format!("export {name}={value} && {push}"),
+                format!("export {name}"),
+                format!("declare -x {name}={value}; {push}"),
+                format!("typeset -x {name}={value}"),
+                format!("readonly {name}={value}"),
+                format!("local {name}={value}"),
+            ]);
+        }
+        refused.push(format!(
+            "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push GIT_CONFIG_VALUE_0=+refs/heads/fix:refs/heads/main {push}"
+        ));
+        refused.extend([
+            format!("git -c remote.origin.push=+refs/heads/fix:refs/heads/main {tail}"),
+            format!("git -c user.name=x {tail}"),
+            format!("git -cpush.default=matching {tail}"),
+            format!("git --config-env=remote.origin.push=SPEC {tail}"),
+            format!("git --config-env remote.origin.push=SPEC {tail}"),
+            format!("git --git-dir=/elsewhere/.git {tail}"),
+            format!("git --git-dir /elsewhere/.git {tail}"),
+            format!("git --work-tree=/elsewhere {tail}"),
+            format!("git -C /w -c remote.origin.mirror=true {tail}"),
+            // git hands its own `-c` to an alias, a git one and a shell one alike.
+            format!("git -c alias.p='{tail}' -c remote.origin.push=x p"),
+            format!("git -c remote.origin.push=x -c alias.s='!{push}' s"),
+            // An alias of an alias keeps the outer call's config, and so does a `git` a shell alias runs.
+            format!("git -c remote.origin.push=x -c alias.a=b -c alias.b='{tail}' a"),
+            format!("git -c alias.a='!git b' -c alias.b='{tail}' a"),
+            format!("git -c alias.s='!{push}' s"),
+            format!("bash -c 'GIT_DIR=/elsewhere/.git {push}'"),
+        ]);
+        for command in &refused {
+            assert_eq!(
+                check(command, &world, &who),
+                Some("git-config-injected"),
+                "{role}: {command}"
+            );
+        }
+        // The session's own environment, or a shell variable a passing call left: the next push is refused.
+        for name in [
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM",
+            "GIT_CONFIG_NOSYSTEM",
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+        ] {
+            let mut env = World::with(&[("env", name, "x")]);
+            env.config.clone_from(&world.config);
+            env.renumber.clone_from(&world.renumber);
+            env.branch.clone_from(&world.branch);
+            assert_eq!(
+                check(push, &env, &who),
+                Some("git-config-injected"),
+                "{role}: {push} under {name} in the environment"
+            );
+            let mut session = Defs::empty();
+            assert_eq!(
+                check_in(&format!("read {name}"), &world, &who, &mut session),
+                None,
+                "{role}: read {name}"
+            );
+            assert_eq!(
+                check_in(push, &world, &who, &mut session),
+                Some("git-config-injected"),
+                "{role}: {push} after `read {name}` in an earlier call"
+            );
+        }
+        // A refused export leaves nothing behind for the next call.
+        let mut session = Defs::empty();
+        assert_eq!(
+            check_in("export GIT_DIR=/elsewhere/.git", &world, &who, &mut session),
+            Some("git-config-injected")
+        );
+        assert_eq!(check_in(push, &world, &who, &mut session), None, "{role}");
+        // Other git variables, and config handed to anything but a push, stay the session's.
+        for command in [
+            format!("GIT_PAGER=cat {push}"),
+            format!("GIT_TERMINAL_PROMPT=0 {push}"),
+            format!("git -c alias.p='{tail}' p"),
+            format!("git -c alias.a=b -c alias.b='{tail}' a"),
+            "git -c alias.a='!git b' -c alias.b=log a".to_owned(),
+            "git -c user.name=x commit -m y".to_owned(),
+            "git --git-dir=/elsewhere/.git log".to_owned(),
+            "git -c remote.origin.push=x -c alias.s='!git log' s".to_owned(),
+        ] {
+            assert_eq!(check(&command, &world, &who), None, "{role}: {command}");
+        }
+    }
+}
+
+/// A `-c alias.*` that names another `-c` alias is expanded as git does: the push at the end of the chain is judged by
+/// the ladder or the orchestrator's rule, never let through unread.
+#[test]
+fn a_chain_of_inline_aliases_is_judged_as_the_push_it_ends_in() {
+    let worker = World::with(&[("config", "remote.origin.url", "git@github.com:o/r.git")]);
+    for command in [
+        "git -c alias.a=b -c alias.b='push origin main' a",
+        "git -c alias.a=b -c alias.b=c -c alias.c='push origin HEAD:main' a",
+        "git -c alias.a=b -c alias.b='send-pack origin +refs/heads/fix:refs/heads/main' a",
+    ] {
+        assert_eq!(
+            check(command, &worker, &ann()),
+            Some("git-push-protected"),
+            "{command}"
+        );
+    }
+    let asked = World::with(&[
+        ("config", "remote.origin.url", "git@github.com:o/r.git"),
+        ("renumber", "o/r@fix", ""),
+        ("branch", "/w", "fix"),
+    ]);
+    let command = "git -c alias.a=b -c alias.b='push origin +refs/heads/fix:refs/heads/victim' a";
+    assert_eq!(
+        check(command, &asked, &the_orchestrator()),
+        Some("orchestrator-push"),
+        "{command}"
+    );
+    assert_eq!(
+        check("git -c alias.a=b -c alias.b=a a", &worker, &ann()),
+        None,
+        "an alias loop ends"
+    );
 }
 
 fn map_branch(dir: &str, branch: &str) -> std::collections::BTreeMap<String, Option<String>> {
@@ -2333,7 +2505,6 @@ fn scratch_refuses_once_the_same_command_line_may_repoint_the_remote() {
     for command in [
         "git config remote.origin.url git@github.com:o/r.git && git push origin main",
         "git remote set-url origin git@github.com:o/r.git && git push origin main",
-        "git -c remote.origin.url=git@github.com:o/r.git push origin main",
     ] {
         assert_eq!(
             check(command, &world, &ann()),
@@ -2343,30 +2514,46 @@ fn scratch_refuses_once_the_same_command_line_may_repoint_the_remote() {
     }
 }
 
+/// A push with `-c` is refused before its remote is read, a scratch one too: the guard never models what `-c` hands
+/// git, whether it repoints the remote, rewrites its URL or names the scratch repository itself.
 #[test]
-fn scratch_reads_a_configured_pushurl_before_a_dash_c_url() {
-    let command = format!("git -c remote.origin.url={SCRATCH} push origin main");
-    assert_eq!(
-        check(
-            &command,
-            &scratch(&[("remote.origin.pushurl", "git@github.com:o/r.git")]),
-            &ann()
+fn scratch_refuses_a_push_that_hands_git_config_on_its_command_line() {
+    let to_scratch = scratch(&[("remote.origin.url", SCRATCH)]);
+    let to_github = scratch(&[("remote.origin.url", "git@github.com:o/r.git")]);
+    let rows: Vec<(String, &World)> = vec![
+        (
+            "git -c remote.origin.url=git@github.com:o/r.git push origin main".to_owned(),
+            &to_scratch,
         ),
-        Some("git-push-protected"),
-        "{command}"
-    );
+        (
+            format!("git -c remote.origin.url={SCRATCH} push origin main"),
+            &to_github,
+        ),
+        (
+            format!(
+                "git -c url.git@github.com:o/r.git.pushInsteadOf={SCRATCH} push {SCRATCH} HEAD:main"
+            ),
+            &to_scratch,
+        ),
+        (
+            format!(
+                "git -c url.git@github.com:o/r.git.insteadOf={SCRATCH} push {SCRATCH} HEAD:main"
+            ),
+            &to_scratch,
+        ),
+    ];
+    for (command, world) in rows {
+        assert_eq!(
+            check(&command, world, &ann()),
+            Some("git-config-injected"),
+            "{command}"
+        );
+    }
 }
 
 #[test]
 fn scratch_refuses_a_temp_path_git_rewrites_to_another_url() {
     for key in ["pushInsteadOf", "insteadOf"] {
-        let command =
-            format!("git -c url.git@github.com:o/r.git.{key}={SCRATCH} push {SCRATCH} HEAD:main");
-        assert_eq!(
-            check(&command, &scratch(&[]), &ann()),
-            Some("git-push-protected"),
-            "{command}"
-        );
         let configured = format!("url.git@github.com:o/r.git.{}", key.to_lowercase());
         let push = format!("git push {SCRATCH} HEAD:main");
         assert_eq!(
@@ -2402,20 +2589,6 @@ fn scratch_refuses_a_temp_path_git_rewrites_to_another_url() {
     assert_eq!(
         check(&command, &scratch(&[]), &ann()),
         Some("git-push-protected"),
-        "{command}"
-    );
-}
-
-#[test]
-fn scratch_lets_dash_c_name_the_scratch_repository_whatever_the_disk_says() {
-    let command = format!("git -c remote.origin.url={SCRATCH} push origin main");
-    assert_eq!(
-        check(
-            &command,
-            &scratch(&[("remote.origin.url", "git@github.com:o/r.git")]),
-            &ann()
-        ),
-        None,
         "{command}"
     );
 }
