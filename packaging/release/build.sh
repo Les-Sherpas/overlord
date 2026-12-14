@@ -13,7 +13,7 @@
 # The bun that builds it is the one packaging/pins.lock pins, sha256-checked. The install links the tree's own
 # `.bun` to that bun under its root (crates/overlord/src/upgrade/runtime.rs).
 #
-#   --tag vX.Y.Z      a release build (.woodpecker/macos-release.yaml): Cargo.toml's version must be X.Y.Z
+#   --tag vX.Y.Z      a release build (release.yml's macos job): Cargo.toml's version must be X.Y.Z
 #   --version X.Y.Z   a dev build under another version, `tag` null (`just scratch`); default: Cargo.toml's version
 #
 # CARGO_TARGET_DIR defaults to this checkout's target/; a relative one is relative to this checkout, as in

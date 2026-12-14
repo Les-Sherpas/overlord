@@ -5,7 +5,7 @@
 //! `store::task_link_checks`).
 //!
 //! The checks are GitHub's `statusCheckRollup` of the pull request's head (`gh::PrView::ci`): check runs and commit
-//! statuses alike, Woodpecker's `ci/woodpecker/pr/<workflow>` among them. A head with no check at all is neither red nor
+//! statuses alike, GitHub Actions' `pr / <job>` among them. A head with no check at all is neither red nor
 //! pending: a repository without CI is not blocked. Every check is stored; `merge.ignored-checks` applies as they are
 //! read (`gating_checks`).
 
@@ -318,11 +318,11 @@ mod tests {
     #[test]
     fn ignored_checks_are_neither_red_nor_running_and_no_check_at_all_is_green() {
         let items = rollup(&json!([
-            {"context": "ci/woodpecker/pr/macOS-rust", "state": "FAILURE"},
-            {"context": "ci/woodpecker/push/macos-release", "state": "PENDING"},
-            {"context": "ci/woodpecker/pr/linux-rust", "state": "SUCCESS"},
+            {"context": "pr / macos", "state": "FAILURE"},
+            {"context": "release / macos", "state": "PENDING"},
+            {"context": "pr / rust", "state": "SUCCESS"},
         ]));
-        let default = vec!["ci/woodpecker/*/macos-*".to_owned()];
+        let default = vec!["*/ macos".to_owned()];
         let ci = ci_gating(&items, &default);
         assert!(!ci.is_red() && !ci.is_running(), "{ci:?}");
         assert!(

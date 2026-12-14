@@ -1,6 +1,6 @@
 """The app zip, runtime tarball and Casks/overlord.rb on the Les Sherpas tap.
 
-Mirrors .woodpecker/scripts/linux-homebrew-tap.sh, the automated tap publisher: the zip and the runtime tarball on this
+Mirrors scripts/ci/linux-homebrew-tap.sh, the automated tap publisher: the zip and the runtime tarball on this
 repository's release are read, never rebuilt; both of their SHA256SUMS lines are checked; the tap's overlord-vX.Y.Z
 release takes the zip, the tarball and SHA256SUMS before the cask points at it. `brew install --cask overlord` reads the
 zip, and an Overlord on the "Les-Sherpas Homebrew Tap" update channel (`upgrade.channel`) reads the cask's version and

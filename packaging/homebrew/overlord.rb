@@ -1,4 +1,4 @@
-# The template of Les-Sherpas/homebrew-tap's Casks/overlord.rb. On every release, .woodpecker/linux-homebrew-tap.yaml
+# The template of Les-Sherpas/homebrew-tap's Casks/overlord.rb. On every release, release.yml's tap job
 # copies it to the tap and packaging/homebrew/update-cask.sh fills in its version and sha256 lines. Edit the cask
 # here, never in the tap: the next release overwrites the tap's copy.
 require_relative "../lib/github_release_asset"
