@@ -6,9 +6,10 @@
 //! A call that runs out is `expired`; the session's `merge update --ready` requeues the slot on its current head, keeping
 //! its place in the queue. The settle pass ([`super::pass`]) follows GitHub: merged, closed, and a head that moved while
 //! the slot waited (which sends it back to its review). [`plan`] is the order the orchestrator calls slots in: called
-//! ones first, then ready (small before large), then preparing and ordered, a ready slot whose areas meet an earlier
-//! ready or called one's deferred behind it (a slot with no pull request never defers one), `merge.auto-merge` being `no`
-//! and a dependency that is not merged keeping a slot out of the order.
+//! ones first, then ready (small before large), then preparing and ordered, a ready slot that shares a change with an
+//! earlier ready or called one deferred behind it (see [`shared_change`]: the files both heads change once read, else the
+//! declared areas; a slot with no pull request never defers one), `merge.auto-merge` being `no` and a dependency that is
+//! not merged keeping a slot out of the order.
 //!
 //! The review gate lives here too: the pool reviews the slot's attached head, and a call needs that head's `approved`
 //! from the slot's reviewer or the main session. `merge_event` is the slots' log,
@@ -26,7 +27,7 @@ use rusqlite::{OptionalExtension as _, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::facts::{AsyncReview, head_facts, same_patch_heads};
+use super::facts::{AsyncReview, HeadFacts, head_facts, same_patch_heads};
 use super::policy::{AutoMerge, ReviewGate, auto_merge, deploys};
 use crate::config::stored::{TICKET_TTL_MINUTES, TICKET_TTL_SETTING};
 use crate::notice::{Notice, Notify, OVERLORD, tell, tell_main};
@@ -1695,46 +1696,78 @@ fn base_disjoint(db: &Db, key: &str, s: &Slot, depends: bool) -> Result<(), Erro
     if depends {
         return Err(wait("its pull request names one it depends on".to_owned()));
     }
-    let Some(mine) =
-        s.pr.map(|pr| head_facts(db, key, &s.repo, pr, &s.head_sha))
-            .transpose()?
-            .flatten()
-    else {
+    let Some(mine) = slot_head_facts(db, key, s)? else {
         return Err(wait(format!(
             "the files {} changes are not read yet (overlord reads them on its next slots pass)",
             short(&s.head_sha)
         )));
     };
-    // What the session said it touches counts too: it was known before the pull request existed.
-    let shared_area = others.iter().find(|o| areas_meet(&s.areas, &o.areas));
-    if let Some(other) = shared_area {
-        let area = s
-            .areas
-            .iter()
-            .find(|a| other.areas.iter().any(|b| area_meets(a, b)))
-            .map_or_else(String::new, std::clone::Clone::clone);
-        return Err(wait(format!("both say they touch {area}")));
-    }
     for other in &others {
-        let Some((pr, head)) = other.pr.map(|pr| (pr, other.head_sha.as_str())) else {
-            continue;
-        };
-        let Some(theirs) = head_facts(db, key, &other.repo, pr, head)? else {
+        let theirs = slot_head_facts(db, key, other)?;
+        if other.pr.is_some() && theirs.is_none() {
             return Err(wait(format!(
                 "the files {} changes are not read yet",
                 other.label()
             )));
-        };
-        if let Some(shared) = mine.files.iter().find(|f| theirs.files.contains(f)) {
+        }
+        if let Some(shared) = shared_change(s, Some(&mine), other, theirs.as_ref()) {
             return Err(Error::refused(format!(
-                "slot {} cannot be called beside {}: both change {shared}; call it once that slot merged or was \
-                 revoked",
+                "slot {} cannot be called beside {}: {}; call it once that slot merged or was revoked",
                 s.label(),
-                other.label()
+                other.label(),
+                shared.reason()
             )));
         }
     }
     Ok(())
+}
+
+/// What the slot's attached head changes, once overlord read it; `None` for a slot with no pull request or a head not
+/// read yet.
+fn slot_head_facts(db: &Db, key: &str, s: &Slot) -> Result<Option<HeadFacts>, Error> {
+    match s.pr {
+        Some(pr) => head_facts(db, key, &s.repo, pr, &s.head_sha),
+        None => Ok(None),
+    }
+}
+
+/// What two slots of one base both touch, which keeps them from running side by side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SharedChange {
+    /// A file both heads change, read off their diffs.
+    File(String),
+    /// A path prefix both sessions declared in `areas`, for a slot whose head's files are not known.
+    Area(String),
+}
+
+impl SharedChange {
+    /// The plan line's and the refusal's words: `both change src/a.rs`.
+    fn reason(&self) -> String {
+        match self {
+            SharedChange::File(file) => format!("both change {file}"),
+            SharedChange::Area(area) => format!("both say they touch {area}"),
+        }
+    }
+}
+
+/// Whether two slots overlap. Both heads' files read: the files alone decide, whatever areas were declared (a slot
+/// declaring `crates` holds back nothing its diff does not touch). Either one unread or without a pull request: the
+/// areas the sessions declared decide, as they were known before the diff.
+fn shared_change(
+    mine: &Slot,
+    my_facts: Option<&HeadFacts>,
+    theirs: &Slot,
+    their_facts: Option<&HeadFacts>,
+) -> Option<SharedChange> {
+    match (my_facts, their_facts) {
+        (Some(a), Some(b)) => a
+            .files
+            .iter()
+            .find(|f| b.files.contains(f))
+            .map(|f| SharedChange::File(f.clone())),
+        _ => areas_meet(&mine.areas, &theirs.areas)
+            .then(|| SharedChange::Area(shared_area(&mine.areas, &theirs.areas))),
+    }
 }
 
 /// Whether two path prefixes name the same tree: one is a prefix of the other, at a `/` or whole.
@@ -2039,9 +2072,10 @@ pub struct Plan {
 }
 
 /// The workspace's plan: every live slot (`ordered` … `expired`), per repository and base, in the order the orchestrator should call
-/// them. Called slots come first by call time; then ready, small before large, then oldest; a slot whose areas meet an
-/// already placed slot's of its base is deferred behind it (and noted as such); preparing and ordered slots follow the
-/// same rule, so the board shows where work in flight will land. Overlap only orders slots that hold a pull request: a
+/// them. Called slots come first by call time; then ready, small before large, then oldest; a ready slot that shares a
+/// change ([`shared_change`]: a file both heads change once both were read, else a declared area) with an already placed
+/// ready or called slot of its base is deferred behind it (and noted as such); preparing and ordered slots follow, so
+/// the board shows where work in flight will land. Overlap only orders slots that hold a pull request: a
 /// slot with none (`ordered`) never holds a ready one back, whatever areas it declared. Out of the order, each with its
 /// reason: `merge.auto-merge` being `no`, a dependency its session named that is not merged or cancelled (a cycle is said so, and
 /// `merge waive` is the way out), and a slot riding a merge train.
@@ -2124,15 +2158,17 @@ pub fn plan(db: &Db, key: &str, now: f64) -> Result<Plan, Error> {
             .filter(|o| o.pr.is_none())
             .map(|o| (o.label(), o.areas.clone()))
             .collect();
-        let mut ahead: Vec<Slot> = Vec::new();
+        let mut ahead: Vec<(Slot, Option<HeadFacts>)> = Vec::new();
         for s in queue {
-            // A ready slot waits behind the first ready or called slot ahead of it whose areas meet its own;
-            // disjoint from every one, it is callable beside a call in flight, as `call` checks the files the two
-            // heads change.
+            let facts = slot_head_facts(db, key, &s)?;
+            // A ready slot waits behind the first ready or called slot ahead of it it shares a change with; sharing
+            // none, it is callable beside a call in flight, as `call` checks the same.
             let blocker = ahead
                 .iter()
-                .filter(|p| matches!(p.state, SlotState::Ready | SlotState::Called))
-                .find(|p| areas_meet(&p.areas, &s.areas));
+                .filter(|(p, _)| matches!(p.state, SlotState::Ready | SlotState::Called))
+                .find_map(|(p, p_facts)| {
+                    shared_change(p, p_facts.as_ref(), &s, facts.as_ref()).map(|shared| (p, shared))
+                });
             let waiting = match (s.state, blocker) {
                 (SlotState::Ordered, _) => String::from("no pull request attached yet"),
                 (SlotState::Preparing, _) => {
@@ -2167,11 +2203,9 @@ pub fn plan(db: &Db, key: &str, now: f64) -> Result<Plan, Error> {
                     String::from("its call ran out: its session marks it ready again to requeue it")
                 }
                 (SlotState::Called, _) => String::from("called"),
-                (SlotState::Ready, Some(earlier)) => format!(
-                    "after slot {}: both say they touch {}",
-                    earlier.label(),
-                    shared_area(&earlier.areas, &s.areas)
-                ),
+                (SlotState::Ready, Some((earlier, shared))) => {
+                    format!("after slot {}: {}", earlier.label(), shared.reason())
+                }
                 (SlotState::Ready, None) => {
                     callable.push(s.slot_no);
                     let line = match unattached
@@ -2201,7 +2235,7 @@ pub fn plan(db: &Db, key: &str, now: f64) -> Result<Plan, Error> {
                 waiting,
                 ..base_place(&s)
             };
-            ahead.push(s);
+            ahead.push((s, facts));
             places.push(place);
         }
     }

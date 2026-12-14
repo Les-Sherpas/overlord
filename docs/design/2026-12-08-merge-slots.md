@@ -94,8 +94,12 @@ The old path is gone: `merge request`, `merge withdraw`, `merge grant`, and `mer
 `merge plan` (and the order `merge call` expects) computes, over the workspace's live slots:
 
 1. **Called first**, by call time: a call in flight is not reordered.
-2. **Ready**, small before large, then oldest order first. A slot whose `areas` meet an already placed ready or
-   called slot's is deferred behind it, so two pull requests that would conflict never run side by side.
+2. **Ready**, small before large, then oldest order first. A slot that shares a change with an already placed ready
+   or called slot is deferred behind it, so two pull requests that would conflict never run side by side. Once both
+   heads' changed files are read (`merge_head_facts`), the files alone decide: a slot declaring `crates` holds back
+   only slots whose diffs touch a file its own diff touches. A slot with no pull request or an unread head falls back
+   to its declared `areas` (prefixes meeting at a `/`). `merge call` applies the same rule to the called slots of the
+   base, and refuses a slot whose own files, or a called slot's, are not read yet.
 3. **Preparing**, then **ordered**: they only ever fill a position after every ready slot of their lane, so the
    board shows where the work in flight will land. They never defer a ready slot: overlap orders only slots whose
    pull requests are ready or called, and a slot with no pull request attached holds nothing back, however large or

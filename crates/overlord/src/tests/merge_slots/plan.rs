@@ -401,6 +401,24 @@ fn a_ready_slot_whose_areas_meet_a_called_one_waits_behind_it() {
     assert_eq!(waiting(&plan, other), "ready to call");
 }
 
+/// What `pr`'s head changes, as overlordd would have read it off GitHub.
+fn reads(db: &Db, pr: i64, files: &[&str]) {
+    crate::merge::facts::save_head_facts(
+        db,
+        KEY,
+        REPO,
+        pr,
+        &head(u32::try_from(pr).unwrap()),
+        &crate::merge::facts::HeadFacts {
+            patch_id: format!("patch-{pr}"),
+            files: files.iter().map(|f| (*f).to_owned()).collect(),
+            changed_lines: 3,
+        },
+        T0,
+    )
+    .unwrap();
+}
+
 #[test]
 fn a_slot_without_a_pull_request_never_holds_back_a_ready_one_whose_areas_meet_its_own() {
     let s = Suite::new();
