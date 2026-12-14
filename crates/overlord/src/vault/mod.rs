@@ -23,6 +23,42 @@ use overlord_node_proto::vault::{GrantInfo, ResolvedRef, VaultAnswer, VaultResul
 use serde::Serialize;
 use tokio::sync::oneshot;
 
+/// A ref's value as a node sends it: its text when the bytes are UTF-8, else their base64 beside a lossy text only an
+/// older central reads.
+pub fn resolved_of(reference: String, bytes: Vec<u8>) -> ResolvedRef {
+    match String::from_utf8(bytes) {
+        Ok(value) => ResolvedRef {
+            reference,
+            value,
+            value_base64: None,
+        },
+        Err(not_text) => {
+            let bytes = not_text.into_bytes();
+            ResolvedRef {
+                reference,
+                value: String::from_utf8_lossy(&bytes).into_owned(),
+                value_base64: Some(STANDARD.encode(&bytes)),
+            }
+        }
+    }
+}
+
+/// The ref and the exact bytes a node resolved for it: `value_base64` decoded when it sent one, else `value`.
+pub fn value_of(resolved: ResolvedRef) -> Result<(String, Vec<u8>), String> {
+    match resolved.value_base64 {
+        Some(encoded) => STANDARD
+            .decode(encoded)
+            .map(|bytes| (resolved.reference.clone(), bytes))
+            .map_err(|e| {
+                format!(
+                    "{}: its value_base64 is not base64: {e}",
+                    resolved.reference
+                )
+            }),
+        None => Ok((resolved.reference, resolved.value.into_bytes())),
+    }
+}
+
 /// A grant a node holds open, as the central knows it: the node's facts, and which node.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CentralGrant {

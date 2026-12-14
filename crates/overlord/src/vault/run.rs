@@ -390,6 +390,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_binary_value_reaches_file_and_stdin_byte_exact_and_env_refuses_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let every_byte: Vec<u8> = (0..=255).collect();
+        let values = BTreeMap::from([("op://V/I/p12".to_owned(), every_byte.clone())]);
+        let out = tmp.path().join("copied");
+        let binary = Run {
+            command: format!(
+                r#"cp "$P12" "{0}.file"; cat > "{0}.stdin"; cat "$P12"; base64 -w0 "$P12""#,
+                out.display()
+            ),
+            env: Vec::new(),
+            files: vec![(
+                "P12".to_owned(),
+                Template::of_value("op://V/I/p12").unwrap(),
+            )],
+            stdin: Some(Template::parse("{{op://V/I/p12}}").unwrap()),
+            cwd: tmp.path().to_path_buf(),
+            timeout: Duration::from_secs(20),
+        };
+        let cleaner = Cleaner::new();
+        let ran = run(&binary, &values, &base(tmp.path()), &cleaner)
+            .await
+            .unwrap();
+        assert_eq!(ran.exit_code, Some(0), "{ran:?}");
+        for copy in ["file", "stdin"] {
+            assert_eq!(
+                std::fs::read(out.with_extension(copy)).unwrap(),
+                every_byte,
+                "{copy}: every byte 0x00-0xff as it was"
+            );
+        }
+        assert_eq!(
+            ran.stdout, "[secret][secret]",
+            "the value printed raw and in base64 is masked"
+        );
+
+        let mut in_env = binary;
+        in_env.env = vec![(
+            "P12".to_owned(),
+            Template::of_value("op://V/I/p12").unwrap(),
+        )];
+        let refused = run(&in_env, &values, &base(tmp.path()), &Cleaner::new())
+            .await
+            .unwrap_err();
+        assert!(
+            refused
+                .message()
+                .contains("env P12: the value of op://V/I/p12 is binary"),
+            "{refused:?}"
+        );
+        let nul = BTreeMap::from([("op://V/I/p12".to_owned(), b"a\0b".to_vec())]);
+        assert!(
+            run(&in_env, &nul, &base(tmp.path()), &Cleaner::new())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn a_timeout_stops_the_group_and_says_so() {
         let tmp = tempfile::tempdir().unwrap();
         let mut slow = a_run("sleep 30", tmp.path());

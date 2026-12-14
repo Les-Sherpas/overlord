@@ -193,6 +193,10 @@ impl std::fmt::Debug for ResolvedRef {
         f.debug_struct("ResolvedRef")
             .field("ref", &self.reference)
             .field("value", &"[secret]")
+            .field(
+                "value_base64",
+                &self.value_base64.as_ref().map(|_| "[secret]"),
+            )
             .finish()
     }
 }

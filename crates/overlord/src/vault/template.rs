@@ -141,16 +141,19 @@ impl Template {
         })
     }
 
-    /// The template with each ref replaced by its value in `values`; a ref with none stays empty (never happens: the
-    /// node resolves each ref named or refuses).
-    pub fn fill(&self, values: &BTreeMap<String, String>) -> String {
-        self.parts
-            .iter()
-            .map(|part| match part {
-                Part::Text(text) => text.as_str(),
-                Part::Ref(r) => values.get(r).map_or("", String::as_str),
-            })
-            .collect()
+    /// The template with each ref replaced by its value's bytes in `values`; a ref with none stays empty (never
+    /// happens: the node resolves each ref named or refuses).
+    pub fn fill(&self, values: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
+        let mut filled = Vec::new();
+        for part in &self.parts {
+            match part {
+                Part::Text(text) => filled.extend_from_slice(text.as_bytes()),
+                Part::Ref(r) => {
+                    filled.extend_from_slice(values.get(r).map_or(&[][..], Vec::as_slice));
+                }
+            }
+        }
+        filled
     }
 }
 
