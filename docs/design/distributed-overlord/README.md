@@ -144,6 +144,11 @@ Rules:
 - `exec` is not a machine change: it runs nothing as root and sets up no password prompt, so a `sudo` asking for a
   password gets no answer. What needs a privilege still goes through an approval (section 9.1). Each `node exec` leaves
   a `web_audit` row `node.exec` on the central (node, argv, cwd, timeout, exit code, duration), never the output.
+- A session's `node exec` goes through the guard a session's own shell commands do (`crates/overlord/src/guard/node_exec.rs`),
+  on the central before the `exec` is sent: its argv as a quoted command line, its stdin as a heredoc, the session's
+  standing and the workspace's `guard.push` ladder from the db. A refused command is never sent; its result is
+  `not_run` with the guard's text. What the central cannot read of the node (its checkout's branch, git aliases, links)
+  refuses a command that depends on it.
 
 ## 5. Where work runs (placement)
 
