@@ -306,9 +306,12 @@ unwrapping:
 | `security` | `find-generic-password` / `find-internet-password` naming `io.spare-cycles.overlord.vault` |
 | `overlord-vault-helper` | any call |
 | any program | expanding `$OP_SESSION_*` / `$BW_SESSION` |
+| any command | setting `OP_SESSION_*` / `BW_SESSION`, whatever the value (a literal, `$(cat file)`): a prefix assignment, `export`, `declare`, `typeset`, `local`, `readonly`, `set`, `env`/`sudo`/`doas VAR=…`, `read`/`mapfile`/`readarray` into it, `printf -v` |
+| eval code | writing `OP_SESSION_*` / `BW_SESSION` into an environment: `os.environ[…] =`, `process.env.X =`, a key of an `env` dict or object, `update`/`setdefault`/`Object.assign`, `putenv`/`setenv` |
 
 The refusal: `Credentials come only from credential_grant, search_credential and with_credentials. <what was caught>
-was refused.` `op --version`, `op account list`, `bw status` pass.
+was refused.`, a set variable shown `NAME=…`, never its value. `op --version`, `op account list`, `bw status`,
+`unset BW_SESSION`, `env -u BW_SESSION …` pass.
 
 `worker.md` and `lead-system.md` gain:
 
