@@ -1,0 +1,1 @@
+Storybook story Features/Chat/Navigator (Navigator.stories.tsx), rendered in a browser: entries from longEntries(150) / sampleEntries() in packages/core/src/chat/navigator/sample.ts (invented 'Question N' / 'Part N' messages, no real data), paged by the story's own timer.

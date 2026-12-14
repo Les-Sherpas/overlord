@@ -222,3 +222,63 @@ describe("the minimap's canvas", () => {
     expect(pen.transforms).toEqual([]);
   });
 });
+
+describe("the minimap filling its column", () => {
+  /** A log `height` tall showing `view` of it, read live as the minimap reads it. */
+  function logOf(height: number, view: number) {
+    return {
+      clientHeight: view,
+      scrollBy: vi.fn(),
+      scrollHeight: height,
+      scrollTop: 0,
+    } as unknown as HTMLElement;
+  }
+
+  it("reads the page above while the map of the pages held is shorter than the column", () => {
+    const loadEarlier = vi.fn();
+    // A 400 px log that fits its view is a 24 px map (the cursor) in a COLUMN px column.
+    minimap(logOf(VIEW, VIEW), { loadEarlier });
+    expect(COLUMN).toBeGreaterThan(CURSOR_MIN);
+    expect(loadEarlier).toHaveBeenCalledOnce();
+  });
+
+  it("reads nothing once the map fills the column", () => {
+    const loadEarlier = vi.fn();
+    // (HEIGHT - VIEW) / 10 of scroll range plus a VIEW / 10 cursor: exactly COLUMN.
+    minimap(logOf(HEIGHT, VIEW), { loadEarlier });
+    expect(loadEarlier).not.toHaveBeenCalled();
+  });
+
+  it("asks again when a landed page still leaves the map short, and stops once it fills", () => {
+    const held = { clientHeight: VIEW, scrollBy: vi.fn(), scrollHeight: VIEW, scrollTop: 0 };
+    const log = held as unknown as HTMLElement;
+    const first = vi.fn();
+    const { rerender } = minimap(log, { loadEarlier: first });
+    expect(first).toHaveBeenCalledOnce();
+    const at = (loadEarlier: (() => void) | undefined) =>
+      rerender(
+        <Minimap
+          current={1}
+          layout={layout}
+          log={log}
+          loadEarlier={loadEarlier}
+          marks={outline.marks}
+          scrollTop={0}
+          sections={outline.sections}
+          titles={titles}
+          width={80}
+        />,
+      );
+    // While the page is read there is nothing to ask; once it lands the log is read live, before `layout` catches up.
+    at(undefined);
+    held.scrollHeight = VIEW * 2;
+    const second = vi.fn();
+    at(second);
+    expect(second).toHaveBeenCalledOnce();
+    at(undefined);
+    held.scrollHeight = HEIGHT;
+    const third = vi.fn();
+    at(third);
+    expect(third).not.toHaveBeenCalled();
+  });
+});
