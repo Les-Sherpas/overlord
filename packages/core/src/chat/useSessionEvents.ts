@@ -17,6 +17,7 @@ import {
   sentOf,
   settle as settleSent,
 } from "./outbox";
+import type { TranscriptDepths } from "./transcriptDepth";
 
 /** Where the conversation the page holds sits in the session file, and the way to the part above it. */
 type Page = {
@@ -192,13 +193,16 @@ type SessionEvents = {
  * `after=<next>`, every frame folded through `fold`. A dropped connection resumes from the last event id (the transport
  * sends `Last-Event-ID`); a `reset`, or a stream that closed for good, reads what the session wrote after the last entry
  * the page holds and joins anew, so nothing drawn goes. Only a session file rewritten under that cursor, or a `reload`
- * after a rewind, reads the latest page again in place of what was held. `loadEarlier` reads the page above.
+ * after a rewind, reads the latest page again in place of what was held. `loadEarlier` reads the page above and keeps
+ * how far back it reached in `depths`; every read of the latest page (a mount, another session and back, a reload)
+ * reads pages above again until it holds that depth, unless the file was rewritten under what the page held.
  * `running` is the session's process as its status reads (undefined until read): while it is known not to run, a failed
  * read or a lost stream waits for it to run again instead of retrying every few seconds.
  */
 export function useSessionEvents(
   session: string,
   project: string,
+  depths: TranscriptDepths,
   running?: boolean,
 ): SessionEvents {
   const [{ chat: state, outbox, page }, dispatch] = useReducer(reduce, undefined, start);
@@ -254,7 +258,8 @@ export function useSessionEvents(
     let held: string | null = null;
     /** Reads that replaced what the page held: a page above read before the latest one no longer fits it. */
     let replaced = 0;
-    let earlier = false;
+    /** The `replaced` count of the page above being read; null when none is. */
+    let reading: number | null = null;
     /** Why a page above found the file rewritten under what the page holds: the next read says so. */
     let rewritten: string | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -320,10 +325,17 @@ export function useSessionEvents(
       setUnrecorded(false);
       setLoaded(true);
       const append = after !== null && transcript.reset === null;
+      const dropped = transcript.reset ?? rewritten;
+      dispatch({ append, dropped, read: transcript, type: "join" });
       if (!append) {
         replaced += 1;
+        reading = null;
+        setEarlierBusy(false);
+        setEarlierError(null);
+        if (dropped === null) {
+          restore(transcript);
+        }
       }
-      dispatch({ append, dropped: transcript.reset ?? rewritten, read: transcript, type: "join" });
       rewritten = null;
       held = transcript.next;
       joinedAt = Date.now();
@@ -361,29 +373,32 @@ export function useSessionEvents(
       held = null;
       rejoin(0);
     };
-    earlierNow.current = (cursor: string) => {
-      if (earlier) {
+    /** Reads the page above `cursor`, draws it first and hands it to `then`; one read at a time for the page held. */
+    const readAbove = (cursor: string, then: (read: Transcript) => void): void => {
+      if (reading === replaced) {
         return;
       }
-      earlier = true;
+      reading = replaced;
       const mine = replaced;
       setEarlierBusy(true);
       setEarlierError(null);
-      const done = (): boolean => {
-        earlier = false;
-        if (stopped) {
+      // A read that answers after the latest page was read again belongs to a page no longer held: dropped.
+      const current = (): boolean => {
+        if (stopped || mine !== replaced) {
           return false;
         }
+        reading = null;
         setEarlierBusy(false);
-        return mine === replaced;
+        return true;
       };
       readTranscript(session, project, { before: cursor }).then(
         (read) => {
-          if (!done() || read === null) {
+          if (!current() || read === null) {
             return;
           }
           if (read.reset === null) {
             dispatch({ read, type: "earlier" });
+            then(read);
           } else {
             // The file was rewritten under what the page holds: read its latest page again.
             rewritten = read.reset;
@@ -392,12 +407,21 @@ export function useSessionEvents(
           }
         },
         (thrown: unknown) => {
-          if (done()) {
+          if (current()) {
             setEarlierError(messageOf(thrown));
           }
         },
       );
     };
+    /** Reads pages above `read` until the page holds as far back as the user loaded this conversation. */
+    const restore = (read: Transcript): void => {
+      const depth = depths.depth(project, session);
+      if (depth !== null && read.before !== null && read.above > depth) {
+        readAbove(read.before, restore);
+      }
+    };
+    earlierNow.current = (cursor: string) =>
+      readAbove(cursor, (read) => depths.keep(project, session, read.above));
     void join();
     return () => {
       stopped = true;
@@ -407,7 +431,7 @@ export function useSessionEvents(
       clearTimeout(timer);
       source?.close();
     };
-  }, [session, project]);
+  }, [session, project, depths]);
 
   useEffect(() => {
     runs.current = running;

@@ -29,6 +29,7 @@ import { StateChip } from "./StateChip";
 import { Stopped } from "./Stopped";
 import { TaskLabel, TaskLink } from "./TaskLink";
 import { Transcript } from "./Transcript";
+import { transcriptDepths } from "./transcriptDepths";
 
 /**
  * A chat with any session of the workspace: its history, its live stream, and a composer to prompt, steer or abort it.
@@ -74,7 +75,10 @@ export function SessionChat({
     state,
     stopped,
     words,
-  } = useSessionChat(session, project, { predictions: useReading().suggest === "on" });
+  } = useSessionChat(session, project, {
+    depths: transcriptDepths,
+    predictions: useReading().suggest === "on",
+  });
   // Outside the shell (a story, a test of the chat) there is no dock to cite into it.
   const dock = useDockOrNull();
   const registerCiteChannel = dock?.registerCiteChannel;
