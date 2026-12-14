@@ -238,8 +238,8 @@ impl Cli {
         }
     }
 
-    /// Runs the verb and answers its exit code, stdout and stderr.
-    pub fn run(&mut self) -> CliOut {
+    /// The environment one run reads: the base, every `vars` entry applied over it.
+    fn resolved_env(&self) -> Env {
         let mut env = self.base.clone();
         for (key, value) in &self.vars {
             env = match value {
@@ -247,7 +247,20 @@ impl Cli {
                 None => env.without(key),
             };
         }
-        let server = VerbServer::start(&env);
+        env
+    }
+
+    /// Runs the verb and answers its exit code, stdout and stderr.
+    pub fn run(&mut self) -> CliOut {
+        let server = VerbServer::start(&self.resolved_env());
+        self.run_over(&server)
+    }
+
+    /// [`run`](Self::run) against a server the caller already holds, so a test that drives many verbs starts the world
+    /// once instead of once per command: a run's writes land on the server's own db handle, and the run still sets the
+    /// server's environment, so a long sweep of verbs behaves exactly as one server per command would.
+    pub fn run_over(&mut self, server: &VerbServer) -> CliOut {
+        let env = self.resolved_env();
         let session = self
             .vars
             .get("OVERLORD_SESSION")
