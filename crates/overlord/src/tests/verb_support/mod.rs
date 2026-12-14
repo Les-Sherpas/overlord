@@ -226,7 +226,7 @@ impl Cli {
         let code = registry.run_as(
             &self.args,
             &env,
-            Arc::new(RealExec::new(env.clone())),
+            exec_of(&env),
             invocation,
             &mut out,
             &mut err,
@@ -269,7 +269,7 @@ impl Cli {
                 stdin: Some(self.stdin.clone()),
                 ..crate::cli::Inputs::default()
             };
-            let exec = Arc::new(overlord_core::RealExec::new(client_env.clone()));
+            let exec = exec_of(&client_env);
             let invocation = Invocation {
                 inputs,
                 ..Invocation::default()

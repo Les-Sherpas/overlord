@@ -1,20 +1,30 @@
 //! The hook entry end to end, through the CLI entry: `guard check` (the verdict and its reply shape) and `guard
 //! launches` (the build detector the processing queue reads). The request shapes are the ones the guard's callers send
 //! and the bench sends (`crates/overlord-testkit/src/bench/ts.rs` `GUARD_MIX`). Each run has a cleared environment, a
-//! temp state dir and a `PATH` of `/usr/bin:/bin` (no `overlord` on it).
+//! temp state dir and a `PATH` of `/usr/bin:/bin` (no `overlord` on it). The programs the guard probes are scripted,
+//! never started: the rc snapshot (`bash -ic`) answers an rc that defines nothing, `git` answers as outside any
+//! repository (every request's cwd is `/`, the workspace key `/t/w` no directory), `gh` as not installed. Real
+//! programs would make the verdicts depend on the host: GitHub's runners ship a `gh` in `/usr/bin` whose start-up can
+//! outlast the probe's timeout, and an Ubuntu `bash.bashrc` defines functions of its own.
 
+use std::sync::Arc;
+
+use crate::guard::DEFS_MARKER;
 use crate::tests::verb_support;
+use overlord_core::exec::{Exec, FakeExec, Ran};
 
 use serde_json::{Value, json};
 
 struct World {
+    _programs: verb_support::Programs,
     world: overlord_testkit::World,
 }
 
 impl World {
     fn new() -> World {
         World {
-            world: overlord_testkit::World::new(),
+            _programs: verb_support::programs(&world.state_dir(), exec),
+            world,
         }
     }
 
