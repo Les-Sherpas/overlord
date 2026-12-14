@@ -43,7 +43,9 @@ use self::shell::{ParseLimits, Script, Segment, parse};
 /// `ParseLimit` a command the parser could not read: past its bounds, or not parsing at all; `UnparsedMerge` the session's fallback when this checker fails: a raw-text match of the plainest merge
 /// forms; `OverlordTool` an `overlord` verb the session has as one of its MCP tools; `GhPrMerge` any `gh pr merge`,
 /// `--admin` included, from any session: only overlordd's land merges a pull request. `ProcessQueue` is no refusal:
-/// it is the queue's reading of a command that starts a build (`builds::launches`).
+/// it is the queue's reading of a command that starts a build (`builds::launches`). `GitConfigInjected` is a push with
+/// git config the guard does not read (`-c`, `--config-env`, `--git-dir`, or a variable of
+/// `rules::context::GIT_CONFIG_ENV` in the session's environment), or any command line setting such a variable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
     GhPrMerge,
@@ -66,6 +68,7 @@ pub enum Rule {
     ProcessQueue,
     DocumentalistDelivery,
     OrchestratorPush,
+    GitConfigInjected,
 }
 
 impl Rule {
@@ -92,6 +95,7 @@ impl Rule {
             Rule::ProcessQueue => "process-queue",
             Rule::DocumentalistDelivery => "documentalist-delivery",
             Rule::OrchestratorPush => "orchestrator-push",
+            Rule::GitConfigInjected => "git-config-injected",
         }
     }
 }

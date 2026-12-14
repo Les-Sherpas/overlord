@@ -74,6 +74,29 @@ pub(crate) const IDENTITY: [&str; 4] = [
     "OVERLORD_KEY",
 ];
 
+/// The variables that hand git config the guard never reads: a push run under one may send other refs, or to
+/// another remote, than the repository's config on disk says. Setting one for any command, or exporting it, is
+/// refused; a push is refused while the session's environment holds one. `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>`
+/// count too ([`injects_git_config`]); git reads them only under `GIT_CONFIG_COUNT`, so a push checks that one.
+pub(crate) const GIT_CONFIG_ENV: [&str; 8] = [
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+];
+
+/// Whether the variable `name` hands git config: one of [`GIT_CONFIG_ENV`], or a `GIT_CONFIG_KEY_<n>`/
+/// `GIT_CONFIG_VALUE_<n>`.
+pub(crate) fn injects_git_config(name: &str) -> bool {
+    GIT_CONFIG_ENV.contains(&name)
+        || name.starts_with("GIT_CONFIG_KEY_")
+        || name.starts_with("GIT_CONFIG_VALUE_")
+}
+
 pub(crate) const MAX_DEPTH: usize = 8;
 /// What a command substitution this checker cannot evaluate expands to.
 pub(crate) const OPAQUE: &str = "\u{0}";
@@ -360,6 +383,17 @@ pub(crate) fn is_protected(ref_: &str, ctx: &Ctx<'_>, remote: Option<&str>) -> R
         return Ok(false);
     };
     Ok(ctx.probe.default_branch(&ctx.cwd, remote)?.as_deref() == Some(name.as_ref()))
+}
+
+/// Whether the session's shell holds one of [`GIT_CONFIG_ENV`]: a variable this checker saw it set, or one of its
+/// environment.
+pub(crate) fn holds_git_config(ctx: &Ctx<'_>) -> Result<bool, Stop> {
+    for name in GIT_CONFIG_ENV {
+        if ctx.defs.borrow().vars.contains_key(name) || ctx.probe.env(name)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn current_branch(ctx: &Ctx<'_>) -> Result<Option<String>, Stop> {

@@ -14,7 +14,7 @@ use crate::guard::{RepoForm, Rule, Run};
 
 use super::context::{
     Check, Ctx, HEADS_PREFIX, SHORT_FLAGS, Stop, current_branch, deeper, documentalist, hit,
-    is_protected, isolated, orchestrator, record, shell_line,
+    holds_git_config, is_protected, isolated, orchestrator, record, shell_line,
 };
 use super::expand::split_words;
 
@@ -59,13 +59,13 @@ const GIT_WORK_TREE: ValueOption = ValueOption {
     long: &["--work-tree"],
     short: &[],
 };
-const GIT_GLOBAL_VALUES: &[&str] = &[
-    "--git-dir",
-    "--namespace",
-    "--super-prefix",
-    "--config-env",
-    "--exec-path",
-];
+/// git's global options that hand it config the guard does not read: `--config-env <key>=<var>`, and `--git-dir`,
+/// whose repository's config replaces the checkout's.
+const GIT_CONFIG_OPTIONS: ValueOption = ValueOption {
+    long: &["--config-env", "--git-dir"],
+    short: &[],
+};
+const GIT_GLOBAL_VALUES: &[&str] = &["--namespace", "--super-prefix", "--exec-path"];
 
 /// `INLINE_ALIAS`, `^alias\.([^=]+)=(.*)$` (`s`): a `-c alias.<name>=<value>` setting, as `(name, value)`.
 fn inline_alias(kv: &str) -> Option<(&str, &str)> {
@@ -73,11 +73,6 @@ fn inline_alias(kv: &str) -> Option<(&str, &str)> {
     let eq = rest.find('=').filter(|&eq| eq > 0)?;
     Some((rest.get(..eq)?, rest.get(eq + 1..)?))
 }
-
-/// The `-c` settings of a git command line, by [`config_key`], each key's values in command-line order: git appends
-/// them after every config file's, so a multi-valued key (`remote.<name>.push`) takes them all and any other its last.
-/// `-c <key>` with no `=` is git's boolean true, kept as `true`.
-type Settings = BTreeMap<String, Vec<String>>;
 
 /// A git config key as git matches it: its section and variable name case-folded, the subsection between them kept
 /// (`Remote.Origin.PushURL` is `remote.Origin.pushurl`).
@@ -93,13 +88,10 @@ fn config_key(key: &str) -> String {
     )
 }
 
-/// Every value git reads for `key` at `ctx.cwd`: the config files' (in git's order), then the command line's `-c` ones.
-fn config_values(key: &str, ctx: &Ctx<'_>, inline: &Settings) -> Result<Vec<String>, Stop> {
-    let mut values = ctx.probe.config_all(&ctx.cwd, key)?;
-    if let Some(spelled) = inline.get(&config_key(key)) {
-        values.extend(spelled.iter().cloned());
-    }
-    Ok(values)
+/// Every value git reads for `key` at `ctx.cwd`, the config files' in git's order. A push never reads more: one with
+/// config handed in on its command line or through the environment is refused before ([`Rule::GitConfigInjected`]).
+fn config_values(key: &str, ctx: &Ctx<'_>) -> Result<Vec<String>, Stop> {
+    Ok(ctx.probe.config_all(&ctx.cwd, key)?)
 }
 
 /// Whether git reads a config value as false. Anything else reads as true here, an empty value too: `[push]
@@ -128,12 +120,15 @@ fn steers_push(key: &str) -> bool {
         || in_section("branch.", &["merge", "remote", "pushremote"])
 }
 
-/// git's global options as read: the directory they leave, the `-c` settings and aliases, and where the subcommand
-/// is.
+/// git's global options as read: the directory they leave, the `-c` aliases, the words that hand git config, and where
+/// the subcommand is.
 struct GitGlobals {
     cwd: String,
     inline: BTreeMap<String, String>,
-    settings: Settings,
+    /// Every global option that hands git config the guard does not read, as spelled: a `-c` of any key but an
+    /// `alias.*` one, `--config-env`, `--git-dir`, `--work-tree`. A push run with one is refused; git hands them to an
+    /// alias too.
+    injected: Vec<String>,
     at: usize,
 }
 
@@ -142,7 +137,7 @@ fn git_globals(args: &[String], cwd: &str) -> GitGlobals {
         at: 0,
         cwd: cwd.to_owned(),
         inline: BTreeMap::new(),
-        settings: BTreeMap::new(),
+        injected: Vec::new(),
     };
     while g.at < args.len() {
         let a = args.get(g.at).map_or("", String::as_str);
@@ -152,29 +147,30 @@ fn git_globals(args: &[String], cwd: &str) -> GitGlobals {
         } else {
             None
         };
+        let injecting = option_at(args, g.at, &GIT_CONFIG_OPTIONS);
         if a == "-C" {
             g.at += 1;
             g.cwd = resolve(&g.cwd, args.get(g.at).map_or(".", String::as_str));
         } else if let Some(config) = config {
             let kv = config.value.unwrap_or_default();
-            let (key, value) = match kv.find('=') {
-                Some(eq) => (
-                    kv.get(..eq).unwrap_or_default(),
-                    kv.get(eq + 1..).unwrap_or_default(),
-                ),
-                None => (kv.as_str(), "true"),
-            };
-            if !key.is_empty() {
-                g.settings
-                    .entry(config_key(key))
-                    .or_default()
-                    .push(value.to_owned());
-            }
-            if let Some((name, value)) = inline_alias(&kv) {
-                g.inline.insert(name.to_owned(), value.to_owned());
+            match inline_alias(&kv) {
+                Some((name, value)) => {
+                    g.inline.insert(name.to_owned(), value.to_owned());
+                }
+                None => g
+                    .injected
+                    .extend_from_slice(args.get(g.at..=config.end).unwrap_or_default()),
             }
             g.at = config.end;
+        } else if let Some(injecting) = injecting {
+            g.injected
+                .extend_from_slice(args.get(g.at..=injecting.end).unwrap_or_default());
+            g.at = injecting.end;
         } else if let Some(tree) = tree {
+            // git still finds its repository, and so its config, from the directory it runs in: a push with another
+            // work tree is judged on config the guard does not read.
+            g.injected
+                .extend_from_slice(args.get(g.at..=tree.end).unwrap_or_default());
             g.cwd = resolve(&g.cwd, tree.value.as_deref().unwrap_or("."));
             g.at = tree.end;
         } else if GIT_GLOBAL_VALUES.contains(&a) {
@@ -202,7 +198,7 @@ pub fn git(args: &[String], ctx: &mut Ctx<'_>) -> Check {
         at,
         cwd,
         inline,
-        settings,
+        injected,
     } = git_globals(args, &ctx.cwd);
     let Some(sub) = args.get(at) else {
         return Ok(None);
@@ -230,7 +226,24 @@ pub fn git(args: &[String], ctx: &mut Ctx<'_>) -> Check {
     let key = format!("git:{sub}");
     if let Some(alias) = alias_of(sub, &key, &inline, &cwd, ctx)? {
         let mut inner = deeper(&c, Some(key.as_str()), None);
-        return expand_alias(&alias, rest, &c, &mut inner);
+        if injected.is_empty() {
+            return expand_alias(&alias, rest, &c, &mut inner);
+        }
+        // git hands its command line's config to what an alias runs: a git alias reads it as its own `-c`, a shell
+        // alias through `GIT_CONFIG_PARAMETERS` in its environment, under which a push is refused.
+        if alias.starts_with('!') {
+            let mut child = isolated(&inner, None);
+            child
+                .defs
+                .borrow_mut()
+                .vars
+                .insert("GIT_CONFIG_PARAMETERS".to_owned(), injected.join(" "));
+            return expand_alias(&alias, rest, &c, &mut child);
+        }
+        let mut words = injected;
+        words.extend(split_words(&alias, &c)?);
+        words.extend_from_slice(rest);
+        return git(&words, &mut inner);
     }
     let refused_git = record(
         ctx,
@@ -243,18 +256,19 @@ pub fn git(args: &[String], ctx: &mut Ctx<'_>) -> Check {
     if refused_git.is_some() {
         return Ok(refused_git);
     }
-    subcommand(sub, args, rest, &c, &settings)
+    subcommand(sub, args, rest, &c, !injected.is_empty())
+}
+
+/// `git <args>`, as a refusal shows it.
+fn git_words(args: &[String]) -> Vec<String> {
+    std::iter::once("git".to_owned())
+        .chain(args.iter().cloned())
+        .collect()
 }
 
 /// What `git <sub> <rest>` does to the line's state, and a push's verdict. `args` are git's own words, the global
-/// options included; `settings` the `-c` ones.
-fn subcommand(
-    sub: &str,
-    args: &[String],
-    rest: &[String],
-    c: &Ctx<'_>,
-    settings: &Settings,
-) -> Check {
+/// options included; `injected` whether they hand git config ([`GitGlobals::injected`]).
+fn subcommand(sub: &str, args: &[String], rest: &[String], c: &Ctx<'_>, injected: bool) -> Check {
     match sub {
         "checkout" | "switch" => {
             checkout(rest, c);
@@ -266,18 +280,16 @@ fn subcommand(
         }
         "config" => {
             if orchestrator(c.who) && orchestrator_config_write(rest, c)? {
-                let words: Vec<String> = std::iter::once("git".to_owned())
-                    .chain(args.iter().cloned())
-                    .collect();
-                return Ok(Some(hit(Rule::OrchestratorPush, &words)));
+                return Ok(Some(hit(Rule::OrchestratorPush, &git_words(args))));
             }
             define_alias(rest, c)
         }
         "push" | "send-pack" => {
-            let words: Vec<String> = std::iter::once("git".to_owned())
-                .chain(args.iter().cloned())
-                .collect();
-            push(rest, c, &words, settings)
+            let words = git_words(args);
+            if injected || holds_git_config(c)? {
+                return Ok(Some(hit(Rule::GitConfigInjected, &words)));
+            }
+            push(rest, c, &words)
         }
         _ => Ok(None),
     }
@@ -525,7 +537,7 @@ fn writes_remotes(sub: &str, args: &[String]) -> bool {
 /// Only a target that really is one counts: a link in a temp directory that points into a checkout does not,
 /// neither does a URL git rewrites (`url.<base>.insteadOf`, `pushInsteadOf`), and nothing does once this same
 /// command line may have repointed a remote or added a rewrite.
-fn pushes_to_scratch(remote: Option<&str>, ctx: &Ctx<'_>, inline: &Settings) -> Result<bool, Stop> {
+fn pushes_to_scratch(remote: Option<&str>, ctx: &Ctx<'_>) -> Result<bool, Stop> {
     if ctx.remotes_written {
         return Ok(false);
     }
@@ -537,12 +549,12 @@ fn pushes_to_scratch(remote: Option<&str>, ctx: &Ctx<'_>, inline: &Settings) -> 
     };
     let url = match literal {
         Some(literal) => literal,
-        None => match configured_url(remote, ctx, inline)? {
+        None => match configured_url(remote, ctx)? {
             Some(url) => url,
             None => return Ok(false),
         },
     };
-    if rewritten(&url, ctx, inline)? {
+    if rewritten(&url, ctx)? {
         return Ok(false);
     }
     let Some(target) = remote_path(&url, ctx)? else {
@@ -558,18 +570,10 @@ fn pushes_to_scratch(remote: Option<&str>, ctx: &Ctx<'_>, inline: &Settings) -> 
     Ok(!ctx.probe.known_remote_paths()?.contains(&path))
 }
 
-/// The URL a push to a remote name goes to, as git picks it: any `pushurl` before any `url`, a `-c` setting before
-/// the configured one of the same key (they are one config, the command line's read last).
-fn configured_url(
-    remote: Option<&str>,
-    ctx: &Ctx<'_>,
-    inline: &Settings,
-) -> Result<Option<String>, Stop> {
+/// The URL a push to a remote name goes to, as git picks it: any `pushurl` before any `url`.
+fn configured_url(remote: Option<&str>, ctx: &Ctx<'_>) -> Result<Option<String>, Stop> {
     let key = format!("remote.{}", push_remote_name(remote, ctx)?);
     for name in [format!("{key}.pushurl"), format!("{key}.url")] {
-        if let Some(url) = inline.get(&config_key(&name)).and_then(|urls| urls.last()) {
-            return Ok(Some(url.clone()));
-        }
         if let Some(url) = ctx.probe.config(&ctx.cwd, &name)? {
             return Ok(Some(url));
         }
@@ -577,19 +581,9 @@ fn configured_url(
     Ok(None)
 }
 
-/// Whether git rewrites `url` before pushing: a `-c` or configured `url.<base>.insteadOf`/`pushInsteadOf` whose value
-/// starts it.
-fn rewritten(url: &str, ctx: &Ctx<'_>, inline: &Settings) -> Result<bool, Stop> {
-    let mut inline_rewrites = inline
-        .iter()
-        .filter(|(key, _)| {
-            key.starts_with("url.")
-                && (key.ends_with(".insteadof") || key.ends_with(".pushinsteadof"))
-        })
-        .flat_map(|(_, values)| values);
-    if inline_rewrites.any(|prefix| url.starts_with(prefix.as_str())) {
-        return Ok(true);
-    }
+/// Whether git rewrites `url` before pushing: a configured `url.<base>.insteadOf`/`pushInsteadOf` whose value starts
+/// it.
+fn rewritten(url: &str, ctx: &Ctx<'_>) -> Result<bool, Stop> {
     Ok(ctx
         .probe
         .url_rewrites(&ctx.cwd)?
@@ -695,7 +689,7 @@ fn parse_push_args(args: &[String]) -> Option<PushArgs> {
     })
 }
 
-fn push(args: &[String], ctx: &Ctx<'_>, words: &[String], inline: &Settings) -> Check {
+fn push(args: &[String], ctx: &Ctx<'_>, words: &[String]) -> Check {
     match parse_push_args(args) {
         Some(parsed) => {
             if orchestrator(ctx.who)
@@ -703,7 +697,7 @@ fn push(args: &[String], ctx: &Ctx<'_>, words: &[String], inline: &Settings) -> 
             {
                 return Ok(Some(hit(Rule::OrchestratorPush, words)));
             }
-            judge_push(&parsed, ctx, words, inline)
+            judge_push(&parsed, ctx, words)
         }
         None => Ok(None),
     }
@@ -727,22 +721,21 @@ fn push_refs(
     del: bool,
     remote_name: &str,
     ctx: &Ctx<'_>,
-    inline: &Settings,
 ) -> Result<PushRefs, Stop> {
     if del {
         return Ok(PushRefs::Specs(spelled.to_vec()));
     }
-    let configured = config_values(&format!("remote.{remote_name}.push"), ctx, inline)?;
-    let mode = config_values("push.default", ctx, inline)?.pop();
+    let configured = config_values(&format!("remote.{remote_name}.push"), ctx)?;
+    let mode = config_values("push.default", ctx)?.pop();
     let upstream_mode = matches!(mode.as_deref(), Some("upstream" | "tracking"));
     if !spelled.is_empty() {
         let mut specs = Vec::new();
         for spec in spelled {
-            specs.extend(mapped(spec, &configured, upstream_mode, ctx, inline)?);
+            specs.extend(mapped(spec, &configured, upstream_mode, ctx)?);
         }
         return Ok(PushRefs::Specs(specs));
     }
-    let mirror = config_values(&format!("remote.{remote_name}.mirror"), ctx, inline)?;
+    let mirror = config_values(&format!("remote.{remote_name}.mirror"), ctx)?;
     if mirror.last().is_some_and(|v| !git_false(v)) {
         return Ok(PushRefs::Every);
     }
@@ -763,7 +756,7 @@ fn push_refs(
     };
     let mut specs = vec![branch.clone()];
     if upstream_mode
-        && let Some(upstream) = config_values(&format!("branch.{branch}.merge"), ctx, inline)?.pop()
+        && let Some(upstream) = config_values(&format!("branch.{branch}.merge"), ctx)?.pop()
     {
         specs.push(format!("{branch}:{upstream}"));
     }
@@ -779,7 +772,6 @@ fn mapped(
     configured: &[String],
     upstream_mode: bool,
     ctx: &Ctx<'_>,
-    inline: &Settings,
 ) -> Result<Vec<String>, Stop> {
     let plus = spec.starts_with('+');
     let bare = spec.strip_prefix('+').unwrap_or(spec);
@@ -817,7 +809,7 @@ fn mapped(
     }
     if upstream_mode
         && let Some(branch) = full.strip_prefix("refs/heads/")
-        && let Some(upstream) = config_values(&format!("branch.{branch}.merge"), ctx, inline)?.pop()
+        && let Some(upstream) = config_values(&format!("branch.{branch}.merge"), ctx)?.pop()
     {
         return Ok(vec![format!("{spec}:{upstream}")]);
     }
@@ -829,16 +821,15 @@ fn mapped(
 fn pushes_submodules(
     spelled: Option<&str>,
     ctx: &Ctx<'_>,
-    inline: &Settings,
 ) -> Result<bool, Stop> {
     let pushes = |mode: &str| !(git_false(mode) || mode.eq_ignore_ascii_case("check"));
     if let Some(mode) = spelled {
         return Ok(pushes(mode));
     }
-    if let Some(mode) = config_values("push.recurseSubmodules", ctx, inline)?.pop() {
+    if let Some(mode) = config_values("push.recurseSubmodules", ctx)?.pop() {
         return Ok(pushes(&mode));
     }
-    Ok(config_values("submodule.recurse", ctx, inline)?
+    Ok(config_values("submodule.recurse", ctx)?
         .pop()
         .is_some_and(|v| !git_false(&v)))
 }
@@ -848,8 +839,7 @@ fn pushes_submodules(
 /// it to renumber, of the GitHub repository the remote names; a lease (`--force-with-lease`) may replace the rebased
 /// history, never a plain force (`--force`, `-f`, a `+` refspec, spelled or configured), a deletion, a prune, every
 /// branch at once, a tag or a submodule. What it updates is read as git reads it ([`push_refs`]): a configured
-/// `remote.<name>.push` and `push.default` count, and a `-c` or `--config-env` setting that steers a push is refused
-/// outright: the renumber spells none.
+/// `remote.<name>.push` and `push.default` count.
 fn orchestrator_push(
     args: &[String],
     PushArgs {
@@ -863,11 +853,10 @@ fn orchestrator_push(
     }: &PushArgs,
     ctx: &Ctx<'_>,
     words: &[String],
-    inline: &Settings,
 ) -> Check {
     let refused = || Ok(Some(hit(Rule::OrchestratorPush, words)));
     let remote = repo.as_deref().or(pos.first().map(String::as_str));
-    if pushes_to_scratch(remote, ctx, inline)? {
+    if pushes_to_scratch(remote, ctx)? {
         return Ok(None);
     }
     let plain_force = args.iter().any(|a| {
@@ -883,23 +872,18 @@ fn orchestrator_push(
     if *all || *del || plain_force || tags.every || tags.follow == Some(true) {
         return refused();
     }
-    if inline.keys().any(|key| steers_push(key))
-        || words.iter().any(|w| w.starts_with("--config-env"))
-    {
-        return refused();
-    }
     let remote_name = push_remote_name(remote, ctx)?;
     if tags.follow.is_none()
-        && config_values("push.followTags", ctx, inline)?
+        && config_values("push.followTags", ctx)?
             .last()
             .is_some_and(|v| !git_false(v))
     {
         return refused();
     }
-    if pushes_submodules(recurse_submodules.as_deref(), ctx, inline)? {
+    if pushes_submodules(recurse_submodules.as_deref(), ctx)? {
         return refused();
     }
-    let mirror = config_values(&format!("remote.{remote_name}.mirror"), ctx, inline)?;
+    let mirror = config_values(&format!("remote.{remote_name}.mirror"), ctx)?;
     if mirror.last().is_some_and(|v| !git_false(v)) {
         return refused();
     }
@@ -908,7 +892,7 @@ fn orchestrator_push(
     } else {
         pos.clone()
     };
-    let PushRefs::Specs(specs) = push_refs(&spelled, false, &remote_name, ctx, inline)? else {
+    let PushRefs::Specs(specs) = push_refs(&spelled, false, &remote_name, ctx)? else {
         return refused();
     };
     if specs.is_empty() {
@@ -924,7 +908,7 @@ fn orchestrator_push(
         };
         branches.push(dst);
     }
-    let Some(slug) = github_repo_of(remote, ctx, inline)? else {
+    let Some(slug) = github_repo_of(remote, ctx)? else {
         return refused();
     };
     for branch in &branches {
@@ -951,10 +935,9 @@ fn judge_push(
     }: &PushArgs,
     ctx: &Ctx<'_>,
     words: &[String],
-    inline: &Settings,
 ) -> Check {
     let remote = repo.as_deref().or(pos.first().map(String::as_str));
-    if pushes_to_scratch(remote, ctx, inline)? {
+    if pushes_to_scratch(remote, ctx)? {
         return Ok(None);
     }
     if *all {
@@ -966,7 +949,7 @@ fn judge_push(
         pos.clone()
     };
     let remote_name = push_remote_name(remote, ctx)?;
-    let PushRefs::Specs(specs) = push_refs(&spelled, *del, &remote_name, ctx, inline)? else {
+    let PushRefs::Specs(specs) = push_refs(&spelled, *del, &remote_name, ctx)? else {
         return Ok(Some(hit(Rule::GitPushAll, words)));
     };
     // The protected branches this push updates, each with whether its refspec is no plain push: forced (`+`) or a
@@ -991,7 +974,7 @@ fn judge_push(
             }
         }
     }
-    settle_push(&aims, (*del, *force), (remote, ctx, inline), words)
+    settle_push(&aims, (*del, *force), (remote, ctx), words)
 }
 
 /// A destination as the ladder names a branch: its short name.
@@ -1005,7 +988,7 @@ fn branch_name(dst: &str) -> String {
 fn settle_push(
     aims: &[(String, bool)],
     (del, force): (bool, bool),
-    (remote, ctx, inline): (Option<&str>, &Ctx<'_>, &Settings),
+    (remote, ctx): (Option<&str>, &Ctx<'_>),
     words: &[String],
 ) -> Check {
     if aims.is_empty() {
@@ -1015,7 +998,7 @@ fn settle_push(
     if del || force || aims.iter().any(|(_, plus)| *plus) {
         return refused();
     }
-    let Some(slug) = github_repo_of(remote, ctx, inline)? else {
+    let Some(slug) = github_repo_of(remote, ctx)? else {
         return refused();
     };
     for (branch, _) in aims {
@@ -1035,16 +1018,15 @@ fn settle_push(
 fn github_repo_of(
     remote: Option<&str>,
     ctx: &Ctx<'_>,
-    inline: &Settings,
 ) -> Result<Option<String>, Stop> {
     let url = match remote {
         Some(spelled) if spelled.contains(':') => spelled.to_owned(),
-        _ => match configured_url(remote, ctx, inline)? {
+        _ => match configured_url(remote, ctx)? {
             Some(url) => url,
             None => return Ok(None),
         },
     };
-    if rewritten(&url, ctx, inline)? {
+    if rewritten(&url, ctx)? {
         return Ok(None);
     }
     Ok(github_slug(&url))
