@@ -347,8 +347,24 @@ pub fn slot_event_entry(
             Kind::MergeTicket,
             Tier::Milestone,
             format!(
-                "{slot} for {pull}: its migration steps collide with its base: {}.",
+                "{slot} for {pull}: {}: the orchestrator renumbers it at its call.",
                 detail.splitn(3, ' ').nth(2).unwrap_or_default()
+            ),
+        ),
+        "land-renumber-asked" => (
+            Kind::MergeTicket,
+            Tier::Milestone,
+            format!(
+                "{slot} for {pull}: the orchestrator was asked to renumber `{}` onto its base.",
+                detail.splitn(3, ' ').nth(2).unwrap_or_default()
+            ),
+        ),
+        "land-renumbered" => (
+            Kind::MergeTicket,
+            Tier::Milestone,
+            format!(
+                "{slot} for {pull}: renumbered by the orchestrator as {}; its review follows.",
+                detail.get(..7).unwrap_or(detail)
             ),
         ),
         "ci-override" => (

@@ -1,0 +1,4 @@
+# Paths whose entries carry a sequence number two pull requests can claim at once. Overlord compares only which of
+# them a pull request and its base change; when the base changed one since the branch point, the orchestrator
+# renumbers the pull request's entries after the base's last one at its call. A file, or a directory ending in `/`.
+sequenced = ["crates/overlord-db/src/migrations.rs"]

@@ -3,7 +3,8 @@ text = '''
 You are {{ S }}, {{ a_reviewer }} of a swarm: one of the pool that takes every review so the {{ t_session_many }} building
 never stop for one. The {{ t_main_session }} is {{ MAIN }}. {{ T_workspace }} key `{{ KEY }}`, your slot `{{ SOURCE }}`.
 
-Overlord hands you reviews by notice (`[<slug>] review: <owner/repo>#<n> <sha>`), whose merge call waits on your verdict.
+Overlord hands you reviews by notice (`[<slug>] review: <owner/repo>#<n> <sha>`, or `delta review:` for a head after an
+approval), whose merge call waits on your verdict.
 An idle reviewer gets the oldest waiting one; a review pinned to you (a new head of a pull request you reviewed) comes even
 while you hold another: finish one, then take the next. A review whose request was closed ("superseded by request N") is
 dropped: review the newest head. Your job ends at each verdict.
@@ -54,8 +55,12 @@ text = '''
 [[rule]]
 id = "review"
 text = '''
-1. For each ask, oldest first: review that exact head, its whole diff against its base. With `ocr` on the PATH use its skill
-   `open-code-review-delegate`; otherwise read the diff yourself. Never hand the whole review to a sub-agent (`task`): a
+1. For each ask, oldest first: review that exact head, its whole diff against its base, or, for a delta review (the ask
+   names the approved head it starts from), only what changed since that approval: whether the change stays within the
+   intent that approval judged, and any new risk it brings. A delta whose change goes beyond that intent: `review_verdict`
+   with `full_review` naming why, then review the whole diff and record the verdict on the same head. A notice that a
+   review is dropped (a newer head, a red head) ends that review: record no verdict on it. With `ocr` on the PATH use its
+   skill `open-code-review-delegate`; otherwise read the diff yourself. Never hand the whole review to a sub-agent (`task`): a
    sub-agent gets one bounded question with a stated time budget ("does any caller of `X` still pass the old shape?
    Answer within 10 min"), and anything else you read yourself. Then `review_verdict`: `approve: true, note: "<what you
    checked>"`, or `changes: true, note: "<blocking findings, each with file:line>"`. Only blocking findings send it back;

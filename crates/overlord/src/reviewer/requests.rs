@@ -6,7 +6,7 @@ use overlord_core::Error;
 use overlord_db::Db;
 use rusqlite::{OptionalExtension, params};
 
-use crate::merge::ci::head_is_red;
+use crate::merge::ci::{HeadChecks, head_checks};
 use crate::merge::slots::{
     Verdict, event, reassign_reviewer_of_pr, reviewed_slot_of_pr, verdict_on,
 };
@@ -65,6 +65,12 @@ pub struct ReviewRequest {
     pub nudged_ts: Option<f64>,
     /// The reviewers that held it and gave no verdict: it is not handed to them again while another one lives.
     pub passed_over: Vec<String>,
+    /// A delta review: the approved head of the same pull request it reviews the change from. `None` for a full review.
+    pub delta_from: Option<String>,
+    /// Why its reviewer found a delta review's change outside the approved intent and turned it into a full review.
+    pub fell_back: Option<String>,
+    /// It closed while a reviewer held it and before a verdict: that reviewer is still to be told to drop it.
+    pub drop_due: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,7 +79,7 @@ pub struct Ask {
     pub body: String,
 }
 
-const COLUMNS: &str = "id, workspace, kind, slug, repo, pr, sha, author, pinned, reviewer, seq, state, subject, body, created_ts, assigned_ts, closed_ts, note, escalated_ts, requeued_ts, nudged_ts, passed_over";
+const COLUMNS: &str = "id, workspace, kind, slug, repo, pr, sha, author, pinned, reviewer, seq, state, subject, body, created_ts, assigned_ts, closed_ts, note, escalated_ts, requeued_ts, nudged_ts, passed_over, delta_from, fell_back, drop_due";
 
 fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewRequest> {
     let kind_s: String = r.get(2)?;
@@ -125,6 +131,9 @@ fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewRequest> {
                 Vec::new()
             })
         },
+        delta_from: r.get(22)?,
+        fell_back: r.get(23)?,
+        drop_due: r.get(24)?,
     })
 }
 
@@ -268,11 +277,14 @@ pub struct MergeAsk<'a> {
     pub sha: &'a str,
     pub author: Option<&'a str>,
     pub pinned: Option<&'a str>,
+    /// The approved earlier head a delta review reviews the change from; `None` for a full review.
+    pub delta_from: Option<&'a str>,
 }
 
 /// Ask the pool to review one head of a merge slot; the open request for that head when there is one. A new head
 /// supersedes every older open request for the same pull request: those close at once, so no reviewer spends a round
-/// on a head that is no longer the PR's, and the new request's ask says which it replaces.
+/// on a head that is no longer the PR's, their reviewers are told to drop them, and the new request's ask says which it
+/// replaces.
 pub fn request_merge(
     db: &Db,
     key: &str,
@@ -303,8 +315,8 @@ pub fn request_merge(
         let seq = max_seq.unwrap_or(0.0) + 1.0;
         db.conn().execute(
             "INSERT INTO review_requests
-             (workspace, kind, slug, repo, pr, sha, author, pinned, seq, subject, body, created_ts)
-             VALUES (?1, 'merge', ?2, lower(?3), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             (workspace, kind, slug, repo, pr, sha, author, pinned, seq, subject, body, created_ts, delta_from)
+             VALUES (?1, 'merge', ?2, lower(?3), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 key,
                 r.slug,
@@ -316,16 +328,30 @@ pub fn request_merge(
                 seq,
                 ask.subject,
                 body,
-                now
+                now,
+                r.delta_from
             ],
         )?;
         let id = db.conn().last_insert_rowid();
         for old in &stale {
-            close_request(db, key, old, &format!("superseded by request {id}"), now)?;
+            close_request(
+                db,
+                key,
+                old,
+                &format!("superseded by request {id}"),
+                Drop::Tell,
+                now,
+            )?;
         }
-        let sql = format!("SELECT {COLUMNS} FROM review_requests WHERE id=?1");
-        Ok(db.conn().query_row(&sql, [id], map_row)?)
+        request_by_id(db, id)?
+            .ok_or_else(|| Error::internal(format!("review request {id} vanished")))
     })
+}
+
+/// The request `id`, in whatever state; none when no request has that id.
+pub fn request_by_id(db: &Db, id: i64) -> Result<Option<ReviewRequest>, Error> {
+    let sql = format!("SELECT {COLUMNS} FROM review_requests WHERE id=?1");
+    Ok(db.conn().query_row(&sql, [id], map_row).optional()?)
 }
 
 /// The open requests for any head of `repo#pr`.
@@ -401,39 +427,74 @@ pub fn held_by(db: &Db, key: &str, reviewer: &str) -> Result<Option<ReviewReques
     Ok(held_requests(db, key, reviewer)?.into_iter().next())
 }
 
-/// The `waiting` requests older than `queue_minutes` that the main session was not told of yet, oldest first.
+/// The `waiting` requests that have waited `queue_minutes` or more for a reviewer and that the main session was not told
+/// of yet, oldest first, each with the minutes it waited ([`waited_for_reviewer`]).
 pub fn due_for_escalation(
     db: &Db,
     key: &str,
     queue_minutes: i64,
     now: f64,
-) -> Result<Vec<ReviewRequest>, Error> {
-    Ok(open_requests(db, key)?
-        .into_iter()
-        .filter(|r| {
-            r.state == RequestState::Waiting
-                && r.escalated_ts.is_none()
-                && waited_minutes(r, now) >= queue_minutes
-        })
-        .collect())
+) -> Result<Vec<(ReviewRequest, i64)>, Error> {
+    let mut due = Vec::new();
+    for r in open_requests(db, key)? {
+        if r.state != RequestState::Waiting || r.escalated_ts.is_some() {
+            continue;
+        }
+        if let Some(waited) = waited_for_reviewer(db, key, &r, now)?
+            && waited >= queue_minutes
+        {
+            due.push((r, waited));
+        }
+    }
+    Ok(due)
+}
+
+/// Whole minutes a `waiting` request has waited for a reviewer: since its head's checks turned green, or since it was
+/// asked or went back to the queue when that is later. `None` while its head is not green: it waits on CI, not on the
+/// pool.
+pub fn waited_for_reviewer(
+    db: &Db,
+    key: &str,
+    r: &ReviewRequest,
+    now: f64,
+) -> Result<Option<i64>, Error> {
+    let (Some(repo), Some(pr), Some(sha)) = (r.repo.as_deref(), r.pr, r.sha.as_deref()) else {
+        return Ok(Some(waited_minutes(r, now)));
+    };
+    Ok(match head_checks(db, key, repo, pr, sha, now)? {
+        HeadChecks::Green { since } => {
+            let asked = r.requeued_ts.unwrap_or(r.created_ts);
+            Some(whole_minutes(now - since.map_or(asked, |s| s.max(asked))))
+        }
+        HeadChecks::Red | HeadChecks::Running | HeadChecks::Unread => None,
+    })
 }
 
 /// Whole minutes `r` has waited since it was asked, or since it went back to the queue.
+pub fn waited_minutes(r: &ReviewRequest, now: f64) -> i64 {
+    whole_minutes(now - r.requeued_ts.unwrap_or(r.created_ts))
+}
+
 #[allow(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
     reason = "whole minutes elapsed, floored, for a threshold and a line a session reads"
 )]
-pub fn waited_minutes(r: &ReviewRequest, now: f64) -> i64 {
-    let since = r.requeued_ts.unwrap_or(r.created_ts);
-    ((now - since).max(0.0) / 60.0).floor() as i64
+fn whole_minutes(seconds: f64) -> i64 {
+    (seconds.max(0.0) / 60.0).floor() as i64
 }
 
-/// Whether any request has waited past `queue_minutes` for a reviewer, told or not: the pool is short of one.
+/// Whether any request has waited past `queue_minutes` for a reviewer, told or not: the pool is short of one. A request
+/// whose head's checks are not green waits on CI, not on the pool.
 pub fn queue_is_starved(db: &Db, key: &str, queue_minutes: i64, now: f64) -> Result<bool, Error> {
-    Ok(open_requests(db, key)?
-        .iter()
-        .any(|r| r.state == RequestState::Waiting && waited_minutes(r, now) >= queue_minutes))
+    for r in open_requests(db, key)? {
+        if r.state == RequestState::Waiting
+            && waited_for_reviewer(db, key, &r, now)?.is_some_and(|w| w >= queue_minutes)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Record that the main session was told `request_id` waited too long.
@@ -454,15 +515,33 @@ pub fn waiting_for_reviewer(
     sha: &str,
     now: f64,
 ) -> Result<Option<i64>, Error> {
-    Ok(open_merge_request(db, key, repo, pr, sha)?
-        .filter(|r| r.state == RequestState::Waiting)
-        .map(|r| waited_minutes(&r, now)))
+    match open_merge_request(db, key, repo, pr, sha)?.filter(|r| r.state == RequestState::Waiting) {
+        Some(r) => waited_for_reviewer(db, key, &r, now),
+        None => Ok(None),
+    }
 }
 
-fn close_request(db: &Db, key: &str, r: &ReviewRequest, note: &str, now: f64) -> Result<(), Error> {
+/// Whether a reviewer holding a request that closes is told to drop it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drop {
+    /// It closed with no verdict (superseded, its head moved or turned red, its slot closed): its reviewer stops.
+    Tell,
+    /// Its verdict closed it: nothing to tell.
+    Silent,
+}
+
+fn close_request(
+    db: &Db,
+    key: &str,
+    r: &ReviewRequest,
+    note: &str,
+    drop: Drop,
+    now: f64,
+) -> Result<(), Error> {
+    let drop_due = drop == Drop::Tell && r.state == RequestState::Assigned && r.reviewer.is_some();
     db.conn().execute(
-        "UPDATE review_requests SET state='closed', closed_ts=?1, note=?2 WHERE id=?3",
-        params![now, note, r.id],
+        "UPDATE review_requests SET state='closed', closed_ts=?1, note=?2, drop_due=?3 WHERE id=?4",
+        params![now, note, drop_due, r.id],
     )?;
     if r.state == RequestState::Assigned
         && let Some(reviewer) = r.reviewer.as_deref()
@@ -475,15 +554,21 @@ fn close_request(db: &Db, key: &str, r: &ReviewRequest, note: &str, now: f64) ->
     Ok(())
 }
 
-fn settled(db: &Db, key: &str, r: &ReviewRequest) -> Result<Option<String>, Error> {
+/// Why `r` closes now, and whether its reviewer is told to drop it; `None` while it stands.
+fn settled(
+    db: &Db,
+    key: &str,
+    r: &ReviewRequest,
+    now: f64,
+) -> Result<Option<(String, Drop)>, Error> {
     let repo = r.repo.as_deref().unwrap_or("");
     let pr = r.pr.unwrap_or(0);
     // A slot merged ahead of its review keeps its request open: the verdict follows the merge.
     let Some(ticket) = reviewed_slot_of_pr(db, key, repo, pr)? else {
-        return Ok(Some("the slot closed".to_owned()));
+        return Ok(Some(("the slot closed".to_owned(), Drop::Tell)));
     };
     if Some(ticket.head_sha.as_str()) != r.sha.as_deref() {
-        return Ok(Some("the head moved".to_owned()));
+        return Ok(Some(("the head moved".to_owned(), Drop::Tell)));
     }
     if let Some(v) = verdict_on(
         db,
@@ -501,10 +586,98 @@ fn settled(db: &Db, key: &str, r: &ReviewRequest) -> Result<Option<String>, Erro
                 Verdict::Approved => "approved",
                 Verdict::Changes => "changes",
             };
-            return Ok(Some(format!("{word} by {}", v.reviewer)));
+            return Ok(Some((format!("{word} by {}", v.reviewer), Drop::Silent)));
         }
     }
+    // A review under way on a head whose checks turned red is not worth finishing: the head must change before it can
+    // merge. A waiting one just waits (`assign`).
+    if r.state == RequestState::Assigned
+        && head_checks(db, key, repo, pr, &ticket.head_sha, now)? == HeadChecks::Red
+    {
+        return Ok(Some((
+            format!(
+                "checks red on {}: review cancelled",
+                crate::sha::short(&ticket.head_sha)
+            ),
+            Drop::Tell,
+        )));
+    }
     Ok(None)
+}
+
+/// Turn the delta review of `sha` of `repo#pr` that `reviewer` holds into a full review, because its change goes beyond
+/// the intent the approval judged (`why`): its verdict then counts as a full review's ([`crate::merge::slots::ReviewKind`]).
+/// Refused when no open request asks a delta review of that head, or when another reviewer holds it.
+pub fn fall_back_to_full(
+    db: &Db,
+    key: &str,
+    head: (&str, i64, &str),
+    reviewer: &str,
+    why: &str,
+    now: f64,
+) -> Result<ReviewRequest, Error> {
+    let (repo, pr, sha) = head;
+    db.atomically(|| -> Result<_, Error> {
+        let Some(r) = open_merge_request(db, key, repo, pr, sha)? else {
+            return Err(Error::refused(format!(
+                "no review of {repo}#{pr} {} is open: `full_review` turns an open delta review into a full one",
+                crate::sha::short(sha)
+            )));
+        };
+        let Some(from) = r.delta_from.clone() else {
+            return Err(Error::refused(format!(
+                "the review of {} is already a full review: review its whole diff and record your verdict",
+                describe_request(&r)
+            )));
+        };
+        if r.reviewer.as_deref() != Some(reviewer) {
+            return Err(Error::refused(format!(
+                "the review of {} is held by {}, not {reviewer}",
+                describe_request(&r),
+                r.reviewer.as_deref().unwrap_or("nobody yet")
+            )));
+        }
+        db.conn().execute(
+            "UPDATE review_requests SET delta_from=NULL, fell_back=?1 WHERE id=?2",
+            params![why, r.id],
+        )?;
+        if let Some(s) = reviewed_slot_of_pr(db, key, repo, pr)? {
+            event(
+                db,
+                key,
+                s.slot_no,
+                now,
+                "review-fell-back",
+                &format!(
+                    "{reviewer}: delta from {} to full review: {why}",
+                    crate::sha::short(&from)
+                ),
+            )?;
+        }
+        request_by_id(db, r.id)?
+            .ok_or_else(|| Error::internal(format!("review request {} vanished", r.id)))
+    })
+}
+
+/// The closed requests whose reviewer is still to be told to drop them (`drop_due`), oldest first.
+pub fn drops_due(db: &Db, key: &str) -> Result<Vec<ReviewRequest>, Error> {
+    let sql = format!(
+        "SELECT {COLUMNS} FROM review_requests WHERE workspace=?1 AND state='closed' AND drop_due=1 ORDER BY id"
+    );
+    let mut stmt = db.conn().prepare(&sql)?;
+    let rows = stmt
+        .query_map([key], map_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Record that request `request_id`'s reviewer was told to drop it.
+pub fn mark_dropped(db: &Db, request_id: i64) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE review_requests SET drop_due=0 WHERE id=?1",
+        [request_id],
+    )?;
+    Ok(())
 }
 
 /// Close every open request whose facts ended. Returns `<what>: <why>` per request closed.
@@ -512,8 +685,8 @@ pub fn settle(db: &Db, key: &str, now: f64) -> Result<Vec<String>, Error> {
     let out = db.atomically(|| -> Result<_, Error> {
         let mut out = Vec::new();
         for r in open_requests(db, key)? {
-            if let Some(why) = settled(db, key, &r)? {
-                close_request(db, key, &r, &why, now)?;
+            if let Some((why, drop)) = settled(db, key, &r, now)? {
+                close_request(db, key, &r, &why, drop, now)?;
                 out.push(format!("{}: {why}", describe_request(&r)));
             }
         }
@@ -578,9 +751,13 @@ pub fn assign(db: &Db, key: &str, now: f64) -> Result<Vec<Assignment>, Error> {
             if r.state != RequestState::Waiting {
                 continue;
             }
-            // A head whose checks are red is not worth a reviewer's round: it waits until its checks are green.
+            // Only a green head is worth a reviewer's round: a red, running or unread one waits until its checks are
+            // green, and a push meanwhile supersedes it (`request_merge`), so no stale head is reviewed.
             if let (Some(repo), Some(pr), Some(sha)) = (r.repo.as_deref(), r.pr, r.sha.as_deref())
-                && head_is_red(db, key, repo, pr, sha)?
+                && !matches!(
+                    head_checks(db, key, repo, pr, sha, now)?,
+                    HeadChecks::Green { .. }
+                )
             {
                 continue;
             }
@@ -651,8 +828,7 @@ pub fn assign(db: &Db, key: &str, now: f64) -> Result<Vec<Assignment>, Error> {
 /// Take an assigned request back to the head of the queue.
 pub fn take_back(db: &Db, key: &str, id: i64, now: f64, why: &str) -> Result<(), Error> {
     db.atomically(|| -> Result<_, Error> {
-        let sql = format!("SELECT {COLUMNS} FROM review_requests WHERE id=?1");
-        let Some(r) = db.conn().query_row(&sql, [id], map_row).optional()? else {
+        let Some(r) = request_by_id(db, id)? else {
             return Ok(());
         };
         if r.state != RequestState::Assigned {
@@ -715,12 +891,7 @@ pub fn take_back_silent(
     why: &str,
 ) -> Result<SilentTakeBack, Error> {
     db.atomically(|| -> Result<_, Error> {
-        let sql = format!("SELECT {COLUMNS} FROM review_requests WHERE id=?1");
-        let Some(current) = db
-            .conn()
-            .query_row(&sql, [request.id], map_row)
-            .optional()?
-        else {
+        let Some(current) = request_by_id(db, request.id)? else {
             return Ok(SilentTakeBack::Moved);
         };
         let (Some(reviewer), RequestState::Assigned) = (current.reviewer.clone(), current.state)
@@ -731,7 +902,7 @@ pub fn take_back_silent(
             return Ok(SilentTakeBack::Moved);
         }
         // A verdict recorded since the pass read the request settles it: it is not taken back from its reviewer.
-        if settled(db, key, &current)?.is_some() {
+        if settled(db, key, &current, now)?.is_some() {
             return Ok(SilentTakeBack::Moved);
         }
         let again = if current.passed_over.is_empty() {

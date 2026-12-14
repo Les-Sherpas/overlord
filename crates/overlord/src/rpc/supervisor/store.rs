@@ -35,6 +35,10 @@ pub struct StoredEntry {
     pub session: Option<String>,
     /// What it was started (or homed) with.
     pub spec: SpawnSpec,
+    /// Hibernated: its child was stopped idle, and its first use, not the boot, resumes it. Absent in a store an
+    /// older release wrote: none was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hibernated: bool,
 }
 
 /// The file as written.
@@ -261,6 +265,7 @@ mod tests {
                 pid: Some(12),
                 session: Some("/s.jsonl".to_owned()),
                 spec,
+                hibernated: false,
             },
         );
         sessions.insert(
@@ -270,6 +275,7 @@ mod tests {
                 pid: None,
                 session: None,
                 spec: SpawnSpec::blank("Al"),
+                hibernated: false,
             },
         );
         write_store(&path, &sessions).unwrap();

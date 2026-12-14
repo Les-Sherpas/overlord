@@ -2002,6 +2002,51 @@ fn step_103_gives_each_kept_head_an_empty_clean_rebase_list() {
     assert_eq!(kept, "[]");
 }
 
+/// Step 104: a request, a verdict and a link kept before it read as a full review, a full verdict and a link whose
+/// checks were never read on any head.
+#[test]
+fn step_104_reads_kept_requests_and_verdicts_as_full_and_links_as_unread() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..103]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO review_requests (workspace, kind, slug, repo, pr, sha, seq, subject, body, created_ts)
+           VALUES ('/w', 'merge', 's', 'acme/one', 10, 'h', 1, 'x', 'y', 0);
+         INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, ts)
+           VALUES ('/w', 'acme/one', 10, 'h', 'Rex', 'approved', 0);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..104]).unwrap();
+    assert_eq!(version(&c), 104);
+    let request: (Option<String>, Option<String>, i64) = c
+        .query_row(
+            "SELECT delta_from, fell_back, drop_due FROM review_requests",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(request, (None, None, 0));
+    let verdict: (String, Option<String>) = c
+        .query_row("SELECT kind, delta_from FROM merge_reviews", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(verdict, ("full".to_owned(), None));
+    assert!(
+        c.execute("UPDATE merge_reviews SET kind='quick'", [],)
+            .is_err(),
+        "a verdict's kind is full, delta or fallback"
+    );
+    let unread: i64 = c
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('task_links') WHERE name IN ('checks_head', 'checks_head_ts')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(unread, 2);
+}
+
 /// Step 44: the contract with Vigie adds `vigie_inbox`, `vigie_outbox` and the outbox's index to a db at the schema
 /// just before it, and leaves every other table, index and row as it was.
 #[test]

@@ -16,8 +16,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::process::{Exit, Launch, Spawned};
 use super::{
-    BRIEF_PROMPT_TIMEOUT, COMMAND_TIMEOUT, CUT_TURN_PROMPT, ChildRef, Entry, Mode, QUIET_EVENTS,
-    READY_TIMEOUT, Supervisor, exited_mid_turn, lock, str_of,
+    BRIEF_PROMPT_TIMEOUT, COMMAND_TIMEOUT, CUT_TURN_PROMPT, ChildRef, Entry, Mode, Nap,
+    QUIET_EVENTS, READY_TIMEOUT, Supervisor, exited_mid_turn, lock, str_of,
 };
 use crate::daemon::events::DaemonEvent;
 use crate::omp::OmpLaunch;
@@ -219,6 +219,11 @@ impl Supervisor {
             && entry.next_start_at > now
         {
             return Ok(None);
+        }
+        // A start of any kind ends a hibernation, or the end of one still trimming (which then marks nothing); a wake
+        // marks its own end once the start returns.
+        if matches!(entry.nap, Nap::Asleep | Nap::Stopping) {
+            entry.nap = Nap::Awake;
         }
         // A start on the stored spec (a resume, a restart after an exit) gets the access the settings give now; a
         // `start` brought its own, built for it a moment ago.
@@ -592,6 +597,7 @@ impl Supervisor {
             {
                 entry.ready = true;
                 entry.ready_at = Some(self.0.opts.clock.now());
+                entry.idle_since = self.0.opts.clock.now();
             }
             self.persist(&state);
         }
@@ -787,6 +793,7 @@ impl Supervisor {
                 };
                 if tracked {
                     self.changed();
+                    entry.idle_since = self.0.opts.clock.now();
                     // A tool call that ended: the call is no longer in flight, so a stall clock weighing it stops
                     // now instead of at the round's own wait. Published after the lock is released, below.
                     if kind == "tool_execution_end" {
@@ -862,8 +869,9 @@ impl Supervisor {
                     // A session event, `session_settled`, and the rest.
                     if kind == "session_settled" {
                         // The turn ended: its agent is idle, so the passes weighing an idle or a nudge clock run
-                        // now instead of at the round's own wait.
+                        // now instead of at the round's own wait; and its own idle time starts.
                         published = Some(DaemonEvent::TurnEnded);
+                        entry.idle_since = self.0.opts.clock.now();
                     }
                     self.relay(entry, session, pid, frame);
                     None
@@ -997,7 +1005,8 @@ impl Supervisor {
     }
 
     /// The child `child_id` exited: its requests fail, its watchers are reset, its forms are gone, and the entry is
-    /// dropped (a stop, a SIGTERM, nothing to start on) or backed off for `tick` to restart.
+    /// dropped (a stop, a SIGTERM, nothing to start on), kept for its hibernation to end, or backed off for `tick` to
+    /// restart.
     fn exited(
         &self,
         session: &str,
@@ -1028,6 +1037,10 @@ impl Supervisor {
         entry.ready = false;
         entry.pid = None;
         entry.calls.clear();
+        // A child that died while the sweep asked it is no hibernation: it backs off as any other.
+        if entry.nap == Nap::Checking {
+            entry.nap = Nap::Awake;
+        }
         entry.offered = None;
         entry.protocol = Protocol::V1;
         self.reset_watchers(entry, session, &format!("the session's agent exited {how}"));
@@ -1038,6 +1051,11 @@ impl Supervisor {
         }
         let dropped = if entry.stopping {
             Some(format!("rpc: {session} stopped"))
+        } else if entry.nap == Nap::Stopping {
+            // Hibernating: kept, never restarted by a tick; the hibernation trims it and marks it, then logs.
+            entry.next_start_at = f64::INFINITY;
+            entry.settled = Some(true);
+            None
         } else if let Some(failing) = entry.failing.clone() {
             self.fail(entry, session, &format!("start failed: {failing}"));
             None

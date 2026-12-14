@@ -19,7 +19,8 @@ pub struct ReadySlot<'a> {
 }
 
 /// A slot ordered at `now`, holding `r.pr` on `r.head` (its task's link, as an attach records it) and marked ready, with
-/// its `ordered`, `attached` and `ready` events; no review asked.
+/// its `ordered`, `attached` and `ready` events and its head's checks read green (`pr / rust` passed), as it must be to be
+/// ready; no review asked.
 #[allow(
     clippy::expect_used,
     reason = "test support: a slot that cannot be built is the test's failure"
@@ -68,6 +69,20 @@ pub fn ready_slot(db: &Db, key: &str, r: &ReadySlot<'_>, now: f64) -> Slot {
         now,
     )
     .expect("its pull request's link");
+    crate::merge::ci::record_ci(
+        db,
+        key,
+        ordered.slot_no,
+        r.head,
+        &[overlord_core::github::RollupItem {
+            name: Some("pr / rust".to_owned()),
+            status: Some("COMPLETED".to_owned()),
+            conclusion: Some("SUCCESS".to_owned()),
+            ..overlord_core::github::RollupItem::default()
+        }],
+        now,
+    )
+    .expect("its head's checks, read green");
     let attached = format!("{}#{} {}", r.repo, r.pr, r.head);
     event(db, key, ordered.slot_no, now, "attached", &attached).expect("log the attach");
     event(db, key, ordered.slot_no, now, "ready", r.head).expect("log the ready");

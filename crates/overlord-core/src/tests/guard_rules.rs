@@ -1371,6 +1371,69 @@ fn a_plain_push_to_a_protected_branch_follows_the_ladder_and_is_recorded() {
     assert_eq!(on_main.pushed.borrow().as_slice(), ["o/r@main"]);
 }
 
+fn the_orchestrator() -> Who<'static> {
+    Who::new(
+        Some("Orch"),
+        Some(Standing::new(Some("orchestrator"), false)),
+    )
+}
+
+/// The orchestrator pushes only the renumber a land asked of it: to the branch it was asked about, of that repository,
+/// with a lease at most; anything else it pushes is refused, while a worker's push to its own branch stays its own.
+#[test]
+fn the_orchestrator_pushes_only_the_renumber_a_land_asked_of_it() {
+    let asked = World::with(&[
+        ("config", "remote.origin.url", "git@github.com:o/r.git"),
+        ("renumber", "o/r@fix", ""),
+    ]);
+    for command in [
+        "git push --force-with-lease=fix:aaaa origin HEAD:fix",
+        "git push --force-with-lease origin fix",
+        "git push origin feat:refs/heads/fix",
+        "git push --force-with-lease --force-if-includes origin HEAD:fix",
+    ] {
+        assert_eq!(
+            check(command, &asked, &the_orchestrator()),
+            None,
+            "{command}"
+        );
+    }
+    for command in [
+        "git push --force origin HEAD:fix",
+        "git push -f origin HEAD:fix",
+        "git push origin +HEAD:fix",
+        "git push origin HEAD:other",
+        "git push origin fix other",
+        "git push origin :fix",
+        "git push --delete origin fix",
+        "git push --prune origin fix",
+        "git push --all origin",
+        "git push git@github.com:o/elsewhere.git HEAD:fix",
+        "git push origin",
+        "git push origin 'refs/heads/*:refs/heads/*'",
+    ] {
+        assert_eq!(
+            check(command, &asked, &the_orchestrator()),
+            Some("orchestrator-push"),
+            "{command}"
+        );
+    }
+    let nothing_asked = World::with(&[("config", "remote.origin.url", "git@github.com:o/r.git")]);
+    assert_eq!(
+        check(
+            "git push --force-with-lease origin HEAD:fix",
+            &nothing_asked,
+            &the_orchestrator()
+        ),
+        Some("orchestrator-push")
+    );
+    assert_eq!(
+        check("git push origin HEAD:fix", &nothing_asked, &ann()),
+        None,
+        "a worker's own branch is no orchestrator's question"
+    );
+}
+
 fn map_branch(dir: &str, branch: &str) -> std::collections::BTreeMap<String, Option<String>> {
     [(dir.to_owned(), Some(branch.to_owned()))].into()
 }

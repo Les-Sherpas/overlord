@@ -175,6 +175,7 @@ impl Fx {
                 sha: "h1",
                 author: Some("Ann"),
                 pinned: None,
+                delta_from: None,
             },
             &Ask {
                 subject: "[s1] review".to_owned(),
@@ -951,6 +952,7 @@ impl Fx {
                 sha: "h2",
                 author: Some("Ann"),
                 pinned: Some("Sam"),
+                delta_from: None,
             },
             &Ask {
                 subject: "[s2] review".to_owned(),

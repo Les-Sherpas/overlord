@@ -7,8 +7,8 @@ use overlord_core::Error;
 use overlord_db::Db;
 
 use super::requests::{
-    ReviewRequest, assign, describe_request, due_for_escalation, mark_escalated, settle, take_back,
-    waited_minutes,
+    ReviewRequest, assign, describe_request, drops_due, due_for_escalation, held_requests,
+    mark_dropped, mark_escalated, settle, take_back,
 };
 use crate::config::stored::{QUEUE_MINUTES, QUEUE_SETTING};
 use crate::notice::{Notice, Notify, OVERLORD, tell, tell_main};
@@ -59,8 +59,51 @@ pub async fn dispatch_reviews(
             }
         }
     }
+    sent.extend(tell_drops(db, key, notify).await?);
     sent.extend(escalate_waiting(db, key, notify, now).await?);
     Ok(sent)
+}
+
+/// Tell each reviewer whose held request closed with no verdict (superseded by a newer head, its head moved or turned
+/// red, its slot closed) to drop it: a review of a stale or red head is wasted. A reviewer already holding a newer
+/// request of the same pull request is not told apart: that ask says it replaces the old one. Told once, best effort:
+/// a reviewer that cannot be reached has nothing to drop.
+async fn tell_drops(db: &Mutex<Db>, key: &str, notify: &dyn Notify) -> Result<Vec<String>, Error> {
+    let due = drops_due(&locked(db), key)?;
+    let mut told = Vec::new();
+    for r in due {
+        let Some(reviewer) = r.reviewer.clone() else {
+            mark_dropped(&locked(db), r.id)?;
+            continue;
+        };
+        let replaced = held_requests(&locked(db), key, &reviewer)?
+            .iter()
+            .any(|h| h.repo == r.repo && h.pr == r.pr);
+        if !replaced {
+            let what = describe_request(&r);
+            let subject = format!("review dropped: {what}");
+            let body = format!(
+                "Drop your review of {what}: {}. Record no verdict on it; overlord asks again when there is a head to \
+                 review.",
+                r.note
+            );
+            let notice = Notice {
+                tag: &r.slug,
+                subject: &subject,
+                from: OVERLORD,
+                body: &body,
+            };
+            match tell(notify, &reviewer, &notice).await {
+                Ok(()) => told.push(format!("{what}: dropped by {reviewer}")),
+                Err(e) => tracing::info!(
+                    "reviewers {key}: {what}: drop not told to {reviewer}: {}",
+                    e.message()
+                ),
+            }
+        }
+        mark_dropped(&locked(db), r.id)?;
+    }
+    Ok(told)
 }
 
 /// Tell the main session once of each request that has waited past `reviewers.queue-minutes` with no reviewer to take
@@ -77,8 +120,7 @@ async fn escalate_waiting(
         (minutes, due_for_escalation(&db, key, minutes, now)?)
     };
     let mut told = Vec::new();
-    for r in due {
-        let waited = waited_minutes(&r, now);
+    for (r, waited) in due {
         let pr = r.pr.unwrap_or(0);
         let subject = format!(
             "#{pr} review {} has waited {waited} min: no idle reviewer",
@@ -160,7 +202,6 @@ mod tests {
     use crate::config::stored::QUEUE_SETTING;
     use crate::merge::slots::{NewVerdict, Verdict, record_verdict, slot_of_pr};
     use crate::notice::RecordingNotify;
-    use crate::reviewer::requests::held_requests;
     use crate::reviewer::requests::{
         Ask, MergeAsk, RequestState, assign, held_by, open_requests, pin_for, request_merge,
         take_back_from,
@@ -266,6 +307,7 @@ mod tests {
                 sha: &head,
                 author: Some(author),
                 pinned,
+                delta_from: None,
             },
             &Ask {
                 subject: format!("[{slug}] review"),
@@ -437,7 +479,13 @@ mod tests {
         assert_eq!(waiting, [Some(1)]);
 
         // Its checks go green: the request goes out on the next round, to the reviewer left idle.
-        record_ci(&db, KEY, slot_of(1), "h1", &[], T0 + 20.0).unwrap();
+        let passed = overlord_core::github::RollupItem {
+            name: Some("linux-rust".to_owned()),
+            status: Some("COMPLETED".to_owned()),
+            conclusion: Some("SUCCESS".to_owned()),
+            ..overlord_core::github::RollupItem::default()
+        };
+        record_ci(&db, KEY, slot_of(1), "h1", &[passed], T0 + 20.0).unwrap();
         let handed = assign(&db, KEY, T0 + 30.0).unwrap();
         assert_eq!(handed.len(), 1);
         assert_eq!(handed[0].request.pr, Some(1));
@@ -607,6 +655,7 @@ mod tests {
                 sha: "h1b",
                 author: Some("Ann"),
                 pinned: pin.as_deref(),
+                delta_from: None,
             },
             &Ask {
                 subject: "[s1] review".to_owned(),

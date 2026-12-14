@@ -681,6 +681,7 @@ fn entry(fake: &Fake, session: &str, workspace: &str) -> StoredEntry {
         pid: None,
         session: Some(fake.session_text()),
         spec,
+        hibernated: false,
     }
 }
 
