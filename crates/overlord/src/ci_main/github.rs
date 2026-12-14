@@ -581,9 +581,8 @@ mod tests {
     #[test]
     fn the_verdict_is_running_while_any_check_is_pending_then_red_if_any_is_red() {
         use CheckState::{Failure, Pending, Success};
-        let verdict = |checks: &[(&str, CheckState, u64)]| {
-            Run::of(&commit(checks.to_vec()), "o/r").map(|r| r.verdict)
-        };
+        let verdict =
+            |checks: &[(&str, CheckState, u64)]| Run::of(&commit(checks), "o/r").map(|r| r.verdict);
         assert_eq!(verdict(&[]), None, "no check: no run");
         assert_eq!(
             verdict(&[("main / rust", Success, 9), ("main / web", Success, 9)]),
