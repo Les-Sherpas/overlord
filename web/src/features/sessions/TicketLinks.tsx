@@ -1,6 +1,7 @@
 import type { TaskLink } from "@overlord/api/client/types.gen";
 import { type FailedCheckView, linkDetail, NO_LINKS } from "@overlord/core/sessions/links";
 import { CircleXIcon } from "lucide-react";
+import { CiProgress } from "./CiProgress";
 
 const LINK =
   "rounded-sm text-primary underline-offset-2 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none";
@@ -71,7 +72,14 @@ function LinkEntry({ link }: { readonly link: TaskLink }) {
           {detail.review}
         </span>
       )}
-      <span className="text-muted-foreground text-xs tabular-nums">{detail.ci}</span>
+      {link.checks.runs.length === 0 ? (
+        <span className="text-muted-foreground text-xs tabular-nums">{detail.ci}</span>
+      ) : (
+        <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-muted-foreground text-xs tabular-nums">
+          <CiProgress checks={link.checks} />
+          {link.checks.ignored > 0 ? <span>{link.checks.ignored} ignored</span> : null}
+        </span>
+      )}
       {detail.failed.length === 0 ? null : (
         <ul
           aria-label={`Failed checks of ${detail.title}`}
@@ -88,7 +96,7 @@ function LinkEntry({ link }: { readonly link: TaskLink }) {
 
 /**
  * The ticket's pull requests (`Subject.links`), in any repository, pending ones included: each with its state, its
- * merge slot, its review, its head's check counts and every failed check with its step and log. A line says when every
+ * merge slot, its review, its head's CI progress (`CiProgress`) and every failed check with its step and log. A line says when every
  * one merged.
  */
 export function TicketLinks({

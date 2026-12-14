@@ -1284,7 +1284,28 @@ END;",
                 AND EXISTS (SELECT 1 FROM asks n WHERE n.session = asks.session AND n.kind = 'tool' AND n.id > asks.id);"
         ))
     },
+    // 106: CI progress. A link's check keeps whether it waits to start (`task_link_checks.queued`) and GitHub's own
+    // start and finish times (`started`, `finished`, epoch seconds); `check_durations` keeps how long each check took to
+    // pass on a repository's recent heads, so the panel can tell a running check's usual time
+    // (`overlord::store::task_link_checks::usual_seconds`).
+    &|c: &Connection| c.execute_batch(CI_PROGRESS),
 ];
+
+/// Step 106's columns and table.
+const CI_PROGRESS: &str = "
+    ALTER TABLE task_link_checks ADD COLUMN queued INTEGER NOT NULL DEFAULT 0 CHECK (queued IN (0,1));
+    ALTER TABLE task_link_checks ADD COLUMN started REAL;
+    ALTER TABLE task_link_checks ADD COLUMN finished REAL;
+    CREATE TABLE check_durations (
+        workspace TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        name TEXT NOT NULL,
+        head TEXT NOT NULL,
+        seconds REAL NOT NULL CHECK (seconds >= 0),
+        finished REAL NOT NULL,
+        PRIMARY KEY (workspace, repo, name, head)
+    );
+    CREATE INDEX check_durations_recent ON check_durations (workspace, repo, name, finished);";
 
 /// Step 103's column.
 const HEAD_FACTS_CLEAN_REBASE: &str =

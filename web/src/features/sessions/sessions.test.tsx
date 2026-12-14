@@ -307,6 +307,54 @@ describe("the Tasks page", () => {
     expect(within(rowOf("Sweep the README")).getByText("No pull request planned")).toBeTruthy();
   });
 
+  it("shows a pull request's running checks as progress in place of the row's reason, and the reason again once they settle", () => {
+    const run = (name: string, state: string) => ({
+      finished: state === "running" ? null : 1_800_000_010,
+      name,
+      started: 1_800_000_000,
+      state,
+      usual: null,
+    });
+    const withRuns = (runs: unknown[]) =>
+      snapshotOf({
+        ...fixture,
+        table: {
+          ...fixture.table,
+          subjects: fixture.table.subjects.map((s) =>
+            s.slug === "cache-bust"
+              ? {
+                  ...s,
+                  links: [
+                    {
+                      ...s.links[0],
+                      checks: { fail: [], head: "h1", ignored: 0, pass: 0, pending: 0, runs },
+                      pr: 117,
+                      state: "open",
+                    },
+                  ],
+                }
+              : s,
+          ),
+        },
+      });
+    const reason = "Waiting for a reviewer · #12";
+    renderPanel(withRuns([run("lint", "passed"), run("rust", "running")]));
+    let row = within(rowOf("Bust the asset cache"));
+    const progress = row.getByRole("button", { name: /^overlord #117 · Waiting for a reviewer/u });
+    expect(progress.getAttribute("aria-label")).toContain("CI 1/2 done · 1 passed, 1 running");
+    expect(row.queryByText(reason)).toBeNull();
+    for (const settled of [
+      [run("lint", "failed"), run("rust", "running")],
+      [run("lint", "passed"), run("rust", "passed")],
+    ]) {
+      cleanup();
+      renderPanel(withRuns(settled));
+      row = within(rowOf("Bust the asset cache"));
+      expect(row.getByText(reason)).toBeTruthy();
+      expect(row.queryByRole("button", { name: /CI \d+\/\d+ done/u })).toBeNull();
+    }
+  });
+
   it("lists a ticket's pull requests in its panel, every failed check with its step and log", async () => {
     renderPanel();
     await userEvent.click(within(table()).getByText("Fix the login redirect"));
@@ -314,7 +362,10 @@ describe("the Tasks page", () => {
     expect(links.getByRole("link", { name: "overlord #1077(opens in a new tab)" })).toBeTruthy();
     expect(links.getByText("Merge slot #88 called to merge")).toBeTruthy();
     expect(links.getByText("Review approved (6df827f)")).toBeTruthy();
-    expect(links.getByText("CI 11 passed · 1 pending · 1 failed · 2 ignored")).toBeTruthy();
+    expect(
+      links.getByRole("button", { name: "CI 12/13 done · 11 passed, 1 failed, 1 running" }),
+    ).toBeTruthy();
+    expect(links.getByText("2 ignored")).toBeTruthy();
     const failed = within(links.getByRole("list", { name: "Failed checks of overlord #1077" }));
     expect(
       failed.getByRole("link", { name: "linux-rust(opens in a new tab)" }).getAttribute("href"),

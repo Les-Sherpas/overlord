@@ -13,7 +13,7 @@ use serde::Serialize;
 use crate::merge::ci::is_ignored;
 use crate::merge::gh::ignored_checks;
 use crate::merge::slots::{SlotState, review_gate, review_label, slot_of_no};
-use crate::store::task_link_checks::{LinkCheck, checks_of, checks_of_tasks};
+use crate::store::task_link_checks::{LinkCheck, checks_of, checks_of_tasks, usual_seconds};
 use crate::store::task_links::{LinkRow, links_of_tasks};
 
 /// A failed check of a link's head.
@@ -30,6 +30,34 @@ pub struct FailedCheck {
     pub log: Option<String>,
 }
 
+/// What one gating check of a link's head says now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    Passed,
+    Failed,
+    Running,
+    /// Pending and not started yet.
+    Queued,
+}
+
+/// One gating check of a link's head, for its CI progress.
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
+pub struct CheckRun {
+    pub name: String,
+    pub state: RunState,
+    /// When it started, epoch seconds: GitHub's time, else when overlordd first read it running; null while queued.
+    #[schema(required = true)]
+    pub started: Option<f64>,
+    /// When it finished, epoch seconds: GitHub's time, else when overlordd first read it finished; null while pending.
+    #[schema(required = true)]
+    pub finished: Option<f64>,
+    /// How long it usually takes to pass in this repository, seconds: the median of its recent passed runs; null with
+    /// fewer than three.
+    #[schema(required = true)]
+    pub usual: Option<f64>,
+}
+
 /// What a link's head's checks say, as last read.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct LinkChecks {
@@ -41,6 +69,8 @@ pub struct LinkChecks {
     pub fail: Vec<FailedCheck>,
     /// Checks `merge.ignored-checks` names: neither gate nor count.
     pub ignored: usize,
+    /// Every gating check, by name.
+    pub runs: Vec<CheckRun>,
 }
 
 /// One link of a task.
@@ -74,18 +104,46 @@ pub struct TaskLink {
     pub checks: LinkChecks,
 }
 
-/// The checks of link `link_id`, by what they say; `ignored` the patterns `merge.ignored-checks` names.
+/// The checks of link `link_id`, by what they say; `ignored` the patterns `merge.ignored-checks` names. No usual
+/// durations: only a surface that draws progress reads them.
 pub fn link_checks(
     db: &Db,
     key: &str,
     link_id: i64,
     ignored: &[String],
 ) -> Result<LinkChecks, Error> {
-    Ok(checks_view(checks_of(db, key, link_id)?, ignored))
+    Ok(checks_view(checks_of(db, key, link_id)?, ignored, |_| None))
 }
 
-/// `stored`, a link's head and its checks as last read, by what they say.
-fn checks_view(stored: Option<(String, Vec<LinkCheck>)>, ignored: &[String]) -> LinkChecks {
+fn run_of(c: &LinkCheck, usual: Option<f64>) -> CheckRun {
+    let (state, started, finished) = match c.state {
+        CheckState::Pending if c.queued => (RunState::Queued, None, None),
+        CheckState::Pending => (RunState::Running, Some(c.started.unwrap_or(c.since)), None),
+        done => (
+            if done == CheckState::Pass {
+                RunState::Passed
+            } else {
+                RunState::Failed
+            },
+            c.started,
+            Some(c.finished.unwrap_or(c.since)),
+        ),
+    };
+    CheckRun {
+        name: c.check.name.clone(),
+        state,
+        started,
+        finished,
+        usual,
+    }
+}
+
+/// `stored`, a link's head and its checks as last read, by what they say; `usual` a check's usual duration by name.
+fn checks_view(
+    stored: Option<(String, Vec<LinkCheck>)>,
+    ignored: &[String],
+    usual: impl Fn(&str) -> Option<f64>,
+) -> LinkChecks {
     let Some((head, checks)) = stored else {
         return LinkChecks::default();
     };
@@ -98,6 +156,7 @@ fn checks_view(stored: Option<(String, Vec<LinkCheck>)>, ignored: &[String]) -> 
             out.ignored += 1;
             continue;
         }
+        out.runs.push(run_of(&c, usual(&c.check.name)));
         match c.state {
             CheckState::Pass => out.pass += 1,
             CheckState::Pending => out.pending += 1,
@@ -155,12 +214,16 @@ pub fn task_links(
 ) -> Result<HashMap<String, TaskLinks>, Error> {
     let ignored = ignored_checks(db, key)?;
     let mut checks = checks_of_tasks(db, key, slugs)?;
+    let usual = usual_seconds(db, key)?;
     let mut by_task: HashMap<String, (TaskLinks, bool)> = HashMap::new();
     for row in links_of_tasks(db, key, slugs)? {
         let (task, any_left) = by_task.entry(row.slug.clone()).or_default();
         *any_left |= row.left();
         task.all_merged |= row.state == "merged";
-        let view = checks_view(checks.remove(&row.link_id), &ignored);
+        let of_repo = usual.get(&row.repo);
+        let view = checks_view(checks.remove(&row.link_id), &ignored, |name| {
+            of_repo.and_then(|checks| checks.get(name)).copied()
+        });
         task.links.push(view_of(db, key, row, view)?);
     }
     Ok(by_task
@@ -188,6 +251,9 @@ mod tests {
                 url: format!("https://ci/{name}"),
             },
             state,
+            queued: false,
+            started: None,
+            finished: None,
         }
     }
 

@@ -266,7 +266,100 @@
                   "log": "thread 'login::redirect' panicked at src/login.rs:42:5:\nassertion failed: guard ran before the cookie"
                 }
               ],
-              "ignored": 2
+              "ignored": 2,
+              "runs": [
+                {
+                  "name": "clippy",
+                  "state": "passed",
+                  "started": 1799996400.0,
+                  "finished": 1799996700.0,
+                  "usual": null
+                },
+                {
+                  "name": "docs",
+                  "state": "passed",
+                  "started": 1799996410.0,
+                  "finished": 1799996710.0,
+                  "usual": null
+                },
+                {
+                  "name": "e2e",
+                  "state": "passed",
+                  "started": 1799996420.0,
+                  "finished": 1799996720.0,
+                  "usual": null
+                },
+                {
+                  "name": "fmt",
+                  "state": "passed",
+                  "started": 1799996430.0,
+                  "finished": 1799996730.0,
+                  "usual": null
+                },
+                {
+                  "name": "leaks",
+                  "state": "passed",
+                  "started": 1799996440.0,
+                  "finished": 1799996740.0,
+                  "usual": null
+                },
+                {
+                  "name": "lint",
+                  "state": "passed",
+                  "started": 1799996460.0,
+                  "finished": 1799996760.0,
+                  "usual": null
+                },
+                {
+                  "name": "linux-rust",
+                  "state": "failed",
+                  "started": 1799996400.0,
+                  "finished": 1799996820.0,
+                  "usual": null
+                },
+                {
+                  "name": "linux-web",
+                  "state": "passed",
+                  "started": 1799996450.0,
+                  "finished": 1799996750.0,
+                  "usual": null
+                },
+                {
+                  "name": "macos-app",
+                  "state": "running",
+                  "started": 1800000000.0,
+                  "finished": null,
+                  "usual": 540.0
+                },
+                {
+                  "name": "openapi",
+                  "state": "passed",
+                  "started": 1799996470.0,
+                  "finished": 1799996770.0,
+                  "usual": null
+                },
+                {
+                  "name": "storybook",
+                  "state": "passed",
+                  "started": 1799996480.0,
+                  "finished": 1799996780.0,
+                  "usual": null
+                },
+                {
+                  "name": "typecheck",
+                  "state": "passed",
+                  "started": 1799996490.0,
+                  "finished": 1799996790.0,
+                  "usual": null
+                },
+                {
+                  "name": "unit",
+                  "state": "passed",
+                  "started": 1799996500.0,
+                  "finished": 1799996800.0,
+                  "usual": null
+                }
+              ]
             }
           }
         ],
@@ -352,7 +445,8 @@
               "pass": 0,
               "pending": 0,
               "fail": [],
-              "ignored": 0
+              "ignored": 0,
+              "runs": []
             }
           }
         ],
@@ -398,7 +492,107 @@
               "pass": 14,
               "pending": 0,
               "fail": [],
-              "ignored": 2
+              "ignored": 2,
+              "runs": [
+                {
+                  "name": "audit",
+                  "state": "passed",
+                  "started": 1799996510.0,
+                  "finished": 1799996810.0,
+                  "usual": null
+                },
+                {
+                  "name": "build",
+                  "state": "passed",
+                  "started": 1799996520.0,
+                  "finished": 1799996820.0,
+                  "usual": null
+                },
+                {
+                  "name": "clippy",
+                  "state": "passed",
+                  "started": 1799996400.0,
+                  "finished": 1799996700.0,
+                  "usual": null
+                },
+                {
+                  "name": "coverage",
+                  "state": "passed",
+                  "started": 1799996530.0,
+                  "finished": 1799996830.0,
+                  "usual": null
+                },
+                {
+                  "name": "docs",
+                  "state": "passed",
+                  "started": 1799996410.0,
+                  "finished": 1799996710.0,
+                  "usual": null
+                },
+                {
+                  "name": "e2e",
+                  "state": "passed",
+                  "started": 1799996420.0,
+                  "finished": 1799996720.0,
+                  "usual": null
+                },
+                {
+                  "name": "fmt",
+                  "state": "passed",
+                  "started": 1799996430.0,
+                  "finished": 1799996730.0,
+                  "usual": null
+                },
+                {
+                  "name": "leaks",
+                  "state": "passed",
+                  "started": 1799996440.0,
+                  "finished": 1799996740.0,
+                  "usual": null
+                },
+                {
+                  "name": "lint",
+                  "state": "passed",
+                  "started": 1799996460.0,
+                  "finished": 1799996760.0,
+                  "usual": null
+                },
+                {
+                  "name": "linux-web",
+                  "state": "passed",
+                  "started": 1799996450.0,
+                  "finished": 1799996750.0,
+                  "usual": null
+                },
+                {
+                  "name": "openapi",
+                  "state": "passed",
+                  "started": 1799996470.0,
+                  "finished": 1799996770.0,
+                  "usual": null
+                },
+                {
+                  "name": "storybook",
+                  "state": "passed",
+                  "started": 1799996480.0,
+                  "finished": 1799996780.0,
+                  "usual": null
+                },
+                {
+                  "name": "typecheck",
+                  "state": "passed",
+                  "started": 1799996490.0,
+                  "finished": 1799996790.0,
+                  "usual": null
+                },
+                {
+                  "name": "unit",
+                  "state": "passed",
+                  "started": 1799996500.0,
+                  "finished": 1799996800.0,
+                  "usual": null
+                }
+              ]
             }
           }
         ],

@@ -12,7 +12,8 @@ use std::path::Path;
 
 use crate::exec::{CallEnv, Ran};
 use crate::github::{
-    GithubRepo, PrChecks, PrState, branch_pr, logins, origin_repo_of, repo_name, repo_of, url_pr,
+    CheckState, GithubRepo, PrChecks, PrState, RollupItem, branch_pr, check_reads, logins,
+    origin_repo_of, repo_name, repo_of, url_pr,
 };
 use crate::{Error, FakeExec};
 use serde_json::{Value, json};

@@ -3,7 +3,8 @@ import type { Vocab } from "@overlord/api/vocab";
 import { plainLine } from "@overlord/core/markdown/plainLine";
 import { ACTIVITIES, activityWord } from "@overlord/core/sessions/activity";
 import { attentionOf } from "@overlord/core/sessions/attention";
-import { linksSortValue } from "@overlord/core/sessions/links";
+import { ciRunning } from "@overlord/core/sessions/ciProgress";
+import { linkDetail, linksSortValue } from "@overlord/core/sessions/links";
 import { progressText } from "@overlord/core/sessions/progress";
 import { heldMark, type PanelRow, type SubjectRow } from "@overlord/core/sessions/rows";
 import { stalledReason } from "@overlord/core/sessions/stagnation";
@@ -178,6 +179,33 @@ function ProgressCell({
  */
 const NO_STATE = "no state yet";
 
+/** `StatusReason` as one plain line, for a surface that cannot draw its link; null while the ticket progresses. */
+function reasonWords(row: PanelRow): string | null {
+  const tag = row.state?.current_status;
+  const waiting = waitingOf(row);
+  const told = plainLine(tag === undefined ? "" : waitReason(tag, row.state?.waiting_on));
+  if (waiting !== null && (waiting.kind !== "unknown" || told === "")) {
+    return waitingLine(waiting);
+  }
+  return told === "" ? null : told;
+}
+
+/**
+ * The CI progress of each of the row's pull requests whose checks still run, in place of the reason line: that line
+ * moves into the element's list of checks, after the pull request it is about.
+ */
+function CiLines({ row }: { readonly row: PanelRow }) {
+  const running = row.subject.links.filter((link) => ciRunning(link.checks));
+  const reason = reasonWords(row);
+  return running.map((link) => (
+    <CiProgress
+      checks={link.checks}
+      key={link.link}
+      reason={[linkDetail(link).title, reason].filter((p) => p !== null).join(" · ")}
+    />
+  ));
+}
+
 /**
  * Why a ticket does not progress, drawn under its Status chip: what it waits on while nobody works it (`waitingOf`,
  * overlordd's fact, its ticket linked), else the reason a `waiting` or `blocked` state gives (`waitReason`). An unknown
@@ -213,7 +241,8 @@ function StatusReason({
 /**
  * The Status cell: the row's pending ask first, a chip that opens it (`AskChip`), then the watcher's state tag as a chip
  * (what the work is doing: `implementing`, `testing`, `waiting`), then
- * under it why the ticket does not progress (`StatusReason`). A state stored before the tags may hold a sentence, cut to
+ * under it why the ticket does not progress (`StatusReason`), or, while a pull request's checks run, their progress
+ * (`CiLines`, the reason moved into its list). A state stored before the tags may hold a sentence, cut to
  * the column with the whole of it in its title. An open ticket with no state and nothing it waits on says so, muted;
  * one whose watcher never wrote a state because its calls fail says that instead, with the last failure, so a broken
  * model route reads on the row rather than as "no state yet" forever.
@@ -256,7 +285,9 @@ function StatusCell({
           Watcher failing: {failure}
         </span>
       )}
-      {tag === undefined && waitingOf(row) === null && isOpen(row.subject) ? (
+      {isOpen(row.subject) && row.subject.links.some((link) => ciRunning(link.checks)) ? (
+        <CiLines row={row} />
+      ) : tag === undefined && waitingOf(row) === null && isOpen(row.subject) ? (
         failure === null ? (
           <span className="text-xs text-subtle-foreground">{NO_STATE}</span>
         ) : null
