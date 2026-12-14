@@ -230,6 +230,119 @@ function olderPage(page: number): TranscriptEntry[] {
 }
 
 /**
+ * A running turn whose tool card prints a line a tick while replies stream in, and whose pages above land by themselves
+ * (as a rejoin reads back the depth the user had loaded), each prepended over the rows the view follows.
+ */
+function FollowThroughThread(args: React.ComponentProps<typeof Transcript>) {
+  const [ticks, setTicks] = useState(0);
+  const [pages, setPages] = useState(0);
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    const tick = setInterval(() => setTicks((n) => n + 1), 120);
+    return () => clearInterval(tick);
+  }, []);
+  useEffect(() => {
+    if (pages < PAGES && ticks > 0 && ticks % 12 === 0) {
+      setPages((n) => Math.min(PAGES, n + 1));
+    }
+  }, [pages, ticks]);
+  const loadEarlier = () => {
+    if (loading || pages >= PAGES) {
+      return;
+    }
+    setLoading(true);
+    setTimeout(() => {
+      setPages((n) => Math.min(PAGES, n + 1));
+      setLoading(false);
+    }, 200);
+  };
+  const above = Array.from({ length: pages }, (_, i) => olderPage(pages - 1 - i)).flat();
+  const replies = Array.from({ length: Math.floor(ticks / 8) }, (_, i) =>
+    entry({
+      at: NOW + 10_000 + i * 1_000,
+      role: "assistant",
+      text: `Reply ${i}: ${LONG.slice(0, 240)}`,
+    }),
+  );
+  const call = entry({
+    at: NOW + 5_000,
+    call: { id: "live", name: "bash" },
+    role: "tool",
+    text: "bash: bun test --watch",
+  });
+  const output = Array.from({ length: Math.min(ticks, 60) }, (_, i) => `test ${i + 1} passed`).join(
+    "\n",
+  );
+  const state = {
+    ...initial([...above, ...RUNNING.slice(0, 2), call, ...replies]),
+    busy: true,
+    startedAt: NOW,
+    tools: new Map([
+      [
+        "live",
+        {
+          args: { command: "bun test --watch" },
+          background: false,
+          done: false,
+          images: [],
+          isError: false,
+          name: "bash",
+          result: output,
+        },
+      ],
+    ]),
+  };
+  return (
+    <Transcript
+      {...args}
+      details={true}
+      history={{
+        ...HELD_WHOLE,
+        above: (PAGES - pages) * 100,
+        lines: (PAGES + 1) * 100,
+        loading,
+        more: pages < PAGES,
+      }}
+      loadEarlier={loadEarlier}
+      state={state}
+    />
+  );
+}
+
+/**
+ * While the turn runs, its tool card grows, replies stream in and pages of history land above: the view keeps following
+ * its end through all of it, never showing "Latest", until the user scrolls up.
+ */
+export const FollowsThroughHistoryAndGrowth: Story = {
+  decorators: SHORT_VIEW,
+  play: async ({ canvas, canvasElement }) => {
+    const log = canvasElement.querySelector<HTMLElement>('[role="log"]');
+    if (log === null) {
+      throw new Error("no log");
+    }
+    const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight <= 1;
+    let lost = 0;
+    const watch = () => {
+      if (canvas.queryByRole("button", { name: "Latest" }) !== null) {
+        lost += 1;
+      }
+      frame = requestAnimationFrame(watch);
+    };
+    let frame = requestAnimationFrame(watch);
+    await canvas.findByText("Older question 0", {}, { timeout: 8_000 });
+    await canvas.findByText(/^Reply 6:/u, {}, { timeout: 8_000 });
+    cancelAnimationFrame(frame);
+    await expect(lost).toBe(0);
+    await waitFor(() => expect(atEnd()).toBe(true));
+    scrollAsUser(log, log.scrollTop - 400);
+    const latest = await canvas.findByRole("button", { name: "Latest" });
+    await userEvent.click(latest);
+    await waitFor(() => expect(atEnd()).toBe(true));
+  },
+  render: (args) => <FollowThroughThread {...args} />,
+};
+
+/**
  * A turn running, the view following its end inside a long reply: the way back to the reply's start shows, and the log
  * keeps room for it, so the last line stays above the pill.
  */

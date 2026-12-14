@@ -430,7 +430,7 @@ export function Transcript({
               session={session}
               hidden={hidden}
               loadEarlier={
-                history.more && !history.loading && history.error === null ? earlier : undefined
+                history.more && !history.loading && history.error === null ? fillMinimap : undefined
               }
               log={view}
               look={minimapLook}
