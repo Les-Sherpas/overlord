@@ -31,7 +31,7 @@ import { Navigator } from "./navigator/Navigator";
 import { TicketCard } from "./TicketCard";
 import { Unsent } from "./Unsent";
 import { useLogScrollbar } from "./useLogScrollbar";
-import { useStickToBottom } from "./useStickToBottom";
+import { userScrolls, useStickToBottom } from "./useStickToBottom";
 
 /**
  * How much a turn pulls up under the one before it, so the one-line rows behind the conversation sit close: 4 px
@@ -275,7 +275,7 @@ export function Transcript({
   // The floating buttons, while they show.
   const bar = useRef<HTMLDivElement>(null);
   // The jump button shows while the user reads above the end, the view no longer following it.
-  const { away, scrollToEnd } = useStickToBottom(view, content);
+  const { away, following, scrollToEnd } = useStickToBottom(view, content);
   useLogScrollbar(view);
   // Sending a message always brings the view back to the end and follows the reply.
   const sendsSeen = useRef(sends);
@@ -295,7 +295,7 @@ export function Transcript({
   // The row the reader sees at the top when they ask for the page above, and where: it stays there once the page lands
   // above it.
   const kept = useRef<{ readonly key: string; readonly top: number } | null>(null);
-  const earlier = useCallback(() => {
+  const keepTopRow = useCallback(() => {
     const log = view.current;
     const row = content.current?.querySelector<HTMLElement>("[data-nav-key]");
     const key = row?.dataset["navKey"];
@@ -305,8 +305,19 @@ export function Transcript({
         top: row.getBoundingClientRect().top - log.getBoundingClientRect().top,
       };
     }
+  }, []);
+  // The user asks for the page above: they read at the top, and stay there.
+  const earlier = useCallback(() => {
+    keepTopRow();
     loadEarlier();
-  }, [loadEarlier]);
+  }, [keepTopRow, loadEarlier]);
+  // The minimap reads the page above to fill its column: a view following the end stays on the end.
+  const fillMinimap = useCallback(() => {
+    if (!following()) {
+      keepTopRow();
+    }
+    loadEarlier();
+  }, [following, keepTopRow, loadEarlier]);
   const above = history.above;
   // biome-ignore lint/correctness/useExhaustiveDependencies: a page above landing is what moves the rows, and only `above` says it landed.
   useLayoutEffect(() => {
@@ -320,6 +331,8 @@ export function Transcript({
       (one) => one.dataset["navKey"] === was.key,
     );
     if (row !== undefined) {
+      // A row kept for the reader above the end: not the view following it.
+      userScrolls(log);
       log.scrollTop += row.getBoundingClientRect().top - log.getBoundingClientRect().top - was.top;
     }
   }, [above]);
@@ -439,6 +452,7 @@ export function Transcript({
                   onClick={() => {
                     const log = view.current;
                     if (log !== null) {
+                      userScrolls(log);
                       const edge = log.getBoundingClientRect().top;
                       log.scrollTo({
                         behavior: scrollBehavior(),

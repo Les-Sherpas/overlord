@@ -161,6 +161,12 @@ export const NoticeFromOverlord: Story = {
   },
 };
 
+/** The user scrolls `log` to `top` with the wheel: only the user's own input takes the log off its end. */
+function scrollAsUser(log: HTMLElement, top: number) {
+  log.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: top - log.scrollTop }));
+  log.scrollTop = top;
+}
+
 /** A view shorter than the long reply, whatever the viewport. */
 const SHORT_VIEW: Story["decorators"] = [
   (Story) => (
@@ -200,7 +206,7 @@ export const Streaming: Story = {
     const before = log.scrollHeight;
     await waitFor(() => expect(log.scrollHeight).toBeGreaterThan(before));
     await waitFor(() => expect(atEnd()).toBe(true));
-    log.scrollTop = 0;
+    scrollAsUser(log, 0);
     const latest = await canvas.findByRole("button", { name: "Latest" });
     const grown = log.scrollHeight;
     await waitFor(() => expect(log.scrollHeight).toBeGreaterThan(grown));
@@ -211,6 +217,17 @@ export const Streaming: Story = {
   },
   render: (args) => <StreamingThread {...args} />,
 };
+
+/** Pages of the session above the latest one, each a question and its reply. */
+const PAGES = 3;
+
+function olderPage(page: number): TranscriptEntry[] {
+  const at = START - (page + 1) * 600_000;
+  return [
+    entry({ at, role: "user", text: `Older question ${page}` }),
+    entry({ at: at + 1_000, role: "assistant", text: `${LONG}\n\nOlder reply ${page}` }),
+  ];
+}
 
 /**
  * A turn running, the view following its end inside a long reply: the way back to the reply's start shows, and the log
@@ -268,7 +285,7 @@ export const ButtonsLeaveTheScrollBe: Story = {
       { timeout: 5000 },
     );
     // Mid-reply: past its start, far from the end, so both buttons come in.
-    log.scrollTop = log.scrollHeight / 2;
+    scrollAsUser(log, (log.scrollHeight - log.clientHeight) / 2);
     await new Promise((resolve) => setTimeout(resolve, 100));
     const before = log.scrollTop;
     const focused = document.activeElement;
@@ -322,7 +339,7 @@ export const ScrollUpNearTheEnd: Story = {
     );
     await settle();
     // The user scrolls up 40 px, well within a screen.
-    log.scrollTop -= 40;
+    scrollAsUser(log, log.scrollTop - 40);
     await settle();
     const reading = log.scrollTop;
     // The panel loses a few lines of room: a view that has been left reads on from the same place.
@@ -372,7 +389,7 @@ export const CommentScrolledAway: Story = {
       },
       { timeout: 5000 },
     );
-    log.scrollTop = 0;
+    scrollAsUser(log, 0);
     await new Promise((resolve) => setTimeout(resolve, 300));
     await expect(log.scrollTop).toBe(0);
     await expect(step.getBoundingClientRect().bottom).toBeLessThan(
