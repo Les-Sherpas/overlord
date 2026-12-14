@@ -320,8 +320,9 @@ async fn pin_merged(
 }
 
 /// Each repository's read of the round (`gh_batch`), by lowercased `owner/name`, with the `gh` account it was read
-/// with: the pull requests of the workspace's live slots not riding a train, and the branches of their pending links. A
-/// repository that cannot be read is logged and left out: its slots settle on the clock alone this round.
+/// with: the pull requests of the workspace's live slots not riding a train, and the branches of the pending links of
+/// every slot with no pull request yet, carried or not. A repository that cannot be read is logged and left out: its
+/// slots settle on the clock alone this round.
 async fn read_slots(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -330,7 +331,7 @@ async fn read_slots(
 ) -> Result<BTreeMap<String, (RepoRead, Option<String>)>, Error> {
     let mut asked: BTreeMap<String, (String, Vec<i64>, Vec<String>)> = BTreeMap::new();
     for t in slots {
-        if super::train::carrying_slot(&s.db(), key, t.slot_no)?.is_some() {
+        if t.pr.is_some() && super::train::carrying_slot(&s.db(), key, t.slot_no)?.is_some() {
             continue;
         }
         let wanted = match t.pr {
@@ -406,12 +407,10 @@ impl Pass for SlotsPass {
                 let ignored = ignored_checks(&s.db(), &key)?;
                 for t in slots {
                     let repo_read = reads.get(&t.repo.to_lowercase());
-                    // A slot riding a train is the train pass's: its head, its merge and its close settle there.
-                    if super::train::carrying_slot(&s.db(), &key, t.slot_no)?.is_some() {
-                        continue;
-                    }
                     // An ordered slot has no pull request to read: the open one on its pending link's branch attaches
-                    // itself, and the next round settles it.
+                    // itself, and the next round settles it. A slot a train carried from before its pull request
+                    // existed attaches here too: the train's `Carries` line names that pull request only once it has
+                    // a slot.
                     if t.pr.is_none() {
                         let c = super::attach::AttachCtx {
                             db: &s.db,
@@ -439,6 +438,10 @@ impl Pass for SlotsPass {
                                 e.message()
                             ),
                         }
+                        continue;
+                    }
+                    // A slot riding a train is the train pass's: its head, its merge and its close settle there.
+                    if super::train::carrying_slot(&s.db(), &key, t.slot_no)?.is_some() {
                         continue;
                     }
                     let read = t.pr.and_then(|pr| {
