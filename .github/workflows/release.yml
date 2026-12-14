@@ -8,11 +8,11 @@
 # anything.
 #
 # Every secret lives in the `release` environment, never in the repository: it deploys from main and v* tags only,
-# and each job in it waits for Loup's approval, so a branch's own workflow gets none. Only cut, apt and tap run in it:
-# a release asks twice, for cut when it starts and for apt and tap together once publish passed. In them only the
-# mint steps hold the `gh_app_id` and `gh_app_pem` secrets (the release GitHub App, AGENTS.md "CI"): the token cut
-# tags with (the tag ruleset lets only the App create v* tags), a read token where a job only looks, and the write
-# token tap pushes the cask with. The workflow's own token does everything else, with each job's `permissions`:
+# and each job in it waits for Loup's approval, so a branch's own workflow gets none. Only cut, macos (the Developer ID
+# that signs the vault helper), apt and tap run in it: a release asks three times, for cut when it starts, for macos
+# once cut tagged, and for apt and tap together once publish passed. Only the mint steps hold the `gh_app_id` and
+# `gh_app_pem` secrets (the release GitHub App, AGENTS.md "CI"): the token cut tags with (the tag ruleset lets only the
+# App create v* tags), a read token where a job only looks, and the write token tap pushes the cask with. The workflow's own token does everything else, with each job's `permissions`:
 # release-pr opens the release pull request with it, release-gates dispatches the pull request gates on it (a pull
 # request that token opens starts no workflow), and publish attaches with it. Every third-party action is pinned to
 # the commit its name comments; every binary a step downloads is checksummed.
@@ -187,11 +187,13 @@ jobs:
           if [ "$gated" -gt 0 ]; then echo "$branch at $sha already has its gates"; exit 0; fi
           gh workflow run pr.yml --repo "$CI_REPO" --ref "$branch"
 
-  # The builds hold no secret: the workflow's read-only token looks at the release.
+  # The builds look at the release with the workflow's read-only token. macos runs in the `release` environment for
+  # the Developer ID its `sign the vault helper` step alone reads; deb holds no secret.
   macos:
     name: macos
     needs: [please, cut]
     if: ${{ !cancelled() && (needs.cut.outputs.tag || needs.please.outputs.tag) != '' }}
+    environment: release
     runs-on: macos-15
     env:
       CI_PIPELINE_EVENT: tag
