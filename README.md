@@ -1,6 +1,6 @@
 No workflow holds a personal access token. The GitHub App `les-sherpas-woodpecker-ci` (installed on every
 Les-Sherpas repository: Contents, Pull requests and Issues read-write) is the `gh_app_id` and `gh_app_pem` repository
-secrets, and only a mint step holds them (AGENTS.md "CI"): `release.yml`'s release-please, macOS, deb and tap jobs
+secrets, and only a mint step holds them (AGENTS.md "CI"): `release.yml`'s release-please, macOS, deb, publish and tap jobs
 each mint 1 h installation tokens with `scripts/gh-app-token.ts`, each naming its repository and the least permission
 its step needs (reading this repository, writing its release, writing `Les-Sherpas/homebrew-tap`), and hand them to
 the steps that call GitHub as files those steps delete. No personal access token is involved. GitHub withholds

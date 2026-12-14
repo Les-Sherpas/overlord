@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# `linux-release-deb.sh prepare|build`: builds overlord_X.Y.Z_amd64.deb, one phase per step; the workflow's attach step
-# uploads it with the checked copy of scripts/gh-release-asset.ts, never with this file. The workflow checks the tag out,
-# so the binary and the web bundle are compiled from the tag's own source tree: version.json included. A dry run
-# (DRY_RUN set) builds and checks, nothing attached.
+# `linux-release-deb.sh prepare|build`: builds overlord_X.Y.Z_amd64.deb, one phase per step; the workflow's publish job
+# attaches it, once every build passed, with the checked copy of scripts/gh-release-asset.ts, never with this file.
+# The workflow checks the tag out, so the binary and the web bundle are compiled from the tag's own source tree:
+# version.json included. A dry run (DRY_RUN set) builds and checks, nothing attached.
 # A deb is immutable once attached: a rebuilt binary is not byte-identical, and apt.sherpas.com refuses a deb of a name it
 # already holds with other content. A release that already carries overlord_X.Y.Z_amd64.deb is therefore not built at all:
 # the attached deb is the release's, and this succeeds. Nothing is ever replaced (no --clobber).
@@ -12,7 +12,7 @@
 #            dist/deb/carried.
 #   build    no token at all. Runs third-party code (bun install, cargo build.rs and proc macros) without the clone's
 #            credentials: the workflow's checkout action leaves none in the environment, and the step adds no token.
-#            A deb to publish leaves dist/deb/ready, the only case in which the workflow mints release-write.
+#            A deb to publish leaves dist/deb/ready, the only case in which the workflow hands it to publish.
 set -euo pipefail
 
 phase=${1:?usage: linux-release-deb.sh prepare|build}
