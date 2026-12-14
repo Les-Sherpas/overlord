@@ -1,8 +1,9 @@
 # Cuts a release and ships it: on each push to main, the `please` job releases the merged release pull request and
-# opens the next one; when it cuts a tag, the downstream jobs run in this same run, ordered by `needs`:
-# macos attaches the runtime tarball and Overlord.app, deb the Debian package (apt publishes it to apt.sherpas.com),
-# and tap ships the Homebrew cask. A workflow_dispatch names a `tag` to (re)build and an optional `dry_run`, and
-# checks the tag out itself, so no tag-push webhook relays anything.
+# opens the next one; it outputs the tag to ship (the one it cut, or a workflow_dispatch's), and the downstream jobs
+# run in this same run, ordered by `needs`: macos attaches the runtime tarball and Overlord.app, deb the Debian
+# package in parallel (apt publishes it to apt.sherpas.com), and tap ships the Homebrew cask once macos is done. A
+# workflow_dispatch names a `tag` to (re)build and an optional `dry_run`, and checks the tag out itself, so no
+# tag-push webhook relays anything.
 #
 # Only the mint steps hold the `gh_app_id` and `gh_app_pem` repository secrets (the GitHub App
 # les-sherpas-woodpecker-ci, AGENTS.md "CI"): a release-please token set writing this repository (so the pull request
@@ -35,24 +36,28 @@ defaults:
 jobs:
   please:
     name: please
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     outputs:
-      tag: ${{ steps.release.outputs.tag }}
+      tag: ${{ steps.tag.outputs.tag }}
     env:
       CI_PIPELINE_EVENT: ${{ github.event_name }}
       CI_REPO: ${{ github.repository }}
       CI_WORKSPACE: ${{ github.workspace }}
+    # The release-please steps run on a push to main only; a workflow_dispatch runs just the `tag` step.
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - if: ${{ github.event_name == 'push' }}
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - if: ${{ github.event_name == 'push' }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - name: install release-please
+        if: ${{ github.event_name == 'push' }}
         run: npm ci --ignore-scripts --prefix scripts/ci/release-please
       # bun, pinned and checked here, runs the checked copy of the minting script with nothing else in its
       # environment.
       - name: mint the tokens
+        if: ${{ github.event_name == 'push' }}
         env:
           GH_APP_ID: ${{ secrets.gh_app_id }}
           GH_APP_PEM: ${{ secrets.gh_app_pem }}
@@ -72,6 +77,7 @@ jobs:
           done
       - id: release
         name: release the merged release pull request, then open or update the next one
+        if: ${{ github.event_name == 'push' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -84,22 +90,25 @@ jobs:
           tag=""
           if [ -n "$after" ] && [ "$after" != "$before" ]; then tag=${after##* }; fi
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
+      # The tag every downstream job builds: a tag ref's, the one this push cut, or the dispatch's. Empty skips them.
+      - id: tag
+        name: the tag to ship
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || (github.event_name == 'push' && steps.release.outputs.tag || inputs.tag) }}
+        run: echo "tag=$TAG" >>"$GITHUB_OUTPUT"
 
   macos:
     name: macos
+    # deb does not wait for it: it builds from its own checkout and reads only its own asset.
     needs: please
-    # always(): a skipped `please` (manual dispatch, a push that is not main's) must drop the release jobs as skipped,
-    # not cut the chain; a failed `please` reports nothing to build, so the tag guard keeps them skipped.
-    if: ${{ always() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.please.outputs.tag != '') || (github.event_name == 'workflow_dispatch' && inputs.tag != '') || github.ref_type == 'tag') }}
+    if: ${{ needs.please.outputs.tag != '' }}
     runs-on: macos-15
     env:
       CI_PIPELINE_EVENT: tag
-      CI_COMMIT_TAG: ${{ github.ref_type == 'tag' && github.ref_name || (github.event_name == 'push' && needs.please.outputs.tag || inputs.tag) }}
+      CI_COMMIT_TAG: ${{ needs.please.outputs.tag }}
       CI_REPO: ${{ github.repository }}
       CI_WORKSPACE: ${{ github.workspace }}
       DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
-    outputs:
-      tag: ${{ env.CI_COMMIT_TAG }}
     steps:
       # No cache: a release builds from nothing, so a cache a pull request wrote can never reach the bytes Macs
       # install (gha-trust.ts holds the gate open). persist-credentials: false: the build runs third-party code (bun
@@ -231,18 +240,18 @@ jobs:
 
   deb:
     name: deb
-    needs: macos
-    if: ${{ always() && needs.macos.outputs.tag != '' }}
+    needs: please
+    if: ${{ needs.please.outputs.tag != '' }}
     # glibc 2.35, older than the servers the deb installs on (trixie, 2.41), so the binary links against less.
     runs-on: ubuntu-22.04
     env:
       CI_PIPELINE_EVENT: tag
-      CI_COMMIT_TAG: ${{ needs.macos.outputs.tag }}
+      CI_COMMIT_TAG: ${{ needs.please.outputs.tag }}
       CI_REPO: ${{ github.repository }}
       CI_WORKSPACE: ${{ github.workspace }}
       DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
     outputs:
-      tag: ${{ needs.macos.outputs.tag }}
+      tag: ${{ needs.please.outputs.tag }}
     steps:
       # persist-credentials: false: the build runs third-party code (bun postinstalls, build.rs, proc macros) and the
       # checkout's token must not sit in the workspace's .git/config; the mint steps below provision what is needed.
@@ -328,12 +337,12 @@ jobs:
 
   tap:
     name: tap
-    needs: macos
-    if: ${{ always() && needs.macos.outputs.tag != '' }}
+    # The cask names Overlord.app, which macos attaches: a failed or skipped macos skips tap.
+    needs: [please, macos]
     runs-on: ubuntu-24.04
     env:
       CI_PIPELINE_EVENT: tag
-      CI_COMMIT_TAG: ${{ needs.macos.outputs.tag }}
+      CI_COMMIT_TAG: ${{ needs.please.outputs.tag }}
       CI_REPO: ${{ github.repository }}
       CI_WORKSPACE: ${{ github.workspace }}
       DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
