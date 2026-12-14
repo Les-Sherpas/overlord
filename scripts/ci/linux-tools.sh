@@ -58,7 +58,7 @@ if [ "$kind" = web ]; then
 fi
 
 if ! have cargo-llvm-cov "$CARGO_LLVM_COV"; then
-  fetch "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v$CARGO_LLVM_COV/cargo-llvm-cov-$CARGO_LLVM_COV-x86_64-unknown-linux-musl.tar.gz" \
+  fetch "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v$CARGO_LLVM_COV/cargo-llvm-cov-x86_64-unknown-linux-musl.tar.gz" \
     "$CARGO_LLVM_COV_SHA256" "$tmp/llvm-cov.tgz"
   tar -xzC "$bin" -f "$tmp/llvm-cov.tgz" cargo-llvm-cov
   mark cargo-llvm-cov "$CARGO_LLVM_COV"
