@@ -2289,6 +2289,53 @@ fn check_code_refuses_code_that_changes_the_identity_it_or_its_child_runs_with()
 }
 
 #[test]
+fn check_code_refuses_code_that_hands_git_config_to_itself_or_its_child() {
+    let refused = [
+        // Python: its own environment, which every git it spawns inherits.
+        r#"import os,subprocess; os.environ["GIT_DIR"]="/x/.git"; subprocess.run(["git","push","origin"])"#,
+        r"os.environ['GIT_CONFIG_COUNT'] = '1'",
+        r#"os.environ[f"GIT_CONFIG_KEY_{i}"] = "remote.origin.push""#,
+        r#"os.environ["GIT_CONFIG_VALUE_" + str(i)] = "refs/heads/x:refs/heads/main""#,
+        r#"os.environ.update(GIT_CONFIG_GLOBAL="/tmp/gitconfig")"#,
+        r#"os.environ.update({"GIT_CONFIG_PARAMETERS": "'remote.origin.url'='/x'"})"#,
+        r#"os.environ.setdefault("GIT_WORK_TREE", "/x")"#,
+        r#"os.putenv("GIT_CONFIG_SYSTEM", "/x")"#,
+        // Python: the env handed to the child, inline or built first.
+        r#"subprocess.run(["git","push","origin"], env={"GIT_CONFIG_COUNT":"1","GIT_CONFIG_KEY_0":"remote.origin.push","GIT_CONFIG_VALUE_0":"HEAD:main"})"#,
+        r#"subprocess.run(["git","push"], env=dict(os.environ, GIT_DIR="/x/.git"))"#,
+        "env = {**os.environ, \"GIT_COMMON_DIR\": \"/x\"}\nsubprocess.run([\"git\", \"push\"], env=env)",
+        "env = os.environ.copy()\nenv[\"GIT_CONFIG_NOSYSTEM\"] = \"1\"\nsubprocess.check_call([\"git\", \"push\"], env=env)",
+        // Node and Bun.
+        r#"process.env.GIT_DIR = "/x/.git"; execSync("git push origin")"#,
+        r#"process.env["GIT_CONFIG_COUNT"] = "1";"#,
+        r#"Bun.env.GIT_CONFIG_GLOBAL = "/tmp/c";"#,
+        r#"spawn("git", ["push"], { env: { ...process.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "remote.origin.push" } })"#,
+        r#"spawnSync("git", ["push"], { env: { ...process.env, [`GIT_CONFIG_KEY_${i}`]: "remote.origin.url" } })"#,
+        r#"Object.assign(process.env, { GIT_DIR: "/x/.git" })"#,
+        "const env = { ...process.env };\nenv.GIT_CONFIG_PARAMETERS = \"'push.default'='matching'\";\nexecFileSync(\"git\", [\"push\"], { env });",
+    ];
+    for text in refused {
+        assert_eq!(code(text), Some("git-config-injected"), "{text}");
+    }
+    let passes = [
+        r#"print(os.environ.get("GIT_DIR"))"#,
+        r#"if os.environ["GIT_CONFIG_COUNT"] == "0": pass"#,
+        r#"git_dir = os.environ.get("GIT_DIR", ".git")"#,
+        r#"del os.environ["GIT_DIR"]"#,
+        r#"os.environ.pop("GIT_CONFIG_COUNT", None)"#,
+        r"console.log(process.env.GIT_DIR)",
+        r"delete process.env.GIT_CONFIG_PARAMETERS;",
+        r#"os.environ["GIT_AUTHOR_NAME"] = "bot""#,
+        r#"subprocess.run(["git", "status"], env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LANG": "C"})"#,
+        r#"spawn("git", ["fetch"], { env: { ...process.env, GIT_SSH_COMMAND: "ssh -o BatchMode=yes" } })"#,
+        r#"os.environ["MY_GIT_DIR"] = "/x""#,
+    ];
+    for text in passes {
+        assert_eq!(code(text), None, "{text}");
+    }
+}
+
+#[test]
 fn check_code_lets_code_that_only_mentions_a_merge_run() {
     assert_eq!(code(r#"print("gh pr merge 5")"#), None);
     assert_eq!(code(r#"write("notes.md", "git push origin main")"#), None);
