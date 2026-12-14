@@ -247,6 +247,7 @@ export function Transcript({
           session={session}
           answer={outcomes.answers.get(call)}
           followed={outcomes.followed.has(call)}
+          superseded={outcomes.superseded.has(call)}
           html={entry.text}
           pending={pendingByCall.get(call)}
           project={project}

@@ -46,6 +46,7 @@ function draw(
       act={act}
       answer={state.answer}
       followed={false}
+      superseded={false}
       html={html}
       pending={"pending" in state ? state.pending : pendingAsk(html)}
       project="/test/workspace"
@@ -130,6 +131,7 @@ describe("an ask in the chat", () => {
         act={act}
         answer={undefined}
         followed={true}
+        superseded={false}
         html={NAMED}
         pending={undefined}
         project="/test/workspace"
@@ -138,5 +140,26 @@ describe("an ask in the chat", () => {
     );
     expect(screen.getByText("No longer open")).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "Name" })).toHaveProperty("disabled", true);
+  });
+
+  it("draws an ask a later one superseded as superseded, with no Send or Dismiss", () => {
+    act.mockClear();
+    render(
+      <AskCard
+        act={act}
+        answer={undefined}
+        followed={true}
+        superseded={true}
+        html={NAMED}
+        pending={undefined}
+        project="/test/workspace"
+        session="Lead"
+      />,
+    );
+    expect(screen.getByText("Superseded")).toBeTruthy();
+    expect(screen.queryByText("No longer open")).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("button", { name: /^Send/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
   });
 });

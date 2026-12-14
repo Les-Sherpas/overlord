@@ -42,6 +42,12 @@ describe("outcomesOf", () => {
     expect(later.answers.has("k1")).toBe(false);
   });
 
+  it("an ask is superseded once a later ask follows it, the newest never", () => {
+    const { superseded } = outcomesOf([ask("k1"), user("hi"), ask("k2"), ask("k3")]);
+    expect([...superseded].sort()).toEqual(["k1", "k2"]);
+    expect(outcomesOf([ask("k1"), user("hi")]).superseded.size).toBe(0);
+  });
+
   it("an answer that answers nothing drawn still reads, and the first answer wins", () => {
     const { answers } = outcomesOf([user(DISMISSED), user(DISMISSED.replace("dismissed", "x"))]);
     expect(answers.get("k2")).toEqual({ kind: "dismissed" });
