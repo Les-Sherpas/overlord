@@ -1,5 +1,6 @@
 import type { LinkChecks, RunState } from "@overlord/api/client/types.gen";
 import { useNow } from "@overlord/core/now";
+import { ciProgress } from "@overlord/core/sessions/ciProgress";
 import { cn } from "cn";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useReducedMotion } from "@/lib/motion";

@@ -17699,6 +17699,46 @@
           }
         }
       },
+      "CheckRun": {
+        "type": "object",
+        "description": "One gating check of a link's head, for its CI progress.",
+        "required": [
+          "name",
+          "state",
+          "started",
+          "finished",
+          "usual"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RunState"
+          },
+          "started": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "When it started, epoch seconds: GitHub's time, else when overlordd first read it running; null while queued."
+          },
+          "finished": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "When it finished, epoch seconds: GitHub's time, else when overlordd first read it finished; null while pending."
+          },
+          "usual": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "How long it usually takes to pass in this repository, seconds: the median of its recent passed runs; null with\nfewer than three."
+          }
+        }
+      },
       "ChoiceOption": {
         "type": "object",
         "description": "One choice of a [`SettingDecl::Choice`] setting.",
@@ -19975,7 +20015,8 @@
           "pass",
           "pending",
           "fail",
-          "ignored"
+          "ignored",
+          "runs"
         ],
         "properties": {
           "head": {
@@ -20003,6 +20044,13 @@
             "type": "integer",
             "description": "Checks `merge.ignored-checks` names: neither gate nor count.",
             "minimum": 0
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckRun"
+            },
+            "description": "Every gating check, by name."
           }
         }
       },
@@ -26262,6 +26310,16 @@
           "done",
           "error",
           "stale"
+        ]
+      },
+      "RunState": {
+        "type": "string",
+        "description": "What one gating check of a link's head says now.",
+        "enum": [
+          "passed",
+          "failed",
+          "running",
+          "queued"
         ]
       },
       "RunView": {

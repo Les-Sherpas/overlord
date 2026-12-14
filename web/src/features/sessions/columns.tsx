@@ -21,6 +21,7 @@ import { type Col, oneOf } from "@/features/table/features";
 import type { InAppLink } from "@/lib/links";
 import { AskChip } from "./AskChip";
 import { ActivityDot } from "./activity";
+import { CiProgress } from "./CiProgress";
 import { LinksCell } from "./LinksCell";
 import { NodeBadge } from "./NodeBadge";
 import { ProgressBar } from "./progress";

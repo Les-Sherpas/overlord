@@ -157,6 +157,58 @@ fn record_duration(
     Ok(())
 }
 
+/// The usual time each check of workspace `key` takes to pass, in seconds, by repository then check name: the median of
+/// its newest [`USUAL_SAMPLES`] passed runs. A check with fewer than [`USUAL_MIN_SAMPLES`] has none.
+pub fn usual_seconds(db: &Db, key: &str) -> Result<HashMap<String, HashMap<String, f64>>, Error> {
+    let mut stmt = db.conn().prepare(
+        "SELECT repo, name, seconds FROM check_durations WHERE workspace=?1
+          ORDER BY repo, name, finished DESC",
+    )?;
+    let mut runs: HashMap<String, HashMap<String, Vec<f64>>> = HashMap::new();
+    for row in stmt.query_map(params![key], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, f64>(2)?,
+        ))
+    })? {
+        let (repo, name, seconds) = row?;
+        let newest = runs.entry(repo).or_default().entry(name).or_default();
+        if newest.len() < USUAL_SAMPLES {
+            newest.push(seconds);
+        }
+    }
+    Ok(runs
+        .into_iter()
+        .map(|(repo, checks)| {
+            let usual = checks
+                .into_iter()
+                .filter_map(|(name, seconds)| Some((name, median(seconds)?)))
+                .collect();
+            (repo, usual)
+        })
+        .filter(|(_, checks): &(String, HashMap<String, f64>)| !checks.is_empty())
+        .collect())
+}
+
+/// The median of `seconds`; none with fewer than [`USUAL_MIN_SAMPLES`].
+fn median(mut seconds: Vec<f64>) -> Option<f64> {
+    if seconds.len() < USUAL_MIN_SAMPLES {
+        return None;
+    }
+    seconds.sort_by(f64::total_cmp);
+    let mid = seconds.len() / 2;
+    if seconds.len().is_multiple_of(2) {
+        Some((seconds.get(mid - 1)? + seconds.get(mid)?) / 2.0)
+    } else {
+        seconds.get(mid).copied()
+    }
+}
+
+const CHECK_ROW_SQL: &str =
+    "SELECT link_id, head, name, url, state, since, step, log, queued, started, finished
+     FROM task_link_checks";
+
 /// One `task_link_checks` row as [`CHECK_ROW_SQL`] selects it, its state still the stored text.
 struct CheckRow {
     link_id: i64,
@@ -299,6 +351,97 @@ mod tests {
             started: None,
             finished: None,
         }
+    }
+
+    fn passed(name: &str, started: f64, finished: f64) -> CheckRead {
+        CheckRead {
+            started: Some(started),
+            finished: Some(finished),
+            ..read(name, CheckState::Pass)
+        }
+    }
+
+    fn with_link(db: &Db, link_id: i64, repo: &str) {
+        db.conn()
+            .execute(
+                "INSERT INTO task_links (workspace, link_id, slug, repo, base, branch, pr, state, how, seen_ts)
+                 VALUES ('w', ?1, 't', ?2, 'main', 'feat/t', ?1, 'open', 'branch', 0)",
+                params![link_id, repo],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_passed_run_adds_its_duration_and_the_usual_is_the_median_of_three_or_more() {
+        let db = db();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('w', 0, 0);
+                 INSERT INTO subjects (workspace, slug, title, created_ts) VALUES ('w', 't', '', 0);",
+            )
+            .unwrap();
+        with_link(&db, 1, "o/r");
+        with_link(&db, 2, "o/q");
+        record(&db, "w", 1, "h1", &[passed("rust", 100.0, 400.0)], 500.0).unwrap();
+        record(&db, "w", 1, "h2", &[passed("rust", 100.0, 200.0)], 500.0).unwrap();
+        assert_eq!(
+            usual_seconds(&db, "w").unwrap(),
+            HashMap::new(),
+            "two runs tell no usual time"
+        );
+        record(&db, "w", 1, "h2", &[passed("rust", 100.0, 200.0)], 600.0).unwrap();
+        assert_eq!(
+            usual_seconds(&db, "w").unwrap().len(),
+            0,
+            "a head counts once"
+        );
+        record(&db, "w", 1, "h3", &[passed("rust", 100.0, 1100.0)], 700.0).unwrap();
+        record(&db, "w", 2, "h4", &[passed("rust", 0.0, 9.0)], 700.0).unwrap();
+        let mut pending = read("web", CheckState::Pending);
+        pending.started = Some(100.0);
+        record(&db, "w", 1, "h5", &[pending], 800.0).unwrap();
+        assert_eq!(
+            usual_seconds(&db, "w").unwrap(),
+            HashMap::from([(
+                "o/r".to_owned(),
+                HashMap::from([("rust".to_owned(), 300.0)])
+            )]),
+            "the median of 100, 300 and 1000; another repository's run and a running check count apart"
+        );
+        let (_, checks) = checks_of(&db, "w", 1).unwrap().unwrap();
+        assert_eq!(
+            (checks[0].queued, checks[0].started, checks[0].finished),
+            (false, Some(100.0), None)
+        );
+    }
+
+    #[test]
+    fn a_check_keeps_only_its_newest_durations() {
+        let db = db();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('w', 0, 0);
+                 INSERT INTO subjects (workspace, slug, title, created_ts) VALUES ('w', 't', '', 0);",
+            )
+            .unwrap();
+        with_link(&db, 1, "o/r");
+        for i in 0..25 {
+            let at = f64::from(i) * 100.0;
+            record(
+                &db,
+                "w",
+                1,
+                &format!("h{i}"),
+                &[passed("rust", at, at + 10.0)],
+                at,
+            )
+            .unwrap();
+        }
+        let kept: i64 = db
+            .conn()
+            .query_row("SELECT count(*) FROM check_durations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, DURATIONS_KEPT);
     }
 
     fn db() -> Db {

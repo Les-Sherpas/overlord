@@ -301,6 +301,59 @@ mod tests {
     }
 
     #[test]
+    fn a_link_lists_each_gating_check_as_a_run_queued_apart_with_its_times_and_its_usual_duration()
+    {
+        let db = overlord_db::testdb();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('w', 0, 0);
+                 INSERT INTO subjects (workspace, slug, title, created_ts) VALUES ('w', 't', '', 0);
+                 INSERT INTO task_links (workspace, link_id, slug, repo, base, branch, pr, state, how, seen_ts)
+                   VALUES ('w', 1, 't', 'o/r', 'main', 'feat/t', 3, 'open', 'branch', 0);
+                 INSERT INTO check_durations (workspace, repo, name, head, seconds, finished)
+                   VALUES ('w', 'o/r', 'rust', 'a', 200, 1), ('w', 'o/r', 'rust', 'b', 300, 2),
+                          ('w', 'o/r', 'rust', 'c', 400, 3), ('w', 'o/q', 'web', 'a', 9, 1),
+                          ('w', 'o/q', 'web', 'b', 9, 2), ('w', 'o/q', 'web', 'c', 9, 3);",
+            )
+            .unwrap();
+        let running = CheckRead {
+            started: Some(40.0),
+            ..read("rust", CheckState::Pending)
+        };
+        let queued = CheckRead {
+            queued: true,
+            ..read("web", CheckState::Pending)
+        };
+        record(
+            &db,
+            "w",
+            1,
+            "h1",
+            &[running, queued, read("lint", CheckState::Fail)],
+            50.0,
+        )
+        .unwrap();
+        let tasks = task_links(&db, "w", &slugs(&["t"])).unwrap();
+        let runs: Vec<&CheckRun> = tasks["t"].links[0].checks.runs.iter().collect();
+        let run = |name: &str, state, started, finished, usual| CheckRun {
+            name: name.to_owned(),
+            state,
+            started,
+            finished,
+            usual,
+        };
+        assert_eq!(
+            runs,
+            [
+                &run("lint", RunState::Failed, None, Some(50.0), None),
+                &run("rust", RunState::Running, Some(40.0), None, Some(300.0)),
+                &run("web", RunState::Queued, None, None, None),
+            ],
+            "a run falls back on when overlordd read it; another repository's usual time is not this one's"
+        );
+    }
+
+    #[test]
     fn a_task_is_all_merged_once_a_link_merged_and_none_is_left() {
         let db = overlord_db::testdb();
         db.conn()
