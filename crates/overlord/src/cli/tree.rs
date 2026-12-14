@@ -269,7 +269,7 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::string("repo").help("the repository as owner/name, e.g. acme/app (the CLI defaults to its checkout's origin)"),
                 Opt::string("base").help("the branch the pull request merges into, e.g. main; default: the repository's default branch; the attached pull request's own base replaces it"),
                 Opt::string("branch").help("the head branch the pull request will have, e.g. feat/my-task; its open pull request attaches itself to the slot; default: the branch your worktree is on when it is a checkout of `repo`, else feat/<slug>"),
-                Opt::strings("areas").help("a path prefix the pull request expects to touch, one per value, e.g. [\"crates/overlord/src/merge\"]; the orchestrator keeps slots whose areas meet apart until both pull requests' changed files are read, then the files alone decide"),
+                Opt::strings("areas").help("a path prefix the pull request expects to touch, one per value, e.g. [\"crates/overlord/src/merge\"]; areas keep slots apart until their diffs are read"),
                 Opt::string("size").choices(["small", "medium", "large"]).help("the pull request's rough size; default medium; small ones are called first"),
                 Opt::int("eta-minutes").help("roughly how many minutes until the pull request is ready, e.g. 90"),
                 Opt::strings("depends").help("a slot number this one must land after, one per value, e.g. [\"451\"]"),
