@@ -164,10 +164,12 @@ jobs:
 
   # A pull request the workflow's token opens or pushes to starts no workflow: the pull request gates are dispatched on
   # the release branch whenever its head has none yet, so their check runs (`pr / rust`, ...) land on that head. A
-  # job of its own, running no repository code, is the only one that may dispatch workflows.
+  # job of its own, running no repository code, is the only one that may dispatch workflows. Its `if` names release-pr
+  # alone: without one, the implicit success() is false whenever cut was skipped, as on every push that cuts nothing.
   release-gates:
     name: release-gates
     needs: release-pr
+    if: ${{ !cancelled() && needs.release-pr.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       actions: write
