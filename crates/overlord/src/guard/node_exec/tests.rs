@@ -111,6 +111,29 @@ fn a_script_on_a_shell_s_stdin_is_judged_as_the_shell_runs_it() {
 }
 
 #[test]
+fn a_script_file_on_the_node_is_refused_unread_not_passed() {
+    let db = world();
+    for body in [
+        shell("sh /tmp/x.sh"),
+        exec(&["/bin/sh", "/tmp/x.sh"]),
+        exec(&["python3", "/tmp/x.py"]),
+        shell("./x.sh"),
+        shell("cat /tmp/x.sh | sh"),
+    ] {
+        let text = verdict(&db, &body).unwrap_or_else(|| panic!("{:?} ran", body.argv));
+        assert!(
+            text.contains("not readable from the central"),
+            "{:?}: {text}",
+            body.argv
+        );
+    }
+    assert_eq!(
+        verdict(&db, &shell("printf 'gh pr merge 5\\n' > /tmp/x.sh")),
+        None
+    );
+}
+
+#[test]
 fn a_push_to_a_protected_branch_follows_the_workspace_s_push_ladder() {
     let db = world();
     assert_refused(&db, &shell("git push origin main"), "git-push-protected");

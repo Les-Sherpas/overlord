@@ -7,10 +7,11 @@
 //!
 //! The central reads nothing of the node's machine, so [`NodeExecProbe`] answers for it:
 //! - none: the node's git config (git's defaults: a push to a protected branch through a remote name has no GitHub
-//!   remote to ask the ladder about, so it is refused), its gh aliases (read on every gh call), its environment, its
-//!   files and its rc (`/bin/sh -c` reads none);
-//! - unreadable, which refuses the command: the branch checked out, a remote's default branch, git aliases, links and
-//!   repositories on the node's disk: what decides where a push lands or what a git word runs. A node session's own
+//!   remote to ask the ladder about, so it is refused), its gh aliases (read on every gh call), its environment and
+//!   its rc (`/bin/sh -c` reads none);
+//! - unreadable, which refuses the command: the branch checked out, a remote's default branch, git aliases, links,
+//!   repositories and files on the node's disk: what decides where a push lands or what a git word, a script
+//!   (`sh x.sh`, `python3 x.py`) or a `cat` reads. A node session's own
 //!   guard reads them on the node.
 //!
 //! A secret scan of a `git commit` or `git push` reads the change on the node's disk, which the central cannot: it lets
@@ -157,8 +158,8 @@ impl Probe for NodeExecProbe<'_> {
         Ok(Defs::empty())
     }
 
-    fn read_file(&self, _path: &str) -> Result<Option<String>, ProbeError> {
-        Ok(None)
+    fn read_file(&self, path: &str) -> Result<Option<String>, ProbeError> {
+        Err(unreadable(&format!("the file {path}")))
     }
 
     fn env(&self, _name: &str) -> Result<Option<String>, ProbeError> {
