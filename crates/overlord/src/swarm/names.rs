@@ -115,8 +115,11 @@ pub const ADJECTIVES: [&str; 50] = [
     "Noodly",
 ];
 
-/// `^[A-Za-z][A-Za-z0-9_-]{0,63}$`: what a session may be named.
-pub fn is_name(name: &str) -> bool {
+/// What a session may be named, as a refusal quotes it: [`is_session_name`] checks it.
+pub const SESSION_NAME_PATTERN: &str = "^[A-Za-z][A-Za-z0-9_-]{0,63}$";
+
+/// The name matches [`SESSION_NAME_PATTERN`].
+pub fn is_session_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && name.len() <= 64
@@ -292,7 +295,7 @@ mod tests {
         let mut seen = HashSet::new();
         for _ in 0..500 {
             let name = pick_name(&db, &hashed_random).unwrap();
-            assert!(is_name(&name), "{name}");
+            assert!(is_session_name(&name), "{name}");
             assert!(seen.insert(name.to_lowercase()), "{name} picked twice");
         }
         let reserved: i64 = db
@@ -314,15 +317,15 @@ mod tests {
     }
 
     #[test]
-    fn is_name_takes_a_letter_then_letters_digits_dashes_and_underscores_up_to_64() {
-        assert!(is_name("Ann"));
-        assert!(is_name("a-b_c9"));
-        assert!(is_name(&"a".repeat(64)));
-        assert!(!is_name(""));
-        assert!(!is_name("9a"));
-        assert!(!is_name("a b"));
-        assert!(!is_name("a.b"));
-        assert!(!is_name(&"a".repeat(65)));
-        assert!(!is_name("é"));
+    fn is_session_name_takes_a_letter_then_letters_digits_dashes_and_underscores_up_to_64() {
+        assert!(is_session_name("Ann"));
+        assert!(is_session_name("a-b_c9"));
+        assert!(is_session_name(&"a".repeat(64)));
+        assert!(!is_session_name(""));
+        assert!(!is_session_name("9a"));
+        assert!(!is_session_name("a b"));
+        assert!(!is_session_name("a.b"));
+        assert!(!is_session_name(&"a".repeat(65)));
+        assert!(!is_session_name("é"));
     }
 }

@@ -21,7 +21,8 @@ use overlord_core::guard::told::main_verb_told;
 use overlord_core::guard::{
     Defs, Hit, Probe, ProbeError, Rule, Standing, Who, check_bash, check_code,
 };
-use overlord_core::redact::{SPACE, redact};
+use overlord_core::json::SPACE;
+use overlord_core::redact::redact;
 use overlord_core::state::live_state_dir;
 use regex::Regex;
 use serde_json::Value;
@@ -266,38 +267,69 @@ pub(crate) const MERGE_TOLD: &str = "No session merges a pull request: overlord 
 
 /// What the session reads in place of the command's output (TS `reason`).
 pub fn reason(hit: &Hit, standing: Option<&Standing>) -> String {
-    let mut guard = "merge guard";
     let verb_told = if hit.rule == Rule::OverlordMainVerb {
         main_verb_told(&hit.matched)
     } else {
         None
     };
-    let own: String = match hit.rule {
+    let guard = rule_guard(hit.rule, verb_told.is_some());
+    let own = rule_text(hit, standing, verb_told);
+    let quoted = hit.in_text.then(|| "It sits in backticks or `$( )` inside double quotes, and bash runs those before the command: this was text, not a command. Put the text in single quotes, or pass it through a file.".to_owned());
+    [
+        format!(
+            "{guard}: refused before it ran (rule `{}`): {}",
+            hit.rule.as_str(),
+            redact(&hit.matched)
+        ),
+        quoted.unwrap_or(own),
+    ]
+    .join("\n")
+}
+
+/// The guard a refusal of `rule` is signed with. `told`: a main-only verb refused with its own text
+/// ([`main_verb_told`]), which keeps the merge guard's name.
+fn rule_guard(rule: Rule, told: bool) -> &'static str {
+    match rule {
+        Rule::KillPattern => "process guard",
+        Rule::DocumentalistDelivery => "documentalist guard",
+        Rule::ParseLimit => "guard",
+        Rule::SessionHostReach
+        | Rule::IdentityForge
+        | Rule::VaultHabit
+        | Rule::SecretScan
+        | Rule::OverlordTool
+        | Rule::McpAction
+        | Rule::GhAdmin
+        | Rule::GitControlWrite
+        | Rule::OpaqueScript
+        | Rule::GuardUnavailable => "overlord guard",
+        Rule::OverlordMainVerb if !told => "overlord guard",
+        _ => "merge guard",
+    }
+}
+
+/// The text of a refusal of `hit`: `told` is a main-only verb's own refusal ([`main_verb_told`]).
+fn rule_text(hit: &Hit, standing: Option<&Standing>, told: Option<&str>) -> String {
+    match hit.rule {
         Rule::SessionHostReach => {
-            guard = "overlord guard";
             "The session host's socket and overlordd's API token are overlordd's and the user's: a session reaches another, the main session included, by message (`write` to its `agent://<pid>`) alone, never by prompting, steering or aborting it.".to_owned()
         }
         Rule::IdentityForge => {
-            guard = "overlord guard";
             "A command runs under the session's own identity: no identity variable set or stripped for it, and nothing started through launchd, `open`, AppleScript, `at`, cron, a detached `screen` or tmux, which drop it and pass for the user.".to_owned()
         }
         Rule::KillPattern => {
-            guard = "process guard";
             "The host is shared: a kill by name or pattern also stops other sessions' runs, and overlordd's jobs. Stop only what you started, by the PID you recorded (`cmd & pid=$!`, then `kill $pid`, or `%1`); bound a build or a suite with `run_process`'s `timeout_s`.".to_owned()
         }
         Rule::VaultHabit => {
-            guard = "overlord guard";
             format!(
                 "Credentials come only from credential_grant, search_credential and with_credentials. {} was refused.",
                 redact(&hit.matched)
             )
         }
         Rule::SecretScan => {
-            guard = "overlord guard";
             "The change holds a value a credential grant handed out, at the lines named above: a secret never goes into a commit or a push. Take it out (the code reads it from its environment, which `with_credentials` fills at run time), stage that, and run the command again.".to_owned()
         }
         Rule::OverlordTool => {
-            guard = "overlord guard";
             let role = role_of(standing);
             let args: Vec<String> = hit
                 .matched
@@ -312,7 +344,6 @@ pub fn reason(hit: &Hit, standing: Option<&Standing>) -> String {
             )
         }
         Rule::DocumentalistDelivery => {
-            guard = "documentalist guard";
             "This session is a documentalist: it produces reports, documents and artifacts, and never opens the delivery cycle (no commit, push, pull request, merge slot, review or merge). Publish the output with `overlord lavish <file>`, or put it in a message; for a change to a repository, message the main session (`write` to its `agent://<pid>`, first line `QUESTION:`): it dispatches a worker ticket that follows this one, carrying its summary and files over.".to_owned()
         }
         Rule::GitPushProtected => {
@@ -325,49 +356,32 @@ pub fn reason(hit: &Hit, standing: Option<&Standing>) -> String {
             "A push is judged on the repository's config as it is on disk: no push runs with git config handed in on git's command line (`-c`, `--config-env`, `--git-dir`) or through the environment (`GIT_CONFIG_COUNT` and `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`), and no command line sets or exports one of those variables, nor one that moves where git or gh read their config or programs (`HOME`, `XDG_CONFIG_HOME`, `GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_PROXY_COMMAND`, `GIT_ASKPASS`, `GIT_EXTERNAL_DIFF`, `GH_CONFIG_DIR`, `GH_HOST`). Push from the checkout itself with its refspec spelled: `git push origin HEAD:<branch>`.".to_owned()
         }
         Rule::McpAction => {
-            guard = "overlord guard";
             "This MCP tool acts outside the session's ticket (it merges, deploys, syncs, executes, sends, publishes or deletes), and only the main session calls one. Ask the main session (`write` to its `agent://<pid>`, first line `QUESTION:`), naming the tool and its input.".to_owned()
         }
         Rule::GhAdmin => {
-            guard = "overlord guard";
             "Outside the main session, `gh` reads anything, and writes only what a ticket's work needs: pull requests (create, edit, comment, ready, close), issues, labels, project items, reactions and CI reruns, as subcommands or as the matching API calls. Settings, rulesets, branch protection, environments and deployment approvals, secrets and variables, workflow dispatches, releases, repository changes, `gh auth` changes (`gh auth token` and `gh auth status` stay), `gh config set`, extensions and any other API write are the main session's: ask it (`write` to its `agent://<pid>`, first line `QUESTION:`).".to_owned()
         }
         Rule::GitControlWrite => {
-            guard = "overlord guard";
             "Git hooks and the git, gh and ssh config run commands later, with the session's credentials, where the guard never reads them: outside the main session nothing writes `.git/hooks`, the repository's `core.hooksPath`, `.git/config`, `~/.gitconfig`, `~/.config/git`, `~/.config/gh` or `~/.ssh`, and no `git config` or `git -c` sets a key that names a command (`core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, `core.pager`, `*.editor`, `credential.helper`, `filter.*`, `diff.*`, `alias.*` with `!`, `include.path`…). Run the command itself instead.".to_owned()
         }
         Rule::OpaqueScript => {
-            guard = "overlord guard";
             "The guard reads every script before it runs, and could not read this one: a file this same command line writes or downloads, a file not there yet or past 64 KiB, a path it cannot resolve (`$(mktemp)`, a variable a program set), a process substitution of a program's output, or a wrapper it does not know. Write the script with the `write` tool or in one call, then run it by its path in a later call; run a known command directly rather than through an unknown wrapper.".to_owned()
         }
         Rule::GuardUnavailable => {
-            guard = "overlord guard";
             "The guard's checker could not answer, and this call names a program it guards (`git`, `gh`, `hub`, `curl`, `wget`, an HTTP client or `overlord`): outside the main session such a call waits for the checker. Retry in a moment; if it keeps failing, tell the main session.".to_owned()
         }
         Rule::ParseLimit => {
-            guard = "guard";
             "The guard could not read this command, so it did not run: it does not parse, or passes the parse limit. Fix its syntax, or split it into simpler commands: fewer nested substitutions, a long script in a file.".to_owned()
         }
         _ => {
-            if let Some(told) = verb_told {
+            if let Some(told) = told {
                 told.to_owned()
             } else if hit.rule == Rule::OverlordMainVerb {
-                guard = "overlord guard";
                 "Dispatching and staffing tickets is the main session's: message it (`write` to its `agent://<pid>`)."
                     .to_owned()
             } else {
                 MERGE_TOLD.to_owned()
             }
         }
-    };
-    let quoted = hit.in_text.then(|| "It sits in backticks or `$( )` inside double quotes, and bash runs those before the command: this was text, not a command. Put the text in single quotes, or pass it through a file.".to_owned());
-    [
-        format!(
-            "{guard}: refused before it ran (rule `{}`): {}",
-            hit.rule.as_str(),
-            redact(&hit.matched)
-        ),
-        quoted.unwrap_or(own),
-    ]
-    .join("\n")
+    }
 }

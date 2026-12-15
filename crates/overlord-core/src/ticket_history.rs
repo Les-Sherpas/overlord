@@ -238,6 +238,14 @@ pub fn summary_entry(
     )
 }
 
+/// "`subject` revoked", with the reason `detail` gives when it is not blank.
+fn revoked_text(subject: &str, detail: &str) -> String {
+    match detail.trim() {
+        "" => format!("{subject} revoked."),
+        reason => format!("{subject} revoked: {reason}"),
+    }
+}
+
 /// A merge event (`merge_event.kind`, `detail`) on `repo#pr` as an entry, or none for an event the story leaves out
 /// (reviewer assignments, train bookkeeping).
 pub fn merge_event_entry(
@@ -264,11 +272,7 @@ pub fn merge_event_entry(
         "revoked" => (
             Kind::MergeTicket,
             Tier::Milestone,
-            if detail.trim().is_empty() {
-                format!("Merge ticket for {label} revoked.")
-            } else {
-                format!("Merge ticket for {label} revoked: {}", detail.trim())
-            },
+            revoked_text(&format!("Merge ticket for {label}"), detail),
         ),
         "withdrawn" => (
             Kind::MergeTicket,
@@ -313,11 +317,7 @@ pub fn slot_event_entry(
         "expired" => (Tier::Routine, format!("{slot}'s call for {pull} expired.")),
         "revoked" => (
             Tier::Milestone,
-            if detail.trim().is_empty() {
-                format!("{slot}'s call for {pull} revoked.")
-            } else {
-                format!("{slot}'s call for {pull} revoked: {}", detail.trim())
-            },
+            revoked_text(&format!("{slot}'s call for {pull}"), detail),
         ),
         "ci-red" => (
             Tier::Milestone,

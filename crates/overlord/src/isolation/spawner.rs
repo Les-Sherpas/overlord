@@ -15,13 +15,14 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 
 use super::users::{UnixUser, UserDb};
 use super::wire::{Reply, Request, SPAWN_FDS, recv_request, write_reply};
+use crate::locks::lock;
 
 /// How long the spawner's children get after SIGTERM, once overlordd is gone, before SIGKILL.
 const STOP_GRACE: Duration = Duration::from_secs(3);
@@ -240,10 +241,6 @@ fn spawn(
         .map_or(-1, std::os::unix::process::ExitStatusExt::into_raw);
     lock(&live.children).remove(&pid);
     let _ = write_reply(&mut conn, &Reply::Exited { status });
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn signal_child(live: &Live, pid: u32, signal: i32, group: bool) -> bool {

@@ -20,10 +20,10 @@ use super::call::{self, Transport};
 use super::progress;
 use super::state::{self, TicketState};
 use super::store::{self, ReadTo, Success, WatcherRow};
-use crate::api::transcript::{Role, blob_dir, entries_of};
 use crate::prompts;
 use crate::session_files::cursor::{Cursor, ReadEntry, read_session};
 use crate::session_files::entry::entry_ts;
+use crate::session_files::transcript::{Role, blob_dir, entries_of};
 use crate::store::{sessions, tickets};
 use crate::swarm::waiting_on::{WaitingKind, WaitingOn, waiting_on_one};
 

@@ -11,8 +11,8 @@ use super::{
     train_of_slot_no,
 };
 use crate::merge::slots::{
-    Slot, SlotState, Verdict, counted_verdict, event, set_head, set_state, settle_outside_in,
-    slot_of_no, slot_of_pr,
+    Slot, SlotState, Verdict, counted_verdict, event, event_kind, set_head, set_state,
+    settle_outside_in, slot_of_no, slot_of_pr,
 };
 
 /// The slots the pull requests `named` belong to, each one's live slot; refused naming the first pull request with no
@@ -376,7 +376,7 @@ pub fn set_carried_head(
             )));
         }
         set_head(db, key, slot_no, head, now)?;
-        event(db, key, slot_no, now, "carried-head", head)
+        event(db, key, slot_no, now, event_kind::CARRIED_HEAD, head)
     })
 }
 
@@ -416,7 +416,7 @@ pub fn carried_merged(db: &Db, key: &str, m: &Member, sha: &str, now: f64) -> Re
             key,
             s.slot_no,
             now,
-            "merged-in-train",
+            event_kind::MERGED_IN_TRAIN,
             &format!("{} {sha}", m.train_name()),
         )
     })

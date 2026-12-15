@@ -11,13 +11,13 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::guard::{Hit, ProbeError, Rule};
+use crate::json::SPACE;
 use crate::json::{is_js_space, js_trim};
-use crate::redact::SPACE;
 
 use super::channels::{code_reaches_host, host_barred};
 use super::context::{
-    Check, Ctx, GIT_CONFIG_ENV, GIT_CONFIG_ENV_PREFIXES, GIT_RELOCATE_ENV, IDENTITY, OPAQUE, Stop,
-    compile, isolated, shell_words,
+    Check, ChildPositional, Ctx, GIT_CONFIG_ENV, GIT_CONFIG_ENV_PREFIXES, GIT_RELOCATE_ENV,
+    IDENTITY, OPAQUE, Stop, compile, isolated, shell_words,
 };
 use super::http::MERGE_MUTATION;
 use super::vault::code_sets_vault_session;
@@ -209,7 +209,7 @@ fn process_call_verdict(code: &str, ctx: &Ctx<'_>) -> Check {
             return Ok(Some(hit(Rule::IdentityForge, line_at(code, at).to_owned())));
         }
         if let Some(command) = call_command(code, at) {
-            let verdict = (ctx.run_text)(&command, &isolated(ctx, None))?;
+            let verdict = (ctx.run_text)(&command, &isolated(ctx, ChildPositional::Inherit))?;
             if verdict.is_some() {
                 return Ok(verdict);
             }
@@ -223,7 +223,7 @@ fn tagged_verdict(code: &str, ctx: &Ctx<'_>) -> Check {
     for m in TAGGED.find_iter(code) {
         let tick = m.end().saturating_sub(1);
         if let Some(lit) = read_literal(code, tick) {
-            let verdict = (ctx.run_text)(&lit.value, &isolated(ctx, None))?;
+            let verdict = (ctx.run_text)(&lit.value, &isolated(ctx, ChildPositional::Inherit))?;
             if verdict.is_some() {
                 return Ok(verdict);
             }

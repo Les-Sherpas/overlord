@@ -7,7 +7,7 @@
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use overlord_core::state::{StateDir, open_lock_file};
@@ -22,6 +22,7 @@ use super::supervisor::process::{OsProcesses, Processes};
 use super::supervisor::{AccessOverlays, LogFn, SessionRecords, Supervisor, SupervisorOptions};
 use crate::daemon::events::DaemonEvents;
 use crate::isolation::SessionUsers;
+use crate::locks::lock;
 use crate::mesh::Mesh;
 use crate::omp::daemon_dir;
 use crate::session_access::overlays_for_spawn;
@@ -168,10 +169,6 @@ impl std::fmt::Debug for Hosting {
             .field("supervisor", &self.supervisor)
             .finish_non_exhaustive()
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Hosting {

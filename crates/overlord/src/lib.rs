@@ -7,10 +7,13 @@
 
 pub mod api;
 pub mod approvals;
+pub mod atomic_file;
+pub mod audit;
 pub mod backup;
 pub mod bind;
 pub mod browser;
 pub mod caller;
+pub mod capability;
 pub mod catalog;
 pub mod ci_main;
 pub mod cli;
@@ -71,6 +74,7 @@ pub mod telemetry;
 pub mod terminal;
 pub mod titles;
 pub mod tool_pins;
+pub mod trim;
 pub mod upgrade;
 pub mod usage;
 pub mod vault;
@@ -78,6 +82,7 @@ pub mod vigie;
 pub mod vocab;
 pub mod watch429;
 pub mod watcher;
+pub mod web_sessions;
 
 #[cfg(test)]
 mod tests;

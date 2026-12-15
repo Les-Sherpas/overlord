@@ -38,9 +38,7 @@ struct StepJson {
 fn failed(conclusion: Option<&str>) -> bool {
     matches!(
         conclusion.map(str::to_ascii_uppercase).as_deref(),
-        Some(
-            "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE" | "STALE"
-        )
+        Some("FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE")
     )
 }
 
@@ -117,7 +115,13 @@ pub async fn failed_job_log(
         .find(|s| failed(s.conclusion.as_deref()))
         .map(|s| s.name.clone());
     let path = format!("repos/{repo}/actions/jobs/{}/logs", job.id);
-    let ran = exec.run_async(&call_with(&["gh", "api", &path], env)).await;
+    // An Actions log is coloured, and gh refuses to print escape sequences without the flag; [`excerpt`] strips them.
+    let ran = exec
+        .run_async(&call_with(
+            &["gh", "api", &path, "--allow-escape-sequences"],
+            env,
+        ))
+        .await;
     let log = if ran.code != 0 {
         format!("(log unavailable: gh api {path}: {})", js_trim(&ran.err))
     } else {
@@ -164,6 +168,10 @@ mod tests {
         assert!(failed(Some("CANCELLED")));
         assert!(!failed(Some("SUCCESS")));
         assert!(!failed(Some("SKIPPED")));
+        assert!(
+            !failed(Some("stale")),
+            "a superseded job is pending, not red"
+        );
         assert!(!failed(None));
     }
 }

@@ -14,11 +14,11 @@ use overlord_core::Error;
 use overlord_core::physical_path::physical_path;
 use serde_json::{Value, json};
 
-use super::trim::{self, Descend, Trimmed};
 use super::{
     COMMAND_TIMEOUT, Entry, IDLE_SWEEP, KILL_TIMEOUT, Mode, Nap, STOP_TIMEOUT, State, Supervisor,
     Wake, spawn, tmpdir,
 };
+use crate::trim::{self, Descend, Trimmed};
 
 impl Supervisor {
     /// The session's entry id once anything addressed to it may be delivered: a hibernated session is resumed first
@@ -197,91 +197,19 @@ impl Supervisor {
         if let Ok(data) = &asked {
             self.record_session(session, entry_id, data, true);
         }
-        let child_id = {
-            let mut state = self.lock();
-            let now = self.0.opts.clock.now();
-            let Some(entry) = state
-                .entries
-                .get_mut(session)
-                .filter(|e| e.id == entry_id && e.nap == Nap::Checking)
-            else {
-                return false;
-            };
-            let Some(child_id) = entry
-                .child
-                .as_ref()
-                .map(|c| c.child_id)
-                .filter(|_| settled && entry.idle())
-            else {
-                entry.nap = Nap::Awake;
-                entry.idle_since = now;
-                return false;
-            };
-            entry.nap = Nap::Stopping;
-            child_id
+        let Some(child_id) = self.nap_child(session, entry_id, settled) else {
+            return false;
         };
-        // No child to stop: it exited on its own since the lock was released, and its exit kept the entry
-        // ([`Nap::Stopping`]); the hibernation goes on to the trim, or the entry would stay `Stopping` for good.
-        if let Some(mut exited) = self.exit_of(session, entry_id, child_id) {
-            self.signal_child(session, child_id, rustix::process::Signal::TERM);
-            if !self.wait_exit(&mut exited, STOP_TIMEOUT).await {
-                self.signal_child(session, child_id, rustix::process::Signal::KILL);
-                if !self.wait_exit(&mut exited, KILL_TIMEOUT).await {
-                    self.log(&format!(
-                        "rpc: {session} not hibernated: it did not exit within {}s after SIGTERM",
-                        STOP_TIMEOUT.as_secs()
-                    ));
-                    if let Some(entry) = self
-                        .lock()
-                        .entries
-                        .get_mut(session)
-                        .filter(|e| e.id == entry_id && e.nap == Nap::Stopping)
-                    {
-                        entry.nap = Nap::Awake;
-                    }
-                    self.changed();
-                    return false;
-                }
-            }
+        if !self.stop_for_nap(session, entry_id, child_id).await {
+            return false;
         }
         // The exit kept the entry ([`Nap::Stopping`]): the trim runs before any wake may start a child on it again.
-        let roots = {
-            let state = self.lock();
-            match state
-                .entries
-                .get(session)
-                .filter(|e| e.id == entry_id && e.nap == Nap::Stopping)
-            {
-                Some(entry) => {
-                    let mut roots = self.tmp_root_of(session);
-                    roots.extend(own_homes(
-                        &state,
-                        session,
-                        home_paths(&state, session, entry),
-                    ));
-                    roots
-                }
-                // A stop since: the session ended, its own stop cleans up.
-                None => return false,
-            }
+        let Some(roots) = self.nap_roots(session, entry_id) else {
+            // A stop since: the session ended, its own stop cleans up.
+            return false;
         };
         let trimmed = trim_off_lock(roots).await;
-        let hibernated = {
-            let mut state = self.lock();
-            let marked = match state
-                .entries
-                .get_mut(session)
-                .filter(|e| e.id == entry_id && e.nap == Nap::Stopping)
-            {
-                Some(entry) => {
-                    entry.nap = Nap::Asleep;
-                    true
-                }
-                None => false,
-            };
-            self.persist(&state);
-            marked
-        };
+        let hibernated = self.mark_asleep(session, entry_id);
         self.changed();
         if hibernated {
             self.log(&format!(
@@ -300,6 +228,97 @@ impl Supervisor {
             Err(e) => self.log(&format!("rpc: {session} hibernated: not trimmed: {e}")),
         }
         hibernated
+    }
+
+    /// Under the lock: the child of the entry `entry_id` still [`Nap::Checking`] goes on to its stop (the entry marked
+    /// [`Nap::Stopping`]) when its agent reads `settled` and the entry is idle; otherwise the entry is awake again, its
+    /// idle time starting now. `None`: no stop.
+    fn nap_child(&self, session: &str, entry_id: u64, settled: bool) -> Option<u64> {
+        let mut state = self.lock();
+        let now = self.0.opts.clock.now();
+        let entry = state
+            .entries
+            .get_mut(session)
+            .filter(|e| e.id == entry_id && e.nap == Nap::Checking)?;
+        let Some(child_id) = entry
+            .child
+            .as_ref()
+            .map(|c| c.child_id)
+            .filter(|_| settled && entry.idle())
+        else {
+            entry.nap = Nap::Awake;
+            entry.idle_since = now;
+            return None;
+        };
+        entry.nap = Nap::Stopping;
+        Some(child_id)
+    }
+
+    /// Stop the napping child `child_id`: SIGTERM, then SIGKILL. False when it outlives both, its entry awake again. No
+    /// child to stop: it exited on its own since the lock was released, and its exit kept the entry
+    /// ([`Nap::Stopping`]); the hibernation goes on to the trim, or the entry would stay `Stopping` for good.
+    async fn stop_for_nap(&self, session: &str, entry_id: u64, child_id: u64) -> bool {
+        let Some(mut exited) = self.exit_of(session, entry_id, child_id) else {
+            return true;
+        };
+        self.signal_child(session, child_id, rustix::process::Signal::TERM);
+        if self.wait_exit(&mut exited, STOP_TIMEOUT).await {
+            return true;
+        }
+        self.signal_child(session, child_id, rustix::process::Signal::KILL);
+        if self.wait_exit(&mut exited, KILL_TIMEOUT).await {
+            return true;
+        }
+        self.log(&format!(
+            "rpc: {session} not hibernated: it did not exit within {}s after SIGTERM",
+            STOP_TIMEOUT.as_secs()
+        ));
+        if let Some(entry) = self
+            .lock()
+            .entries
+            .get_mut(session)
+            .filter(|e| e.id == entry_id && e.nap == Nap::Stopping)
+        {
+            entry.nap = Nap::Awake;
+        }
+        self.changed();
+        false
+    }
+
+    /// The directories a hibernation of the entry `entry_id`, still [`Nap::Stopping`], trims: its temp directory and
+    /// the homes that are its own alone. `None` once the entry is gone or no longer stopping.
+    fn nap_roots(&self, session: &str, entry_id: u64) -> Option<Vec<(PathBuf, Descend)>> {
+        let state = self.lock();
+        let entry = state
+            .entries
+            .get(session)
+            .filter(|e| e.id == entry_id && e.nap == Nap::Stopping)?;
+        let mut roots = self.tmp_root_of(session);
+        roots.extend(own_homes(
+            &state,
+            session,
+            home_paths(&state, session, entry),
+        ));
+        Some(roots)
+    }
+
+    /// The entry `entry_id`, still [`Nap::Stopping`], marked hibernated, and the store rewritten either way: true
+    /// when it was marked.
+    fn mark_asleep(&self, session: &str, entry_id: u64) -> bool {
+        let mut state = self.lock();
+        let marked = match state
+            .entries
+            .get_mut(session)
+            .filter(|e| e.id == entry_id && e.nap == Nap::Stopping)
+        {
+            Some(entry) => {
+                entry.nap = Nap::Asleep;
+                true
+            }
+            None => false,
+        };
+        self.persist(&state);
+        marked
     }
 
     /// The exit watch of the session's child `child_id`, while the entry `entry_id` still runs it.

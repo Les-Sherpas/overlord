@@ -8,7 +8,9 @@ use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 use serde::Serialize;
 
-use crate::merge::slots::{Slot, SlotState, newest_slot_of_pr, slot_of_no, slot_of_pr};
+use crate::merge::slots::{
+    Slot, SlotState, newest_slot_of_pr, slot_label, slot_name, slot_of_no, slot_of_pr,
+};
 
 /// One slot a train carries, as its `merge_train_member` row says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,26 +29,36 @@ pub struct Member {
 }
 
 impl Member {
-    /// `#452`: the carried slot.
+    /// The carried slot ([`slot_label`]).
     pub fn label(&self) -> String {
-        format!("#{}", self.slot_no)
+        slot_label(self.slot_no)
     }
 
-    /// `owner/repo#n`: the carried pull request, or `owner/repo (ordered)` while the slot has none.
+    /// The carried pull request ([`slot_name`]).
     pub fn name(&self) -> String {
-        match self.pr {
-            Some(pr) => format!("{}#{}", self.repo, pr),
-            None => format!("{} (ordered)", self.repo),
-        }
+        slot_name(&self.repo, self.pr)
     }
 
-    /// `owner/repo#n`: the train, or `owner/repo (assembling)` while it has no pull request.
+    /// The train ([`train_name`]).
     pub fn train_name(&self) -> String {
-        match self.train_pr {
-            Some(pr) => format!("{}#{}", self.repo, pr),
-            None => format!("{} (assembling)", self.repo),
-        }
+        train_name(&self.repo, self.train_pr)
     }
+}
+
+/// `owner/repo#n`: a train, or `owner/repo (assembling)` while it has no pull request.
+pub fn train_name(repo: &str, train_pr: Option<i64>) -> String {
+    match train_pr {
+        Some(pr) => format!("{repo}#{pr}"),
+        None => format!("{repo} (assembling)"),
+    }
+}
+
+/// The train's pull request number a `merged-in-train` event's detail names: the detail is
+/// `{train_name} {sha}` ([`Member::train_name`]), so `owner/repo#n abc123` gives `n`; `None` for an
+/// assembling train or a detail of another shape.
+pub fn merged_in_train_number(detail: &str) -> Option<&str> {
+    let name = detail.split_whitespace().next()?;
+    Some(name.rsplit_once('#')?.1)
 }
 
 fn member_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
@@ -350,12 +362,9 @@ pub struct Train {
 }
 
 impl Train {
-    /// `owner/repo#n`: the train, or `owner/repo (assembling)` while it has no pull request.
+    /// [`train_name`].
     pub fn name(&self) -> String {
-        match self.train_pr {
-            Some(pr) => format!("{}#{}", self.repo, pr),
-            None => format!("{} (assembling)", self.repo),
-        }
+        train_name(&self.repo, self.train_pr)
     }
 
     /// `#20` for a train that has its pull request, `(assembling)` for one that does not: how a carriage's note and
@@ -393,7 +402,6 @@ impl Train {
             reviewer: None,
             called_ts: None,
             expires_ts: None,
-            phase_ts: None,
             ordered_ts: self.created_ts,
             updated_ts: self.updated_ts,
             async_review: false,

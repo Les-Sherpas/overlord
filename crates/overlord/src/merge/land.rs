@@ -1257,6 +1257,23 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_check_holds_the_land_waiting_until_the_call_expires_never_red() {
+        let v = LandView {
+            rollup: serde_json::from_value(serde_json::json!([
+                {"name": "pr / rust", "status": "COMPLETED", "conclusion": "STALE"},
+                {"name": "pr / web", "status": "COMPLETED", "conclusion": "SUCCESS"}
+            ]))
+            .unwrap(),
+            ..view("MERGEABLE", "CLEAN")
+        };
+        let ci = ci_gating(&v.rollup, &[]);
+        assert_eq!(
+            decide(&facts(&v, &ci)),
+            LandStep::Wait("waiting for 1 check on aaaaaaa".to_owned())
+        );
+    }
+
+    #[test]
     fn an_up_to_date_green_clean_head_merges() {
         let (v, ci) = (view("MERGEABLE", "CLEAN"), green());
         assert_eq!(decide(&facts(&v, &ci)), LandStep::Merge);

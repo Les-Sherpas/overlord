@@ -7,7 +7,7 @@ use regex::Regex;
 
 use crate::guard::path::resolve;
 use crate::guard::shell::Command;
-use crate::redact::SPACE;
+use crate::json::SPACE;
 
 use super::context::{Ctx, SCHEME, SHORT_FLAGS, Stop, compile};
 use super::expand::stdin_text;

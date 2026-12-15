@@ -103,7 +103,7 @@ node-schemas:
     OVERLORD_NODE_SCHEMA_BLESS=1 cargo test --locked -p overlord-node-proto --lib tests::the_committed_schemas
     bun scripts/gen-node-types.ts --write
 
-[doc("Write the task-link notice's JSON Schema (contract/task-link/v1/notice.schema.json) TaskLinkNotice generates; `just test` fails on drift")]
+[doc("Write the task-link notice's JSON Schema (contract/task-link/v2/notice.schema.json) TaskLinkNotice generates; `just test` fails on drift")]
 task-link-schema:
     OVERLORD_TASK_LINK_SCHEMA_BLESS=1 cargo test --locked -p overlord --lib merge::link_notice::tests::the_committed_schema
 

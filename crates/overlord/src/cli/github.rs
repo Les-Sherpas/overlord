@@ -9,9 +9,11 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use overlord_core::exec::COMMAND_NOT_FOUND;
 use overlord_core::{Env, Error};
 use serde_json::{Value, json};
 
+use super::is_success;
 use crate::client::api_request;
 use crate::github_broker::valid_repo;
 
@@ -31,7 +33,7 @@ fn token_for(env: &Env, repo: &str) -> Result<String, Error> {
         TIMEOUT,
     )?;
     let field = |name: &str| body.get(name).and_then(Value::as_str).unwrap_or_default();
-    if !(200..300).contains(&status) {
+    if !is_success(status) {
         let said = field("error");
         return Err(Error::refused(if said.is_empty() {
             format!("overlordd answered {status}")
@@ -231,7 +233,7 @@ pub fn gh_shim(env: &Env, args: &[String], err: &mut dyn Write) -> i32 {
             "overlord gh-shim: no gh installed ({SYSTEM_GH}, or on PATH outside {})",
             shim_dir.display()
         );
-        return 127;
+        return COMMAND_NOT_FOUND;
     };
     let mut command = std::process::Command::new(&gh);
     command.args(gh_args);
@@ -254,7 +256,7 @@ pub fn gh_shim(env: &Env, args: &[String], err: &mut dyn Write) -> i32 {
     }
     let failed = command.exec();
     let _ = writeln!(err, "overlord gh-shim: {}: {failed}", gh.display());
-    127
+    COMMAND_NOT_FOUND
 }
 
 #[cfg(test)]

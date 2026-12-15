@@ -332,6 +332,48 @@ fn a_cancelled_run_is_no_verdict_and_its_replacement_on_the_head_answers_for_it(
     }
 }
 
+#[test]
+fn a_stale_check_reads_pending_running_since_its_start_never_red() {
+    let rollup: Vec<RollupItem> = serde_json::from_value(json!([
+        {"name": "pr / rust", "status": "COMPLETED", "conclusion": "STALE",
+         "startedAt": "2026-12-14T10:00:00Z", "completedAt": "2026-12-14T10:05:00Z"},
+        {"name": "pr / web", "status": "COMPLETED", "conclusion": "SUCCESS",
+         "startedAt": "2026-12-14T10:00:00Z", "completedAt": "2026-12-14T10:02:30Z"}
+    ]))
+    .unwrap();
+    let rust = &check_reads(&rollup)[0];
+    assert_eq!(
+        (
+            rust.check.name.as_str(),
+            rust.state,
+            rust.queued,
+            rust.started,
+            rust.finished
+        ),
+        (
+            "rust",
+            CheckState::Pending,
+            false,
+            Some(1_797_242_400.0),
+            None
+        )
+    );
+    assert_eq!(crate::github::checks_of(&rollup), PrChecks::Pending);
+    let ci = crate::github::ci_of(&rollup);
+    assert!(
+        ci.red.is_empty(),
+        "a stale check is never red: {:?}",
+        ci.red
+    );
+    assert_eq!(
+        ci.pending
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["rust"]
+    );
+}
+
 /// What a test reads of a `CheckRead`: its name, state, whether queued, its start and its finish.
 type Seen<'a> = (&'a str, CheckState, bool, Option<f64>, Option<f64>);
 

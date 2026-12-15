@@ -1,8 +1,8 @@
 //! GitHub API writes, as an endpoint and a body classify them, and the HTTP clients (curl,
 //! wget, httpie, xh) that send them.
 //!
-//! One change: TS's `decodeURIComponent` throws on a malformed form body (`branch=%zz`), which threw out of the whole
-//! check; `classify` answers that with `Err(Stop::Probe)`, so the caller falls back as TS's did.
+//! A malformed form body (`branch=%zz`) does not decode: `classify` answers it with `Err(Stop::Probe)`, which ends
+//! the whole check as a failed probe read does.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -597,7 +597,7 @@ fn worker_may_write(method: &str, path: &str) -> bool {
         .any(|(methods, pattern)| methods.contains(&method) && pattern.is_match(path))
 }
 
-/// TS `jsonField(body, "branch")`: the body's JSON `branch` string; a body that is no JSON is read as a form.
+/// The body's JSON `branch` string; a body that is no JSON is read as a form.
 fn json_branch(body: &str) -> Result<Option<String>, Stop> {
     match serde_json::from_str::<serde_json::Value>(body) {
         Ok(serde_json::Value::Object(map)) => Ok(map
@@ -657,7 +657,7 @@ struct HttpRequest {
 /// A body value read: `@file` is the file's text.
 type ReadData<'r> = &'r dyn Fn(&str) -> Result<String, Stop>;
 
-/// What one of curl's value options does to the request (TS `CurlOption`'s function).
+/// What one of curl's value options does to the request.
 #[derive(Clone, Copy)]
 enum CurlEffect {
     Method,
@@ -753,7 +753,7 @@ static GITHUB_API_URL: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-/// The text after a word's first `=` (TS `a.slice(a.indexOf("=") + 1)` on a word known to hold one).
+/// The text after a word's first `=`, on a word known to hold one.
 fn after_eq(a: &str) -> &str {
     a.split_once('=').map_or(a, |(_, value)| value)
 }

@@ -107,7 +107,7 @@ fn rewrite_session_brief(
     key: &str,
     r: &Workspace,
     main: &str,
-    w: &Session,
+    worker: &Session,
 ) -> Result<RebriefTarget, Error> {
     let state = s.state_dir()?;
     let dir = brief_dir(key, state.path());
@@ -115,14 +115,14 @@ fn rewrite_session_brief(
     let db = s.db();
     let vocab = vocabulary(&db, key)?;
     let label = workspace_label(key, r.name.as_deref());
-    let fields = session_fields(key, w, main, &label, &vocab);
-    let profile = w.profile.unwrap_or(Profile::Worker);
-    let read = read_file(&dir, &w.name, w.brief.as_deref());
+    let fields = session_fields(key, worker, main, &label, &vocab);
+    let profile = worker.profile.unwrap_or(Profile::Worker);
+    let read = read_file(&dir, &worker.name, worker.brief.as_deref());
     let mut brief = String::new();
     rewrite_noticed(
         &db,
         key,
-        &w.name,
+        &worker.name,
         read.as_deref(),
         || {
             let written = path_string(&write_brief(&db, state.path(), key, profile, &fields)?);
@@ -130,9 +130,9 @@ fn rewrite_session_brief(
                 &db,
                 state.path(),
                 key,
-                &w.name,
+                &worker.name,
                 false,
-                w.profile,
+                worker.profile,
                 Some(&written),
             )?;
             brief = written;
@@ -140,16 +140,16 @@ fn rewrite_session_brief(
         },
         now,
     )?;
-    set_brief(&db, key, &w.name, &brief)?;
+    set_brief(&db, key, &worker.name, &brief)?;
     drop(db);
     Ok(RebriefTarget {
-        session: w.name.clone(),
+        session: worker.name.clone(),
         profile,
         main: false,
         brief,
-        cwd: Some(path_string(&session_dir(&w.name, state.path())?)),
-        model: w.model.clone(),
-        pane: w.pane.clone(),
+        cwd: Some(path_string(&session_dir(&worker.name, state.path())?)),
+        model: worker.model.clone(),
+        pane: worker.pane.clone(),
     })
 }
 
@@ -159,22 +159,22 @@ fn rewrite_special_brief(
     s: &Swarm,
     key: &str,
     main: &str,
-    a: &Session,
+    agent: &Session,
 ) -> Result<RebriefTarget, Error> {
-    let profile = a.profile.unwrap_or(Profile::Worker);
+    let profile = agent.profile.unwrap_or(Profile::Worker);
     let state = s.state_dir()?;
     let dir = brief_dir(key, state.path());
     let now = s.now();
     let db = s.db();
     let vocab = vocabulary(&db, key)?;
     let label = workspace_label(key, read_workspace(&db, key)?.name.as_deref());
-    let fields = session_fields(key, a, main, &label, &vocab);
-    let read = read_file(&dir, &a.name, a.brief.as_deref());
+    let fields = session_fields(key, agent, main, &label, &vocab);
+    let read = read_file(&dir, &agent.name, agent.brief.as_deref());
     let mut brief = String::new();
     rewrite_noticed(
         &db,
         key,
-        &a.name,
+        &agent.name,
         read.as_deref(),
         || {
             let written = path_string(&write_brief(&db, state.path(), key, profile, &fields)?);
@@ -182,9 +182,9 @@ fn rewrite_special_brief(
                 &db,
                 state.path(),
                 key,
-                &a.name,
+                &agent.name,
                 false,
-                a.profile,
+                agent.profile,
                 Some(&written),
             )?;
             brief = written;
@@ -192,13 +192,13 @@ fn rewrite_special_brief(
         },
         now,
     )?;
-    set_brief(&db, key, &a.name, &brief)?;
+    set_brief(&db, key, &agent.name, &brief)?;
     drop(db);
     Ok(RebriefTarget {
-        session: a.name.clone(),
+        session: agent.name.clone(),
         brief,
-        model: a.model.clone(),
-        pane: a.pane.clone(),
+        model: agent.model.clone(),
+        pane: agent.pane.clone(),
         profile,
         main: false,
         cwd: None,
@@ -208,13 +208,17 @@ fn rewrite_special_brief(
 /// Rewrite the main session's Lead file (its Lead System, then its Lead Personality) and its prompt file around it. A
 /// main session with no prompt file yet never started on one: its Lead file is written, its prompt file is the last
 /// step's, and it owes nothing, since it starts on the newest.
-fn rewrite_main_prompt(s: &Swarm, key: &str, m: &Session) -> Result<Option<RebriefTarget>, Error> {
+fn rewrite_main_prompt(
+    s: &Swarm,
+    key: &str,
+    main_session: &Session,
+) -> Result<Option<RebriefTarget>, Error> {
     let state = s.state_dir()?;
     let now = s.now();
     let db = s.db();
-    let prompt = session_prompt_path(&brief_dir(key, state.path()), &m.name);
+    let prompt = session_prompt_path(&brief_dir(key, state.path()), &main_session.name);
     if !prompt.is_file() {
-        write_main_lead(&db, state.path(), key, &m.name)?;
+        write_main_lead(&db, state.path(), key, &main_session.name)?;
         return Ok(None);
     }
     let read = path_string(&prompt);
@@ -222,17 +226,17 @@ fn rewrite_main_prompt(s: &Swarm, key: &str, m: &Session) -> Result<Option<Rebri
     rewrite_noticed(
         &db,
         key,
-        &m.name,
+        &main_session.name,
         Some(&read),
         || {
-            lead = write_main_lead(&db, state.path(), key, &m.name)?;
+            lead = write_main_lead(&db, state.path(), key, &main_session.name)?;
             let written = write_prompt(
                 &db,
                 state.path(),
                 key,
-                &m.name,
+                &main_session.name,
                 true,
-                m.profile,
+                main_session.profile,
                 Some(&lead),
             )?;
             Ok(path_string(&written))
@@ -240,11 +244,11 @@ fn rewrite_main_prompt(s: &Swarm, key: &str, m: &Session) -> Result<Option<Rebri
         now,
     )?;
     Ok(Some(RebriefTarget {
-        session: m.name.clone(),
+        session: main_session.name.clone(),
         profile: Profile::Lead,
         main: true,
-        pane: m.pane.clone(),
-        model: m.model.clone(),
+        pane: main_session.pane.clone(),
+        model: main_session.model.clone(),
         brief: lead,
         cwd: None,
     }))
@@ -279,10 +283,7 @@ async fn deliver_brief(
                     target.session,
                     e.message()
                 );
-                if brief_notice(&s.db(), key, &target.session)?.is_some() {
-                    out.pending.push(target.session);
-                }
-                return Ok(());
+                return owe_notice(s, key, target.session, out);
             }
         },
         _ => None,
@@ -295,39 +296,68 @@ async fn deliver_brief(
         return Ok(());
     };
     if p.session.as_deref() == Some(PROGRAM) {
-        let notice = brief_notice(&s.db(), key, &target.session)?;
-        let Some(notice) = notice else {
-            return Ok(());
-        };
-        if !delivery.tell_now {
-            out.pending.push(target.session);
-            return Ok(());
-        }
-        let told = Notice {
-            tag: "brief",
-            subject: "Re-read your brief",
-            from: OVERLORD,
-            body: &notice.text,
-        };
-        if let Err(e) = tell(s.notify.as_ref(), &target.session, &told).await {
-            tracing::info!(
-                "rebrief {key}: {}: its notice stays owed: {}",
-                target.session,
-                e.message()
-            );
-            out.pending.push(target.session);
-            return Ok(());
-        }
-        notice_delivered(&s.db(), key, &target.session, Some(&notice))?;
-        out.rebriefed.push(target.session);
-        return Ok(());
+        return tell_running_agent(s, key, target.session, out, delivery.tell_now).await;
     }
     if !delivery.start_shells {
-        if brief_notice(&s.db(), key, &target.session)?.is_some() {
-            out.pending.push(target.session);
-        }
+        return owe_notice(s, key, target.session, out);
+    }
+    start_in_shell(s, key, &target, pane).await?;
+    out.started.push(target.session);
+    Ok(())
+}
+
+/// `session` joins the owed re-reads when its brief notice is still owed.
+fn owe_notice(s: &Swarm, key: &str, session: String, out: &mut RebriefOut) -> Result<(), Error> {
+    if brief_notice(&s.db(), key, &session)?.is_some() {
+        out.pending.push(session);
+    }
+    Ok(())
+}
+
+/// The agent runs in `session`'s pane: its owed notice is told now (`tell_now`), else it stays owed; a notice that
+/// could not be told stays owed too.
+async fn tell_running_agent(
+    s: &Swarm,
+    key: &str,
+    session: String,
+    out: &mut RebriefOut,
+    tell_now: bool,
+) -> Result<(), Error> {
+    let notice = brief_notice(&s.db(), key, &session)?;
+    let Some(notice) = notice else {
+        return Ok(());
+    };
+    if !tell_now {
+        out.pending.push(session);
         return Ok(());
     }
+    let told = Notice {
+        tag: "brief",
+        subject: "Re-read your brief",
+        from: OVERLORD,
+        body: &notice.text,
+    };
+    if let Err(e) = tell(s.notify.as_ref(), &session, &told).await {
+        tracing::info!(
+            "rebrief {key}: {}: its notice stays owed: {}",
+            session,
+            e.message()
+        );
+        out.pending.push(session);
+        return Ok(());
+    }
+    notice_delivered(&s.db(), key, &session, Some(&notice))?;
+    out.rebriefed.push(session);
+    Ok(())
+}
+
+/// A plain shell runs in `pane`: start the agent there on `target`'s new prompt.
+async fn start_in_shell(
+    s: &Swarm,
+    key: &str,
+    target: &RebriefTarget,
+    pane: &str,
+) -> Result<(), Error> {
     let launch = launch_for(
         s,
         key,
@@ -341,9 +371,7 @@ async fn deliver_brief(
             restore: None,
         },
     )?;
-    start_session(s, pane, &launch).await?;
-    out.started.push(target.session);
-    Ok(())
+    start_session(s, pane, &launch).await
 }
 
 /// The lock one rebrief of `key` holds: a rule change from the CLI and overlordd's pass never interleave.
@@ -360,17 +388,24 @@ fn same_rules(a: Option<&RuleMap>, b: Option<&RuleMap>) -> bool {
     }
 }
 
-/// Whether the file `w` last read ([`read_file`]) holds other rules than it would read now, `brief` its brief's text now:
+/// Whether the file `session` last read ([`read_file`]) holds other rules than it would read now, `brief` its brief's text now:
 /// its prompt file against the prompt it would be given, else its brief file against `brief`.
-fn drifted(db: &Db, dir: &Path, key: &str, w: &Session, brief: &str) -> Result<bool, Error> {
-    let prompt = path_string(&session_prompt_path(dir, &w.name));
+fn drifted(db: &Db, dir: &Path, key: &str, session: &Session, brief: &str) -> Result<bool, Error> {
+    let prompt = path_string(&session_prompt_path(dir, &session.name));
     let (read, next) = match content_of(Some(&prompt))? {
         Some(read) => {
-            let next = render_session_prompt(db, key, &w.name, w.main, w.profile, Some(brief))?;
+            let next = render_session_prompt(
+                db,
+                key,
+                &session.name,
+                session.main,
+                session.profile,
+                Some(brief),
+            )?;
             (map_of(Some(&read))?, map_of(Some(&next))?)
         }
         None => (
-            map_of(content_of(w.brief.as_deref())?.as_deref())?,
+            map_of(content_of(session.brief.as_deref())?.as_deref())?,
             map_of(Some(brief))?,
         ),
     };

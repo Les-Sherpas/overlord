@@ -11,6 +11,7 @@ use axum::body::Body;
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use overlord_core::Error;
+use overlord_core::clock::to_ms;
 use overlord_core::state::StateDir;
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
@@ -272,7 +273,7 @@ async fn upload(
     call.user_only("only the user's chat attaches files")?;
     let session = rpc_session(&call.deps, &id, Some(&project))?;
     let dir = session_dir(&session, StateDir::resolve(&call.deps.env)?.path())?.join("uploads");
-    let stamp = format!("{:.0}", call.now() * 1000.0);
+    let stamp = format!("{:.0}", to_ms(call.now()));
     let stored_name = upload_name(&name);
     let size = u64::try_from(bytes.len()).map_err(Error::internal)?;
     let path =

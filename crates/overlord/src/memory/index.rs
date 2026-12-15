@@ -15,9 +15,8 @@ use serde_json::{Value, json};
 use super::corpus::{Doc, Source, record_docs, session_docs, session_files, session_prefix};
 use super::embed::{Embedder, Reranker};
 use super::store::{self, SyncCount};
-use crate::config::stored::MEMORY_SESSIONS;
+use crate::config::stored::{MEMORY_SESSIONS, stored_value};
 use crate::jobs::{JobDeps, JobHandler, JobPayload, handler};
-use crate::store::stored::stored_choice;
 use overlord_core::Env;
 
 /// Docs embedded per model call.
@@ -146,7 +145,7 @@ pub async fn index(
     embedder: Result<Arc<dyn Embedder>, String>,
     reranker: Result<Arc<dyn Reranker>, String>,
 ) -> Result<Report, Error> {
-    let sessions = stored_choice(&db, key, MEMORY_SESSIONS, &["on", "off"], "off")? == "on";
+    let sessions = stored_value(&db, key, MEMORY_SESSIONS)? == "on";
     let (synced, transcripts) = sync_corpus(&db, key, sessions)?;
     let (done, waiting, stopped) = embed_pending(&mut db, key, embedder).await?;
     let rerank_skipped = match reranker {

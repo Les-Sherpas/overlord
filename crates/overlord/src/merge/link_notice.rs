@@ -4,8 +4,9 @@
 //! unmerged (`pr-closed`), from the slots pass's sweep of the slots that settled ([`tell_settled`], once per slot,
 //! retried while it fails). Each is `[<slug>] task link: …` with prose, then its facts as JSON: [`TaskLinkNotice`],
 //! `"notice": "task-link"`, `"version"` [`VERSION`]. The JSON's schema is a contract, committed as
-//! `contract/task-link/v1/notice.schema.json` ([`schema`], `just task-link-schema`); a change that breaks it is a
-//! version 2.
+//! `contract/task-link/v2/notice.schema.json` ([`schema`], `just task-link-schema`); a change that breaks it is a
+//! version 3. Version 1 (`contract/task-link/v1/`, frozen) also carried the failed step's log in the facts; version 2
+//! keeps it in the prose only, fenced as untrusted data ([`FailedStep::text`]).
 
 use overlord_core::Error;
 use overlord_core::github::CiCheck;
@@ -20,7 +21,7 @@ use crate::store::task_links::{Left, left_links, merged_links};
 use crate::swarm::Swarm;
 
 /// The version of [`TaskLinkNotice`]'s JSON; bumped, with a new `contract/task-link/v<N>/`, when it breaks.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The notice kind its JSON names: `"notice": "task-link"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -125,11 +126,11 @@ pub enum LinkEvent {
     },
 }
 
-/// A check's failed step: `<workflow>/<step>` and its log around the cause.
+/// A check's failed step: `<workflow>/<step>`. Its log is in the notice's prose, fenced as untrusted data, never in
+/// the facts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StepFacts {
     pub step: String,
-    pub log: Vec<String>,
 }
 
 /// A link of the task still to land: `pr` is null while its branch has no pull request yet.
@@ -185,17 +186,14 @@ impl TaskLinkNotice {
     }
 }
 
-/// The JSON Schema `contract/task-link/v1/notice.schema.json` commits.
+/// The JSON Schema `contract/task-link/v2/notice.schema.json` commits.
 pub fn schema() -> Value {
     serde_json::to_value(schemars::schema_for!(TaskLinkNotice)).unwrap_or(Value::Null)
 }
 
 fn step_facts(step: &FailedStep) -> Option<StepFacts> {
     match step {
-        FailedStep::Read { step, log } => Some(StepFacts {
-            step: step.clone(),
-            log: log.lines().map(str::to_owned).collect(),
-        }),
+        FailedStep::Read { step, .. } => Some(StepFacts { step: step.clone() }),
         FailedStep::Unread(_) => None,
     }
 }
@@ -450,7 +448,7 @@ mod tests {
     use super::*;
 
     fn contract_dir() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contract/task-link/v1")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contract/task-link/v2")
     }
 
     #[test]
@@ -475,6 +473,9 @@ mod tests {
         let mut events = Vec::new();
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
             let value: Value =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             let issues: Vec<String> = validator
@@ -504,7 +505,7 @@ mod tests {
     #[test]
     fn the_schema_refuses_an_unknown_event_and_a_check_red_without_its_head() {
         let validator = jsonschema::validator_for(&schema()).unwrap();
-        let base = serde_json::json!({"notice": "task-link", "version": 1, "task": "t"});
+        let base = serde_json::json!({"notice": "task-link", "version": 2, "task": "t"});
         let mut unknown = base.clone();
         unknown["event"] = "pr-reopened".into();
         assert!(!validator.is_valid(&unknown));

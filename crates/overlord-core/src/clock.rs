@@ -76,6 +76,14 @@ impl Clock for FixedClock {
     }
 }
 
+/// Seconds in a day, for a span counted in days on the [`Clock::now`] scale.
+pub const DAY_SECONDS: f64 = 86_400.0;
+
+/// `seconds` (the [`Clock::now`] scale) in milliseconds, the scale `Date.now()` and the wire's `at` stamps use.
+pub fn to_ms(seconds: f64) -> f64 {
+    seconds * 1000.0
+}
+
 /// The clock a process runs on: a [`FixedClock`] at `$OVERLORD_NOW` (epoch seconds, fraction allowed) when
 /// `$OVERLORD_UNDER_TEST` is set, which is how a test freezes the time a verb reads; else
 /// [`SystemClock`]. Outside a test, `OVERLORD_NOW` is ignored. Under test, a value that is not a finite number is an

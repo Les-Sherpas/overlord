@@ -2,7 +2,7 @@
 //! `watcher_history` and `ticket_history`, each on an injected frozen clock, and the fact that the `artifacts.clean`
 //! job runs them.
 
-use crate::api::auth::audit::AUDIT_DAYS;
+use crate::audit::AUDIT_DAYS;
 use crate::lavish::clean::clean;
 use crate::memory::index::SESSION_DOCS_MAX;
 use crate::memory::store;

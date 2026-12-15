@@ -53,6 +53,9 @@ fn launcher_for(exe: &Path) -> io::Result<PathBuf> {
     Ok(contents.join("Resources/launcher.sh"))
 }
 
+/// The shell's "command not found" exit code: what the app answers when it cannot run its launcher.
+const COMMAND_NOT_FOUND: u8 = 127;
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if let Some((first, rest)) = args.split_first()
@@ -79,7 +82,7 @@ fn main() -> ExitCode {
     // Only returns on failure. std's exec restores SIGPIPE's default disposition, which the Rust runtime ignores.
     let err = Command::new("/bin/bash").arg(&script).exec();
     eprintln!("Overlord: cannot run /bin/bash {}: {err}", script.display());
-    ExitCode::from(127)
+    ExitCode::from(COMMAND_NOT_FOUND)
 }
 
 #[cfg(test)]

@@ -140,14 +140,9 @@ pub fn session_prompt_path(brief_dir: &Path, name: &str) -> PathBuf {
         .join(format!("{}.md", kebab(name)))
 }
 
-/// Write `text` to `path` through `.<name>.<pid>` beside it and a rename.
+/// Write `text` to `path` whole ([`crate::atomic_file::write`]).
 pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), Error> {
-    let name = path
-        .file_name()
-        .map_or_default(|n| n.to_string_lossy().into_owned());
-    let tmp = path.with_file_name(format!(".{name}.{}", std::process::id()));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)?;
+    crate::atomic_file::write(path, text.as_bytes(), None)?;
     Ok(())
 }
 
