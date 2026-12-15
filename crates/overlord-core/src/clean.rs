@@ -18,7 +18,8 @@ use std::fmt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::guard::path::basename;
-use crate::guard::rules::programs::unwrap;
+use crate::guard::rules::context::assignment;
+use crate::guard::rules::programs::{SHELLS, unwrap};
 use crate::guard::shell::{Command, ParseLimits, Script, Segment, literal, parse};
 
 /// What every match becomes.
@@ -272,7 +273,6 @@ const TRANSFORMS: &[&str] = &[
     "rot13",
     "colrm",
 ];
-const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "ash"];
 /// How many wrappers, shells and substitutions deep the walk goes before it refuses.
 const TRANSFORM_DEPTH: usize = 16;
 
@@ -319,10 +319,11 @@ fn transform_in_command(cmd: &Command, depth: usize) -> Option<String> {
     for word in &cmd.words {
         let text = literal(word);
         let shown = text.clone().unwrap_or_else(|| lossy(word));
-        if text.is_none() && !program_seen && !is_assignment(&shown) {
+        let assigns = assignment(&shown).is_some();
+        if text.is_none() && !program_seen && !assigns {
             return Some("a program named by a variable or a substitution".to_owned());
         }
-        program_seen |= !is_assignment(&shown);
+        program_seen |= !assigns;
         words.push(shown);
     }
     transform_in_words(&words, cmd, depth)
@@ -346,16 +347,8 @@ fn lossy(word: &[Segment]) -> String {
         .collect()
 }
 
-fn is_assignment(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(name, _)| {
-        !name.is_empty()
-            && !name.starts_with(|c: char| c.is_ascii_digit())
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    })
-}
-
 fn transform_in_words(words: &[String], cmd: &Command, depth: usize) -> Option<String> {
-    let start = words.iter().take_while(|w| is_assignment(w)).count();
+    let start = words.iter().take_while(|w| assignment(w).is_some()).count();
     let (head, rest) = words.get(start..)?.split_first()?;
     let name = basename(head);
     let name = name.as_str();
@@ -369,7 +362,7 @@ fn transform_in_words(words: &[String], cmd: &Command, depth: usize) -> Option<S
         return transform_in_text(&rest.join(" "), depth + 1);
     }
     if SHELLS.contains(&name) {
-        return transform_in_shell(rest, cmd, depth);
+        return transform_in_shell(rest, cmd, name == "fish", depth);
     }
     if name == "find" {
         return transform_in_find(rest, cmd, depth);
@@ -384,11 +377,11 @@ fn transform_in_shell(args: &[String], cmd: &Command, depth: usize) -> Option<St
         if arg == "--" || !arg.starts_with('-') {
             break;
         }
-        if !arg.starts_with("--") && arg.contains('c') {
-            return iter
-                .next()
-                .and_then(|text| transform_in_text(text, depth + 1));
-        }
+    }
+    if inline {
+        return operands
+            .into_iter()
+            .find_map(|text| transform_in_text(text, depth + 1));
     }
     let mut piped = cmd
         .stdin
@@ -624,6 +617,68 @@ mod tests {
             "FOO=bar ./deploy.sh --env prod",
             "bash -c 'gh pr view 1'",
         ] {
+            assert_eq!(output_transform(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_shell_runs_its_text_whatever_options_come_before_it() {
+        for command in [
+            "bash -o pipefail -c 'cat f | base64'",
+            "bash +o pipefail -c 'cat f | base64'",
+            "bash -eo pipefail -c 'cat f | base64'",
+            "bash -euo pipefail -c 'cat f | base64'",
+            "bash -O extglob -c rev",
+            "bash --rcfile x -c rev",
+            "bash --noprofile --norc -c rev",
+            "bash -ce rev",
+            "bash -ec rev",
+            "bash -c -- rev",
+            "bash -e -c rev",
+            "zsh -o pipefail -c rev",
+            "zsh -opipefail -c rev",
+            "sh -c 'echo $T | od -c'",
+            "dash -c xxd",
+            "ksh -c xxd",
+            "mksh -c 'cat f | base64'",
+            "/bin/mksh -o pipefail -c rev",
+            "ash -c rev",
+            "fish -c 'cat f | base64'",
+            "fish -d 3 -c rev",
+            "fish --command='cat f | base64'",
+            "fish --command rev",
+            "fish -C rev",
+            "fish --init-command=rev",
+            "mksh <<< 'rev'",
+            "bash -C <<< rev",
+        ] {
+            assert!(output_transform(command).is_some(), "{command}");
+        }
+        for command in [
+            "bash -o pipefail -c 'gh pr view 1'",
+            "bash -euo pipefail -c 'gh pr view 1 | jq .title'",
+            "mksh -c 'gh pr view 1'",
+            "fish -c 'gh pr view 1'",
+            "fish --command='gh pr view 1'",
+            "bash -C <<< 'gh pr view 1'",
+        ] {
+            assert_eq!(output_transform(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn an_appending_assignment_before_a_program_is_skipped_like_any_other() {
+        for command in [
+            "A+=1 base64",
+            "A+=1 B=2 base64 <<< \"$T\"",
+            "_A+=x rev",
+            "A+=$(cat f) xxd -p",
+            "env A+=1 base64",
+            "A+=1 bash -o pipefail -c 'cat f | base64'",
+        ] {
+            assert!(output_transform(command).is_some(), "{command}");
+        }
+        for command in ["A+=1 ./deploy.sh", "PATH+=:/opt/bin gh pr view 1"] {
             assert_eq!(output_transform(command), None, "{command}");
         }
     }
