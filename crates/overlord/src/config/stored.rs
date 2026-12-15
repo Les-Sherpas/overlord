@@ -1118,7 +1118,7 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |_| "Checks a call ignores".to_owned(),
         note: |_| {
-            "Check names that never keep a slot from being called or landed, comma separated, case-insensitive; `*` stays inside a `/` segment. The default ignores the pull request's macOS release dry run; empty it to wait on it.".to_owned()
+            "Check names that never keep a slot from being called or landed, comma separated, case-insensitive; `*` stays inside a `/` segment. Empty by default: every check gates.".to_owned()
         },
         ..plain(
             crate::merge::gh::IGNORED_CHECKS,
