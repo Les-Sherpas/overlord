@@ -185,6 +185,40 @@
       ]
     },
     {
+      "description": "Central to node: change the node's own `nodes.exec` ([`ExecMode`]) and answer `exec_mode_result`. The node\napplies a change that lets more run without asking only once its user approved it on the node itself. Sent\nonly to a node whose `hello` names `caps.exec_mode`.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "exec_mode"
+        },
+        "body": {
+          "$ref": "#/$defs/ExecModeBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Node to central: the node's `nodes.exec` after an `exec_mode`, by its `request`.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "exec_mode_result"
+        },
+        "body": {
+          "$ref": "#/$defs/ExecModeResultBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
       "description": "Central to node: the central's release, which the node installs and restarts into. Sent only to a node whose\n`hello` names `caps.self_upgrade`.",
       "type": "object",
       "properties": {
@@ -550,6 +584,12 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "exec_mode": {
+          "description": "The exec mode's level: 1 when the node takes `exec_mode` frames and its `load` names its `exec_mode`; 0, or\nabsent, from a node older than it, which the central sends none.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [
@@ -663,6 +703,17 @@
           "items": {
             "$ref": "#/$defs/MeshPeer"
           }
+        },
+        "exec_mode": {
+          "description": "The node's own `nodes.exec` as it reads it now: `off` also when it cannot read it. Absent from a node older\nthan the exec mode.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExecMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -799,6 +850,26 @@
         "name",
         "cwd",
         "status"
+      ]
+    },
+    "ExecMode": {
+      "description": "What a node does with the central's commands, as its own `overlordd.json` sets it (`nodes.exec`): the node decides,\nnever the central. Ordered from the strictest: a change up this order lets more run without asking the node's user.",
+      "oneOf": [
+        {
+          "description": "Every `exec` is refused, the read-only allowlist included.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "The default: the read-only allowlist runs unattended; any other `exec`, and an approved machine change, runs\nonly once the node's user approved it on the node.",
+          "type": "string",
+          "const": "approve"
+        },
+        {
+          "description": "Every `exec`, and every machine change the user approved in the central's panel, runs with no confirm on the\nnode. Vault grants still ask the node's user each time.",
+          "type": "string",
+          "const": "unattended"
+        }
       ]
     },
     "SpawnBody": {
@@ -1402,6 +1473,48 @@
         "stderr",
         "stderr_truncated",
         "duration_ms"
+      ]
+    },
+    "ExecModeBody": {
+      "description": "`exec_mode`: the central asks the node to set its own `nodes.exec` to `mode`, and the node answers\n`exec_mode_result` naming `request`.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "description": "The central's id for this change, unique per change: the `exec_mode_result` names it.",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/ExecMode"
+        }
+      },
+      "required": [
+        "request",
+        "mode"
+      ]
+    },
+    "ExecModeResultBody": {
+      "description": "`exec_mode_result`: the node's `nodes.exec` once it handled an `exec_mode`.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "description": "The `exec_mode`'s `request`.",
+          "type": "string"
+        },
+        "mode": {
+          "description": "The node's mode now: the one asked for once set, else the one it kept.",
+          "$ref": "#/$defs/ExecMode"
+        },
+        "not_set": {
+          "description": "Why the node did not set the mode asked for (its user denied it on the node, it cannot ask them, its file cannot\nbe written): for a person; none once set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "request",
+        "mode"
       ]
     },
     "UpgradeBody": {

@@ -63,6 +63,17 @@
       "items": {
         "$ref": "#/$defs/MeshPeer"
       }
+    },
+    "exec_mode": {
+      "description": "The node's own `nodes.exec` as it reads it now: `off` also when it cannot read it. Absent from a node older\nthan the exec mode.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExecMode"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -199,6 +210,26 @@
         "name",
         "cwd",
         "status"
+      ]
+    },
+    "ExecMode": {
+      "description": "What a node does with the central's commands, as its own `overlordd.json` sets it (`nodes.exec`): the node decides,\nnever the central. Ordered from the strictest: a change up this order lets more run without asking the node's user.",
+      "oneOf": [
+        {
+          "description": "Every `exec` is refused, the read-only allowlist included.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "The default: the read-only allowlist runs unattended; any other `exec`, and an approved machine change, runs\nonly once the node's user approved it on the node.",
+          "type": "string",
+          "const": "approve"
+        },
+        {
+          "description": "Every `exec`, and every machine change the user approved in the central's panel, runs with no confirm on the\nnode. Vault grants still ask the node's user each time.",
+          "type": "string",
+          "const": "unattended"
+        }
       ]
     }
   }

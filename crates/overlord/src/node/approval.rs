@@ -1116,6 +1116,10 @@ impl NodeApprovals {
     /// central hears why (`prompt_cancelled` for an answer of the user's or none in time, `op_failed` for a node with
     /// no confirm), and so does the session.
     async fn confirmed(&self, run: &ApprovedRun) -> bool {
+        if crate::config::daemon::node_exec_mode(&self.env).is_ok_and(|m| m == ExecMode::Unattended)
+        {
+            return true;
+        }
         let answer = self
             .approver
             .confirm(

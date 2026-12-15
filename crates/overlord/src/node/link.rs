@@ -694,6 +694,114 @@ impl Links {
         }
     }
 
+    /// Ask the node named `node` to set its own `nodes.exec` to `mode`, and wait for its `exec_mode_result`: the mode it
+    /// holds then, and why it did not take `mode` when it did not (its user denied it there). Refused before anything
+    /// is sent for a node that is not online or whose `hello` lacks `caps.exec_mode`; unanswered past
+    /// [`EXEC_ANSWER_GRACE`] (the node's confirm and the way back).
+    pub async fn set_exec_mode(
+        &self,
+        node: &str,
+        mode: ExecMode,
+    ) -> Result<ExecModeResultBody, Error> {
+        let live = self.exec_mode_node(node)?;
+        let request = self.new_frame_id().0;
+        let answer = self.exec_modes.wait(&live.id, &request);
+        let change = ExecModeBody {
+            request: request.clone(),
+            mode,
+        };
+        if let Err(e) = self.call(&live.id, Body::ExecMode(change)).await {
+            self.exec_modes.forget(&request);
+            return Err(e);
+        }
+        let within = EXEC_ANSWER_GRACE;
+        tokio::select! {
+            answered = answer => answered.map_err(|_| Error::Unanswered(format!(
+                "node_unavailable: node {node} was revoked before it answered exec_mode {request}"
+            ))),
+            () = self.clock.sleep(within) => {
+                self.exec_modes.forget(&request);
+                Err(Error::Unanswered(format!(
+                    "node {node} took exec_mode {request} and did not answer within {} s: its nodes.exec may have \
+                     changed; `overlord node list` shows it once the node reports",
+                    within.as_secs()
+                )))
+            }
+        }
+    }
+
+    /// Ask the node named `node` for `mode` ([`Links::set_exec_mode`]) without waiting past `wait` for its answer: a
+    /// change that needs the node's user to approve it there answers once they do, and [`Links::exec_mode_ask`] says
+    /// how it went meanwhile. Refused at once for a node that is not online or takes no `exec_mode`, and outside a
+    /// tokio runtime (overlordd's verbs and API run in one).
+    pub fn ask_exec_mode(
+        self: &Arc<Self>,
+        node: &str,
+        mode: ExecMode,
+        wait: Duration,
+    ) -> Result<(), Error> {
+        self.exec_mode_node(node)?;
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| {
+            Error::internal(
+                "a node's exec mode is asked from overlordd's runtime, and this thread has none",
+            )
+        })?;
+        self.exec_mode_asks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                node.to_owned(),
+                ExecModeAsk {
+                    mode,
+                    outcome: None,
+                },
+            );
+        let (done, answered) = std::sync::mpsc::channel();
+        let (links, name) = (Arc::clone(self), node.to_owned());
+        runtime.spawn(async move {
+            let outcome = links
+                .set_exec_mode(&name, mode)
+                .await
+                .map_err(|e| e.message().to_owned());
+            let mut asks = links
+                .exec_mode_asks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(ask) = asks.get_mut(&name).filter(|ask| ask.mode == mode) {
+                ask.outcome = Some(outcome);
+            }
+            drop(asks);
+            let _ = done.send(());
+        });
+        let _ = answered.recv_timeout(wait);
+        Ok(())
+    }
+
+    /// The node named `node`, online and taking `exec_mode`: refused otherwise, naming why.
+    fn exec_mode_node(&self, node: &str) -> Result<LiveNode, Error> {
+        let live = self.node_named(node).filter(|n| n.online).ok_or_else(|| {
+            Error::Unavailable(format!(
+                "node_unavailable: node {node} is not online: its nodes.exec changes only while it is"
+            ))
+        })?;
+        if live.hello.as_ref().map_or(0, |hello| hello.caps.exec_mode) == 0 {
+            return Err(Error::refused(format!(
+                "node {node} runs an overlordd that takes no exec mode change (its hello names no caps.exec_mode): \
+                 update overlord on that node, or set nodes.exec in its own overlordd.json"
+            )));
+        }
+        Ok(live)
+    }
+
+    /// The last change of `node`'s `nodes.exec` the settings asked for, and how it went.
+    pub fn exec_mode_ask(&self, node: &str) -> Option<ExecModeAsk> {
+        self.exec_mode_asks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(node)
+            .cloned()
+    }
+
     /// Every vault grant the nodes hold open now, by grant id.
     pub fn vault_grants(&self) -> Vec<CentralGrant> {
         self.vault.grants(self.clock.now())

@@ -444,6 +444,37 @@ async fn a_refused_cancelled_or_unanswered_approval_opens_nothing() {
 /// `nodes.exec` turns off the node's confirm of the central's commands, never a vault grant's: with it `unattended`, a
 /// grant still asks the user's approval on the node, and a refused one opens nothing.
 #[tokio::test]
+async fn an_unattended_node_still_asks_its_user_before_any_grant() {
+    let rig = holding().await;
+    let config = rig.world.home().join(".config/overlord");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("overlordd.json"),
+        "{\"nodes.exec\": \"unattended\"}\n",
+    )
+    .unwrap();
+    assert_eq!(
+        crate::config::daemon::node_exec_mode(&rig.world.env()).unwrap(),
+        overlord_node_proto::ExecMode::Unattended,
+        "the vault's own environment reads the node's mode"
+    );
+    let (_, reused) = granted(&rig.vault.answer(grant(Provider::OnePassword, 1)).await);
+    assert!(!reused);
+    assert_eq!(calls_starting(&rig, "approve"), 1, "the grant asked");
+    rig.world.platform.then_approve(FakeApproval::Deny);
+    assert_eq!(
+        refusal(&rig.vault.answer(grant(Provider::Bitwarden, 1)).await),
+        VaultRefusal::Denied
+    );
+    assert_eq!(calls_starting(&rig, "approve"), 2);
+    assert!(
+        !rig.world.log().contains("bw unlock"),
+        "{}",
+        rig.world.log()
+    );
+}
+
+#[tokio::test]
 async fn a_grant_out_of_range_without_session_or_items_is_refused_before_any_approval() {
     let rig = holding().await;
     let mut wrong = vec![

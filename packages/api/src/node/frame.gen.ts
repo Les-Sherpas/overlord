@@ -54,6 +54,14 @@ export type Frame = {
       body: ExecResultBody;
     }
   | {
+      t: "exec_mode";
+      body: ExecModeBody;
+    }
+  | {
+      t: "exec_mode_result";
+      body: ExecModeResultBody;
+    }
+  | {
       t: "upgrade";
       body: UpgradeBody;
     }
@@ -146,6 +154,14 @@ export type Provider = "1password" | "bitwarden";
  * via the `definition` "NodeUpgradeState".
  */
 export type NodeUpgradeState = "installing" | "restarting" | "failed";
+/**
+ * What a node does with the central's commands, as its own `overlordd.json` sets it (`nodes.exec`): the node decides,
+ * never the central. Ordered from the strictest: a change up this order lets more run without asking the node's user.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ExecMode".
+ */
+export type ExecMode = "off" | "approve" | "unattended";
 /**
  * What `send` delivers.
  *
@@ -617,6 +633,11 @@ export interface NodeCaps {
    * node older than it, which the central sends none and whose sessions it reaches by no message.
    */
   mesh_bridge?: number;
+  /**
+   * The exec mode's level: 1 when the node takes `exec_mode` frames and its `load` names its `exec_mode`; 0, or
+   * absent, from a node older than it, which the central sends none.
+   */
+  exec_mode?: number;
 }
 /**
  * The node's machine, as placement reads it.
@@ -681,6 +702,11 @@ export interface LoadBody {
    * of them, so its sessions message them. Absent from a node older than the mesh bridge.
    */
   peers?: MeshPeer[];
+  /**
+   * The node's own `nodes.exec` as it reads it now: `off` also when it cannot read it. Absent from a node older
+   * than the exec mode.
+   */
+  exec_mode?: ExecMode | null;
 }
 /**
  * An open grant, as the node reports it in `load` and `granted`: no secret in it.
@@ -977,6 +1003,42 @@ export interface ExecResultBody {
    * running as root): for a person; `exit_code` and `signal` are then none.
    */
   not_run?: string | null;
+}
+/**
+ * `exec_mode`: the central asks the node to set its own `nodes.exec` to `mode`, and the node answers
+ * `exec_mode_result` naming `request`.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ExecModeBody".
+ */
+export interface ExecModeBody {
+  /**
+   * The central's id for this change, unique per change: the `exec_mode_result` names it.
+   */
+  request: string;
+  mode: ExecMode;
+}
+/**
+ * `exec_mode_result`: the node's `nodes.exec` once it handled an `exec_mode`.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ExecModeResultBody".
+ */
+export interface ExecModeResultBody {
+  /**
+   * The `exec_mode`'s `request`.
+   */
+  request: string;
+  /**
+   * What a node does with the central's commands, as its own `overlordd.json` sets it (`nodes.exec`): the node decides,
+   * never the central. Ordered from the strictest: a change up this order lets more run without asking the node's user.
+   */
+  mode: "off" | "approve" | "unattended";
+  /**
+   * Why the node did not set the mode asked for (its user denied it on the node, it cannot ask them, its file cannot
+   * be written): for a person; none once set.
+   */
+  not_set?: string | null;
 }
 /**
  * `upgrade`: the central's release, which the node must run. The central sends it after a `hello` whose `version`

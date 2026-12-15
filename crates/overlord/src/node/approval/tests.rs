@@ -359,6 +359,40 @@ async fn an_approved_command_the_node_does_not_confirm_never_runs_and_both_ends_
 /// A node whose own `nodes.exec` is `unattended` runs a machine change the user approved in the central's panel with no
 /// second confirm on the node; back on `approve`, it asks again.
 #[tokio::test]
+async fn an_unattended_node_runs_an_approved_command_with_no_confirm_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("overlordd.json");
+    let env = Env::empty().with("OVERLORD_DAEMON_CONFIG", file.display().to_string());
+    std::fs::write(&file, "{\"nodes.exec\": \"unattended\"}\n").unwrap();
+    let node = node_on(FakeConfirm::answering(Confirmed::Denied), &env);
+    let request = node.request(INSTALL).await;
+    node.approve("c1", &request, INSTALL);
+    let run = node
+        .approvals
+        .take_run(&FrameId("c2".to_owned()), &request, INSTALL)
+        .unwrap();
+    node.approvals.execute(run).await;
+    assert_eq!(node.confirm.shown(), Vec::new(), "no dialog on the node");
+    assert_eq!(node.exec.calls().len(), 1, "it ran");
+    assert!(node.sent.errors().is_empty(), "{:?}", node.sent.errors());
+
+    std::fs::write(&file, "{\"nodes.exec\": \"approve\"}\n").unwrap();
+    let request = node.request(INSTALL).await;
+    node.approve("c3", &request, INSTALL);
+    let run = node
+        .approvals
+        .take_run(&FrameId("c4".to_owned()), &request, INSTALL)
+        .unwrap();
+    node.approvals.execute(run).await;
+    assert_eq!(
+        node.confirm.shown().len(),
+        1,
+        "approve asks the node's user"
+    );
+    assert_eq!(node.exec.calls().len(), 1, "the denied one did not run");
+}
+
+#[tokio::test]
 async fn a_changed_command_with_the_same_request_id_is_refused_and_runs_nothing() {
     let node = node();
     let request = node.request(INSTALL).await;

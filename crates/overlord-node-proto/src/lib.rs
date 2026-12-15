@@ -655,6 +655,62 @@ pub struct ExecResultBody {
     pub not_run: Option<String>,
 }
 
+/// What a node does with the central's commands, as its own `overlordd.json` sets it (`nodes.exec`): the node decides,
+/// never the central. Ordered from the strictest: a change up this order lets more run without asking the node's user.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecMode {
+    /// Every `exec` is refused, the read-only allowlist included.
+    Off,
+    /// The default: the read-only allowlist runs unattended; any other `exec`, and an approved machine change, runs
+    /// only once the node's user approved it on the node.
+    Approve,
+    /// Every `exec`, and every machine change the user approved in the central's panel, runs with no confirm on the
+    /// node. Vault grants still ask the node's user each time.
+    Unattended,
+}
+
+impl ExecMode {
+    pub const ALL: [ExecMode; 3] = [ExecMode::Approve, ExecMode::Unattended, ExecMode::Off];
+
+    /// Its value in `overlordd.json` and on the wire.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ExecMode::Off => "off",
+            ExecMode::Approve => "approve",
+            ExecMode::Unattended => "unattended",
+        }
+    }
+
+    /// The mode `text` names; none for any other text.
+    pub fn parse(text: &str) -> Option<ExecMode> {
+        ExecMode::ALL.into_iter().find(|mode| mode.as_str() == text)
+    }
+}
+
+/// `exec_mode`: the central asks the node to set its own `nodes.exec` to `mode`, and the node answers
+/// `exec_mode_result` naming `request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExecModeBody {
+    /// The central's id for this change, unique per change: the `exec_mode_result` names it.
+    pub request: String,
+    pub mode: ExecMode,
+}
+
+/// `exec_mode_result`: the node's `nodes.exec` once it handled an `exec_mode`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExecModeResultBody {
+    /// The `exec_mode`'s `request`.
+    pub request: String,
+    /// The node's mode now: the one asked for once set, else the one it kept.
+    pub mode: ExecMode,
+    /// Why the node did not set the mode asked for (its user denied it on the node, it cannot ask them, its file cannot
+    /// be written): for a person; none once set.
+    pub not_set: Option<String>,
+}
+
 /// `approval`: a machine change a node's session wants to make, shown to the user before anything runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ApprovalBody {

@@ -84,6 +84,12 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "exec_mode": {
+          "description": "The exec mode's level: 1 when the node takes `exec_mode` frames and its `load` names its `exec_mode`; 0, or\nabsent, from a node older than it, which the central sends none.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [
