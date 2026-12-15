@@ -450,7 +450,7 @@ mod tests {
     #[test]
     fn every_token_key_and_socket_of_the_state_dir_is_a_secret() {
         let dir = StateDir::at("/s");
-        for path in [
+        let paths = [
             dir.path().join(SESSION_HOST_SOCKET),
             dir.api_token_file(),
             dir.web_enroll_token_file(),
@@ -463,10 +463,16 @@ mod tests {
             dir.central_key_file(),
             dir.path().join(GITHUB_DAEMON_APP_FILE),
             dir.path().join(GITHUB_DAEMON_APP_KEY_FILE),
-        ] {
-            let name = path.file_name().unwrap().to_str().unwrap();
-            assert!(SECRET_FILES.contains(&name), "{name}");
-        }
+            dir.browser_key_file(),
+        ];
+        let names: Vec<&str> = paths
+            .iter()
+            .map(|path| path.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(
+            names, SECRET_FILES,
+            "every secret listed here, and nothing else"
+        );
     }
 
     #[test]
