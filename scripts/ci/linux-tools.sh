@@ -2,7 +2,7 @@
 # The tools a gate builds with, installed once into $CI_CACHE_ROOT and carried between runs by actions/cache:
 # `scripts/ci/linux-tools.sh rust|web`.
 # rust: the toolchain rust-toolchain.toml pins (the runner's rustup installs it from the checkout), just,
-#   cargo-nextest, cargo-llvm-cov, bun, oasdiff, and the root bun install and cargo fetch.
+#   cargo-nextest, cargo-llvm-cov, cargo-deny, bun, oasdiff, and the root bun install and cargo fetch.
 # web: just and bun (node comes from the workflow's setup-node step, vitest's fork pool needs it).
 #
 # Every download is checksummed: the sha256 pins are of the exact artifacts these lines fetch, so a changed upstream
@@ -24,6 +24,8 @@ NEXTEST=0.9.152
 NEXTEST_SHA256=d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
 BUN=1.4.4
 BUN_SHA256=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
+CARGO_DENY=0.22.3
+CARGO_DENY_SHA256=f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
 OASDIFF=1.41.0
 OASDIFF_SHA256=96365453163118e6503eb71742643d9ee67f91aedbaadd1a1ce9c6213e3b71c7
 
@@ -71,6 +73,13 @@ if ! have cargo-nextest "$NEXTEST"; then
   mark cargo-nextest "$NEXTEST"
 fi
 
+if ! have cargo-deny "$CARGO_DENY"; then
+  fetch "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY/cargo-deny-$CARGO_DENY-x86_64-unknown-linux-musl.tar.gz" \
+    "$CARGO_DENY_SHA256" "$tmp/cargo-deny.tgz"
+  tar -xzC "$bin" -f "$tmp/cargo-deny.tgz" --strip-components=1 "cargo-deny-$CARGO_DENY-x86_64-unknown-linux-musl/cargo-deny"
+  mark cargo-deny "$CARGO_DENY"
+fi
+
 if ! have oasdiff "$OASDIFF"; then
   fetch "https://github.com/oasdiff/oasdiff/releases/download/v$OASDIFF/oasdiff_${OASDIFF}_linux_amd64.tar.gz" \
     "$OASDIFF_SHA256" "$tmp/oasdiff.tgz"
@@ -85,7 +94,7 @@ if ! whole; then
   rustup toolchain install
 fi
 rustup show active-toolchain
-just --version; cargo nextest --version; cargo llvm-cov --version; bun --version; oasdiff --version
+just --version; cargo nextest --version; cargo llvm-cov --version; cargo deny --version; bun --version; oasdiff --version
 bun install --frozen-lockfile
 # The registry is cached between runs: filled here, so the builds only read it.
 cargo fetch --locked

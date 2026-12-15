@@ -18,8 +18,12 @@ the gate when a step holds the key otherwise or pins a stale hash: after editing
 
 Every secret lives in the GitHub environment `release`, never in the repository's secrets: it deploys from `main` and
 `v*` tags only, after Loup approves each job, so the workflow of a pushed branch gets none. Only the jobs that need a
-secret run in it (`release / cut`, `release / macos` for the Developer ID, `release / apt`, `release / tap`);
-`scripts/gha-trust.test.ts` fails the gate when a job references a secret outside it. Everything else uses the workflow's own token, read-only by default, with a
+secret runs in it (`release / cut`, `release / macos` for the Developer ID and the notary key, `release / apt`,
+`release / tap`), and a secret sits in the `env` of the one step that spends it, never a job's.
+`scripts/gha-trust.test.ts` fails the gate when a job references a secret outside it or in its job `env`, when the
+release signs ad hoc or builds Overlord.app without its Developer ID and notarising scripts (notarisation runs once the
+`MACOS_NOTARY_*` secrets exist), and when a release job attaches files without attesting their
+build provenance. The rust gates run `cargo deny check advisories sources` (`deny.toml`). Everything else uses the workflow's own token, read-only by default, with a
 job-level `permissions` where a job writes (`release / release-pr` opens the release pull request with it, so the
 repository setting "Allow GitHub Actions to create and approve pull requests" stays on; `release / release-gates`
 dispatches `pr.yml` on its branch, since a pull request that token opens starts no workflow; `release / publish`
