@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use super::{Ctx, Handler, LeafKind, Output, Registry};
 use crate::caller::{Principal, proven_spawned};
 use crate::guard::check::{check, launches, request_of};
-use crate::guard::facts::facts_of;
+use crate::guard::facts::{facts_of, protected_of};
 use crate::guard::session::identity;
 use crate::processes::files::{self, port_of, processes_dir, valid_id};
 use crate::processes::host::leads_group;
@@ -65,7 +65,10 @@ fn guard_facts(ctx: &Ctx) -> Result<Output, Error> {
         || row.branch.is_some())
     .then_some(&row);
     let session = proven_spawned(&ctx.caller());
-    let facts = facts_of(ctx.db()?, ctx.key()?, asked, session.as_deref(), ctx.now)?;
+    let mut facts = facts_of(ctx.db()?, ctx.key()?, asked, session.as_deref(), ctx.now)?;
+    if let Some(repo) = ctx.args.str("protected") {
+        facts.protected_branches = protected_of(ctx.exec.as_ref(), repo, ctx.now)?;
+    }
     Ok(Output::Json(
         serde_json::to_value(facts).map_err(|e| Error::internal(e.to_string()))?,
     ))
@@ -440,7 +443,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.add_hidden(
         "guard facts",
         LeafKind::Keyed,
-        "what the merge guard asks of overlordd: the main session, a merge slot's owner and whether the caller may push to a protected branch (stdout: the facts)",
+        "what the merge guard asks of overlordd: the main session, a merge slot's owner, whether the caller may push to a protected branch, and a repository's protected branches (stdout: the facts)",
         vec![
             Opt::int("slot"),
             Opt::string("slug"),
@@ -448,6 +451,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
             Opt::string("repo"),
             Opt::int("pr"),
             Opt::string("branch"),
+            Opt::string("protected"),
         ],
         Handler::sync(|ctx| guard_facts(&ctx)),
     )?;

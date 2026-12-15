@@ -102,6 +102,44 @@ pub(crate) fn injects_git_config(name: &str) -> bool {
             .any(|prefix| name.starts_with(prefix))
 }
 
+/// The variables that move where git or gh read their config, hooks, templates or programs: set to anything but the
+/// session's own value, git's and gh's config is no longer the one the guard reads. Refused like [`GIT_CONFIG_ENV`]
+/// (`git-config-injected`), but only for a value that differs from the session's own (`HOME="$HOME"` stays).
+pub(crate) const GIT_RELOCATE_ENV: [&str; 6] = [
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "GIT_EXEC_PATH",
+    "GIT_TEMPLATE_DIR",
+    "GH_CONFIG_DIR",
+    "GH_HOST",
+];
+
+/// Whether the variable `name` relocates git's or gh's config ([`GIT_RELOCATE_ENV`]).
+pub(crate) fn relocates_git(name: &str) -> bool {
+    GIT_RELOCATE_ENV.contains(&name)
+}
+
+/// The variables whose value is a command line git, gh or ssh runs (`sh -c VALUE`, or a program path): the value is
+/// checked as a command the same line runs (`GIT_PAGER='sh -c "gh pr merge 1"' git log` is `gh-pr-merge`).
+pub(crate) const COMMAND_ENV: [&str; 16] = [
+    "GIT_SSH_COMMAND",
+    "GIT_SSH",
+    "GIT_PROXY_COMMAND",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_PAGER",
+    "PAGER",
+    "GH_PAGER",
+    "GIT_EDITOR",
+    "GIT_SEQUENCE_EDITOR",
+    "EDITOR",
+    "VISUAL",
+    "GH_EDITOR",
+    "GH_BROWSER",
+    "BROWSER",
+];
+
 pub(crate) const MAX_DEPTH: usize = 8;
 /// What a command substitution this checker cannot evaluate expands to.
 pub(crate) const OPAQUE: &str = "\u{0}";
@@ -160,6 +198,10 @@ pub struct Ctx<'a> {
     /// The git and gh aliases this command line wrote before the call that reads them, by `git:<name>` and
     /// `gh:<name>`: the host's own config does not hold them yet.
     pub aliases_written: Rc<RefCell<BTreeMap<String, String>>>,
+    /// The files this command line wrote, by absolute path: `Some(text)` when the writer is an `echo`, `printf` or
+    /// `cat` of known text, `None` for any other writer (an append, `cp`, `curl -o`, `tee`…). Files outlive the shell
+    /// that wrote them, so every context of the line, a child process's included, shares one map.
+    pub written: Rc<RefCell<BTreeMap<String, Option<String>>>>,
     /// The pushes to a protected branch (`repo`, branch) this command line would make, in the order it makes them:
     /// recorded once the whole line passes, never before a later segment could still refuse it. A child process shares
     /// the line's queue; a scratch evaluation (an alias being defined) owns one nobody reads.
@@ -490,6 +532,7 @@ pub(crate) mod testing {
             positional,
             branches: Rc::new(RefCell::new(BTreeMap::new())),
             aliases_written: Rc::new(RefCell::new(BTreeMap::new())),
+            written: Rc::new(RefCell::new(BTreeMap::new())),
             protected_pushes: Rc::new(RefCell::new(Vec::new())),
             zero: Rc::from("bash"),
             depth: 0,

@@ -38,6 +38,96 @@ pub struct Facts {
     /// worktree of each open ticket. An overlordd that predates it sends none.
     #[serde(default)]
     pub repos: Vec<String>,
+    /// The branches of the repository asked with `--protected` that no direct write may move: GitHub's protected
+    /// branches and its default branch, as overlordd's own gh account reads them ([`protected_of`]). Empty when none
+    /// was asked; an overlordd that predates it sends none.
+    #[serde(default)]
+    pub protected_branches: Vec<String>,
+}
+
+/// How long overlordd keeps one repository's protected branches before it asks GitHub again.
+const PROTECTED_TTL_S: f64 = 300.0;
+
+/// Each repository's protected branches as last read, with when, by `owner/name` in lower case.
+static PROTECTED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, HeldBranches>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// When a repository's protected branches were read, and what they were.
+type HeldBranches = (f64, Vec<String>);
+
+/// `repo`'s protected branches and default branch (`gh api repos/<repo>/branches?protected=true` and `repos/<repo>`),
+/// read with overlordd's own gh account and kept [`PROTECTED_TTL_S`]: the session's credential never answers it, so
+/// a session cannot shape the answer. A read GitHub refuses is the `Err`: the guard then refuses the write it was for.
+pub fn protected_of(
+    exec: &dyn overlord_core::exec::Exec,
+    repo: &str,
+    now: f64,
+) -> Result<Vec<String>, Error> {
+    let named = repo.split_once('/').is_some_and(|(owner, name)| {
+        [owner, name].iter().all(|part| {
+            !part.is_empty()
+                && *part != ".."
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+    });
+    if !named {
+        return Err(Error::refused(format!(
+            "{repo}: no GitHub repository name (owner/name)"
+        )));
+    }
+    let key = repo.to_ascii_lowercase();
+    let held = PROTECTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .filter(|(at, _)| now - at < PROTECTED_TTL_S)
+        .map(|(_, branches)| branches.clone());
+    if let Some(branches) = held {
+        return Ok(branches);
+    }
+    let read = |argv: &[&str]| -> Result<String, Error> {
+        let ran =
+            exec.run(&overlord_core::exec::Call::new(argv.iter().copied()).timeout(PROBE_TIMEOUT));
+        if ran.code == 0 {
+            Ok(ran.out)
+        } else {
+            Err(Error::refused(format!(
+                "{repo}: GitHub's protected branches could not be read ({})",
+                ran.err.trim()
+            )))
+        }
+    };
+    let listed = read(&[
+        "gh",
+        "api",
+        "--paginate",
+        &format!("repos/{repo}/branches?protected=true&per_page=100"),
+        "--jq",
+        ".[].name",
+    ])?;
+    let default = read(&[
+        "gh",
+        "api",
+        &format!("repos/{repo}"),
+        "--jq",
+        ".default_branch",
+    ])?;
+    let mut branches: Vec<String> = listed
+        .lines()
+        .chain(default.lines())
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .map(str::to_owned)
+        .collect();
+    branches.sort();
+    branches.dedup();
+    PROTECTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(key, (now, branches.clone()));
+    Ok(branches)
 }
 
 /// The facts as overlordd's db holds them, for `session` (the caller overlordd proved, if any) at `now`.
@@ -77,6 +167,7 @@ pub fn facts_of(
         protected_push,
         renumber_push,
         repos: known_repos(db)?,
+        protected_branches: Vec::new(),
     })
 }
 
@@ -185,7 +276,18 @@ pub fn forget() {
 
 /// The facts from overlordd, as the session's token proves it; `None` when overlordd cannot be reached or refuses.
 pub fn fetch(env: &Env, key: &str, row: Option<&RowRef>) -> Option<Facts> {
-    let argv = facts_argv(key, row);
+    fetch_argv(env, facts_argv(key, row))
+}
+
+/// The protected branches of `repo` (`owner/name`) as overlordd reads them from GitHub (`guard facts --protected`);
+/// `None` when overlordd cannot be reached, refuses, or could not read GitHub.
+pub fn fetch_protected(env: &Env, key: &str, repo: &str) -> Option<Vec<String>> {
+    let mut argv = facts_argv(key, None);
+    argv.extend(["--protected".to_owned(), repo.to_owned()]);
+    fetch_argv(env, argv).map(|facts| facts.protected_branches)
+}
+
+fn fetch_argv(env: &Env, argv: Vec<String>) -> Option<Facts> {
     if let Some(known) = ASKED.with(|asked| asked.borrow().get(&argv).cloned()) {
         return known;
     }
@@ -316,6 +418,27 @@ mod tests {
     }
 
     #[test]
+    fn protected_branches_are_github_s_protected_and_default_branches_kept_a_while() {
+        use overlord_core::exec::{FakeExec, Ran};
+        let exec = FakeExec::new()
+            .on("branches?protected=true", Ran::ok("dev\nrelease\n"))
+            .on("--jq .default_branch", Ran::ok("main\n"));
+        let got = protected_of(&exec, "Acme/Shop", T0).unwrap();
+        assert_eq!(got, ["dev", "main", "release"]);
+        let calls = exec.calls().len();
+        assert_eq!(protected_of(&exec, "acme/shop", T0 + 10.0).unwrap(), got);
+        assert_eq!(
+            exec.calls().len(),
+            calls,
+            "a second read within the TTL asks GitHub nothing"
+        );
+        let down = FakeExec::new().otherwise(Ran::code(1).with_err("HTTP 502"));
+        assert!(protected_of(&down, "acme/other", T0).is_err());
+        assert!(protected_of(&exec, "acme/../x", T0).is_err());
+        assert!(protected_of(&exec, "no-slash", T0).is_err());
+    }
+
+    #[test]
     fn facts_from_an_older_overlordd_keep_their_owners_and_allow_no_push() {
         let facts: Facts = serde_json::from_str(
             r#"{"main":"Lead","row_owner":"Ann","called":true,"admin_merge":true,"conventional_owners":[]}"#,
@@ -329,6 +452,7 @@ mod tests {
                 protected_push: false,
                 renumber_push: false,
                 repos: Vec::new(),
+                protected_branches: Vec::new(),
             }
         );
     }

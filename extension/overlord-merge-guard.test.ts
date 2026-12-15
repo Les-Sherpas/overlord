@@ -147,7 +147,9 @@ describe("overlord-merge-guard", () => {
 type Vectors = {
   heading: string;
   own: string;
-  cases: { tool: string; input: unknown; matched: string | null }[];
+  unavailable_heading: string;
+  unavailable_own: string;
+  cases: { tool: string; input: unknown; matched: string | null; worker?: string }[];
 };
 
 function vectors(): Promise<Vectors> {
@@ -175,7 +177,11 @@ describe("overlord-merge-guard when `overlord guard check` cannot answer", () =>
       const { handler } = failing(main, "overlord guard check failed (boom)");
       for (const c of v.cases) {
         const want =
-          c.matched === null ? undefined : { block: true, reason: [v.heading, v.own].join("\n") };
+          c.matched !== null
+            ? { block: true, reason: [v.heading, v.own].join("\n") }
+            : !main && c.worker !== undefined
+              ? { block: true, reason: [v.unavailable_heading, v.unavailable_own].join("\n") }
+              : undefined;
         expect({ case: c, main, got: await handler(c.tool, c.input) }).toEqual({
           case: c,
           main,

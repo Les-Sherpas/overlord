@@ -47,7 +47,12 @@ use self::shell::{ParseLimits, Script, Segment, parse};
 /// git config the guard does not read (`-c`, `--config-env`, `--git-dir`, or a variable of
 /// `rules::context::GIT_CONFIG_ENV` in the session's environment), or any command line or eval code setting such a
 /// variable. `VaultHabit` is a password manager read outside the grant tools (`rules::vault`); `SecretScan` a `git
-/// commit` or `git push` whose change holds a value a grant handed out ([`Probe::vault_scan`]).
+/// commit` or `git push` whose change holds a value a grant handed out ([`Probe::vault_scan`]). For any session but the
+/// main one: `McpAction` an MCP tool that merges, deploys, syncs, executes, sends or deletes (`rules::tools`);
+/// `GhAdmin` a `gh` subcommand or GitHub API write outside the worker's allowlist (`rules::gh`, `rules::http`);
+/// `GitControlWrite` a write to git hooks or git, gh or ssh config, or a git config key that runs a command;
+/// `OpaqueScript` a script, process substitution or wrapper the guard cannot read; `GuardUnavailable` the session's
+/// fallback when this checker fails on a call that names a guarded program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
     GhPrMerge,
@@ -73,6 +78,11 @@ pub enum Rule {
     GitConfigInjected,
     VaultHabit,
     SecretScan,
+    McpAction,
+    GhAdmin,
+    GitControlWrite,
+    OpaqueScript,
+    GuardUnavailable,
 }
 
 impl Rule {
@@ -102,6 +112,11 @@ impl Rule {
             Rule::GitConfigInjected => "git-config-injected",
             Rule::VaultHabit => "vault-habit",
             Rule::SecretScan => "secret-scan",
+            Rule::McpAction => "mcp-action",
+            Rule::GhAdmin => "gh-admin",
+            Rule::GitControlWrite => "git-control-write",
+            Rule::OpaqueScript => "opaque-script",
+            Rule::GuardUnavailable => "guard-unavailable",
         }
     }
 }
@@ -166,6 +181,19 @@ pub struct ScanHit {
     pub what: String,
 }
 
+/// What is at a path a command runs as a script or program, as far as the guard reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    /// A text file of at most the probe's cap: its text.
+    Text(String),
+    /// Nothing there yet: a command line that runs it must create it first, unread.
+    Missing,
+    /// A file holding a NUL (a compiled program), or one the probe cannot open.
+    Binary,
+    /// A text file past the probe's cap.
+    Large,
+}
+
 /// What git finds at a directory: no repository, a bare one, a clone's own checkout, or a linked worktree (which shares
 /// its branches and its stash with the checkout it was added from).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,6 +223,24 @@ pub trait Probe {
     fn shell_defs(&self) -> Result<Defs, ProbeError>;
     /// A file's text, or `None` when it is unreadable, binary or too large.
     fn read_file(&self, path: &str) -> Result<Option<String>, ProbeError>;
+    /// What is at `path`: its text, nothing, a binary or a text past the cap. The default reads [`Probe::read_file`]
+    /// and calls anything it cannot read a binary.
+    fn file_kind(&self, path: &str) -> Result<FileKind, ProbeError> {
+        Ok(match self.read_file(path)? {
+            Some(text) => FileKind::Text(text),
+            None => FileKind::Binary,
+        })
+    }
+    /// Where the session's `PATH` finds the program `name` (no `/` in it), or `None`. The default: nowhere.
+    fn program_path(&self, _name: &str) -> Result<Option<String>, ProbeError> {
+        Ok(None)
+    }
+    /// The branches of `repo` (`owner/name`) a direct write must not move: GitHub's protected branches and its default
+    /// branch, as GitHub answers. `dir` is where the command runs. The default: none past `main`, `master` and the
+    /// checkout's own default branch, which every caller adds.
+    fn protected_branches(&self, _dir: &str, _repo: &str) -> Result<Vec<String>, ProbeError> {
+        Ok(Vec::new())
+    }
     /// The session's own environment variable.
     fn env(&self, name: &str) -> Result<Option<String>, ProbeError>;
     /// The session that owns a merge slot (by slot number, slug, id, or repo and PR): the slot's own session for a
@@ -536,6 +582,7 @@ fn root_ctx<'a>(
         probe,
         rc: Rc::new(ShellDefs::from(&probe.shell_defs()?)),
         remotes_written: false,
+        written: Rc::new(RefCell::new(BTreeMap::new())),
         run_text,
         seen,
         who,

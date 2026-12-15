@@ -5,8 +5,10 @@
 //
 // Cleaning is inactive until the first grant, which is the common case: the extension then costs one cheap `GET
 // /api/vault/clean` at most every `ACTIVE_TTL_MS`. Once the answer is active it stays so (the cleaner is active until
-// overlordd restarts, and the next POST would say as much). Unreachable overlordd, or an answer this file cannot read:
-// the result stays as it is, with one warning per outage (as `overlord-merge-guard.ts` fails open).
+// overlordd restarts, and the next POST would say as much). It fails closed: while overlordd cannot say whether the
+// cleaner is active, or cannot clean a result (unreachable, an error status, an answer this file cannot read), every
+// text block of the result is replaced by a placeholder that says it was withheld, with one warning per outage. Only
+// an answer of `active: false` lets results pass untouched.
 //
 // Active in a session overlord started (`OVERLORD_URL` and `OVERLORD_TOKEN` from its environment); registers
 // `/overlord-clean`, which overlordd's supervisor reads from `get_available_commands` to log whether it loaded.
@@ -28,6 +30,14 @@ function textsOf(value: unknown): string[] | null {
   return Array.isArray(texts) && texts.every((t) => typeof t === "string")
     ? (texts as string[])
     : null;
+}
+
+/** What replaces a text block overlordd could not clean. */
+function withheld(why: string): Block {
+  return {
+    text: `[overlord-clean: overlordd could not clean this result (${why}); it was withheld. Retry once overlordd answers.]`,
+    type: "text",
+  };
 }
 
 /** `fetcher`'s JSON answer from the cleaner, or a thrown reason. */
@@ -61,15 +71,16 @@ export default function (
     return;
   }
   const base = endpoint.url.replace(/\/+$/u, "");
-  let active = false;
+  let state: "inactive" | "unknown" | "active" = "inactive";
+  let reason = "";
   let checkedAt = Number.NEGATIVE_INFINITY;
-  let checking: Promise<boolean> | null = null;
+  let checking: Promise<void> | null = null;
   let warned = false;
 
   pi.registerCommand("overlord-clean", {
     description: "Show whether tool results are being cleaned of handed-out credential values",
     handler: async (_args, ctx) => {
-      ctx.ui.notify(`overlord-clean: ${active ? "active" : "inactive"} (${base})`, "info");
+      ctx.ui.notify(`overlord-clean: ${state} (${base})`, "info");
     },
   });
   const warn = (ctx: ExtensionContext, e: unknown) => {
@@ -77,43 +88,53 @@ export default function (
       warned = true;
       const why = e instanceof Error ? e.message : String(e);
       ctx.ui.notify(
-        `overlord-clean: overlordd cannot clean tool results (${why}); results pass as they are`,
+        `overlord-clean: overlordd cannot clean tool results (${why}); results are withheld`,
         "warning",
       );
     }
   };
 
-  /** Whether cleaning is active: the answer held for `ACTIVE_TTL_MS` when not, for good when so. */
-  const isActive = (ctx: ExtensionContext): Promise<boolean> => {
-    if (active) {
-      return Promise.resolve(true);
+  /** Whether cleaning is active, inactive, or unknown: the answer held for `ACTIVE_TTL_MS` unless active, which holds for good. */
+  const stateOf = async (ctx: ExtensionContext): Promise<typeof state> => {
+    if (state !== "active" && now() - checkedAt >= ACTIVE_TTL_MS) {
+      checking ??= (async () => {
+        try {
+          const answer = await ask(fetcher, base, endpoint.token, "GET");
+          const on =
+            typeof answer === "object" && answer !== null && Reflect.get(answer, "active") === true;
+          state = on ? "active" : "inactive";
+          warned = false;
+        } catch (e) {
+          state = "unknown";
+          reason = e instanceof Error ? e.message : String(e);
+          warn(ctx, e);
+        }
+        checkedAt = now();
+        checking = null;
+      })();
     }
-    if (now() - checkedAt < ACTIVE_TTL_MS) {
-      return Promise.resolve(false);
-    }
-    checking ??= (async () => {
-      try {
-        const answer = await ask(fetcher, base, endpoint.token, "GET");
-        active =
-          typeof answer === "object" && answer !== null && Reflect.get(answer, "active") === true;
-        warned = false;
-      } catch (e) {
-        warn(ctx, e);
-      }
-      checkedAt = now();
-      checking = null;
-      return active;
-    })();
-    return checking;
+    await checking;
+    return state;
   };
 
   pi.on("tool_result", async (event: ToolResultEvent, ctx: ExtensionContext) => {
-    if (!(await isActive(ctx))) {
+    const known = await stateOf(ctx);
+    if (known === "inactive") {
       return undefined;
     }
     const at = event.content.flatMap((b, i) => (b.type === "text" ? [i] : []));
     if (at.length === 0) {
       return undefined;
+    }
+    const withhold = (why: string) => {
+      const content: Block[] = [...event.content];
+      for (const i of at) {
+        content[i] = withheld(why);
+      }
+      return { content };
+    };
+    if (known === "unknown") {
+      return withhold(reason);
     }
     try {
       const sent = at.map((i) => (event.content[i] as { text: string }).text);
@@ -132,7 +153,7 @@ export default function (
       return { content };
     } catch (e) {
       warn(ctx, e);
-      return undefined;
+      return withhold(e instanceof Error ? e.message : String(e));
     }
   });
 }

@@ -101,6 +101,12 @@ static PLAIN_MERGE: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
+/// A word naming a program the guard reads (git, gh, hub, the HTTP clients, overlord), anywhere in a line: what a
+/// non-main session's call waits on while the checker cannot answer.
+static GUARDED_WORD: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"(?-u:\b)(?:git|gh|hub|curl|wget|http|https|xh|xhs|overlord)(?-u:\b)")
+});
+
 /// A constant pattern, compiled once; its test in this module proves it compiles.
 fn pattern(source: &str) -> Regex {
     #[expect(
@@ -193,10 +199,17 @@ impl<'a> Guard<'a> {
         let resolve = || self.standing();
         let who = Who::lazy(self.id.session.as_deref(), &resolve);
         let field = |name: &str| input.as_object().and_then(|o| o.get(name));
+        let unread = |what: &str| {
+            Ok((!who.main()).then(|| Hit {
+                rule: Rule::ParseLimit,
+                matched: format!("{tool} with no {what} the guard can read"),
+                in_text: false,
+            }))
+        };
         match tool {
             "bash" | "run_process" => {
                 let Some(command) = field("command").and_then(Value::as_str) else {
-                    return Ok(None);
+                    return unread("command");
                 };
                 let dir = field("cwd").and_then(Value::as_str).map_or_else(
                     || cwd.to_owned(),
@@ -207,7 +220,7 @@ impl<'a> Guard<'a> {
             }
             "eval" => {
                 let Some(code) = field("code").and_then(Value::as_str) else {
-                    return Ok(None);
+                    return unread("code");
                 };
                 let defs = self.defs.borrow();
                 check_code(code, cwd, self.probe, &defs, &who, None)
@@ -224,12 +237,24 @@ impl<'a> Guard<'a> {
         }
     }
 
-    /// The verdict when [`Guard::check`] failed: a raw-text match of the plainest merge forms, one line at a time.
-    pub fn fallback(tool: &str, input: &Value) -> Option<Hit> {
+    /// The verdict when [`Guard::check`] failed: a raw-text match of the plainest merge forms, one line at a time, for
+    /// every session; for any session but the main one (`standing` not main, or unknown), also any call whose text
+    /// names a guarded program ([`GUARDED_WORD`]): the checker could not read it, so it does not run.
+    pub fn fallback(tool: &str, input: &Value, standing: Option<&Standing>) -> Option<Hit> {
         let text = input.as_object()?.get(fallback_field(tool)?)?.as_str()?;
-        let line = text.split('\n').find(|l| PLAIN_MERGE.is_match(l))?;
+        if let Some(line) = text.split('\n').find(|l| PLAIN_MERGE.is_match(l)) {
+            return Some(Hit {
+                rule: Rule::UnparsedMerge,
+                matched: line.trim().to_owned(),
+                in_text: false,
+            });
+        }
+        if standing.is_some_and(|s| s.main) {
+            return None;
+        }
+        let line = text.split('\n').find(|l| GUARDED_WORD.is_match(l))?;
         Some(Hit {
-            rule: Rule::UnparsedMerge,
+            rule: Rule::GuardUnavailable,
             matched: line.trim().to_owned(),
             in_text: false,
         })
@@ -297,7 +322,27 @@ pub fn reason(hit: &Hit, standing: Option<&Standing>) -> String {
             "The orchestrator pushes one thing: the renumber overlord's land asked of it, to the head branch of that called slot's pull request, while that renumber is asked, as `git push --force-with-lease=<branch>:<head> origin HEAD:<branch>`. No other branch or repository, no plain `--force`, deletion or prune, no tags (`--tags`, `--follow-tags`, `push.followTags`) or submodules, and nothing a configured `remote.<name>.push`, `push.default` or mirror adds; no `git config` of `remote.*.push`, `push.*` or `branch.*.merge` outside a scratch repository. A push to a scratch repository under $TMPDIR stays allowed.".to_owned()
         }
         Rule::GitConfigInjected => {
-            "A push is judged on the repository's config as it is on disk: no push runs with git config handed in on git's command line (`-c`, `--config-env`, `--git-dir`) or through the environment (`GIT_CONFIG_COUNT` and `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`), and no command line sets or exports one of those variables. Push from the checkout itself with its refspec spelled: `git push origin HEAD:<branch>`.".to_owned()
+            "A push is judged on the repository's config as it is on disk: no push runs with git config handed in on git's command line (`-c`, `--config-env`, `--git-dir`) or through the environment (`GIT_CONFIG_COUNT` and `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`), and no command line sets or exports one of those variables, nor one that moves where git or gh read their config or programs (`HOME`, `XDG_CONFIG_HOME`, `GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_PROXY_COMMAND`, `GIT_ASKPASS`, `GIT_EXTERNAL_DIFF`, `GH_CONFIG_DIR`, `GH_HOST`). Push from the checkout itself with its refspec spelled: `git push origin HEAD:<branch>`.".to_owned()
+        }
+        Rule::McpAction => {
+            guard = "overlord guard";
+            "This MCP tool acts outside the session's ticket (it merges, deploys, syncs, executes, sends, publishes or deletes), and only the main session calls one. Ask the main session (`write` to its `agent://<pid>`, first line `QUESTION:`), naming the tool and its input.".to_owned()
+        }
+        Rule::GhAdmin => {
+            guard = "overlord guard";
+            "Outside the main session, `gh` reads anything, and writes only what a ticket's work needs: pull requests (create, edit, comment, ready, close), issues, labels, project items, reactions and CI reruns, as subcommands or as the matching API calls. Settings, rulesets, branch protection, environments and deployment approvals, secrets and variables, workflow dispatches, releases, repository changes, `gh auth` changes (`gh auth token` and `gh auth status` stay), `gh config set`, extensions and any other API write are the main session's: ask it (`write` to its `agent://<pid>`, first line `QUESTION:`).".to_owned()
+        }
+        Rule::GitControlWrite => {
+            guard = "overlord guard";
+            "Git hooks and the git, gh and ssh config run commands later, with the session's credentials, where the guard never reads them: outside the main session nothing writes `.git/hooks`, the repository's `core.hooksPath`, `.git/config`, `~/.gitconfig`, `~/.config/git`, `~/.config/gh` or `~/.ssh`, and no `git config` or `git -c` sets a key that names a command (`core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, `core.pager`, `*.editor`, `credential.helper`, `filter.*`, `diff.*`, `alias.*` with `!`, `include.path`…). Run the command itself instead.".to_owned()
+        }
+        Rule::OpaqueScript => {
+            guard = "overlord guard";
+            "The guard reads every script before it runs, and could not read this one: a file this same command line writes or downloads, a file not there yet or past 64 KiB, a path it cannot resolve (`$(mktemp)`, a variable a program set), a process substitution of a program's output, or a wrapper it does not know. Write the script with the `write` tool or in one call, then run it by its path in a later call; run a known command directly rather than through an unknown wrapper.".to_owned()
+        }
+        Rule::GuardUnavailable => {
+            guard = "overlord guard";
+            "The guard's checker could not answer, and this call names a program it guards (`git`, `gh`, `hub`, `curl`, `wget`, an HTTP client or `overlord`): outside the main session such a call waits for the checker. Retry in a moment; if it keeps failing, tell the main session.".to_owned()
         }
         Rule::ParseLimit => {
             guard = "guard";
