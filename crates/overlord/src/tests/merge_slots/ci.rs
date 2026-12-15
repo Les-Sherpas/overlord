@@ -46,7 +46,7 @@ fn ready_is_refused_while_a_check_is_red_and_names_each_failed_check_with_its_li
         &[
             ("pr / rust", "FAILURE"),
             ("pr / web", "ERROR"),
-            ("pr / macos", "SUCCESS"),
+            ("pr / leaks", "SUCCESS"),
         ],
     );
 
@@ -78,7 +78,7 @@ fn ready_is_refused_while_a_check_is_red_and_names_each_failed_check_with_its_li
         &[
             ("pr / rust", "SUCCESS"),
             ("pr / web", "SUCCESS"),
-            ("pr / macos", "SUCCESS"),
+            ("pr / leaks", "SUCCESS"),
         ],
     );
     let ready = s.update(slot, &["--ready"]);
@@ -104,10 +104,15 @@ fn ready_is_refused_while_a_check_still_runs() {
 }
 
 #[test]
-fn the_ignored_macos_workflows_neither_refuse_ready_nor_need_an_override() {
+fn an_ignored_check_neither_refuses_ready_nor_needs_an_override() {
     let s = Suite::new();
+    crate::store::stored::store_value(&s.db(), KEY, "merge.ignored-checks", "pr / docs-*", T0)
+        .unwrap();
     let slot = s.preparing();
-    s.checks(10, &[("pr / rust", "SUCCESS"), ("pr / macos", "PENDING")]);
+    s.checks(
+        10,
+        &[("pr / rust", "SUCCESS"), ("pr / docs-preview", "PENDING")],
+    );
     let ready = s.update(slot, &["--ready"]);
     assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
 }
