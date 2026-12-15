@@ -370,12 +370,27 @@ fn transform_in_words(words: &[String], cmd: &Command, depth: usize) -> Option<S
     None
 }
 
-/// `sh -c TEXT` (any option cluster holding `c`) runs TEXT; with no `-c`, a here-document or here-string is the script.
-fn transform_in_shell(args: &[String], cmd: &Command, depth: usize) -> Option<String> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--" || !arg.starts_with('-') {
-            break;
+/// A shell runs text from an argument when any `-` cluster holds `c` (`-c`, `-ec`, `-ce`), `--command` is given, or,
+/// in fish, `-C` / `--init-command`. Shells disagree on which options take a value (`-o pipefail`, `-euo pipefail`,
+/// zsh's `-opipefail`, fish's `-d 3`), so every operand is read as the text: a value or a `$0` name read as a command
+/// only refuses more. A `--command=TEXT` value is read too. With no such option, a here-document or here-string is
+/// the script.
+fn transform_in_shell(args: &[String], cmd: &Command, fish: bool, depth: usize) -> Option<String> {
+    let mut inline = false;
+    let mut operands = Vec::with_capacity(args.len());
+    for arg in args {
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, value) = long
+                .split_once('=')
+                .map_or((long, None), |(n, v)| (n, Some(v)));
+            if name == "command" || (fish && name == "init-command") {
+                inline = true;
+                operands.extend(value);
+            }
+        } else if let Some(cluster) = arg.strip_prefix('-') {
+            inline |= cluster.contains('c') || (fish && cluster.contains('C'));
+        } else if !arg.starts_with('+') {
+            operands.push(arg.as_str());
         }
     }
     if inline {
