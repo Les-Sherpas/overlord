@@ -67,7 +67,7 @@ fn api() -> Api {
     )
     .unwrap();
     let mut deps: ApiDeps = f.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let pty = FakePty::default();
     let terminals = Arc::new(Terminals::new(
         Arc::new(pty.clone()),

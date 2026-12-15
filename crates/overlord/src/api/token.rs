@@ -1,5 +1,5 @@
-//! The API's bearer token and the first passkey's enrollment password, each one 0600 file under the state dir,
-//! written whole to a temp file and renamed over the path.
+//! The API's bearer token and the server browser's signing key, each one 0600 file under the state dir, written whole
+//! to a temp file and renamed over the path.
 
 use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -47,20 +47,6 @@ pub fn ensure_browser_key(dir: &StateDir) -> Result<String, Error> {
     ensure_secret(&dir.browser_key_file())
 }
 
-/// The first passkey's password: minted 0600 beside the API token.
-pub fn ensure_enroll_token(dir: &StateDir) -> Result<String, Error> {
-    ensure_secret(&dir.web_enroll_token_file())
-}
-
-/// Retire the enrollment password once a passkey exists; a missing file is the retired state.
-pub fn retire_enroll_token(dir: &StateDir) -> Result<(), Error> {
-    match std::fs::remove_file(dir.web_enroll_token_file()) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.into()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -69,7 +55,7 @@ mod tests {
 
     use overlord_core::state::StateDir;
 
-    use super::{ensure_api_token, ensure_enroll_token, retire_enroll_token};
+    use super::ensure_api_token;
 
     #[test]
     fn a_token_is_kept_0600_and_an_empty_file_is_replaced() {
@@ -84,16 +70,5 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
-    }
-
-    #[test]
-    fn retiring_the_enrollment_password_removes_its_file_and_retiring_again_is_no_error() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = StateDir::at(tmp.path());
-        ensure_enroll_token(&dir).unwrap();
-        assert!(dir.web_enroll_token_file().exists());
-        retire_enroll_token(&dir).unwrap();
-        assert!(!dir.web_enroll_token_file().exists());
-        retire_enroll_token(&dir).unwrap();
     }
 }

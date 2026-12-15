@@ -1,5 +1,5 @@
 //! The API's middleware. [`cors`] answers the preflight and marks the answers for the listed origins. [`gate`] runs
-//! on every request under `/api`: who calls (`authorize`), a session token's allowlisted reads, a passkey session's
+//! on every request under `/api`: who calls (`authorize`), a session token's allowlisted reads, a web session's
 //! mutation guard (`mutationRefusal`). [`Guard`] wraps each route: its body cap, and the `audited` row an action
 //! writes, refused when the mutation guard refused it.
 
@@ -53,7 +53,7 @@ pub fn cors(deps: &Shared) -> CorsLayer {
 #[derive(Debug, Clone)]
 pub struct Blocked(Refusal);
 
-/// Who calls, before the route: the bearer, a client token (a session's or the user's), a passkey session; anyone else is
+/// Who calls, before the route: the bearer, a client token (a session's or the user's), a web session; anyone else is
 /// 401, refused before the body is read, so a large cap (`/api/verb`'s) is never spent on an anonymous request. The
 /// `/api/auth/*` routes and Vigie's webhooks (whose signature is the proof) prove who calls themselves.
 pub async fn gate(State(deps): State<Shared>, req: Request, next: Next) -> Response {

@@ -75,7 +75,7 @@ if_present "$H/.local/share/overlord/omp/root" overlord 0711
 if_present "$H/.local/share/overlord/omp/root/run" overlord 0711
 if_present "$H/.local/share/overlord/agent" overlord-main 2770
 [ -d "$H/.local/share/overlord/omp/root/run" ] && dir "$H/.local/share/overlord/omp/root/run/daemon" overlord overlord-agents 2770
-for f in "$S"/state.db* "$S"/api-token "$S"/mimic-key "$S"/woodpecker.token "$S"/vigie-* "$S"/web-enroll-token \
+for f in "$S"/state.db* "$S"/api-token "$S"/mimic-key "$S"/woodpecker.token "$S"/vigie-* \
   "$S"/session-host.json; do
   [ -f "$f" ] && [ ! -L "$f" ] && if_present "$f" overlord 0600
 done

@@ -82,7 +82,7 @@ impl<G> std::fmt::Debug for Capabilities<G> {
 }
 
 impl<G: Clone> Capabilities<G> {
-    /// A capability for `grant`, bound to `web_session` (the id of the user's passkey session): 32 random bytes, base64url.
+    /// A capability for `grant`, bound to `web_session` (the id of the user's web session): 32 random bytes, base64url.
     pub fn mint(&self, grant: G, web_session: &str, now: f64) -> Result<String, Error> {
         let cap = base64url(&random_bytes(32)?);
         let mut held = lock(&self.held);

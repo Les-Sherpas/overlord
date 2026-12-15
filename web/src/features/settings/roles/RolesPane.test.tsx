@@ -26,9 +26,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { SettingsPage } from "../SettingsPage";
 
-// The passkeys block reads the router's location; its own tests cover it.
-vi.mock("@/features/auth/PasskeysSection", () => ({ PasskeysSection: () => null }));
-
 const PROJECT = "/test/workspace";
 
 const row = (o: Partial<SettingRow> & Pick<SettingRow, "id" | "label">): SettingRow => ({

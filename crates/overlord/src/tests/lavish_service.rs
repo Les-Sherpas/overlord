@@ -49,7 +49,7 @@ fn rig() -> Rig {
     )
     .unwrap();
     let mut deps = fixture.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     deps.lavish = Arc::new(Lavish::with(
         &env,
         Arc::new(FixedClock::new(T0)),

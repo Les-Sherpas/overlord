@@ -26,7 +26,6 @@ import {
   CpuIcon,
   DownloadIcon,
   EyeIcon,
-  FingerprintIcon,
   FlaskConicalIcon,
   GaugeIcon,
   GitMergeIcon,
@@ -87,7 +86,6 @@ export function sectionIcon(id: string): LucideIcon {
 const PERSONAL_ICONS: Readonly<Record<(typeof PERSONAL_IDS)[number], LucideIcon>> = {
   appearance: PaletteIcon,
   install: DownloadIcon,
-  passkeys: FingerprintIcon,
   reading: BookOpenTextIcon,
   vault: VaultIcon,
 };

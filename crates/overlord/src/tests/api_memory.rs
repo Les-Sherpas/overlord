@@ -35,7 +35,7 @@ fn put(db: &Db, source: Source, reference: &str, text: &str, ts: f64) {
 fn api() -> T {
     let f = Fixture::new();
     let mut deps = f.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let db = f.open_db();
     let session = sign_in(&db, api_support::T0);
     store_value(&db, KEY, MEMORY_EMBEDDER, "off", 0.0).unwrap();

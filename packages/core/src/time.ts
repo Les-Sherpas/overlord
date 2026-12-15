@@ -50,7 +50,7 @@ type Unit = (typeof UNITS)[number][0];
 
 /**
  * Each unit's narrow form, built on first use, never at load: a browser without `Intl.DurationFormat` (before Firefox
- * 136) still loads the page, and its sign-in says to change browsers (`lib/webauthn`).
+ * 136) still loads the page.
  */
 const NARROW = new Map<Unit, Intl.DurationFormat>();
 

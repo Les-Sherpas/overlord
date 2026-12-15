@@ -1,22 +1,20 @@
-//! WebAuthn challenges, one row per ceremony begun: keyed by the challenge, holding the ceremony's state until the
-//! browser answers, single-use, and void after five minutes.
+//! Sign-ins begun, one row each: keyed by the `state` Google returns with the code, holding what the callback needs
+//! (`google::Pending`) until it comes back, single-use, and void after five minutes.
 
 use overlord_core::Error;
 use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 
-/// Which ceremony a challenge belongs to.
+/// Which sign-in a challenge belongs to: Google's, the only one since schema step 108.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChallengeKind {
-    Login,
-    Register,
+    Google,
 }
 
 impl ChallengeKind {
     fn as_str(self) -> &'static str {
         match self {
-            ChallengeKind::Login => "login",
-            ChallengeKind::Register => "register",
+            ChallengeKind::Google => "google",
         }
     }
 }
@@ -24,7 +22,7 @@ impl ChallengeKind {
 /// Five minutes.
 pub const CHALLENGE_SECONDS: f64 = 5.0 * 60.0;
 
-/// Keep one ceremony's `state` under its `challenge`, sweeping the expired ones.
+/// Keep one sign-in's `state` under its `challenge`, sweeping the expired ones.
 pub fn store_challenge(
     db: &Db,
     kind: ChallengeKind,
@@ -43,7 +41,7 @@ pub fn store_challenge(
     Ok(())
 }
 
-/// Take one challenge, answering its ceremony's state while it is live: the DELETE is the take, so two ceremonies can
+/// Take one challenge, answering its sign-in's state while it is live: the DELETE is the take, so two callbacks can
 /// never spend the same value.
 pub fn consume_challenge(
     db: &Db,

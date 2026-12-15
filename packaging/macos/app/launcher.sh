@@ -2,8 +2,9 @@
 # Overlord.app's launcher, exec'd by its Mach-O main executable (crates/overlord-app) from Contents/Resources: open the
 # overlordd that ~/.config/overlord/client.json names (`url`, written by `overlord client enroll`, the file the CLI
 # reads). No file, or a loopback URL: install the LaunchAgents when the core job is missing, wait for
-# `overlord daemon`, open the web app on localhost, the passkeys' origin (the enrollment page while a one-time token
-# waits, so the first passkey can be made). Any other URL, a remote overlordd's: open it as is.
+# `overlord daemon`, open the web app's sign-in on localhost, the host Google's loopback callback returns to (first
+# telling the user to name their Google address in overlordd.json while it names none). Any other URL, a remote
+# overlordd's: open it as is.
 # OVERLORD_STATE_DIR, OVERLORD_API_PORT, OVERLORD_API_HOST, OVERLORD_LABEL_SUFFIX and OVERLORD_ROOT come from the
 # environment, with the live defaults; Contents/Resources/install reads the same ones.
 set -euo pipefail
@@ -47,7 +48,7 @@ if [ -n "$url" ]; then
       exit 0
       ;;
   esac
-  # Loopback: the same port and path on localhost, the origin the passkeys and CORS accept.
+  # Loopback: the same port and path on localhost, the origin the sign-in and CORS accept.
   case $authority in
     *:*[0-9]) port_part=:${authority##*:} ;;
     *) port_part= ;;
@@ -78,8 +79,15 @@ for _ in $(seq 60); do
 done
 [ "$up" = 1 ] || alert "Overlord did not start" "overlord daemon did not answer at ${health%/healthz} within 60 s; logs: $state/logs"
 
-if [ -s "$state/web-enroll-token" ]; then
-  open "$web/enroll#token=$(tr -d '[:space:]' <"$state/web-enroll-token")"
-else
-  open "$web"
+# Who may sign in (crates/overlord/src/api/web.rs's allowed_emails): overlordd.json's OVERLORD_AUTH_ALLOW, else the
+# environment's. While neither names an address, nobody can sign in: say where to add one, then open the sign-in.
+config=${OVERLORD_DAEMON_CONFIG:-$HOME/.config/overlord/overlordd.json}
+allow=
+if [ -s "$config" ]; then
+  allow=$(plutil -extract OVERLORD_AUTH_ALLOW raw -o - "$config" 2>/dev/null || true)
 fi
+allow=${allow:-${OVERLORD_AUTH_ALLOW:-}}
+if [ -z "${allow//[[:space:],]/}" ]; then
+  osascript -e "display alert \"Nobody may sign in to Overlord yet\" message \"Add your Google address to $config as \\\"OVERLORD_AUTH_ALLOW\\\": \\\"you@example.com\\\" (several: comma-separated), then sign in with Google.\"" >/dev/null 2>&1 || true
+fi
+open "$web/login"

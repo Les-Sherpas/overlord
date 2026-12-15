@@ -26,7 +26,7 @@ pub use settings::{
 /// (`guard.`, `merge.`), what every session runs with (`sessions.` MCP servers and skills, `prompt.` texts, `models.`,
 /// `plugins.`), where data or code comes from or goes (`backup.`, `upgrade.`, `otel.`, `vigie.`, `vault.`, `github.`) and the
 /// secrets (`secret.`). The bearer and every client token sit in files a session can read, so a write to one of these
-/// through the API is the passkey session's (`Call::user_only`), and through a verb waits for the user's approval in
+/// through the API is the web session's (`Call::user_only`), and through a verb waits for the user's approval in
 /// the panel (`crate::approvals`).
 pub const USER_DECIDES_PREFIXES: [&str; 13] = [
     "guard.",

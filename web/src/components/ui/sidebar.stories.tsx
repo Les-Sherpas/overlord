@@ -140,7 +140,7 @@ export const Nested: Story = {
                   </SidebarMenuSubButton>
                 </SidebarMenuSubItem>
                 <SidebarMenuSubItem>
-                  <SidebarMenuSubButton href="/settings/passkeys">Passkeys</SidebarMenuSubButton>
+                  <SidebarMenuSubButton href="/settings/vault">Vault</SidebarMenuSubButton>
                 </SidebarMenuSubItem>
               </SidebarMenuSub>
             </SidebarMenuItem>

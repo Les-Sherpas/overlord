@@ -35,7 +35,7 @@ fn api() -> Api {
         .unwrap();
     let session = As::Session(sign_in(&f.open_db(), T0));
     let mut deps = f.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     Api {
         app: app(deps),
         f,

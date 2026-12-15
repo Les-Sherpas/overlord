@@ -1,6 +1,6 @@
-//! A passkey session authorizes `/api` as the bearer does, behind Origin and CSRF on
-//! mutations; CORS lets the SPA in. Every TS case is ported; the session comes from the real ceremonies
-//! (`auth_support`), as TS's `signIn` makes it.
+//! A web session authorizes `/api` as the bearer does, behind Origin and CSRF on
+//! mutations; CORS lets the SPA in. Every TS case is ported; the session comes from a real Google sign-in against
+//! a fake Google (`auth_support`).
 
 use crate::tests::api_support;
 use crate::tests::auth_support;
@@ -40,7 +40,7 @@ fn tickets() -> String {
 #[tokio::test]
 async fn a_signed_in_session_reads_tickets_without_a_bearer() {
     let s = serve();
-    let (_, login) = s.signed_in().await;
+    let login = s.signed_in().await;
     let res = s.get(&tickets(), &[("cookie", &login.cookie())]).await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.text);
 }
@@ -61,7 +61,7 @@ async fn the_web_fake_harness_overlord_fake_signed_in_signs_nothing_in_on_overlo
 #[tokio::test]
 async fn a_session_mutation_without_origin_or_csrf_is_403_audited_refused() {
     let s = serve();
-    let (_, login) = s.signed_in().await;
+    let login = s.signed_in().await;
     let res = s
         .raw(
             Method::POST,
@@ -81,7 +81,7 @@ async fn a_session_mutation_without_origin_or_csrf_is_403_audited_refused() {
 #[tokio::test]
 async fn a_session_write_the_guard_refuses_is_403_on_a_route_or_a_method_overlordd_lacks_too() {
     let s = serve();
-    let (_, login) = s.signed_in().await;
+    let login = s.signed_in().await;
     for (method, path) in [
         (Method::POST, "/api/nope"),
         (Method::DELETE, "/api/tickets"),
@@ -96,7 +96,7 @@ async fn a_session_write_the_guard_refuses_is_403_on_a_route_or_a_method_overlor
 #[tokio::test]
 async fn a_session_mutation_with_origin_but_a_wrong_csrf_is_403_too() {
     let s = serve();
-    let (_, login) = s.signed_in().await;
+    let login = s.signed_in().await;
     let res = s
         .raw(
             Method::POST,
@@ -113,9 +113,9 @@ async fn a_session_mutation_with_origin_but_a_wrong_csrf_is_403_too() {
 }
 
 #[tokio::test]
-async fn a_session_mutation_with_origin_and_csrf_passes_audited_under_the_passkeys_subject() {
+async fn a_session_mutation_with_origin_and_csrf_passes_audited_under_the_web_subject() {
     let s = serve();
-    let (_, login) = s.signed_in().await;
+    let login = s.signed_in().await;
     let res = s
         .raw(
             Method::POST,
@@ -137,7 +137,7 @@ async fn a_session_mutation_with_origin_and_csrf_passes_audited_under_the_passke
 #[tokio::test]
 async fn a_session_past_half_life_gets_its_rotated_cookie_on_an_api_call() {
     let s = serve();
-    let (_, login) = s.signed_in().await;
+    let login = s.signed_in().await;
     s.advance(SESSION_SECONDS / 2.0 + 1.0);
     let res = s.get(&tickets(), &[("cookie", &login.cookie())]).await;
     assert_eq!(res.status, StatusCode::OK);

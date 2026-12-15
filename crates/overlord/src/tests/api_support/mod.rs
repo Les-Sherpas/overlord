@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::api::auth::sessions::create_session;
 use crate::api::openapi::document;
-use crate::api::web::{Enroll, WebDeps};
+use crate::api::web::WebDeps;
 use crate::api::{ApiDeps, serve_app};
 use crate::config::daemon::DaemonFile;
 use crate::rpc::agent_commands::AgentCommand;
@@ -42,11 +42,9 @@ use tower::ServiceExt as _;
 pub const KEY: &str = "/test/workspace";
 pub const T0: f64 = 1_800_000_000.0;
 pub const TOKEN: &str = "t0k";
-/// The tests' web app: its RP, origin, subject and enrollment password.
-pub const RP: &str = "workspace.test";
+/// The tests' web app: its origin and subject.
 pub const ORIGIN: &str = "http://workspace.test";
 pub const SUBJECT: &str = "user";
-pub const ENROLL: &str = "enroll-t0ken";
 /// The token overlordd carries to the fake Vigie.
 pub const VIGIE_TOKEN: &str = "vigie-service-token-2";
 
@@ -410,13 +408,11 @@ impl Fixture {
         fake.require_token(VIGIE_TOKEN);
     }
 
-    /// `testWeb`: the web app at `ORIGIN`, subject `SUBJECT`, enrollment password `ENROLL` (none when `enrolled`).
-    pub fn web(enrolled: bool) -> WebDeps {
+    /// `testWeb`: the web app at `ORIGIN`, subject `SUBJECT`.
+    pub fn web() -> WebDeps {
         WebDeps {
-            rp_id: RP.to_owned(),
             origin: ORIGIN.to_owned(),
             subject: SUBJECT.to_owned(),
-            enroll: Arc::new(Enroll::new((!enrolled).then(|| ENROLL.to_owned()), None)),
             trusted_proxy: None,
         }
     }

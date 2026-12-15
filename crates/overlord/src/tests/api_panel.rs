@@ -98,7 +98,7 @@ impl T {
         swarm.notify = Arc::<RecordingNotify>::clone(&told);
         let nodes = crate::node::link::Links::on_testdb(Arc::clone(&swarm.clock));
         let mut deps = ApiDeps::new(swarm, Arc::new(f.rpc.clone()), TOKEN, nodes);
-        deps.web = Some(Fixture::web(true));
+        deps.web = Some(Fixture::web());
         let db = f.open_db();
         let session = sign_in(&db, NOW);
         T {

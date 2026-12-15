@@ -42,7 +42,6 @@ OVERLORD_STATE_DIR=/var/lib/overlord/.local/state/overlord
 OVERLORD_API_HOST=127.0.0.1
 OVERLORD_API_PORT=7380
 OVERLORD_WEB_ORIGINS=http://localhost:7380
-OVERLORD_WEB_RP_ID=localhost
 OVERLORD_MIMIC_URL=http://127.0.0.1:8080
 HOME=/var/lib/overlord
 PATH=/usr/local/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin

@@ -52,7 +52,7 @@ fn rig() -> Rig {
     .unwrap();
     let source = Arc::new(FakeSource::default());
     let mut deps = fixture.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let shared: Arc<dyn GithubTokenSource> = source.clone();
     deps.github_tokens = shared;
     Rig {

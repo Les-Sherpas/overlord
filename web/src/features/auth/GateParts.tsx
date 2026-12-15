@@ -1,6 +1,6 @@
 /**
- * The parts the two pre-session pages (`/login`, `/enroll`) share inside their `Gate` card: a failed step's note,
- * the screen-reader status of a passkey prompt, and the primary button that waits on it.
+ * The parts of the sign-in page's `Gate` card: its actions' looks, a failed sign-in's note, the screen-reader status of
+ * a sign-in under way, and the button that waits on it.
  */
 
 import type { AuthTrouble } from "@overlord/core/auth/trouble";
@@ -11,7 +11,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 
 /** A full-width action whose label wraps rather than clips under large text on a narrow phone. */
-const ACTION =
+export const ACTION =
   "h-auto min-h-8 whitespace-normal py-2 text-balance pointer-coarse:h-auto pointer-coarse:min-h-11";
 
 /** A primary action drawn as a link (it navigates): the large primary button's look, wrapping like `ACTION`. */
@@ -21,15 +21,8 @@ export const ACTION_LINK = cn(buttonVariants({ size: "lg" }), ACTION);
 export const SECONDARY_LINK = cn(buttonVariants({ size: "lg", variant: "outline" }), ACTION);
 
 /**
- * A link inside a sentence: underlined, its tap area grown on touch without moving the line, its focus drawn in the
- * ring colour, and never broken across lines.
- */
-export const INLINE_LINK =
-  "whitespace-nowrap py-1 font-medium text-foreground underline underline-offset-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring pointer-coarse:py-3";
-
-/**
- * A failed passkey step: what happened and what to do, with overlordd's own words folded away. The way forward (sign
- * in, try again) is the page's primary action, never a second link here.
+ * A failed sign-in: what happened and what to do, with overlordd's own words folded away. The way forward (sign in
+ * again) is the page's primary action, never a second link here.
  */
 export function Trouble({ id, trouble }: { readonly id?: string; readonly trouble: AuthTrouble }) {
   return (
@@ -47,60 +40,37 @@ export function Trouble({ id, trouble }: { readonly id?: string; readonly troubl
   );
 }
 
-/** What a screen reader hears about the browser's passkey prompt. */
-export function Busy({
-  cancelled,
-  waiting,
-}: {
-  readonly cancelled: boolean;
-  readonly waiting: boolean;
-}) {
+/** What a screen reader hears about a sign-in step that is under way. */
+export function Busy({ waiting }: { readonly waiting: boolean }) {
   return (
     <p aria-live="polite" className="sr-only">
-      {waiting ? "Waiting for your passkey." : cancelled ? "Cancelled." : ""}
+      {waiting ? "Signing in." : ""}
     </p>
   );
 }
 
 /**
- * The page's one action. While the passkey prompt is up it stays focusable (`aria-disabled`, not `disabled`), so
- * focus is still on it when the prompt closes, and its "waiting" label keeps full contrast. `cooling`: overlordd asked
- * for a pause; the button rests until it passes.
+ * The form's one action. While its request is out it stays focusable (`aria-disabled`, not `disabled`), so focus is
+ * still on it when the answer lands, and its "waiting" label keeps full contrast.
  */
-export function PasskeyButton({
+export function WaitingButton({
   children,
-  cooling = false,
-  onClick,
-  type = "button",
   waiting,
 }: {
   readonly children: ReactNode;
-  readonly cooling?: boolean;
-  readonly onClick?: () => void;
-  readonly type?: "button" | "submit";
   readonly waiting: boolean;
 }) {
   return (
     <Button
       aria-busy={waiting}
       className={cn(ACTION, "aria-busy:cursor-progress aria-disabled:not-aria-busy:opacity-50")}
-      disabled={waiting || cooling}
+      disabled={waiting}
       focusableWhenDisabled
-      onClick={onClick}
       size="lg"
-      type={type}
+      type="submit"
     >
       {waiting ? <Spinner aria-hidden="true" /> : null}
-      {waiting ? "Waiting for your passkey…" : cooling ? "Try again in a moment" : children}
-    </Button>
-  );
-}
-
-/** Abandons the passkey prompt the page is waiting on. */
-export function CancelButton({ onClick }: { readonly onClick: () => void }) {
-  return (
-    <Button className={ACTION} onClick={onClick} size="lg" variant="ghost">
-      Cancel
+      {children}
     </Button>
   );
 }

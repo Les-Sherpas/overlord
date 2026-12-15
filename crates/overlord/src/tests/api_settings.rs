@@ -116,7 +116,7 @@ fn api(setup: Setup) -> Api {
     let nodes = crate::node::link::Links::on_testdb(Arc::clone(&swarm.clock));
     let mut deps = ApiDeps::new(swarm, Arc::new(f.rpc.clone()), TOKEN, nodes);
     deps.clock = Arc::new(clock.clone());
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     for (name, value) in &setup.env {
         deps.env = deps.env.clone().with(name, value);
     }

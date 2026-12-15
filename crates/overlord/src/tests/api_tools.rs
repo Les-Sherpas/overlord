@@ -24,7 +24,7 @@ fn fixture() -> Fixture {
 
 /// The API over `deps` with the user's web panel signed in, and that panel: the only caller these writes take.
 fn signed_in(f: &Fixture, mut deps: ApiDeps) -> (Router, As) {
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     (app(deps), As::Session(sign_in(&f.open_db(), T0)))
 }
 

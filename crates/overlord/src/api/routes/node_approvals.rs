@@ -1,6 +1,6 @@
 //! The machine changes the nodes' sessions ask for (docs/design/distributed-overlord, README section 9.1): the cards a
 //! chat shows (`GET /node-approvals`) and the user's answer to one (`POST /node-approvals/{node}/{request}`). Only the
-//! user's passkey session answers (`user_only`): not the bearer, which an agent can hold (`overlord omp` passes it),
+//! user's web session answers (`user_only`): not the bearer, which an agent can hold (`overlord omp` passes it),
 //! not a client token, not a session's token. No agent approves a machine change.
 
 use overlord_core::state::iso;
@@ -93,9 +93,9 @@ struct RequestPath {
         (status = 200, description = "The request as it now stands: an approval was sent to the node, which runs the command once its digest matches; a denial holds whether or not the node is reached", body = schema::NodeApproval),
         (status = 400, description = "The body or the path does not fit, or an approval names no command digest", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
-        (status = 403, description = "A session's token, or a passkey session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 403, description = "A session's token, or a web session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "No such request of that node", body = schema::Error),
-        (status = 409, description = "Not the user's passkey session (the bearer, a client token), the request is decided already, the digest is not its command's, or its session is no longer on the node", body = schema::Error),
+        (status = 409, description = "Not the user's web session (the bearer, a client token), the request is decided already, the digest is not its command's, or its session is no longer on the node", body = schema::Error),
         (status = 503, description = "The node is not connected, or did not take the approval in time: the request stays pending", body = schema::Error)
     )
 )]

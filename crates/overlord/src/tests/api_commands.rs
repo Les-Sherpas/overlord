@@ -45,7 +45,7 @@ fn world(cwd: Option<&Path>) -> (Fixture, Router, As) {
         .children
         .insert(WORKER.to_owned(), Some(status));
     let mut deps = f.deps_at(T0 + 1.0);
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let session = sign_in(&db, T0 + 1.0);
     (f, app(deps), As::Session(session))
 }

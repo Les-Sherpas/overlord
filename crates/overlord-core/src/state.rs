@@ -80,8 +80,6 @@ pub(crate) const API_TOKEN_FILE: &str = "api-token";
 /// Where a client of overlordd finds it, under the home directory: `{url, token}`, the token the user's
 /// (`overlord client enroll`, and overlordd's own host's at its start).
 pub const CLIENT_FILE_TAIL: &str = ".config/overlord/client.json";
-/// The one-time passkey enrollment token, in the state dir.
-pub(crate) const WEB_ENROLL_TOKEN_FILE: &str = "web-enroll-token";
 /// Mimic's API key, in the state dir, 0600: what omp's `models.yml` reads back with `!cat`.
 pub(crate) const MIMIC_KEY_FILE: &str = "mimic-key";
 /// The bearer token Vigie's service answers to, in the state dir, 0600.
@@ -105,13 +103,12 @@ pub(crate) const NODE_IDENTITY_FILE: &str = "node-identity.json";
 pub(crate) const CENTRAL_KEY_FILE: &str = "central-key";
 
 /// The state dir's secrets: what reaches overlordd or another session as someone else (the previous release's
-/// session-host socket, the API token, the enroll token, Mimic's key, Vigie's token and webhook key, the GitHub Apps'
+/// session-host socket, the API token, Mimic's key, Vigie's token and webhook key, the GitHub Apps'
 /// keys), the central as this machine (a node's identity), or a node as its central (the central's key). The guard bars
 /// a session from them; the file API never serves them. The browser key signs each session's proof to the server browser.
-pub const SECRET_FILES: [&str; 13] = [
+pub const SECRET_FILES: [&str; 12] = [
     SESSION_HOST_SOCKET,
     API_TOKEN_FILE,
-    WEB_ENROLL_TOKEN_FILE,
     MIMIC_KEY_FILE,
     VIGIE_TOKEN_FILE,
     VIGIE_WEBHOOK_KEY_FILE,
@@ -182,11 +179,6 @@ impl StateDir {
     /// The key sessions' browser proofs are signed with, 0600.
     pub fn browser_key_file(&self) -> PathBuf {
         self.0.join(BROWSER_KEY_FILE)
-    }
-
-    /// The one-time token that enrolls the first passkey, 0600; consumed by the enrollment.
-    pub fn web_enroll_token_file(&self) -> PathBuf {
-        self.0.join(WEB_ENROLL_TOKEN_FILE)
     }
 
     /// This machine's identity as a node of a central (`overlord node join`): its id and its Ed25519 private key,
@@ -453,7 +445,6 @@ mod tests {
         let paths = [
             dir.path().join(SESSION_HOST_SOCKET),
             dir.api_token_file(),
-            dir.web_enroll_token_file(),
             dir.mimic_key_file(),
             dir.vigie_token_file(),
             dir.vigie_webhook_key_file(),
@@ -607,7 +598,6 @@ mod tests {
         assert_eq!(dir, StateDir::at(&state));
         assert_eq!(dir.api_token_file(), state.join("api-token"));
         assert_eq!(dir.session_host_store(), state.join("session-host.json"));
-        assert_eq!(dir.web_enroll_token_file(), state.join("web-enroll-token"));
         assert_eq!(dir.panel_dir(), state.join("panel"));
         assert_eq!(api_port(&env), "7380");
         assert_eq!(api_port(&env.with("OVERLORD_API_PORT", "9")), "9");

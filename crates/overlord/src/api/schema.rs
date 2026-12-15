@@ -215,91 +215,44 @@ pub struct MaybeProject {
     pub project: Option<String>,
 }
 
-/// A finished registration: the challenge its options carried, and the credential `PublicKeyCredential#toJSON` wrote.
+/// `GET /auth/google/start`'s query: the page the browser goes to once signed in.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct GoogleStart {
+    /// A path of this origin (`/tickets?x=1`); anything else, or none, returns to `/`.
+    #[serde(default)]
+    #[param(nullable = false)]
+    pub redirect: Option<String>,
+}
+
+/// `GET /auth/google/callback`'s query, as Google sends it back: the code and the state, or the error and the state.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct GoogleCallback {
+    #[serde(default)]
+    #[param(nullable = false)]
+    pub code: Option<String>,
+    #[serde(default)]
+    #[param(nullable = false)]
+    pub state: Option<String>,
+    /// Why Google sent no code (`access_denied` when the user declined).
+    #[serde(default)]
+    #[param(nullable = false)]
+    pub error: Option<String>,
+}
+
+/// The address a browser on another machine ended on: the loopback callback, its `code` and `state` in the query.
 #[derive(Debug, Deserialize, ToSchema)]
-pub struct RegisterBody {
+pub struct GooglePasteBody {
     #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
     #[schema(min_length = 1)]
-    pub challenge: String,
-    #[schema(value_type = RegistrationResponse)]
-    pub credential: webauthn_rs::prelude::RegisterPublicKeyCredential,
+    pub url: String,
 }
 
-/// `RegistrationResponseJSON`, as far as the server reads it. A member the spec omits when null may come as null from
-/// a browser that writes it anyway; `clientExtensionResults` may be missing (some passkey providers leave it out), as
-/// webauthn-rs reads its absence as no extension output.
+/// An empty JSON object: the session is in the cookies, its CSRF token in `GET /auth/me`.
 #[derive(Debug, Serialize, ToSchema)]
-pub struct RegistrationResponse {
-    pub id: String,
-    #[serde(rename = "rawId")]
-    pub raw_id: String,
-    #[serde(rename = "type")]
-    pub type_: String,
-    #[schema(inline)]
-    pub response: AttestationResponse,
-    #[serde(rename = "clientExtensionResults")]
-    #[schema(required = false)]
-    pub client_extension_results: serde_json::Value,
-    #[serde(rename = "authenticatorAttachment")]
-    pub authenticator_attachment: Option<String>,
-}
-
-/// `AuthenticatorAttestationResponseJSON`, as far as the server reads it.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct AttestationResponse {
-    #[serde(rename = "attestationObject")]
-    pub attestation_object: String,
-    #[serde(rename = "clientDataJSON")]
-    pub client_data_json: String,
-    pub transports: Option<Vec<String>>,
-}
-
-/// A finished login: the challenge its options carried, and the credential `PublicKeyCredential#toJSON` wrote.
-#[derive(Debug, Deserialize, ToSchema)]
-pub struct LoginBody {
-    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
-    #[schema(min_length = 1)]
-    pub challenge: String,
-    #[schema(value_type = AuthenticationResponse)]
-    pub credential: webauthn_rs::prelude::PublicKeyCredential,
-}
-
-/// `AuthenticationResponseJSON`, as far as the server reads it; `clientExtensionResults` may be missing, as in
-/// [`RegistrationResponse`].
-#[derive(Debug, Serialize, ToSchema)]
-pub struct AuthenticationResponse {
-    pub id: String,
-    #[serde(rename = "rawId")]
-    pub raw_id: String,
-    #[serde(rename = "type")]
-    pub type_: String,
-    #[schema(inline)]
-    pub response: AssertionResponse,
-    #[serde(rename = "clientExtensionResults")]
-    #[schema(required = false)]
-    pub client_extension_results: serde_json::Value,
-    #[serde(rename = "authenticatorAttachment")]
-    pub authenticator_attachment: Option<String>,
-}
-
-/// `AuthenticatorAssertionResponseJSON`.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct AssertionResponse {
-    #[serde(rename = "authenticatorData")]
-    pub authenticator_data: String,
-    #[serde(rename = "clientDataJSON")]
-    pub client_data_json: String,
-    pub signature: String,
-    #[serde(rename = "userHandle")]
-    pub user_handle: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, ToSchema)]
-pub struct RevokeBody {
-    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
-    #[schema(min_length = 1)]
-    pub id: String,
-}
+#[serde(deny_unknown_fields)]
+pub struct SignedIn {}
 
 pub use overlord_core::levels::Level;
 
@@ -1760,201 +1713,6 @@ pub struct ResolveBody {
     pub paths: Vec<String>,
 }
 
-/// `UserVerificationRequirement`; overlordd requires it in both ceremonies.
-#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum UserVerification {
-    Required,
-    Preferred,
-    Discouraged,
-}
-
-/// `ResidentKeyRequirement`.
-#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ResidentKey {
-    Required,
-    Preferred,
-    Discouraged,
-}
-
-#[derive(Debug, Serialize, ToSchema)]
-pub struct AuthenticatorSelection {
-    #[serde(rename = "residentKey", skip_serializing_if = "Option::is_none")]
-    #[schema(inline, nullable = false)]
-    pub resident_key: Option<ResidentKey>,
-    #[serde(rename = "requireResidentKey")]
-    pub require_resident_key: bool,
-    #[serde(rename = "userVerification")]
-    #[schema(inline)]
-    pub user_verification: UserVerification,
-}
-
-/// The one credential type WebAuthn has.
-#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
-pub enum RegisterOptionsPubKeyCredParamsItemType {
-    #[serde(rename = "public-key")]
-    PublicKey,
-}
-
-#[derive(Debug, Serialize, ToSchema)]
-pub struct RegisterOptionsPubKeyCredParamsItem {
-    pub alg: i64,
-    #[serde(rename = "type")]
-    #[schema(inline)]
-    pub type_: RegisterOptionsPubKeyCredParamsItemType,
-}
-
-#[derive(Debug, Serialize, ToSchema)]
-pub struct Rp {
-    pub id: String,
-    pub name: String,
-}
-
-/// `PublicKeyCredentialUserEntityJSON`: `id` is the user handle, base64url.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct User {
-    #[serde(rename = "displayName")]
-    pub display_name: String,
-    pub id: String,
-    pub name: String,
-}
-
-/// `AuthenticatorTransport`.
-#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum Transport {
-    Usb,
-    Nfc,
-    Ble,
-    Internal,
-    Hybrid,
-    Test,
-    Unknown,
-}
-
-/// `PublicKeyCredentialDescriptorJSON`: a credential the browser may use, or must not register again.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct CredentialDescriptor {
-    pub id: String,
-    #[serde(rename = "type")]
-    #[schema(inline)]
-    pub type_: RegisterOptionsPubKeyCredParamsItemType,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(inline, nullable = false)]
-    pub transports: Option<Vec<Transport>>,
-}
-
-/// `AttestationConveyancePreference`.
-#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum Attestation {
-    None,
-    Indirect,
-    Direct,
-}
-
-/// `credProtect`'s policies.
-#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum CredentialProtectionPolicy {
-    UserVerificationOptional,
-    UserVerificationOptionalWithCredentialIDList,
-    UserVerificationRequired,
-}
-
-/// The registration's extension inputs: credProtect (user verification required), uvm and credProps.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct RegistrationExtensions {
-    #[serde(
-        rename = "credentialProtectionPolicy",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schema(inline, nullable = false)]
-    pub credential_protection_policy: Option<CredentialProtectionPolicy>,
-    #[serde(
-        rename = "enforceCredentialProtectionPolicy",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schema(nullable = false)]
-    pub enforce_credential_protection_policy: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub uvm: Option<bool>,
-    #[serde(rename = "credProps", skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub cred_props: Option<bool>,
-}
-
-/// `PublicKeyCredentialCreationOptionsJSON`, as webauthn-rs writes it.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct RegisterOptions {
-    #[schema(inline)]
-    pub rp: Rp,
-    #[schema(inline)]
-    pub user: User,
-    pub challenge: String,
-    #[serde(rename = "pubKeyCredParams")]
-    #[schema(inline)]
-    pub pub_key_cred_params: Vec<RegisterOptionsPubKeyCredParamsItem>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub timeout: Option<u32>,
-    #[serde(rename = "excludeCredentials", skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub exclude_credentials: Option<Vec<CredentialDescriptor>>,
-    #[serde(
-        rename = "authenticatorSelection",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schema(inline, nullable = false)]
-    pub authenticator_selection: Option<AuthenticatorSelection>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(inline, nullable = false)]
-    pub attestation: Option<Attestation>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(inline, nullable = false)]
-    pub extensions: Option<RegistrationExtensions>,
-}
-
-#[derive(Debug, Serialize, ToSchema)]
-pub struct Registered {
-    pub id: String,
-}
-
-/// The login's extension inputs: uvm.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct LoginExtensions {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub uvm: Option<bool>,
-}
-
-/// `PublicKeyCredentialRequestOptionsJSON`, as webauthn-rs writes it.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct LoginOptions {
-    pub challenge: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub timeout: Option<u32>,
-    #[serde(rename = "rpId")]
-    pub rp_id: String,
-    #[serde(rename = "allowCredentials")]
-    pub allow_credentials: Vec<CredentialDescriptor>,
-    #[serde(rename = "userVerification")]
-    #[schema(inline)]
-    pub user_verification: UserVerification,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(inline, nullable = false)]
-    pub extensions: Option<LoginExtensions>,
-}
-
-/// Whether the first passkey is still to be made.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct Enrollment {
-    pub open: bool,
-}
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct WebSession {
     pub csrf: String,
@@ -1966,16 +1724,6 @@ pub struct Done {
     #[schema(schema_with = only_true)]
     pub ok: bool,
 }
-
-#[derive(Debug, Serialize, ToSchema)]
-pub struct PasskeysItem {
-    #[serde(rename = "createdTs")]
-    pub created_ts: f64,
-    pub id: String,
-}
-
-#[derive(Debug, Serialize, ToSchema)]
-pub struct Passkeys(pub Vec<PasskeysItem>);
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub enum SourceIconSource {

@@ -1,5 +1,5 @@
 //! The user's approvals of verbs that act for them (`crate::approvals`): the cards the panel shows
-//! (`GET /approvals`) and the user's answer to one (`POST /approvals/{id}`). Only the user's passkey session answers
+//! (`GET /approvals`) and the user's answer to one (`POST /approvals/{id}`). Only the user's web session answers
 //! (`user_only`): the bearer and every client token sit in files a session can read, so none of them approves.
 //! The session that asked is told the answer; its same call then runs once.
 
@@ -80,9 +80,9 @@ struct ApprovalPath {
         (status = 200, description = "The approval as it now stands; the session that asked is told", body = schema::UserApproval),
         (status = 400, description = "The body or the path does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
-        (status = 403, description = "A session's token, or a passkey session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 403, description = "A session's token, or a web session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "No such approval", body = schema::Error),
-        (status = 409, description = "Not the user's passkey session (the bearer, a client token), or the approval is no longer waiting", body = schema::Error)
+        (status = 409, description = "Not the user's web session (the bearer, a client token), or the approval is no longer waiting", body = schema::Error)
     )
 )]
 async fn user_approval_decide(

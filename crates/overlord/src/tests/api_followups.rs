@@ -23,7 +23,7 @@ fn api() -> Api {
     let f = Fixture::new();
     let fake = f.vigie();
     let mut deps = f.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let session = As::Session(sign_in(&f.open_db(), T0));
     Api {
         app: app(deps),
@@ -164,7 +164,7 @@ async fn each_action_is_forwarded_with_what_the_user_sent_from_their_session_onl
 async fn a_follow_up_action_is_refused_while_vigie_is_off_and_reaches_no_one() {
     let f = Fixture::new();
     let mut deps = f.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let session = As::Session(sign_in(&f.open_db(), T0));
     let app = app(deps);
     let answer = send(

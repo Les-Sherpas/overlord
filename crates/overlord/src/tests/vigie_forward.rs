@@ -1,6 +1,6 @@
 //! The routes that forward to Vigie while it is on (design spec §4.3, §10.2 item 1), over the fake Vigie: for each
 //! route, the method, path, query and body sent, the bearer and `Vigie-Caller`, Vigie's status and body passed through
-//! with `tickets` removed; Overlord's own gates before any forward (passkey, `user_only`, access classes, the home
+//! with `tickets` removed; Overlord's own gates before any forward (web session, `user_only`, access classes, the home
 //! workspace's inbox of §12 D17); the 503 when Vigie does not answer; each family refused with "to-dos are off" while
 //! Vigie is off; and the hand-off, which runs in Overlord (one route, and the panel's bulk action).
 
@@ -125,7 +125,7 @@ fn world() -> World {
     swarm.notify = Arc::<RecordingNotify>::clone(&told);
     let nodes = crate::node::link::Links::on_testdb(Arc::clone(&swarm.clock));
     let mut deps = ApiDeps::new(swarm, Arc::new(f.rpc.clone()), TOKEN, nodes);
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let session = sign_in(&db, T0);
     let app = app(deps);
     let id = "01JAB12CD".to_owned();
@@ -975,7 +975,7 @@ async fn the_inbox_is_read_by_the_user_and_the_home_workspace_s_sessions_only() 
         )
     );
     assert_eq!(w.fake.requests().len(), before);
-    // The user (bearer or passkey) reads from any workspace.
+    // The user (bearer or web session) reads from any workspace.
     assert_eq!(get_as(&w, &As::Bearer).await.status, StatusCode::OK);
     assert_eq!(get_as(&w, &w.user()).await.status, StatusCode::OK);
     // This workspace made home: its sessions read, each named as itself, the main session as the main.

@@ -712,7 +712,7 @@ fn rig() -> Rig {
         marketplace("broken@market", &[("user", &broken, "1.0.0")])
     ] });
     let mut deps = fixture.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     deps.web_dist = Some(dist.path().to_owned());
     deps.seams.plugins.exec = Some(Arc::new(omp_says(&list)));
     let session = sign_in(&fixture.open_db(), T0);
@@ -1019,7 +1019,7 @@ fn consent_rig_with(
     }
     let list = json!({ "npm": [], "marketplace": listed });
     let mut deps = fixture.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     deps.seams.stream.tick = Some(std::time::Duration::from_millis(20));
     deps.seams.plugins.exec = Some(Arc::new(script(omp_says(&list))));
     let session = sign_in(&fixture.open_db(), T0);
@@ -2578,7 +2578,7 @@ async fn a_dev_folders_files_are_never_cached_and_every_plugin_file_is_readable_
         .env
         .clone()
         .with("OVERLORD_PLUGIN_DEV_DIRS", dev.to_string_lossy());
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     deps.web_dist = Some(rig.dist.path().to_owned());
     deps.seams.plugins.exec = Some(Arc::new(omp_says(&json!({ "npm": [], "marketplace": [] }))));
     let app = app(deps);
@@ -3581,7 +3581,7 @@ mod marketplace_token {
             token_calls: std::sync::Mutex::new(Vec::new()),
         });
         let mut deps = f.deps();
-        deps.web = Some(Fixture::web(true));
+        deps.web = Some(Fixture::web());
         let exec: Arc<dyn Exec> = omp.clone();
         deps.seams.plugins.exec = Some(exec);
         let session = sign_in(&f.open_db(), T0);

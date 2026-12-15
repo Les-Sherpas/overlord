@@ -217,7 +217,7 @@ async fn the_audit_names_the_verb_and_the_key_and_never_the_text() {
 async fn a_web_session_needs_its_csrf_header() {
     let f = Fixture::new();
     let mut deps = f.deps_at(T0);
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let session = sign_in(&f.open_db(), T0);
     let api = app(deps);
     let mut bare = session.clone();

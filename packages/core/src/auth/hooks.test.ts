@@ -1,107 +1,45 @@
 // @vitest-environment jsdom
 import type * as AuthModule from "@overlord/api/auth";
-import {
-  AuthRefused,
-  AuthUnreadable,
-  AuthUnsendable,
-  loginOptions,
-  signIn,
-} from "@overlord/api/auth";
-import type { LoginOptions } from "@overlord/api/client/types.gen";
-import { WebauthnError } from "@overlord/api/platform";
-import { QueryClient } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useConditionalSignIn } from "./hooks";
+import { AuthRefused, meQuery, SessionGone } from "@overlord/api/auth";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderHook, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { describe, expect, it, vi } from "vitest";
+import { useSession } from "./hooks";
 
-vi.mock("@overlord/api/auth", async (original) => ({
-  ...(await original<typeof AuthModule>()),
-  loginOptions: vi.fn(),
-  signIn: vi.fn(),
-}));
+const me = vi.fn<() => Promise<never>>();
 
-const CHALLENGE: LoginOptions = {
-  allowCredentials: [],
-  challenge: "Q0g",
-  rpId: "workspace.example",
-  timeout: 60000,
-  userVerification: "required",
-};
-
-beforeEach(() => {
-  vi.mocked(loginOptions).mockResolvedValue(CHALLENGE);
+vi.mock("@overlord/api/auth", async (original) => {
+  const real = await original<typeof AuthModule>();
+  return { ...real, meQuery: { ...real.meQuery, queryFn: () => me() } };
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-});
-
-/** The autofill armed, its `signIn` failing with `thrown` once the challenge is in hand (or pending when none). */
-async function armed(thrown?: unknown) {
-  vi.mocked(signIn).mockImplementation(() =>
-    thrown === undefined ? new Promise<void>(() => undefined) : Promise.reject(thrown),
-  );
+/** `useSession` mounted over a cache whose `me` had a session, then failed with `error` (a 401 invalidated it). */
+function mountedAfter(error: Error) {
+  me.mockReset();
+  me.mockImplementation(() => Promise.withResolvers<never>().promise);
   const queryClient = new QueryClient();
-  const hook = renderHook(() =>
-    useConditionalSignIn(
-      queryClient,
-      true,
-      () => undefined,
-      async () => true,
-    ),
-  );
-  await waitFor(() => expect(signIn).toHaveBeenCalledOnce());
-  // Let the failure reach the hook's triage before the test looks.
-  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-  return hook;
+  queryClient
+    .getQueryCache()
+    .build(queryClient, { queryKey: meQuery.queryKey })
+    .setState({ data: { csrf: "csrf", subject: "owner" }, error, status: "error" });
+  const wrapper = ({ children }: { readonly children: ReactNode }) =>
+    createElement(QueryClientProvider, { client: queryClient }, children);
+  return renderHook(() => useSession(), { wrapper });
 }
 
-describe("useConditionalSignIn", () => {
-  it("hands the click the challenge it fetched while it is under four minutes old, and none after", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["Date"] });
-    const fresh = await armed();
-    await expect(fresh.result.current.take()).resolves.toEqual(CHALLENGE);
-    fresh.unmount();
-    vi.mocked(signIn).mockClear();
-    const stale = await armed();
-    vi.setSystemTime(Date.now() + 4 * 60_000);
-    expect(stale.result.current.take()).toBeUndefined();
+describe("useSession", () => {
+  it("trusts a no-session answer on hand instead of asking again", () => {
+    const { result } = mountedAfter(new SessionGone("no session"));
+    expect(result.current.error).toBeInstanceOf(SessionGone);
+    // A refetch on mount would already show as fetching once the hook has rendered.
+    expect(result.current.fetchStatus).toBe("idle");
+    expect(me).not.toHaveBeenCalled();
   });
 
-  it("spends the challenge on a refusal from overlordd and reports it as trouble", async () => {
-    const refused = new AuthRefused(401, "unknown credential");
-    const { result } = await armed(refused);
-    await waitFor(() => expect(result.current.trouble).toBe(refused));
-    expect(result.current.take()).toBeUndefined();
-  });
-
-  it("spends the challenge on an answer it cannot read and reports it", async () => {
-    const unreadable = new AuthUnreadable(false);
-    const { result } = await armed(unreadable);
-    await waitFor(() => expect(result.current.trouble).toBe(unreadable));
-    expect(result.current.take()).toBeUndefined();
-  });
-
-  it("reports a passkey answer it could not send and keeps the challenge, which no login spent", async () => {
-    const unsendable = new AuthUnsendable("credential.response: missing");
-    const { result } = await armed(unsendable);
-    await waitFor(() => expect(result.current.trouble).toBe(unsendable));
-    await expect(result.current.take()).resolves.toEqual(CHALLENGE);
-  });
-
-  it.each([
-    ["a closed prompt", new DOMException("", "NotAllowedError")],
-    ["a browser with no passkey", new WebauthnError("no passkey answered")],
-  ])("keeps the challenge for the click after %s, and reports nothing", async (_, thrown) => {
-    const { result } = await armed(thrown);
-    await expect(result.current.take()).resolves.toEqual(CHALLENGE);
-    expect(result.current.trouble).toBeNull();
-  });
-
-  it("clears its trouble when re-armed", async () => {
-    const { result } = await armed(new AuthRefused(401, "unknown credential"));
-    await waitFor(() => expect(result.current.trouble).not.toBeNull());
-    act(() => result.current.rearm());
-    await waitFor(() => expect(result.current.trouble).toBeNull());
+  it("asks again after any other failure", async () => {
+    const { result } = mountedAfter(new AuthRefused(0, "Failed to fetch"));
+    expect(result.current.fetchStatus).toBe("fetching");
+    await waitFor(() => expect(me).toHaveBeenCalledOnce());
   });
 });

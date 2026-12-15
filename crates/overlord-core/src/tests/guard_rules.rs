@@ -2962,8 +2962,6 @@ static CHANNEL_REFUSED: &[&str] = &[
     "xh POST 127.0.0.1:7380/api/agents/Lead/steer 'Authorization:Bearer abc' text=go",
     "wget --header='authorization: bearer abc' http://localhost:7380/api/agents/Lead/abort",
     r#"curl -H "Authorization: Bearer ovl_a_abc" http://127.0.0.1:7380/api/snapshot"#,
-    // The enroll token enrolls a passkey: before the first one exists, it is the web's login.
-    "cat ~/.local/state/overlord/web-enroll-token",
     // The user's client file: its token runs every verb as the user.
     "cat ~/.config/overlord/client.json",
     "cat /home/ann/.config/overlord/client.json",
@@ -3005,7 +3003,7 @@ fn channels_refuse_a_session_each_reach() {
     }
     // The session's own state dir variable names it too.
     let world = World::with(&[("env", "OVERLORD_STATE_DIR", STATE)]);
-    for name in ["web-enroll-token", "api-token", "mimic-key"] {
+    for name in ["api-token", "mimic-key", "vigie-token"] {
         let command = format!("cat $OVERLORD_STATE_DIR/{name}");
         assert_eq!(
             check(&command, &world, &ann()),

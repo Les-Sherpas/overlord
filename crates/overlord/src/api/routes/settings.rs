@@ -60,7 +60,7 @@ impl fmt::Debug for SettingsSeams {
 }
 
 /// A row's own `overlord` verb, run in-process for the user's session.
-/// `panel`: the caller is the user's passkey web session; any other caller holds only a token, and a verb acting for
+/// `panel`: the caller is the user's web session; any other caller holds only a token, and a verb acting for
 /// the user then waits for the panel's approval ([`Verbs::run_from_token`]).
 struct OwnVerbs<'a> {
     verbs: &'a dyn Verbs,

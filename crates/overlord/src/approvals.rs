@@ -29,7 +29,7 @@ pub enum Hand {
     /// A token: a session's, a client token of the user's, or the bearer. Any of them can be held by an agent.
     #[default]
     Token,
-    /// The user's own: their passkey session in the panel, or a route that admitted only it.
+    /// The user's own: their web session in the panel, or a route that admitted only it.
     Panel,
 }
 

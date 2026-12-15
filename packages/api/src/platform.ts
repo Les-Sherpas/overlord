@@ -1,5 +1,3 @@
-import type { LoginBody, LoginOptions, RegisterBody, RegisterOptions } from "./client/types.gen";
-
 /**
  * What `@overlord/api` needs from the platform it runs on. The package itself touches no DOM, no storage and no
  * transport: the app implements this once and hands it to `configureApi` before its first request (the web app in
@@ -46,32 +44,6 @@ export interface ApiPlatform {
     handlers: EventStreamHandlers,
   ) => EventStream;
   readonly visibility: Visibility;
-  readonly passkeys: Passkeys;
-}
-
-/** The passkey ceremonies of the platform, answering in the wire's own shapes (`web/src/lib/webauthn.ts` on the web). */
-export type PasskeyMediation = "conditional" | "optional" | "required" | "silent";
-
-export interface Passkeys {
-  readonly get: (
-    options: LoginOptions,
-    request: { readonly signal?: AbortSignal; readonly mediation?: PasskeyMediation },
-  ) => Promise<LoginBody["credential"]>;
-  readonly create: (
-    options: RegisterOptions,
-    request: { readonly signal?: AbortSignal },
-  ) => Promise<RegisterBody["credential"]>;
-}
-
-/** The platform could not run a ceremony at all, or its answer is no passkey: advice is to try again or change device. */
-export class WebauthnError extends Error {}
-
-/**
- * Whether `thrown` is the platform's own refusal of a ceremony (a browser's `DOMException`, named `NotAllowedError`…),
- * which no `instanceof` global can say on a platform without that class.
- */
-export function isPlatformRefusal(thrown: unknown): thrown is Error {
-  return Object.prototype.toString.call(thrown) === "[object DOMException]";
 }
 
 let current: ApiPlatform | null = null;

@@ -24,7 +24,7 @@ fn api() -> Api {
     let fake = fixture.vigie();
     let session = sign_in(&fixture.open_db(), T0);
     let mut deps = fixture.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     Api {
         app: app(deps),
         fixture,
@@ -146,7 +146,7 @@ async fn an_upload_is_refused_while_vigie_is_off_and_reset_asks_vigie_to_drop_th
     let fixture = Fixture::new();
     let browser = As::Session(sign_in(&fixture.open_db(), T0));
     let mut deps = fixture.deps();
-    deps.web = Some(Fixture::web(true));
+    deps.web = Some(Fixture::web());
     let app = app(deps);
     let res = send(
         &app,

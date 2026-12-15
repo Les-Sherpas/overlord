@@ -1,225 +1,169 @@
-//! The web app's auth without a browser: two software authenticators and the ceremonies a browser runs against
-//! `/api/auth/*`, so a test can hold a real session. `SoftPasskey` (webauthn-authenticator-rs, built with
-//! `falsify_uv`: it has no user to verify, so it sets the UV flag as a platform passkey does) answers as a browser's
-//! passkey would; `Authenticator`, a P-256 key and the CBOR it speaks, makes the answers no honest authenticator
-//! sends (no user verification, a counter that does not advance, an id already taken). Both post the
-//! `PublicKeyCredential#toJSON` shape. The API runs over `api_support`'s world, with a clock the test moves.
+//! The web app's auth without a browser: a fake Google and the sign-in a browser runs against `/api/auth/*`, so a test
+//! can hold a real session. `FakeGoogle` answers in process at [`GOOGLE`], where the `OVERLORD_GOOGLE_*` overrides
+//! point: it does what Google does with a code, binding each one to the PKCE challenge, redirect URI and client of the
+//! authorization that granted it, so the exchange it answers proves the server kept and repeated them. The API runs
+//! over `api_support`'s world, with a clock the test moves.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::api::ApiDeps;
-use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
+use crate::digest::{base64url, sha256};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Method, Request};
-use overlord_core::FakeClock;
+use overlord_core::http::HttpRoute;
 use overlord_db::Db;
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 use tower::ServiceExt as _;
-use webauthn_authenticator_rs::AuthenticatorBackend;
-use webauthn_authenticator_rs::prelude::Url;
-use webauthn_authenticator_rs::softpasskey::SoftPasskey;
-use webauthn_rs::prelude::{CreationChallengeResponse, RequestChallengeResponse};
 
-use crate::tests::api_support::{Answer, ENROLL, Fixture, ORIGIN, RP, T0, app};
+use crate::tests::api_support::{Answer, Fixture, ORIGIN, T0, app};
 
-/// A CBOR encoder for the test's own bytes: ints, byte strings, text and maps only.
-pub mod cbor {
-    fn head(major: u8, n: usize) -> Vec<u8> {
-        if n < 24 {
-            vec![(major << 5) | u8::try_from(n).unwrap()]
-        } else if n < 256 {
-            vec![(major << 5) | 0x18, u8::try_from(n).unwrap()]
-        } else {
-            vec![
-                (major << 5) | 0x19,
-                u8::try_from(n >> 8).unwrap(),
-                u8::try_from(n & 0xff).unwrap(),
-            ]
+/// Where the fake Google answers.
+pub const GOOGLE: &str = "http://google.test";
+pub const CLIENT_ID: &str = "client.apps.googleusercontent.test";
+pub const CLIENT_SECRET: &str = "client-s3cret";
+/// The address the tests' allowlist names, and the account that signs in by default.
+pub const EMAIL: &str = "ada@example.com";
+
+/// What one authorization granted: the code's binding, and the account behind it.
+#[derive(Debug, Clone)]
+struct Grant {
+    challenge: String,
+    redirect_uri: String,
+    email: String,
+    verified: bool,
+}
+
+#[derive(Debug, Default)]
+struct GoogleState {
+    /// Codes not yet exchanged.
+    codes: HashMap<String, Grant>,
+    /// Access tokens the token endpoint issued.
+    tokens: HashMap<String, Grant>,
+    /// Every form the token endpoint was posted.
+    exchanges: Vec<HashMap<String, String>>,
+    /// Every code issued so far, for unique names.
+    issued: usize,
+    /// The token endpoint refuses every code (Google down, or the code revoked).
+    refuse: bool,
+}
+
+/// Google's token and userinfo endpoints, in process.
+#[derive(Debug, Clone, Default)]
+pub struct FakeGoogle(Arc<Mutex<GoogleState>>);
+
+fn reply(status: u16, body: &Value) -> http::Response<Vec<u8>> {
+    http::Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(body.to_string().into_bytes())
+        .unwrap()
+}
+
+/// A URL's query, decoded.
+pub fn query_of(url: &str) -> HashMap<String, String> {
+    url::Url::parse(url)
+        .unwrap()
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect()
+}
+
+impl FakeGoogle {
+    fn route(&self) -> HttpRoute {
+        let google = self.clone();
+        HttpRoute::from_fn(move |request| google.answer(&request))
+    }
+
+    fn answer(&self, request: &http::Request<Vec<u8>>) -> http::Response<Vec<u8>> {
+        let mut state = self.0.lock().unwrap();
+        match (request.method().as_str(), request.uri().path()) {
+            ("POST", "/token") => {
+                let form: HashMap<String, String> =
+                    serde_urlencoded::from_bytes(request.body()).unwrap();
+                state.exchanges.push(form.clone());
+                let field = |k: &str| form.get(k).map_or("", String::as_str);
+                let grant = state.codes.remove(field("code"));
+                let fits = |g: &Grant| {
+                    !state.refuse
+                        && field("client_id") == CLIENT_ID
+                        && field("client_secret") == CLIENT_SECRET
+                        && field("grant_type") == "authorization_code"
+                        && field("redirect_uri") == g.redirect_uri
+                        && base64url(&sha256(field("code_verifier").as_bytes())) == g.challenge
+                };
+                match grant {
+                    Some(grant) if fits(&grant) => {
+                        let access = format!("at-{}", field("code"));
+                        state.tokens.insert(access.clone(), grant);
+                        reply(
+                            200,
+                            &json!({ "access_token": access, "token_type": "Bearer", "expires_in": 3599 }),
+                        )
+                    }
+                    _ => reply(400, &json!({ "error": "invalid_grant" })),
+                }
+            }
+            ("GET", "/userinfo") => {
+                let bearer = request
+                    .headers()
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer "))
+                    .unwrap_or("");
+                match state.tokens.get(bearer) {
+                    Some(grant) => reply(
+                        200,
+                        &json!({ "sub": "1", "email": grant.email, "email_verified": grant.verified }),
+                    ),
+                    None => reply(401, &json!({ "error": "invalid_token" })),
+                }
+            }
+            _ => reply(404, &json!({ "error": "not_found" })),
         }
     }
 
-    pub fn bytes(b: &[u8]) -> Vec<u8> {
-        [head(2, b.len()), b.to_vec()].concat()
-    }
-
-    pub fn int(n: i64) -> Vec<u8> {
-        if n < 0 {
-            head(1, usize::try_from(-1 - n).unwrap())
-        } else {
-            head(0, usize::try_from(n).unwrap())
-        }
-    }
-
-    pub fn text(t: &str) -> Vec<u8> {
-        [head(3, t.len()), t.as_bytes().to_vec()].concat()
-    }
-
-    pub fn map(entries: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
-        let mut out = head(5, entries.len());
-        for (k, v) in entries {
-            out.extend_from_slice(k);
-            out.extend_from_slice(v);
-        }
-        out
-    }
-}
-
-pub fn b64url(bytes: &[u8]) -> String {
-    use base64::Engine as _;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
-
-fn sha256(bytes: &[u8]) -> Vec<u8> {
-    Sha256::digest(bytes).to_vec()
-}
-
-/// A hand-made ES256 credential whose every byte the test decides.
-pub struct Authenticator {
-    pub credential_id: Vec<u8>,
-    pub key: EcdsaKeyPair,
-    pub cose: Vec<u8>,
-    pub sign_count: u32,
-}
-
-/// An ES256 (P-256) authenticator.
-pub fn authenticator() -> Authenticator {
-    let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_ASN1_SIGNING).unwrap();
-    let point = key.public_key().as_ref().to_vec();
-    assert_eq!(point.len(), 65);
-    let cose = cbor::map(&[
-        (cbor::int(1), cbor::int(2)),
-        (cbor::int(3), cbor::int(-7)),
-        (cbor::int(-1), cbor::int(1)),
-        (cbor::int(-2), cbor::bytes(&point[1..33])),
-        (cbor::int(-3), cbor::bytes(&point[33..65])),
-    ]);
-    Authenticator {
-        credential_id: (1..=16).collect(),
-        key,
-        cose,
-        sign_count: 0,
-    }
-}
-
-/// The client data a browser at `origin` signs.
-fn client_data(kind: &str, origin: &str, challenge: &str) -> Vec<u8> {
-    json!({ "type": kind, "challenge": challenge, "origin": origin, "crossOrigin": false })
-        .to_string()
-        .into_bytes()
-}
-
-/// A `none` attestation of `auth` over `challenge`, as `toJSON` writes it, in the body `/api/auth/register` takes.
-pub fn registration(auth: &Authenticator, challenge: &str) -> Value {
-    registration_flagged(auth, challenge, 0x45)
-}
-
-/// A registration whose authenticator data carries `flags` (UP | UV | AT for an honest one).
-pub fn registration_flagged(auth: &Authenticator, challenge: &str, flags: u8) -> Value {
-    let id_len = auth.credential_id.len();
-    let auth_data = [
-        sha256(RP.as_bytes()),
-        vec![flags],
-        vec![0, 0, 0, 0],
-        vec![0; 16],
-        vec![
-            u8::try_from(id_len >> 8).unwrap(),
-            u8::try_from(id_len & 0xff).unwrap(),
-        ],
-        auth.credential_id.clone(),
-        auth.cose.clone(),
-    ]
-    .concat();
-    let attestation = cbor::map(&[
-        (cbor::text("fmt"), cbor::text("none")),
-        (cbor::text("attStmt"), cbor::map(&[])),
-        (cbor::text("authData"), cbor::bytes(&auth_data)),
-    ]);
-    let id = b64url(&auth.credential_id);
-    json!({
-        "challenge": challenge,
-        "credential": {
-            "id": id,
-            "rawId": id,
-            "type": "public-key",
-            "response": {
-                "attestationObject": b64url(&attestation),
-                "clientDataJSON": b64url(&client_data("webauthn.create", ORIGIN, challenge)),
-                "transports": ["internal"],
+    /// The consent screen: `email` grants the authorization `url` asks for (the start's `Location`), so Google issues
+    /// a code bound to its challenge and redirect URI. The query Google sends back: `(code, state)`.
+    pub fn consent(&self, url: &str, email: &str, verified: bool) -> (String, String) {
+        assert!(url.starts_with(&format!("{GOOGLE}/auth?")), "{url}");
+        let query = query_of(url);
+        assert_eq!(query["client_id"], CLIENT_ID);
+        assert_eq!(query["response_type"], "code");
+        assert_eq!(query["scope"], "openid email");
+        assert_eq!(query["code_challenge_method"], "S256");
+        let mut state = self.0.lock().unwrap();
+        state.issued += 1;
+        let code = format!("code-{}", state.issued);
+        state.codes.insert(
+            code.clone(),
+            Grant {
+                challenge: query["code_challenge"].clone(),
+                redirect_uri: query["redirect_uri"].clone(),
+                email: email.to_owned(),
+                verified,
             },
-            "clientExtensionResults": {},
-        },
-    })
+        );
+        (code, query["state"].clone())
+    }
+
+    /// Every form the token endpoint was posted, in order.
+    pub fn exchanges(&self) -> Vec<HashMap<String, String>> {
+        self.0.lock().unwrap().exchanges.clone()
+    }
+
+    /// From now on, every code is refused at the token endpoint.
+    pub fn refuse_codes(&self) {
+        self.0.lock().unwrap().refuse = true;
+    }
 }
 
-/// An assertion at `count`, with `flags` (UP | UV by default), in the body `/api/auth/login` takes.
-pub fn assertion_at(auth: &mut Authenticator, challenge: &str, count: u32, flags: u8) -> Value {
-    auth.sign_count = auth.sign_count.max(count);
-    let auth_data = [
-        sha256(RP.as_bytes()),
-        vec![flags],
-        count.to_be_bytes().to_vec(),
-    ]
-    .concat();
-    let data = client_data("webauthn.get", ORIGIN, challenge);
-    let signed = [auth_data.clone(), sha256(&data)].concat();
-    let signature = auth.key.sign(&SystemRandom::new(), &signed).unwrap();
-    let id = b64url(&auth.credential_id);
-    json!({
-        "challenge": challenge,
-        "credential": {
-            "id": id,
-            "rawId": id,
-            "type": "public-key",
-            "response": {
-                "authenticatorData": b64url(&auth_data),
-                "clientDataJSON": b64url(&data),
-                "signature": b64url(signature.as_ref()),
-            },
-            "clientExtensionResults": {},
-        },
-    })
-}
-
-pub fn assertion(auth: &mut Authenticator, challenge: &str) -> Value {
-    let next = auth.sign_count + 1;
-    assertion_at(auth, challenge, next, 0x05)
-}
-
-/// What `SoftPasskey`'s browser at `origin` answers to registration `options`: the body `/api/auth/register` takes.
-pub fn soft_registration(soft: &mut SoftPasskey, options: &Value, origin: &str) -> Value {
-    let parsed: CreationChallengeResponse =
-        serde_json::from_value(json!({ "publicKey": options })).unwrap();
-    let credential = AuthenticatorBackend::perform_register(
-        soft,
-        Url::parse(origin).unwrap(),
-        parsed.public_key,
-        60_000,
-    )
-    .unwrap();
-    json!({ "challenge": options["challenge"], "credential": credential })
-}
-
-/// What `SoftPasskey`'s browser at `origin` answers to login `options`: the body `/api/auth/login` takes.
-pub fn soft_assertion(soft: &mut SoftPasskey, options: &Value, origin: &str) -> Value {
-    let parsed: RequestChallengeResponse =
-        serde_json::from_value(json!({ "publicKey": options })).unwrap();
-    let credential = AuthenticatorBackend::perform_auth(
-        soft,
-        Url::parse(origin).unwrap(),
-        parsed.public_key,
-        60_000,
-    )
-    .unwrap();
-    json!({ "challenge": options["challenge"], "credential": credential })
-}
-
-/// The API over a fresh `baseDb()` world, its web app `testWeb`'s, on a clock the test moves.
+/// The API over a fresh `baseDb()` world, its web app `testWeb`'s, Google faked, `EMAIL` allowed, on a clock the test
+/// moves.
 pub struct Server {
     #[expect(
         dead_code,
@@ -229,6 +173,9 @@ pub struct Server {
     pub app: Router,
     pub clock: FakeClock,
     pub db: Db,
+    /// The environment the API reads: its `overlordd.json` is the test's to edit.
+    pub env: Env,
+    pub google: FakeGoogle,
 }
 
 impl Server {
@@ -244,18 +191,32 @@ impl Server {
     ) -> Server {
         let fixture = Fixture::new();
         let clock = FakeClock::new(T0);
+        let google = FakeGoogle::default();
         let mut deps: ApiDeps = fixture.deps();
         deps.clock = Arc::new(clock.clone());
-        let mut web = Fixture::web(false);
+        deps.env = deps
+            .env
+            .clone()
+            .with("OVERLORD_AUTH_ALLOW", EMAIL)
+            .with("OVERLORD_GOOGLE_CLIENT_ID", CLIENT_ID)
+            .with("OVERLORD_GOOGLE_CLIENT_SECRET", CLIENT_SECRET)
+            .with("OVERLORD_GOOGLE_AUTH_URL", format!("{GOOGLE}/auth"))
+            .with("OVERLORD_GOOGLE_TOKEN_URL", format!("{GOOGLE}/token"))
+            .with("OVERLORD_GOOGLE_USERINFO_URL", format!("{GOOGLE}/userinfo"))
+            .with_http_route(GOOGLE, google.route());
+        let mut web = Fixture::web();
         web.trusted_proxy = trusted_proxy.map(str::to_owned);
         deps.web = Some(web);
         prepare(&fixture, &mut deps);
         let db = fixture.open_db();
+        let env = deps.env.clone();
         Server {
             app: app(deps),
             fixture,
             clock,
             db,
+            env,
+            google,
         }
     }
 
@@ -310,89 +271,63 @@ impl Server {
         self.raw(Method::GET, path, headers, None).await
     }
 
-    /// `path`'s options, which must be granted.
-    pub async fn options(&self, path: &str, headers: &[(&str, &str)]) -> Value {
-        let answer = self.post(path, &json!({}), headers).await;
-        assert_eq!(answer.status, 200, "{}", answer.text);
-        answer.json()
+    /// The sign-in's start, as the login card's link navigates to it on `host`: its 302 to Google.
+    pub async fn start(&self, host: &str, redirect: Option<&str>) -> Answer {
+        let path = redirect.map_or_else(
+            || "/api/auth/google/start".to_owned(),
+            |to| {
+                format!(
+                    "/api/auth/google/start?{}",
+                    overlord_core::http::urlencode(&[("redirect", to)])
+                )
+            },
+        );
+        self.get(&path, &[("host", host)]).await
     }
 
-    /// A challenge from `path`'s options.
-    pub async fn challenge(&self, path: &str, headers: &[(&str, &str)]) -> String {
-        self.options(path, headers).await["challenge"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+    /// Google's consent for `email` to the authorization a start on `host` sent the browser to: `(code, state)`.
+    pub async fn consented(&self, host: &str, email: &str, verified: bool) -> (String, String) {
+        let started = self.start(host, None).await;
+        assert_eq!(started.status, 302, "{}", started.text);
+        self.google
+            .consent(started.header("location").unwrap(), email, verified)
     }
 
-    /// Enroll the hand-made `auth` as the first passkey, with the enrollment token.
-    pub async fn register(&self, auth: &Authenticator) {
-        let enroll = [("x-overlord-enroll", ENROLL)];
-        let challenge = self.challenge("/api/auth/register/options", &enroll).await;
-        let answer = self
-            .post(
-                "/api/auth/register",
-                &registration(auth, &challenge),
-                &enroll,
-            )
-            .await;
-        assert_eq!(answer.status, 200, "{}", answer.text);
-        assert_eq!(answer.json()["id"], b64url(&auth.credential_id));
+    /// Google's redirect back, carrying `code` and `state`, on `host`.
+    pub async fn callback(&self, host: &str, code: &str, state: &str) -> Answer {
+        let query = overlord_core::http::urlencode(&[("code", code), ("state", state)]);
+        self.get(
+            &format!("/api/auth/google/callback?{query}"),
+            &[("host", host)],
+        )
+        .await
     }
 
-    /// Log the hand-made `auth` in: the session id a browser would hold, and its CSRF token.
-    pub async fn login(&self, auth: &mut Authenticator) -> Login {
-        let challenge = self.challenge("/api/auth/login/options", &[]).await;
-        let answer = self
-            .post("/api/auth/login", &assertion(auth, &challenge), &[])
-            .await;
-        login_of(&answer)
+    /// A whole sign-in of `email` on localhost, as a browser runs it: the callback's answer.
+    pub async fn sign_in_as(&self, email: &str, verified: bool) -> Answer {
+        let host = "localhost:7380";
+        let (code, state) = self.consented(host, email, verified).await;
+        self.callback(host, &code, &state).await
     }
 
-    /// Enroll a passkey of `soft` as the first one, with the enrollment token: its id.
-    pub async fn soft_register(&self, soft: &mut SoftPasskey) -> String {
-        let enroll = [("x-overlord-enroll", ENROLL)];
-        let options = self.options("/api/auth/register/options", &enroll).await;
-        let answer = self
-            .post(
-                "/api/auth/register",
-                &soft_registration(soft, &options, ORIGIN),
-                &enroll,
-            )
-            .await;
-        assert_eq!(answer.status, 200, "{}", answer.text);
-        answer.json()["id"].as_str().unwrap().to_owned()
-    }
-
-    /// Log `soft` in from the passkey origin.
-    pub async fn soft_login(&self, soft: &mut SoftPasskey) -> Login {
-        let options = self.options("/api/auth/login/options", &[]).await;
-        let answer = self
-            .post(
-                "/api/auth/login",
-                &soft_assertion(soft, &options, ORIGIN),
-                &[],
-            )
-            .await;
-        login_of(&answer)
-    }
-
-    /// The first passkey enrolled, then logged in, as a browser's passkey does both.
-    pub async fn signed_in(&self) -> (SoftPasskey, Login) {
-        let mut soft = SoftPasskey::new(true);
-        self.soft_register(&mut soft).await;
-        let login = self.soft_login(&mut soft).await;
-        (soft, login)
+    /// `EMAIL` signed in: the session a browser then holds.
+    pub async fn signed_in(&self) -> Login {
+        login_of(&self.sign_in_as(EMAIL, true).await)
     }
 }
 
-/// The session a granted login set.
-fn login_of(answer: &Answer) -> Login {
-    assert_eq!(answer.status, 200, "{}", answer.text);
+/// The session a granted sign-in set, from its cookies.
+pub fn login_of(answer: &Answer) -> Login {
+    assert!(
+        answer.status == 302 || answer.status == 200,
+        "{} {}",
+        answer.status,
+        answer.text
+    );
     let sid = sid_of(answer);
-    assert_ne!(sid, "");
+    assert_ne!(sid, "", "{:?}", answer.headers);
     Login {
-        csrf: answer.json()["csrf"].as_str().unwrap().to_owned(),
+        csrf: cookie_of(answer, "overlord_csrf"),
         sid,
     }
 }
@@ -411,16 +346,22 @@ impl Login {
     }
 }
 
-/// The non-empty session id a `set-cookie` header carries; empty when none.
-pub fn sid_of(answer: &Answer) -> String {
+/// The non-empty value a `set-cookie` header gives cookie `name`; empty when none.
+pub fn cookie_of(answer: &Answer, name: &str) -> String {
+    let prefix = format!("{name}=");
     answer
         .headers
         .get_all("set-cookie")
         .iter()
         .filter_map(|v| v.to_str().ok())
-        .filter_map(|c| c.strip_prefix("overlord_sid="))
+        .filter_map(|c| c.strip_prefix(prefix.as_str()))
         .map(|rest| rest.split(';').next().unwrap_or(""))
         .find(|v| !v.is_empty())
         .unwrap_or("")
         .to_owned()
+}
+
+/// The non-empty session id a `set-cookie` header carries; empty when none.
+pub fn sid_of(answer: &Answer) -> String {
+    cookie_of(answer, "overlord_sid")
 }

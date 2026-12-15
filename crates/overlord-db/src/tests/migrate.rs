@@ -1317,7 +1317,8 @@ fn step_28_clears_the_old_passkeys_and_reopens_the_enrollment() {
          INSERT INTO web_audit (ts, subject, verb, outcome) VALUES (1, 'loup', 'auth.login', 'ok');",
     )
     .unwrap();
-    migrate(&c, MIGRATIONS).unwrap();
+    // Up to the step before 108, which drops the passkeys this test reads.
+    migrate(&c, &MIGRATIONS[..107]).unwrap();
     for table in ["web_passkeys", "web_challenges", "web_sessions"] {
         assert_eq!(
             count(&c, &format!("SELECT count(*) FROM {table}")),
@@ -3573,7 +3574,8 @@ fn step_86_renames_the_loup_principal_to_user_and_keeps_a_renamed_passkey_s_user
            ('', '', 'upgrade.adopted', 'c', 1, 'overlordd', '{\"id\":1,\"row\":{\"id\":1,\"by\":\"loup\"}}');",
     )
     .unwrap();
-    migrate(&c, MIGRATIONS).unwrap();
+    // Up to the step before 108, which drops the passkeys this test reads.
+    migrate(&c, &MIGRATIONS[..107]).unwrap();
     let rows = |sql: &str| -> Vec<String> {
         c.prepare(sql)
             .unwrap()
@@ -4853,6 +4855,30 @@ fn step_106_keeps_a_stored_check_and_adds_its_times_and_the_duration_history() {
         )
         .is_err()
     );
+}
+
+/// Step 108: the passkeys and the enrollment flag go with the old ceremonies' challenges; a session, the audit, the
+/// other `web_meta` rows and a Google sign-in's challenge stay.
+#[test]
+fn step_108_drops_the_passkeys_and_the_enrollment_flag_and_keeps_the_sessions() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..107]).unwrap();
+    c.execute_batch(
+        "INSERT INTO web_passkeys (id, subject, passkey, sign_count, created_ts, user_handle) VALUES ('k', 'user', '{}', 4, 1, 'h');
+         INSERT INTO web_challenges (id, kind, state, created_ts) VALUES ('l', 'login', '{}', 1), ('r', 'register', '{}', 1),
+                                                                         ('g', 'google', '{}', 1);
+         INSERT INTO web_sessions (id, subject, csrf, created_ts, expires_ts, minted_ts) VALUES ('s', 'user', 'x', 1, 2, 1);
+         INSERT INTO web_meta (key, value) VALUES ('enrolled', '1'), ('other', 'kept');
+         INSERT INTO web_audit (ts, subject, verb, outcome) VALUES (1, 'user', 'auth.login', 'ok');",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..108]).unwrap();
+    assert_eq!(version(&c), 108);
+    assert!(c.prepare("SELECT id FROM web_passkeys").is_err());
+    assert_eq!(rows_of(&c, "SELECT id FROM web_challenges"), ["g"]);
+    assert_eq!(rows_of(&c, "SELECT key FROM web_meta"), ["other"]);
+    assert_eq!(count(&c, "SELECT count(*) FROM web_sessions"), 1);
+    assert_eq!(count(&c, "SELECT count(*) FROM web_audit"), 1);
 }
 
 /// Step 107: an empty stored MCP list of a worker, a documentalist, a reviewer, an orchestrator or a sweeper is deleted,

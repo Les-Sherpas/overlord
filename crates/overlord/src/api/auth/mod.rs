@@ -1,12 +1,10 @@
-//! `src/api/auth/*`: the web app's passkey ceremonies and what they keep: sessions, challenges, passkeys, the
-//! enrollment flag and the token buckets. The audit trail is [`crate::audit`], re-exported here for its web callers.
+//! `src/api/auth/*`: the web app's Google sign-in and what it keeps: sessions, the sign-ins begun (challenges), the
+//! email allowlist and the token buckets. The audit trail is [`crate::audit`], re-exported here for its web callers.
 
 pub use crate::audit;
 pub mod challenges;
-pub mod enrolled;
+pub mod google;
 pub mod limits;
-pub mod passkey;
-pub mod passkeys;
 pub mod sessions;
 
 pub use crate::digest::{base64url, same_bytes};
