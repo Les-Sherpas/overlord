@@ -19,6 +19,13 @@
  *   environment, the only place the secrets live. That environment deploys from `main` and `v*` tags only, and only
  *   once Loup approves the job. A repository secret would reach the workflow of any branch, which any member with
  *   write access can push.
+ * - No job puts a secret in its own `env`: every step would get it, the ones running third-party code (apt-get, a
+ *   build) included. A secret goes in the `env` of the one step that spends it.
+ * - The release workflow signs nothing ad hoc (`--sign -`), and the job that builds Overlord.app (`build-app.sh`)
+ *   signs it with the Developer ID (`developer-id-sign.sh`) and notarises it (`notarize.sh`): Macs install what it
+ *   ships, and an ad hoc app is one anybody could have built.
+ * - The release workflow attests the build provenance (`actions/attest-build-provenance`) in every job that attaches
+ *   files to the release (`gh release upload`, `gh-release-asset.ts`).
  *
  * `trustViolations` names each break with its file, job or step, rule and fix; gha-trust.test.ts runs it over made-up
  * workflows and over the repository's own in the gate.
@@ -61,6 +68,12 @@ const SHA_CHECK = /sha256sum -c|shasum -a 256 -c/u;
 const CACHE_USES = /^actions\/cache(?:\/restore)?@|^hirose-takuya\/cache@|rust-cache@/u;
 const RELEASE_WORKFLOW_FILE = /^release\.ya?ml$/u;
 const RELEASE_ENVIRONMENT = "release";
+const AD_HOC_SIGN = /--sign\s+-(?:\s|$)/mu;
+const APP_BUILD = "build-app.sh";
+const APP_SIGN = "developer-id-sign.sh";
+const APP_NOTARIZE = "notarize.sh";
+const RELEASE_ATTACH = /gh release upload|gh-release-asset\.ts/u;
+const ATTEST_USES = /^actions\/attest-build-provenance@/u;
 
 /** The environment a job deploys to: `environment: <name>` or `environment: { name: <name> }`. */
 function environmentOf(job: unknown): unknown {
@@ -101,6 +114,11 @@ export function trustViolations(workflows: ReadonlyMap<string, unknown>): string
       if (usesSecrets(job) && environmentOf(job) !== RELEASE_ENVIRONMENT) {
         violations.push(
           `${where} references a secret outside the \`${RELEASE_ENVIRONMENT}\` environment: a repository secret reaches any branch's workflow, which any member with write access can push. Run the job in \`environment: ${RELEASE_ENVIRONMENT}\` (main and v* tags only, after Loup approves), where the secrets live.`,
+        );
+      }
+      if (SECRET_TEXT.test(JSON.stringify(field(job, "env") ?? {}))) {
+        violations.push(
+          `${where} puts a secret in the job's \`env\`: every step of the job gets it, third-party code included. Move it to the \`env\` of the one step that spends it.`,
         );
       }
       if (RELEASE_WORKFLOW_FILE.test(file)) {

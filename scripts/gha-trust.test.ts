@@ -7,6 +7,7 @@ import { trustViolations } from "./gha-trust.ts";
 
 const SHA = "08c6903cd8c0fde910a37f88322edcfb5dd907a8";
 const SECRET = { GH_APP_PEM: "${{ secrets.gh_app_pem }}" };
+const SPEND = { name: "spend", run: "x", env: SECRET };
 
 const ECHO_LINE = /^echo .*\n/mu;
 
@@ -24,7 +25,7 @@ describe("trustViolations", () => {
       check({
         "gate.yaml": {
           jobs: {
-            rust: { "runs-on": "ubuntu-24.04", environment: "release", env: SECRET, steps: [] },
+            rust: { "runs-on": "ubuntu-24.04", environment: "release", steps: [SPEND] },
           },
           on: { pull_request: {}, push: { branches: ["main"] } },
         },
@@ -33,14 +34,13 @@ describe("trustViolations", () => {
             release: {
               if: "github.event_name == 'push'",
               environment: "release",
-              env: SECRET,
-              steps: [],
+              steps: [SPEND],
             },
           },
           on: { pull_request: {}, push: { branches: ["main"] } },
         },
         "push-only.yaml": {
-          jobs: { release: { environment: "release", env: SECRET, steps: [] } },
+          jobs: { release: { environment: "release", steps: [SPEND] } },
           on: { push: { branches: ["main"] } },
         },
       }),
@@ -55,11 +55,11 @@ describe("trustViolations", () => {
         "release.yml": {
           on: { push: { branches: ["main"] }, workflow_dispatch: {} },
           jobs: {
-            plain: { env: SECRET, steps: [] },
+            plain: { steps: [SPEND] },
             other: { environment: "staging", steps: [{ run: "x", env: SECRET }] },
             reusable: { uses: "./.github/workflows/ship.yml", secrets: "inherit" },
-            named: { environment: { name: "release" }, env: SECRET, steps: [] },
-            bare: { environment: "release", env: SECRET, steps: [] },
+            named: { environment: { name: "release" }, steps: [SPEND] },
+            bare: { environment: "release", steps: [SPEND] },
             build: { steps: [{ run: "make", env: { GH_TOKEN: "${{ github.token }}" } }] },
           },
         },
