@@ -27,8 +27,6 @@ const ALLOWED: Record<string, string> = {
   "components/ui/sheet.tsx": "the Sheet primitive",
   "components/ui/sidebar.tsx": "the left navigation and its mobile sheet",
   "features/chat/navigator/Navigator.tsx": "the chat's contents list, a bottom sheet on a phone",
-  "features/chat/PendingDock.tsx":
-    "what waits on the owner over a chat's composer, a bottom sheet on a phone only (drawn in place at the desk)",
   "features/dock/Dock.tsx": "the right dock: its column and its sheet, the host of every tab",
   "features/dock/DockSlot.tsx": "the slot the dock column slides in",
 };

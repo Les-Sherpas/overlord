@@ -46,23 +46,25 @@ describe("userApprovalCardView", () => {
 });
 
 describe("userApprovalCards", () => {
-  it("shows a session its own requests, and the main session the tokens' ones in its workspace", () => {
+  it("lists the workspace's sessions' requests and the tokens' ones in the workspace or naming none", () => {
     const all = [
       approval({ id: 1, requester: "Lead" }),
       approval({ id: 2, requester: "Ann" }),
       approval({ id: 3, requester: "the user", requester_kind: "user" }),
       approval({ id: 4, requester: "the user", requester_kind: "user", workspace: "/other" }),
+      approval({ id: 5, requester: "overlordd", requester_kind: "overlordd", workspace: "" }),
+      approval({ id: 6, requester: "Zed", workspace: "/other" }),
     ];
     expect(
-      userApprovalCards(all, { main: true, project: "/w", session: "Lead" }).map((c) => c.id),
-    ).toEqual([1, 3]);
+      userApprovalCards(all, { project: "/w", sessions: ["Lead", "Ann"] }).map((c) => c.id),
+    ).toEqual([1, 2, 3, 5]);
     expect(
-      userApprovalCards(all, { main: false, project: "/w", session: "Ann" }).map((c) => c.id),
-    ).toEqual([2]);
+      userApprovalCards(all, { project: "/other", sessions: ["Zed"] }).map((c) => c.id),
+    ).toEqual([4, 5, 6]);
   });
 
-  it("shows only what still waits: an answered approval leaves the chat", () => {
-    const chat = { main: true, project: "/w", session: "Lead" };
+  it("shows only what still waits: an answered approval leaves the Brief", () => {
+    const chat = { project: "/w", sessions: ["Lead"] };
     const all = [
       approval({ id: 1 }),
       approval({ decided: "2026-12-15T10:00:00Z", id: 2, state: "used" }),

@@ -1,4 +1,4 @@
-import { useBriefAsks } from "@overlord/core/brief/useBriefPanel";
+import { useBriefWaiting } from "@overlord/core/brief/useBriefPanel";
 import type {
   BrowserTab,
   ItemTab,
@@ -25,10 +25,10 @@ export type BuiltinTabStrip = {
   readonly Badge: ComponentType | null;
 };
 
-/** The Brief tab's count of questions waiting on the owner; nothing while none wait. */
-function BriefAsksBadge() {
+/** The Brief tab's count of what waits on the owner there (asks, stalled sessions, approvals); nothing while none wait. */
+function BriefWaitingBadge() {
   const dock = useDock();
-  const asks = useBriefAsks(dock.main, dock.project);
+  const asks = useBriefWaiting(dock.main, dock.project);
   return asks.count > 0 ? (
     <span className="rounded-sm bg-warn-soft px-1.5 text-2xs font-semibold text-warn tabular-nums">
       {/* The rolling digits are drawn for the eye; the words below say the number. */}
@@ -51,7 +51,7 @@ export const BUILTIN_TABS: Readonly<Record<BuiltinTab, BuiltinTabStrip>> = {
     Icon: null,
     label: "Artifacts",
   },
-  brief: { Badge: BriefAsksBadge, close: null, Icon: null, label: "Brief" },
+  brief: { Badge: BriefWaitingBadge, close: null, Icon: null, label: "Brief" },
   files: { Badge: null, close: (dock) => dock.closeFiles(), Icon: null, label: "Files" },
   notifications: {
     Badge: null,

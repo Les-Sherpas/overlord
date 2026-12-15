@@ -27,7 +27,7 @@ const PENDING: UserApproval = {
   workspace: "/perso/overlord",
 };
 
-/** A verb acting for the user that the main session or a token asked to run, in its chat, over the composer. */
+/** A verb acting for the user that a session or a token asked to run, as the Brief lists it. */
 const meta = {
   args: {
     card: userApprovalCardView(PENDING),

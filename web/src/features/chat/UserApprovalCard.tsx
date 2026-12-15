@@ -41,20 +41,18 @@ export function UserApprovalCardView({
   );
 }
 
-/** The approvals a chat shows over its composer: nothing while it has none. */
+/** The workspace's approvals, in the Brief: nothing while it has none. */
 export function UserApprovals({
-  session,
-  main,
   project,
+  sessions,
 }: {
-  readonly session: string;
-  readonly main: boolean;
   readonly project: string;
+  /** The workspace's sessions: whose requests are listed. */
+  readonly sessions: readonly string[];
 }) {
   const { approve, cards, deciding, deny, failure } = useUserApprovalCards({
-    main,
     project,
-    session,
+    sessions,
   });
   if (cards.length === 0) {
     return null;

@@ -1,5 +1,5 @@
 import type { SessionStatus } from "@overlord/api/client/types.gen";
-import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
+import { serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -10,7 +10,7 @@ import {
   RouterProvider,
   useSearch,
 } from "@tanstack/react-router";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { SidebarProvider } from "@/components/ui/sidebar";
@@ -35,14 +35,13 @@ const running: SessionStatus = {
 
 let snapshot: unknown = fixture;
 let entries: unknown[] = [];
-let calls: Call[] = [];
 
 beforeEach(() => {
   snapshot = fixture;
   entries = [
     { at: null, id: null, key: "assistant:1", role: "assistant", text: "On it.", ts: null },
   ];
-  calls = serve({
+  serve({
     "POST /api/asks/:id/answer": ({ params }) => ({ id: Number(params.id), state: "answered" }),
     "GET /api/sessions": () => [],
     "GET /api/sessions/:id/commands": () => ({ commands: [] }),
@@ -100,36 +99,13 @@ function renderPage() {
   );
 }
 
-/** Opens the "Needs you" bar over the message box, folded by default (DESIGN.md rule one), and returns its band. */
-async function openNeedsYou(): Promise<HTMLElement> {
-  const bar = await screen.findByRole("button", { name: /^Needs you: 1 ask\. Show/u });
-  await userEvent.click(bar);
-  return screen.getByRole("region", { name: "Needs you" });
-}
-
 describe("a worker's page", () => {
-  it("draws its question that no card holds behind the bar over the message box, answered there in one tap", async () => {
+  it("leaves its question that no card holds to the Brief: its head says it waits on you, nothing sits over the message box", async () => {
     renderPage();
-    const band = await openNeedsYou();
-    expect(band.textContent).toContain("Ship it?");
-    // The header says who it waits on.
-    expect(screen.getByRole("button", { name: /Waits on you/u })).toBeTruthy();
-    await userEvent.click(within(band).getByRole("button", { name: "Answer Ann: Yes" }));
-    await waitFor(() =>
-      expect(calls.find((c) => c.method === "POST")).toMatchObject({ path: "/api/asks/1/answer" }),
-    );
-    // The row leaves with the next snapshot: the focus is on the message box by then, never lost to the page.
-    await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Message" })),
-    );
-  });
-
-  it("is itself the button that opens its question over the message box, beside no Open of its own", async () => {
-    renderPage();
-    const band = await openNeedsYou();
-    expect(within(band).queryByRole("button", { name: /^Open Ann's ask/u })).toBeNull();
-    await userEvent.click(within(band).getByRole("button", { name: /Ship it\?/u }));
-    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Waits on you/u })).toBeTruthy();
+    await screen.findByRole("combobox", { name: "Message" });
+    expect(screen.queryByText("Ship it?")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
   });
 
   it("explains its state on a tap: the word, its profile, what its task waits on, and that the chat is not live", async () => {

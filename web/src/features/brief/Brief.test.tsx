@@ -298,6 +298,31 @@ describe("the main session's Brief", () => {
     },
   );
 
+  it("lists what else waits on the owner beside the main session's questions: another session's ask and every session's approvals, the main session's too", async () => {
+    const approval = (id: number, requester: string) => ({
+      argv: ["merge", "admin", "ask", "--repo", "o/r", "--pr", "7"],
+      decided: null,
+      id,
+      requested: "2027-01-15T08:00:00Z",
+      requester,
+      requester_kind: "session",
+      state: "pending",
+      verb: "merge admin ask",
+      why: "an admin merge is the user's yes",
+      workspace: PROJECT,
+    });
+    calls = serve({
+      "GET /api/approvals": () => ({ approvals: [approval(7, "Ann"), approval(8, "Lead")] }),
+      "GET /api/node-approvals": () => ({ approvals: [] }),
+      "GET /api/snapshot": () => snapshot,
+    });
+    renderBrief();
+    const region = await brief();
+    expect(await within(region).findByRole("region", { name: /^Approval #7/u })).toBeTruthy();
+    expect(within(region).getByRole("region", { name: /^Approval #8/u })).toBeTruthy();
+    expect(within(region).getByText("Ship it?")).toBeTruthy();
+  });
+
   it("draws no band while the main session asks nothing", async () => {
     snapshot = fixture;
     renderBrief();
@@ -977,14 +1002,14 @@ function renderToggle() {
 }
 
 describe("the page head's dock button", () => {
-  it("counts the main session's questions in the warn tone and names them in full", async () => {
+  it("counts everything that waits in the Brief in the warn tone and names it in full: every session's questions", async () => {
     renderToggle();
-    const button = await screen.findByRole("button", { name: "Show panel: 1 ask waiting on you" });
+    const button = await screen.findByRole("button", { name: "Show panel: 2 asks waiting on you" });
     expect(button.className).toMatch(/\btext-warn\b/u);
   });
 
-  it("is a plain button while the main session asks nothing", async () => {
-    snapshot = fixture;
+  it("is a plain button while nothing waits on the owner", async () => {
+    snapshot = { ...fixture, asks: [] };
     renderToggle();
     const button = await screen.findByRole("button", { name: "Show panel" });
     expect(button.className).not.toMatch(/\btext-warn\b/u);
@@ -997,15 +1022,14 @@ describe("the page head's dock button", () => {
     expect(JSON.parse(window.localStorage.getItem(storageKey(PROJECT)) ?? "{}").folded).toBe(false);
   });
 
-  it("drops the question's count once the question is answered", async () => {
+  it("drops the count once a question is answered", async () => {
     renderToggle();
-    await screen.findByRole("button", { name: "Show panel: 1 ask waiting on you" });
+    await screen.findByRole("button", { name: "Show panel: 2 asks waiting on you" });
     // overlordd closes the ask as the answer lands: the snapshot read after it has none of the main session's.
     snapshot = fixture;
     await userEvent.click(await screen.findByRole("button", { name: /^Now: /u }));
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: /waiting on you/u })).toBeNull(),
-    );
-    expect(screen.getByRole("button", { name: "Show panel" })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: "Show panel: 1 ask waiting on you" }),
+    ).toBeTruthy();
   });
 });

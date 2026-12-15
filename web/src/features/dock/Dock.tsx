@@ -1,4 +1,4 @@
-import { useBriefAsks } from "@overlord/core/brief/useBriefPanel";
+import { useBriefWaiting } from "@overlord/core/brief/useBriefPanel";
 import {
   browserIdOf,
   drawnWidth,
@@ -229,10 +229,10 @@ function DockSheet() {
   );
 }
 
-/** The main session's open questions said to a screen reader as they change, folded or not: the badge's words. */
-function AsksAnnouncer() {
+/** What waits on the owner in the Brief, said to a screen reader as it changes, folded or not: the badge's words. */
+function WaitingAnnouncer() {
   const { main, project } = useDock();
-  const asks = useBriefAsks(main, project);
+  const asks = useBriefWaiting(main, project);
   return (
     <p aria-live="polite" className="sr-only" role="status">
       {asks.count > 0 ? `${asks.count} ${asks.label} waiting on you` : ""}
@@ -257,7 +257,7 @@ export function DockFrame({ children }: { readonly children: ReactNode }) {
       ref={dock.enabled ? dock.setFrame : undefined}
     >
       <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", full && "hidden")}>{children}</div>
-      {dock.enabled ? <AsksAnnouncer /> : null}
+      {dock.enabled ? <WaitingAnnouncer /> : null}
       {!dock.enabled ? null : column ? (
         <AnimatePresence initial={false}>
           {dock.visible ? (

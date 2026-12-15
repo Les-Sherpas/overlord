@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 /**
- * A machine change a session on a node asks for, as its chat shows it (docs/design/distributed-overlord, README 9.1):
+ * A machine change a session on a node asks for, as the Brief shows it (docs/design/distributed-overlord, README 9.1):
  * the exact command, why, and the command's digest an approval binds; Approve and Deny while it waits; then what came
  * of it. A script digest is the session's own claim, which nothing checks: the card says so. overlordd decides and the
  * node checks the command's digest (`crates/overlord/src/node/approval.rs`); this file only words it.
@@ -102,15 +102,17 @@ export function cardView(approval: NodeApproval): ApprovalCardView {
 }
 
 /**
- * Session `session`'s requests over its composer, oldest first: the ones waiting for the owner or whose approval is
- * being sent. A decided one leaves the chat: what came of it goes to the notifications (`approvalOutcomes`).
+ * The requests of the sessions named, oldest first, as the Brief lists them: the ones waiting for the owner or whose
+ * approval is being sent. A decided one leaves the Brief: what came of it goes to the notifications (`approvalOutcomes`).
  */
 export function approvalCards(
   approvals: readonly NodeApproval[],
-  session: string,
+  sessions: readonly string[],
 ): ApprovalCardView[] {
   return approvals
-    .filter((a) => a.session === session && (a.state === "pending" || a.state === "approving"))
+    .filter(
+      (a) => sessions.includes(a.session) && (a.state === "pending" || a.state === "approving"),
+    )
     .map(cardView);
 }
 
@@ -118,16 +120,16 @@ export function approvalCards(
 export type ApprovalFailure = { readonly key: string; readonly message: string };
 
 /**
- * Session `session`'s approval cards and the owner's two answers. An approval names the digest the card shows, so
+ * The approval cards of the sessions named and the owner's two answers. An approval names the digest the card shows, so
  * the node runs only the command the owner read. `deciding` is the card whose answer is under way; `failure` says why
  * the last answer did not land (the card stays as it was, to answer again).
  */
-export function useNodeApprovalCards(session: string) {
+export function useNodeApprovalCards(sessions: readonly string[]) {
   const { data } = useQuery(nodeApprovalsQuery);
   const decide = useDecideNodeApproval();
   const [deciding, setDeciding] = useState<string | null>(null);
   const [failure, setFailure] = useState<ApprovalFailure | null>(null);
-  const cards = approvalCards(data?.approvals ?? [], session);
+  const cards = approvalCards(data?.approvals ?? [], sessions);
   const answer = async (card: ApprovalCardView, approve: boolean): Promise<void> => {
     setDeciding(card.key);
     setFailure(null);
