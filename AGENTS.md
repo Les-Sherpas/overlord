@@ -8,9 +8,7 @@ natively), attaching nothing; `release / publish` attaches their files only once
 from it, pushes them to private ECR and signs them with KMS `alias/overlord-release-signing`
 (`scripts/ci/linux-server-image.sh`)). The apt Release is signed by the credential broker's oracle, which holds the apt
 key and signs only a tag pointing at the commit the job's OIDC token names, on main; its signatures are checked against
-the pinned `scripts/ci/sherpas-apt.asc`. No apt, AWS or tailnet key is a GitHub secret. `.woodpecker/` holds only the
-former image pipeline, which goes once a release has gone through `release / servers`; apt is published by
-`release / servers` alone. A pull request whose every changed file matches one gate's paths skips that gate (the `changes` job
+the pinned `scripts/ci/sherpas-apt.asc`. No apt, AWS or tailnet key is a GitHub secret. A pull request whose every changed file matches one gate's paths skips that gate (the `changes` job
 computes them from the diff). `release / macos` is the only macOS job (it builds and signs what Macs install): no
 pull request or push to main runs on macOS. A new push cancels the `pr` or `main` run on the previous head
 (`concurrency`); a cancelled main run is no verdict for overlordd's main-CI watch.
