@@ -16,10 +16,13 @@ use std::time::{Duration, Instant};
 use overlord_core::Env;
 use overlord_core::clock::FakeClock;
 use overlord_db::testdb;
-use overlord_node_proto::{EXEC_OUTPUT_MAX_BYTES, ExecBody, ExecResultBody, NodeId};
+use overlord_node_proto::{
+    EXEC_OUTPUT_MAX_BYTES, ExecBody, ExecMode, ExecModeBody, ExecModeResultBody, ExecResultBody,
+    NodeId,
+};
 use serde_json::Value;
 
-use super::{EXEC_AUDIT, Execs, NodeExecs, exec_problem, read_only, run};
+use super::{Answers, EXEC_AUDIT, NodeExecs, exec_problem, read_only, run};
 use crate::node::link::Links;
 use crate::node::local_approval::{Confirmed, FakeConfirm, LocalConfirm, NoConfirm, NodeLocal};
 use crate::rpc::remote::fake_node::{FakeCaps, link_fake_node, link_fake_node_on};
@@ -80,6 +83,21 @@ impl Node {
             format!("{{\"nodes.exec\": \"{value}\"}}\n"),
         )
         .unwrap();
+    }
+
+    /// This node's `nodes.exec` as its `overlordd.json` holds it.
+    fn mode(&self) -> ExecMode {
+        crate::config::daemon::node_exec_mode(&self.execs.env).unwrap()
+    }
+
+    /// The central asks this node for `mode`.
+    async fn ask_mode(&self, mode: ExecMode) -> ExecModeResultBody {
+        self.execs
+            .set_mode(&ExecModeBody {
+                request: "m1".to_owned(),
+                mode,
+            })
+            .await
     }
 
     fn audit_path(&self) -> std::path::PathBuf {
@@ -333,7 +351,7 @@ async fn nodes_exec_off_refuses_every_command_the_allowlist_included() {
             .not_run
             .as_deref()
             .unwrap()
-            .contains("neither approve nor off"),
+            .contains("is not one of approve, unattended, off"),
         "an unknown value refuses: {result:?}"
     );
     node.set_exec("approve");
@@ -341,6 +359,142 @@ async fn nodes_exec_off_refuses_every_command_the_allowlist_included() {
         node.execs.answer(&argv(&["uname"])).await.exit_code,
         Some(0)
     );
+}
+
+#[tokio::test]
+async fn unattended_runs_any_command_with_no_confirm_and_approve_still_asks() {
+    let confirm = FakeConfirm::answering(Confirmed::Denied);
+    let node = Node::with(Arc::<FakeConfirm>::clone(&confirm));
+    assert_eq!(node.mode(), ExecMode::Approve, "approve is the default");
+    let asked = node.execs.answer(&node.touching()).await;
+    assert!(
+        asked.not_run.as_deref().unwrap().contains("denied"),
+        "{asked:?}"
+    );
+    assert!(!node.marker().exists());
+    assert_eq!(confirm.shown().len(), 1, "the default asks the node's user");
+
+    node.set_exec("unattended");
+    let result = node.execs.answer(&node.touching()).await;
+    assert_eq!(result.exit_code, Some(0), "{result:?}");
+    assert!(node.marker().exists());
+    let piped = ExecBody {
+        stdin: Some("read from stdin\n".to_owned()),
+        ..sh("cat")
+    };
+    assert_eq!(node.execs.answer(&piped).await.stdout, "read from stdin\n");
+    assert_eq!(confirm.shown().len(), 1, "no dialog once unattended");
+    assert_eq!(
+        node.decisions()[1..],
+        [
+            pair("started", "unattended"),
+            pair("ended", "unattended"),
+            pair("started", "unattended"),
+            pair("ended", "unattended"),
+        ]
+    );
+
+    node.set_exec("approve");
+    let asked = node.execs.answer(&node.touching()).await;
+    assert!(
+        asked.not_run.is_some(),
+        "back to approve, it asks: {asked:?}"
+    );
+    assert_eq!(confirm.shown().len(), 2);
+}
+
+/// The central's `exec_mode` loosens the node's mode only once its user approved it there; it tightens it at once.
+#[tokio::test]
+async fn a_mode_that_lets_more_run_is_set_only_once_the_user_approves_it_on_the_node() {
+    let confirm = FakeConfirm::answering(Confirmed::Approved);
+    let node = Node::with(Arc::<FakeConfirm>::clone(&confirm));
+    let answer = node.ask_mode(ExecMode::Unattended).await;
+    assert_eq!(
+        answer,
+        ExecModeResultBody {
+            request: "m1".to_owned(),
+            mode: ExecMode::Unattended,
+            not_set: None,
+        }
+    );
+    assert_eq!(node.mode(), ExecMode::Unattended);
+    let shown = confirm.shown();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(
+        shown[0].title,
+        "Overlord: let the central run commands here without asking?"
+    );
+    for says in [
+        "https://central.test",
+        "from approve to unattended",
+        "Password manager grants (1Password, Bitwarden) still ask you here",
+    ] {
+        assert!(shown[0].text.contains(says), "{says}: {}", shown[0].text);
+    }
+
+    for (mode, why) in [
+        (ExecMode::Approve, "back to approve"),
+        (ExecMode::Off, "off"),
+    ] {
+        let answer = node.ask_mode(mode).await;
+        assert_eq!((answer.mode, answer.not_set), (mode, None), "{why}");
+        assert_eq!(node.mode(), mode, "{why}");
+    }
+    assert_eq!(confirm.shown().len(), 1, "tightening asks nothing");
+    let modes: Vec<(String, String)> = node
+        .audit()
+        .iter()
+        .map(|line| {
+            assert_eq!(line["event"], "mode");
+            (
+                line["decision"].as_str().unwrap().to_owned(),
+                line["to"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            pair("approved", "unattended"),
+            pair("tightened", "approve"),
+            pair("tightened", "off"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_loosening_the_node_does_not_confirm_keeps_its_mode_and_says_why() {
+    let answers: [(Arc<dyn LocalConfirm>, &str); 5] = [
+        (FakeConfirm::answering(Confirmed::Denied), "denied"),
+        (FakeConfirm::answering(Confirmed::Cancelled), "cancelled"),
+        (
+            FakeConfirm::answering(Confirmed::TimedOut),
+            "nobody answered",
+        ),
+        (
+            FakeConfirm::answering(Confirmed::Unavailable),
+            "no local approver",
+        ),
+        (Arc::new(NoConfirm), "no local approver"),
+    ];
+    for (confirm, says) in answers {
+        let node = Node::with(confirm);
+        let answer = node.ask_mode(ExecMode::Unattended).await;
+        assert_eq!(answer.mode, ExecMode::Approve, "{says}");
+        let why = answer.not_set.unwrap();
+        assert!(
+            why.contains(says) && why.contains("nodes.exec stays approve"),
+            "{says}: {why}"
+        );
+        assert_eq!(node.mode(), ExecMode::Approve, "{says}: written");
+        node.set_exec("off");
+        let answer = node.ask_mode(ExecMode::Approve).await;
+        assert_eq!(
+            answer.mode,
+            ExecMode::Off,
+            "{says}: off is lifted only on the node"
+        );
+    }
 }
 
 #[tokio::test]
@@ -528,7 +682,7 @@ async fn a_node_runs_at_most_its_limit_of_commands_at_once() {
 
 #[test]
 fn an_answer_is_taken_only_from_the_node_its_exec_went_to() {
-    let execs = Execs::default();
+    let execs = Answers::<ExecResultBody>::default();
     let laptop = NodeId("nd_laptop".to_owned());
     let other = NodeId("nd_other".to_owned());
     let mut answer = execs.wait(&laptop, "r1");

@@ -118,6 +118,8 @@ Message types (all typed; failures are typed `error` frames with a code from a c
 | central to node | `ask_approval` | a node's session asks for a machine change through its overlord MCP tool (`node_ask_approval`): session, exact command, script digest, why; the node makes it a request of its own and answers with its `approval` |
 | central to node | `exec` | one command the main session runs on the node directly, with no session (`node exec` / `node_exec`): request id, argv, cwd, timeout (≤ 600 s), stdin; run as the node daemon's user, never root, in its own process group, no terminal. Sent only to a node whose `hello` names `caps.exec` |
 | node to central | `exec_result` | how an `exec` ended, by request id: exit code or signal, timed out, the first 256 KiB of stdout and of stderr with a truncation flag each, duration, or why it did not run |
+| central to node | `exec_mode` | set the node's own `nodes.exec` (`approve`, `unattended`, `off`), asked from the central's settings row `nodes.exec.<node>`: request id, mode. The node takes a mode that lets more run unattended only once its user approved it on the node (the same confirm as an `exec`); a stricter one at once. Sent only to a node whose `hello` names `caps.exec_mode`; the node's `load` names its mode (`exec_mode`) |
+| node to central | `exec_mode_result` | the node's `nodes.exec` after an `exec_mode`, by request id, and why it kept its mode when it did (denied, no confirm, unwritable file) |
 | central to node | `vault` | a vault grant's call: `grant` of named items for one session (the user approves with Touch ID on the node, which signs in itself), `search` (refs of the grant's items only), `resolve` (refs of its items to values, at most 256 over its life), `revoke`; each names the calling session, and the node answers only the grant's own (docs/specs/2026-12-06-privileged-access.md) |
 | node to central | `vault_result` | the answer to a `vault` by request id, or a grant closing by itself; `resolved` is the only frame that carries a credential value. The master password and the vault session never leave the node |
 | node to central | `approval` | a machine change a node's session wants to make: request id, session, exact command, script digest, why |
@@ -169,7 +171,11 @@ Rules:
   password gets no answer. What needs a privilege still goes through an approval (section 9.1). Each `node exec` leaves
   a `web_audit` row `node.exec` on the central (node, argv, cwd, timeout, exit code, duration), never the output.
 - The node decides each `exec` itself (`crates/overlord/src/node/node_exec.rs`), before anything spawns:
-  `nodes.exec` in the node's own `overlordd.json` set to `off` refuses every one (`approve`, the default, goes on); a
+  `nodes.exec` in the node's own `overlordd.json` set to `off` refuses every one; `unattended` runs every one with no
+  confirm, and so does an approved machine change (section 9.1); `approve`, the default, goes on. The central changes
+  it only by asking the node (`exec_mode`): the node takes a looser mode only once its user approved it there, a stricter
+  one at once, and records each change in its audit log. Vault grants keep their own Touch ID approval whatever the
+  mode. Under `approve`, a
   read-only allowlist runs unattended (argv form only, a bare program among `uname`, `sw_vers`, `hostname`, `whoami`,
   `id`, `uptime`, `date`, `df`, `pwd`, with only their listed flags, no stdin, taken from the system's bin directories);
   anything else runs only once the user approves it on the node, in `overlord-vault-helper confirm` (the full argv,
@@ -333,7 +339,7 @@ Invariants:
 | Stolen node key | Revoke by deleting its public key; sessions park; its Mimic hub instance key is revoked with it. Node keys are per-node, never shared |
 | Central compromised | Out of scope for nodes; limit the blast radius by keeping node secrets local (section 3) |
 | A node runs an unapproved machine change | Approval bound to the exact command hash; the node refuses any other command, and runs the approved one only once its user approved it again on the node |
-| A central taken over runs commands on a node (`node exec`) | The node runs only its read-only allowlist unattended; anything else needs its user's confirm on the node; `nodes.exec=off` in the node's own file refuses all; the node keeps its own audit log |
+| A central taken over runs commands on a node (`node exec`) | The node runs only its read-only allowlist unattended; anything else needs its user's confirm on the node; `nodes.exec=off` in the node's own file refuses all; the node keeps its own audit log. A node its user set to `unattended` (approved on the node) runs whatever the central sends: that is the user's trade, undone from the central's settings with no dialog or in the node's own file |
 | Someone with a certificate for the central's name, or its DNS, poses as the central | The node links only with a central that signs the handshake with the key it pinned at `node join`; every message after it is sealed to the two ends |
 | Replay of a frame | `id` and `seq` per node; duplicates dropped; a sealed message replayed or reordered on the wire closes the connection |
 | Two machines write one worktree | Single-writer lease with epoch; stale epoch refused |

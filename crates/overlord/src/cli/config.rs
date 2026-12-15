@@ -65,7 +65,10 @@ pub(super) fn stdin_value(ctx: &Ctx) -> Result<String, Error> {
 /// `config get`: every setting, as the settings page draws them; secrets read null.
 fn get(mut ctx: Ctx) -> Result<Output, Error> {
     let (db, key) = db_and_key(&mut ctx)?;
-    let rows = settings(&lock(&db), &ctx.env, &key)?;
+    let mut rows = settings(&lock(&db), &ctx.env, &key)?;
+    if let Some(links) = ctx.rpc.as_ref().and_then(|rpc| rpc.links()) {
+        rows.extend(crate::node::exec_setting::rows(&links, &lock(&db), &key)?);
+    }
     json(&rows)
 }
 
@@ -114,6 +117,32 @@ fn set_secret(
     secret_row(db, ctx, key, id)
 }
 
+/// A write (`value` none: an unset) of a node's `nodes.exec.<node>` row, asked of the node through overlordd's uplinks:
+/// its row, or none when `id` is no enrolled node's row. Refused where the verb has no uplinks (the CLI runs it through
+/// overlordd).
+fn node_exec_write(
+    ctx: &Ctx,
+    db: &Mutex<Db>,
+    key: &str,
+    id: &str,
+    value: Option<&str>,
+) -> Result<Option<crate::config::Setting>, Error> {
+    use crate::node::exec_setting::{ROW_PREFIX, set, unset};
+    if !id.starts_with(ROW_PREFIX) {
+        return Ok(None);
+    }
+    let Some(links) = ctx.rpc.as_ref().and_then(|rpc| rpc.links()) else {
+        return Err(Error::Unavailable(format!(
+            "{id} is a node's own setting, written through overlordd's node uplinks: run `overlord config` against overlordd"
+        )));
+    };
+    let db = lock(db);
+    match value {
+        Some(value) => set(&links, &db, key, id, value),
+        None => unset(&links, &db, key, id),
+    }
+}
+
 /// `config set`: exactly one of `--value` and `--stdin`, the value read, the main session's gate, then the write; the row.
 fn set(mut ctx: Ctx) -> Result<Output, Error> {
     let (db, key) = db_and_key(&mut ctx)?;
@@ -127,7 +156,10 @@ fn set(mut ctx: Ctx) -> Result<Output, Error> {
             caller: caller.as_deref(),
             ..Writer::default()
         };
-        let row = set_setting(&lock(&db), &ctx.env, &key, &id, &value, ctx.now, &writer)?;
+        let row = match node_exec_write(&ctx, &db, &key, &id, Some(&value))? {
+            Some(row) => row,
+            None => set_setting(&lock(&db), &ctx.env, &key, &id, &value, ctx.now, &writer)?,
+        };
         Ok((row, value))
     });
     record_setting_write(
@@ -227,7 +259,10 @@ fn unset(mut ctx: Ctx) -> Result<Output, Error> {
             caller: caller.as_deref(),
             ..Writer::default()
         };
-        unset_setting(&lock(&db), &ctx.env, &key, &id, ctx.now, &writer)
+        match node_exec_write(&ctx, &db, &key, &id, None)? {
+            Some(row) => Ok(row),
+            None => unset_setting(&lock(&db), &ctx.env, &key, &id, ctx.now, &writer),
+        }
     });
     record_setting_write(
         &db,

@@ -37,8 +37,9 @@ use overlord_node_proto::enroll::{
 };
 use overlord_node_proto::vault::{Provider, VaultAnswer, VaultBody, VaultCall};
 use overlord_node_proto::{
-    AckBody, Body, ErrorBody, ErrorCode, ExecBody, ExecResultBody, Frame, FrameId, HelloBody,
-    LoadBody, MAJOR, NodeId, NodeUpgrade, NodeUpgradeState, SessionBody, UpgradeBody, decode,
+    AckBody, Body, ErrorBody, ErrorCode, ExecBody, ExecMode, ExecModeBody, ExecModeResultBody,
+    ExecResultBody, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId, NodeUpgrade,
+    NodeUpgradeState, SessionBody, UpgradeBody, decode,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
@@ -48,7 +49,7 @@ use super::approval::Approvals;
 use super::channel::{CentralKey, Ephemeral, Side, sealed};
 use super::mesh_relay::CentralMeshRelay;
 use super::mirror::{TranscriptMirrors, Why};
-use super::node_exec::{EXEC_ANSWER_GRACE, Execs, exec_problem};
+use super::node_exec::{Answers, EXEC_ANSWER_GRACE, exec_problem};
 use super::offline::ParkReason;
 use super::placed::{EventTaken, PlacedSessions};
 use super::wire::Wire;
@@ -174,6 +175,14 @@ pub struct UpgradeFailure {
     pub upgrade: NodeUpgrade,
 }
 
+/// A change of a node's `nodes.exec` the settings asked for ([`Links::ask_exec_mode`]), and how it went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecModeAsk {
+    pub mode: ExecMode,
+    /// None while the node has not answered; else its answer, or why none came.
+    pub outcome: Option<Result<ExecModeResultBody, String>>,
+}
+
 /// A node as [`Links::live`] reports it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveNode {
@@ -200,6 +209,11 @@ impl LiveNode {
     pub fn upgrade(&self) -> Option<&NodeUpgrade> {
         self.load.as_ref().and_then(|l| l.upgrade.as_ref())
     }
+
+    /// Its own `nodes.exec`, as its last `load` or `exec_mode_result` said; none from a node older than the exec mode.
+    pub fn exec_mode(&self) -> Option<ExecMode> {
+        self.load.as_ref().and_then(|l| l.exec_mode)
+    }
 }
 
 /// The nodes' uplinks, shared by the API that accepts them and what sends them work.
@@ -214,7 +228,11 @@ pub struct Links {
     /// The machine changes the nodes' sessions asked for, as cards for the user.
     pub approvals: Approvals,
     /// The direct commands sent to the nodes, each waiting for its `exec_result` ([`Links::exec`]).
-    execs: Execs,
+    execs: Answers<ExecResultBody>,
+    /// The changes of a node's `nodes.exec`, each waiting for its `exec_mode_result` ([`Links::set_exec_mode`]).
+    exec_modes: Answers<ExecModeResultBody>,
+    /// The last change of each node's `nodes.exec` asked from the settings, by node name ([`Links::ask_exec_mode`]).
+    exec_mode_asks: Mutex<BTreeMap<String, ExecModeAsk>>,
     /// The vault grants the nodes hold, the calls waiting for their `vault_result` ([`Links::vault_call`]), and the
     /// cleaner every value handed out joins.
     pub vault: CentralVault,
@@ -328,7 +346,9 @@ impl Links {
             placed,
             mirrors: TranscriptMirrors::new(transcripts),
             approvals: Approvals::default(),
-            execs: Execs::default(),
+            execs: Answers::default(),
+            exec_modes: Answers::default(),
+            exec_mode_asks: Mutex::new(BTreeMap::new()),
             vault: CentralVault::new(),
             moves: Mutex::new(BTreeSet::new()),
             transfers: Mutex::new(BTreeMap::new()),
@@ -560,6 +580,7 @@ impl Links {
             .park_node(node, ParkReason::Revoked, self.clock.now());
         self.approvals.forget_node(node);
         self.execs.forget_node(node);
+        self.exec_modes.forget_node(node);
         self.vault.forget_node(node);
         if link.is_some() || !parked.is_empty() {
             tracing::info!("node {} unlinked: revoked", node.0);
@@ -671,6 +692,104 @@ impl Links {
                 )))
             }
         }
+    }
+
+    /// Ask the node named `node` to set its own `nodes.exec` to `mode`, and wait for its `exec_mode_result`: the mode it
+    /// holds then, and why it did not take `mode` when it did not (its user denied it there). Refused before anything
+    /// is sent for a node that is not online or whose `hello` lacks `caps.exec_mode`; unanswered past
+    /// [`EXEC_ANSWER_GRACE`] (the node's confirm and the way back).
+    pub async fn set_exec_mode(
+        &self,
+        node: &str,
+        mode: ExecMode,
+    ) -> Result<ExecModeResultBody, Error> {
+        let live = self.exec_mode_node(node)?;
+        let request = self.new_frame_id().0;
+        let answer = self.exec_modes.wait(&live.id, &request);
+        let change = ExecModeBody {
+            request: request.clone(),
+            mode,
+        };
+        if let Err(e) = self.call(&live.id, Body::ExecMode(change)).await {
+            self.exec_modes.forget(&request);
+            return Err(e);
+        }
+        let within = EXEC_ANSWER_GRACE;
+        tokio::select! {
+            answered = answer => answered.map_err(|_| Error::Unanswered(format!(
+                "node_unavailable: node {node} was revoked before it answered exec_mode {request}"
+            ))),
+            () = self.clock.sleep(within) => {
+                self.exec_modes.forget(&request);
+                Err(Error::Unanswered(format!(
+                    "node {node} took exec_mode {request} and did not answer within {} s: its nodes.exec may have \
+                     changed; `overlord node list` shows it once the node reports",
+                    within.as_secs()
+                )))
+            }
+        }
+    }
+
+    /// Ask the node named `node` for `mode` ([`Links::set_exec_mode`]) without waiting past `wait` for its answer: a
+    /// change that needs the node's user to approve it there answers once they do, and [`Links::exec_mode_ask`] says
+    /// how it went meanwhile. Refused at once for a node that is not online or takes no `exec_mode`, and outside a
+    /// tokio runtime (overlordd's verbs and API run in one).
+    pub fn ask_exec_mode(
+        self: &Arc<Self>,
+        node: &str,
+        mode: ExecMode,
+        wait: Duration,
+    ) -> Result<(), Error> {
+        self.exec_mode_node(node)?;
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| {
+            Error::internal(
+                "a node's exec mode is asked from overlordd's runtime, and this thread has none",
+            )
+        })?;
+        crate::locks::lock(&self.exec_mode_asks).insert(
+            node.to_owned(),
+            ExecModeAsk {
+                mode,
+                outcome: None,
+            },
+        );
+        let (done, answered) = std::sync::mpsc::channel();
+        let (links, name) = (Arc::clone(self), node.to_owned());
+        runtime.spawn(async move {
+            let outcome = links
+                .set_exec_mode(&name, mode)
+                .await
+                .map_err(|e| e.message().to_owned());
+            let mut asks = crate::locks::lock(&links.exec_mode_asks);
+            if let Some(ask) = asks.get_mut(&name).filter(|ask| ask.mode == mode) {
+                ask.outcome = Some(outcome);
+            }
+            drop(asks);
+            let _ = done.send(());
+        });
+        let _ = answered.recv_timeout(wait);
+        Ok(())
+    }
+
+    /// The node named `node`, online and taking `exec_mode`: refused otherwise, naming why.
+    fn exec_mode_node(&self, node: &str) -> Result<LiveNode, Error> {
+        let live = self.node_named(node).filter(|n| n.online).ok_or_else(|| {
+            Error::Unavailable(format!(
+                "node_unavailable: node {node} is not online: its nodes.exec changes only while it is"
+            ))
+        })?;
+        if live.hello.as_ref().map_or(0, |hello| hello.caps.exec_mode) == 0 {
+            return Err(Error::refused(format!(
+                "node {node} runs an overlordd that takes no exec mode change (its hello names no caps.exec_mode): \
+                 update overlord on that node, or set nodes.exec in its own overlordd.json"
+            )));
+        }
+        Ok(live)
+    }
+
+    /// The last change of `node`'s `nodes.exec` the settings asked for, and how it went.
+    pub fn exec_mode_ask(&self, node: &str) -> Option<ExecModeAsk> {
+        crate::locks::lock(&self.exec_mode_asks).get(node).cloned()
     }
 
     /// Every vault grant the nodes hold open now, by grant id.
@@ -1325,6 +1444,18 @@ impl Links {
                     );
                 }
             }
+            Body::ExecModeResult(result) => {
+                if let Some((load, _)) = link.load.as_mut() {
+                    load.exec_mode = Some(result.mode);
+                }
+                let request = result.request.clone();
+                if let Err(why) = self.exec_modes.answered(node, result) {
+                    tracing::warn!(
+                        "node {}: its exec_mode_result {request} is dropped: {why}",
+                        link.name
+                    );
+                }
+            }
             Body::Session(session) => {
                 let name = session.session.clone();
                 let sent = crate::locks::lock(&self.transfers)
@@ -1376,6 +1507,7 @@ impl Links {
             | Body::Op(_)
             | Body::AskApproval(_)
             | Body::Exec(_)
+            | Body::ExecMode(_)
             | Body::Upgrade(_)
             | Body::Vault(_)
             | Body::Approve(_)

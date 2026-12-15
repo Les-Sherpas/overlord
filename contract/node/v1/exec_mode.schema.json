@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ExecModeBody",
+  "description": "`exec_mode`: the central asks the node to set its own `nodes.exec` to `mode`, and the node answers\n`exec_mode_result` naming `request`.",
+  "type": "object",
+  "properties": {
+    "request": {
+      "description": "The central's id for this change, unique per change: the `exec_mode_result` names it.",
+      "type": "string"
+    },
+    "mode": {
+      "$ref": "#/$defs/ExecMode"
+    }
+  },
+  "required": [
+    "request",
+    "mode"
+  ],
+  "$defs": {
+    "ExecMode": {
+      "description": "What a node does with the central's commands, as its own `overlordd.json` sets it (`nodes.exec`): the node decides,\nnever the central. Ordered from the strictest: a change up this order lets more run without asking the node's user.",
+      "oneOf": [
+        {
+          "description": "Every `exec` is refused, the read-only allowlist included.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "The default: the read-only allowlist runs unattended; any other `exec`, and an approved machine change, runs\nonly once the node's user approved it on the node.",
+          "type": "string",
+          "const": "approve"
+        },
+        {
+          "description": "Every `exec`, and every machine change the user approved in the central's panel, runs with no confirm on the\nnode. Vault grants still ask the node's user each time.",
+          "type": "string",
+          "const": "unattended"
+        }
+      ]
+    }
+  }
+}

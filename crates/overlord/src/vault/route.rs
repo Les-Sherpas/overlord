@@ -121,6 +121,7 @@ mod tests {
                 capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
                 grants: Vec::new(),
                 peers: Vec::new(),
+                exec_mode: None,
             }),
             load_ts: Some(1.0),
         }

@@ -114,6 +114,11 @@ fn node() -> Node {
 
 /// [`node`], its own confirm `confirm`.
 fn node_confirming(confirm: Arc<FakeConfirm>) -> Node {
+    node_on(confirm, &Env::empty())
+}
+
+/// [`node_confirming`], its daemon's environment `env`.
+fn node_on(confirm: Arc<FakeConfirm>, env: &Env) -> Node {
     let rpc = Arc::new(Mutex::new(FakeRpc::new()));
     rpc.lock().unwrap().child("S").cwd = Some(CWD.to_owned());
     let sent = Arc::new(Sent::default());
@@ -129,7 +134,7 @@ fn node_confirming(confirm: Arc<FakeConfirm>) -> Node {
         Arc::new(FakeClock::new(1_000.0)),
         None,
         Arc::new(LocalApprover::new(Arc::<FakeConfirm>::clone(&confirm))),
-        &Env::empty(),
+        env,
     );
     Node {
         approvals,
@@ -349,6 +354,42 @@ async fn an_approved_command_the_node_does_not_confirm_never_runs_and_both_ends_
             "a run the node refused is spent"
         );
     }
+}
+
+/// A node whose own `nodes.exec` is `unattended` runs a machine change the user approved in the central's panel with no
+/// second confirm on the node; back on `approve`, it asks again.
+#[tokio::test]
+async fn an_unattended_node_runs_an_approved_command_with_no_confirm_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("overlordd.json");
+    let env = Env::empty().with("OVERLORD_DAEMON_CONFIG", file.display().to_string());
+    std::fs::write(&file, "{\"nodes.exec\": \"unattended\"}\n").unwrap();
+    let node = node_on(FakeConfirm::answering(Confirmed::Denied), &env);
+    let request = node.request(INSTALL).await;
+    node.approve("c1", &request, INSTALL);
+    let run = node
+        .approvals
+        .take_run(&FrameId("c2".to_owned()), &request, INSTALL)
+        .unwrap();
+    node.approvals.execute(run).await;
+    assert_eq!(node.confirm.shown(), Vec::new(), "no dialog on the node");
+    assert_eq!(node.exec.calls().len(), 1, "it ran");
+    assert!(node.sent.errors().is_empty(), "{:?}", node.sent.errors());
+
+    std::fs::write(&file, "{\"nodes.exec\": \"approve\"}\n").unwrap();
+    let request = node.request(INSTALL).await;
+    node.approve("c3", &request, INSTALL);
+    let run = node
+        .approvals
+        .take_run(&FrameId("c4".to_owned()), &request, INSTALL)
+        .unwrap();
+    node.approvals.execute(run).await;
+    assert_eq!(
+        node.confirm.shown().len(),
+        1,
+        "approve asks the node's user"
+    );
+    assert_eq!(node.exec.calls().len(), 1, "the denied one did not run");
 }
 
 #[tokio::test]
@@ -914,6 +955,7 @@ impl Probe for LaptopProbe {
                 session_move: 2,
                 transcript_tail: 0,
                 mesh_bridge: 0,
+                exec_mode: 0,
             },
             host: HostFacts {
                 os: "macos".to_owned(),
@@ -937,6 +979,7 @@ impl Probe for LaptopProbe {
             capabilities: Vec::new(),
             grants: Vec::new(),
             peers: Vec::new(),
+            exec_mode: None,
         }
     }
 }

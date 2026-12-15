@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use overlord_core::Env;
 use overlord_node_proto::vault::GrantInfo;
-use overlord_node_proto::{HelloBody, HostFacts, LoadBody, MAJOR, MeshPeer, NodeCaps, NodeUpgrade};
+use overlord_node_proto::{
+    ExecMode, HelloBody, HostFacts, LoadBody, MAJOR, MeshPeer, NodeCaps, NodeUpgrade,
+};
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 
 use super::uplink::Probe;
@@ -111,6 +113,7 @@ impl Probe for HostProbe {
                 transcript_tail: 1,
                 self_upgrade: 1,
                 mesh_bridge: 1,
+                exec_mode: 1,
             },
             host: HostFacts {
                 os: std::env::consts::OS.to_owned(),
@@ -140,6 +143,9 @@ impl Probe for HostProbe {
             grants,
             upgrade: (self.upgrade)(),
             peers: (self.peers)(),
+            exec_mode: Some(
+                crate::config::daemon::node_exec_mode(&self.env).unwrap_or(ExecMode::Off),
+            ),
         }
     }
 }

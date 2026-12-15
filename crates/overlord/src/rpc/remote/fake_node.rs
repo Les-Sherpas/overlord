@@ -15,8 +15,8 @@ use overlord_db::Db;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
 use overlord_node_proto::vault::{VaultAnswer, VaultRefusal, VaultResultBody};
 use overlord_node_proto::{
-    AskApprovalBody, Body, EventBody, ExecBody, HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps,
-    SendMessage, SessionEvent,
+    AskApprovalBody, Body, EventBody, ExecBody, ExecMode, ExecModeResultBody, HelloBody, HostFacts,
+    LoadBody, MAJOR, NodeCaps, SendMessage, SessionEvent,
 };
 
 use crate::node::enroll::{issue, redeem};
@@ -81,6 +81,7 @@ struct NodeProbe {
     tools: Vec<String>,
     caps: FakeCaps,
     vault: Option<Arc<NodeVault>>,
+    exec_mode: Arc<Mutex<ExecMode>>,
 }
 
 /// The fake node's uplink as its vault sends on it: the vault is built and probed before the uplink connects, so the
@@ -115,6 +116,7 @@ impl Probe for NodeProbe {
                 exec: self.caps.exec,
                 transcript_tail: self.caps.transcript_tail,
                 mesh_bridge: 0,
+                exec_mode: self.caps.exec,
             },
             host: HostFacts {
                 os: "macos".to_owned(),
@@ -142,6 +144,7 @@ impl Probe for NodeProbe {
             capabilities,
             grants,
             peers: Vec::new(),
+            exec_mode: Some(*self.exec_mode.lock().unwrap()),
         }
     }
 }
@@ -201,12 +204,14 @@ fn push_tails(tails: &NodeTails, sender: &UplinkSender, seqs: &mut BTreeMap<Stri
 /// ([`node_exec::run`], with this process's `PATH`, in `sessions` when it names no directory), recorded in `execs`. A
 /// `tail` is run as a node's ([`NodeTails`]), what the files grew by sent after each frame and every 5 ms, as a node's
 /// poll does. A `vault` goes to the node's vault when it holds one ([`link_fake_vault_node`]), else it is refused
-/// `unavailable` as a node with no vault refuses it.
+/// `unavailable` as a node with no vault refuses it. An `exec_mode` sets `exec_mode` as a node whose user approves it
+/// does (the node's own decision is [`node_exec::NodeExecs::set_mode`]'s business).
 async fn play(
     mut uplink: Uplink,
     host: FakeHost,
     asks: Arc<Mutex<Vec<AskApprovalBody>>>,
     execs: Arc<Mutex<Vec<ExecBody>>>,
+    exec_mode: Arc<Mutex<ExecMode>>,
     sessions: PathBuf,
     vault: Option<Arc<NodeVault>>,
 ) {
@@ -242,6 +247,16 @@ async fn play(
                     let result = node_exec::run(&exec, &env, &home).await;
                     sender.send(Body::ExecResult(result)).unwrap();
                 });
+            }
+            Body::ExecMode(change) => {
+                *exec_mode.lock().unwrap() = change.mode;
+                sender
+                    .send(Body::ExecModeResult(ExecModeResultBody {
+                        request: change.request,
+                        mode: change.mode,
+                        not_set: None,
+                    }))
+                    .unwrap();
             }
             Body::Session(body) => {
                 transfers.handle_frame(&sessions, &sends, body);
@@ -322,6 +337,8 @@ pub struct FakeNode {
     pub asks: Arc<Mutex<Vec<AskApprovalBody>>>,
     /// Every `exec` the central sent it, in order.
     pub execs: Arc<Mutex<Vec<ExecBody>>>,
+    /// Its `nodes.exec`, as its `load` reports it and an `exec_mode` sets it.
+    pub exec_mode: Arc<Mutex<ExecMode>>,
     /// The node's omp sessions root, where a transcript moved to it lands.
     pub sessions: tempfile::TempDir,
     /// The vault it holds ([`link_fake_vault_node`]): a real [`NodeVault`] on a fake platform and fake CLIs.
@@ -443,6 +460,7 @@ async fn link(
     };
     let identity = NodeIdentity::new("http://central.test", node, &pkcs8).unwrap();
     let clock = FakeClock::new(1_000.0);
+    let exec_mode = Arc::new(Mutex::new(ExecMode::Approve));
     let uplink = Uplink::connect(
         UplinkConfig::new("ws://central.test/node/v1/uplink"),
         Arc::new(identity),
@@ -454,6 +472,7 @@ async fn link(
             tools: tools.iter().map(|t| (*t).to_owned()).collect(),
             caps,
             vault: vault.clone(),
+            exec_mode: Arc::clone(&exec_mode),
         }),
         Arc::new(clock),
     );
@@ -468,6 +487,7 @@ async fn link(
         FakeHost::of(Arc::clone(&rpc)),
         Arc::clone(&asks),
         Arc::clone(&execs),
+        Arc::clone(&exec_mode),
         sessions.path().to_owned(),
         vault.clone(),
     ));
@@ -479,6 +499,7 @@ async fn link(
         sender,
         asks,
         execs,
+        exec_mode,
         sessions,
         vault,
         task,

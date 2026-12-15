@@ -152,6 +152,12 @@ pub enum Body {
     Exec(ExecBody),
     /// Node to central: how an `exec` ended, by its `request`.
     ExecResult(ExecResultBody),
+    /// Central to node: change the node's own `nodes.exec` ([`ExecMode`]) and answer `exec_mode_result`. The node
+    /// applies a change that lets more run without asking only once its user approved it on the node itself. Sent
+    /// only to a node whose `hello` names `caps.exec_mode`.
+    ExecMode(ExecModeBody),
+    /// Node to central: the node's `nodes.exec` after an `exec_mode`, by its `request`.
+    ExecModeResult(ExecModeResultBody),
     /// Central to node: the central's release, which the node installs and restarts into. Sent only to a node whose
     /// `hello` names `caps.self_upgrade`.
     Upgrade(UpgradeBody),
@@ -235,6 +241,8 @@ frame_types! {
     AskApproval => "ask_approval" (AskApprovalBody),
     Exec => "exec" (ExecBody),
     ExecResult => "exec_result" (ExecResultBody),
+    ExecMode => "exec_mode" (ExecModeBody),
+    ExecModeResult => "exec_mode_result" (ExecModeResultBody),
     Approval => "approval" (ApprovalBody),
     Approve => "approve" (ApproveBody),
     Deny => "deny" (DenyBody),
@@ -266,6 +274,8 @@ impl Body {
             Body::AskApproval(_) => FrameType::AskApproval,
             Body::Exec(_) => FrameType::Exec,
             Body::ExecResult(_) => FrameType::ExecResult,
+            Body::ExecMode(_) => FrameType::ExecMode,
+            Body::ExecModeResult(_) => FrameType::ExecModeResult,
             Body::Approval(_) => FrameType::Approval,
             Body::Approve(_) => FrameType::Approve,
             Body::Deny(_) => FrameType::Deny,
@@ -339,6 +349,10 @@ pub struct NodeCaps {
     /// node older than it, which the central sends none and whose sessions it reaches by no message.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub mesh_bridge: u32,
+    /// The exec mode's level: 1 when the node takes `exec_mode` frames and its `load` names its `exec_mode`; 0, or
+    /// absent, from a node older than it, which the central sends none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub exec_mode: u32,
 }
 
 #[allow(
@@ -389,6 +403,10 @@ pub struct LoadBody {
     /// of them, so its sessions message them. Absent from a node older than the mesh bridge.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peers: Vec<MeshPeer>,
+    /// The node's own `nodes.exec` as it reads it now: `off` also when it cannot read it. Absent from a node older
+    /// than the exec mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_mode: Option<ExecMode>,
 }
 
 /// A session on one host's omp mesh, as another host's overlordd publishes it on its own: the name it goes by (its
@@ -635,6 +653,62 @@ pub struct ExecResultBody {
     /// Why the node did not run it, when it did not (a `cwd` that is no directory, a program not found, a node daemon
     /// running as root): for a person; `exit_code` and `signal` are then none.
     pub not_run: Option<String>,
+}
+
+/// What a node does with the central's commands, as its own `overlordd.json` sets it (`nodes.exec`): the node decides,
+/// never the central. Ordered from the strictest: a change up this order lets more run without asking the node's user.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecMode {
+    /// Every `exec` is refused, the read-only allowlist included.
+    Off,
+    /// The default: the read-only allowlist runs unattended; any other `exec`, and an approved machine change, runs
+    /// only once the node's user approved it on the node.
+    Approve,
+    /// Every `exec`, and every machine change the user approved in the central's panel, runs with no confirm on the
+    /// node. Vault grants still ask the node's user each time.
+    Unattended,
+}
+
+impl ExecMode {
+    pub const ALL: [ExecMode; 3] = [ExecMode::Approve, ExecMode::Unattended, ExecMode::Off];
+
+    /// Its value in `overlordd.json` and on the wire.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ExecMode::Off => "off",
+            ExecMode::Approve => "approve",
+            ExecMode::Unattended => "unattended",
+        }
+    }
+
+    /// The mode `text` names; none for any other text.
+    pub fn parse(text: &str) -> Option<ExecMode> {
+        ExecMode::ALL.into_iter().find(|mode| mode.as_str() == text)
+    }
+}
+
+/// `exec_mode`: the central asks the node to set its own `nodes.exec` to `mode`, and the node answers
+/// `exec_mode_result` naming `request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExecModeBody {
+    /// The central's id for this change, unique per change: the `exec_mode_result` names it.
+    pub request: String,
+    pub mode: ExecMode,
+}
+
+/// `exec_mode_result`: the node's `nodes.exec` once it handled an `exec_mode`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExecModeResultBody {
+    /// The `exec_mode`'s `request`.
+    pub request: String,
+    /// The node's mode now: the one asked for once set, else the one it kept.
+    pub mode: ExecMode,
+    /// Why the node did not set the mode asked for (its user denied it on the node, it cannot ask them, its file cannot
+    /// be written): for a person; none once set.
+    pub not_set: Option<String>,
 }
 
 /// `approval`: a machine change a node's session wants to make, shown to the user before anything runs.

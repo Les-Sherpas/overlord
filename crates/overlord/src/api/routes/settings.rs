@@ -209,6 +209,32 @@ where
     .map_err(Error::internal)?
 }
 
+/// A write of a node's `nodes.exec.<node>` row (`value` none: its unset): the row answered, or none when `id` is no
+/// enrolled node's row. Asked of the node, not stored: the settings library holds no node link.
+async fn write_node_exec(
+    call: &Call,
+    key: &str,
+    id: &str,
+    value: Option<&str>,
+) -> Result<Option<SettingRow>, Error> {
+    if !id.starts_with(crate::node::exec_setting::ROW_PREFIX) {
+        return Ok(None);
+    }
+    let deps = Arc::clone(&call.deps);
+    let (key, id, value) = (key.to_owned(), id.to_owned(), value.map(str::to_owned));
+    tokio::task::spawn_blocking(move || {
+        let db = deps.db();
+        let row = match &value {
+            Some(value) => crate::node::exec_setting::set(&deps.nodes, &db, &key, &id, value)?,
+            None => crate::node::exec_setting::unset(&deps.nodes, &db, &key, &id)?,
+        };
+        row.map(|row| api_row(&row, &shown_ids(std::slice::from_ref(&row))))
+            .transpose()
+    })
+    .await
+    .map_err(Error::internal)?
+}
+
 fn setting_target(params: Params<'_>) -> String {
     param(params, "id").to_owned()
 }
@@ -285,7 +311,8 @@ async fn settings_read(
     let rows = tokio::task::spawn_blocking(move || -> Result<Vec<SettingRow>, Error> {
         let db = deps.db();
         assert_workspace(&db, &key)?;
-        let rows = settings(&db, &deps.env, &key)?;
+        let mut rows = settings(&db, &deps.env, &key)?;
+        rows.extend(crate::node::exec_setting::rows(&deps.nodes, &db, &key)?);
         let shown = shown_ids(&rows);
         rows.iter().map(|row| api_row(row, &shown)).collect()
     })
@@ -428,6 +455,10 @@ async fn setting_set(
     user_decides_gate(&call, &id)?;
     let value = value_of(&id, &body)?;
     main_gate(&call, &project, &id)?;
+    if let Some(answer) = write_node_exec(&call, &project, &id, Some(&value)).await? {
+        let detail = written_detail(false, control_kind(&answer.row.control), &value);
+        return Ok(ok(answer)?.detail(detail));
+    }
     if id == UPGRADE_AUTO && value == "on" {
         // Only the upgrade job installs a release and restarts overlord; a host that installs them itself never arms one.
         upgrade_source(&call.deps).ensure_launchd("Upgrade automatically")?;
@@ -531,6 +562,9 @@ async fn setting_unset(
 ) -> Result<Reply, ApiError> {
     user_decides_gate(&call, &id)?;
     main_gate(&call, &project, &id)?;
+    if let Some(answer) = write_node_exec(&call, &project, &id, None).await? {
+        return ok(answer);
+    }
     if vigie_owns(&call, &project, &id).await? {
         let path = format!("/settings/{}", encode_uri_component(&id));
         let request = Request::new("DELETE", &path, Timeout::Mutation);

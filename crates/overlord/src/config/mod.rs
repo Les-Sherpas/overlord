@@ -27,7 +27,7 @@ pub use settings::{
 /// secrets (`secret.`). The bearer and every client token sit in files a session can read, so a write to one of these
 /// through the API is the web session's (`Call::user_only`), and through a verb waits for the user's approval in
 /// the panel (`crate::approvals`).
-pub const USER_DECIDES_PREFIXES: [&str; 13] = [
+pub const USER_DECIDES_PREFIXES: [&str; 14] = [
     "guard.",
     "merge.",
     "sessions.",
@@ -41,6 +41,8 @@ pub const USER_DECIDES_PREFIXES: [&str; 13] = [
     "vault.",
     "secret.",
     "github.",
+    // What a node runs without asking its user: the node still asks them before it lets more run.
+    "nodes.exec.",
 ];
 
 /// Whether the setting `id` is one only the user's own hand changes ([`USER_DECIDES_PREFIXES`]).
