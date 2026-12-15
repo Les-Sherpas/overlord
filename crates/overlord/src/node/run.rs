@@ -155,7 +155,7 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let state = StateDir::resolve(&env)?;
     let marker = state.path().join(follow::MARKER);
-    let install = Install::of_running();
+    let install = Install::of_running(&env);
     let started = follow::at_start(&marker, &install, RELEASE, clock.now());
     if started == Started::RolledBack {
         return Err(Error::refused(format!(

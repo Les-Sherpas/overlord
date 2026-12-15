@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The container node's upgrade job: `overlord-mac-node follow` when the node renames a request into the queue (and
+     every 30 s, should launchd miss one). Written by `overlord-mac-node install`. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>io.spare-cycles.overlord.mac-node.follow</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@SHARE@/overlord-mac-node</string>
+		<string>follow</string>
+	</array>
+	<key>QueueDirectories</key>
+	<array>
+		<string>@QUEUE@</string>
+	</array>
+	<key>StartInterval</key>
+	<integer>30</integer>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>@PATH@</string>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>@LOG@</string>
+	<key>StandardErrorPath</key>
+	<string>@LOG@</string>
+</dict>
+</plist>

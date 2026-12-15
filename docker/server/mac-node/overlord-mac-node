@@ -1,0 +1,385 @@
+#!/bin/bash
+# overlord-mac-node: the Mac's side of a container node (docs/specs/2026-12-15-mac-node-compose.md), as overlord-stack is
+# a server's. Runs as the Mac user, never root. Installed at ~/.local/share/overlord-mac-node/overlord-mac-node, and
+# replaced by each pull with the copy in the image it verified.
+#
+#   overlord-mac-node pull <vX.Y.Z|latest>     log in to ECR through the broker, verify the image, pin its digest, put
+#                                              its compose.yml, this script and the helper's files in place; no restart
+#   overlord-mac-node up                       `up -d` on the pinned image
+#   overlord-mac-node upgrade <vX.Y.Z|latest>  pull, up, wait until the node runs that release
+#   overlord-mac-node rollback                 the image before the last pull, `up -d`
+#   overlord-mac-node status                   the services, the LaunchAgents, the last upgrade
+#   overlord-mac-node logs [args...]           `docker compose logs` on the node
+#   overlord-mac-node join <central-url> <code>  enroll the node (the code from `overlord node enroll <name>`), then up
+#   overlord-mac-node rejoin <name> <code>     forget the node's identity, then join its central as <name>
+#   overlord-mac-node follow                   the upgrade job: run the release the node asked for (LaunchAgent)
+#   overlord-mac-node install                  write and load the helper's and the upgrade job's LaunchAgents
+#   overlord-mac-node uninstall                unload and remove them, stop the node (its volume and settings stay)
+#
+# Files: ~/.config/overlord-mac-node/{config,cosign.pub,sesame.key} (the person's); ~/.local/share/overlord-mac-node/
+# (compose.yml and the helper's files from the image; node.env, written here from config and the enrollment's hub;
+# images.env, the image by digest, and images.env.previous); ~/.local/state/overlord-mac-node/upgrade (the node's
+# upgrade queue, contract of packaging/linux/overlord-upgrade.sh); ~/.local/state/overlord-mac-helper/helper.sock.
+#
+# config (KEY=VALUE): OVERLORD_NODE_NAME (the broker workload is overlord-node-<it>), OVERLORD_NODE_CENTRAL,
+# SESAME_URL, SESAME_PROXY (HTTPS_PROXY for sesame alone, if set), OVERLORD_NODE_SOCKS_PORT (default 1057),
+# OVERLORD_NODE_REPLICA_HOME (default ~/.overlord/home); optional OVERLORD_NODE_SECRETIVE_SOCKET, SESAME_ECR_ROLE
+# (default ecr-pull-overlord), OVERLORD_NODE_HOSTNAME (default the Mac's LocalHostName).
+#
+# OVERLORD_MAC_NODE_UPGRADE (tests only): the command `follow` runs instead of `overlord-mac-node upgrade`, given
+# v<X.Y.Z>.
+#
+# Bash 3.2 (macOS's /bin/bash).
+set -euo pipefail
+
+export PATH="$HOME/.orbstack/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
+
+share=$HOME/.local/share/overlord-mac-node
+conf=$HOME/.config/overlord-mac-node
+state=$HOME/.local/state/overlord-mac-node
+helper_dir=$HOME/.local/state/overlord-mac-helper
+upgrade=$state/upgrade
+key=$conf/cosign.pub
+self=$share/overlord-mac-node
+image_share=/usr/local/share/overlord-mac-node
+volume=overlord-node-home
+identity=/var/lib/overlord/.local/state/overlord/node-identity.json
+helper_label=io.spare-cycles.overlord.mac-helper
+follow_label=io.spare-cycles.overlord.mac-node.follow
+agent_path=.orbstack/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
+die() { echo "overlord-mac-node: $*" >&2; exit 1; }
+say() { echo "overlord-mac-node: $*"; }
+
+[ "$(id -u)" != 0 ] || die "run as the Mac user, not root"
+
+setting() { [ -f "$conf/config" ] && sed -n "s/^$1=//p" "$conf/config" | tail -1 || true; }
+required() {
+  local v
+  v=$(setting "$1")
+  [ -n "$v" ] || die "$1 is not set in $conf/config"
+  echo "$v"
+}
+# ~/… against the Mac user's home.
+expand() { case $1 in "~") echo "$HOME" ;; "~/"*) echo "$HOME/${1#\~/}" ;; *) echo "$1" ;; esac; }
+image() { [ -f "$share/images.env" ] && sed -n 's/^OVERLORD_SERVER_IMAGE=//p' "$share/images.env" | tail -1 || true; }
+compose() {
+  docker compose --project-directory "$share" -f "$share/compose.yml" --env-file "$share/node.env" \
+    --env-file "$share/images.env" "$@"
+}
+
+registry=
+
+# broker <args...>: the credential broker as this Mac's workload, overlord-node-<name>, through SESAME_PROXY if set.
+broker() {
+  local name proxy
+  name=$(required OVERLORD_NODE_NAME)
+  proxy=$(setting SESAME_PROXY)
+  [ -f "$conf/sesame.key" ] || die "no $conf/sesame.key (sesame keygen, docs/plans/2026-12-15-mac-node-compose-runbook.md)"
+  if [ -n "$proxy" ]; then
+    HTTPS_PROXY=$proxy SESAME_URL=$(required SESAME_URL) SESAME_AUTH="key:overlord-node-$name:$conf/sesame.key" sesame "$@"
+  else
+    SESAME_URL=$(required SESAME_URL) SESAME_AUTH="key:overlord-node-$name:$conf/sesame.key" sesame "$@"
+  fi
+}
+
+# Sets $registry, the pull role's account's ECR (read from STS with that role's 15 min credentials), and logs docker in
+# with the role's 12 h ECR password.
+login() {
+  local role creds
+  role=$(setting SESAME_ECR_ROLE)
+  role=${role:-ecr-pull-overlord}
+  creds=$(broker aws "$role" --duration 900 --export) || die "the broker refused $role"
+  registry=$(
+    eval "$creds"
+    printf 'user = "%s:%s"\nheader = "x-amz-security-token: %s"\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" \
+      "$AWS_SESSION_TOKEN" | curl -fsS -K - --aws-sigv4 aws:amz:eu-west-3:sts \
+        --data 'Action=GetCallerIdentity&Version=2011-06-15' https://sts.eu-west-3.amazonaws.com/ \
+      | sed -n 's:.*<Account>\([0-9]\{12\}\)</Account>.*:\1:p'
+  ).dkr.ecr.eu-west-3.amazonaws.com
+  [[ $registry =~ ^[0-9]{12}\. ]] || die "STS named no account for $role"
+  broker ecr-login "$role" --password-only | docker login --username AWS --password-stdin "$registry" >/dev/null
+}
+
+# resolve <tag>: pulls overlord-server:<tag> (the Mac's architecture from the index), prints <repository>@<index digest>
+# once cosign verifies it against $key.
+resolve() {
+  local repo=$registry/overlord-server digest
+  docker pull --quiet "$repo:$1" >/dev/null
+  digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$repo:$1" | grep -m1 "^$repo@") \
+    || die "no digest for $repo:$1"
+  cosign verify --key "$key" --insecure-ignore-tlog=true "$digest" >/dev/null 2>&1 \
+    || die "$digest is not signed by $key: refusing it (nothing changed)"
+  echo "$digest"
+}
+
+# install_files <image>: the image's compose.yml, helper files and LaunchAgent templates into $share, this script last
+# (a new inode: this run keeps reading the old one).
+install_files() {
+  local id stage f
+  stage=$(mktemp -d "$share/.stage.XXXXXX")
+  id=$(docker create "$1" true)
+  if ! docker cp "$id:$image_share" - | tar -x -C "$stage"; then
+    docker rm "$id" >/dev/null
+    rm -rf "$stage"
+    die "no $image_share in $1"
+  fi
+  docker rm "$id" >/dev/null
+  for f in "$stage"/overlord-mac-node/*; do
+    [ "$(basename "$f")" = overlord-mac-node ] && continue
+    mv -f "$f" "$share/"
+  done
+  [ -f "$stage/overlord-mac-node/overlord-mac-node" ] && mv -f "$stage/overlord-mac-node/overlord-mac-node" "$self"
+  rm -rf "$stage"
+}
+
+pull() {
+  local tag=${1:?pull <vX.Y.Z|latest>} server
+  [[ $tag == latest || $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$tag is neither latest nor vX.Y.Z"
+  [ -f "$key" ] || die "no $key: the release's cosign key (overlord-ansible roles/stack/files/cosign.pub)"
+  mkdir -p "$share"
+  login
+  server=$(resolve "$tag")
+  if [ -f "$share/images.env" ] && grep -qx "OVERLORD_SERVER_IMAGE=$server" "$share/images.env"; then
+    say "already on $server"
+  else
+    [ -f "$share/images.env" ] && cp -p "$share/images.env" "$share/images.env.previous"
+    printf 'OVERLORD_SERVER_IMAGE=%s\n' "$server" >"$share/images.env.new"
+    mv -f "$share/images.env.new" "$share/images.env"
+    say "image: $server"
+  fi
+  install_files "$server"
+}
+
+# write_env [<hub host> <hub port>]: node.env from config, the Mac and the hub (the one given, else the last written).
+write_env() {
+  local hub_host=${1:-} hub_port=${2:-} home replicas secretive hostname tz
+  if [ -z "$hub_host" ] && [ -f "$share/node.env" ]; then
+    hub_host=$(sed -n 's/^HUB_HOST=//p' "$share/node.env")
+    hub_port=$(sed -n 's/^HUB_PORT=//p' "$share/node.env")
+  fi
+  home=$HOME
+  replicas=$(expand "$(setting OVERLORD_NODE_REPLICA_HOME)")
+  replicas=${replicas:-$HOME/.overlord/home}
+  case $replicas in "$home"/*) ;; *) die "OVERLORD_NODE_REPLICA_HOME=$replicas is outside $home, the only Mac path the node sees" ;; esac
+  mkdir -p "$replicas"
+  secretive=$(expand "$(setting OVERLORD_NODE_SECRETIVE_SOCKET)")
+  secretive=${secretive:-$HOME/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh}
+  hostname=$(setting OVERLORD_NODE_HOSTNAME)
+  [ -n "$hostname" ] || hostname=$(scutil --get LocalHostName 2>/dev/null || hostname -s)
+  tz=$(readlink /etc/localtime 2>/dev/null | sed -n 's|.*zoneinfo/||p')
+  {
+    echo "OVERLORD_NODE_CENTRAL=$(required OVERLORD_NODE_CENTRAL)"
+    echo "OVERLORD_NODE_HOSTNAME=$hostname"
+    echo "OVERLORD_NODE_HOST_HOME=$home"
+    echo "OVERLORD_NODE_HOME=$replicas"
+    echo "OVERLORD_MAC_HELPER_DIR=$helper_dir"
+    echo "OVERLORD_MAC_UPGRADE_DIR=$upgrade"
+    echo "OVERLORD_NODE_SECRETIVE_SOCKET=$secretive"
+    echo "OVERLORD_NODE_SOCKS_PORT=$(setting OVERLORD_NODE_SOCKS_PORT | sed 's/^$/1057/')"
+    echo "TZ=${tz:-UTC}"
+    echo "HUB_HOST=$hub_host"
+    echo "HUB_PORT=$hub_port"
+  } >"$share/node.env.new"
+  mv -f "$share/node.env.new" "$share/node.env"
+}
+
+# The named volume, owned by the image's overlord user (an empty volume takes root's /var/lib/overlord).
+prepare_volume() {
+  docker volume create "$volume" >/dev/null
+  docker run --rm --user 0 -v "$volume:/var/lib/overlord" --entrypoint /bin/sh "$1" \
+    -c 'chown overlord:overlord /var/lib/overlord && chmod 0750 /var/lib/overlord'
+}
+
+# as_overlord <image> <command...>: a one-off container of <image> as overlord on the node's volume.
+as_overlord() {
+  local img=$1
+  shift
+  docker run --rm --user overlord -e HOME=/var/lib/overlord -w /var/lib/overlord -v "$volume:/var/lib/overlord" \
+    --entrypoint "$1" "$img" "${@:2}"
+}
+
+up() {
+  local img
+  img=$(image)
+  [ -n "$img" ] || die "no $share/images.env: \`overlord-mac-node pull <tag>\` first"
+  write_env
+  grep -q '^HUB_HOST=.' "$share/node.env" || die "no hub in $share/node.env: \`overlord-mac-node join <central> <code>\` first"
+  [ -S "$helper_dir/helper.sock" ] || die "no helper socket at $helper_dir/helper.sock: \`overlord-mac-node install\` first"
+  local secretive
+  secretive=$(sed -n 's/^OVERLORD_NODE_SECRETIVE_SOCKET=//p' "$share/node.env")
+  [ -S "$secretive" ] || die "no Secretive socket at $secretive (OVERLORD_NODE_SECRETIVE_SOCKET in $conf/config)"
+  mkdir -p "$upgrade/queue"
+  prepare_volume "$img"
+  compose up -d --remove-orphans
+}
+
+# wait_version <vX.Y.Z|latest>: until the node container runs and its overlord reports that release.
+wait_version() {
+  local want=${1#v} got
+  for _ in $(seq 60); do
+    got=$(compose exec -T -u overlord -e HOME=/var/lib/overlord node overlord version --no-fetch 2>/dev/null \
+      | sed -n 's/.*"installed": *"\([^"]*\)".*/\1/p' | head -1) || true
+    if [ -n "$got" ] && { [ "$want" = latest ] || [ "$got" = "$want" ]; }; then
+      say "the node runs $got"
+      return 0
+    fi
+    sleep 2
+  done
+  compose ps
+  die "the node does not run ${want} within 2 minutes: \`overlord-mac-node rollback\` restores the previous image"
+}
+
+upgrade() {
+  local tag=${1:?upgrade <vX.Y.Z|latest>}
+  pull "$tag"
+  up
+  wait_version "$tag"
+}
+
+rollback() {
+  local img
+  [ -f "$share/images.env.previous" ] || die "no images.env.previous: nothing to roll back to"
+  cp -p "$share/images.env" "$share/images.env.rolled-back"
+  cp -p "$share/images.env.previous" "$share/images.env"
+  img=$(image)
+  docker image inspect "$img" >/dev/null 2>&1 || { login; docker pull --quiet "$img" >/dev/null; }
+  install_files "$img"
+  up
+  wait_version latest
+  say "rolled back to $img (the image it replaced: $share/images.env.rolled-back)"
+}
+
+join() {
+  local central=${1:?join <central-url> <code>} code=${2:?join <central-url> <code>} img hub
+  [ "$central" = "$(required OVERLORD_NODE_CENTRAL)" ] \
+    || die "$central is not OVERLORD_NODE_CENTRAL in $conf/config"
+  img=$(image)
+  [ -n "$img" ] || die "no $share/images.env: \`overlord-mac-node pull <tag>\` first"
+  prepare_volume "$img"
+  as_overlord "$img" /opt/overlord/bin/overlord node join "$central" "$code"
+  hub=$(as_overlord "$img" python3 -c 'import json, sys, urllib.parse as u
+p = u.urlsplit(json.load(open(sys.argv[1])).get("mimic_url") or "")
+if p.hostname: print(p.hostname, p.port or (443 if p.scheme == "https" else 80))' "$identity")
+  [ -n "$hub" ] || die "the identity names no Mimic hub (mimic_url): the node cannot reach models"
+  write_env "${hub% *}" "${hub#* }"
+  say "hub ${hub% *}:${hub#* } through the Mac's SOCKS5 proxy"
+  up
+}
+
+rejoin() {
+  local name=${1:?rejoin <name> <code>} code=${2:?rejoin <name> <code>} img
+  img=$(image)
+  [ -n "$img" ] || die "no $share/images.env: \`overlord-mac-node pull <tag>\` first"
+  [ -f "$share/node.env" ] && compose down || true
+  say "forgetting the node's identity: $(as_overlord "$img" sh -c 'cat "$1" 2>/dev/null | grep -E "\"(node|central)\":" | tr -d " \n"' sh "$identity")"
+  as_overlord "$img" sh -c 'rm -f "$(dirname "$1")/node-identity.json" "$(dirname "$1")/mimic-key"' sh "$identity"
+  say "joining as $name (the code must come from \`overlord node enroll $name\`)"
+  join "$(required OVERLORD_NODE_CENTRAL)" "$code"
+}
+
+# The upgrade job (packaging/linux/overlord-upgrade.sh's contract): the node renames queue/request (one line X.Y.Z)
+# in; this takes it by renaming it out within 30 s, refuses one older than 10 minutes or not X.Y.Z, and writes
+# `last` = "<epoch> <X.Y.Z> <exit code>" once a valid request ran, its output in upgrade.log.
+follow() {
+  local dir=$upgrade queue req stale target rc=0
+  queue=$dir/queue
+  req=$dir/taken
+  rm -rf "$req"
+  mv "$queue/request" "$req" 2>/dev/null || exit 0
+  exec >"$dir/upgrade.log" 2>&1
+  if [ -L "$req" ] || [ ! -f "$req" ]; then
+    echo "overlord-mac-node: queue/request is not a regular file; refused"
+    rm -rf "$req"
+    exit 2
+  fi
+  echo "overlord-mac-node: start $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  stale=$(find "$req" -mmin +10)
+  target=$(head -c 64 "$req" | tr -d '[:space:]')
+  rm -f "$req"
+  record() {
+    printf '%s %s %s\n' "$(date +%s)" "$target" "$1" >"$dir/last.tmp"
+    mv -f "$dir/last.tmp" "$dir/last"
+  }
+  if [[ ! $target =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "overlord-mac-node: the request is not a release version (X.Y.Z); refused"
+    exit 2
+  fi
+  if [ -n "$stale" ]; then
+    echo "overlord-mac-node: request for $target is older than 10 minutes; refused"
+    record 3
+    exit 3
+  fi
+  if [ -n "${OVERLORD_MAC_NODE_UPGRADE:-}" ]; then
+    $OVERLORD_MAC_NODE_UPGRADE "v$target" || rc=$?
+  else
+    "$self" upgrade "v$target" || rc=$?
+  fi
+  record "$rc"
+  echo "overlord-mac-node: end $(date -u +%Y-%m-%dT%H:%M:%SZ), exit $rc"
+  exit "$rc"
+}
+
+# render <template> <out>: the LaunchAgent with this Mac's paths (XML-escaped).
+render() {
+  local xml_home
+  xml_home=$(printf '%s' "$HOME" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+  [[ $HOME != *"|"* ]] || die "a home path with | is not supported"
+  sed -e "s|@SHARE@|${xml_home}${share#$HOME}|g" \
+    -e "s|@SOCKET@|${xml_home}${helper_dir#$HOME}/helper.sock|g" \
+    -e "s|@QUEUE@|${xml_home}${upgrade#$HOME}/queue|g" \
+    -e "s|@LOG@|${xml_home}${state#$HOME}/follow.log|g" \
+    -e "s|@PATH@|${xml_home}/${agent_path}|g" "$1" >"$2.new"
+  mv -f "$2.new" "$2"
+}
+
+install() {
+  local agents=$HOME/Library/LaunchAgents label domain
+  domain=gui/$(id -u)
+  [ -f "$conf/config" ] || die "no $conf/config (docs/plans/2026-12-15-mac-node-compose-runbook.md)"
+  [ -x "$share/overlord-mac-helper" ] || die "no $share/overlord-mac-helper: \`overlord-mac-node pull <tag>\` first"
+  mkdir -p "$agents" "$helper_dir" "$state" "$upgrade/queue"
+  chmod 0700 "$helper_dir"
+  for label in "$helper_label" "$follow_label"; do
+    render "$share/$label.plist.in" "$agents/$label.plist"
+    launchctl bootout "$domain/$label" 2>/dev/null || true
+    launchctl bootstrap "$domain" "$agents/$label.plist"
+    say "loaded $label"
+  done
+  mkdir -p "$HOME/.local/bin"
+  ln -sfn "$self" "$HOME/.local/bin/overlord-mac-node"
+}
+
+uninstall() {
+  local label
+  for label in "$helper_label" "$follow_label"; do
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    rm -f "$HOME/Library/LaunchAgents/$label.plist"
+    say "removed $label"
+  done
+  if [ -f "$share/node.env" ] && [ -f "$share/images.env" ]; then compose down || true; fi
+  say "kept: the volume $volume, $conf, $share"
+}
+
+status() {
+  compose ps
+  launchctl list | grep -E "$helper_label|$follow_label" || say "no LaunchAgent loaded: \`overlord-mac-node install\`"
+  [ -f "$upgrade/last" ] && say "last upgrade: $(cat "$upgrade/last")" || true
+}
+
+cmd=${1:-}
+shift || true
+case $cmd in
+  pull) pull "$@" ;;
+  up) up ;;
+  upgrade) upgrade "$@" ;;
+  rollback) rollback ;;
+  status) status ;;
+  logs) compose logs "$@" ;;
+  join) join "$@" ;;
+  rejoin) rejoin "$@" ;;
+  follow) follow ;;
+  install) install ;;
+  uninstall) uninstall ;;
+  *) sed -n '2,17p' "$0" >&2; exit 2 ;;
+esac

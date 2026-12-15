@@ -52,7 +52,16 @@ pub enum UpgradeJob {
     /// A Debian server: `overlord-upgrade.path` starts the root `overlord-upgrade.service` on `<dir>/queue/request`;
     /// `<dir>` ([`APT_DIR`]) holds its `last` and its log.
     Apt { dir: PathBuf },
+    /// A node in a container on a Mac: the Mac's `io.spare-cycles.overlord.mac-node.follow` `LaunchAgent` runs
+    /// `overlord-mac-node follow` on `<dir>/queue/request` (the Mac's directory, mounted at `<dir>` by
+    /// [`MAC_NODE_UPGRADE_DIR`]), which pulls, verifies and starts that release's image. Same files as [`Self::Apt`].
+    MacNode { dir: PathBuf },
 }
+
+/// The setting naming the directory a node in a container shares with its Mac's upgrade job ([`UpgradeJob::MacNode`]).
+pub const MAC_NODE_UPGRADE_DIR: &str = "OVERLORD_NODE_UPGRADE_DIR";
+/// The Mac's upgrade job for a node in a container.
+pub const MAC_NODE_FOLLOW_LABEL: &str = "io.spare-cycles.overlord.mac-node.follow";
 
 impl UpgradeJob {
     /// The job of a host whose releases come from `source`; `None` where no job installs them (a container, a host's
@@ -74,7 +83,7 @@ impl UpgradeJob {
     pub fn queue(&self) -> PathBuf {
         match self {
             UpgradeJob::Launchd { state, .. } => state.join("upgrade/queue"),
-            UpgradeJob::Apt { dir } => dir.join("queue"),
+            UpgradeJob::Apt { dir } | UpgradeJob::MacNode { dir } => dir.join("queue"),
         }
     }
 
@@ -83,7 +92,7 @@ impl UpgradeJob {
     fn staging(&self) -> PathBuf {
         match self {
             UpgradeJob::Launchd { state, .. } => state.join("upgrade/request.tmp"),
-            UpgradeJob::Apt { dir } => dir.join("queue/request.tmp"),
+            UpgradeJob::Apt { dir } | UpgradeJob::MacNode { dir } => dir.join("queue/request.tmp"),
         }
     }
 
@@ -91,7 +100,9 @@ impl UpgradeJob {
     fn withdrawn(&self) -> PathBuf {
         match self {
             UpgradeJob::Launchd { state, .. } => state.join("upgrade/request.withdrawn"),
-            UpgradeJob::Apt { dir } => dir.join("queue/request.withdrawn"),
+            UpgradeJob::Apt { dir } | UpgradeJob::MacNode { dir } => {
+                dir.join("queue/request.withdrawn")
+            }
         }
     }
 
@@ -99,7 +110,7 @@ impl UpgradeJob {
     pub fn last(&self) -> PathBuf {
         match self {
             UpgradeJob::Launchd { state, .. } => state.join("upgrade/last"),
-            UpgradeJob::Apt { dir } => dir.join("last"),
+            UpgradeJob::Apt { dir } | UpgradeJob::MacNode { dir } => dir.join("last"),
         }
     }
 
@@ -107,7 +118,7 @@ impl UpgradeJob {
     pub fn log(&self) -> PathBuf {
         match self {
             UpgradeJob::Launchd { state, .. } => state.join("logs/upgrade.log"),
-            UpgradeJob::Apt { dir } => dir.join("upgrade.log"),
+            UpgradeJob::Apt { dir } | UpgradeJob::MacNode { dir } => dir.join("upgrade.log"),
         }
     }
 
@@ -120,6 +131,9 @@ impl UpgradeJob {
             UpgradeJob::Apt { .. } => {
                 format!("systemctl status {APT_UNIT}.path {APT_UNIT}.service")
             }
+            UpgradeJob::MacNode { .. } => {
+                format!("launchctl print gui/$(id -u)/{MAC_NODE_FOLLOW_LABEL}")
+            }
         }
     }
 
@@ -128,13 +142,14 @@ impl UpgradeJob {
         match self {
             UpgradeJob::Launchd { .. } => "packaging/macos/install (Overlord.app's installer)",
             UpgradeJob::Apt { .. } => "as root: systemctl enable --now overlord-upgrade.path",
+            UpgradeJob::MacNode { .. } => "overlord-mac-node install",
         }
     }
 
     /// Where the job runs, as the notices and the pin say it.
     pub fn place(&self) -> &'static str {
         match self {
-            UpgradeJob::Launchd { .. } => "on the Mac",
+            UpgradeJob::Launchd { .. } | UpgradeJob::MacNode { .. } => "on the Mac",
             UpgradeJob::Apt { .. } => "on the server",
         }
     }
@@ -200,6 +215,14 @@ pub async fn hand_off(request: &str, opts: HandoffOptions<'_>) -> Result<Handoff
         UpgradeJob::Apt { .. } => {
             return Ok(Handoff::NotTaken(format!(
                 "the upgrade unit {APT_UNIT}.path did not start {APT_UNIT}.service within {}s; `{}` says why, and {} enables it",
+                opts.take_seconds,
+                opts.job.check_command(),
+                opts.job.repair()
+            )));
+        }
+        UpgradeJob::MacNode { .. } => {
+            return Ok(Handoff::NotTaken(format!(
+                "the Mac's upgrade job {MAC_NODE_FOLLOW_LABEL} did not take the request within {}s; on the Mac, `{}` says why, and `{}` installs it",
                 opts.take_seconds,
                 opts.job.check_command(),
                 opts.job.repair()

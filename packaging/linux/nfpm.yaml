@@ -6,7 +6,7 @@
 # /etc/overlord/overlord.env (the host's configuration writes it), and it never enables or starts the daemon's unit: the
 # host does, once; an upgrade restarts a running one, and every install enables the upgrade path unit (overlord.postinst).
 name: overlord
-arch: amd64
+arch: ${OVERLORD_ARCH}
 platform: linux
 version: ${OVERLORD_VERSION}
 section: net

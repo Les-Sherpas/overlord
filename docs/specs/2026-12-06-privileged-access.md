@@ -224,7 +224,7 @@ valid until its 30-minute idle expiry, see [the op session trap](#the-op-session
 
 ### The helper: `overlord-vault-helper`
 
-Swift, `packaging/macos/vault-helper/main.swift` (Rust's `unsafe` ban rules out calling LocalAuthentication from Rust).
+Swift, `docker/server/mac-node/overlord-mac-helper.swift` (Rust's `unsafe` ban rules out calling LocalAuthentication from Rust).
 `packaging/release/vault-helper.sh` builds it with `swiftc -O` and signs it (Developer ID in a release, ad hoc
 otherwise: [signing](#risk-test-a-touch-id-gated-keychain-item)); `packaging/release/build.sh` installs it as
 `<tree>/bin/overlord-vault-helper`; the node finds it next to its own executable. One subcommand per run:

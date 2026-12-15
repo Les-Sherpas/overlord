@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The container node's helper (docs/specs/2026-12-15-mac-node-compose.md §2): launchd owns the socket and starts the
+     wrapper once per connection, the connection as its stdin and stdout. Written by `overlord-mac-node install`. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>io.spare-cycles.overlord.mac-helper</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@SHARE@/overlord-mac-helper</string>
+	</array>
+	<key>Sockets</key>
+	<dict>
+		<key>Listeners</key>
+		<dict>
+			<key>SockPathName</key>
+			<string>@SOCKET@</string>
+			<key>SockPathMode</key>
+			<integer>384</integer>
+		</dict>
+	</dict>
+	<key>inetdCompatibility</key>
+	<dict>
+		<key>Wait</key>
+		<false/>
+	</dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>@PATH@</string>
+	</dict>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+</dict>
+</plist>

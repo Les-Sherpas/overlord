@@ -751,3 +751,125 @@ async fn a_debian_node_refuses_to_downgrade_before_handing_anything_to_the_apt_u
         "no request was handed to the apt unit"
     );
 }
+
+/// A node in a container on a Mac of release `running`, its Mac's upgrade job sharing `dir`, on a clock the test moves.
+fn in_container(running: &str, dir: &Path) -> (Arc<Follow>, Arc<FakeClock>, PathBuf) {
+    let clock = Arc::new(FakeClock::new(100.0));
+    let marker = tempfile::tempdir().unwrap().keep().join(MARKER);
+    let follow = Follow::new(
+        FollowConfig {
+            running: running.to_owned(),
+            install: Install::Container {
+                job: crate::upgrade::queue::UpgradeJob::MacNode {
+                    dir: dir.to_owned(),
+                },
+            },
+            releases: "http://127.0.0.1:9".to_owned(),
+            release_key: test_key(),
+            marker: marker.clone(),
+            supervised: true,
+            env: Env::empty(),
+        },
+        &Started::Fresh,
+        Arc::new(RealExec::new(Env::empty())),
+        {
+            let clock: Arc<dyn overlord_core::Clock> = Arc::<FakeClock>::clone(&clock);
+            clock
+        },
+        Arc::new(|| Box::pin(async { Ok(()) })),
+    );
+    (follow, clock, marker)
+}
+
+/// The Mac's job: takes the request out of `<dir>/queue` as `overlord-mac-node follow` does and records `code`.
+async fn mac_job(dir: PathBuf, clock: Arc<FakeClock>, code: i32) -> String {
+    let queued = dir.join("queue/request");
+    loop {
+        if let Ok(()) = std::fs::rename(&queued, dir.join("taken")) {
+            break;
+        }
+        clock.advance(Duration::from_millis(500));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let request = std::fs::read_to_string(dir.join("taken")).unwrap();
+    let now = overlord_core::Clock::now(clock.as_ref()).ceil();
+    std::fs::write(
+        dir.join("last"),
+        format!("{now:.0} {} {code}\n", request.trim()),
+    )
+    .unwrap();
+    request
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_in_a_container_hands_the_centrals_release_to_its_macs_job_and_restarts_into_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (follow, clock, marker) = in_container(A, dir.path());
+
+    follow.want(B);
+    let job = tokio::spawn(mac_job(dir.path().to_owned(), Arc::clone(&clock), 0));
+    let restart = tokio::spawn({
+        let follow = Arc::clone(&follow);
+        async move { follow.restart_requested().await }
+    });
+    while !restart.is_finished() {
+        clock.advance(Duration::from_secs(2));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    assert_eq!(job.await.unwrap(), format!("{B}\n"));
+    assert_eq!(restart.await.unwrap(), B);
+    let left: serde_json::Value = serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
+    assert_eq!(
+        (left["from"].as_str(), left["to"].as_str()),
+        (Some(A), Some(B))
+    );
+    assert!(left.get("failed").is_none(), "{left}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_run_of_the_macs_job_is_left_in_the_marker_for_the_restart_on_the_old_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let (follow, clock, marker) = in_container(A, dir.path());
+
+    follow.want(B);
+    let job = tokio::spawn(mac_job(dir.path().to_owned(), Arc::clone(&clock), 5));
+    let restart = tokio::spawn({
+        let follow = Arc::clone(&follow);
+        async move { follow.restart_requested().await }
+    });
+    while !restart.is_finished() {
+        clock.advance(Duration::from_secs(2));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    job.await.unwrap();
+    let left: serde_json::Value = serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
+    let failed = left["failed"].as_str().unwrap();
+    assert!(
+        failed.contains("the upgrade job on the Mac failed (exit 5)"),
+        "{failed}"
+    );
+    let Started::Failed(upgrade) = at_start(
+        &marker,
+        &Install::Unmanaged { why: String::new() },
+        A,
+        200.0,
+    ) else {
+        panic!("the restart on {A} reads the failure");
+    };
+    assert_eq!(upgrade.version, B);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_in_a_container_names_the_macs_commands_when_it_refuses_to_downgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let (follow, _, _) = in_container(B, dir.path());
+    follow.want(A);
+    let detail = follow.upgrade().unwrap().detail.unwrap();
+    assert!(
+        detail.contains(&format!("`overlord-mac-node upgrade v{A}` on the Mac")),
+        "{detail}"
+    );
+    assert!(!dir.path().join("queue/request").exists());
+}
