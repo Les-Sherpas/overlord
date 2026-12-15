@@ -3,8 +3,8 @@
 # made, or a workflow_dispatch's) runs the downstream jobs in this same run, ordered by `needs`: macos builds the
 # runtime tarball and Overlord.app while deb builds the Debian package, each handing its files over as a run artifact
 # and attaching nothing. Only when both builds passed does publish attach them to the release, then tap ships the
-# Homebrew cask: a failed build releases nothing anywhere. publish attests every file's build provenance before
-# attaching it. The apt repository is not published here: .woodpecker/linux-apt.yaml, on the v* tag, waits for the deb
+# Homebrew cask and servers builds, pushes and signs the server images: a failed build releases nothing anywhere.
+# publish attests every file's build provenance before attaching it. The apt repository is not published here: .woodpecker/linux-apt.yaml, on the v* tag, waits for the deb
 # publish attaches and publishes it to apt.sherpas.com through the credential broker, whose signing oracle holds the
 # apt key (no apt or AWS key is a GitHub secret). A workflow_dispatch names a `tag` to (re)build and an optional
 # `dry_run`, and checks the tag out itself, so no tag-push webhook relays anything; it does not reach apt (restart the
@@ -12,8 +12,10 @@
 #
 # Every secret lives in the `release` environment, never in the repository: it deploys from main and v* tags only,
 # and each job in it waits for Loup's approval, so a branch's own workflow gets none. Only cut, macos (the Developer ID
-# that signs the vault helper and Overlord.app, and the notary key that notarises the app) and tap run in it: a
-# release asks three times, for cut when it starts, for macos once cut tagged, and for tap once publish passed. A secret sits in the `env` of the one step that spends it, never a job's (gha-trust.ts). A release is
+# that signs the vault helper and Overlord.app, and the notary key that notarises the app), tap, and servers (no
+# secret: its OIDC token's subject names the environment, which is what the credential broker trusts) run in it: a
+# release asks four times, for cut when it starts, for macos once cut tagged, and for tap and servers once publish
+# passed. A secret sits in the `env` of the one step that spends it, never a job's (gha-trust.ts). A release is
 # never ad hoc signed: a missing signing secret fails it; the app is notarised once the notary secrets exist. Only the mint steps hold the `gh_app_id` and
 # `gh_app_pem` secrets (the release GitHub App, AGENTS.md "CI"): the token cut tags with (the tag ruleset lets only the
 # App create v* tags), a read token where a job only looks, and the write token tap pushes the cask with. The workflow's own token does everything else, with each job's `permissions`:
@@ -546,3 +548,47 @@ jobs:
           mint --repo Les-Sherpas/homebrew-tap --permission contents=write --out "$CI_WORKSPACE/.ci-tokens/tap-write"
       - name: ship to the Homebrew tap
         run: bash scripts/ci/linux-homebrew-tap.sh
+
+  # What the servers install: the server images (overlord-server, overlord-chrome) of the deb publish attached. It holds
+  # no secret: its credentials come from the credential broker's public listener (sesame), proven by the job's GitHub
+  # OIDC token, whose subject `repo:Les-Sherpas/overlord:environment:release` is the one the broker's workload
+  # overlord-release federates. That subject exists only for a job in the `release` environment, so the broker serves
+  # it only once Loup approved this job, on main or a v* tag. The build runs third-party code (the Dockerfile's RUN
+  # steps) in BuildKit's containers, which do not inherit the runner's environment and with it the OIDC request token.
+  # Nothing leaves the job but the pushed images: the private releases baked into them never become a run artifact.
+  servers:
+    name: servers
+    needs: [please, cut, deb, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CI_PIPELINE_EVENT: tag
+      CI_COMMIT_TAG: ${{ needs.cut.outputs.tag || needs.please.outputs.tag }}
+      CI_REPO: ${{ github.repository }}
+      DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
+      SESAME_URL: https://sesame.sherpas.com
+      SESAME_AUTH: github-actions
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: refs/tags/${{ env.CI_COMMIT_TAG }}
+          persist-credentials: false
+      - if: ${{ needs.deb.outputs.attach == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deb
+          path: dist/deb
+      - name: sesame
+        run: bash scripts/ci/linux-server-image.sh sesame
+      - name: image context
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/linux-server-image.sh context
+      - name: build the images
+        run: bash scripts/ci/linux-server-image.sh build
+      - name: push, sign and attest the images
+        run: bash scripts/ci/linux-server-image.sh publish
