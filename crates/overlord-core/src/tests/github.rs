@@ -304,13 +304,25 @@ fn a_cancelled_run_is_no_verdict_and_its_replacement_on_the_head_answers_for_it(
         }
     );
 
-    let only_cancelled = [item("pr / rust", "CANCELLED"), item("pr / web", "SUCCESS")];
+    let only_cancelled = [
+        RollupItem {
+            started_at: Some("2026-12-14T10:00:00Z".to_owned()),
+            completed_at: Some("2026-12-14T10:05:00Z".to_owned()),
+            ..item("pr / rust", "CANCELLED")
+        },
+        item("pr / web", "SUCCESS"),
+    ];
     assert_eq!(checks_of(&only_cancelled), PrChecks::Pending);
     let reads = check_reads(&only_cancelled);
     assert_eq!(
-        (reads[0].state, reads[0].queued, reads[0].started),
-        (CheckState::Pending, true, None),
-        "waits for a run that answers"
+        (
+            reads[0].state,
+            reads[0].queued,
+            reads[0].started,
+            reads[0].finished
+        ),
+        (CheckState::Pending, false, Some(1_797_242_400.0), None),
+        "running since its start, waiting for a run that answers"
     );
 
     for failed in ["FAILURE", "TIMED_OUT", "STARTUP_FAILURE"] {

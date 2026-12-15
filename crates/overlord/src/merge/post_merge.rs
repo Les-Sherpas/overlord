@@ -319,7 +319,7 @@ mod tests {
             commit(
                 "c1",
                 vec![
-                    check("main / rust", CheckState::Cancelled),
+                    check("main / rust", CheckState::Pending),
                     check("main / web", CheckState::Success),
                 ],
                 vec![],

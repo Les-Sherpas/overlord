@@ -234,10 +234,11 @@ fn is_cancelled(item: &RollupItem) -> bool {
     item_verdict(item) == "CANCELLED"
 }
 
-/// The checks of `rollup` that speak for the head: a cancelled check run is dropped when another check of the same name
-/// (its replacement run on the same head) is not cancelled. A check whose every run was cancelled stays, and reads
-/// pending: the head waits for a run that answers.
-fn live_items(rollup: &[RollupItem]) -> Vec<&RollupItem> {
+/// The checks of `rollup` that speak for the commit: a cancelled check run is dropped when another check of the same
+/// name (its replacement run on the same commit) is not cancelled. A check whose every run was cancelled stays and reads
+/// pending, running since its start, as a stale one does: the commit waits for a run that answers, and a called slot
+/// only until its call expires (`merge_slot.expires_ts`).
+pub fn live_items(rollup: &[RollupItem]) -> Vec<&RollupItem> {
     rollup
         .iter()
         .filter(|item| {
@@ -278,8 +279,8 @@ impl CheckState {
 pub struct CheckRead {
     pub check: CiCheck,
     pub state: CheckState,
-    /// A pending check that has not started: a check run `QUEUED`, `WAITING`, `REQUESTED` or `PENDING`, or `CANCELLED`
-    /// with no replacement run yet, a required status not yet posted (`EXPECTED`). False for every other state.
+    /// A pending check that has not started: a check run `QUEUED`, `WAITING`, `REQUESTED` or `PENDING`, a required
+    /// status not yet posted (`EXPECTED`). False for every other state.
     pub queued: bool,
     /// When it started (epoch seconds): a check run's `startedAt`; a commit status's only while it is pending, since a
     /// finished status's time is when it finished. None when GitHub gave none.
@@ -297,9 +298,6 @@ fn epoch_seconds(at: Option<&str>) -> Option<f64> {
 
 /// Whether a pending `item` has not started yet.
 fn is_queued(item: &RollupItem) -> bool {
-    if is_cancelled(item) {
-        return true;
-    }
     match item.status.as_deref() {
         Some(status) if !status.is_empty() => {
             matches!(status, "QUEUED" | "WAITING" | "REQUESTED" | "PENDING")
