@@ -5,13 +5,14 @@ import { ticketLink } from "@overlord/core/panel/context";
 import { word } from "@overlord/core/vocab";
 import { useRouter } from "@tanstack/react-router";
 import { CircleAlertIcon } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { PageHeader } from "@/components/page/PageHeader";
 import { usePanelActions } from "@/components/panel/actions";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { createPopoverHandle } from "@/components/ui/popover";
 import { useIsMobile } from "@/components/ui/use-mobile";
 import { useDockOrNull } from "@/features/dock/DockProvider";
+import { NeedsYou } from "@/features/home/NeedsYou";
 import { NoPopUpOverChat } from "@/features/notify/PopUp";
 import { useReading } from "@/features/reading/reading";
 import { NodeBadge } from "@/features/sessions/NodeBadge";
@@ -34,17 +35,15 @@ import { usePendingSummary } from "./usePendingSummary";
 /**
  * A chat with any session of the workspace: its history, its live stream, and a composer to prompt, steer or abort it.
  * The page of `/sessions/$name`, and the home page's chat with the main session. Its `cite` is registered with the dock
- * while it is on screen, so an artifact can cite into this chat's composer.
+ * while it is on screen, so an artifact can cite into this chat's composer. The main session's chat, on `/` and on
+ * `/sessions/<main>` alike, holds the workspace's "Needs you" strip in its bar; another session's holds its own asks.
  */
 export function SessionChat({
   session,
   project,
-  needs,
 }: {
   readonly session: string;
   readonly project: string;
-  /** What blocks the owner (the home's strip), in the chat's "Needs you" bar over the composer. */
-  readonly needs?: ReactNode;
 }) {
   const {
     abort,

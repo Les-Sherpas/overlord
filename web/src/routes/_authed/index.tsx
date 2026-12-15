@@ -51,8 +51,6 @@ function Home() {
         <NoMain project={project} />
       ) : (
         <SessionChat
-          // What blocks the owner, in the chat's one "Needs you" bar over the composer at every size (DESIGN.md rule one).
-          needs={<NeedsYou className="" project={project} />}
           project={project}
           session={main.session}
         />

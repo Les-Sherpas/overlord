@@ -11,7 +11,6 @@ import { PAGE_MARGIN } from "@/components/page/PageHeader";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { SessionChat } from "@/features/chat/SessionChat";
 import { DockFrame } from "@/features/dock/Dock";
-import { NeedsYou } from "@/features/home/NeedsYou";
 import { NotifyLayer } from "@/features/notify/NotifyLayer";
 import { postFailure, postNotice } from "@/lib/notify";
 import { withDock } from "../../../.storybook/dock";
@@ -137,7 +136,6 @@ function Window({
             <DockFrame>
               <div className="min-h-0 flex-1 overflow-y-auto" style={{ padding: PAGE_MARGIN }}>
                 <SessionChat
-                  needs={<NeedsYou className="" project={PROJECT} />}
                   project={PROJECT}
                   session="Lead"
                 />
