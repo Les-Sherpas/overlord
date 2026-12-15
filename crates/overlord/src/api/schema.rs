@@ -3995,5 +3995,6 @@ pub struct VaultScanBody {
 /// The added lines holding a value handed out: where, never the value.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct VaultScan {
+    pub scanned: crate::vault::scan::Scanned,
     pub hits: Vec<crate::vault::scan::Hit>,
 }

@@ -360,6 +360,15 @@ therefore only as strong as the guard's refusal to plant a value in such a repos
 and the rules on writes outside `git`, such as `gh api .../contents`). A hit refuses the command under rule
 `secret-scan`, naming `file:line`, never the value; it writes a `vault.scan` audit row.
 
+The answer's `scanned` says what was read: `change`, `cleaner_off`, `no_checkout` (`cwd` missing, or neither it nor a
+directory above it holds `.git` or a bare repository: git itself refuses the command there, and a line that runs
+`git init` before `git commit` is checked before the repository exists) or `no_commit` (a push whose `HEAD` is unborn
+pushes nothing); the last three carry no hit and let the command run. A checkout git cannot read, or a change it
+cannot read, answers 409; that, a 5xx, an unreachable or timed-out overlordd leave the scan undone, and outside the
+main session the guard then refuses the commit or push under `guard-unavailable`, naming why. The scan reads the
+checkout as it is when the guard checks the call: a commit or push that an earlier part of the same command line
+prepares (`git add` then `git commit`) is not scanned for that part.
+
 ## 8. Agent environment
 
 `OP_SESSION_*`, `OP_SERVICE_ACCOUNT_TOKEN`, `OP_CONNECT_TOKEN`, `BW_SESSION`, `BW_PASSWORD`, `BW_CLIENTID`,

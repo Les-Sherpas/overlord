@@ -208,14 +208,14 @@ async fn clean(call: Call, Json(body): Json<schema::VaultTexts>) -> Result<Reply
         (status = 200, description = "Every added line of the change holding a value handed out, as file and line; none at once while cleaning is off", body = schema::VaultScan),
         (status = 400, description = "The body does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
-        (status = 409, description = "The directory is no git checkout git can read", body = schema::Error)
+        (status = 409, description = "The directory is a git checkout git cannot read, or git could not read its change", body = schema::Error)
     )
 )]
 async fn vault_scan(
     call: Call,
     Json(body): Json<schema::VaultScanBody>,
 ) -> Result<Reply, ApiError> {
-    let hits = scan(
+    let crate::vault::scan::Scan { scanned, hits } = scan(
         FsPath::new(&body.cwd),
         body.kind,
         &call.deps.nodes.vault.cleaner,
@@ -239,5 +239,5 @@ async fn vault_scan(
             call.now(),
         );
     }
-    ok(schema::VaultScan { hits })
+    ok(schema::VaultScan { scanned, hits })
 }
