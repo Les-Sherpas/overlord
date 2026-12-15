@@ -136,6 +136,34 @@ if command -v gh >/dev/null; then
     && ok "gh alias list as s01 (its own config dir)" || bad "gh alias list as s01"
 fi
 
+# --- the guard checker as a session user (C-GUARD): its git probes in the shared worktree, its own gh config dir, its
+# remote calls to overlordd (a stand-in here) all work, so it decides instead of failing closed
+port=17380
+python3 "$here/fake_overlordd.py" "$port" example/repo 2>"$(mktemp)" &
+fake_pid=$!
+as_user overlord-s01 "$H/code/wt" "${gitenv[@]}" sh -c \
+  "git remote set-url origin https://github.com/example/repo.git && git remote set-url --push origin '$H/code/remote.git'"
+for _ in $(seq 50); do (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break; sleep 0.1; done
+guard_check() {
+  printf '{"tool":"bash","cwd":"%s","input":{"command":"%s"}}' "$H/code/wt" "$1" |
+    as_user overlord-s01 "$H/code/wt" env HOME="$R/A/home" GIT_CONFIG_NOSYSTEM=1 OVERLORD_SESSION=Worker1 \
+      OVERLORD_PROFILE=worker OVERLORD_KEY=/ci/isolation OVERLORD_URL="http://127.0.0.1:$port" OVERLORD_TOKEN=ci \
+      OVERLORD_STATE_DIR="$S" "$bin" guard check
+}
+for cmd in "git push origin feat" "git push origin HEAD:main"; do
+  answer="$(guard_check "$cmd" 2>&1 || true)"
+  printf '     guard check %s -> %s\n' "$cmd" "$answer"
+  case $answer in
+    *'"block"'*) case $answer in *"checker failed"*) bad "guard check failed closed as s01 on '$cmd'" ;;
+                   *) ok "guard check decides as s01 on '$cmd'" ;; esac ;;
+    *) bad "guard check gave no answer as s01 on '$cmd'" ;;
+  esac
+done
+case "$(guard_check "git push origin HEAD:main" 2>&1 || true)" in
+  *'"block":true'*) ok "guard check as s01 refuses a push to main" ;; *) bad "guard check as s01 let a push to main through" ;;
+esac
+kill "$fake_pid" 2>/dev/null || true
+
 # --- overlordd's own git runs as the code user: a hook a session plants never runs as overlordd's user
 # The marker goes where the code user may write: it cannot reach a session's area.
 marks="$(mktemp -d)"

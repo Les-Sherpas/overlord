@@ -3,7 +3,7 @@
 scripts/ci/linux-isolation.sh: one request per connection, a big-endian u32 length then JSON, the child's three stdio
 descriptors riding with the first byte (SCM_RIGHTS); newline-delimited JSON replies.
 
-  spawner_client.py SOCKET spawn USER CWD -- ARGV...   run, print the child's stdout/stderr, exit with its code
+  spawner_client.py SOCKET spawn USER CWD -- ARGV...   run on this stdin, print its stdout/stderr, exit with its code
   spawner_client.py SOCKET refused USER                exit 0 when the spawner refuses to run anything as USER
   spawner_client.py SOCKET signal-sleeper USER         start `sleep 300` as USER, SIGTERM it, exit 0 if it died of it
   spawner_client.py SOCKET reap USER                   start a detached `sleep 300` as USER, reap USER, exit 0 if gone
@@ -57,9 +57,9 @@ def child_env(user):
 def run(path, user, cwd, argv):
     out_r, out_w = os.pipe()
     err_r, err_w = os.pipe()
-    null = os.open("/dev/null", os.O_RDONLY)
-    sock, it = spawn(path, user, cwd, argv, child_env(user), [null, out_w, err_w])
-    for fd in (null, out_w, err_w):
+    stdin = os.dup(0)
+    sock, it = spawn(path, user, cwd, argv, child_env(user), [stdin, out_w, err_w])
+    for fd in (stdin, out_w, err_w):
         os.close(fd)
     first = next(it)
     if "refused" in first:
