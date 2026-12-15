@@ -784,7 +784,15 @@ fn shell_text(text: &str) -> Vec<String> {
 
 /// The value of `--long TEXT`/`--long=TEXT`, or of a short option, among `args`: its last occurrence, the one `su`,
 /// `runuser` and `nix-shell` run (`-c true -c X` runs `X`). A value word is the option's, never read as a name.
+/// A short option is read as getopt does, glued to its value (`-cTEXT`) or ending a cluster (`-qc TEXT`); a letter
+/// before it that takes a value of its own makes this read text the wrapper does not run, which refuses more, never
+/// less.
 fn option_value(args: &[String], names: &[&str]) -> Option<String> {
+    let shorts: Vec<char> = names
+        .iter()
+        .filter(|n| !n.starts_with("--"))
+        .filter_map(|n| n.strip_prefix('-')?.chars().next())
+        .collect();
     let mut value = None;
     let mut at = 0;
     while let Some(a) = args.get(at) {
@@ -799,6 +807,20 @@ fn option_value(args: &[String], names: &[&str]) -> Option<String> {
             .find_map(|n| a.strip_prefix(&format!("{n}=")))
         {
             value = Some(v.to_owned());
+        } else if let Some(cluster) = a.strip_prefix('-').filter(|c| !c.starts_with('-')) {
+            let short = cluster
+                .char_indices()
+                .take_while(|(_, c)| c.is_ascii_alphabetic())
+                .find(|(_, c)| shorts.contains(c));
+            if let Some((i, c)) = short {
+                let glued = cluster.get(i + c.len_utf8()..).unwrap_or_default();
+                if glued.is_empty() {
+                    value = args.get(at + 1).cloned();
+                    at += 2;
+                    continue;
+                }
+                value = Some(glued.to_owned());
+            }
         }
         at += 1;
     }

@@ -410,6 +410,13 @@ static WRAPPERS: &[&str] = &[
     "su - root -c true -c 'gh pr merge 1'",
     "su root -c true --session-command='gh pr merge 1'",
     "script -q -c true -c 'gh pr merge 1' /dev/null",
+    // getopt reads a short option glued to its value, and one that ends a cluster.
+    "su -c'gh pr merge 1'",
+    "su root -c\"gh pr merge 1\"",
+    "script -c'gh pr merge 1' /dev/null",
+    "script -qc 'gh pr merge 1' /dev/null",
+    "runuser bob -c true -c'gh pr merge 1'",
+    "mise exec -c'gh pr merge 1'",
     "setpriv --reuid 1 gh pr merge 1",
     "prlimit --nofile=10 gh pr merge 1",
     "numactl --cpunodebind=0 gh pr merge 1",
