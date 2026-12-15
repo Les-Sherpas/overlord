@@ -1,0 +1,86 @@
+# A Mac's Overlord node as a container (docs/specs/2026-12-15-mac-node-compose.md §3), in OrbStack's Linux VM. Installed
+# by `overlord-mac-node` at ~/.local/share/overlord-mac-node/compose.yml from the image it verified, and run from there
+# with its env files: node.env (the Mac's settings and the hub, written by `overlord-mac-node`) and images.env (the
+# image by digest). Never run from a checkout.
+#
+# No CPU or memory limit: OrbStack's VM size is the cap. Default bridge network: OrbStack's host network is the VM's,
+# not the Mac's.
+name: overlord-node
+
+services:
+  # `overlord daemon --node <central>` (the image's entrypoint role `overlord`, under the image's tini as pid 1, which
+  # the daemon's supervised() check needs as its parent: no `init: true`, which would put a second init above it).
+  # Sessions run as `overlord` (no session pool). The Mac's home is mounted at its own path, so a session's replica is
+  # the Mac's files; grants and confirms reach Touch ID through the helper's socket.
+  node:
+    image: ${OVERLORD_SERVER_IMAGE:?run through overlord-mac-node, which pins the image}
+    command: [overlord, --node, "${OVERLORD_NODE_CENTRAL:?OVERLORD_NODE_CENTRAL is unset in node.env}"]
+    # The Mac's LocalHostName: vault grants name the machine by it.
+    hostname: ${OVERLORD_NODE_HOSTNAME:?OVERLORD_NODE_HOSTNAME is unset in node.env}
+    restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL]
+    # seccomp unconfined: the agents' sandboxes make user namespaces, which the default profile refuses.
+    security_opt: [no-new-privileges:true, seccomp=unconfined]
+    environment:
+      TZ: ${TZ:-UTC}
+      OVERLORD_SESSION_POOL_SIZE: "0"
+      OVERLORD_NODE_HOME: ${OVERLORD_NODE_HOME:?OVERLORD_NODE_HOME is unset in node.env}
+      OVERLORD_NODE_HELPER_SOCKET: /run/overlord-mac-helper/helper.sock
+      OVERLORD_NODE_UPGRADE_DIR: /var/lib/overlord-node-upgrade
+      SESAME_STEP_UP_AGENT: /run/secretive/socket.ssh
+      SSH_AUTH_SOCK: /run/host-services/ssh-auth.sock
+    # A host path that is missing fails `up` instead of becoming an empty directory on the Mac.
+    volumes:
+      - node-home:/var/lib/overlord
+      - type: bind
+        source: ${OVERLORD_NODE_HOST_HOME:?OVERLORD_NODE_HOST_HOME is unset in node.env}
+        target: ${OVERLORD_NODE_HOST_HOME}
+        bind: { create_host_path: false }
+      # The directory, not the socket: launchd makes a new socket when the helper's agent is loaded again.
+      - type: bind
+        source: ${OVERLORD_MAC_HELPER_DIR:?OVERLORD_MAC_HELPER_DIR is unset in node.env}
+        target: /run/overlord-mac-helper
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${OVERLORD_MAC_UPGRADE_DIR:?OVERLORD_MAC_UPGRADE_DIR is unset in node.env}
+        target: /var/lib/overlord-node-upgrade
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${OVERLORD_NODE_SECRETIVE_SOCKET:?OVERLORD_NODE_SECRETIVE_SOCKET is unset in node.env}
+        target: /run/secretive/socket.ssh
+        bind: { create_host_path: false }
+      # OrbStack's forward of the Mac's SSH agent (a path in its VM, not on the Mac).
+      - type: bind
+        source: /run/host-services/ssh-auth.sock
+        target: /run/host-services/ssh-auth.sock
+        bind: { create_host_path: false }
+    extra_hosts:
+      # The hub's name points at hub-forward, which shares this network namespace.
+      - "${HUB_HOST:?HUB_HOST is unset in node.env: overlord-mac-node join first}:127.0.0.1"
+      - host.docker.internal:host-gateway
+
+  # The Mimic hub through the Mac's userspace tailscaled: socat 1.8 on 127.0.0.1:<hub port> in the node's network
+  # namespace, each connection opened through the SOCKS5 proxy on the Mac's 127.0.0.1:<socks port>, naming the hub
+  # (DOMAINNAME), so the proxy resolves it on the tailnet.
+  hub-forward:
+    image: ${OVERLORD_SERVER_IMAGE}
+    network_mode: service:node
+    user: "1000:1000"
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint:
+      - /usr/bin/tini
+      - --
+      - /usr/bin/socat
+      - TCP-LISTEN:${HUB_PORT:?HUB_PORT is unset in node.env},bind=127.0.0.1,reuseaddr,fork
+      - SOCKS5-CONNECT:host.docker.internal:${OVERLORD_NODE_SOCKS_PORT:-1057}:${HUB_HOST}:${HUB_PORT}
+    command: []
+    depends_on:
+      node: { condition: service_started, restart: true }
+
+volumes:
+  # Named outright: `overlord-mac-node join` mounts it in a one-off container, outside compose.
+  node-home:
+    name: overlord-node-home

@@ -8,12 +8,13 @@
 //!    checked first against its `SHA256SUMS.sig` and the release key this binary pins
 //!    ([`crate::upgrade::signature`]; an unsigned release is refused), and smoked (a version the role or an earlier
 //!    move left there is checked and kept); on a Debian node the `overlord` package is root's, so the move hands the
-//!    version to the package's root upgrade unit instead. Its sessions run on.
+//!    version to the package's root upgrade unit instead, and a node in a container on a Mac hands it to its Mac's
+//!    upgrade job ([`UpgradeJob::MacNode`]), which verifies and starts that release's image. Its sessions run on.
 //! 2. Wait for its sessions' turns to end (the central's own upgrade's quiet point, bounded by
 //!    [`crate::rpc::supervisor::QUIET_BOUND`]), stopping and keeping them.
-//! 3. Point `<opt>/overlord` at the new tree (apt: the unit installs it), leave [`MARKER`] in the state dir, and stop:
-//!    the node's service manager (launchd's `KeepAlive`, systemd's `Restart=always`) starts the new binary, which
-//!    resumes the sessions.
+//! 3. Point `<opt>/overlord` at the new tree (apt: the unit installs it; a container: the Mac's job replaces it), leave
+//!    [`MARKER`] in the state dir, and stop: the node's service manager (launchd's `KeepAlive`, systemd's
+//!    `Restart=always`, Docker's restart policy) starts the new binary, which resumes the sessions.
 //!
 //! A failure before step 2 leaves the node on its release with its sessions running; one after it (the link, the apt
 //! unit) is written to the marker and the node restarts on its own release, which reads it. A new release that fails
@@ -34,7 +35,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt as _;
 
 use crate::rpc::backend::BoxFuture;
-use crate::upgrade::queue::{APT_DIR, Handoff, HandoffOptions, UpgradeJob, hand_off, last_result};
+use crate::upgrade::queue::{
+    APT_DIR, Handoff, HandoffOptions, MAC_NODE_UPGRADE_DIR, UpgradeJob, hand_off, last_result,
+};
 use crate::upgrade::release::{SUMS, download_timeout, tarball_name};
 use crate::upgrade::runtime::{
     TREE_OVERLORD, check_tree, run_step_or_refuse, step_timeout, swap_link, unpack, verify,
@@ -51,12 +54,12 @@ pub fn releases_url() -> String {
 pub const MARKER: &str = "node-upgrade.json";
 /// The link the node's service runs `bin/overlord` through, in the role's layout.
 pub const OPT_LINK: &str = "overlord";
-/// How long the apt upgrade unit has to take a request.
-const APT_TAKE_SECONDS: u64 = 30;
-/// How long the apt upgrade unit may run: its `TimeoutStartSec` (20 min) and room.
-const APT_RUN_WITHIN: Duration = Duration::from_mins(25);
-/// How often the node reads the apt unit's `last`.
-const APT_POLL: Duration = Duration::from_secs(2);
+/// How long the upgrade job (apt's unit, the Mac's job) has to take a request.
+const JOB_TAKE_SECONDS: u64 = 30;
+/// How long the upgrade job may run: the apt unit's `TimeoutStartSec` (20 min), an image pull on a Mac, and room.
+const JOB_RUN_WITHIN: Duration = Duration::from_mins(25);
+/// How often the node reads the upgrade job's `last`.
+const JOB_POLL: Duration = Duration::from_secs(2);
 
 /// How this node's overlord was installed, which says how it moves to another release.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,14 +69,27 @@ pub enum Install {
     Opt { opt: PathBuf },
     /// The `overlord` apt package (a Debian node): root's upgrade unit installs the release the node hands it.
     Apt { job: UpgradeJob },
+    /// A container on a Mac ([`UpgradeJob::MacNode`]): the Mac's upgrade job starts the release's image.
+    Container { job: UpgradeJob },
     /// Neither: whatever installed it moves it.
     Unmanaged { why: String },
 }
 
 impl Install {
-    /// The install of the binary this process runs, links resolved: the role's layout on an Apple Silicon Mac (the
-    /// one platform the release's tarball is built for), the apt package where dpkg owns it.
-    pub fn of_running() -> Install {
+    /// The install of the binary this process runs, links resolved: a container whose Mac shares its upgrade job's
+    /// directory ([`MAC_NODE_UPGRADE_DIR`]), the role's layout on an Apple Silicon Mac (the one platform the release's
+    /// tarball is built for), the apt package where dpkg owns it.
+    pub fn of_running(env: &Env) -> Install {
+        if let Some(dir) = env.get(MAC_NODE_UPGRADE_DIR).filter(|d| !d.is_empty())
+            && crate::upgrade::source::UpgradeSource::of_host()
+                == crate::upgrade::source::UpgradeSource::Container
+        {
+            return Install::Container {
+                job: UpgradeJob::MacNode {
+                    dir: PathBuf::from(dir),
+                },
+            };
+        }
         let exe = match std::env::current_exe().and_then(std::fs::canonicalize) {
             Ok(exe) => exe,
             Err(e) => {
@@ -256,7 +272,7 @@ pub fn roll_back(marker: &Path, install: &Install, started: &Started, running: &
     };
     let Install::Opt { opt } = install else {
         tracing::error!(
-            "node: {running} does not start ({why}), and the apt package it came from cannot be put back by the node"
+            "node: {running} does not start ({why}), and the package or image it came from cannot be put back by the node"
         );
         return;
     };
@@ -488,6 +504,11 @@ impl Follow {
             Install::Apt { .. } => {
                 format!("`sudo apt-get install overlord={version}` on this machine")
             }
+            Install::Container { .. } => {
+                format!(
+                    "`overlord-mac-node rollback` or `overlord-mac-node upgrade v{version}` on the Mac"
+                )
+            }
             Install::Unmanaged { .. } => format!("reinstall overlord {version} by hand"),
         };
         format!(
@@ -547,7 +568,7 @@ impl Follow {
         }
         match &self.config.install {
             Install::Opt { opt } => self.install_tree(opt, version).await,
-            Install::Apt { .. } => Ok(()),
+            Install::Apt { .. } | Install::Container { .. } => Ok(()),
             Install::Unmanaged { why } => Err(Error::refused(why.clone())),
         }
     }
@@ -630,21 +651,23 @@ impl Follow {
     async fn switch(&self, version: &str) -> Result<(), Error> {
         match &self.config.install {
             Install::Opt { opt } => swap_link(&opt.join(OPT_LINK), &format!("overlord-{version}")),
-            Install::Apt { job } => self.apt(job, version).await,
+            Install::Apt { job } | Install::Container { job } => {
+                self.hand_to_job(job, version).await
+            }
             Install::Unmanaged { why } => Err(Error::refused(why.clone())),
         }
     }
 
-    /// Hand `version` to the apt upgrade unit and wait for its run: the package's postinst restarts the node's unit on
-    /// it.
-    async fn apt(&self, job: &UpgradeJob, version: &str) -> Result<(), Error> {
+    /// Hand `version` to the upgrade job and wait for its run: the apt package's postinst restarts the node's unit on
+    /// it; the Mac's job replaces the node's container, ending this run.
+    async fn hand_to_job(&self, job: &UpgradeJob, version: &str) -> Result<(), Error> {
         let since = self.clock.now().floor();
         let handed = hand_off(
             version,
             HandoffOptions {
                 clock: self.clock.as_ref(),
                 launchctl: self.exec.as_ref(),
-                take_seconds: APT_TAKE_SECONDS,
+                take_seconds: JOB_TAKE_SECONDS,
                 job,
             },
         )
@@ -659,23 +682,25 @@ impl Follow {
         )]
         let ran =
             || last_result(job).filter(|last| last.target == version && last.ts as f64 >= since);
-        while self.clock.now() - since < APT_RUN_WITHIN.as_secs_f64() {
+        while self.clock.now() - since < JOB_RUN_WITHIN.as_secs_f64() {
             if let Some(last) = ran() {
                 return if last.code == 0 {
                     Ok(())
                 } else {
                     Err(Error::refused(format!(
-                        "the apt upgrade unit failed (exit {}): see {}",
+                        "the upgrade job {} failed (exit {}): see {}",
+                        job.place(),
                         last.code,
                         job.log().display()
                     )))
                 };
             }
-            self.clock.sleep(APT_POLL).await;
+            self.clock.sleep(JOB_POLL).await;
         }
         Err(Error::refused(format!(
-            "the apt upgrade unit did not finish {version} within {} min: see {}",
-            APT_RUN_WITHIN.as_secs() / 60,
+            "the upgrade job {} did not finish {version} within {} min: see {}",
+            job.place(),
+            JOB_RUN_WITHIN.as_secs() / 60,
             job.log().display()
         )))
     }

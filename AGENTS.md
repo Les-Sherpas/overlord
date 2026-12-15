@@ -1,9 +1,10 @@
 CI runs on GitHub-hosted runners (`.github/workflows/`): `pr.yml` gates every pull request (`pr / rust`,
 `pr / isolation`, `pr / web`, `pr / leaks`), `main.yml` gates main (`main / rust`, `main / web`), and `release.yml`
 cuts a release from main and ships it (`release / please` finds a merged release pull request, `release / cut` tags
-it and `release / release-pr` opens the next one, then the builds `release / macos` and `release / deb` in parallel,
-attaching nothing; `release / publish` attaches their files only once both passed, then `release / tap` and
-`release / servers`, which publishes the deb to apt.sherpas.com (`scripts/ci/linux-apt.sh`) and builds the server images
+it and `release / release-pr` opens the next one, then the builds `release / macos` and `release / deb` in parallel
+(`deb` a matrix: `overlord_X.Y.Z_amd64.deb` on ubuntu-22.04, `overlord_X.Y.Z_arm64.deb` on ubuntu-24.04-arm, each
+natively), attaching nothing; `release / publish` attaches their files only once all passed, then `release / tap` and
+`release / servers`, which publishes the amd64 deb to apt.sherpas.com (`scripts/ci/linux-apt.sh`) and builds the amd64 server images
 from it, pushes them to private ECR and signs them with KMS `alias/overlord-release-signing`
 (`scripts/ci/linux-server-image.sh`)). The apt Release is signed by the credential broker's oracle, which holds the apt
 key and signs only a tag pointing at the commit the job's OIDC token names, on main; its signatures are checked against

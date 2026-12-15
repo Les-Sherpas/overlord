@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # check-pins: what docker/server/Dockerfile depends on, checked in seconds before any build (ci-isolation.sh runs it
-# first): every public download it pins answers (HTTP 200 after redirects), and the accounts it makes have ids that
+# first): every public download it pins answers (HTTP 200 after redirects) for each architecture it pins (amd64, arm64;
+# a pin <NAME>_<arch> stands for ${NAME} in that architecture's URLs, as the build's TARGETARCH picks it), each pinned
+# sha256 has its twin for the other architecture, and the accounts it makes have ids that
 # collide with neither each other nor the base image's. No Docker needed for the first part; the second reads the base
 # image's /etc/passwd and /etc/group through `docker run` when Docker is there, else checks the plan alone.
 set -euo pipefail
@@ -10,18 +12,38 @@ fail=0
 bad() { echo "FAIL $*"; fail=1; }
 pin() { sed -n "s/^ARG $1=//p" "$df" | head -1; }
 
-# --- the public downloads, with the pins substituted (the URLs as the Dockerfile writes them)
-declare -A v
-for name in $(sed -n 's/^ARG \([A-Z0-9_]*\)=.*/\1/p' "$df"); do v[$name]=$(pin "$name"); done
+# --- the public downloads, with the pins substituted (the URLs as the Dockerfile writes them), once per architecture
+arches="amd64 arm64"
+names=$(sed -n 's/^ARG \([A-Za-z0-9_]*\)=.*/\1/p' "$df" | tr '\n' ' ')
+for name in $names; do
+  case $name in
+    *_amd64) [[ " $names " == *" ${name%_amd64}_arm64 "* ]] || bad "$name has no ${name%_amd64}_arm64" ;;
+    *_arm64) [[ " $names " == *" ${name%_arm64}_amd64 "* ]] || bad "$name has no ${name%_arm64}_amd64" ;;
+  esac
+done
 urls=$(grep -oE 'https://[^" ]+' "$df" | grep -E '\$\{[A-Z0-9_]+\}' | sort -u)
-for u in $urls; do
-  url=$u
-  for name in "${!v[@]}"; do url=${url//\$\{$name\}/${v[$name]}}; done
-  [[ $url != *'${'* ]] || { bad "$u names a pin the Dockerfile does not set"; continue; }
-  code=$(curl -sS -o /dev/null -L -I --retry 2 -w '%{http_code}' "$url" || true)
-  # Some hosts refuse HEAD: one byte by GET before calling a URL dead.
-  [ "$code" = 200 ] || code=$(curl -sS -o /dev/null -L -r 0-0 --retry 2 -w '%{http_code}' "$url" || true)
-  case $code in 200 | 206) echo "ok   $url" ;; *) bad "$url answers $code" ;; esac
+checked=" "
+for arch in $arches; do
+  declare -A v=([TARGETARCH]=$arch)
+  for name in $names; do
+    case $name in
+      *_amd64 | *_arm64) [ "${name##*_}" = "$arch" ] && v[${name%_*}]=$(pin "$name") ;;
+      *) v[$name]=$(pin "$name") ;;
+    esac
+  done
+  for u in $urls; do
+    url=$u
+    for name in "${!v[@]}"; do url=${url//\$\{$name\}/${v[$name]}}; done
+    [[ $url != *'${'* ]] || { bad "$u names a pin the Dockerfile does not set for $arch"; continue; }
+    # A URL without an architecture in it (Chrome's, amd64 only) is the same for both: checked once.
+    [[ $checked == *" $url "* ]] && continue
+    checked+="$url "
+    code=$(curl -sS -o /dev/null -L -I --retry 2 -w '%{http_code}' "$url" || true)
+    # Some hosts refuse HEAD: one byte by GET before calling a URL dead.
+    [ "$code" = 200 ] || code=$(curl -sS -o /dev/null -L -r 0-0 --retry 2 -w '%{http_code}' "$url" || true)
+    case $code in 200 | 206) echo "ok   $url" ;; *) bad "$url answers $code" ;; esac
+  done
+  unset v
 done
 
 # --- the accounts: the ids the Dockerfile's account RUN makes (spec §3) and the groups it pre-creates; keep in step

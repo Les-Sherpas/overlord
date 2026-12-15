@@ -1,6 +1,7 @@
 #!/bin/bash
-# `vault-helper.sh <out>`: compile the node's vault helper (packaging/macos/vault-helper/main.swift) to <out> and sign it
-# with the fixed identifier io.spare-cycles.overlord.vault-helper.
+# `vault-helper.sh <out>`: compile the node's vault helper (docker/server/mac-node/overlord-mac-helper.swift, which a
+# Mac's container node compiles on the Mac too) to <out> and sign it with the fixed identifier
+# io.spare-cycles.overlord.vault-helper.
 #
 # With MACOS_SIGNING_P12 (base64 of a .p12) and MACOS_SIGNING_P12_PASSWORD set, developer-id-sign.sh signs it with the
 # Les Sherpas Developer ID Application identity (team 2A799699M5) that .p12 holds. The designated requirement is then
@@ -18,7 +19,7 @@ set -euo pipefail
 [ $# = 1 ] || { echo "usage: vault-helper.sh <out>" >&2; exit 2; }
 out=$1
 identifier=io.spare-cycles.overlord.vault-helper
-source=$(cd "$(dirname "$0")/../macos/vault-helper" && pwd)/main.swift
+source=$(cd "$(dirname "$0")/../../docker/server/mac-node" && pwd)/overlord-mac-helper.swift
 
 p12=${MACOS_SIGNING_P12:-}
 p12_password=${MACOS_SIGNING_P12_PASSWORD:-}

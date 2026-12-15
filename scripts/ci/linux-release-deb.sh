@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# `linux-release-deb.sh prepare|build`: builds overlord_X.Y.Z_amd64.deb, one phase per step; the workflow's publish job
+# `linux-release-deb.sh prepare|build`: builds overlord_X.Y.Z_<arch>.deb, <arch> the runner's own (amd64 or arm64: each
+# deb is built natively, on a runner of its architecture), one phase per step; the workflow's publish job
 # attaches it, once every build passed, with the checked copy of scripts/gh-release-asset.ts, never with this file.
 # The workflow checks the tag out, so the binary and the web bundle are compiled from the tag's own source tree:
 # version.json included. A dry run (DRY_RUN set) builds and checks, nothing attached.
 # A deb is immutable once attached: a rebuilt binary is not byte-identical, and apt.sherpas.com refuses a deb of a name it
-# already holds with other content. A release that already carries overlord_X.Y.Z_amd64.deb is therefore not built at all:
+# already holds with other content. A release that already carries overlord_X.Y.Z_<arch>.deb is therefore not built at all:
 # the attached deb is the release's, and this succeeds. Nothing is ever replaced (no --clobber).
 #
 # No phase holds the GitHub App's key.
@@ -29,7 +30,14 @@ version="${tag#v}"
 
 repo=$CI_REPO
 here=$PWD
-deb_name="overlord_${version}_amd64.deb"
+# bun, at the version packaging/pins.lock pins for the macOS runtime (same build of it), per architecture.
+bun=1.4.4
+case "$(uname -m)" in
+  x86_64) arch=amd64 bun_arch=x64 bun_sha256=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c ;;
+  aarch64) arch=arm64 bun_arch=aarch64 bun_sha256=baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e ;;
+  *) echo "FATAL: no deb is built on $(uname -m) (x86_64, aarch64)" >&2; exit 1 ;;
+esac
+deb_name="overlord_${version}_${arch}.deb"
 out="$here/dist/deb"
 tree=$here
 
@@ -65,15 +73,12 @@ case $phase in
     clean=(env -u GH_TOKEN -u GITHUB_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0
       -u CI_NETRC_USERNAME -u CI_NETRC_PASSWORD -u CI_NETRC_MACHINE)
 
-    # bun, at the version packaging/pins.lock pins for the macOS runtime (same build of it).
-    bun=1.4.4
-    bun_sha256=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
     pinned="$(awk '$1 == "binary" && $2 == "bun" { print $3 }' "$tree/packaging/pins.lock")"
-    [ "$pinned" = "$bun" ] || { echo "FATAL: $tag pins bun $pinned, this script installs $bun: add its linux sha256" >&2; exit 1; }
-    curl -fsSLo "$tools/bun.zip" "https://github.com/oven-sh/bun/releases/download/bun-v$bun/bun-linux-x64.zip"
+    [ "$pinned" = "$bun" ] || { echo "FATAL: $tag pins bun $pinned, this script installs $bun: add its linux sha256s" >&2; exit 1; }
+    curl -fsSLo "$tools/bun.zip" "https://github.com/oven-sh/bun/releases/download/bun-v$bun/bun-linux-$bun_arch.zip"
     echo "$bun_sha256  $tools/bun.zip" | sha256sum --check --strict
     unzip -q -o "$tools/bun.zip" -d "$tools"
-    install -m 0755 "$tools/bun-linux-x64/bun" "$tools/bun"
+    install -m 0755 "$tools/bun-linux-$bun_arch/bun" "$tools/bun"
     # The web build's code generation runs `bunx`.
     ln -sf bun "$tools/bunx"
     export PATH="$tools:$PATH"
@@ -99,6 +104,7 @@ case $phase in
     dpkg-deb -I "$deb"
     dpkg-deb -c "$deb"
     [ "$(dpkg-deb -f "$deb" Version)" = "$version" ] || { echo "FATAL: the package's version is not $version" >&2; exit 1; }
+    [ "$(dpkg-deb -f "$deb" Architecture)" = "$arch" ] || { echo "FATAL: the package's architecture is not $arch" >&2; exit 1; }
     # What the package installs under version.json is what the binary says it is.
     dpkg-deb --fsys-tarfile "$deb" | tar -xO ./opt/overlord/version.json | tee "$tools/version.json"
     grep -q "\"commit\":\"$commit\"" "$tools/version.json"

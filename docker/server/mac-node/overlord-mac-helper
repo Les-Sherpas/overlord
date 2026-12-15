@@ -1,0 +1,90 @@
+#!/bin/bash
+# overlord-mac-helper: the Mac's side of a container node's helper (docs/specs/2026-12-15-mac-node-compose.md §2). The
+# LaunchAgent io.spare-cycles.overlord.mac-helper (launchd inetdCompatibility) starts it once per connection to its
+# socket, the connection as stdin and stdout. Wire, version 1, one request per connection:
+#
+#   request:  `overlord-mac-helper/1`, `<argc>` (1..16), argc lines each one argument in base64, then the
+#             subcommand's stdin to EOF
+#   response: `<exit code>`, `<stdout base64>`, `<stderr base64>` (one line each), then EOF
+#
+# The subcommand is one of check, approve, ask, store, confirm: those of overlord-mac-helper.swift beside this file,
+# with its arguments and exit codes. Anything else, a bad magic line or argc out of range: exit 64, stderr says why.
+#
+# The Swift source is compiled on first use into ~/Library/Caches/overlord-mac-helper/<sha256 of the source>/ (a temp
+# file then mv, so two first requests do not race), signed ad hoc with a fixed identifier; a failed compile answers 4
+# (unavailable). The helper's stdout (secrets) goes straight to base64 into memory, never to disk.
+#
+# Bash 3.2 (macOS's /bin/bash).
+set -u
+umask 077
+
+here=$(cd "$(dirname "$0")" && pwd)
+source=$here/overlord-mac-helper.swift
+identifier=io.spare-cycles.overlord.mac-helper
+subcommands=" check approve ask store confirm "
+
+# launchd's inetd mode may hand the connection to fd 2 too: this script's own diagnostics go to a log instead.
+log=${OVERLORD_MAC_HELPER_LOG:-$HOME/Library/Logs/overlord-mac-helper.log}
+mkdir -p "$(dirname "$log")" 2>/dev/null && exec 2>>"$log" || exec 2>/dev/null
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/overlord-mac-helper.XXXXXX") || exit 1
+building=
+trap 'rm -rf "$tmp"; [ -z "$building" ] || rm -f "$building"' EXIT
+
+b64() { base64 | tr -d '\n'; }
+
+# answer <exit code> <stdout base64> <stderr file>
+answer() {
+  printf '%s\n%s\n%s\n' "$1" "$2" "$(b64 <"$3")"
+  exit 0
+}
+
+# refuse <why>: exit 64 after draining what the client still sends, so it reads the answer instead of a reset.
+refuse() {
+  head -c 1048576 >/dev/null 2>&1
+  printf 'overlord-mac-helper: %s\n' "$1" >"$tmp/err"
+  answer 64 "" "$tmp/err"
+}
+
+IFS= read -r magic || refuse "no request"
+[ "$magic" = "overlord-mac-helper/1" ] || refuse "not an overlord-mac-helper/1 request"
+IFS= read -r argc || refuse "no argument count"
+case $argc in '' | *[!0-9]* | ???*) refuse "argument count '$argc' is not 1 to 16" ;; esac
+argc=$((10#$argc))
+[ "$argc" -ge 1 ] && [ "$argc" -le 16 ] || refuse "argument count $argc is not 1 to 16"
+
+args=()
+i=0
+while [ "$i" -lt "$argc" ]; do
+  IFS= read -r line || refuse "argument $((i + 1)) of $argc is missing"
+  case $line in *[!A-Za-z0-9+/=]*) refuse "argument $((i + 1)) is not base64" ;; esac
+  # The x keeps the argument's trailing newlines from command substitution.
+  arg=$(printf '%s' "$line" | base64 --decode 2>/dev/null && printf x) || refuse "argument $((i + 1)) is not base64"
+  args[i]=${arg%x}
+  i=$((i + 1))
+done
+
+case $subcommands in *" ${args[0]} "*) ;; *) refuse "unknown subcommand '${args[0]}' (check, approve, ask, store, confirm)" ;; esac
+
+sha256() { if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi; }
+hash=$(sha256 <"$source" | cut -d' ' -f1)
+cache=$HOME/Library/Caches/overlord-mac-helper/$hash
+bin=$cache/overlord-mac-helper
+if [ ! -x "$bin" ]; then
+  unavailable() {
+    { echo "overlord-mac-helper: $1"; tail -n 20 "$tmp/cc"; } >"$tmp/err"
+    answer 4 "" "$tmp/err"
+  }
+  mkdir -p "$cache" >"$tmp/cc" 2>&1 || unavailable "cannot create $cache"
+  building=$(mktemp "$cache/.build.XXXXXX") || unavailable "cannot write in $cache"
+  swiftc -O -o "$building" "$source" >"$tmp/cc" 2>&1 \
+    || unavailable "compiling $source failed (swiftc, Xcode Command Line Tools):"
+  codesign --force --sign - --identifier "$identifier" "$building" >"$tmp/cc" 2>&1 \
+    || unavailable "signing the compiled helper failed:"
+  chmod 0755 "$building"
+  mv -f "$building" "$bin"
+  building=
+fi
+
+out=$({ "$bin" "${args[@]}" 2>"$tmp/err"; echo $? >"$tmp/rc"; } | b64)
+answer "$(cat "$tmp/rc")" "$out" "$tmp/err"
