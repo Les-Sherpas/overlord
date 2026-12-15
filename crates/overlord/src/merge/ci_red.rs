@@ -432,6 +432,40 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_coloured_log_is_read_and_reaches_the_notice_without_its_colours() {
+        let jobs = json!({"total_count": 1, "jobs": [
+            {"id": 77, "name": "rust", "conclusion": "FAILURE",
+             "steps": [{"name": "test", "conclusion": "failure"}]}]});
+        let log = "\u{1b}[36;1mcargo test\u{1b}[0m\n\u{1b}[31merror\u{1b}[0m: test failed, to rerun pass `-p overlord`";
+        // gh refuses to print a log carrying escape sequences unless it is asked to.
+        let exec = FakeExec::new()
+            .on("actions/runs/9/jobs", Ran::ok(jobs.to_string()))
+            .on("logs --allow-escape-sequences", Ran::ok(log))
+            .on(
+                "actions/jobs/77/logs",
+                Ran::code(1).with_err("the response contains terminal escape sequences"),
+            );
+        let env: Vec<(String, String)> = Vec::new();
+        let step = failed_step(
+            &exec,
+            &env,
+            REPO,
+            &check("main / rust", "https://github.com/o/r/actions/runs/9"),
+        )
+        .await;
+        assert_eq!(
+            step,
+            FailedStep::Read {
+                step: "main / rust/test".to_owned(),
+                log: "cargo test\nerror: test failed, to rerun pass `-p overlord`".to_owned(),
+            }
+        );
+        assert!(step.text().contains(
+            "<untrusted origin=\"github-actions-log\">\n```\ncargo test\nerror: test failed"
+        ));
+    }
+
     #[test]
     fn a_log_cannot_close_its_untrusted_fence_or_forge_a_notice() {
         let step = FailedStep::Read {
