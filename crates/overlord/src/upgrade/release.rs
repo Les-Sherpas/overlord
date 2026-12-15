@@ -824,13 +824,23 @@ mod tests {
     }
 
     #[test]
-    fn download_asks_gh_for_the_tarball_and_the_sums_into_dir_and_returns_their_paths() {
+    fn download_asks_gh_for_the_tarball_the_sums_and_their_signature_into_dir_and_returns_their_paths()
+     {
         let dir = tempfile::tempdir().unwrap();
         let version = version_arg("0.4.0").unwrap();
         let tarball = tarball_name(version);
         signed_release(dir.path(), version);
         let exec = logged_in(Ran::ok(""));
-        let got = download(&exec, &under_test(), None, SC, version, dir.path()).unwrap();
+        let got = download(
+            &exec,
+            &under_test(),
+            None,
+            SC,
+            version,
+            dir.path(),
+            &test_key(),
+        )
+        .unwrap();
         assert_eq!(got, (dir.path().join(&tarball), dir.path().join(SUMS)));
         let calls = exec.calls();
         let call = calls
@@ -941,7 +951,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let version = version_arg("0.4.0").unwrap();
         let exec = logged_in(Ran::code(1).with_err("release not found"));
-        let e = download(&exec, &under_test(), None, SC, version, dir.path()).unwrap_err();
+        let e = download(
+            &exec,
+            &under_test(),
+            None,
+            SC,
+            version,
+            dir.path(),
+            &test_key(),
+        )
+        .unwrap_err();
         assert!(
             e.message().contains("a: release not found"),
             "{}",
@@ -1202,7 +1221,16 @@ mod tests {
         let version = version_arg("0.5.0").unwrap();
         signed_release(dir.path(), version);
         let exec = logged_in(Ran::ok(""));
-        download(&exec, &under_test(), None, TAP, version, dir.path()).unwrap();
+        download(
+            &exec,
+            &under_test(),
+            None,
+            TAP,
+            version,
+            dir.path(),
+            &test_key(),
+        )
+        .unwrap();
         let call = exec.calls().pop().unwrap();
         assert_eq!(
             call.argv.get(..6).unwrap(),

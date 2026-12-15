@@ -28,6 +28,7 @@ use crate::upgrade::run::{
     Identify, UpgradeDeps, User, apply_deps, cancel_on, cancel_run, hand_off_run, quiesce_daemon,
     real_fetch, real_hand_off, real_last_result, record_apply, resolve, rollback_run, upgrade,
 };
+use crate::upgrade::signature::{ReleaseKey, SIGNATURE, key_of, sign, test_signer};
 use crate::upgrade::source::UpgradeSource;
 use crate::upgrade::store::{arm, latest, open_upgrade, request_now};
 
@@ -800,7 +801,7 @@ async fn the_fetch_downloads_verifies_and_installs_a_release_without_activating_
     let assets = signed_assets(NEW);
     let gh = Gh::serving(
         &served,
-        &[&release::tarball_name(version(NEW)), "SHA256SUMS"],
+        &assets.iter().map(String::as_str).collect::<Vec<_>>(),
     );
     let fetch = real_fetch(&root, gh.clone(), world.env.clone(), None, test_key());
     fetch(version(NEW)).await.unwrap();
@@ -1037,7 +1038,7 @@ async fn on_the_tap_the_fetch_downloads_the_taps_own_copy() {
     let assets = signed_assets(NEW);
     let gh = Gh::serving(
         &served,
-        &[&release::tarball_name(version(NEW)), "SHA256SUMS"],
+        &assets.iter().map(String::as_str).collect::<Vec<_>>(),
     );
     real_fetch(&root, gh.clone(), world.env.clone(), None, test_key())(version(NEW))
         .await
