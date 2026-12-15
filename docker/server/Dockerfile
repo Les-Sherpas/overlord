@@ -1,42 +1,64 @@
 # syntax=docker/dockerfile:1.7
-# The images of an Overlord server's compose stack (docs/specs/2026-12-15-server-compose-stack.md), amd64 only:
-#   server  overlordd and everything its sessions run with, Mimic's hub (proxyd), Vigie, Caddy, the stack's scripts
-#   chrome  the server image plus Chrome, Xvfb and fonts, for `overlord __browser-host`
+# The images of an Overlord server's compose stack (docs/specs/2026-12-15-server-compose-stack.md):
+#   server  overlordd and everything its sessions run with, Mimic's hub (proxyd), Vigie, Caddy, the stack's scripts;
+#           linux/amd64 (the servers) and linux/arm64 (Mac nodes, docs/specs/2026-12-15-mac-node-compose.md), each
+#           built natively on its own architecture (BuildKit's TARGETARCH picks the pins)
+#   chrome  the server image plus Chrome, Xvfb and fonts, for `overlord __browser-host`; linux/amd64 only
 # Build context: this directory. Two inputs are not in git:
 #   dist/    the /opt/overlord tree of the release (bin/overlord, web/dist, version.json): the `overlord` deb's, unpacked
 #            by scripts/ci/linux-server-image.sh; docker/server/ci-isolation.sh lays out a CI build instead
-#   vendor/  the private releases pinned below (proxyd, Vigie, omp), fetched by docker/server/fetch-vendor; each one
-#            absent is left out of the image, and REQUIRE_VENDOR=1 (the release build) refuses that
+#   vendor/  the private releases pinned below (proxyd, Vigie, omp), fetched by docker/server/fetch-vendor for one
+#            architecture; each one absent for the built architecture is left out of the image, and REQUIRE_VENDOR=1
+#            (the release build) refuses that
 
-# Everything installed from outside Debian's archive, each at one version and its sha256 (amd64: every Overlord server
-# is x86_64). A bump changes the version and its sha256 together; the build refuses a download whose sha256 differs.
+# Everything installed from outside Debian's archive, each at one version and, per architecture, its sha256
+# (<NAME>_SHA256_<TARGETARCH>). A bump changes the version and both sha256 together; the build refuses a download whose
+# sha256 differs. A URL spells the architecture with ${TARGETARCH} (amd64, arm64) or with one of the spellings below
+# (<NAME>_<TARGETARCH>), which the build and docker/server/check-pins resolve alike.
+ARG GNU_ARCH_amd64=x86_64
+ARG GNU_ARCH_arm64=aarch64
+ARG NODE_ARCH_amd64=x64
+ARG NODE_ARCH_arm64=arm64
+ARG BUN_ARCH_amd64=x64
+ARG BUN_ARCH_arm64=aarch64
 
 # Public downloads.
 ARG GH_VERSION=2.106.0
-ARG GH_SHA256=a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033
+ARG GH_SHA256_amd64=a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033
+ARG GH_SHA256_arm64=5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67
 ARG JUST_VERSION=1.59.0
-ARG JUST_SHA256=409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e
+ARG JUST_SHA256_amd64=409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e
+ARG JUST_SHA256_arm64=23871b1702bfd550fb5f901778fd4290ecf2ee034a45a889fbe96d89b188086d
 ARG BUN_VERSION=1.4.4
-ARG BUN_SHA256=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
+ARG BUN_SHA256_amd64=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
+ARG BUN_SHA256_arm64=baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e
 ARG NODE_VERSION=26.13.1
-ARG NODE_SHA256=5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
+ARG NODE_SHA256_amd64=5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
+ARG NODE_SHA256_arm64=89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd
 ARG SOPS_VERSION=3.13.3
-ARG SOPS_SHA256=e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
+ARG SOPS_SHA256_amd64=e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
+ARG SOPS_SHA256_arm64=53b0abacd38ef1b12a66d6c100956691b9cefce018d91f81e73ddf7438b94d77
 ARG YQ_VERSION=4.54.3
-ARG YQ_SHA256=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+ARG YQ_SHA256_amd64=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+ARG YQ_SHA256_arm64=89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
 ARG UV_VERSION=0.13.10
-ARG UV_SHA256=bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+ARG UV_SHA256_amd64=bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+ARG UV_SHA256_arm64=14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2
 ARG ONNXRUNTIME_VERSION=1.32.0
-ARG ONNXRUNTIME_SHA256=bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
+ARG ONNXRUNTIME_SHA256_amd64=bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
+ARG ONNXRUNTIME_SHA256_arm64=81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939
 ARG RTK_VERSION=1.3.0
-ARG RTK_PROXY_SHA256=bbd7f923ae5f9b499c415a3e8c243eba6b628d9e57b2874298ff095510e16049
-# 1Password's .deb (pool/main/1/1password-cli/1password-cli-<version>.amd64.deb of its apt repository).
+ARG RTK_PROXY_SHA256_amd64=bbd7f923ae5f9b499c415a3e8c243eba6b628d9e57b2874298ff095510e16049
+ARG RTK_PROXY_SHA256_arm64=a35f59d9a3cfb20740f3c3845aa81001addce5cffe96d8c267e5ea9fdc67e05f
+# 1Password's .deb (pool/main/1/1password-cli/1password-cli-<version>.<arch>.deb of its apt repository).
 ARG OP_VERSION=2.43.0-1
-ARG OP_SHA256=97ae1eb3cae259f3c4b8306c9e1a5916ab2f06b0da106185531c4bdda2dceb89
+ARG OP_SHA256_amd64=97ae1eb3cae259f3c4b8306c9e1a5916ab2f06b0da106185531c4bdda2dceb89
+ARG OP_SHA256_arm64=6d0d28452572e780ee9c552ba11f4c0892d04f660987b9fcd56a054b0b5194d8
 # @bitwarden/cli from npm: npm checks the registry's integrity hash of this exact version.
 ARG BW_VERSION=2026.11.2
 ARG OHMYZSH_COMMIT=8e3f188f0163b652e8c899bc47aae5ba66cfce45
-# Chrome (the chrome image): Google's apt pool keeps only recent builds, so a bump is needed once this one is dropped.
+# Chrome (the chrome image, amd64 only): Google's apt pool keeps only recent builds, so a bump is needed once this one
+# is dropped.
 ARG CHROME_VERSION=159.0.8154.58-1
 ARG CHROME_SHA256=5ab9d93f3a84a2b1d9b5f40ef0561a5f67a242c073988054654f97ba2fa98e9a
 # Caddy, built with xcaddy: the Go checksum database verifies every module at these versions.
@@ -46,15 +68,18 @@ ARG CADDY_ROUTE53_VERSION=1.6.0
 ARG LIBDNS_ROUTE53_VERSION=1.6.0
 
 # Private releases, fetched with gh by docker/server/fetch-vendor into vendor/ before the build.
-# Mimic's hub: proxyd-linux-amd64 of Les-Sherpas/mimic's proxyd-v<version> release.
+# Mimic's hub: proxyd-linux-<TARGETARCH> of Les-Sherpas/mimic's proxyd-v<version> release.
 ARG PROXYD_VERSION=1.15.0
-ARG PROXYD_SHA256=7906ed1ba6606270d1d12d0959589d3dfe1bc0f7578e82da75006559422b5719
-# Vigie: vigie-x86_64-unknown-linux-gnu.tar.gz of Les-Sherpas/vigie's v<version> release.
+ARG PROXYD_SHA256_amd64=7906ed1ba6606270d1d12d0959589d3dfe1bc0f7578e82da75006559422b5719
+ARG PROXYD_SHA256_arm64=d54a9bf1574b32d5846341c40956e03c4898cb35072ceeb9420454f0979f7920
+# Vigie: vigie-<GNU_ARCH>-unknown-linux-gnu.tar.gz of Les-Sherpas/vigie's v<version> release.
 ARG VIGIE_VERSION=0.3.0
-ARG VIGIE_SHA256=83f7da70f78ce4910d20f3e5c177d375f7be820ed8b1999b1b34bf67048bbfd2
-# omp, the Les Sherpas fork: omp_<version>_amd64.deb of Les-Sherpas/homebrew-tap's omp-v<version> release.
+ARG VIGIE_SHA256_amd64=83f7da70f78ce4910d20f3e5c177d375f7be820ed8b1999b1b34bf67048bbfd2
+ARG VIGIE_SHA256_arm64=974ecf429cbaccb876181c222bb37292331b44e561e850afbf2de48e541bf764
+# omp, the Les Sherpas fork: omp_<version>_<TARGETARCH>.deb of Les-Sherpas/homebrew-tap's omp-v<version> release.
 ARG OMP_VERSION=19.6.0-spare.1
-ARG OMP_SHA256=c99216cb0693300b149a75bd4a5a855c086fc5f259737a7d2c7f4a301b57b646
+ARG OMP_SHA256_amd64=c99216cb0693300b149a75bd4a5a855c086fc5f259737a7d2c7f4a301b57b646
+ARG OMP_SHA256_arm64=a4915b0ffe2d882dd6a6aee4efa9ecfc90bbf6ffba62afe330d2cc591eb8cf55
 
 ARG DEBIAN_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ARG GOLANG_IMAGE=golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c
@@ -75,66 +100,93 @@ RUN go install "github.com/caddyserver/xcaddy/cmd/xcaddy@v${XCADDY_VERSION}" \
 
 # ---------------------------------------------------------------- downloads, each checked against its sha256
 FROM ${DEBIAN_IMAGE} AS tools
+ARG TARGETARCH
+ARG GNU_ARCH_amd64
+ARG GNU_ARCH_arm64
+ARG NODE_ARCH_amd64
+ARG NODE_ARCH_arm64
+ARG BUN_ARCH_amd64
+ARG BUN_ARCH_arm64
 ARG GH_VERSION
-ARG GH_SHA256
+ARG GH_SHA256_amd64
+ARG GH_SHA256_arm64
 ARG JUST_VERSION
-ARG JUST_SHA256
+ARG JUST_SHA256_amd64
+ARG JUST_SHA256_arm64
 ARG BUN_VERSION
-ARG BUN_SHA256
+ARG BUN_SHA256_amd64
+ARG BUN_SHA256_arm64
 ARG NODE_VERSION
-ARG NODE_SHA256
+ARG NODE_SHA256_amd64
+ARG NODE_SHA256_arm64
 ARG SOPS_VERSION
-ARG SOPS_SHA256
+ARG SOPS_SHA256_amd64
+ARG SOPS_SHA256_arm64
 ARG YQ_VERSION
-ARG YQ_SHA256
+ARG YQ_SHA256_amd64
+ARG YQ_SHA256_arm64
 ARG UV_VERSION
-ARG UV_SHA256
+ARG UV_SHA256_amd64
+ARG UV_SHA256_arm64
 ARG ONNXRUNTIME_VERSION
-ARG ONNXRUNTIME_SHA256
+ARG ONNXRUNTIME_SHA256_amd64
+ARG ONNXRUNTIME_SHA256_arm64
 ARG RTK_VERSION
-ARG RTK_PROXY_SHA256
+ARG RTK_PROXY_SHA256_amd64
+ARG RTK_PROXY_SHA256_arm64
 ARG OP_VERSION
-ARG OP_SHA256
+ARG OP_SHA256_amd64
+ARG OP_SHA256_arm64
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils \
  && rm -rf /var/lib/apt/lists/*
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
-RUN dl() { curl -fsSL --retry 3 -o "$1" "$2"; echo "$3  $1" | sha256sum -c - >/dev/null; }; \
+# pin <NAME>: the value of <NAME>_<TARGETARCH>.
+RUN case ${TARGETARCH:-} in amd64 | arm64) ;; *) echo "no pins for TARGETARCH '${TARGETARCH:-}' (amd64, arm64)" >&2; exit 1 ;; esac; \
+    pin() { local n="$1_$TARGETARCH"; [ -n "${!n:-}" ] || { echo "no $n" >&2; return 1; }; printf %s "${!n}"; }; \
+    dl() { curl -fsSL --retry 3 -o "$1" "$2"; echo "$(pin "$3")  $1" | sha256sum -c - >/dev/null; }; \
+    GNU_ARCH=$(pin GNU_ARCH) NODE_ARCH=$(pin NODE_ARCH) BUN_ARCH=$(pin BUN_ARCH); \
     mkdir -p /out/usr/local/bin /out/usr/local/node /out/opt/overlord/lib /out/deb /t; cd /t; \
-    dl gh.tgz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" "$GH_SHA256"; \
-    tar -xzf gh.tgz --strip-components=2 -C /out/usr/local/bin "gh_${GH_VERSION}_linux_amd64/bin/gh"; \
-    dl just.tgz "https://github.com/casey/just/releases/download/${JUST_VERSION}/just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz" "$JUST_SHA256"; \
+    dl gh.tgz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz" GH_SHA256; \
+    tar -xzf gh.tgz --strip-components=2 -C /out/usr/local/bin "gh_${GH_VERSION}_linux_${TARGETARCH}/bin/gh"; \
+    dl just.tgz "https://github.com/casey/just/releases/download/${JUST_VERSION}/just-${JUST_VERSION}-${GNU_ARCH}-unknown-linux-musl.tar.gz" JUST_SHA256; \
     tar -xzf just.tgz -C /out/usr/local/bin just; \
-    dl bun.zip "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" "$BUN_SHA256"; \
-    unzip -q bun.zip; install -m 0755 bun-linux-x64/bun /out/usr/local/bin/bun; ln -s bun /out/usr/local/bin/bunx; \
-    dl node.txz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" "$NODE_SHA256"; \
+    dl bun.zip "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${BUN_ARCH}.zip" BUN_SHA256; \
+    unzip -q bun.zip; install -m 0755 "bun-linux-${BUN_ARCH}/bun" /out/usr/local/bin/bun; ln -s bun /out/usr/local/bin/bunx; \
+    dl node.txz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" NODE_SHA256; \
     tar -xJf node.txz --strip-components=1 -C /out/usr/local/node; \
-    dl /out/usr/local/bin/sops "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64" "$SOPS_SHA256"; \
-    dl /out/usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64" "$YQ_SHA256"; \
-    dl uv.tgz "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" "$UV_SHA256"; \
-    tar -xzf uv.tgz --strip-components=1 -C /out/usr/local/bin uv-x86_64-unknown-linux-gnu/uv uv-x86_64-unknown-linux-gnu/uvx; \
-    dl ort.tgz "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz" "$ONNXRUNTIME_SHA256"; \
-    tar -xzf ort.tgz -O "onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}" > /out/opt/overlord/lib/libonnxruntime.so; \
-    dl rtk.tgz "https://github.com/rtk-ai/rtk/releases/download/v${RTK_VERSION}/rtk-proxy-x86_64-unknown-linux-musl.tar.gz" "$RTK_PROXY_SHA256"; \
+    dl /out/usr/local/bin/sops "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.${TARGETARCH}" SOPS_SHA256; \
+    dl /out/usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_${TARGETARCH}" YQ_SHA256; \
+    dl uv.tgz "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${GNU_ARCH}-unknown-linux-gnu.tar.gz" UV_SHA256; \
+    tar -xzf uv.tgz --strip-components=1 -C /out/usr/local/bin "uv-${GNU_ARCH}-unknown-linux-gnu/uv" "uv-${GNU_ARCH}-unknown-linux-gnu/uvx"; \
+    dl ort.tgz "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-${BUN_ARCH}-${ONNXRUNTIME_VERSION}.tgz" ONNXRUNTIME_SHA256; \
+    tar -xzf ort.tgz -O "onnxruntime-linux-${BUN_ARCH}-${ONNXRUNTIME_VERSION}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}" > /out/opt/overlord/lib/libonnxruntime.so; \
+    dl rtk.tgz "https://github.com/rtk-ai/rtk/releases/download/v${RTK_VERSION}/rtk-proxy-${GNU_ARCH}-unknown-linux-musl.tar.gz" RTK_PROXY_SHA256; \
     tar -xzf rtk.tgz -C /out/usr/local/bin rtk-proxy; \
-    dl /out/deb/1password-cli.deb "https://downloads.1password.com/linux/debian/amd64/pool/main/1/1password-cli/1password-cli-${OP_VERSION}.amd64.deb" "$OP_SHA256"; \
+    dl /out/deb/1password-cli.deb "https://downloads.1password.com/linux/debian/${TARGETARCH}/pool/main/1/1password-cli/1password-cli-${OP_VERSION}.${TARGETARCH}.deb" OP_SHA256; \
     chmod 0755 /out/usr/local/bin/*; rm -rf /t
 
 # ---------------------------------------------------------------- server
 FROM ${DEBIAN_IMAGE} AS server
+ARG TARGETARCH
+ARG GNU_ARCH_amd64
+ARG GNU_ARCH_arm64
 ARG OHMYZSH_COMMIT
 ARG BW_VERSION
-ARG PROXYD_SHA256
-ARG VIGIE_SHA256
+ARG PROXYD_SHA256_amd64
+ARG PROXYD_SHA256_arm64
+ARG VIGIE_SHA256_amd64
+ARG VIGIE_SHA256_arm64
 ARG OMP_VERSION
-ARG OMP_SHA256
+ARG OMP_SHA256_amd64
+ARG OMP_SHA256_arm64
 ARG REQUIRE_VENDOR=0
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # The runtime set roles/base installed on the host: what overlordd, its backups and the agents' builds run.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl wget git openssh-client rsync perl unzip zip xz-utils bzip2 file less jq ripgrep fd-find \
-      age python3 procps psmisc iproute2 iputils-ping bind9-dnsutils util-linux sqlite3 tzdata tini \
+      age python3 procps psmisc iproute2 iputils-ping bind9-dnsutils util-linux sqlite3 tzdata tini socat \
       build-essential cmake pkg-config libatomic1 libssl-dev \
       zsh fzf zsh-autosuggestions zsh-syntax-highlighting htop tmux \
  && ln -s /usr/bin/fdfind /usr/local/bin/fd \
@@ -167,21 +219,24 @@ RUN groupadd -g 2500 onepassword-cli \
  && git -C /usr/local/share/oh-my-zsh checkout --quiet "$OHMYZSH_COMMIT" \
  && rm -rf /usr/local/share/oh-my-zsh/.git /root/.npm
 
-# The private releases, those present (vendor/: docker/server/fetch-vendor).
-COPY vendor/ /tmp/vendor/
-RUN cd /tmp/vendor; missing=; \
-    if [ -f proxyd-linux-amd64 ]; then \
-      echo "$PROXYD_SHA256  proxyd-linux-amd64" | sha256sum -c - >/dev/null; install -m 0755 proxyd-linux-amd64 /usr/bin/proxyd; \
+# The private releases of this architecture, those present (vendor/: docker/server/fetch-vendor), mounted for this step
+# alone: no layer keeps vendor/, which may hold the other architecture's files too.
+RUN --mount=type=bind,source=vendor,target=/tmp/vendor \
+    pin() { local n="$1_$TARGETARCH"; [ -n "${!n:-}" ] || { echo "no $n" >&2; return 1; }; printf %s "${!n}"; }; \
+    proxyd="proxyd-linux-${TARGETARCH}" vigie="vigie-$(pin GNU_ARCH)-unknown-linux-gnu.tar.gz" \
+      omp="omp_${OMP_VERSION}_${TARGETARCH}.deb"; \
+    cd /tmp/vendor; missing=; \
+    if [ -f "$proxyd" ]; then \
+      echo "$(pin PROXYD_SHA256)  $proxyd" | sha256sum -c - >/dev/null; install -m 0755 "$proxyd" /usr/bin/proxyd; \
     else missing="$missing proxyd"; fi; \
-    if [ -f vigie-x86_64-unknown-linux-gnu.tar.gz ]; then \
-      echo "$VIGIE_SHA256  vigie-x86_64-unknown-linux-gnu.tar.gz" | sha256sum -c - >/dev/null; \
-      tar -xzf vigie-x86_64-unknown-linux-gnu.tar.gz -C /usr/local/bin vigie vigied; \
+    if [ -f "$vigie" ]; then \
+      echo "$(pin VIGIE_SHA256)  $vigie" | sha256sum -c - >/dev/null; \
+      tar -xzf "$vigie" -C /usr/local/bin vigie vigied; \
     else missing="$missing vigie"; fi; \
-    if [ -f "omp_${OMP_VERSION}_amd64.deb" ]; then \
-      echo "$OMP_SHA256  omp_${OMP_VERSION}_amd64.deb" | sha256sum -c - >/dev/null; \
-      apt-get update; apt-get install -y --no-install-recommends "./omp_${OMP_VERSION}_amd64.deb"; rm -rf /var/lib/apt/lists/*; \
+    if [ -f "$omp" ]; then \
+      echo "$(pin OMP_SHA256)  $omp" | sha256sum -c - >/dev/null; \
+      apt-get update; apt-get install -y --no-install-recommends "/tmp/vendor/$omp"; rm -rf /var/lib/apt/lists/*; \
     else missing="$missing omp"; fi; \
-    rm -rf /tmp/vendor; \
     if [ -n "$missing" ]; then \
       [ "$REQUIRE_VENDOR" = 1 ] && { echo "vendor/ lacks:$missing (docker/server/fetch-vendor)" >&2; exit 1; }; \
       echo "left out:$missing" > /etc/overlord-server-incomplete; \
@@ -192,6 +247,8 @@ COPY dist/ /opt/overlord/
 COPY share-tree.sh setup entrypoint overlord-stack renumber-accounts daemon-settings.py vigie-pair.py vigie-seed.py \
      /usr/local/lib/overlord-server/
 COPY compose.yml Caddyfile shell/zshrc /usr/local/share/overlord-server/
+# A Mac node's helper side (docs/specs/2026-12-15-mac-node-compose.md), which its host script takes out of the image.
+COPY mac-node/ /usr/local/share/overlord-mac-node/
 RUN chmod 0755 /usr/local/lib/overlord-server/* \
  && test -x /opt/overlord/bin/overlord \
  && ln -s /opt/overlord/bin/overlord /usr/local/bin/overlord \
@@ -206,9 +263,11 @@ CMD ["overlord"]
 
 # ---------------------------------------------------------------- chrome
 FROM server AS chrome
+ARG TARGETARCH
 ARG CHROME_VERSION
 ARG CHROME_SHA256
-RUN curl -fsSL --retry 3 -o /tmp/chrome.deb \
+RUN [ "$TARGETARCH" = amd64 ] || { echo "the chrome image is linux/amd64 only (Chrome ships no linux arm64 deb), not $TARGETARCH" >&2; exit 1; }; \
+    curl -fsSL --retry 3 -o /tmp/chrome.deb \
       "https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_${CHROME_VERSION}_amd64.deb" \
  && echo "${CHROME_SHA256}  /tmp/chrome.deb" | sha256sum -c - >/dev/null \
  && apt-get update \

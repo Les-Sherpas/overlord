@@ -1,0 +1,146 @@
+# A Mac node as a Linux container, and no macOS build
+
+A Mac that is an Overlord node (loup-laptop, anna-laptop, sebastien-laptop) runs the node daemon as the Linux release
+inside Docker (OrbStack on the Mac), from the same signed `overlord-server` image the servers run, as its native arm64
+build (the image is multi-arch; servers keep amd64). The one native piece
+left on the Mac is a socket-activated helper for what only macOS can do: Touch ID, the login Keychain and an AppKit
+dialog. Once every Mac node runs this way, the release stops building, signing and notarising anything for macOS.
+
+Files: `docker/mac-node/` (compose file, `overlord-mac-node` host script), `packaging/mac-node/` (the helper: a bash
+wrapper, its Swift source, its LaunchAgent), `crates/overlord/src/node/node_vault/platform.rs` (the helper over a
+socket). Runbook: `docs/plans/2026-12-15-mac-node-compose-runbook.md`.
+
+## 1. What is macOS-only today, and where it goes
+
+| Today (native node, macOS build) | After |
+| --- | --- |
+| `overlord-vault-helper` (Swift, Developer ID-signed in the release): `check`, `approve` (Touch ID, then the master password from the login Keychain), `ask`, `store`, `confirm` | The same Swift source, compiled **on the Mac** by the helper's wrapper on first use (`swiftc`, Xcode Command Line Tools), reached from the container over a Unix socket launchd owns (§2) |
+| 1Password/Bitwarden grants: `op`/`bw` signed in with the master password, keepalive (#173) | Unchanged code in the container: the Linux `op`/`bw` of the image, the master password from the helper's `approve`, once per grant |
+| `node_exec` and its Touch ID confirm (`local_approval`) | Runs in the container (Linux), the confirm drawn by the helper's `confirm`; the Mac's files are there at their own paths (§3) |
+| Approved machine changes (`node_ask_approval`), `sudo` through an `osascript` askpass (`approval::PasswordPrompt`) | **Gone on a container node**: no `sudo`, and a change to the container is not a change to the Mac. The node answers `op_failed`, as any node without a password prompt does today |
+| Sessions `--on <mac>`: omp, the user's files, Touch ID | Sessions run in the container; the user's home is bind-mounted at its own path, grants and confirms go through the helper |
+| Sesame step-up through Secretive's agent socket | The socket bind-mounted into the container (OrbStack forwards host Unix sockets); `SESAME_STEP_UP_AGENT=/run/secretive/socket.ssh` |
+| `ssh`/`git` with the Mac's agent | OrbStack's `/run/host-services/ssh-auth.sock` |
+| Mimic hub through the Mac's userspace tailscaled (SOCKS5 127.0.0.1:1057, socat forwarder on a lo0 alias) | A `hub-forward` service in the node's network namespace: socat 1.8 on 127.0.0.1:<hub port> → SOCKS5 `host.docker.internal:1057`. The Mac's tailscaled job stays; the lo0 alias and the Mac's socat go |
+| Self-upgrade: `Install::Opt` darwin-arm64 tarball, the upgrade LaunchAgent, Overlord.app, the cask, first install (#181, #182) | The node still follows its central (§4): `Install::Container` hands the central's release to the Mac's follow job, which runs `overlord-mac-node upgrade v<X.Y.Z>` (ECR login through the broker, cosign verify, digest pin, `up -d`, as `overlord-stack` does on a server) |
+| `cfg(target_os = "macos")` in `doctor/host.rs`, `processes/loop_.rs` (host sampler), `terminal` (zsh default), `upgrade/release.rs` (Keychain token), `upgrade/source.rs`, `node/follow.rs`, `node/approval.rs`, `local_approval.rs`, `platform.rs` | Deleted with the macOS build (§6, second pull request) |
+| `crates/overlord-app` (Overlord.app's executable), `packaging/macos/`, `packaging/homebrew/`, `packaging/release/{developer-id-sign,notarize,vault-helper}.sh`, `scripts/ci/macos-*`, release jobs `macos` and `tap`, publish's macOS files, `scripts/gha-trust.test.ts`'s notarise checks, pr.yml's macOS type-check (#192) | Deleted (§6) |
+
+## 2. The helper
+
+One LaunchAgent, `io.spare-cycles.overlord.mac-helper`, in the user's GUI session (so it can draw Touch ID and
+dialogs, as the native node's helper did from its LaunchAgent). launchd owns the socket
+`~/.local/state/overlord-mac-helper/helper.sock` (mode 0600, its directory 0700) with `inetdCompatibility`: each
+connection starts `packaging/mac-node/overlord-mac-helper` with the connection as stdin and stdout. Nothing runs between
+requests; there is no listener of ours, no TCP port, no socat.
+
+Wire (version 1), one request per connection:
+
+```
+request:  overlord-mac-helper/1\n <argc>\n <arg base64>\n … then the subcommand's stdin, to EOF (the node shuts its write side)
+response: <exit code>\n <stdout base64>\n <stderr base64>\n
+```
+
+The arguments and exit codes are the Swift helper's, unchanged (`check`, `approve`, `ask`, `store`, `confirm`); the
+wrapper refuses any other subcommand, more than 16 arguments, and a bad magic line. Secrets travel only in the stdin
+and stdout parts, never in arguments, never on disk: the wrapper pipes the helper's stdout straight to `base64`.
+
+The wrapper compiles `overlord-mac-helper.swift` with `swiftc` into
+`~/Library/Caches/overlord-mac-helper/<sha256 of the source>/overlord-mac-helper` the first time it meets that source
+(a temp file then `mv`, so two first requests do not race), signs it ad hoc with the fixed identifier
+`io.spare-cycles.overlord.mac-helper`, and execs that binary from then on.
+
+Why compiled Swift and not a script: Touch ID needs LocalAuthentication and the Keychain item needs Security;
+AppleScript's `with administrator privileges` lost its Touch ID prompt in macOS 14 (it asks for the password only). The
+Swift source is the one the release signs today, so its behaviour is proven; compiling it on the Mac takes no signing
+identity and no release artifact. No 1Password desktop-app integration is used: `op` still signs in with the master
+password (`OP_BIOMETRIC_UNLOCK_ENABLED=false`), which the helper hands over after Touch ID.
+
+The node reaches the helper when `OVERLORD_NODE_HELPER_SOCKET` names the socket (`platform::for_node`,
+`local_approval::for_node`), on any OS: the transport changes, the platform trait and its callers do not.
+
+## 3. The node container
+
+`docker/mac-node/compose.yml`, project `overlord-node`, run by `overlord-mac-node` from
+`~/.local/share/overlord-mac-node` (compose.yml and the host script come out of the verified image, as on a server):
+
+- `node`: the `overlord-server` image, entrypoint role `overlord` with `--node`, `OVERLORD_SESSION_POOL_SIZE=0`
+  (sessions run as `overlord`, as the native node's ran as the user). Default bridge network (OrbStack's host network
+  is the VM's, not the Mac's). `cap_drop: [ALL]` plus the entrypoint's `SETUID, SETGID, KILL`, `no-new-privileges`,
+  no limit (OrbStack's VM size is the cap).
+- Mounts: the named volume `node-home` at `/var/lib/overlord` (state, identity, `op`'s and omp's config, cargo and bun
+  caches: on the VM's disk); the user's home (`OVERLORD_NODE_HOST_HOME`, default `$HOME`) at its own path, and the
+  replicas (`OVERLORD_NODE_HOME`) in it at the path the native node used (`~/.overlord/home`, or the host's
+  `overlord_node_replica_home`), so a session's files are the Mac's files; the helper socket at
+  `/run/overlord-mac-helper/helper.sock`; Secretive's socket at `/run/secretive/socket.ssh`;
+  `/run/host-services/ssh-auth.sock` as `SSH_AUTH_SOCK`.
+- `hub-forward`: `network_mode: service:node`, socat to the hub through the Mac's proxy; `extra_hosts` points the
+  hub's name at 127.0.0.1. The hub's host and port come from the identity's `mimic_url`, written to `node.env` by
+  `overlord-mac-node join`.
+
+The image gains `socat` (trixie's 1.8, SOCKS5 with DOMAINNAME) and `/usr/local/share/overlord-mac-node/` (compose.yml,
+the host script, the helper's three files).
+
+## 4. Upgrades and image access
+
+The images are in private ECR. `overlord-mac-node` logs in as a broker workload of its own,
+`overlord-node-<name>` (`allow: aws: ecr-pull-overlord`), with a key at `~/.config/overlord-mac-node/sesame.key`, the
+same way `overlord-stack` does on a server; it verifies the image with cosign against the release key
+(`cosign.pub`, overlord-ansible `roles/stack/files/`). `upgrade <tag>` pulls, verifies, pins the digest, `up -d`,
+replaces its own script, compose file and helper files with the image's copies, and `rollback` goes back one.
+
+The node follows its central as every node does (`node/follow.rs`): the central sends its release after each `hello`,
+and a newer one is moved to. In a container whose Mac shares an upgrade directory (`OVERLORD_NODE_UPGRADE_DIR`,
+`~/.local/state/overlord-mac-node/upgrade` on the Mac), `Install::Container` hands the version to the Mac's job
+(`UpgradeJob::MacNode`, the apt unit's file contract: `queue/request`, `last`, `upgrade.log`): the LaunchAgent
+`io.spare-cycles.overlord.mac-node.follow` (`QueueDirectories`, plus a 30 s interval) runs `overlord-mac-node follow`,
+which takes the request and runs `upgrade v<X.Y.Z>`; the new container reads the move's marker from the state volume
+and reports the arrival, a failed run is reported to the central from the old release. A downgrade is refused and
+names `overlord-mac-node rollback`.
+
+The multi-arch image: release.yml builds the `overlord` deb for arm64 natively on `ubuntu-24.04-arm` beside the amd64
+one, and the Dockerfile pins every input for both architectures. The arm64 server image is built natively on
+`ubuntu-24.04-arm` too, in the `release` environment, by a job that fetches its own private inputs (a GitHub App read
+token from its mint step) and pushes by digest itself: Les-Sherpas/overlord is public, so no private file or image ever
+travels as a run artifact. An amd64 job then assembles the `v<X.Y.Z>`/`latest` index and signs and attests its digest.
+That job pair needs the broker's client on arm64, so it lands after Les-Sherpas/sesame publishes a multi-arch client
+(ticket `sesame-linux-arm64`); until then the release publishes the amd64 image as before. The chrome image stays amd64.
+
+## 5. Migration (per Mac, the native node untouched until the switch)
+
+1. Trial: the container node enrolls under a second name (`loup-laptop-docker`) beside the native `loup-laptop`; both
+   run. Prove a Touch ID 1Password grant, a `node exec` needing the confirm, a session `--on loup-laptop-docker`, a
+   sesame step-up.
+2. Switch, with no session placed on the native node: overlord-ansible `overlord_node_state: absent` with
+   `overlord_node_revoke: true` for the Mac (its play removes the launchd jobs, the tarball, the lo0 alias, the
+   forwarder, and revokes `loup-laptop`), then `overlord-mac-node rejoin loup-laptop <code>` (revoke the trial name,
+   forget its identity, join under the old name). The Keychain items stay: the helper reads the same items.
+3. The Keychain asks once, on the first `approve` (its items trusted the release's Developer ID helper, not the locally
+   built one): **Always Allow**. A change of the helper's source asks again once.
+
+## 6. Two releases
+
+1. This pull request: the helper, the socket transport, the follow job, the compose stack, the image's additions, the
+   arm64 deb and pins, the runbook. The macOS build still ships; nothing changes for a native node. A second pull
+   request adds the arm64 image and the index once sesame's multi-arch client is released; the trial (§5) starts after
+   the release that carries it.
+2. A later pull request, merged only after a release carrying the first shipped **and** every Mac node (loup-laptop,
+   anna-laptop, sebastien-laptop) switched: deletes everything in the last rows of §1's table, and the cask from
+   Les-Sherpas/homebrew-tap. A native node left then stays on its last release: it can no longer upgrade.
+
+## 7. What gets worse
+
+- OrbStack (or Docker) must be running for the node to be up; its VM's memory and CPU settings bound the sessions.
+- The release builds twice as much on Linux (an arm64 deb and image beside the amd64 ones), on GitHub's arm runners.
+- Replicas live on the Mac's disk through VirtioFS (§3), so a build in a worktree is slower than on the VM's disk; the
+  caches are on the volume.
+- Approved machine changes on the Mac (`brew`, `sudo` from a node session) no longer exist.
+- The helper's first request after an install or a change of its source compiles it (a few seconds); the Touch ID sheet
+  names `overlord-mac-helper` instead of `overlord-vault-helper`; the Keychain asks once (§5.3).
+- `node exec` runs Linux: `sw_vers` and macOS tools are gone from its read-only allowlist's reach; `ansible-playbook`
+  runs as `uvx --from ansible-core ansible-playbook`.
+- Upgrades need OrbStack, the Mac's follow job and the broker (through the Mac's tailnet proxy); a Mac asleep when the
+  central upgrades catches up on its next connection.
+- The Secretive socket and the 1Password agent's live in app containers; OrbStack documents that the 1Password agent's
+  socket does not forward. If Secretive's does not either, the fix is a second LaunchAgent bridging it with
+  `nc -U` (macOS's own), on the same pattern as the helper.

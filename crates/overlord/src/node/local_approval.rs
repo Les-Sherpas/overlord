@@ -4,9 +4,10 @@
 //! every approved machine change ([`super::approval`]) waits for this confirm, and runs only when the user approves it
 //! here.
 //!
-//! - [`LocalConfirm`]: the dialog. On a Mac with `overlord-vault-helper` beside the node's executable, [`MacHelper`]
-//!   runs `overlord-vault-helper confirm`, the full text on its stdin (never its argv); elsewhere, and in every test
-//!   process, [`NoConfirm`] answers [`Confirmed::Unavailable`].
+//! - [`LocalConfirm`]: the dialog. Where the node reaches the Mac's helper ([`MacHelper::for_node`]: beside a native
+//!   node's executable, or its socket for a node in a container on a Mac), [`MacHelper`] runs its `confirm`, the full
+//!   text on its stdin (never its argv); elsewhere, and in every test process, [`NoConfirm`] answers
+//!   [`Confirmed::Unavailable`].
 //! - [`LocalApprover`]: one dialog at a time, each within its caller's time, the wait for an earlier one included.
 //! - [`NodeLocal`]: what the node daemon gives its sessions: the approver and the `node exec` audit log's path.
 
@@ -17,7 +18,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use overlord_core::Env;
-use overlord_core::state::TEST_MARK;
 
 use super::node_exec::EXEC_AUDIT;
 use super::node_vault::platform::{MacHelper, Pending};
@@ -105,13 +105,9 @@ fn from_exit(code: Option<i32>, stderr: &str) -> Confirmed {
     }
 }
 
-/// The node's confirm: [`MacHelper`] on macOS when the helper sits next to the executable, else [`NoConfirm`]. Never
-/// the helper in a test process (`$OVERLORD_UNDER_TEST`, or a unit test): a test never draws a dialog.
+/// The node's confirm: [`MacHelper::for_node`], else [`NoConfirm`].
 pub fn for_node(env: &Env) -> Arc<dyn LocalConfirm> {
-    if cfg!(test) || env.get(TEST_MARK).is_some() || !cfg!(target_os = "macos") {
-        return Arc::new(NoConfirm);
-    }
-    match MacHelper::next_to_executable(env) {
+    match MacHelper::for_node(env) {
         Some(helper) => Arc::new(helper),
         None => Arc::new(NoConfirm),
     }

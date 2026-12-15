@@ -1,16 +1,26 @@
 #!/bin/bash
-# fetch-vendor [only...]: downloads the private releases docker/server/Dockerfile pins (its PROXYD_*, VIGIE_*, OMP_* ARG
-# defaults) into docker/server/vendor/, each checked against its sha256. gh needs read access to Les-Sherpas/mimic,
-# Les-Sherpas/vigie and Les-Sherpas/homebrew-tap (GH_TOKEN, or its own login). `only` names a subset: proxyd vigie omp.
+# fetch-vendor [--arch amd64|arm64] [only...]: downloads one architecture's private releases docker/server/Dockerfile
+# pins (its PROXYD_*, VIGIE_*, OMP_* ARG defaults, the sha256 of <NAME>_SHA256_<arch>) into docker/server/vendor/, each
+# checked against its sha256. The architecture defaults to the host's (the image is built natively). gh needs read
+# access to Les-Sherpas/mimic, Les-Sherpas/vigie and Les-Sherpas/homebrew-tap (GH_TOKEN, or its own login). `only`
+# names a subset: proxyd vigie omp.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-pin() { sed -n "s/^ARG $1=//p" "$here/Dockerfile"; }
+pin() { sed -n "s/^ARG $1=//p" "$here/Dockerfile" | head -1; }
+case $(uname -m) in
+  x86_64) arch=amd64 ;;
+  aarch64 | arm64) arch=arm64 ;;
+  *) arch=$(uname -m) ;;
+esac
+if [ "${1:-}" = --arch ]; then arch=${2:?fetch-vendor: --arch amd64|arm64}; shift 2; fi
+case $arch in amd64 | arm64) ;; *) echo "fetch-vendor: no pins for $arch (amd64, arm64)" >&2; exit 2 ;; esac
 want=${*:-proxyd vigie omp}
 mkdir -p "$here/vendor"
 cd "$here/vendor"
 
 # get <repo> <tag> <asset> <sha256>
 get() {
+  [ -n "$4" ] || { echo "fetch-vendor: the Dockerfile pins no sha256 for $3" >&2; exit 1; }
   if [ -f "$3" ] && echo "$4  $3" | sha256sum -c - >/dev/null 2>&1; then return; fi
   rm -f "$3"
   gh release download "$2" --repo "$1" --pattern "$3" --clobber
@@ -20,9 +30,10 @@ get() {
 
 for w in $want; do
   case $w in
-    proxyd) get Les-Sherpas/mimic "proxyd-v$(pin PROXYD_VERSION)" proxyd-linux-amd64 "$(pin PROXYD_SHA256)" ;;
-    vigie) get Les-Sherpas/vigie "v$(pin VIGIE_VERSION)" vigie-x86_64-unknown-linux-gnu.tar.gz "$(pin VIGIE_SHA256)" ;;
-    omp) get Les-Sherpas/homebrew-tap "omp-v$(pin OMP_VERSION)" "omp_$(pin OMP_VERSION)_amd64.deb" "$(pin OMP_SHA256)" ;;
+    proxyd) get Les-Sherpas/mimic "proxyd-v$(pin PROXYD_VERSION)" "proxyd-linux-$arch" "$(pin "PROXYD_SHA256_$arch")" ;;
+    vigie) get Les-Sherpas/vigie "v$(pin VIGIE_VERSION)" "vigie-$(pin "GNU_ARCH_$arch")-unknown-linux-gnu.tar.gz" \
+      "$(pin "VIGIE_SHA256_$arch")" ;;
+    omp) get Les-Sherpas/homebrew-tap "omp-v$(pin OMP_VERSION)" "omp_$(pin OMP_VERSION)_$arch.deb" "$(pin "OMP_SHA256_$arch")" ;;
     *) echo "fetch-vendor: unknown $w (proxyd, vigie, omp)" >&2; exit 2 ;;
   esac
 done
