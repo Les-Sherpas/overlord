@@ -175,6 +175,16 @@ impl DueKind {
     pub const fn nudging(self) -> bool {
         matches!(self, DueKind::NudgeIdle | DueKind::CiRedNudge)
     }
+
+    /// The kind a push of this due is recorded under: [`NUDGE_KIND`] for every nudge (one throttle per session),
+    /// else its own name. What the told-once checks read back, so the push is never sent twice.
+    pub const fn pushed_kind(self) -> &'static str {
+        if self.nudging() {
+            NUDGE_KIND
+        } else {
+            self.as_str()
+        }
+    }
 }
 
 /// What is due on a ticket; `mark` is what the push records, so the same one is never due twice.
@@ -394,8 +404,10 @@ fn derive(r: &Row, reading: &Reading<'_>) -> Derived {
     }
 }
 
-fn nudge_window_open(d: &Derived, g: &Reading<'_>) -> bool {
-    d.last_nudge.is_none_or(|t| g.now - t >= g.nudge_window)
+fn nudge_window_open(derived: &Derived, reading: &Reading<'_>) -> bool {
+    derived
+        .last_nudge
+        .is_none_or(|t| reading.now - t >= reading.nudge_window)
 }
 
 /// The idle nudge due on a ticket, if any: an open wait or a waiting READY silences it; a merged pull request does not,
@@ -404,8 +416,10 @@ fn nudge_window_open(d: &Derived, g: &Reading<'_>) -> bool {
 fn nudge_wanted(r: &Row, derived: &Derived, reading: &Reading<'_>) -> bool {
     !r.documentalist
         && !r.waiting
-        && g.live == Some(LiveState::Idle)
-        && d.idle.is_some_and(|i| i >= js_round(g.idle_nudge))
+        && reading.live == Some(LiveState::Idle)
+        && derived
+            .idle
+            .is_some_and(|i| i >= js_round(reading.idle_nudge))
         && r.ready_ts.is_none()
 }
 
@@ -450,11 +464,12 @@ fn stuck_due(r: &Row, derived: &Derived, reading: &Reading<'_>) -> Option<Due> {
         r.ready_sha.as_deref().unwrap_or("?"),
         iso(r.ready_ts).unwrap_or_else(|| "?".to_owned())
     );
-    let ready = d.ready.as_ref()?;
-    (ready.age_s >= js_round(g.stuck) && !told(g.pushes, "stuck", &mark)).then_some(Due {
-        kind: DueKind::Stuck,
-        mark,
-    })
+    let ready = derived.ready.as_ref()?;
+    (ready.age_s >= js_round(reading.stuck) && !told(reading.pushes, DueKind::Stuck, &mark))
+        .then_some(Due {
+            kind: DueKind::Stuck,
+            mark,
+        })
 }
 
 /// One reminder to the main session of a wait on its answer held past `supervisor.main-wait-remind-minutes`, once per
@@ -466,7 +481,9 @@ fn blocked_due(r: &Row, reading: &Reading<'_>) -> Option<Due> {
         r.slug,
         iso(Some(since)).unwrap_or_else(|| "?".to_owned())
     );
-    (g.now - since >= g.main_wait_remind && !told(g.pushes, "blocked", &mark)).then_some(Due {
+    (reading.now - since >= reading.main_wait_remind
+        && !told(reading.pushes, DueKind::Blocked, &mark))
+    .then_some(Due {
         kind: DueKind::Blocked,
         mark,
     })
@@ -497,7 +514,9 @@ fn ci_red_due(r: &Row, reading: &Reading<'_>) -> Option<Due> {
             mark: nudge_mark,
         });
     };
-    (g.now - nudged.ts >= g.ci_red && !told(g.pushes, "ci-red", &mark)).then_some(Due {
+    (reading.now - nudged.ts >= reading.ci_red
+        && !told(reading.pushes, DueKind::CiRedEscalate, &mark))
+    .then_some(Due {
         kind: DueKind::CiRedEscalate,
         mark,
     })

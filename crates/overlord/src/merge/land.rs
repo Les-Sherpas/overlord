@@ -660,7 +660,14 @@ pub fn adopt_renumber(db: &Db, slot: &Slot, github_head: &str, now: f64) -> Resu
         if written == 0 {
             return Ok(false);
         }
-        event(db, &t.workspace, t.slot_no, now, RENUMBERED, github_head)?;
+        event(
+            db,
+            &slot.workspace,
+            slot.slot_no,
+            now,
+            RENUMBERED,
+            github_head,
+        )?;
         Ok(true)
     })
 }
@@ -767,6 +774,52 @@ pub async fn land_slot(
     if let Err(e) = land(s, exec, key, slot_no, sequenced, now).await {
         tracing::info!("overlordd: slots {key}: #{slot_no}: land: {}", e.message());
     }
+}
+
+/// What a land step reads of a called slot before it talks to GitHub.
+struct LandInputs {
+    slot: Slot,
+    pr: i64,
+    account: Option<String>,
+    ignored: Vec<String>,
+    covered: Vec<String>,
+    /// Overlord updated the head during this call.
+    updated_this_call: bool,
+    /// Seconds since a renumber fix-up was adopted as the head during this call.
+    adopted_ago: Option<f64>,
+}
+
+/// The inputs of `land` for called slot `slot_no`; `None` when it is no longer called or has no pull request.
+fn read_land_inputs(
+    s: &Swarm,
+    key: &str,
+    slot_no: i64,
+    now: f64,
+) -> Result<Option<LandInputs>, Error> {
+    let db = s.db();
+    let Some(slot) = slot_of_no(&db, key, slot_no)?.filter(|t| t.state == SlotState::Called) else {
+        return Ok(None);
+    };
+    let Some(pr) = slot.pr else {
+        return Ok(None);
+    };
+    let since = slot.called_ts.unwrap_or(f64::MAX);
+    let updated_this_call = event_since(&db, key, slot_no, UPDATED, None, since)?.is_some();
+    let adopted_ago =
+        event_since(&db, key, slot_no, ADOPTED, Some(&slot.head_sha), since)?.map(|ts| now - ts);
+    let covered =
+        slot_ci(&db, key, slot_no)?.map_or_default(|c| c.covered_on(&slot.head_sha).to_vec());
+    let account = gh_account(&db, key, &slot.repo)?;
+    let ignored = super::gh::ignored_checks(&db, key)?;
+    Ok(Some(LandInputs {
+        slot,
+        pr,
+        account,
+        ignored,
+        covered,
+        updated_this_call,
+        adopted_ago,
+    }))
 }
 
 async fn land(
@@ -910,7 +963,14 @@ async fn update(
                         slot.head_sha
                     ],
                 )?;
-                event(&db, &t.workspace, t.slot_no, now, UPDATED, &t.head_sha)
+                event(
+                    &db,
+                    &slot.workspace,
+                    slot.slot_no,
+                    now,
+                    UPDATED,
+                    &slot.head_sha,
+                )
             })
         }
         Asked::Conflict(why) => send_back(s, slot, &SendBack::Conflict(why), now).await,
@@ -929,7 +989,8 @@ async fn merge(
 ) -> Result<(), Error> {
     let key = slot.workspace.as_str();
     if let Some(refusal) =
-        super::mass_deletion::gate(&s.db, exec, key, t, Some(&t.head_sha), "cannot merge").await?
+        super::mass_deletion::gate(&s.db, exec, key, slot, Some(&slot.head_sha), "cannot merge")
+            .await?
     {
         return send_back(s, slot, &SendBack::MassDeletion(refusal), now).await;
     }
@@ -1026,7 +1087,8 @@ async fn send_back(s: &Swarm, slot: &Slot, why: &SendBack, now: f64) -> Result<(
     if !written {
         return Ok(());
     }
-    if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), t, None, &why.worker_body(t)).await {
+    if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), slot, None, &why.worker_body(slot)).await
+    {
         tracing::warn!(
             "overlordd: slots {}: {}: sent back: its session not told: {}",
             slot.workspace,
@@ -1106,8 +1168,9 @@ async fn refused(s: &Swarm, slot: &Slot, doing: &str, why: &str, now: f64) -> Re
     let detail = format!("{} {why}", slot.head_sha);
     let first = {
         let db = s.db();
-        note_step(&db, t, &format!("GitHub refused to {doing}: {why}"))?;
-        let first = !super::slots::event_logged(&db, &t.workspace, t.slot_no, REFUSED, &detail)?;
+        note_step(&db, slot, &format!("GitHub refused to {doing}: {why}"))?;
+        let first =
+            !super::slots::event_logged(&db, &slot.workspace, slot.slot_no, REFUSED, &detail)?;
         if first {
             event(&db, &slot.workspace, slot.slot_no, now, REFUSED, &detail)?;
         }

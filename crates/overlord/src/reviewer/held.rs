@@ -100,14 +100,77 @@ pub async fn watch_held(
     Ok(out)
 }
 
-/// The same two steps for a reviewer whose pane reads *working* on the request it holds first: nudged once `window`
-/// after the pass first saw it at work (`sighted`, in [`PoolMemory`], the idle clock's twin), and the review taken
-/// back a window after that nudge. Both windows must have passed, so a reviewer already nudged while idle is not
-/// replaced the moment it is next seen working.
-#[allow(clippy::too_many_arguments)]
-async fn work_on_held(
-    db: &Mutex<Db>,
-    key: &str,
+/// One workspace's assigned requests and the two windows they are judged on.
+struct Held {
+    idle_window: f64,
+    working_window: f64,
+    requests: Vec<HeldRequest>,
+}
+
+/// An assigned request, its reviewer's pane, and whether it is the request that reviewer holds first.
+struct HeldRequest {
+    request: ReviewRequest,
+    pane: Option<String>,
+    first: bool,
+}
+
+/// The workspace's assigned requests after [`settle`]; `None` while the workspace is stopped.
+fn load_held(db: &Db, key: &str, now: f64) -> Result<Option<Held>, Error> {
+    if is_stopped(db, key)? {
+        return Ok(None);
+    }
+    settle(db, key, now)?;
+    let window = |setting, default| -> Result<f64, Error> {
+        let minutes = stored_int(db, key, setting, default)?.max(1);
+        Ok(f64::from(i32::try_from(minutes).unwrap_or(i32::MAX)) * 60.0)
+    };
+    let idle_window = window(IDLE_HELD_SETTING, IDLE_HELD_MINUTES)?;
+    let working_window = window(WORKING_HELD_SETTING, WORKING_HELD_MINUTES)?;
+    let mut requests = Vec::new();
+    for request in open_requests(db, key)? {
+        if request.state != RequestState::Assigned {
+            continue;
+        }
+        let Some(reviewer) = request.reviewer.as_deref() else {
+            continue;
+        };
+        let pane = read_session(db, key, reviewer)?.and_then(|s| s.pane);
+        // Only the request the reviewer holds first is judged while it works: a request pinned to a busy reviewer is
+        // assigned at once but not begun, so its clock would be a lie.
+        let first = first_held(db, key, reviewer)?.is_some_and(|(first, _)| first.id == request.id);
+        requests.push(HeldRequest {
+            request,
+            pane,
+            first,
+        });
+    }
+    Ok(Some(Held {
+        idle_window,
+        working_window,
+        requests,
+    }))
+}
+
+/// The status the reviewer's pane reads; none when it has no pane, the pane is not this session's (between agents),
+/// or the pane is missing or unanswered: nothing is known of the reviewer then, and the pool's own tick judges it.
+async fn pane_status(ops: &dyn PoolOps, pane: Option<&str>) -> Option<String> {
+    match ops.status(pane?).await {
+        Ok(Some(p)) => p.session.as_ref().and(p.status.clone()),
+        Ok(None) | Err(_) => None,
+    }
+}
+
+/// Which of the two clocks a take-back retires.
+#[derive(Clone, Copy)]
+enum Clock {
+    Idle,
+    Working,
+}
+
+/// One workspace's pass over its held requests.
+struct HeldPass<'a> {
+    db: &'a Mutex<Db>,
+    key: &'a str,
     now: f64,
     notify: &'a dyn Notify,
 }
@@ -200,16 +263,39 @@ impl HeldPass<'_> {
             }
         }
     }
-    let why = format!(
-        "{reviewer} stayed at work on it with no verdict {} min after its nudge",
-        minutes(now - nudged)
-    );
-    let taken = take_back_silent(&locked(db), key, request, now, &why)?;
-    // The clock is per assignment, like the idle one: the take-back dispatch hands the same request id to another
-    // reviewer, which must start its own window rather than inherit the wedge of the one it replaced.
-    memory.working_since.remove(&(key.to_owned(), request.id));
-    if taken != SilentTakeBack::Moved {
-        out.push(format!("{reviewer}: {what} taken back, no verdict"));
+
+    /// Take the review back for `why` and retire its `clock`; its line unless the request had moved on, and the main
+    /// session told of a first take-back.
+    async fn take_back(
+        &self,
+        memory: &mut PoolMemory,
+        request: &ReviewRequest,
+        why: String,
+        clock: Clock,
+    ) -> Result<Option<String>, Error> {
+        let key = self.key;
+        let taken = take_back_silent(&lock(self.db), key, request, self.now, &why)?;
+        // The clock is per assignment: the take-back dispatch hands the same request id to another reviewer, which
+        // must start its own window rather than inherit the wedge of the one it replaced.
+        let clocks = match clock {
+            Clock::Idle => &mut memory.idle_since,
+            Clock::Working => &mut memory.working_since,
+        };
+        clocks.remove(&(key.to_owned(), request.id));
+        let reviewer = reviewer_of(request);
+        let what = describe_request(request);
+        let line = (taken != SilentTakeBack::Moved)
+            .then(|| format!("{reviewer}: {what} taken back, no verdict"));
+        if taken == SilentTakeBack::First {
+            memory.untold.push(UntoldTakeBack {
+                key: key.to_owned(),
+                what,
+                reviewer,
+                why,
+            });
+            flush_untold(self.db, key, self.notify, memory).await;
+        }
+        Ok(line)
     }
 }
 

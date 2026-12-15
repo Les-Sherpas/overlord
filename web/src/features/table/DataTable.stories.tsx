@@ -58,9 +58,13 @@ function Table({ name }: { readonly name: string }) {
     noun: (n) => (n === 1 ? "ticket" : "tickets"),
     onView: setView,
     rowId: (r) => r.id,
-    rowLink: () => ({ follow: () => undefined, href: "#" }),
+    rowOptions: {
+      link: () => ({ follow: () => undefined, href: "#" }),
+    },
     rows: ROWS,
-    searchLabel: "/ search tickets",
+    toolbarOptions: {
+      searchLabel: "/ search tickets",
+    },
     view,
   });
   return (

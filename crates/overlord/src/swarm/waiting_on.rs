@@ -508,15 +508,9 @@ fn live_and_carried(db: &Db, key: &str) -> Result<Vec<Slot>, Error> {
     Ok(all)
 }
 
-/// A merge slot's fact: its train (declared or live), what `merge.auto-merge` holds, its call, its review, then its base's other call.
-fn merge_fact(
-    db: &Db,
-    key: &str,
-    m: &Slot,
-    live: &[Slot],
-    tickets: &[Ticket],
-    now: f64,
-) -> Result<WaitingOn, Error> {
+/// A merge slot's fact: its train (declared or live), what `merge.auto-merge` holds, its call, its review, then its
+/// base's other call.
+fn merge_fact(db: &Db, key: &str, m: &Slot, facts: &Facts, now: f64) -> Result<WaitingOn, Error> {
     let pr = match m.pr {
         Some(pr) => format!("#{pr}"),
         None => m.label(),
@@ -560,6 +554,32 @@ fn train_fact(db: &Db, key: &str, m: &Slot, pr: &str) -> Result<Option<WaitingOn
     if carried_by_slot(db, key, m.slot_no)?.is_none() {
         return Ok(None);
     }
+    let train = carrying_slot(db, key, m.slot_no)?;
+    let (name, shown) = match &train {
+        Some(t) if t.train_pr.is_some() => {
+            (t.label(), format!("{} ({})", t.label(), t.state.as_str()))
+        }
+        Some(t) => (t.label(), t.label()),
+        None => ("its train".to_owned(), "its train (assembling)".to_owned()),
+    };
+    Ok(Some(fact(
+        WaitingKind::MergeCall,
+        format!("In merge train {shown} · {pr}"),
+        match train {
+            Some(t) if t.state == crate::merge::train::TrainState::Assembling => format!(
+                "{pr} rides the merge train {} {driver} declared, which has no pull request yet: it is called \
+                 on nothing of its own, and merges when the train's pull request does.",
+                t.name(),
+                driver = t.driver
+            ),
+            _ => format!("{pr} rides merge train {name}: it merges when the train does."),
+        },
+        format!("merge of train {name}"),
+    )))
+}
+
+/// Ready slot `m` held for the user by `merge.auto-merge`: `no`, or `ask` with its call not yet approved.
+fn auto_merge_fact(db: &Db, key: &str, m: &Slot, pr: &str) -> Result<Option<WaitingOn>, Error> {
     let held = match auto_merge(db, key)? {
         AutoMerge::No if m.state == SlotState::Ready => Some(format!(
             "merge.auto-merge is no: {pr} waits for you to set it to yes or ask."

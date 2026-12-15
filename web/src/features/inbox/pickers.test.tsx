@@ -82,20 +82,20 @@ function Harness() {
   const [shown, show] = useState<string | null>(null);
   return (
     <InboxPage
-      counts={answer.data?.counts}
-      error={null}
       hrefOf={() => "#"}
-      hrefOfTodo={(id) => `/inbox?todo=${id}`}
       now={NOW}
       onView={vi.fn()}
       open={vi.fn()}
-      paging={{ loading: false, onPage: vi.fn(), onSize: vi.fn(), page: 1, size: 50 }}
+      panel={{ hrefOf: (id) => `/inbox?todo=${id}`, show, shown }}
       project={PROJECT}
-      rows={answer.data?.items ?? []}
-      show={show}
-      shown={shown}
       snapshot={SNAPSHOT}
-      total={answer.data?.total ?? 0}
+      todos={{
+        counts: answer.data?.counts,
+        error: null,
+        paging: { loading: false, onPage: vi.fn(), onSize: vi.fn(), page: 1, size: 50 },
+        rows: answer.data?.items ?? [],
+        total: answer.data?.total ?? 0,
+      }}
       view={INBOX_VIEW}
     />
   );

@@ -20,6 +20,7 @@ use crate::config::stored::{
 };
 use crate::cron::seed::CronSeed;
 use crate::jobs::{JobDeps, JobHandler, JobPayload, handler, payload_key};
+use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell};
 use crate::pins::{PinInput, PinView, Store, sweepable};
 use crate::profile::Profile;

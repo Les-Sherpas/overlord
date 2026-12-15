@@ -458,8 +458,7 @@ pub async fn hung_all(
             .collect();
         told.sort_unstable();
         for name in told {
-            if let Err(e) =
-                take_back_from(&locked(db), &key, name, now(), &format!("{name} is hung"))
+            if let Err(e) = take_back_from(&lock(db), &key, name, now(), &format!("{name} is hung"))
             {
                 tracing::info!("hung: {key} {name}: review not taken back: {}", e.message());
             }

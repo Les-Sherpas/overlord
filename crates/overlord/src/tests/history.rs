@@ -104,11 +104,15 @@ fn a_summary_revision_is_the_patch_against_the_state_before_it() {
         &db,
         KEY,
         "fix-login",
-        &before,
-        Some("Ann"),
-        Some("c1"),
-        "m",
-        20.0,
+        &Success {
+            state: &before,
+            read: ReadTo {
+                session: Some("Ann"),
+                cursor: Some("c1"),
+            },
+            model: "m",
+            next: 20.0,
+        },
         20.0,
     )
     .unwrap();
@@ -121,11 +125,15 @@ fn a_summary_revision_is_the_patch_against_the_state_before_it() {
         &db,
         KEY,
         "fix-login",
-        &after,
-        Some("Ann"),
-        Some("c2"),
-        "m",
-        40.0,
+        &Success {
+            state: &after,
+            read: ReadTo {
+                session: Some("Ann"),
+                cursor: Some("c2"),
+            },
+            model: "m",
+            next: 40.0,
+        },
         40.0,
     )
     .unwrap();
@@ -153,11 +161,15 @@ fn a_summary_revision_is_the_patch_against_the_state_before_it() {
         &db,
         KEY,
         "fix-login",
-        &after,
-        Some("Ann"),
-        Some("c3"),
-        "m",
-        60.0,
+        &Success {
+            state: &after,
+            read: ReadTo {
+                session: Some("Ann"),
+                cursor: Some("c3"),
+            },
+            model: "m",
+            next: 60.0,
+        },
         60.0,
     )
     .unwrap();

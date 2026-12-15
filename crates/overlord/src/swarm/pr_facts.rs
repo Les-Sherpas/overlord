@@ -271,10 +271,7 @@ fn read_key(db: &Db, key: &str, repo: &GithubRepo) -> Result<ReadKey, Error> {
 }
 
 /// Read every repository the plans ask of, once each.
-async fn read_repositories(
-    exec: &Arc<dyn Exec>,
-    asked: BTreeMap<ReadKey, Asked>,
-) -> HashMap<ReadKey, Result<RepoRead, String>> {
+async fn read_repositories(exec: &Arc<dyn Exec>, asked: BTreeMap<ReadKey, Asked>) -> Reads {
     let mut reads = HashMap::new();
     for (read_key, a) in asked {
         let reader = Arc::clone(exec);

@@ -268,8 +268,8 @@ mod items {
 
 mod hooks {
     use super::*;
-    use crate::hindsight::hooks::HindsightHooks;
     use crate::hindsight::handlers::queue_retain;
+    use crate::hindsight::hooks::HindsightHooks;
     use crate::memory::hooks::RetainOutcome;
     use crate::store::tickets::{Closed, Ticket};
     use crate::swarm::Swarm;

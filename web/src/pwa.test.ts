@@ -1,4 +1,6 @@
 import { serve } from "@overlord/api/testing/fakeOverlordd";
+import { upgradeQuery } from "@overlord/api/upgrade/query";
+import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   canPromptInstall,
@@ -55,13 +57,16 @@ describe("the update reload", () => {
       "GET /api/upgrade": () => Response.json({ ...UPGRADE, requested_by_hand_ts: requested }),
     }) as const;
 
+  let queryClient: QueryClient;
+
   beforeEach(() => {
     window.sessionStorage.clear();
+    queryClient = new QueryClient();
   });
 
   it("reloads once onto a newer build and records the build it reloaded for", async () => {
     serve(upgrade(null));
-    offerReload("a1")(activated("b2"));
+    offerReload("a1", queryClient)(activated("b2"));
     await vi.waitFor(() =>
       expect(window.sessionStorage.getItem("overlord.reloaded-for")).toBe("b2"),
     );
@@ -70,18 +75,32 @@ describe("the update reload", () => {
 
   it("does not reload when the page already runs the build the worker serves", async () => {
     serve(upgrade(null));
-    offerReload("a1")(activated("a1"));
-    offerReload("a1")(message({ type: "something-else", version: "b2" }));
-    offerReload("a1")(message("overlord-sw-activated"));
+    offerReload("a1", queryClient)(activated("a1"));
+    offerReload("a1", queryClient)(message({ type: "something-else", version: "b2" }));
+    offerReload("a1", queryClient)(message("overlord-sw-activated"));
     await new Promise((done) => setTimeout(done, 0));
     expect(window.sessionStorage.getItem("overlord.reloaded-for")).toBeNull();
     expect(posted()).toEqual([]);
   });
 
+  it("reads the upgrade's status afresh, into the cache its other readers share", async () => {
+    serve(upgrade(null));
+    queryClient.setQueryData(upgradeQuery.queryKey, {
+      ...UPGRADE,
+      requested_by_hand_ts: 1,
+    } as never);
+    offerReload("a1", queryClient)(activated("b2"));
+    await vi.waitFor(() =>
+      expect(queryClient.getQueryData(upgradeQuery.queryKey)).toMatchObject({
+        requested_by_hand_ts: null,
+      }),
+    );
+  });
+
   it("offers the reload, and does not loop, when this tab already reloaded for the build", async () => {
     serve(upgrade(null));
     window.sessionStorage.setItem("overlord.reloaded-for", "b2");
-    offerReload("a1")(activated("b2"));
+    offerReload("a1", queryClient)(activated("b2"));
     await vi.waitFor(() => expect(lastNotice()).toMatchObject({ title: "Update available" }));
   });
 });

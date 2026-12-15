@@ -100,9 +100,14 @@ fn alert_body(repo: &str, files: &[String], named: &[String]) -> String {
         ),
         String::new(),
     ];
-    lines.extend(files.iter().take(30).map(|file| format!("- `{file}`")));
-    if files.len() > 30 {
-        lines.push(format!("- … and {} more", files.len() - 30));
+    lines.extend(
+        files
+            .iter()
+            .take(LISTED_FILES_MAX)
+            .map(|file| format!("- `{file}`")),
+    );
+    if files.len() > LISTED_FILES_MAX {
+        lines.push(format!("- … and {} more", files.len() - LISTED_FILES_MAX));
     }
     lines.push(String::new());
     lines.push(if named.is_empty() {

@@ -6,6 +6,7 @@
 
 #[cfg(test)]
 use crate::json::js_trim;
+use crate::json::shortest_digits;
 
 /// `text` after its leading ASCII digits, `None` when there are fewer than `min`.
 #[cfg(test)]

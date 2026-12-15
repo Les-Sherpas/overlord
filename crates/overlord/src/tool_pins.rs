@@ -178,21 +178,12 @@ pub fn read(text: &str) -> Result<Vec<Pin>, Error> {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
     {
         let bad = |why: &str| Error::refused(format!("pins.lock: \"{line}\" {why}"));
-        let mut words = line.split_whitespace();
-        let (Some(kind), Some(name), Some(version), Some(checksum), Some(source)) = (
-            words.next(),
-            words.next(),
-            words.next(),
-            words.next(),
-            words.next(),
-        ) else {
-            return Err(bad(
-                "is not \"kind name version checksum source [key=value ...]\"",
-            ));
-        };
-        let kind = Kind::parse(kind).ok_or_else(|| bad("has an unknown kind"))?;
-        if !is_version(version) {
-            return Err(bad("has a version that is no x.y.z"));
+        let pin = read_row(line).map_err(bad)?;
+        if pins
+            .iter()
+            .any(|p| p.kind == pin.kind && p.name == pin.name)
+        {
+            return Err(bad("repeats a pinned name"));
         }
         pins.push(pin);
     }

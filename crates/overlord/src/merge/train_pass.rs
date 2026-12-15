@@ -343,7 +343,11 @@ impl Carriage<'_> {
                 None => return,
             }
         }
-        if !close_carried(s, exec, key, m, train, &view, account.as_deref()).await {
+        if !close_carried(
+            self.s, self.exec, self.key, self.m, self.train, view, account,
+        )
+        .await
+        {
             return;
         }
         if let Err(e) = carried_merged(&self.s.db(), self.key, self.m, sha, self.now) {
@@ -355,15 +359,48 @@ impl Carriage<'_> {
             tracing::warn!("overlordd: trains {key}: {name}: {}", e.message());
         }
     }
-    match view.state {
-        PrState::Merged | PrState::Closed => {
-            settle_outside(s, key, train, m, view.state == PrState::Merged, now).await;
+
+    /// Its own pull request is open and its train has not merged: a new head the train branch already holds moves the
+    /// row; one it does not is told once to the train's session and the orchestrator.
+    async fn follow_open_head(
+        &self,
+        train_view: Option<&PrView>,
+        view: &PrView,
+        account: Option<&str>,
+    ) {
+        let key = self.key;
+        let name = self.m.name();
+        let train_name = self.m.train_name();
+        if view.head == self.m.head_sha
+            || event_logged(
+                &self.s.db(),
+                self.key,
+                self.m.slot_no,
+                "carried-head-moved",
+                &view.head,
+            )
+            .unwrap_or(true)
+        {
+            return;
         }
         if let Some(train_view) = train_view
             && holds_commit(
                 self.exec.as_ref(),
                 &self.m.repo,
                 &view.head,
+                &train_view.head,
+                account,
+            )
+            .unwrap_or(false)
+        {
+            // The train's session already merged the new commits in: the row follows.
+            if let Err(e) = refresh_head(
+                &self.s.db(),
+                self.key,
+                self.train,
+                self.m.slot_no,
+                &view.head,
+                self.now,
             ) {
                 tracing::warn!("overlordd: trains {key}: {name}: {}", e.message());
             }

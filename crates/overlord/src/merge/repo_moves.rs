@@ -1,0 +1,153 @@
+//! A repository's merge rows following its new name: when GitHub gives a name to another repository, the slots, trains,
+//! reviews, head facts and admin-merge rows of the one that bore it move with its links ([`adopt_repo`]).
+
+use overlord_core::Error;
+use overlord_db::Db;
+use rusqlite::params;
+
+use super::slots::SlotState;
+use crate::store::task_links::{self, Moved};
+
+/// A live slot [`adopt_repo`] found can no longer land, and the name its repository goes by now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stranded {
+    pub slot_no: i64,
+    pub to: String,
+}
+
+/// The pull requests of `?1`'s links under the name `?2` that belong to repository `?3`.
+const MOVED_PRS: &str =
+    "(SELECT l.pr FROM task_links l WHERE l.workspace=?1 AND l.repo=lower(?2) AND l.repo_id=?3)";
+
+/// The merge slots of `?1` under the name `?2` that carry a link of repository `?3` (its slot, or its pull request on
+/// its ticket).
+const CARRIED: &str = "workspace=?1 AND repo=lower(?2)
+        AND EXISTS (SELECT 1 FROM task_links l WHERE l.workspace=merge_slot.workspace AND l.repo=lower(?2) AND l.repo_id=?3
+                      AND (l.slot_no=merge_slot.slot_no OR (l.pr=merge_slot.pr AND l.slug=merge_slot.slug)))";
+
+/// Make `repo` (any case) the name of GitHub repository `repo_id` among workspace `key`'s links. Each of `moved` is a
+/// repository that bore the name before ([`task_links::foreign_repo_ids`]) and the name it goes by now (else [`task_links::deleted_name`]): its
+/// links move there, with every merge slot carrying them (live ones too: a slot left under the name would put its pull
+/// request back in its task's set), and the reviews, review requests, head facts and admin-merge rows of their pull
+/// requests, so none of it blocks, claims, approves or lets through a pull request of `repo_id`, and it shows under the
+/// repository it belongs to. A row already recorded at the destination is the same pull request's: the moved copy
+/// goes. Then every link under `repo` without an id gets `repo_id`: each link is written with the id of the repository
+/// read, so one without dates from before ids were kept, and the name's holder then is its holder now (migration step
+/// 84 settled the one name reused before). Trains move with the slots they are or carry. Returns the live slots
+/// (ordered ones included) that can no longer land: moved to a deleted repository, or held under the name because the
+/// destination already has that pull request's live slot. The caller cancels each in the same transaction, then moves
+/// a held one with [`move_slot`] (cancelled, it no longer clashes with the destination's live slot).
+pub fn adopt_repo(
+    db: &Db,
+    key: &str,
+    repo: &str,
+    repo_id: i64,
+    moved: &[Moved],
+) -> Result<Vec<Stranded>, Error> {
+    db.atomically(|| -> Result<Vec<Stranded>, Error> {
+        let mut stranded = Vec::new();
+        for m in moved {
+            stranded.extend(move_carried_slots_in(db, key, repo, m)?);
+            move_pr_rows_in(db, key, repo, m)?;
+            task_links::move_links_in(db, key, repo, m)?;
+        }
+        task_links::stamp_repo_id_in(db, key, repo, repo_id)?;
+        Ok(stranded)
+    })
+}
+
+/// Move the merge slots carrying `m`'s links, and the trains they are or ride, from `repo` to `m.to`; a slot whose pull
+/// request already has a live slot at the destination stays. Returns the live ones (ordered included) that can no
+/// longer land: held under the name, or moved to a deleted repository. Joins the caller's transaction.
+fn move_carried_slots_in(
+    db: &Db,
+    key: &str,
+    repo: &str,
+    m: &Moved,
+) -> Result<Vec<Stranded>, Error> {
+    let c = db.conn();
+    let live: Vec<i64> = c
+        .prepare(&format!(
+            "SELECT slot_no FROM merge_slot WHERE {CARRIED}
+               AND state IN {live} ORDER BY slot_no",
+            live = SlotState::LIVE_SQL,
+        ))?
+        .query_map(params![key, repo, m.repo_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    c.execute(
+        &format!("UPDATE OR IGNORE merge_slot SET repo=lower(?4) WHERE {CARRIED}"),
+        params![key, repo, m.repo_id, m.to],
+    )?;
+    let mut stranded = Vec::new();
+    for slot_no in live {
+        let left: bool = c.query_row(
+            "SELECT repo=lower(?3) FROM merge_slot WHERE workspace=?1 AND slot_no=?2",
+            params![key, slot_no, repo],
+            |r| r.get(0),
+        )?;
+        if left || m.deleted {
+            stranded.push(Stranded {
+                slot_no,
+                to: m.to.clone(),
+            });
+        }
+    }
+    for table in ["merge_train", "merge_train_member"] {
+        c.execute(
+            &format!(
+                "UPDATE OR IGNORE {table} SET repo=lower(?3) WHERE workspace=?1 AND repo=lower(?2)
+                   AND slot_no IN (SELECT slot_no FROM merge_slot WHERE workspace=?1 AND repo=lower(?3))"
+            ),
+            params![key, repo, m.to],
+        )?;
+    }
+    Ok(stranded)
+}
+
+/// Move the reviews, review requests, head facts and admin-merge rows of `m`'s pull requests from `repo` to `m.to`, so
+/// none of it blocks, claims, approves or lets through a pull request of the repository now bearing the name. A row
+/// already recorded at the destination is the same pull request's: the moved copy goes. Joins the caller's transaction.
+fn move_pr_rows_in(db: &Db, key: &str, repo: &str, m: &Moved) -> Result<(), Error> {
+    let c = db.conn();
+    for table in [
+        "merge_reviews",
+        "merge_head_facts",
+        "review_requests",
+        "admin_merge_grant",
+        "admin_merge_event",
+    ] {
+        c.execute(
+            &format!(
+                "UPDATE OR IGNORE {table} SET repo=lower(?4)
+                  WHERE workspace=?1 AND repo=lower(?2) AND pr IN {MOVED_PRS}"
+            ),
+            params![key, repo, m.repo_id, m.to],
+        )?;
+    }
+    c.execute(
+        &format!(
+            "DELETE FROM admin_merge_grant WHERE workspace=?1 AND repo=lower(?2) AND pr IN {MOVED_PRS}"
+        ),
+        params![key, repo, m.repo_id],
+    )?;
+    Ok(())
+}
+
+/// Move merge slot `slot_no` and the trains it is or rides to `to`: a slot [`adopt_repo`] held under the name, once
+/// cancelled. Joins the caller's transaction.
+pub fn move_slot(db: &Db, key: &str, slot_no: i64, to: &str) -> Result<(), Error> {
+    let c = db.conn();
+    c.execute(
+        "UPDATE merge_slot SET repo=lower(?3) WHERE workspace=?1 AND slot_no=?2",
+        params![key, slot_no, to],
+    )?;
+    for table in ["merge_train", "merge_train_member"] {
+        c.execute(
+            &format!(
+                "UPDATE OR IGNORE {table} SET repo=lower(?3) WHERE workspace=?1 AND slot_no=?2"
+            ),
+            params![key, slot_no, to],
+        )?;
+    }
+    Ok(())
+}

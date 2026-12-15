@@ -1,5 +1,7 @@
 //! The state changes a slot goes through besides its call: order, attach, refresh, cancel, revoke, waive, extend.
 
+use super::rows::{Size, Slot, SlotState, event, json_list, slot_of_no, slot_of_pr};
+use super::settle::completes_head;
 use crate::config::stored::{TICKET_TTL_MINUTES, TICKET_TTL_SETTING};
 use crate::store::stored::stored_int;
 use overlord_core::Error;

@@ -25,7 +25,7 @@ import {
   ruleOf,
   ruleText,
 } from "@overlord/core/prompts/history";
-import { agoOrDay, LOCALE, msOf } from "@overlord/core/time";
+import { agoOrDay, fullDateTime, msOf } from "@overlord/core/time";
 import { cn } from "cn";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -86,11 +86,7 @@ function DiffView({
 function SavedAt({ ts }: { readonly ts: number }) {
   const ms = msOf(ts);
   return (
-    <time
-      className="tabular-nums"
-      dateTime={new Date(ms).toISOString()}
-      title={new Date(ms).toLocaleString(LOCALE)}
-    >
+    <time className="tabular-nums" dateTime={new Date(ms).toISOString()} title={fullDateTime(ms)}>
       {agoOrDay(ms, Date.now())}
     </time>
   );

@@ -13,6 +13,7 @@ use crate::caller::{Caller, Gate, proven_spawned, require_main};
 use crate::config::{
     Writer, control_kind, set_setting, setting, settings, unset_setting, written_detail,
 };
+use crate::locks::lock;
 use crate::secrets::Scope;
 use crate::secrets::self_service::{self, Asker, secret_row_id};
 use crate::swarm::models::{enabled_models, fetch_catalog};

@@ -130,8 +130,10 @@ pub struct Unreadable {
 /// Every override the parser refuses, in the order Settings lists the prompts.
 pub fn unreadable(db: &Db) -> Result<Vec<Unreadable>, Error> {
     let mut out = Vec::new();
-    for d in DEFS.iter().filter(|d| d.ruled) {
-        if let Some(error) = stored(db, d.id)?.and_then(|s| refusal(d, &s.text)) {
+    for definition in DEFS.iter().filter(|definition| definition.ruled) {
+        if let Some(error) =
+            stored(db, definition.id)?.and_then(|saved| refusal(definition, &saved.text))
+        {
             out.push(Unreadable {
                 id: definition.id,
                 title: definition.title,
@@ -158,7 +160,13 @@ pub fn state_of(db: &Db, key: &str, id: &str) -> Result<PromptState, Error> {
                 saved.default_sha != digest(definition.default),
                 Some(error),
             ),
-            None if layer.is_empty() => (State::Default, d.default.to_owned(), None, false, None),
+            None if layer.is_empty() => (
+                State::Default,
+                definition.default.to_owned(),
+                None,
+                false,
+                None,
+            ),
             None => (
                 State::Overridden,
                 match part.kind {
@@ -205,8 +213,12 @@ pub fn state_of(db: &Db, key: &str, id: &str) -> Result<PromptState, Error> {
                 what: p.what.to_owned(),
             })
             .collect(),
-        words: d.words_list(),
-        required: d.required.iter().map(|n| (*n).to_owned()).collect(),
+        words: definition.words_list(),
+        required: definition
+            .required
+            .iter()
+            .map(|n| (*n).to_owned())
+            .collect(),
     })
 }
 
@@ -222,7 +234,9 @@ fn whole_seconds(ts: f64) -> i64 {
 
 /// Every prompt as workspace `key` has it, in the order Settings lists them.
 pub fn list(db: &Db, key: &str) -> Result<Vec<PromptState>, Error> {
-    DEFS.iter().map(|d| state_of(db, key, d.id)).collect()
+    DEFS.iter()
+        .map(|definition| state_of(db, key, definition.id))
+        .collect()
 }
 
 /// Who saves a prompt's text: `overlord prompt set|unset` are the user's alone.

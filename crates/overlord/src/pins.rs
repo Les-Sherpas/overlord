@@ -911,6 +911,26 @@ impl<'a> Store<'a> {
         })
     }
 
+    /// The ticket slug a word of a note names, open or not: a link's artifact's ticket (`?artifact=`) or task
+    /// (`?task=`), else `ticket:<slug>` or a hyphenated word read as a slug.
+    fn slug_of_word(&self, word: &str) -> Result<Option<String>, Error> {
+        if !word.contains("://") {
+            return Ok(
+                Some(word.strip_prefix("ticket:").unwrap_or(word).to_owned())
+                    .filter(|s| s.contains('-')),
+            );
+        }
+        Ok(
+            match (query_value(word, "artifact"), query_value(word, "task")) {
+                (Some(id), _) => {
+                    crate::lavish::store::get(self.db, self.key, id)?.and_then(|a| a.slug)
+                }
+                (None, Some(slug)) => Some(slug.to_owned()),
+                (None, None) => None,
+            },
+        )
+    }
+
     /// Insert one pin; the caller holds the transaction `next_id` needs.
     fn insert(
         &self,

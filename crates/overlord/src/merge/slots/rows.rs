@@ -1,7 +1,9 @@
 //! The slot row ([`Slot`], its state and size), the queries that read slots, and the slot event log (`merge_event`).
 
+use super::transitions::live_or_refused;
 use overlord_core::Error;
 use overlord_db::Db;
+use rusqlite::OptionalExtension as _;
 use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
 
