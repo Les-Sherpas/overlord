@@ -371,17 +371,17 @@ mod tests {
     #[test]
     fn ignored_checks_are_neither_red_nor_running_and_no_check_at_all_is_green() {
         let items = rollup(&json!([
-            {"context": "pr / macos", "state": "FAILURE"},
-            {"context": "release / macos", "state": "PENDING"},
+            {"context": "pr / docs", "state": "FAILURE"},
+            {"context": "release / docs", "state": "PENDING"},
             {"context": "pr / rust", "state": "SUCCESS"},
         ]));
-        let default = vec!["*/ macos".to_owned()];
-        let ci = ci_gating(&items, &default);
+        let ignored = vec!["*/ docs".to_owned()];
+        let ci = ci_gating(&items, &ignored);
         assert!(!ci.is_red() && !ci.is_running(), "{ci:?}");
         assert!(
             ci_gating(&items, &[]).is_red(),
-            "nothing ignored: macOS gates"
+            "nothing ignored: docs gates"
         );
-        assert_eq!(ci_gating(&[], &default), Ci::default());
+        assert_eq!(ci_gating(&[], &ignored), Ci::default());
     }
 }

@@ -1,0 +1,212 @@
+#!/bin/bash
+# overlord-stack: the host side of an Overlord server's compose stack (docs/specs/2026-12-15-server-compose-stack.md).
+# Installed by the host play at /usr/local/sbin/overlord-stack, and replaced by each upgrade with the copy in the image
+# it verified. Root only.
+#
+#   overlord-stack pull <vX.Y.Z|latest>      log in to ECR, verify the images' signatures, pin their digests; no restart
+#   overlord-stack upgrade <vX.Y.Z|latest>   pull, then `up -d` and wait for overlordd
+#   overlord-stack up                        `up -d` on the pinned digests, wait for overlordd
+#   overlord-stack rollback                  the digests before the last upgrade, `up -d`
+#   overlord-stack keys                      mint the Mimic hub keys that are missing (overlordd's, the sessions', Vigie's)
+#   overlord-stack status                    the services, their state and health
+#   overlord-stack compose <args...>         `docker compose` on the stack, with its env files
+#
+# Files (all in /opt/overlord-stack): compose.yml (from the image), host.env (the host play's settings: the broker,
+# profiles, backup, Vigie, names), images.env (OVERLORD_SERVER_IMAGE / OVERLORD_CHROME_IMAGE by digest, this tool's),
+# images.env.previous (the ones before the last upgrade).
+set -euo pipefail
+
+dir=${OVERLORD_STACK_DIR:-/opt/overlord-stack}
+key=${OVERLORD_STACK_COSIGN_KEY:-/etc/overlord/cosign.pub}
+self=/usr/local/sbin/overlord-stack
+
+die() { echo "overlord-stack: $*" >&2; exit 1; }
+say() { echo "overlord-stack: $*"; }
+setting() { sed -n "s/^$1=//p" "$dir/host.env" | tail -1; }
+compose() { docker compose --project-directory "$dir" -f "$dir/compose.yml" --env-file "$dir/host.env" --env-file "$dir/images.env" "$@"; }
+
+[ "$(id -u)" = 0 ] || die "run as root"
+[ -f "$dir/host.env" ] || die "$dir/host.env is missing: the host play writes it"
+
+registry=
+
+# broker <args...>: the credential broker, as this server's workload (SESAME_URL, SESAME_AUTH in host.env).
+broker() {
+  local auth
+  auth=$(setting SESAME_AUTH)
+  [ -n "$auth" ] || die "SESAME_AUTH is not set in $dir/host.env"
+  SESAME_URL=$(setting SESAME_URL) SESAME_AUTH=$auth sesame "$@"
+}
+
+# Sets $registry, the pull role's account's ECR (read from STS with that role's 15 min credentials: no account number
+# is configured), and logs docker in with the role's 12 h ECR password, kept in root's docker config only.
+login() {
+  local role creds
+  role=$(setting SESAME_ECR_ROLE)
+  creds=$(broker aws "$role" --duration 900 --export) || die "the broker refused $role"
+  registry=$(
+    eval "$creds"
+    printf 'user = "%s:%s"\nheader = "x-amz-security-token: %s"\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" \
+      "$AWS_SESSION_TOKEN" | curl -fsS -K - --aws-sigv4 aws:amz:eu-west-3:sts \
+        --data 'Action=GetCallerIdentity&Version=2011-06-15' https://sts.eu-west-3.amazonaws.com/ \
+      | sed -n 's:.*<Account>\([0-9]\{12\}\)</Account>.*:\1:p'
+  ).dkr.ecr.eu-west-3.amazonaws.com
+  [[ $registry =~ ^[0-9]{12}\. ]] || die "STS named no account for $role"
+  broker ecr-login "$role" --password-only | docker login --username AWS --password-stdin "$registry" >/dev/null
+}
+
+# resolve <repository> <tag>: pulls the tag, prints <repository>@<digest> once its signature verifies against $key.
+resolve() {
+  local repo=$registry/$1 tag=$2 digest
+  docker pull --quiet "$repo:$tag" >/dev/null
+  digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$repo:$tag" | grep -m1 "^$repo@") \
+    || die "no digest for $repo:$tag"
+  cosign verify --key "$key" --insecure-ignore-tlog=true "$digest" >/dev/null 2>&1 \
+    || die "$digest is not signed by $key: refusing it (nothing changed)"
+  echo "$digest"
+}
+
+# extract <image> <path in image> <destination> <mode>
+extract() {
+  local id tmp
+  id=$(docker create "$1" true)
+  tmp=$(mktemp "$3.XXXXXX")
+  if ! docker cp "$id:$2" - | tar -xO >"$tmp"; then docker rm "$id" >/dev/null; rm -f "$tmp"; die "no $2 in $1"; fi
+  docker rm "$id" >/dev/null
+  chmod "$4" "$tmp"
+  mv -f "$tmp" "$3"
+}
+
+wait_healthy() {
+  for _ in $(seq 90); do
+    if curl -fsS -o /dev/null http://127.0.0.1:7380/healthz; then say "overlordd answers"; return 0; fi
+    sleep 2
+  done
+  compose ps
+  die "overlordd did not answer on 127.0.0.1:7380 within 3 minutes: \`overlord-stack rollback\` restores the previous images"
+}
+
+pull() {
+  local tag=${1:?pull <vX.Y.Z|latest>} server chrome=""
+  [[ $tag == latest || $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$tag is neither latest nor vX.Y.Z"
+  login
+  server=$(resolve overlord-server "$tag")
+  if [[ ,$(setting COMPOSE_PROFILES), == *,chrome,* ]]; then chrome=$(resolve overlord-chrome "$tag"); fi
+  if [ -f "$dir/images.env" ] && grep -qx "OVERLORD_SERVER_IMAGE=$server" "$dir/images.env" \
+    && grep -qx "OVERLORD_CHROME_IMAGE=$chrome" "$dir/images.env"; then
+    say "already on $server"
+  else
+    [ -f "$dir/images.env" ] && cp -p "$dir/images.env" "$dir/images.env.previous"
+    extract "$server" /usr/local/share/overlord-server/compose.yml "$dir/compose.yml" 0644
+    printf 'OVERLORD_SERVER_IMAGE=%s\nOVERLORD_CHROME_IMAGE=%s\n' "$server" "$chrome" >"$dir/images.env.new"
+    mv -f "$dir/images.env.new" "$dir/images.env"
+    say "images: $server${chrome:+ and $chrome}"
+  fi
+  if [ "${STACK_PULL_ONLY:-0}" = 1 ]; then
+    # Last: this script is replaced by the verified image's copy (a new inode; this run keeps reading the old one).
+    extract "$server" /usr/local/lib/overlord-server/overlord-stack "$self" 0755
+  fi
+}
+
+up() {
+  [ -f "$dir/images.env" ] || die "no $dir/images.env: \`overlord-stack pull <tag>\` first"
+  compose up -d --remove-orphans
+  wait_healthy
+}
+
+upgrade() {
+  STACK_PULL_ONLY=0 pull "$@"
+  up
+  extract "$(sed -n 's/^OVERLORD_SERVER_IMAGE=//p' "$dir/images.env")" /usr/local/lib/overlord-server/overlord-stack "$self" 0755
+}
+
+rollback() {
+  [ -f "$dir/images.env.previous" ] || die "no images.env.previous: nothing to roll back to"
+  cp -p "$dir/images.env" "$dir/images.env.rolled-back"
+  cp -p "$dir/images.env.previous" "$dir/images.env"
+  login
+  local server
+  server=$(sed -n 's/^OVERLORD_SERVER_IMAGE=//p' "$dir/images.env")
+  extract "$server" /usr/local/share/overlord-server/compose.yml "$dir/compose.yml" 0644
+  compose up -d --remove-orphans
+  wait_healthy
+  say "rolled back to $server (the images it replaced: $dir/images.env.rolled-back)"
+}
+
+# hub <args...>: `proxyd hub <args>` in the running mimic service, as the hub's user.
+hub() { compose exec -T -u mimic -e HOME=/var/lib/mimic -e MIMIC_HOME=/var/lib/mimic/state mimic /usr/bin/proxyd hub "$@"; }
+
+# write_key <file> <owner:group> <mode> <minted output>: the sk-hub- key of a mint's output, never printed.
+write_key() {
+  local k
+  k=$(grep -o 'sk-hub-[^[:space:]]*' <<<"$4" | head -1)
+  [ -n "$k" ] || die "the hub printed no sk-hub- key for $1; nothing was written (its output is withheld)"
+  install -o "${2%%:*}" -g "${2#*:}" -m "$3" /dev/null "$1.new"
+  printf '%s' "$k" >"$1.new"
+  mv -f "$1.new" "$1"
+}
+
+# The Mimic keys overlord-ansible's roles mimic_hub, session_isolation (mimic.yml) and vigie minted. Each is minted again
+# only when its file is gone or the hub's entry has the wrong access level.
+keys() {
+  local owner levels instances state=/var/lib/overlord/.local/state/overlord
+  owner=$(setting OVERLORD_OWNER)
+  [ -n "$owner" ] || die "OVERLORD_OWNER is not set in $dir/host.env"
+  levels=$(setting OVERLORD_MIMIC_ACCESS_LEVELS)
+  instances=$(hub instance list)
+  access() { awk -F'\t' -v n="$1" '$1 == n { print ($3 == "" ? "member" : $3) }' <<<"$instances"; }
+  local want=admin
+  [ "$levels" = 1 ] && want=issuer
+  if [ ! -s "$state/mimic-key" ] || [ "$(access "$owner")" != "$want" ]; then
+    [ -n "$(access "$owner")" ] && hub instance remove "$owner" >/dev/null
+    if [ "$want" = issuer ]; then out=$(hub instance add "$owner" --access issuer); else out=$(hub instance add "$owner" --admin); fi
+    write_key "$state/mimic-key" overlord:overlord 0600 "$out"
+    say "minted overlordd's $want key"
+    compose restart overlord
+  fi
+  if [ "$levels" = 1 ]; then
+    # Each enrolled node's instance: models only, minted by overlordd's, which may then revoke it.
+    local nodes n
+    nodes=$(compose exec -T -u overlord overlord sh -c \
+      'OVERLORD_URL=http://127.0.0.1:7380 OVERLORD_TOKEN=$(cat /var/lib/overlord/.local/state/overlord/api-token) overlord node list' \
+      | python3 -c 'import json,sys; [print(x) for n in json.load(sys.stdin) for x in {n["id"], n.get("mimic_instance") or n["id"]}]')
+    for n in $nodes; do
+      local row
+      row=$(awk -F'\t' -v n="$n" '$1 == n { print $3 "\t" $4 }' <<<"$instances")
+      if [ -n "$row" ] && [ "$row" != "gateway	minted-by=$owner" ]; then
+        hub instance set "$n" --access gateway --minted-by "$owner" >/dev/null
+        say "node $n: gateway minted by $owner"
+      fi
+    done
+  fi
+  if [ "$levels" = 1 ]; then
+    local gw=/var/lib/overlord-sessions/.shared/mimic-gateway-key sessions=$owner-sessions
+    if [ ! -s "$gw" ] || [ "$(access "$sessions")" != gateway ]; then
+      [ -n "$(access "$sessions")" ] && hub instance remove "$sessions" >/dev/null
+      write_key "$gw" overlord:overlord-agents 0640 "$(hub instance add "$sessions" --access gateway)"
+      say "minted the sessions' gateway key"
+    fi
+  fi
+  if [ "$(setting VIGIE_ENABLED)" = 1 ]; then
+    local vk=/var/lib/overlord/.local/state/vigie/mimic-key
+    if [ ! -s "$vk" ] || [ -z "$(access vigie)" ]; then
+      [ -n "$(access vigie)" ] && hub instance remove vigie >/dev/null
+      write_key "$vk" overlord:overlord 0600 "$(hub instance add vigie)"
+      say "minted Vigie's key"
+      compose restart vigie
+    fi
+  fi
+}
+
+cmd=${1:-}
+shift || true
+case $cmd in
+  pull) STACK_PULL_ONLY=1 pull "$@" ;;
+  upgrade) upgrade "$@" ;;
+  up) up ;;
+  rollback) rollback ;;
+  keys) keys ;;
+  status) compose ps ;;
+  compose) compose "$@" ;;
+  *) sed -n '2,12p' "$0" >&2; exit 2 ;;
+esac

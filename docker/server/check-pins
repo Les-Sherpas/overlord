@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# check-pins: what docker/server/Dockerfile depends on, checked in seconds before any build (ci-isolation.sh runs it
+# first): every public download it pins answers (HTTP 200 after redirects), and the accounts it makes have ids that
+# collide with neither each other nor the base image's. No Docker needed for the first part; the second reads the base
+# image's /etc/passwd and /etc/group through `docker run` when Docker is there, else checks the plan alone.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+df=$here/Dockerfile
+fail=0
+bad() { echo "FAIL $*"; fail=1; }
+pin() { sed -n "s/^ARG $1=//p" "$df" | head -1; }
+
+# --- the public downloads, with the pins substituted (the URLs as the Dockerfile writes them)
+declare -A v
+for name in $(sed -n 's/^ARG \([A-Z0-9_]*\)=.*/\1/p' "$df"); do v[$name]=$(pin "$name"); done
+urls=$(grep -oE 'https://[^" ]+' "$df" | grep -E '\$\{[A-Z0-9_]+\}' | sort -u)
+for u in $urls; do
+  url=$u
+  for name in "${!v[@]}"; do url=${url//\$\{$name\}/${v[$name]}}; done
+  [[ $url != *'${'* ]] || { bad "$u names a pin the Dockerfile does not set"; continue; }
+  code=$(curl -sS -o /dev/null -L -I --retry 2 -w '%{http_code}' "$url" || true)
+  # Some hosts refuse HEAD: one byte by GET before calling a URL dead.
+  [ "$code" = 200 ] || code=$(curl -sS -o /dev/null -L -r 0-0 --retry 2 -w '%{http_code}' "$url" || true)
+  case $code in 200 | 206) echo "ok   $url" ;; *) bad "$url answers $code" ;; esac
+done
+
+# --- the accounts: the ids the Dockerfile's account RUN makes (spec §3) and the groups it pre-creates; keep in step
+plan=$(
+  echo "uid 1000 overlord"; echo "gid 1000 overlord"; echo "gid 2000 overlord-agents"; echo "gid 2201 overlord-cdp"
+  for a in overlord-code:2001 overlord-main:2002; do echo "uid ${a#*:} ${a%%:*}"; echo "gid ${a#*:} ${a%%:*}"; done
+  for n in $(seq 1 32); do printf 'uid %d overlord-s%02d\ngid %d overlord-s%02d\n' $((2100 + n)) "$n" $((2100 + n)) "$n"; done
+  echo "uid 2200 overlord-chrome"; echo "uid 2300 mimic"; echo "gid 2300 mimic"; echo "uid 2400 caddy"; echo "gid 2400 caddy"
+  echo "gid 2500 onepassword-cli"
+)
+for kind in uid gid; do
+  dup=$(awk -v k=$kind '$1 == k {print $2}' <<<"$plan" | sort | uniq -d)
+  [ -z "$dup" ] && echo "ok   planned ${kind}s are distinct" || bad "planned ${kind}s used twice: $dup"
+done
+if command -v docker >/dev/null && docker info >/dev/null 2>&1; then
+  base=$(pin DEBIAN_IMAGE)
+  taken=$(docker run --rm --entrypoint sh "$base" -c 'cut -d: -f3 /etc/passwd | sed "s/^/uid /"; cut -d: -f3 /etc/group | sed "s/^/gid /"')
+  while read -r kind id name; do
+    grep -qx "$kind $id" <<<"$taken" && bad "$kind $id ($name) is already taken in $base"
+  done <<<"$plan"
+  echo "ok   the base image leaves every planned id free"
+else
+  echo "skip the base image's ids (no Docker)"
+fi
+exit "$fail"

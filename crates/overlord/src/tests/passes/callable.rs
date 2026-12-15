@@ -20,8 +20,17 @@ const NUDGE_AFTER_SECONDS: f64 = crate::config::stored::CALLABLE_NUDGE_SECONDS a
 )]
 const PIN_AFTER_SECONDS: f64 = crate::config::stored::CALLABLE_PIN_SECONDS as f64;
 
-/// `#5` open on `head`, its non-macOS checks in `linux` (`SUCCESS`, `PENDING`…) and a macOS check that failed.
+/// `#5` open on `head`, its rust check in `linux` (`SUCCESS`, `PENDING`…) and a docs preview check that failed, which
+/// the workspace's `merge.ignored-checks` ignores.
 fn open_with_checks(fx: &Fx, head: &str, linux: &str) {
+    crate::store::stored::store_value(
+        &fx.db(),
+        KEY,
+        crate::merge::gh::IGNORED_CHECKS,
+        "pr / docs-*",
+        T0,
+    )
+    .unwrap();
     fx.exec.on("gh auth token", Ran::ok("token"));
     fx.exec.on(
         "gh pr view",
@@ -34,7 +43,7 @@ fn open_with_checks(fx: &Fx, head: &str, linux: &str) {
                 "baseRefName": "main",
                 "statusCheckRollup": [
                     {"name": "pr / rust", "status": "COMPLETED", "conclusion": linux},
-                    {"name": "pr / macos", "status": "COMPLETED", "conclusion": "FAILURE"},
+                    {"name": "pr / docs-preview", "status": "COMPLETED", "conclusion": "FAILURE"},
                 ],
             })
             .to_string(),
@@ -144,12 +153,12 @@ async fn an_unreviewed_or_red_slot_tells_nothing() {
     assert_eq!(
         ci_red_of(&fx),
         [format!("{MERGE_REPO}#5 head {HEAD_A}: rust")],
-        "macos is among merge.ignored-checks by default"
+        "the docs preview is among merge.ignored-checks"
     );
 }
 
 #[tokio::test]
-async fn the_macos_check_gates_once_the_user_empties_the_ignored_checks() {
+async fn the_docs_preview_check_gates_once_the_user_empties_the_ignored_checks() {
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
@@ -161,11 +170,11 @@ async fn the_macos_check_gates_once_the_user_empties_the_ignored_checks() {
     assert_eq!(
         told_orch(&fx),
         Vec::<String>::new(),
-        "its macOS check failed"
+        "its docs preview check failed"
     );
     assert_eq!(
         ci_red_of(&fx),
-        [format!("{MERGE_REPO}#5 head {HEAD_A}: macos")]
+        [format!("{MERGE_REPO}#5 head {HEAD_A}: docs-preview")]
     );
 }
 

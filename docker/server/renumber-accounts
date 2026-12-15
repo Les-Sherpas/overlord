@@ -1,0 +1,70 @@
+#!/bin/bash
+# renumber-accounts [--apply]: gives the host's accounts the numbers the server image fixes (spec §3), once, before the
+# stack first starts on a host the ansible roles set up. Every file a renumbered account or group owns, on the local
+# filesystems under / (not /proc, /sys, /dev, /run, nor other mounts' insides when they are network filesystems), is
+# re-owned to the new number. Without --apply it prints what it would do and changes nothing. Root only; every service
+# using those accounts must be stopped (overlord, mimic-hub, vigied, caddy).
+#
+# An account the host lacks is left alone (the image has it; the stack's setup makes its directories). An account at a
+# number another host account already holds stops the run: that collision needs a person.
+set -euo pipefail
+apply=0
+[ "${1:-}" = --apply ] && apply=1
+[ "$(id -u)" = 0 ] || { echo "renumber-accounts: run as root" >&2; exit 1; }
+
+# name uid gid (the group of the same name), as docker/server/Dockerfile makes them.
+wanted() {
+  echo "overlord 1000 1000"
+  echo "overlord-agents - 2000"
+  echo "overlord-code 2001 2001"
+  echo "overlord-main 2002 2002"
+  for n in $(seq -w 1 32); do echo "overlord-s$n 21$n 21$n"; done
+  echo "overlord-chrome 2200 -"
+  echo "overlord-cdp - 2201"
+  echo "mimic 2300 2300"
+  echo "caddy 2400 2400"
+}
+
+for unit in overlord mimic-hub vigied caddy; do
+  if systemctl is-active --quiet "$unit" 2>/dev/null; then
+    echo "renumber-accounts: $unit is running: stop it first" >&2
+    [ "$apply" = 1 ] && exit 1
+  fi
+done
+
+uid_moves=() gid_moves=()
+while read -r name uid gid; do
+  if [ "$uid" != - ] && cur=$(id -u "$name" 2>/dev/null) && [ "$cur" != "$uid" ]; then
+    other=$(getent passwd "$uid" | cut -d: -f1 || true)
+    [ -z "$other" ] || { echo "renumber-accounts: uid $uid (for $name) belongs to $other" >&2; exit 1; }
+    uid_moves+=("$name:$cur:$uid")
+  fi
+  if [ "$gid" != - ] && cur=$(getent group "$name" | cut -d: -f3) && [ -n "$cur" ] && [ "$cur" != "$gid" ]; then
+    other=$(getent group "$gid" | cut -d: -f1 || true)
+    [ -z "$other" ] || { echo "renumber-accounts: gid $gid (for $name) belongs to group $other" >&2; exit 1; }
+    gid_moves+=("$name:$cur:$gid")
+  fi
+done < <(wanted)
+
+if [ ${#uid_moves[@]} -eq 0 ] && [ ${#gid_moves[@]} -eq 0 ]; then
+  echo "renumber-accounts: every account already has the image's number"
+  exit 0
+fi
+for m in "${uid_moves[@]}"; do IFS=: read -r n a b <<<"$m"; echo "user  $n: $a -> $b"; done
+for m in "${gid_moves[@]}"; do IFS=: read -r n a b <<<"$m"; echo "group $n: $a -> $b"; done
+[ "$apply" = 1 ] || { echo "renumber-accounts: dry run; --apply to do it"; exit 0; }
+
+# The groups first (usermod -u re-owns only the home), then every file on the local filesystems: find -xdev per mount.
+mounts=$(findmnt -rn -o TARGET -t ext4,xfs,btrfs,zfs,tmpfs | grep -v -E '^/(proc|sys|dev|run/user)(/|$)')
+for m in "${gid_moves[@]}"; do
+  IFS=: read -r n a b <<<"$m"
+  groupmod -g "$b" "$n"
+  for mp in $mounts; do find "$mp" -xdev -group "$a" -exec chgrp -h "$b" {} + 2>/dev/null || true; done
+  echo "group $n is $b"
+done
+for m in "${uid_moves[@]}"; do
+  IFS=: read -r n a b <<<"$m"
+  usermod -u "$b" "$n"
+  for mp in $mounts; do find "$mp" -xdev -user "$a" -exec chown -h "$b" {} + 2>/dev/null || true; done
+  echo "user $n is $b"
+done
