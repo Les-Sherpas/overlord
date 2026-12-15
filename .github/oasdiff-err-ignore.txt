@@ -22,6 +22,9 @@ POST /api/merge/{repo}/{pr}/unpin API path removed without deprecation
 POST /api/merge/{repo}/{pr}/yield API path removed without deprecation
 GET /api/processes removed the required property `entries/items/gate` from the response with the `200` status
 GET /api/mimic added the new `not-configured` enum value to the `status` response property for the response status `200`
+GET /api/mimic added the new `no-account` enum value to the `status` response property for the response status `200`
+POST /api/setup/models/mimic added the new `no-account` enum value to the `mimic` response property for the response status `200`
+GET /api/setup/preflight added the new `no-account` enum value to the `mimic` response property for the response status `200`
 GET /api/mimic removed the required property `delegated` from the response with the `200` status
 GET /api/mimic removed the required property `tier` from the response with the `200` status
 POST /api/setup/models/anthropic API path removed without deprecation
