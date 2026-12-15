@@ -15,23 +15,20 @@ use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use overlord_core::exec::{Call, Exec};
+use overlord_core::exec::Exec;
 use overlord_core::physical_path::physical_path;
 use overlord_core::{Error, RealExec};
 use overlord_db::Db;
 
 use super::Swarm;
+use super::repo::{GIT_TIMEOUT, run_git};
 use super::tickets::{CloseHook, HookFuture};
 use crate::locks::lock;
 use crate::store::tickets::Closed;
 
 /// The cache directories freed, relative to the worktree's top.
 pub const BUILD_CACHES: [&str; 2] = ["target", "node_modules/.cache"];
-
-/// Ceiling on one git call.
-const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// One cache directory removed, and the disk space it gave back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,10 +65,9 @@ pub fn free_build_caches(exec: &dyn Exec, worktree: &Path) -> Vec<FreedCache> {
     freed
 }
 
+/// What a successful `git -C <dir> <words>` printed, untrimmed; `None` when it failed or `dir` is no UTF-8 path.
 fn git(exec: &dyn Exec, dir: &Path, words: &[&str]) -> Option<String> {
-    let mut argv = vec!["git", "-C", dir.to_str()?];
-    argv.extend_from_slice(words);
-    let ran = exec.run(&Call::new(argv).timeout(GIT_TIMEOUT));
+    let ran = run_git(exec, dir.to_str()?, words, GIT_TIMEOUT);
     (ran.code == 0).then_some(ran.out)
 }
 

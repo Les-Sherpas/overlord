@@ -8,7 +8,7 @@ use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_db::Db;
 
 use super::{Ctx, Handler, Output, Registry, json};
-use crate::api::auth::audit::{AuditEntry, audit};
+use crate::audit::{AuditEntry, audit};
 use crate::caller::{Caller, Gate, proven_spawned, require_main};
 use crate::config::{
     Writer, control_kind, set_setting, setting, settings, unset_setting, written_detail,

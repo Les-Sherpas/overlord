@@ -13,7 +13,7 @@
 #            stops before it
 # Credentials come from the credential broker's public listener (SESAME_URL, SESAME_AUTH=github-actions): the job's
 # GitHub OIDC token proves the sesame workload overlord-release, whose registry entry federates exactly the subject
-# repo:Les-Sherpas/overlord:environment:release, so only a job Loup approved in the `release` environment gets them.
+# repo:Les-Sherpas@80389571/overlord@1494274056:environment:release, so only a job Loup approved in the `release` environment gets them.
 # No fetched credential is printed or written to the workspace (the registry login lives in a DOCKER_CONFIG under
 # RUNNER_TEMP).
 set -euo pipefail
@@ -24,8 +24,8 @@ version=${tag#v}
 [[ $tag == v* && $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FATAL: $tag is not a vX.Y.Z tag" >&2; exit 1; }
 repo=${CI_REPO:?}
 sesame=${RUNNER_TEMP:?}/sesame
-# The sesame client of release v0.1.11 (scripts/verify-release.sh in Les-Sherpas/sesame checks a new pin).
-sesame_image=public.ecr.aws/q8n4g4f2/sesame@sha256:f4ec6a35ef771c559bb8052d3f51416bf96e4bb9c451424dec4ce7f0d1066ec4
+# The sesame client of release v0.1.12 (scripts/verify-release.sh in Les-Sherpas/sesame checks a new pin).
+sesame_image=public.ecr.aws/q8n4g4f2/sesame@sha256:dcb75f506b1a6751540265a6800f3d6deb8cf222e20f9a5b3e2043a7f9210954
 images="overlord-server overlord-chrome"
 ctx=docker/server
 

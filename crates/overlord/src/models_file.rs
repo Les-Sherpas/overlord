@@ -4,7 +4,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -88,28 +87,15 @@ pub fn load_providers(env: &Env) -> Result<Vec<ProviderConfig>, Error> {
 
 /// Held by each writer of `models.yml` from its read to its rename, so no write is lost to another in this process.
 static WRITE: Mutex<()> = Mutex::new(());
-/// Numbers each temporary file [`commit`] writes.
-static TEMP: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn writing() -> MutexGuard<'static, ()> {
     lock(&WRITE)
 }
 
-/// `text` becomes the file at `path`, through a temporary file of its own beside it renamed over it; the temporary
-/// file is removed when that fails.
+/// `text` becomes the file at `path` ([`crate::atomic_file::write`]), its directory created first.
 pub(crate) fn commit(path: &Path, text: &str) -> std::io::Result<()> {
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    let file = path
-        .file_name()
-        .map_or_default(|name| name.to_string_lossy().into_owned());
-    let n = TEMP.fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!(".{file}.{}.{n}.tmp", std::process::id()));
-    let done = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
-    if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    done
+    std::fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new(".")))?;
+    crate::atomic_file::write(path, text.as_bytes(), None)
 }
 
 /// `value` as a double-quoted YAML scalar.

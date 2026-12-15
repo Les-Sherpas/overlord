@@ -5,7 +5,7 @@ use std::io::{self, BufRead as _, BufReader};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitStatus;
 
 use super::wire::{Reply, Request, send_request};
@@ -65,10 +65,6 @@ impl SpawnerClient {
         SpawnerClient {
             socket: socket.into(),
         }
-    }
-
-    pub fn socket(&self) -> &Path {
-        &self.socket
     }
 
     fn connect(&self) -> io::Result<UnixStream> {

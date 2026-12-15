@@ -29,8 +29,8 @@ use crate::swarm::fallback::{
     fallback_idle, fallback_model, refusal_at,
 };
 use crate::swarm::hung::{
-    HungClocks, HungEpisodes, HungKind, HungOps, HungOutcome, STALL_SECONDS, hung_all, hung_idle,
-    session_state,
+    HungClocks, HungEpisodes, HungKind, HungOps, HungOutcome, PaneReader, STALL_SECONDS, hung_all,
+    hung_idle, session_state,
 };
 use crate::tests::slot_support::{ReadySlot, ready_slot};
 use overlord_core::Error;
@@ -800,7 +800,7 @@ struct HungFx {
     path: Mutex<Option<PathBuf>>,
 }
 
-impl HungOps for HungFx {
+impl PaneReader for HungFx {
     fn status<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionPane>> {
         let found = self.panes.get(pane);
         Box::pin(async move { Ok(found) })
@@ -812,7 +812,9 @@ impl HungOps for HungFx {
         }
         crate::store::sessions::session_file_of(db, key, name).unwrap()
     }
+}
 
+impl HungOps for HungFx {
     fn restart<'a>(&'a self, _key: &'a str, name: &'a str) -> BoxFuture<'a, ()> {
         let fail = *self.fail_relaunch.lock().unwrap();
         Box::pin(async move {
@@ -1275,7 +1277,7 @@ struct FbFx {
     sessions: Mutex<BTreeMap<String, PathBuf>>,
 }
 
-impl FallbackOps for FbFx {
+impl PaneReader for FbFx {
     fn status<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionPane>> {
         let found = self.panes.get(pane);
         Box::pin(async move { Ok(found) })
@@ -1288,7 +1290,9 @@ impl FallbackOps for FbFx {
             .get(name)
             .map(|p| p.to_string_lossy().into_owned())
     }
+}
 
+impl FallbackOps for FbFx {
     fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, String> {
         Box::pin(async move {
             if selector == FALLBACK_DEFAULT {

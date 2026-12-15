@@ -195,27 +195,22 @@ pub struct SubjectAlert {
     pub detail: String,
 }
 
-/// Every open ticket alert, by ticket then kind; `slug` narrows it to one ticket.
-pub fn open_alerts(db: &Db, key: &str, slug: Option<&str>) -> Result<Vec<SubjectAlert>, Error> {
+/// Every open ticket alert, by ticket then kind.
+pub fn open_alerts(db: &Db, key: &str) -> Result<Vec<SubjectAlert>, Error> {
     let sql = format!(
         "SELECT slug, kind, since_ts, detail FROM subject_alerts
-          WHERE workspace=?1 AND cleared_ts IS NULL AND kind IN ({}) {} ORDER BY slug, kind",
+          WHERE workspace=?1 AND cleared_ts IS NULL AND kind IN ({}) ORDER BY slug, kind",
         kinds_sql(),
-        if slug.is_some() { "AND slug=?2" } else { "" }
     );
     let mut stmt = db.conn().prepare(&sql)?;
-    let map = |r: &rusqlite::Row<'_>| {
+    let rows = stmt.query_map([key], |r| {
         Ok(SubjectAlert {
             slug: r.get(0)?,
             kind: r.get(1)?,
             since: iso(Some(r.get(2)?)),
             detail: r.get(3)?,
         })
-    };
-    let rows = match slug {
-        Some(slug) => stmt.query_map([key, slug], map)?,
-        None => stmt.query_map([key], map)?,
-    };
+    })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
@@ -622,7 +617,8 @@ pub enum PaneRead {
 }
 
 /// The workspace's alerts now, [`alerts_now`] with `record` as [`PaneRead::Record`] and otherwise
-/// [`PaneRead::ReadOnly`]: the API readers' signature.
+/// [`PaneRead::ReadOnly`]. Only the pass tests read alerts this way; the API reads [`alerts_now`] read-only.
+#[cfg(test)]
 pub async fn current_alerts(
     s: &Swarm,
     key: &str,
@@ -665,7 +661,7 @@ pub async fn alerts_now(
     }
     let db = s.db();
     let mut open: BTreeMap<String, Vec<SubjectAlert>> = BTreeMap::new();
-    for a in open_alerts(&db, key, None)? {
+    for a in open_alerts(&db, key)? {
         open.entry(a.slug.clone()).or_default().push(a);
     }
     let mut stmt = db

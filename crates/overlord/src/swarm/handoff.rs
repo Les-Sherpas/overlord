@@ -33,7 +33,13 @@ pub fn handoff(db: &Db, key: &str, follows: &str, now: f64) -> Result<String, Er
     let pull_requests: Vec<String> = links_of(db, key, follows)?
         .into_iter()
         .filter_map(|l| {
-            l.pr.map(|pr| format!("https://github.com/{}/pull/{pr} ({})", l.repo, l.state))
+            l.pr.map(|pr| {
+                format!(
+                    "https://github.com/{}/pull/{pr} ({})",
+                    l.repo,
+                    l.state.as_str()
+                )
+            })
         })
         .collect();
     if pull_requests.is_empty() {

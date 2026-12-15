@@ -319,6 +319,19 @@ pub fn drawn_tree(entries: Vec<SessionEntry>, leaf: Option<String>) -> SessionTr
             stack.extend(kids.iter().rev().map(|&c| (c, parent.clone())));
         }
     }
+    SessionTree {
+        leaf_id: drawn_leaf(leaf, &by_id, &drawn_ids),
+        nodes,
+    }
+}
+
+/// `leaf`, or its nearest ancestor that is drawn; the walk stops at a root, and at an id it has already passed (a
+/// parent cycle), which it returns as it is.
+fn drawn_leaf(
+    leaf: Option<String>,
+    by_id: &HashMap<String, SessionEntry>,
+    drawn_ids: &HashSet<String>,
+) -> Option<String> {
     let mut seen = HashSet::new();
     let mut leaf_id = leaf;
     while let Some(id) = leaf_id.take() {
@@ -329,7 +342,7 @@ pub fn drawn_tree(entries: Vec<SessionEntry>, leaf: Option<String>) -> SessionTr
         leaf_id = by_id.get(&id).and_then(|e| e.parent_id.clone());
         seen.insert(id);
     }
-    SessionTree { leaf_id, nodes }
+    leaf_id
 }
 
 /// How zod names a value's type in `received …`.

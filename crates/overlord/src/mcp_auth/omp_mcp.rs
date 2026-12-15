@@ -372,6 +372,17 @@ impl LoginRunner for OmpLogin {
     }
 }
 
+/// omp's output, a line at a time.
+type OmpLines = tokio::io::Lines<BufReader<tokio::process::ChildStdout>>;
+
+/// A login's omp, started and asked for the login: the child, its stdin (open for as long as the login runs) and its
+/// output.
+struct LoginChild {
+    child: tokio::process::Child,
+    stdin: tokio::process::ChildStdin,
+    lines: OmpLines,
+}
+
 /// Start omp's login to the server `name` of `mcp.json`: the authorization URL omp answers, once it does, and the
 /// login's end. omp opens no browser (`openBrowser: false`); its stdin stays open, and omp keeps the login, until the
 /// end is read or dropped (dropping it kills that omp).
@@ -385,7 +396,34 @@ async fn start_login(env: &Env, name: &str) -> Result<StartedLogin, Error> {
         .prefix("overlord-mcp-login-")
         .tempdir_in(env.tmpdir())
         .map_err(|e| Error::internal(format!("a temp dir for omp: {e}")))?;
-    let overlay = dir.path().join("overlay.yml");
+    let LoginChild {
+        child,
+        stdin,
+        mut lines,
+    } = spawn_login_child(env, name, dir.path()).await?;
+    let authorization_url = await_authorization_url(&mut lines, name).await?;
+    let name = name.to_owned();
+    let ended = Box::pin(async move {
+        // The temp dir, the child and its stdin live until the login ends: omp cancels a login whose stdin closed.
+        let _keep = (dir, stdin);
+        let mut child = child;
+        let end = await_login_end(lines, &name).await;
+        child.start_kill().ok();
+        end
+    });
+    Ok(StartedLogin {
+        authorization_url,
+        ended,
+    })
+}
+
+/// A contained `omp --mode rpc` in `dir` connecting only `name`, sent the `mcp_reauth` frame.
+async fn spawn_login_child(
+    env: &Env,
+    name: &str,
+    dir: &std::path::Path,
+) -> Result<LoginChild, Error> {
+    let overlay = dir.join("overlay.yml");
     std::fs::write(&overlay, OVERLAY)
         .map_err(|e| Error::internal(format!("an overlay for omp: {e}")))?;
     let program = omp_program(env);
@@ -398,7 +436,7 @@ async fn start_login(env: &Env, name: &str) -> Result<StartedLogin, Error> {
         .envs(vars)
         .env(OVERLORD_EXE_VAR, overlord_exe(env))
         .env("OMP_MCP_STARTUP_TIMEOUT_MS", "0")
-        .current_dir(dir.path())
+        .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -420,8 +458,17 @@ async fn start_login(env: &Env, name: &str) -> Result<StartedLogin, Error> {
         .write_all(format!("{frame}\n").as_bytes())
         .await
         .map_err(|e| Error::internal(format!("omp's stdin: {e}")))?;
-    let mut lines = BufReader::new(stdout).lines();
-    let authorization_url = tokio::time::timeout(URL_BOUND, async {
+    Ok(LoginChild {
+        child,
+        stdin,
+        lines: BufReader::new(stdout).lines(),
+    })
+}
+
+/// The authorization URL omp answers `mcp_reauth` with, within [`URL_BOUND`]; its refusal, an unreadable output or an
+/// omp that ends first are errors.
+async fn await_authorization_url(lines: &mut OmpLines, name: &str) -> Result<String, Error> {
+    tokio::time::timeout(URL_BOUND, async {
         while let Some(line) = lines
             .next_line()
             .await
@@ -441,34 +488,28 @@ async fn start_login(env: &Env, name: &str) -> Result<StartedLogin, Error> {
             "omp did not answer mcp_reauth within {} s",
             URL_BOUND.as_secs()
         ))
-    })??;
-    let name = name.to_owned();
-    let ended = Box::pin(async move {
-        // The temp dir, the child and its stdin live until the login ends: omp cancels a login whose stdin closed.
-        let _keep = (dir, stdin);
-        let end = tokio::time::timeout(LOGIN_BOUND, async {
-            while let Ok(Some(line)) = lines.next_line().await {
-                match login_frame(&line, &name) {
-                    Ok(LoginFrame::Ended(end)) => return end,
-                    Err(why) => return LoginEnd::Failed(why),
-                    Ok(_) => {}
-                }
+    })?
+}
+
+/// How the login ends, as omp reports it within [`LOGIN_BOUND`]; anything else (no end, an omp that ends first, a frame
+/// that does not fit) is a failed login, never an error.
+async fn await_login_end(mut lines: OmpLines, name: &str) -> LoginEnd {
+    tokio::time::timeout(LOGIN_BOUND, async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            match login_frame(&line, name) {
+                Ok(LoginFrame::Ended(end)) => return end,
+                Err(why) => return LoginEnd::Failed(why),
+                Ok(_) => {}
             }
-            LoginEnd::Failed("omp ended before the login finished".to_owned())
-        })
-        .await
-        .unwrap_or_else(|_| {
-            LoginEnd::Failed(format!(
-                "omp did not end the login within {} s",
-                LOGIN_BOUND.as_secs()
-            ))
-        });
-        child.start_kill().ok();
-        end
-    });
-    Ok(StartedLogin {
-        authorization_url,
-        ended,
+        }
+        LoginEnd::Failed("omp ended before the login finished".to_owned())
+    })
+    .await
+    .unwrap_or_else(|_| {
+        LoginEnd::Failed(format!(
+            "omp did not end the login within {} s",
+            LOGIN_BOUND.as_secs()
+        ))
     })
 }
 

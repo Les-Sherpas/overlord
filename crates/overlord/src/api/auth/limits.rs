@@ -2,7 +2,9 @@
 //! from the outside evict the least recently used instead of growing without bound.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
+
+use crate::locks::lock;
 
 #[derive(Debug, Clone, Copy)]
 struct Bucket {
@@ -42,7 +44,7 @@ impl Limiter {
 
     /// Spend one token for `key`; false when the bucket is empty, and the refusal costs nothing.
     pub fn take(&self, key: &str, now: f64) -> bool {
-        let mut b = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut b = lock(&self.buckets);
         let bucket = b.map.remove(key).unwrap_or(Bucket {
             tokens: self.capacity,
             at: now,
@@ -68,11 +70,7 @@ impl Limiter {
 
     /// How many keys stand now.
     pub fn size(&self) -> usize {
-        self.buckets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .map
-            .len()
+        lock(&self.buckets).map.len()
     }
 }
 

@@ -208,6 +208,20 @@ struct Placed {
     active: bool,
 }
 
+/// `placed` among the rules in place when it keeps its shipped position, else waiting for its anchor.
+fn enqueue(
+    seq: &mut Vec<(String, Placed)>,
+    pending: &mut Vec<(Place, String, Placed)>,
+    place: Place,
+    id: String,
+    placed: Placed,
+) {
+    match place {
+        Place::Shipped => seq.push((id, placed)),
+        place => pending.push((place, id, placed)),
+    }
+}
+
 /// `shipped` read through `layer`: the part a session of this workspace reads, inactive rules left out.
 pub fn apply(shipped: &PromptDoc, layer: &Layer) -> PromptDoc {
     let rows: BTreeMap<&str, &RuleLayer> = layer.rules.iter().map(|r| (r.id.as_str(), r)).collect();
@@ -235,10 +249,8 @@ pub fn apply(shipped: &PromptDoc, layer: &Layer) -> PromptDoc {
             rule,
             active: row.is_none_or(|r| r.active),
         };
-        match row.map(|r| &r.place) {
-            None | Some(Place::Shipped) => seq.push((s.id.clone(), placed)),
-            Some(place) => pending.push((place.clone(), s.id.clone(), placed)),
-        }
+        let place = row.map_or(Place::Shipped, |r| r.place.clone());
+        enqueue(&mut seq, &mut pending, place, s.id.clone(), placed);
     }
     for row in rows.values() {
         if shipped_ids.contains(row.id.as_str()) {
@@ -260,10 +272,7 @@ pub fn apply(shipped: &PromptDoc, layer: &Layer) -> PromptDoc {
             },
             active: row.active,
         };
-        match place {
-            Place::Shipped => seq.push((row.id.clone(), placed)),
-            place => pending.push((place, row.id.clone(), placed)),
-        }
+        enqueue(&mut seq, &mut pending, place, row.id.clone(), placed);
     }
     PromptDoc {
         header: layer

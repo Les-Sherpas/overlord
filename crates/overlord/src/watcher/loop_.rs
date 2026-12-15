@@ -109,14 +109,18 @@ impl Loop for WatcherLoop {
             if room == 0 {
                 return;
             }
-            let due = match store::due(&db, now, room) {
+            let due = match store::claim_due(&db, now, room) {
                 Ok(due) => due,
                 Err(err) => {
                     tracing::info!("watchers: due: {}", err.message());
                     return;
                 }
             };
-            for (key, slug) in due {
+            for store::Claimed {
+                workspace: key,
+                slug,
+            } in due
+            {
                 let open_db = Arc::clone(&self.open_db);
                 let deps = Arc::clone(&self.deps);
                 self.running.spawn(async move {

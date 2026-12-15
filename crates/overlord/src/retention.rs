@@ -18,7 +18,7 @@
 use overlord_core::Error;
 use overlord_db::Db;
 
-use crate::api::auth::audit;
+use crate::audit;
 use crate::memory::index::SESSION_DOCS_MAX;
 use crate::memory::store;
 use crate::store::history;

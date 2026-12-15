@@ -13,5 +13,4 @@ mod guard_launches_spend;
 mod guard_rules;
 mod guard_support;
 mod placement;
-mod ticket_card;
 mod ticket_history;

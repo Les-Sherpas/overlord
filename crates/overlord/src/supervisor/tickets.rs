@@ -46,8 +46,9 @@ use crate::store::tickets::HELD_OPEN_TICKET_SQL;
 
 /// Nudges a session ignored (no turn since) before the main session is told instead.
 pub const IGNORED_MAX: usize = 2;
-/// `supervisor.idle-nudge-minutes`'s code default in seconds: what a workspace that stored nothing reads, and what a
-/// test weighs its clock against.
+/// `supervisor.idle-nudge-minutes`'s code default in seconds, the clock a test weighs against; production reads the
+/// setting with its minutes default.
+#[cfg(test)]
 #[allow(
     clippy::as_conversions,
     clippy::cast_precision_loss,
@@ -55,6 +56,7 @@ pub const IGNORED_MAX: usize = 2;
 )]
 pub const IDLE_NUDGE: f64 = IDLE_NUDGE_MINUTES as f64 * 60.0;
 /// `supervisor.nudge-window-minutes`'s code default in seconds.
+#[cfg(test)]
 #[allow(
     clippy::as_conversions,
     clippy::cast_precision_loss,
@@ -63,6 +65,7 @@ pub const IDLE_NUDGE: f64 = IDLE_NUDGE_MINUTES as f64 * 60.0;
 pub const NUDGE_WINDOW: f64 = NUDGE_WINDOW_MINUTES as f64 * 60.0;
 /// `supervisor.main-wait-remind-minutes`'s code default in seconds. Every wait on the main session carries a question
 /// the main session has not answered (`swarm::waits::require_main_question`).
+#[cfg(test)]
 #[allow(
     clippy::as_conversions,
     clippy::cast_precision_loss,

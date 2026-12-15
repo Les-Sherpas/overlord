@@ -1,7 +1,8 @@
 //! The state changes a slot goes through besides its call: order, attach, refresh, cancel, revoke, waive, extend.
 
 use super::rows::{
-    HOLDER_MOVED, Size, Slot, SlotState, event, json_list, slot_of_no, slot_of_pr, slots_where,
+    HOLDER_MOVED, Size, Slot, SlotState, event, event_kind, json_list, slot_of_no, slot_of_pr,
+    slots_where,
 };
 use super::settle::{completes_head, outside_settlement};
 use crate::config::stored::{TICKET_TTL_MINUTES, TICKET_TTL_SETTING};
@@ -88,7 +89,7 @@ pub fn order(db: &Db, key: &str, o: &NewOrder<'_>, now: f64) -> Result<Slot, Err
         db.conn().execute(
              "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha, state, areas, size,
                                      eta_minutes, depends, note, ordered_ts, updated_ts, phase_ts, default_base)
-             VALUES (?1,?2,lower(?3),?4,?5,?6,NULL,'','ordered',?7,?8,?9,?10,?11,?12,?12,?12,?13)",
+             VALUES (?1,?2,lower(?3),?4,?5,?6,NULL,'',?14,?7,?8,?9,?10,?11,?12,?12,?12,?13)",
             params![
                 key,
                 next,
@@ -102,10 +103,11 @@ pub fn order(db: &Db, key: &str, o: &NewOrder<'_>, now: f64) -> Result<Slot, Err
                 json_list(o.depends),
                 o.note,
                 now,
-                o.default_base
+                o.default_base,
+                SlotState::Ordered.as_str()
             ],
         )?;
-        event(db, key, next, now, "ordered", &o.head_detail())?;
+        event(db, key, next, now, event_kind::ORDERED, &o.head_detail())?;
         crate::store::task_links::insert_pending(db, key, o.slug, o.repo, o.base, o.branch, next, now)?;
         slot_of_no(db, key, next)?.ok_or_else(|| {
             Error::internal(format!("slot #{next}: the row just written is gone"))
@@ -150,7 +152,6 @@ pub(crate) fn set_state(
     Ok(Slot {
         state,
         note: note.map(str::to_owned),
-        phase_ts: Some(now),
         updated_ts: now,
         ..slot.clone()
     })
@@ -230,11 +231,11 @@ pub(crate) fn set_head(
 /// A new commit on slot `s`'s pull request: the slot is `preparing` again on `head`, its reviewer and note dropped.
 fn move_head(db: &Db, key: &str, s: &Slot, head: &str, now: f64) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE merge_slot SET head_sha=?1, reviewer=NULL, state='preparing', note=NULL, phase_ts=?2, \
+        "UPDATE merge_slot SET head_sha=?1, reviewer=NULL, state=?5, note=NULL, phase_ts=?2, \
          updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
-        params![head, now, key, s.slot_no],
+        params![head, now, key, s.slot_no, SlotState::Preparing.as_str()],
     )?;
-    event(db, key, s.slot_no, now, "head-moved", head)
+    event(db, key, s.slot_no, now, event_kind::HEAD_MOVED, head)
 }
 
 /// A live slot that followed its work ticket to another session ([`move_live_slots`]): who held it before, and the
@@ -351,12 +352,27 @@ pub fn attach(
             )));
         }
         db.conn().execute(
-            "UPDATE merge_slot SET pr=?1, head_sha=?2, base=?6, state='preparing', note=NULL, phase_ts=?3, updated_ts=?3,
+            "UPDATE merge_slot SET pr=?1, head_sha=?2, base=?6, state=?7, note=NULL, phase_ts=?3, updated_ts=?3,
                     called_ts=NULL, expires_ts=NULL, async_review=0, async_settled_ts=NULL
              WHERE workspace=?4 AND slot_no=?5",
-            params![pr, head, now, key, slot_no, base],
+            params![
+                pr,
+                head,
+                now,
+                key,
+                slot_no,
+                base,
+                SlotState::Preparing.as_str()
+            ],
         )?;
-        event(db, key, slot_no, now, "attached", &format!("{}#{pr} {head}", s.repo))?;
+        event(
+            db,
+            key,
+            slot_no,
+            now,
+            event_kind::ATTACHED,
+            &format!("{}#{pr} {head}", s.repo),
+        )?;
         crate::store::task_links::drop_pending(db, key, slot_no)?;
         slot_of_no(db, key, slot_no)?.ok_or_else(|| {
             Error::internal(format!("slot #{slot_no}: the row just attached is gone"))
@@ -412,7 +428,7 @@ pub fn refresh(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result
             }
             if completes_head(&s.head_sha, head) {
                 set_head(db, key, slot_no, head, now)?;
-                event(db, key, slot_no, now, "head-completed", head)?;
+                event(db, key, slot_no, now, event_kind::HEAD_COMPLETED, head)?;
             } else {
                 move_head(db, key, &s, head, now)?;
             }
@@ -453,9 +469,9 @@ pub fn refresh(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result
                 let s = set_state(db, &s, SlotState::Ready, None, now)?;
                 if let Some((reason, checks)) = &u.ci_override {
                     crate::merge::ci::record_override(db, key, slot_no, checks)?;
-                    event(db, key, slot_no, now, "ci-override", reason)?;
+                    event(db, key, slot_no, now, event_kind::CI_OVERRIDE, reason)?;
                 }
-                event(db, key, slot_no, now, "ready", &s.head_sha)?;
+                event(db, key, slot_no, now, event_kind::READY, &s.head_sha)?;
                 return Ok(s);
             }
         }
@@ -475,7 +491,14 @@ pub fn cancel(
     db.atomically(|| {
         let s = live_or_refused(db, key, slot_no)?;
         let out = set_state(db, &s, SlotState::Cancelled, note, now)?;
-        event(db, key, slot_no, now, "cancelled", s.head_sha.as_str())?;
+        event(
+            db,
+            key,
+            slot_no,
+            now,
+            event_kind::CANCELLED,
+            s.head_sha.as_str(),
+        )?;
         crate::store::task_links::drop_pending(db, key, slot_no)?;
         crate::merge::train::leave_train_in(db, key, slot_no, now)?;
         crate::merge::train::dissolve_in(db, key, &out, "its slot was cancelled", now)?;
@@ -499,7 +522,7 @@ fn revoke_in(db: &Db, key: &str, slot_no: i64, reason: &str, now: f64) -> Result
         )));
     }
     let out = set_state(db, &s, SlotState::Expired, Some(reason), now)?;
-    event(db, key, slot_no, now, "revoked", reason)?;
+    event(db, key, slot_no, now, event_kind::REVOKED, reason)?;
     Ok(out)
 }
 
@@ -564,7 +587,14 @@ fn extend_in(db: &Db, key: &str, slot_no: i64, ttl_minutes: i64, now: f64) -> Re
         "UPDATE merge_slot SET expires_ts=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
         params![expires, now, key, slot_no],
     )?;
-    event(db, key, slot_no, now, "extended", &expires.to_string())?;
+    event(
+        db,
+        key,
+        slot_no,
+        now,
+        event_kind::EXTENDED,
+        &expires.to_string(),
+    )?;
     Ok(Slot {
         expires_ts: Some(expires),
         updated_ts: now,

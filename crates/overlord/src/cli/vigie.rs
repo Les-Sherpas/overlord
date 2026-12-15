@@ -3,17 +3,13 @@
 //! own knowledge run here and call Vigie's routes: `todo state` (the main session closes a to-do it recorded), `todo
 //! link|unlink` (the ticket is Overlord's), `todo hand-off` (the notice to the main session is Overlord's).
 
-use std::sync::{Arc, Mutex, MutexGuard};
-
 use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_core::{Env, Error};
-use overlord_db::Db;
 use serde_json::{Value, json};
 
-use super::{Ctx, Handler, Output, Registry};
-use crate::api::auth::audit::{AuditEntry, audit};
-use crate::caller::{Caller, Gate, require_main, require_main_or_user, require_user};
-use crate::locks::lock;
+use super::{Ctx, Handler, Keyed, Output, Registry};
+use crate::audit::{AuditEntry, audit};
+use crate::caller::{Gate, require_main, require_main_or_user, require_user};
 use crate::notice::RpcNotify;
 use crate::store::tickets::record_of;
 use crate::vigie::client::Caller as VigieCaller;
@@ -52,29 +48,6 @@ const REMOVE_SOURCE: Gate = Gate {
     does: "removes scout sources",
     instead: "message the main session the source to remove",
 };
-
-/// A keyed verb's parts, moved out of its `Ctx`: the db behind the lock the gates take.
-struct Keyed {
-    db: Arc<Mutex<Db>>,
-    key: String,
-    caller: Caller,
-}
-
-impl Keyed {
-    fn of(ctx: &mut Ctx) -> Result<Keyed, Error> {
-        let db = ctx.take_db()?;
-        let key = ctx.key()?.to_owned();
-        Ok(Keyed {
-            db: Arc::new(Mutex::new(db)),
-            key,
-            caller: ctx.caller(),
-        })
-    }
-
-    fn db(&self) -> MutexGuard<'_, Db> {
-        lock(&self.db)
-    }
-}
 
 /// The gates a verb Vigie runs passes on Overlord's side first, so a refusal names the session that may: creating a
 /// to-do, changing a to-do's level, adding or removing a scout source.

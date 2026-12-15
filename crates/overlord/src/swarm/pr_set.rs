@@ -8,10 +8,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use overlord_core::Error;
-use overlord_core::exec::{Call, Exec};
+use overlord_core::exec::{Exec, RUN_TIMEOUT};
 use overlord_core::github::{GithubRepo, OpenPr, PrState, origin_repo_of};
 use overlord_core::json::js_trim;
 
+use super::repo::run_git;
 use super::worktree::ticket_branch;
 use crate::merge::gh::PrView;
 use crate::store::task_links::{Claim, Held, claims};
@@ -28,11 +29,7 @@ pub struct SetRead {
 /// The branches a git worktree has been on: the one it is on and every branch its `HEAD` reflog moved from or to,
 /// without the repository's default branch.
 fn worktree_branches(exec: &dyn Exec, worktree: &str) -> Vec<String> {
-    let git = |args: &[&str]| {
-        let mut argv = vec!["git", "-C", worktree];
-        argv.extend_from_slice(args);
-        exec.run(&Call::new(argv))
-    };
+    let git = |args: &[&str]| run_git(exec, worktree, args, RUN_TIMEOUT);
     let mut names: Vec<String> = Vec::new();
     let current = git(&["rev-parse", "--abbrev-ref", "HEAD"]);
     if current.code == 0 {

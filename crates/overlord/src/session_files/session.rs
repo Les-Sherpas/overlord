@@ -3,10 +3,9 @@
 //! then, unless the session itself says so.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
 use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use overlord_core::Error;
 use overlord_core::state::iso_millis;
@@ -235,11 +234,8 @@ fn rewrite_onto(
         *slot = moved;
     }
     lines.splice(child.line..child.line, written);
-    let mut tmp: OsString = session.as_os_str().to_owned();
-    tmp.push(format!(".overlord-{}", std::process::id()));
-    let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, format!("{}\n", lines.join("\n"))).map_err(io_error(session))?;
-    std::fs::rename(&tmp, session).map_err(io_error(session))
+    crate::atomic_file::write(session, format!("{}\n", lines.join("\n")).as_bytes(), None)
+        .map_err(io_error(session))
 }
 
 /// `written` appended at the end of the file, after the newline its last line may lack (`raw` its text).

@@ -10,7 +10,7 @@ use overlord_core::http::HttpClient;
 use overlord_core::{Env, Error};
 use serde_json::{Value, json};
 
-use super::{Ctx, Handler, LeafKind, Output, Registry};
+use super::{Ctx, Handler, LeafKind, Output, Registry, is_success};
 use crate::client::endpoint;
 
 /// One call to overlordd's `/api/mcp-auth/<path>`: its JSON answer, or its error as a refusal.
@@ -32,7 +32,7 @@ async fn call(env: &Env, method: &str, path: &str, body: Option<Value>) -> Resul
         .await
         .map_err(|e| Error::internal(e.to_string()))?;
     let answer: Value = serde_json::from_str(&reply.body).unwrap_or(Value::String(reply.body));
-    if !(200..300).contains(&reply.status) {
+    if !is_success(reply.status) {
         let said = answer
             .get("error")
             .and_then(Value::as_str)

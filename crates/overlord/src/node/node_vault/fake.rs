@@ -252,6 +252,12 @@ impl FakeVaultWorld {
         self.dir.path().join("home")
     }
 
+    /// 1Password drops the fake `op`'s session, as it does after 30 idle minutes: the node's token stays, and every
+    /// call in it but `whoami` says "You are not currently signed in".
+    pub fn sign_op_out(&self) {
+        std::fs::remove_file(self.home().join(".fake-op/session")).unwrap();
+    }
+
     /// The node's environment: the fake CLIs first on `PATH`, then the system's tools the scripts use.
     pub fn env(&self) -> Env {
         Env::empty()

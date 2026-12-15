@@ -3,6 +3,7 @@
 //! ([`Clis`]): the CLI's own sign-in, never the desktop app's.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use overlord_node_proto::vault::{FoundField, FoundItem, Provider, ResolvedRef};
 use serde::Deserialize;
@@ -82,6 +83,36 @@ pub async fn account(clis: &Clis) -> Result<String, String> {
     pick_account(&ran.text(), clis.env().get(ACCOUNT_SETTING))
 }
 
+/// What `op` prints on stderr when 1Password no longer holds the session: it expired after 30 idle minutes, or it was
+/// signed out. Seen on op 2.42 (`You are not currently signed in. Please run `op signin --help` …`) and in op 2.43's
+/// own strings (`session expired, sign in to create a new session`).
+const SIGNED_OUT: [&str; 2] = ["You are not currently signed in", "session expired"];
+
+/// A failed `op` call: why, for an error text, and whether 1Password said the session is gone.
+#[derive(Debug)]
+pub struct OpFailed {
+    pub why: String,
+    /// 1Password no longer holds the session: only a new sign-in brings it back, and the node signs in only under a
+    /// new approval.
+    pub signed_out: bool,
+}
+
+/// A failure that is not 1Password's word on the session: `op` could not start or timed out, its output is not JSON.
+impl From<String> for OpFailed {
+    fn from(why: String) -> OpFailed {
+        OpFailed {
+            why,
+            signed_out: false,
+        }
+    }
+}
+
+impl fmt::Display for OpFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
 /// The variable `op` reads the session token of `account` from.
 pub fn session_var(account: &str) -> String {
     format!("OP_SESSION_{account}")
@@ -111,7 +142,7 @@ async fn in_session(
     account: &str,
     token: &Secret,
     args: &[&str],
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, OpFailed> {
     let var = session_var(account);
     let ran = clis
         .run(Tool::Op, args, &[(var.as_str(), token)], None)
@@ -119,27 +150,39 @@ async fn in_session(
     if ran.ok() {
         Ok(ran.stdout)
     } else {
-        Err(format!(
-            "`op {}`: {}",
-            args.first().copied().unwrap_or_default(),
-            ran.why()
-        ))
+        Err(OpFailed {
+            why: format!(
+                "`op {}`: {}",
+                args.first().copied().unwrap_or_default(),
+                ran.why()
+            ),
+            signed_out: SIGNED_OUT.iter().any(|said| ran.stderr.contains(said)),
+        })
     }
 }
 
-/// `op whoami`: the session still works (1Password drops one after 30 idle minutes).
-pub async fn keepalive(clis: &Clis, account: &str, token: &Secret) -> Result<(), String> {
-    in_session(clis, account, token, &["whoami", "--account", account])
-        .await
-        .map(drop)
+/// `op vault list --cache=false`: a call 1Password answers itself, so it counts as activity and keeps the session from
+/// its 30-minute idle expiry, and it fails `signed_out` once 1Password dropped the session. Not `op whoami`, which
+/// asks 1Password nothing: it neither resets the idle timer nor sees the session gone. Not from `op`'s cache, which
+/// spares 1Password the call.
+pub async fn keepalive(clis: &Clis, account: &str, token: &Secret) -> Result<(), OpFailed> {
+    in_session(
+        clis,
+        account,
+        token,
+        &["vault", "list", "--account", account, "--cache=false"],
+    )
+    .await
+    .map(drop)
 }
 
-/// `op signout --account <account>`, best effort: op 2.42 leaves the token itself valid (probe, spec "The op session
-/// trap"); what ends the grant is the node dropping the token, and 1Password expires it after 30 idle minutes.
+/// `op signout --account <account>`, best effort: what ends the grant is the node dropping the token (spec "The op
+/// session trap"); 1Password expires the session after 30 idle minutes in any case.
 pub async fn close(clis: &Clis, account: &str, token: &Secret) -> Result<(), String> {
     in_session(clis, account, token, &["signout", "--account", account])
         .await
         .map(drop)
+        .map_err(|failed| failed.why)
 }
 
 #[derive(Debug, Deserialize)]
@@ -191,7 +234,7 @@ pub async fn search(
     token: &Secret,
     query: &str,
     scope: &matching::Scope,
-) -> Result<Vec<FoundItem>, String> {
+) -> Result<Vec<FoundItem>, OpFailed> {
     let listed = in_session(clis, account, token, &["item", "list", "--format", "json"]).await?;
     let listed: Vec<OpListed> =
         serde_json::from_slice(&listed).map_err(|e| format!("`op item list` is not JSON: {e}"))?;
@@ -300,22 +343,28 @@ pub async fn resolve(
     account: &str,
     token: &Secret,
     refs: &[String],
-) -> Result<Vec<ResolvedRef>, String> {
+) -> Result<Vec<ResolvedRef>, OpFailed> {
+    fn of_ref(reference: &str) -> impl FnOnce(OpFailed) -> OpFailed + '_ {
+        move |failed| OpFailed {
+            why: format!("{reference}: {}", failed.why),
+            ..failed
+        }
+    }
     let mut values = Vec::with_capacity(refs.len());
     for reference in refs {
         if !well_formed(reference) {
-            return Err(format!(
+            return Err(OpFailed::from(format!(
                 "{reference}: not an op://<vault>/<item>/<field> ref"
-            ));
+            )));
         }
         let mut value = in_session(clis, account, token, &["read", "--no-newline", reference])
             .await
-            .map_err(|why| format!("{reference}: {why}"))?;
+            .map_err(of_ref(reference))?;
         if value.starts_with(OTP_SEED_PREFIX) && !reference.contains('?') {
             let code = format!("{reference}?attribute=otp");
             value = in_session(clis, account, token, &["read", "--no-newline", &code])
                 .await
-                .map_err(|why| format!("{reference}: {why}"))?;
+                .map_err(of_ref(reference))?;
         }
         values.push(resolved_of(reference.clone(), value));
     }

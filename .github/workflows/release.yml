@@ -3,12 +3,12 @@
 # made, or a workflow_dispatch's) runs the downstream jobs in this same run, ordered by `needs`: macos builds the
 # runtime tarball and Overlord.app while deb builds the Debian package, each handing its files over as a run artifact
 # and attaching nothing. Only when both builds passed does publish attach them to the release, then tap ships the
-# Homebrew cask and servers builds, pushes and signs the server images: a failed build releases nothing anywhere.
-# publish attests every file's build provenance before attaching it. The apt repository is not published here: .woodpecker/linux-apt.yaml, on the v* tag, waits for the deb
-# publish attaches and publishes it to apt.sherpas.com through the credential broker, whose signing oracle holds the
-# apt key (no apt or AWS key is a GitHub secret). A workflow_dispatch names a `tag` to (re)build and an optional
-# `dry_run`, and checks the tag out itself, so no tag-push webhook relays anything; it does not reach apt (restart the
-# tag's Woodpecker pipeline for that).
+# Homebrew cask and servers publishes the deb to apt.sherpas.com and builds, pushes and signs the server images: a
+# failed build releases nothing anywhere. publish attests every file's build provenance before attaching it. No apt or
+# AWS key is a GitHub secret: servers reaches the credential broker, whose signing oracle holds the apt key, with its
+# OIDC token. A workflow_dispatch names a `tag` to (re)build and an optional `dry_run`, and checks the tag out itself, so
+# no tag-push webhook relays anything; a dispatch that publishes to apt runs on the tag ref (`gh workflow run
+# release.yml --ref vX.Y.Z`): the oracle signs for the commit the run's token names.
 #
 # Every secret lives in the `release` environment, never in the repository: it deploys from main and v* tags only,
 # and each job in it waits for Loup's approval, so a branch's own workflow gets none. Only cut, macos (the Developer ID
@@ -16,7 +16,7 @@
 # secret: its OIDC token's subject names the environment, which is what the credential broker trusts) run in it: a
 # release asks four times, for cut when it starts, for macos once cut tagged, and for tap and servers once publish
 # passed. A secret sits in the `env` of the one step that spends it, never a job's (gha-trust.ts). A release is
-# never ad hoc signed: a missing signing secret fails it; the app is notarised once the notary secrets exist. Only the mint steps hold the `gh_app_id` and
+# never ad hoc signed nor shipped unnotarised: a missing signing or notary secret fails it. Only the mint steps hold the `gh_app_id` and
 # `gh_app_pem` secrets (the release GitHub App, AGENTS.md "CI"): the token cut tags with (the tag ruleset lets only the
 # App create v* tags), a read token where a job only looks, and the write token tap pushes the cask with. The workflow's own token does everything else, with each job's `permissions`:
 # release-pr opens the release pull request with it, release-gates dispatches the pull request gates on it (a pull
@@ -295,9 +295,9 @@ jobs:
           plutil -replace CFBundleShortVersionString -string "$VERSION" "$app/Contents/Info.plist"
           plutil -replace CFBundleVersion -string "$VERSION" "$app/Contents/Info.plist"
       # The only step holding the Developer ID and the notary key: it runs the tag's signing and notarising scripts,
-      # codesign, notarytool and stapler, nothing third-party. A missing signing secret, a tag older than the scripts,
-      # or a notarisation Apple does not accept fails the job: a release is never ad hoc signed. Notarisation runs once
-      # the three notary secrets exist; until then the step says it skipped it (SUP-5 makes it mandatory next).
+      # codesign, notarytool and stapler, nothing third-party. A missing signing or notary secret, a tag older than the
+      # scripts, or a notarisation Apple does not accept fails the job: a release is never ad hoc signed nor shipped
+      # unnotarised, and the step has no path that skips notarize.sh (gha-trust.ts refuses one).
       - name: sign and notarise Overlord.app
         env:
           MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
@@ -312,16 +312,11 @@ jobs:
           done
           app=dist/app/Overlord.app
           packaging/release/developer-id-sign.sh io.spare-cycles.overlord.app "$app"
-          if [ -n "$MACOS_NOTARY_KEY" ] && [ -n "$MACOS_NOTARY_KEY_ID" ] && [ -n "$MACOS_NOTARY_ISSUER_ID" ]; then
-            packaging/release/notarize.sh "$app"
-            echo "NOTARIZED=1" >>"$HOME/release.env"
-          else
-            echo "::notice::no MACOS_NOTARY_KEY, MACOS_NOTARY_KEY_ID and MACOS_NOTARY_ISSUER_ID in the release environment: Overlord.app is Developer ID signed but NOT notarised"
-          fi
+          packaging/release/notarize.sh "$app"
           ditto -c -k --keepParent "$app" "dist/Overlord-$VERSION.zip"
       # What a Mac unpacks, checked rather than what was zipped: the Les Sherpas Developer ID signature, a stapled
-      # notarisation ticket Gatekeeper accepts when the app was notarised, the tag's version, and an installer the
-      # launcher can run.
+      # notarisation ticket (stapler validate) Gatekeeper accepts as a notarised Developer ID app (spctl), the tag's
+      # version, and an installer the launcher can run. Either check failing fails the job (pipefail covers the tee).
       - name: check the app
         run: |
           . scripts/ci/macos-release-env.sh
@@ -331,12 +326,10 @@ jobs:
           codesign --verify --strict --verbose=2 "$app"
           codesign -dv "$app" 2>&1 | grep -qx "TeamIdentifier=2A799699M5" \
             || { echo "FATAL: the app is not signed by the Les Sherpas Developer ID (team 2A799699M5)" >&2; exit 1; }
-          if [ "${NOTARIZED:-}" = 1 ]; then
-            xcrun stapler validate "$app"
-            spctl --assess --type execute --verbose=4 "$app" 2>&1 | tee "$unpacked/spctl"
-            grep -q "source=Notarized Developer ID" "$unpacked/spctl" \
-              || { echo "FATAL: Gatekeeper does not see a notarised Developer ID app" >&2; exit 1; }
-          fi
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=4 "$app" 2>&1 | tee "$unpacked/spctl"
+          grep -q "source=Notarized Developer ID" "$unpacked/spctl" \
+            || { echo "FATAL: Gatekeeper does not see a notarised Developer ID app" >&2; exit 1; }
           for key in CFBundleShortVersionString CFBundleVersion; do
             stamped="$(plutil -extract "$key" raw "$app/Contents/Info.plist")"
             [ "$stamped" = "$VERSION" ] || { echo "FATAL: the app's $key says $stamped, the tag $VERSION" >&2; exit 1; }
@@ -549,9 +542,10 @@ jobs:
       - name: ship to the Homebrew tap
         run: bash scripts/ci/linux-homebrew-tap.sh
 
-  # What the servers install: the server images (overlord-server, overlord-chrome) of the deb publish attached. It holds
-  # no secret: its credentials come from the credential broker's public listener (sesame), proven by the job's GitHub
-  # OIDC token, whose subject `repo:Les-Sherpas/overlord:environment:release` is the one the broker's workload
+  # What the servers install: the deb publish attached, in the apt repository, and the server images (overlord-server,
+  # overlord-chrome) built from it. It holds no secret: its credentials come from the credential broker's public
+  # listener (sesame), proven by the job's GitHub
+  # OIDC token, whose subject `repo:Les-Sherpas@80389571/overlord@1494274056:environment:release` is the one the broker's workload
   # overlord-release federates. That subject exists only for a job in the `release` environment, so the broker serves
   # it only once Loup approved this job, on main or a v* tag. The build runs third-party code (the Dockerfile's RUN
   # steps) in BuildKit's containers, which do not inherit the runner's environment and with it the OIDC request token.
@@ -584,6 +578,17 @@ jobs:
           path: dist/deb
       - name: sesame
         run: bash scripts/ci/linux-server-image.sh sesame
+      # apt.sherpas.com's suite `overlord`, signed by the broker's oracle, before the images: a failed image build
+      # leaves the apt release in place.
+      - name: publish to the apt repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APT_BUCKET: sherpas-apt
+          APT_DISTRIBUTION_ID: ${{ vars.APT_CLOUDFRONT_DISTRIBUTION_ID }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends apt-utils >/dev/null
+          bash scripts/ci/linux-apt.sh
       - name: image context
         env:
           GH_TOKEN: ${{ github.token }}

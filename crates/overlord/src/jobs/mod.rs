@@ -7,6 +7,7 @@
 //! `withDb` is the consumer's own handle in [`JobDeps::db`] (plan Decision 1).
 
 pub mod actions;
+pub mod poll;
 pub mod queue;
 
 use std::collections::BTreeMap;

@@ -4,17 +4,19 @@
     clippy::panic,
     clippy::indexing_slicing
 )]
-//! `card_problem` against the rows the tool and the web test their copies with (`fixtures/lead-rules.json`),
+//! `card_problem` against the rows the tool and the web test their copies with (`overlord-core/tests/fixtures/lead-rules.json`),
 //! `card_of`, `card_line`.
 
-use crate::ticket_card::{Card, CardKind, card_line, card_of, card_problem};
+use crate::session_files::ticket_card::{Card, CardKind, card_line, card_of, card_problem};
 use serde_json::{Value, json};
 
 /// The card's rule, row for row as the tool and the web hold it (`fixtures/lead-rules.json`).
 #[test]
 fn card_problem_rows() {
-    let rules: Value =
-        serde_json::from_str(include_str!("../../tests/fixtures/lead-rules.json")).unwrap();
+    let rules: Value = serde_json::from_str(include_str!(
+        "../../../overlord-core/tests/fixtures/lead-rules.json"
+    ))
+    .unwrap();
     for row in rules["card"].as_array().unwrap() {
         assert_eq!(
             card_problem(&row["kind"], &row["slugs"]).as_deref(),

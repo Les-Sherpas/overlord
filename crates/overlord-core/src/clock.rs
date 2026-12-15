@@ -76,6 +76,14 @@ impl Clock for FixedClock {
     }
 }
 
+/// Seconds in a day, for a span counted in days on the [`Clock::now`] scale.
+pub const DAY_SECONDS: f64 = 86_400.0;
+
+/// `seconds` (the [`Clock::now`] scale) in milliseconds, the scale `Date.now()` and the wire's `at` stamps use.
+pub fn to_ms(seconds: f64) -> f64 {
+    seconds * 1000.0
+}
+
 /// The clock a process runs on: a [`FixedClock`] at `$OVERLORD_NOW` (epoch seconds, fraction allowed) when
 /// `$OVERLORD_UNDER_TEST` is set, which is how a test freezes the time a verb reads; else
 /// [`SystemClock`]. Outside a test, `OVERLORD_NOW` is ignored. Under test, a value that is not a finite number is an
@@ -154,6 +162,33 @@ mod fake {
                     // A dropped sleep has no receiver left: nothing to release.
                     let _ = release.send(());
                 }
+            }
+        }
+
+        /// Moves `now` by `d` and not `monotonic`, releasing no sleep: what a machine's sleep (a Mac's lid closed)
+        /// does to the clocks a timer runs on.
+        pub fn jump_wall(&self, d: Duration) {
+            self.state().start += d.as_secs_f64();
+        }
+
+        /// When each sleep [`FakeClock::sleepers`] counts ends, on the monotonic clock, soonest first: a test tells one
+        /// sleep from another by it.
+        pub fn deadlines(&self) -> Vec<Duration> {
+            #[cfg(feature = "rt")]
+            {
+                let mut deadlines: Vec<Duration> = self
+                    .state()
+                    .sleepers
+                    .iter()
+                    .filter(|(_, release)| !release.is_closed())
+                    .map(|(deadline, _)| *deadline)
+                    .collect();
+                deadlines.sort();
+                deadlines
+            }
+            #[cfg(not(feature = "rt"))]
+            {
+                Vec::new()
             }
         }
 

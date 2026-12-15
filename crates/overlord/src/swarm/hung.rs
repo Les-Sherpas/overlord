@@ -35,7 +35,7 @@ use crate::session_host::{PROGRAM, SessionPane, pane_session};
 use crate::store::sessions::session_file_of;
 use crate::store::sessions::{ListOptions, list_sessions};
 use crate::store::sessions::{Session, standing_sessions};
-use crate::store::stored::stored_int;
+use crate::store::stored::stored_seconds;
 use crate::store::workspaces::workspace_keys;
 
 /// The two clocks a session's tail is read against (`supervisor.tool-call-grace-seconds`,
@@ -51,8 +51,13 @@ impl HungClocks {
     /// The workspace's two, each falling back to its code default.
     pub fn read(db: &Db, key: &str) -> Result<HungClocks, Error> {
         Ok(HungClocks {
-            tool_call_grace: seconds(db, key, TOOL_CALL_GRACE_SETTING, TOOL_CALL_GRACE_SECONDS)?,
-            stall: seconds(
+            tool_call_grace: stored_seconds(
+                db,
+                key,
+                TOOL_CALL_GRACE_SETTING,
+                TOOL_CALL_GRACE_SECONDS,
+            )?,
+            stall: stored_seconds(
                 db,
                 key,
                 STALL_HUNG_SESSION_SETTING,
@@ -68,16 +73,6 @@ impl HungClocks {
             stall: STALL_SECONDS,
         }
     }
-}
-
-/// A whole number of seconds setting as `f64`.
-#[allow(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "a stored number of seconds, far below f64's exact range"
-)]
-fn seconds(db: &Db, key: &str, id: &str, fallback: i64) -> Result<f64, Error> {
-    Ok(stored_int(db, key, id, fallback)? as f64)
 }
 
 /// `supervisor.tool-call-grace-seconds` and `supervisor.stall.hung-session-seconds` at their code defaults, in
@@ -245,11 +240,51 @@ pub struct HungEpisode {
 /// Keyed `<workspace>:<session>`; in memory, so an overlordd restart begins new episodes.
 pub type HungEpisodes = HashMap<String, HungEpisode>;
 
-/// What the pass reads and does beyond the db and the mail: production's is [`SwarmHung`].
-pub trait HungOps: Send + Sync {
+/// What the hung and the fallback passes read of a session's pane: production's is the [`Swarm`]'s host and recorded
+/// sessions.
+pub trait PaneReader: Send + Sync {
     fn status<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionPane>>;
     /// The session `snapshot` recorded, for a pane that reports none.
     fn recorded(&self, db: &Db, key: &str, name: &str) -> Option<String>;
+}
+
+impl PaneReader for Swarm {
+    fn status<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionPane>> {
+        self.host.status(pane)
+    }
+
+    fn recorded(&self, db: &Db, key: &str, name: &str) -> Option<String> {
+        session_file_of(db, key, name).ok().flatten()
+    }
+}
+
+/// `pane` as the agent's own: it runs the agent, in the home the row records (`home`); `None` when gone, unread,
+/// between agents or another session's.
+pub(crate) async fn agent_pane<O: PaneReader + ?Sized>(
+    ops: &O,
+    pane: &str,
+    home: Option<&str>,
+) -> Option<SessionPane> {
+    ops.status(pane)
+        .await
+        .ok()
+        .flatten()
+        .filter(|p| p.session.as_deref() == Some(PROGRAM) && pane_own(Some(p), home))
+}
+
+/// The session file `name`'s agent pane runs: what the pane reports, else what `snapshot` recorded.
+pub(crate) fn session_file_now<O: PaneReader + ?Sized>(
+    ops: &O,
+    db: &Mutex<Db>,
+    key: &str,
+    name: &str,
+    pane: &SessionPane,
+) -> Option<String> {
+    pane_session(Some(pane)).or_else(|| ops.recorded(&lock(db), key, name))
+}
+
+/// What the pass reads and does beyond the db and the mail: production's is [`SwarmHung`].
+pub trait HungOps: PaneReader {
     /// Relaunch the agent on the model it runs. An error tells the main session; nothing relaunches it again.
     fn restart<'a>(&'a self, key: &'a str, name: &'a str) -> BoxFuture<'a, ()>;
 }
@@ -417,14 +452,11 @@ pub async fn hung_idle(
         };
         let id = format!("{key}:{}", w.name);
         let episode = episodes.get(&id).cloned();
-        let pane = ops.status(&pane_id).await.ok().flatten();
         // Gone, between agents, or not this session's: an open episode waits for the pane to settle.
-        let Some(pane) = pane.filter(|p| {
-            p.session.as_deref() == Some(PROGRAM) && pane_own(Some(p), w.home.as_deref())
-        }) else {
+        let Some(pane) = agent_pane(ops, &pane_id, w.home.as_deref()).await else {
             continue;
         };
-        let path = pane_session(Some(&pane)).or_else(|| ops.recorded(&lock(db), key, &w.name));
+        let path = session_file_now(ops, db, key, &w.name, &pane);
         let state = path.map_or_else(SessionState::default, |p| {
             session_state(Path::new(&p), now, clocks)
         });
@@ -505,15 +537,17 @@ pub async fn hung_all(
 #[derive(Debug, Clone, Copy)]
 pub struct SwarmHung<'s>(pub &'s Swarm);
 
-impl HungOps for SwarmHung<'_> {
+impl PaneReader for SwarmHung<'_> {
     fn status<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionPane>> {
-        self.0.host.status(pane)
+        PaneReader::status(self.0, pane)
     }
 
     fn recorded(&self, db: &Db, key: &str, name: &str) -> Option<String> {
-        session_file_of(db, key, name).ok().flatten()
+        PaneReader::recorded(self.0, db, key, name)
     }
+}
 
+impl HungOps for SwarmHung<'_> {
     fn restart<'a>(&'a self, key: &'a str, name: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let options = SetModelOptions {

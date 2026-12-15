@@ -270,23 +270,24 @@ async fn open_grant(
         return Err(Error::refused(format!("items: {problem}")));
     }
     let session = caller(k)?;
-    if let Some(open) = links.vault_grants().into_iter().find(|g| {
+    // A grant open already goes back to its node, which reuses it only once its vault session still works there.
+    let open = links.vault_grants().into_iter().find(|g| {
         g.info.session == session
             && provider.is_none_or(|p| g.info.provider == p)
             && items_cover(&g.info.items, items)
-    }) {
-        return Ok((
-            grant_answer(&open.info, &open.node_name, true),
-            open.node_name,
-        ));
-    }
-    let (candidates, preference) = {
-        let db = k.db();
-        let preference = stored_text(&db, &k.key, NODE_PREFERENCE_SETTING, "")?;
-        (routable(&db, links)?, preference_of(&preference))
+    });
+    let (node_id, node_name, provider) = if let Some(open) = open {
+        (open.node, open.node_name, open.info.provider)
+    } else {
+        let (candidates, preference) = {
+            let db = k.db();
+            let preference = stored_text(&db, &k.key, NODE_PREFERENCE_SETTING, "")?;
+            (routable(&db, links)?, preference_of(&preference))
+        };
+        let (node, provider) =
+            choose_node(&candidates, &preference, provider).map_err(Error::refused)?;
+        (node.id.clone(), node.name.clone(), provider)
     };
-    let (node, provider) =
-        choose_node(&candidates, &preference, provider).map_err(Error::refused)?;
     let call = VaultCall::Grant {
         provider,
         duration_s,
@@ -294,17 +295,17 @@ async fn open_grant(
         session,
         items: items.to_vec(),
     };
-    match links.vault_call(&node.id, call, GRANT_WITHIN).await? {
+    match links.vault_call(&node_id, call, GRANT_WITHIN).await? {
         VaultAnswer::Granted { grant, reused } => {
-            Ok((grant_answer(&grant, &node.name, reused), node.name))
+            Ok((grant_answer(&grant, &node_name, reused), node_name))
         }
         VaultAnswer::Refused { code, detail } => Err(Error::refused(
             links
                 .vault
                 .cleaner
-                .clean(&refusal_text(&node.name, provider, code, &detail)),
+                .clean(&refusal_text(&node_name, provider, code, &detail)),
         )),
-        other => Err(unexpected(&node.name, &other)),
+        other => Err(unexpected(&node_name, &other)),
     }
 }
 
