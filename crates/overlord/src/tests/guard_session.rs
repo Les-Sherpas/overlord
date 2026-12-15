@@ -863,6 +863,13 @@ fn a_scan_overlordd_cannot_answer_refuses_a_worker_s_commit_and_lets_the_main_se
         [
             HttpRoute::Refused,
             HttpRoute::from_fn(|_| json_reply(500, &json!({"error": "boom"}))),
+            HttpRoute::from_fn(|_| json_reply(504, &json!({"error": "timed out"}))),
+            HttpRoute::from_fn(|_| {
+                json_reply(
+                    409,
+                    &json!({"error": "/w is a git checkout git cannot read"}),
+                )
+            }),
             HttpRoute::from_fn(|_| json_reply(200, &json!({"nothing": true}))),
         ]
     };
@@ -872,7 +879,8 @@ fn a_scan_overlordd_cannot_answer_refuses_a_worker_s_commit_and_lets_the_main_se
         assert!(
             reply["reason"]
                 .as_str()
-                .is_some_and(|r| r.contains("(rule `guard-unavailable`)")),
+                .is_some_and(|r| r.contains("(rule `guard-unavailable`)")
+                    && r.contains("only a `git commit` or `git push` waits for it")),
             "{reply}"
         );
         assert!(

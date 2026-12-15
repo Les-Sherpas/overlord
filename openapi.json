@@ -7629,7 +7629,7 @@
             }
           },
           "409": {
-            "description": "The directory is no git checkout git can read",
+            "description": "The directory is a git checkout git cannot read, or git could not read its change",
             "content": {
               "application/json": {
                 "schema": {
@@ -27075,6 +27075,16 @@
           "push"
         ]
       },
+      "Scanned": {
+        "type": "string",
+        "description": "What a scan read: a change, or why there was none to read.",
+        "enum": [
+          "change",
+          "cleaner_off",
+          "no_checkout",
+          "no_commit"
+        ]
+      },
       "ScheduleRow": {
         "type": "object",
         "description": "A schedule as the panel and `cron list` print it: its stored row and its next run. Vigie's schedules (`GET\n/v1/schedules`) have this same shape, in the same order.",
@@ -32607,9 +32617,13 @@
         "type": "object",
         "description": "The added lines holding a value handed out: where, never the value.",
         "required": [
+          "scanned",
           "hits"
         ],
         "properties": {
+          "scanned": {
+            "$ref": "#/components/schemas/Scanned"
+          },
           "hits": {
             "type": "array",
             "items": {

@@ -176,10 +176,27 @@ async fn base_rev(cwd: &Path) -> Result<Option<String>, Error> {
         .map(|sha| sha.trim().to_owned()))
 }
 
-/// The hits of the change `kind` names in the checkout at `cwd`. An inactive cleaner scans nothing. A hit whose every
-/// matching form already occurs in the base version of the same file (see [`base_rev`]) is no hit: that value is
-/// already where it is being copied to.
-pub async fn scan(cwd: &Path, kind: ScanKind, cleaner: &Cleaner) -> Result<Vec<Hit>, Error> {
+/// Whether no git repository can hold `cwd`: neither `cwd` nor any directory above it holds a `.git`, or is a bare
+/// repository (`HEAD` and `objects`). Read from the filesystem, so a checkout git fails to read is never taken for
+/// none: a path that cannot be read is the error.
+fn no_repository_holds(cwd: &Path) -> Result<bool, Error> {
+    let exists = |path: std::path::PathBuf| {
+        path.try_exists()
+            .map_err(|e| Error::refused(format!("{}: {e}", path.display())))
+    };
+    for dir in cwd.ancestors() {
+        if exists(dir.join(".git"))? || (exists(dir.join("HEAD"))? && exists(dir.join("objects"))?)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The hits of the change `kind` names in the checkout at `cwd`. An inactive cleaner scans nothing; so does a `cwd`
+/// that is no checkout, and a push with no commit. A hit whose every matching form already occurs in the base version
+/// of the same file (see [`base_rev`]) is no hit: that value is already where it is being copied to.
+pub async fn scan(cwd: &Path, kind: ScanKind, cleaner: &Cleaner) -> Result<Scan, Error> {
     if !cleaner.active() {
         return Ok(Scan::nothing(Scanned::CleanerOff));
     }
@@ -292,7 +309,8 @@ mod tests {
             &Cleaner::new(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .hits;
         assert_eq!(hits, Vec::new());
     }
 
@@ -319,6 +337,41 @@ mod tests {
             .hits;
         assert_eq!(hits.len(), 1);
         assert_eq!((hits[0].file.as_str(), hits[0].line), ("x.txt", 2));
+    }
+
+    #[tokio::test]
+    async fn a_directory_no_repository_holds_is_no_checkout_and_no_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("r");
+        for cwd in [dir.path(), missing.as_path()] {
+            for kind in [ScanKind::Commit, ScanKind::Push] {
+                let answer = scan(cwd, kind, &cleaner()).await.unwrap();
+                assert_eq!(
+                    (answer.scanned, answer.hits),
+                    (Scanned::NoCheckout, Vec::new()),
+                    "{} {kind:?}",
+                    cwd.display()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_push_from_a_repository_with_no_commit_is_no_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        run_git(dir.path(), &["init", "-q"]);
+        let answer = scan(dir.path(), ScanKind::Push, &cleaner()).await.unwrap();
+        assert_eq!(answer.scanned, Scanned::NoCommit);
+    }
+
+    #[tokio::test]
+    async fn a_checkout_git_cannot_read_is_an_error_not_no_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let error = scan(dir.path(), ScanKind::Commit, &cleaner())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("git cannot read"), "{error}");
     }
 
     /// A bare `origin` whose `main` holds one clean commit, and a clone of it at `work` on `feat`, pushed with its
@@ -476,7 +529,10 @@ mod tests {
             "creds.yaml",
             &format!("- name: a\n  owner: {VALUE}\n- name: b\n  token: another-secret-value\n"),
         );
-        let hits = scan(&remote.work, ScanKind::Push, &other).await.unwrap();
+        let hits = scan(&remote.work, ScanKind::Push, &other)
+            .await
+            .unwrap()
+            .hits;
         let at: Vec<(&str, u64)> = hits.iter().map(|h| (h.file.as_str(), h.line)).collect();
         assert_eq!(at, [("creds.yaml", 4)]);
     }
