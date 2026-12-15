@@ -1269,10 +1269,13 @@ impl Reader<'_> {
     }
 
     /// The word of `${X:-word}` and its kin, read as a command line so its words are fields; text that is no command
-    /// line (`<no output>`, a lone `<`) is one word, as bash reads it there.
+    /// line (`<no output>`, a lone `<`) is one word, as bash reads it there. Unquoted, bash runs a process substitution
+    /// in that word, which only the command-line parse reads, so such a word stays refused.
     fn default_script(&mut self, text: &str, quoted: bool) -> Result<Script, ParseError> {
         match parse_nested(text) {
-            Err(ParseError::Syntax(_)) => {
+            Err(ParseError::Syntax(_))
+                if quoted || !(text.contains("<(") || text.contains(">(")) =>
+            {
                 let pieces = if quoted {
                     word::parse_double_quoted_text(
                         text,

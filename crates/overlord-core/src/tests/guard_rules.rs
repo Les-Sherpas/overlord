@@ -2711,6 +2711,7 @@ fn reads_valid_shell_the_checker_must_not_refuse_as_parse_limit() {
     let long_pipeline = format!("echo a{}", " | cat".repeat(60));
     for command in [
         "echo \"${status:-<no output>}\"",
+        "echo \"${X:-<(gh pr merge 5) <}\"",
         "echo \"x ${s:-<}\" ${t:-<a b>}",
         "x=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"; echo \"$x\"",
         "ls | while read -r f; do echo \"$f\"; done",
@@ -2739,6 +2740,8 @@ fn reads_valid_shell_the_checker_must_not_refuse_as_parse_limit() {
         "echo \"${s:-<",
         "echo \"${s:-$(echo <)}\"",
         "echo ${s:-\"abc}",
+        "cat ${X:-<(gh pr merge 5) <}",
+        "cat ${X:->(gh pr merge 5) <}",
     ] {
         assert_eq!(
             check(command, &World::default(), &ann()),
