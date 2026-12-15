@@ -58,8 +58,10 @@ use super::session::Outgoing;
 pub const PROBE_EVERY: Duration = Duration::from_mins(5);
 /// How often an open 1Password grant runs `op whoami`: 1Password drops a session after 30 idle minutes.
 pub const KEEPALIVE_EVERY: Duration = Duration::from_mins(10);
-/// The longest reason a grant takes, and the most of it the approval shows, in characters.
+/// The longest reason a grant takes, in characters.
 pub const REASON_MAX_CHARS: usize = 200;
+/// The most of the reason the approval shows, in characters, `…` included: the grant keeps it whole.
+pub const REASON_SHOWN_CHARS: usize = 60;
 /// The longest session name a grant takes, in characters.
 pub const SESSION_MAX_CHARS: usize = 100;
 /// How long the user has to approve, and to answer a prompt.
@@ -215,13 +217,38 @@ fn refusal(code: VaultRefusal, detail: impl Into<String>) -> Refusal {
     }
 }
 
-/// `2 h`, `15 min`.
+/// `1 hour`, `15 minutes`, `1 hour 30 minutes`.
 fn duration_text(seconds: u32) -> String {
-    if seconds.is_multiple_of(3600) {
-        format!("{} h", seconds / 3600)
-    } else {
-        format!("{} min", seconds / 60)
+    let unit = |n: u32, one: &str| match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {one}s"),
+    };
+    match (seconds / 3600, seconds % 3600 / 60) {
+        (0, minutes) => unit(minutes, "minute"),
+        (hours, 0) => unit(hours, "hour"),
+        (hours, minutes) => format!("{} {}", unit(hours, "hour"), unit(minutes, "minute")),
     }
+}
+
+/// The provider as its maker writes it.
+const fn provider_name(provider: Provider) -> &'static str {
+    match provider {
+        Provider::OnePassword => "1Password",
+        Provider::Bitwarden => "Bitwarden",
+    }
+}
+
+/// `text` cut to at most `max` characters at a word, `…` marking the cut.
+fn cut_at_word(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(max).collect();
+    let head: String = match head.rfind(' ') {
+        Some(space) if space > 0 => head[..space].to_owned(),
+        _ => head.chars().take(max.saturating_sub(1)).collect(),
+    };
+    format!("{}…", head.trim_end_matches([' ', ',', ';', ':', '.']))
 }
 
 /// Whether `c` reorders the text around it when shown (a bidirectional formatting character).
@@ -253,8 +280,9 @@ fn shown(text: &str, max: usize) -> String {
         .collect()
 }
 
-/// What the approval shows for a grant: the node's own words first, naming the session, the provider, how long and
-/// every item; then the central's reason, quoted as its words (`Overlord says: “…”`), cut to [`REASON_MAX_CHARS`].
+/// What the approval shows for a grant, three lines the node writes: what (`unlock 1Password for 1 hour`, macOS puts
+/// the app's name before it), who and why (the session, then the central's reason quoted as its words, cut to
+/// [`REASON_SHOWN_CHARS`]), and every item. Words from the central are [`shown`] on one line, so none adds a line.
 pub fn approval_text(
     session: &str,
     provider: Provider,
@@ -268,11 +296,11 @@ pub fn approval_text(
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "Session {} asks for {} access for {} to: {items}. Overlord says: \u{201C}{}\u{201D}",
-        shown(session, SESSION_MAX_CHARS),
-        provider.as_str(),
+        "unlock {} for {}\nRequested by {}: \u{201C}{}\u{201D}\nItems: {items}",
+        provider_name(provider),
         duration_text(duration_s),
-        shown(reason, REASON_MAX_CHARS)
+        shown(session, SESSION_MAX_CHARS),
+        cut_at_word(&shown(reason, REASON_MAX_CHARS), REASON_SHOWN_CHARS)
     )
 }
 
@@ -564,11 +592,7 @@ impl NodeVault {
 
     /// The native prompt for `provider`'s master password.
     async fn ask_password(&self, provider: Provider) -> Result<Secret, Refusal> {
-        let title = format!(
-            "Overlord: {} account password for {}",
-            provider.as_str(),
-            self.node
-        );
+        let title = format!("Your {} password", provider_name(provider));
         match self
             .platform
             .ask(&title, AskKind::Password, APPROVAL_WITHIN)
