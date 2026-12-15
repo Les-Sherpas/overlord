@@ -202,6 +202,12 @@ impl ApiDeps {
             &swarm.env,
             Arc::new(overlord_core::RealExec::new(swarm.env.clone())),
         );
+        let browser = Arc::new(crate::browser::gateway::Browser::new(
+            crate::browser::config(&swarm.env)
+                .ok()
+                .flatten()
+                .map(|c| c.socket),
+        ));
         ApiDeps {
             browser,
             github_tokens,
@@ -372,6 +378,11 @@ pub fn daemon_app(
     deps.seams.panel.footprint_running = footprint_running;
     deps.seams.health = HealthCheck(Arc::new(crate::omp::ready));
     let terminals = Arc::clone(&deps.terminals);
+    if let Err(e) =
+        crate::browser::http::start(Arc::clone(&deps.browser), Arc::clone(&deps.db), &deps.env)
+    {
+        tracing::warn!("browser: not started: {}", e.message());
+    }
     Ok((serve_app(deps, commit), terminals))
 }
 
