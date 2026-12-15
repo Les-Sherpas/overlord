@@ -260,7 +260,7 @@ impl Sent {
 #[tokio::test]
 async fn an_approved_command_runs_only_after_the_nodes_own_confirm_which_shows_it_whole() {
     let node = node();
-    let long = format!("{INSTALL} && {}", "brew install jq; ".repeat(40));
+    let long = format!("{INSTALL} && {}", "echo step; ".repeat(60));
     assert!(
         long.chars().count() > 600,
         "past what the sudo dialog shows"

@@ -1,6 +1,6 @@
-//! `overlord node enroll|list|revoke` through a verb server (`verb_support`): the main session and the user run them,
-//! any other session is refused. `overlord node ask-approval`: a session placed on a node asks it for a machine
-//! change, and a session of the central is refused.
+//! `overlord node enroll|list|revoke` through a verb server (`verb_support`): the user enrolls and revokes, the main
+//! session lists, any other session is refused all three. `overlord node ask-approval`: a session placed on a node asks
+//! it for a machine change, and a session of the central is refused.
 
 use std::sync::{Arc, Mutex};
 
@@ -69,9 +69,12 @@ impl Suite {
 }
 
 #[test]
-fn the_main_session_enrolls_lists_and_revokes_a_node() {
+fn the_user_enrolls_and_revokes_a_node_the_main_session_lists_it_and_never_enrolls_or_revokes() {
     let s = Suite::new();
-    let (code, issued) = s.as_session("Lead", &["node", "enroll", LAPTOP]);
+    let (code, refused) = s.as_session("Lead", &["node", "enroll", LAPTOP]);
+    assert_ne!(code, 0, "{refused}");
+    assert!(refused.to_string().contains("only the user"), "{refused}");
+    let (code, issued) = s.as_session("", &["node", "enroll", LAPTOP]);
     assert_eq!(code, 0, "{issued}");
     assert_eq!(issued["node"], json!(LAPTOP));
     assert!(
@@ -90,6 +93,8 @@ fn the_main_session_enrolls_lists_and_revokes_a_node() {
     );
     assert_eq!(nodes[0]["code_expires_ts"], issued["expires_ts"]);
 
+    let (code, refused) = s.as_session("Lead", &["node", "revoke", LAPTOP]);
+    assert_ne!(code, 0, "{refused}");
     let (code, revoked) = s.as_session("", &["node", "revoke", LAPTOP]);
     assert_eq!(code, 0, "{revoked}");
     assert_eq!(revoked["id"], nodes[0]["id"]);
@@ -116,7 +121,7 @@ fn a_session_other_than_the_main_one_never_enrolls_or_revokes_a_node() {
 #[test]
 fn a_session_host_that_knows_no_node_refuses_every_node_session_verb_and_lists_none() {
     let s = Suite::new();
-    s.as_session("Lead", &["node", "enroll", LAPTOP]);
+    s.as_session("", &["node", "enroll", LAPTOP]);
     let (code, nodes) = s.as_session("Lead", &["node", "list"]);
     assert_eq!(code, 0, "{nodes}");
     assert_eq!(nodes[0]["online"], json!(false), "it never linked: {nodes}");
