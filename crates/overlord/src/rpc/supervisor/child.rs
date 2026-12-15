@@ -809,7 +809,7 @@ impl Supervisor {
         };
         // What this frame makes due for the daemon's passes, published once the state lock is released.
         let mut published = None;
-        let call = {
+        let call = 'locked: {
             let mut state = lock(&self.0.state);
             let Some(entry) = state.entries.get_mut(session).filter(|e| e.id == entry_id) else {
                 return;
@@ -834,7 +834,7 @@ impl Supervisor {
             if !typed(&frame) {
                 // A session event whose fields the schema types otherwise (`message` is an object on message frames).
                 self.relay(entry, session, pid, frame);
-                return;
+                break 'locked None;
             }
             let text = |key: &str| frame.get(key).and_then(Value::as_str).map(str::to_owned);
             match kind.as_str() {

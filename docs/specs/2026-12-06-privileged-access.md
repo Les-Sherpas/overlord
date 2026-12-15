@@ -326,7 +326,19 @@ The guard (`overlord guard check`, run by `overlord-merge-guard.ts` on every `to
 overlordd reads the change in that `cwd` (commit: `git diff --cached`; push: `git log -p HEAD --not --remotes`, the
 commits no remote-tracking ref holds, so lines the remote's default branch or the branch's own remote head already has,
 such as those a rebase onto main carries, are never scanned again) and checks every added line against the cleaner.
-Every value a grant resolved counts, whatever its vault field type. A hit refuses the command under rule
+Every value a grant resolved counts, whatever its vault field type. An added line whose every matching form already
+occurs in the base version of the same file is no hit (`git show <base>:<file>`). The base, for a commit and a push
+alike, is the tip of `origin`'s default branch as the remote reports it (`git ls-remote --symref origin HEAD`), used
+only when the checkout already holds that commit; never a local ref (`origin/HEAD`, `origin/main`, `HEAD`), which the
+session can move. No `origin`, an unreachable remote or an unfetched tip: no base, every hit stands. A value absent
+from that file, present only in another file of the base, or only on a branch the session pushed, still hits.
+Accepted risk: a value already in a file on the default branch is silently re-pushable inside that same file, and a
+value an earlier unscanned commit planted there (before cleaning was active, or pushed outside the guard) is no longer
+flagged in that file (a public login a grant once handed out as a username field, repeated across
+`machine-credentials.yaml`, was refused on every new entry). `origin`'s URL is the checkout's own config: a session that
+repoints it to a repository it controls chooses the base, as it already chooses the push target; this exemption is
+therefore only as strong as the guard's refusal to plant a value in such a repository first (this scan on every push,
+and the rules on writes outside `git`, such as `gh api .../contents`). A hit refuses the command under rule
 `secret-scan`, naming `file:line`, never the value; it writes a `vault.scan` audit row.
 
 ## 8. Agent environment

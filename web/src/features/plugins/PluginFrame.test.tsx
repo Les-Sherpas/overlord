@@ -4,7 +4,12 @@ import type { PluginsView } from "@overlord/api/plugins/query";
 import { pluginsQuery } from "@overlord/api/plugins/query";
 import { publishStreamHeard } from "@overlord/api/shell/topicBus";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
-import { pluginRoutes, REFERENCE_VIEW, REVIEW_VIEW } from "@overlord/api/testing/plugins";
+import {
+  pluginRoutes,
+  REFERENCE_SRC,
+  REFERENCE_VIEW,
+  REVIEW_VIEW,
+} from "@overlord/api/testing/plugins";
 import { type ScreenEntry, screenRegistry } from "@overlord/core/plugins/registry";
 import { followSession } from "@overlord/core/plugins/sessionRelay";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -582,6 +587,39 @@ describe("PluginFrame following a session", () => {
     expect(closes[1]).not.toHaveBeenCalled();
     fromFrame(frame, { kind: "ready", token: TOKEN, v: 1 });
     expect(closes[1]).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the shown page's follows and subscription while a reloaded page says ready, and leaves them once it takes over", async () => {
+    const close = vi.fn();
+    vi.mocked(followSession).mockImplementation(() => ({ close }));
+    const view = withPermissions([...MAIN_ONLY, { kind: "sessions.read" }]);
+    const next = "/plugins/v/cap2/index.html?plugin_load_token=tok-next";
+    let minted = 0;
+    serve({
+      ...pluginRoutes(view),
+      "POST /api/plugins/:id/frame": () => ({ src: minted++ === 0 ? REFERENCE_SRC : next }),
+    });
+    const queryClient = await renderFrame(view, "Lead");
+    const old = await frameEl();
+    fireEvent.load(old);
+    fromFrame(old, { kind: "ready", token: TOKEN, v: 1 });
+    fromFrame(old, { id: 1, kind: "subscribe", token: TOKEN, topics: ["sessions"], v: 1 });
+    fromFrame(old, follow(2, "Lead"));
+    await act(() => queryClient.refetchQueries());
+    const reloaded = await vi.waitFor(() => {
+      const frame = screen
+        .getAllByTitle("Reference")
+        .find((one) => one.getAttribute("src")?.includes("tok-next"));
+      expect(frame).toBeDefined();
+      return frame as HTMLIFrameElement;
+    });
+    fromFrame(reloaded, { kind: "ready", token: "tok-next", v: 1 });
+    expect(close).not.toHaveBeenCalled();
+    const sent = vi.spyOn(old.contentWindow as Window, "postMessage");
+    act(() => publishStreamHeard({ kind: "topics", topics: ["sessions"] }));
+    expect(sent).toHaveBeenCalledWith({ kind: "changed", topics: ["sessions"], v: 1 }, "*");
+    fireEvent.load(reloaded);
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
   it("refuses to follow, or to read, a session the permission does not cover, with no stream and no request", async () => {
