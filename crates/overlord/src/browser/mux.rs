@@ -654,14 +654,7 @@ impl Mux {
                 method,
                 named,
             } => {
-                out.extend(self.client_reply(
-                    conn,
-                    msg,
-                    id,
-                    session_id.as_deref(),
-                    &method,
-                    target,
-                ));
+                out.extend(self.client_reply(conn, msg, id, session_id.as_deref(), &method, named));
             }
         }
         out
