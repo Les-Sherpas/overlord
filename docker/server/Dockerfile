@@ -117,7 +117,7 @@ RUN dl() { curl -fsSL --retry 3 -o "$1" "$2"; echo "$3  $1" | sha256sum -c - >/d
     tar -xzf ort.tgz -O "onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}" > /out/opt/overlord/lib/libonnxruntime.so; \
     dl rtk.tgz "https://github.com/rtk-ai/rtk/releases/download/v${RTK_VERSION}/rtk-proxy-x86_64-unknown-linux-musl.tar.gz" "$RTK_PROXY_SHA256"; \
     tar -xzf rtk.tgz -C /out/usr/local/bin rtk-proxy; \
-    dl /out/deb/1password-cli.deb "https://downloads.1password.com/linux/debian/amd64/stable/pool/main/1/1password-cli/1password-cli-${OP_VERSION}.amd64.deb" "$OP_SHA256"; \
+    dl /out/deb/1password-cli.deb "https://downloads.1password.com/linux/debian/amd64/pool/main/1/1password-cli/1password-cli-${OP_VERSION}.amd64.deb" "$OP_SHA256"; \
     chmod 0755 /out/usr/local/bin/*; rm -rf /t
 
 # ---------------------------------------------------------------- server

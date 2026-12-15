@@ -23,7 +23,7 @@ install -d "$here/dist/bin" "$here/dist/web/dist"
 install -m 0755 "$bin" "$here/dist/bin/overlord"
 echo '<!doctype html><title>ci</title>' >"$here/dist/web/dist/index.html"
 printf '{"version":"0.0.0-ci","tag":null,"commit":null}\n' >"$here/dist/version.json"
-docker build --quiet --target server -t overlord-server:ci "$here" >/dev/null
+docker build --progress=plain --target server -t overlord-server:ci "$here" 2>&1 | tail -40
 ok "built the server image"
 
 # --- the host, as the host play leaves it
