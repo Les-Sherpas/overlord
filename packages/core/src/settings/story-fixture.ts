@@ -124,7 +124,6 @@ export const STORY_SETTINGS: Settings = {
     ...cron("artifacts-clean", "17 4 * * *", "artifacts.clean"),
     ...cron("backup", "7 * * * *", "backup.run"),
     ...cron("supervisor-pass", "* * * * *", "supervisor.pass"),
-    ...cron("sweeper-pass", "*/5 * * * *", "sweeper.pass"),
     ...cron("upgrade-advise", "*/5 * * * *", "upgrade.advise", false),
     ...cron("digest", "0 9 * * 1-5", "digest.send"),
     ...cron("working-hours-scan", "0,30 8-18 * * 1-5", "scan.run"),
@@ -170,32 +169,6 @@ export const STORY_SETTINGS: Settings = {
       tab: "sessions",
       value: "3",
     }),
-    row({
-      id: "sweeper.enabled",
-      label: "Sweeper: go through Keep in mind",
-      note: "On (the default): every few minutes (the `sweeper-pass` schedule) the sweeper reads the open Keep in mind notes and closes those whose end condition it verified, with its evidence on the note, then tells the main session and the sessions the note concerns. It never acts on a note waiting for your go. Off: it stops; notes stay as they are.",
-      section: "Sessions",
-      tab: "sessions",
-      value: "on",
-    }),
-    row({
-      control: { k: "number", min: 5 },
-      id: "sweeper.recheck-minutes",
-      label: "Sweeper: minutes before a note is checked again",
-      note: "A note nothing changed on, and the sweeper could not close, is left alone this long before the next check.",
-      section: "Sessions",
-      tab: "sessions",
-      value: "15",
-    }),
-    row({
-      control: { k: "number", min: 1 },
-      id: "sweeper.turn-minutes",
-      label: "Sweeper: minutes a run may last",
-      note: "A run still going after this long is aborted, so a stuck check never holds the next run back or costs more.",
-      section: "Sessions",
-      tab: "sessions",
-      value: "10",
-    }),
     ...(
       [
         ["lead", "main session"],
@@ -203,7 +176,6 @@ export const STORY_SETTINGS: Settings = {
         ["documentalist", "documentalists"],
         ["reviewer", "reviewers"],
         ["orchestrator", "orchestrator"],
-        ["sweeper", "sweeper"],
       ] as const
     ).flatMap(([role, who]) =>
       (["mcp", "skills"] as const).map((kind) =>
@@ -215,11 +187,7 @@ export const STORY_SETTINGS: Settings = {
           section: "Roles",
           tab: "sessions",
           value:
-            role === "sweeper" && kind === "mcp"
-              ? "exa"
-              : role === "worker"
-                ? { mcp: "-slack", skills: "-research,-cite-or-refuse" }[kind]
-                : "",
+            role === "worker" ? { mcp: "-slack", skills: "-research,-cite-or-refuse" }[kind] : "",
         }),
       ),
     ),

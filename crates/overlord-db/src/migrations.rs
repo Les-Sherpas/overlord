@@ -1320,7 +1320,68 @@ END;",
             109,
         )
     },
+    // 110: the sweeper is gone (step 66 added it). Its sessions, cron row, queued passes, job state, tables, settings,
+    // role model, stack and prompt parts go; a running one's child is stopped by the session host once its row is gone.
+    // The pins lose the columns only it wrote; a note it closed reads as marked done, and its own failure pin closes.
+    &|c: &Connection| {
+        c.execute_batch(SWEEPER_GONE)?;
+        edit_table_sql(
+            c,
+            "sessions",
+            "'orchestrator','sweeper','documentalist'))",
+            "'orchestrator','documentalist'))",
+            110,
+        )?;
+        edit_table_sql(
+            c,
+            "job_state",
+            "'supervisor','janitor','sweeper'))",
+            "'supervisor','janitor'))",
+            110,
+        )?;
+        edit_table_sql(
+            c,
+            "pins",
+            "('done','swept','expired',",
+            "('done','expired',",
+            110,
+        )
+    },
 ];
+
+/// Step 110's rows and columns.
+const SWEEPER_GONE: &str = "
+    DELETE FROM sessions WHERE profile = 'sweeper';
+    DELETE FROM cron_schedule WHERE name = 'sweeper-pass';
+    DELETE FROM crons WHERE name = 'sweeper-pass';
+    DELETE FROM jobs WHERE type = 'sweeper.pass';
+    DELETE FROM job_state WHERE job = 'sweeper';
+    DROP TABLE sweeper_checks;
+    DROP TABLE sweeper_runs;
+    DELETE FROM settings
+     WHERE id LIKE 'sweeper.%'
+        OR id IN ('sessions.mcp.sweeper', 'sessions.skills.sweeper', 'sessions.browser.sweeper', 'vocab.sweeper');
+    DELETE FROM skill_entry_drops WHERE setting = 'sessions.skills.sweeper';
+    DELETE FROM role_models WHERE role = 'sweeper';
+    DELETE FROM role_stacks WHERE role = 'sweeper';
+    DELETE FROM role_stack_revisions WHERE role = 'sweeper';
+    DELETE FROM part_blocks WHERE EXISTS (SELECT 1 FROM parts p WHERE p.workspace = part_blocks.workspace
+                                            AND p.id = part_blocks.part AND p.role = 'sweeper') OR part = 'sweeper';
+    DELETE FROM part_rules WHERE EXISTS (SELECT 1 FROM parts p WHERE p.workspace = part_rules.workspace
+                                           AND p.id = part_rules.part AND p.role = 'sweeper') OR part = 'sweeper';
+    DELETE FROM part_revisions WHERE EXISTS (SELECT 1 FROM parts p WHERE p.workspace = part_revisions.workspace
+                                               AND p.id = part_revisions.part AND p.role = 'sweeper') OR part = 'sweeper';
+    DELETE FROM parts WHERE role = 'sweeper' OR id = 'sweeper';
+    DELETE FROM prompt_overrides WHERE id = 'sweeper';
+    UPDATE pins SET end_reason = 'done' WHERE end_reason = 'swept';
+    UPDATE pins SET end_reason = 'done' WHERE end_reason IS NULL AND resolved_by IS NOT NULL;
+    UPDATE pins SET done_ts = (julianday('now') - 2440587.5) * 86400.0, updated_ts = (julianday('now') - 2440587.5) * 86400.0,
+                    end_reason = 'done'
+     WHERE source = 'sweeper' AND done_ts IS NULL;
+    ALTER TABLE pins DROP COLUMN keep_kind;
+    ALTER TABLE pins DROP COLUMN resolved_by;
+    ALTER TABLE pins DROP COLUMN evidence;
+    ALTER TABLE pins DROP COLUMN told_ts;";
 
 /// Step 107's deletion and table.
 const MCP_DEFAULTS_AND_USER_APPROVALS: &str = "
@@ -4203,8 +4264,9 @@ const PROMPT_LAYER_TABLES: &str = "
     );";
 
 /// The ruled parts step 87 reads a layer over, and the text the binary running it ships for each: the layer is a
-/// delta over that text, so it is the running binary's whatever release runs the step.
-const SHIPPED_RULED: [(&str, &str); 8] = [
+/// delta over that text, so it is the running binary's whatever release runs the step. The sweeper's part is gone:
+/// its override stays in `prompt_overrides` until step 110 deletes it.
+const SHIPPED_RULED: [(&str, &str); 7] = [
     (
         "common",
         include_str!("../../overlord/templates/common.toml"),
@@ -4229,10 +4291,6 @@ const SHIPPED_RULED: [(&str, &str); 8] = [
     (
         "orchestrator",
         include_str!("../../overlord/templates/orchestrator.toml"),
-    ),
-    (
-        "sweeper",
-        include_str!("../../overlord/templates/sweeper.toml"),
     ),
 ];
 

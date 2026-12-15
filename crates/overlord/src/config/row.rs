@@ -21,8 +21,8 @@ use crate::secrets::inventory::KeyStanding;
 /// `sessions.skills.*` rows and the model of each role that has one; the page draws each role's prompt stack there
 /// (`/api/roles`, `/api/parts`). `TaskPrompts` holds the one-shot prompts that belong to no session (Overlord's and,
 /// while Vigie answers, Vigie's), `Voice` the text the `voice` tool serves: both are overridden whole
-/// (`prompt_overrides`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the sweeper, the
-/// watchers, memory).
+/// (`prompt_overrides`). `Sessions` holds how the workspace runs its sessions (its name, the pool, the watchers,
+/// memory).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, ToSchema)]
 pub enum Section {
     Roles,

@@ -122,7 +122,6 @@ fn old_parts(role: Profile) -> Vec<&'static str> {
             "delivery-basics",
             role.prompt_id(),
         ],
-        Profile::Sweeper => vec!["common", "merge", "peers", "sweeper"],
     }
 }
 
@@ -270,14 +269,13 @@ fn new_prompt(db: &Db, role: Profile, name: &str, instance: Option<&str>) -> (St
 }
 
 /// Each role's session: the main session is the workspace's, a reviewer holds a pool slot.
-fn sessions() -> [(Profile, &'static str, Option<&'static str>); 6] {
+fn sessions() -> [(Profile, &'static str, Option<&'static str>); 5] {
     [
         (Profile::Lead, MAIN, None),
         (Profile::Worker, "QuietWolf", None),
         (Profile::Documentalist, "TidyOtter", None),
         (Profile::Reviewer, "Rev", Some("2")),
         (Profile::Orchestrator, "Orca", None),
-        (Profile::Sweeper, "Broom", None),
     ]
 }
 

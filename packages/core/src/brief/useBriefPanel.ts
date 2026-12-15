@@ -7,7 +7,6 @@ import { useQuery } from "@tanstack/react-query";
 import { userApprovalCards } from "../approvals/approvals";
 import { needsCount, readNeeds } from "../home/needs";
 import { approvalCards } from "../node/approval";
-import { sessionState } from "../sessions/status";
 import { word } from "../vocab";
 import { mainAsks, mainPins } from "./lists";
 
@@ -32,7 +31,6 @@ export function useBriefPanel(main: string, project: string) {
     panel,
     pins: status === undefined ? null : mainPins(status, todosOn(snapshot.data)),
     pinsOn: shown(snapshot.data, "pins"),
-    sweeping: sweeperWorking(panel),
   };
 }
 
@@ -68,10 +66,4 @@ export function useBriefWaiting(
           ? "item"
           : "items",
   };
-}
-
-/** Whether the workspace's sweeper is in a turn now: it is going through Keep in mind. */
-function sweeperWorking(panel: Snapshot): boolean {
-  const sweeper = (panel.status?.sessions ?? []).find((s) => s.profile === "sweeper");
-  return sweeper !== undefined && sessionState(panel, sweeper.name).status === "working";
 }

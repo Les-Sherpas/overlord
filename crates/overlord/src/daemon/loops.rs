@@ -138,8 +138,8 @@ impl Loop for CronTick {
 
 /// The daemon's events loop: it drains the cross-process rows a producer in a session's or the CLI's own process
 /// appended ([`crate::daemon::events::publish`]) into the in-process bus, and fires the job passes an event can make
-/// due — the supervisor's own pass (`supervisor.pass`), the upgrade advise's (`upgrade.advise`) and the sweeper's
-/// (`sweeper.pass`) — now instead of at their cron row's next slot.
+/// due — the supervisor's own pass (`supervisor.pass`) and the upgrade advise's (`upgrade.advise`) — now instead of at
+/// their cron row's next slot.
 ///
 /// The bus the supervisor publishes into directly wakes the boot loop by itself; this loop's own poll is the
 /// cross-process half, which no `Notify` can carry. Both go through the same `DaemonEvents`, so a drain that finds
@@ -155,8 +155,8 @@ pub struct EventsLoop {
     scheduler: CronScheduler,
     events: Arc<DaemonEvents>,
     clock: Arc<dyn Clock>,
-    /// The job passes in [`DaemonEvents::take_jobs`]' order: the supervisor's, the upgrade advise's, the sweeper's.
-    jobs: [EventJob; 3],
+    /// The job passes in [`DaemonEvents::take_jobs`]' order: the supervisor's, the upgrade advise's.
+    jobs: [EventJob; 2],
 }
 
 /// One job pass an event can make due, and what the gap holds of it.
@@ -199,7 +199,6 @@ impl EventsLoop {
             jobs: [
                 EventJob::new(|| crate::supervisor::handlers::supervisor_seed().name),
                 EventJob::new(|| crate::upgrade::advise::UPGRADE_CRON.to_owned()),
-                EventJob::new(|| crate::sweeper::pass::sweeper_seed().name),
             ],
         }
     }
@@ -235,9 +234,9 @@ impl Loop for EventsLoop {
                 }
                 Err(e) => tracing::info!("events: drain: {}", e.message()),
             }
-            let (supervisor, upgrade, sweeper) = self.events.take_jobs();
+            let (supervisor, upgrade) = self.events.take_jobs();
             let now = self.clock.monotonic();
-            for (job, raised) in self.jobs.iter_mut().zip([supervisor, upgrade, sweeper]) {
+            for (job, raised) in self.jobs.iter_mut().zip([supervisor, upgrade]) {
                 job.held |= raised;
                 let past_gap = job
                     .last_fired

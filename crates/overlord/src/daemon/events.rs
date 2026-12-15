@@ -109,7 +109,6 @@ impl DaemonEvent {
                 PassName::Prs,
                 PassName::Reviewers,
                 PassName::Orchestrator,
-                PassName::Sweeper,
                 PassName::Tickets,
             ],
             DaemonEvent::WaitMoved => &[PassName::Waits, PassName::Reconcile, PassName::Tickets],
@@ -138,13 +137,6 @@ impl DaemonEvent {
     pub const fn upgrade(self) -> bool {
         matches!(self, DaemonEvent::UpgradeMoved)
     }
-
-    /// Whether the sweeper's own pass is due (`sweeper.pass`, a job): the row it weighs
-    /// ([`SWEEPER_RECHECK_MINUTES`](crate::config::stored::SWEEPER_RECHECK_MINUTES)) is an age over a closed pull
-    /// request or a merged commit, which is a slot event.
-    pub const fn sweeper(self) -> bool {
-        matches!(self, DaemonEvent::SlotMoved | DaemonEvent::CallSpent)
-    }
 }
 
 /// What the bus holds between two rounds: the passes an event made due, and the two job passes an event made due.
@@ -153,13 +145,12 @@ pub struct Due {
     pub passes: BTreeSet<PassName>,
     pub supervisor: bool,
     pub upgrade: bool,
-    pub sweeper: bool,
 }
 
 impl Due {
     /// Whether nothing at all is due.
     pub fn is_empty(&self) -> bool {
-        self.passes.is_empty() && !self.supervisor && !self.upgrade && !self.sweeper
+        self.passes.is_empty() && !self.supervisor && !self.upgrade
     }
 }
 
@@ -191,11 +182,9 @@ impl DaemonEvents {
             due.passes.extend(event.passes());
             let supervisor = event.supervisor();
             let upgrade = event.upgrade();
-            let sweeper = event.sweeper();
             due.supervisor |= supervisor;
             due.upgrade |= upgrade;
-            due.sweeper |= sweeper;
-            (!due.passes.is_empty(), supervisor || upgrade || sweeper)
+            (!due.passes.is_empty(), supervisor || upgrade)
         };
         if passes {
             self.passes.wake();
@@ -218,13 +207,12 @@ impl DaemonEvents {
         lock(&self.due).passes.clone()
     }
 
-    /// The job passes an event made due, cleared: the supervisor's own pass, the upgrade advise's, the sweeper's.
-    pub fn take_jobs(&self) -> (bool, bool, bool) {
+    /// The job passes an event made due, cleared: the supervisor's own pass, the upgrade advise's.
+    pub fn take_jobs(&self) -> (bool, bool) {
         let mut due = lock(&self.due);
-        let taken = (due.supervisor, due.upgrade, due.sweeper);
+        let taken = (due.supervisor, due.upgrade);
         due.supervisor = false;
         due.upgrade = false;
-        due.sweeper = false;
         taken
     }
 
@@ -340,10 +328,10 @@ mod tests {
                 PassName::Tickets,
             ])
         );
-        assert_eq!(events.take_jobs(), (true, false, false));
+        assert_eq!(events.take_jobs(), (true, false));
         // Taken once: a second take finds nothing.
         assert!(events.take_passes().is_empty());
-        assert_eq!(events.take_jobs(), (false, false, false));
+        assert_eq!(events.take_jobs(), (false, false));
     }
 
     #[test]
@@ -362,7 +350,6 @@ mod tests {
                 PassName::Waits,
                 PassName::Reviewers,
                 PassName::Orchestrator,
-                PassName::Sweeper,
                 PassName::Tickets,
             ])
         );
@@ -372,7 +359,7 @@ mod tests {
     fn the_upgrade_result_is_the_only_event_that_makes_the_advise_pass_due() {
         let events = DaemonEvents::new();
         events.publish(DaemonEvent::UpgradeMoved);
-        assert_eq!(events.take_jobs(), (false, true, false));
+        assert_eq!(events.take_jobs(), (false, true));
         assert!(events.take_passes().is_empty());
         assert!(!events.pending());
     }
@@ -386,18 +373,8 @@ mod tests {
         assert_eq!(events.due_passes(), events.take_passes());
         // The passes are taken; the job flags are `take_jobs`'s, so the bus is still pending until those are taken.
         assert!(events.pending());
-        assert_eq!(events.take_jobs(), (true, false, true));
+        assert_eq!(events.take_jobs(), (true, false));
         assert!(!events.pending());
-    }
-
-    #[test]
-    fn a_slot_moving_makes_the_sweeper_due_and_a_turn_end_does_not() {
-        let events = DaemonEvents::new();
-        events.publish(DaemonEvent::SlotMoved);
-        assert_eq!(events.take_jobs(), (true, false, true));
-        // A turn end weighs the supervisor's pass and nothing the sweeper reads.
-        events.publish(DaemonEvent::TurnEnded);
-        assert_eq!(events.take_jobs(), (true, false, false));
     }
 
     #[test]

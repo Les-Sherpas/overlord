@@ -875,11 +875,6 @@ mod tests {
                     Scope::Local(Profile::Orchestrator),
                     Kind::Ruled
                 ),
-                (
-                    "sweeper".into(),
-                    Scope::Local(Profile::Sweeper),
-                    Kind::Ruled
-                ),
             ]
         );
         assert!(repo_part("voice").is_none());

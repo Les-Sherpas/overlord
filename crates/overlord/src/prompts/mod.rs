@@ -312,20 +312,6 @@ pub const DEFS: &[PromptDef] = &[
         ruled: true,
     },
     PromptDef {
-        id: "sweeper",
-        title: "Sweeper",
-        summary: "How the sweeper goes through the Keep in mind notes it is handed, which it may close on verified evidence, and what it never does.",
-        kind: Kind::Template,
-        default: profile_brief_template(Profile::Sweeper),
-        placeholders: STACK_PLACEHOLDERS,
-        required: PROFILE_REQUIRED,
-        words: true,
-        reach: Reach::Briefs,
-        used_by: "",
-        sample: sample_stack,
-        ruled: true,
-    },
-    PromptDef {
         id: voice::PROMPT_ID,
         title: "Voice",
         summary: "How the user writes: tone, language, formality, sign-off, what never to say. The `voice` tool prints it after a few fixed rules.",
@@ -783,7 +769,6 @@ mod tests {
             "documentalist" => &[Role::Documentalist],
             "reviewer" => &[Role::Reviewer],
             "orchestrator" => &[Role::Orchestrator],
-            "sweeper" => &[Role::Sweeper],
             _ => &Role::ALL,
         }
     }
@@ -943,7 +928,6 @@ mod tests {
                 Role::Documentalist => &[Role::Documentalist],
                 Role::Reviewer => &[Role::Reviewer],
                 Role::Orchestrator => &[Role::Orchestrator],
-                Role::Sweeper => &[Role::Sweeper],
             };
             texts.insert(
                 format!("the {} tools' instructions", role.name()),

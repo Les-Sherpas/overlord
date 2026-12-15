@@ -3,7 +3,7 @@
 //! job keeps its own through [`Store::keep_source_pin`], one open pin per `source`. Every main pin says how it ends: a
 //! note on its condition (a pull request merged or closed, a ticket or a todo closed) or its expiry (24 h when it names
 //! no condition), a document on its condition, when its file goes, after 7 days, or when another is pinned under the same title or with the same content.
-//! A pin added with no condition gets the one it names ([`Store::add_kept`]): a pull request it links or cites, else a
+//! A pin added with no condition gets the one it names ([`Store::add`]): a pull request it links or cites, else a
 //! ticket it links (an artifact's, a task's) or cites by slug, a document the ticket whose worktree holds it.
 //! [`end_due_with`] ends them; the main session, or the user from the panel, may mark one done sooner. [`Store::open_now`]
 //! reads the open ones from live state, so one whose end holds leaves the panel before the pass marks it. A job's pin
@@ -149,46 +149,6 @@ pub fn parse_span(s: &str) -> Result<i64, Error> {
         })
 }
 
-/// Which of the main session's three kinds a note is (rule `keep-in-mind`): what the sweeper may do with it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeepKind {
-    /// A decision with a safe default, already taken: nothing to solve.
-    Decision,
-    /// What only the user can do (a sign-in, a credential, a call): the sweeper closes it once it verified it done.
-    UserOnly,
-    /// Irreversible or external with no safe default (a deploy, a release, a deletion, money, sending as the user):
-    /// it waits for the user's go, and the sweeper never acts on it nor closes it.
-    Irreversible,
-}
-
-impl KeepKind {
-    pub const ALL: [KeepKind; 3] = [
-        KeepKind::Decision,
-        KeepKind::UserOnly,
-        KeepKind::Irreversible,
-    ];
-
-    pub const fn name(self) -> &'static str {
-        match self {
-            KeepKind::Decision => "decision",
-            KeepKind::UserOnly => "user-only",
-            KeepKind::Irreversible => "irreversible",
-        }
-    }
-
-    pub fn parse(s: &str) -> Result<KeepKind, Error> {
-        KeepKind::ALL
-            .into_iter()
-            .find(|k| k.name() == s)
-            .ok_or_else(|| {
-                Error::refused(format!(
-                    "--keep-kind {} is none of decision, user-only, irreversible",
-                    repr(s)
-                ))
-            })
-    }
-}
-
 /// What a pin is: a note, or a document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
@@ -235,7 +195,7 @@ impl UntilKind {
         }
     }
 
-    /// The word the stored column and the sweeper's lines use.
+    /// The word the stored column uses.
     pub fn as_str(self) -> &'static str {
         match self {
             UntilKind::Pr => "pr",
@@ -262,16 +222,9 @@ pub struct PinView {
     pub created: Option<String>,
     #[schema(required = true)]
     pub done: Option<String>,
-    /// The evidence the sweeper recorded when it closed the note on a condition it verified; null otherwise.
-    #[schema(required = true)]
-    pub evidence: Option<String>,
     #[schema(required = true)]
     pub expires: Option<String>,
     pub id: String,
-    /// `decision`, `user-only` or `irreversible` (rule `keep-in-mind`); null when the main session named none, and for a
-    /// job's pin or a document.
-    #[schema(required = true)]
-    pub keep_kind: Option<String>,
     /// `note` or `doc`.
     pub kind: PinKind,
     pub level: Level,
@@ -279,9 +232,6 @@ pub struct PinView {
     /// A document pin's file, absolute.
     #[schema(required = true)]
     pub path: Option<String>,
-    /// The session that closed the note on verified evidence (the sweeper); null for any other end.
-    #[schema(required = true)]
-    pub resolved_by: Option<String>,
     /// The workspace job holding the pin; null for the main session's.
     #[schema(required = true)]
     pub source: Option<String>,
@@ -397,14 +347,11 @@ struct PinRow {
     expires_ts: Option<f64>,
     path: Option<String>,
     source: Option<String>,
-    keep_kind: Option<String>,
-    resolved_by: Option<String>,
-    evidence: Option<String>,
     end_reason: Option<String>,
 }
 
 const COLUMNS: &str = "id, text, links, cmd, level, created_ts, updated_ts, done_ts, kind, until_kind, until_ref, \
-                       expires_ts, path, source, title, keep_kind, resolved_by, evidence, end_reason";
+                       expires_ts, path, source, title, end_reason";
 
 fn pin_row(r: &Row<'_>) -> rusqlite::Result<PinRow> {
     Ok(PinRow {
@@ -423,10 +370,7 @@ fn pin_row(r: &Row<'_>) -> rusqlite::Result<PinRow> {
         path: r.get(12)?,
         source: r.get(13)?,
         title: r.get(14)?,
-        keep_kind: r.get(15)?,
-        resolved_by: r.get(16)?,
-        evidence: r.get(17)?,
-        end_reason: r.get(18)?,
+        end_reason: r.get(15)?,
     })
 }
 
@@ -444,38 +388,6 @@ impl PinRow {
             _ => Ok(None),
         }
     }
-}
-
-/// Why the sweeper may not close `row`; none when it may try. An irreversible note waits for the user's go; a note the
-/// main session left unclassed is never closed (its kind 3 status is unknown), and says so in its refusal.
-fn unresolvable(row: &PinRow) -> Option<&'static str> {
-    if row.is_doc() {
-        return Some("is a document");
-    }
-    if row.source.is_some() {
-        return Some("is a job's pin: its job ends it");
-    }
-    match row.keep_kind.as_deref() {
-        Some("irreversible") => Some("waits for the user's go (irreversible)"),
-        Some("decision") => Some("records a decision already taken: nothing to resolve"),
-        None if reads_irreversible(&row.title) => Some("reads as waiting for the user's go"),
-        None => Some("has no kind set: the main session must class it first"),
-        Some(_) => None,
-    }
-}
-
-/// Whether a title reads as a kind 3 note: `waiting on you…`, in any case.
-pub fn reads_irreversible(title: &str) -> bool {
-    js_trim(title).to_lowercase().starts_with("waiting on you")
-}
-
-/// Whether the sweeper may check `pin`: an open note of the main session's classed `user-only` ([`Store::resolve`]
-/// refuses every other, unclassed ones included).
-pub fn sweepable(pin: &PinView) -> bool {
-    pin.done.is_none()
-        && pin.kind == PinKind::Note
-        && pin.source.is_none()
-        && pin.keep_kind.as_deref() == Some(KeepKind::UserOnly.name())
 }
 
 /// A file's SHA-256; None when it cannot be read (a document pin whose file went ends anyway).
@@ -597,15 +509,12 @@ fn view(row: PinRow) -> Result<PinView, Error> {
         cmd: row.cmd,
         created: iso(Some(row.created_ts)),
         done: iso(row.done_ts),
-        evidence: row.evidence,
         expires: iso(row.expires_ts),
-        keep_kind: row.keep_kind,
         level: parse_level(&row.level)?,
         id: row.id,
         kind,
         links,
         path: row.path,
-        resolved_by: row.resolved_by,
         source: row.source,
         text: row.text,
         title: row.title,
@@ -698,14 +607,13 @@ fn query_value<'u>(link: &'u str, name: &str) -> Option<&'u str> {
         .filter(|v| !v.is_empty())
 }
 
-/// Why a pin ended (`pins.end_reason`): `done` marked done, `swept` the sweeper verified it (`evidence` says how),
-/// `expired`, `ticket` its ticket closed, `pr` its pull request merged or closed, `todo` its to-do closed, `file` its
-/// document went, `artifact` its artifact was answered or ended, `replaced` a newer pin of the same document.
+/// Why a pin ended (`pins.end_reason`): `done` marked done, `expired`, `ticket` its ticket closed, `pr` its pull request
+/// merged or closed, `todo` its to-do closed, `file` its document went, `artifact` its artifact was answered or ended,
+/// `replaced` a newer pin of the same document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum PinEnd {
     Done,
-    Swept,
     Expired,
     Ticket,
     Pr,
@@ -716,9 +624,8 @@ pub enum PinEnd {
 }
 
 impl PinEnd {
-    const ALL: [PinEnd; 9] = [
+    const ALL: [PinEnd; 8] = [
         PinEnd::Done,
-        PinEnd::Swept,
         PinEnd::Expired,
         PinEnd::Ticket,
         PinEnd::Pr,
@@ -732,7 +639,6 @@ impl PinEnd {
     pub const fn as_str(self) -> &'static str {
         match self {
             PinEnd::Done => "done",
-            PinEnd::Swept => "swept",
             PinEnd::Expired => "expired",
             PinEnd::Ticket => "ticket",
             PinEnd::Pr => "pr",
@@ -748,7 +654,7 @@ impl PinEnd {
         PinEnd::ALL.into_iter().find(|end| end.as_str() == reason)
     }
 
-    /// The phrase [`Due::why`] gives for an end [`end_due_with`] found. The ends it never finds (done, swept, artifact,
+    /// The phrase [`Due::why`] gives for an end [`end_due_with`] found. The ends it never finds (done, artifact,
     /// replaced) read as their stored word.
     pub const fn due_why(self) -> &'static str {
         match self {
@@ -757,7 +663,7 @@ impl PinEnd {
             PinEnd::Ticket => "ticket closed",
             PinEnd::Todo => "todo closed",
             PinEnd::Pr => "pull request done",
-            PinEnd::Done | PinEnd::Swept | PinEnd::Artifact | PinEnd::Replaced => self.as_str(),
+            PinEnd::Done | PinEnd::Artifact | PinEnd::Replaced => self.as_str(),
         }
     }
 }
@@ -769,9 +675,6 @@ fn ended_why(db: &Db, key: &str, row: &PinRow) -> Result<PinEnd, Error> {
         return Ok(stored);
     }
     let done = row.done_ts.unwrap_or(f64::INFINITY);
-    if row.resolved_by.is_some() {
-        return Ok(PinEnd::Swept);
-    }
     if row.expires_ts.is_some_and(|ts| ts <= done) {
         return Ok(PinEnd::Expired);
     }
@@ -980,19 +883,6 @@ impl<'a> Store<'a> {
     /// condition, a pull request after 30 days at most; a document after `expires_in` or 7 days, and it replaces the
     /// open document of the same title or the same content.
     pub fn add(&self, now: f64, input: &PinInput) -> Result<PinView, Error> {
-        self.add_kept(now, input, None)
-    }
-
-    /// [`Store::add`] of a note of `keep_kind` (none for a document).
-    pub fn add_kept(
-        &self,
-        now: f64,
-        input: &PinInput,
-        keep_kind: Option<KeepKind>,
-    ) -> Result<PinView, Error> {
-        if keep_kind.is_some() && input.doc.is_some() {
-            return Err(Error::refused("a document has no --keep-kind"));
-        }
         let mut p = checked(input, input.doc.is_some())?;
         let id = self.db.tx(|_| -> Result<String, Error> {
             p.until = match &p.until {
@@ -1013,70 +903,9 @@ impl<'a> Store<'a> {
                     self.close(&twin.id, now, PinEnd::Replaced)?;
                 }
             }
-            let id = self.insert(now, &p, None, expires_ts)?;
-            if let Some(kind) = keep_kind {
-                self.db.conn().execute(
-                    "UPDATE pins SET keep_kind=? WHERE workspace=? AND id=?",
-                    rusqlite::params![kind.name(), self.key, id],
-                )?;
-            }
-            Ok(id)
+            self.insert(now, &p, None, expires_ts)
         })?;
         view(self.row_of(&id)?)
-    }
-
-    /// Set an open note's kind (rule `keep-in-mind`). Refused for a done pin, a document and a job's pin.
-    pub fn set_keep_kind(&self, id: &str, now: f64, kind: KeepKind) -> Result<PinView, Error> {
-        let row = self.row_of(id)?;
-        if row.done_ts.is_some() {
-            return Err(Error::refused(format!("pin {id} is done")));
-        }
-        if row.is_doc() || row.source.is_some() {
-            return Err(Error::refused(format!(
-                "pin {id} is a document or a job's pin: it has no --keep-kind"
-            )));
-        }
-        self.db.conn().execute(
-            "UPDATE pins SET keep_kind=?, updated_ts=? WHERE workspace=? AND id=?",
-            rusqlite::params![kind.name(), now, self.key, id],
-        )?;
-        view(self.row_of(id)?)
-    }
-
-    /// Close an open note whose end condition `by` (the sweeper) verified, recording `evidence` on it. Refused for an
-    /// irreversible note (it waits for the user's go, whatever the evidence), for one that reads as one (its title says
-    /// `waiting on you`), for an unclassed note, a decision, a document and a job's pin, for empty evidence, and for a pin already done.
-    pub fn resolve(&self, id: &str, now: f64, by: &str, evidence: &str) -> Result<PinView, Error> {
-        let evidence = js_trim(evidence);
-        if evidence.is_empty() {
-            return Err(Error::refused(
-                "--evidence is required: what you checked and what it showed, e.g. the pull request it waits on reads MERGED",
-            ));
-        }
-        let length = evidence.encode_utf16().count();
-        if length > NOTE_MAX {
-            return Err(Error::refused(format!(
-                "--evidence is {length} characters, {NOTE_MAX} at most"
-            )));
-        }
-        self.db.tx(|_| -> Result<(), Error> {
-            let row = self.row_of(id)?;
-            if row.done_ts.is_some() {
-                return Err(Error::refused(format!("pin {id} is already done")));
-            }
-            if let Some(why) = unresolvable(&row) {
-                return Err(Error::refused(format!(
-                    "pin {id} {why}: leave it to the user"
-                )));
-            }
-            self.db.conn().execute(
-                "UPDATE pins SET done_ts=?1, updated_ts=?1, resolved_by=?2, evidence=?3, end_reason=?6
-                  WHERE workspace=?4 AND id=?5 AND done_ts IS NULL",
-                rusqlite::params![now, by, evidence, self.key, id, PinEnd::Swept.as_str()],
-            )?;
-            Ok(())
-        })?;
-        view(self.row_of(id)?)
     }
 
     /// Hold the one open pin of `source` at `want`: added, rewritten, or marked done when `want` is none. A pin the user
@@ -1261,7 +1090,7 @@ impl<'a> Store<'a> {
                 }
             }
             self.db.conn().execute(
-                "UPDATE pins SET done_ts=NULL, updated_ts=?, resolved_by=NULL, evidence=NULL, told_ts=NULL, end_reason=NULL
+                "UPDATE pins SET done_ts=NULL, updated_ts=?, end_reason=NULL
                   WHERE workspace=? AND id=?",
                 rusqlite::params![now, self.key, id],
             )?;
@@ -1282,18 +1111,6 @@ impl<'a> Store<'a> {
                 .filter(|row| row.path.as_deref().and_then(content_sha) == Some(want))
                 .collect(),
         )
-    }
-
-    /// The notes the sweeper closed whose resolution nobody was told of yet, oldest first.
-    pub fn resolved_untold(&self) -> Result<Vec<PinView>, Error> {
-        let mut stmt = self.db.conn().prepare(&format!(
-            "SELECT {COLUMNS} FROM pins WHERE workspace=? AND resolved_by IS NOT NULL AND told_ts IS NULL
-             ORDER BY done_ts, rowid"
-        ))?;
-        let rows = stmt
-            .query_map([self.key], pin_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter().map(view).collect()
     }
 
     /// The main session's pins and the artifacts' that ended in the last `within` seconds and nobody reopened, newest
@@ -1325,17 +1142,6 @@ impl<'a> Store<'a> {
                 })
             })
             .collect()
-    }
-
-    /// Record that the resolutions of `ids` were told: each is told once.
-    pub fn mark_told(&self, ids: &[String], now: f64) -> Result<(), Error> {
-        for id in ids {
-            self.db.conn().execute(
-                "UPDATE pins SET told_ts=? WHERE workspace=? AND id=? AND told_ts IS NULL",
-                rusqlite::params![now, self.key, id],
-            )?;
-        }
-        Ok(())
     }
 
     /// The open document pin already showing `path`'s content, if any.

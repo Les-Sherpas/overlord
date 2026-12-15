@@ -14,11 +14,10 @@ use super::{Ctx, Handler, Keyed, Output, Registry, json};
 use crate::api::files::{image_roots, under};
 use crate::caller::{
     Gate, Principal, profile_in, proven_spawned, require_main, require_main_or_user,
-    require_session,
 };
 use crate::merge::slots::tell_trains_ended_by_rename;
 use crate::notice::RpcNotify;
-use crate::pins::{KeepKind, PinChange, PinInput, PinView, Store, Until, parse_span, parse_until};
+use crate::pins::{PinChange, PinInput, PinView, Store, Until, parse_span, parse_until};
 use crate::profile::Profile;
 use crate::store::sessions::{
     ListOptions, ListScope, NewSession, SessionLoad, add_session, list_sessions,
@@ -47,12 +46,6 @@ const WORKSPACE_GATE: Gate = Gate {
 const PIN_GATE: Gate = Gate {
     does: "writes pins",
     instead: "message the main session what the user should keep at hand",
-};
-
-/// What the sweeper's gate of `pin resolve` says to anyone else.
-const PIN_RESOLVE_GATE: Gate = Gate {
-    does: "resolves a Keep in mind note on verified evidence",
-    instead: "message the main session; the user or the main session marks a note done with `pin done`",
 };
 
 fn workspaces(ctx: &Ctx) -> Result<Output, Error> {
@@ -254,7 +247,6 @@ async fn pin_add(mut ctx: Ctx) -> Result<Output, Error> {
             Some(path)
         }
     };
-    let keep_kind = ctx.args.str("keepKind").map(KeepKind::parse).transpose()?;
     let input = PinInput {
         title: ctx.required("title")?.to_owned(),
         text: ctx.args.str("text").unwrap_or_default().to_owned(),
@@ -265,7 +257,7 @@ async fn pin_add(mut ctx: Ctx) -> Result<Output, Error> {
         expires_in,
         doc,
     };
-    json(Store::new(&db, &k.key).add_kept(ctx.now, &input, keep_kind)?)
+    json(Store::new(&db, &k.key).add(ctx.now, &input)?)
 }
 
 fn pin_list(ctx: &Ctx) -> Result<Output, Error> {
@@ -297,9 +289,6 @@ async fn pin_edit(mut ctx: Ctx) -> Result<Output, Error> {
     };
     let db = k.db();
     let id = require_pin_id(&db, &k.key, ctx.required("id")?)?;
-    if let Some(kind) = ctx.args.str("keepKind").map(KeepKind::parse).transpose()? {
-        Store::new(&db, &k.key).set_keep_kind(&id, ctx.now, kind)?;
-    }
     let change = PinChange {
         title: ctx.args.str("title").map(str::to_owned),
         text: ctx.args.str("text").map(str::to_owned),
@@ -313,23 +302,6 @@ async fn pin_edit(mut ctx: Ctx) -> Result<Output, Error> {
         expires_in: ctx.args.str("expires").map(parse_span).transpose()?,
     };
     json(Store::new(&db, &k.key).edit(&id, ctx.now, &change)?)
-}
-
-/// `pin resolve`: the sweeper alone closes a note whose end condition it verified, recording its evidence on the note.
-async fn pin_resolve(mut ctx: Ctx) -> Result<Output, Error> {
-    let k = Keyed::of(&mut ctx)?;
-    let session = require_session(&k.db, &k.key, &PIN_RESOLVE_GATE, &k.caller)?;
-    let is_sweeper = profile_in(&k.db(), &k.key, &session)?
-        .is_some_and(|(profile, main)| profile == Profile::Sweeper && !main);
-    if !is_sweeper {
-        return Err(Error::refused(format!(
-            "only the sweeper {} (you are {session}): {}",
-            PIN_RESOLVE_GATE.does, PIN_RESOLVE_GATE.instead
-        )));
-    }
-    let db = k.db();
-    let id = require_pin_id(&db, &k.key, ctx.required("id")?)?;
-    json(Store::new(&db, &k.key).resolve(&id, ctx.now, &session, ctx.required("evidence")?)?)
 }
 
 async fn pin_done(ctx: Ctx) -> Result<Output, Error> {
@@ -457,7 +429,6 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("pin add", Handler::async_fn(pin_add))?;
     registry.set("pin list", Handler::sync(|ctx| pin_list(&ctx)))?;
     registry.set("pin edit", Handler::async_fn(pin_edit))?;
-    registry.set("pin resolve", Handler::async_fn(pin_resolve))?;
     registry.set("pin done", Handler::async_fn(pin_done))?;
     registry.set("pin undone", Handler::async_fn(pin_undone))?;
     registry.set("id", Handler::async_fn(id))?;

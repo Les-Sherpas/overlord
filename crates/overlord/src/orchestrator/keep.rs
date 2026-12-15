@@ -1,4 +1,4 @@
-//! overlordd keeps one orchestrator (and one sweeper) per running workspace, the way it keeps the reviewer pool (`reviewer::pool`) at a
+//! overlordd keeps one orchestrator per running workspace, the way it keeps the reviewer pool (`reviewer::pool`) at a
 //! size of one. A missing orchestrator is spawned; one whose pane is gone on two ticks in a row (one session host
 //! hiccup never respawns it) is spawned again, on the role's model (`role_models`); a live one keeps the model it runs.
 //! A spawn that fails waits `reviewers.spawn-backoff-seconds` before the next try. A stopped workspace is
@@ -11,9 +11,7 @@ use std::sync::Mutex;
 use overlord_core::Error;
 use overlord_db::Db;
 
-use crate::config::stored::{
-    SPAWN_BACKOFF_SECONDS, SPAWN_BACKOFF_SETTING, SWEEPER_ENABLED, stored_value,
-};
+use crate::config::stored::{SPAWN_BACKOFF_SECONDS, SPAWN_BACKOFF_SETTING};
 use crate::daemon::boot::Pass;
 use crate::future::BoxFuture;
 use crate::locks::lock;
@@ -25,34 +23,14 @@ use crate::store::workspaces::{is_stopped, list_workspaces};
 use crate::swarm::Swarm;
 use crate::swarm::spawn::{SpecialSpawn, spawn_special};
 
-/// A standing role kept one per workspace: its profile, and whether the workspace wants it spawned now.
+/// A standing role kept one per workspace: its profile.
 #[derive(Debug, Clone, Copy)]
 pub struct Standing {
     pub profile: Profile,
-    pub wanted: fn(&Db, &str) -> Result<bool, Error>,
-}
-
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "the signature of `Standing::wanted`"
-)]
-fn always(_: &Db, _: &str) -> Result<bool, Error> {
-    Ok(true)
-}
-
-fn sweeper_on(db: &Db, key: &str) -> Result<bool, Error> {
-    Ok(stored_value(db, key, SWEEPER_ENABLED)? == "on")
 }
 
 pub const ORCHESTRATOR: Standing = Standing {
     profile: Profile::Orchestrator,
-    wanted: always,
-};
-
-/// The sweeper is spawned while `sweeper.enabled` is on; one already running is left alone when it goes off.
-pub const SWEEPER: Standing = Standing {
-    profile: Profile::Sweeper,
-    wanted: sweeper_on,
 };
 
 /// Whether a standing session's pane is alive, from the session host's answer to its `status` (none: the session has
@@ -123,7 +101,7 @@ pub async fn keep_standing(
     ops: &dyn KeepOps,
     memory: &mut KeepMemory,
 ) -> Result<Vec<String>, Error> {
-    let (row, wanted, backoff) = {
+    let (row, backoff) = {
         let db = lock(db);
         if is_stopped(&db, key)? {
             return Ok(Vec::new());
@@ -132,7 +110,7 @@ pub async fn keep_standing(
             .into_iter()
             .find(|a| a.profile == Some(standing.profile));
         let backoff = stored_seconds(&db, key, SPAWN_BACKOFF_SETTING, SPAWN_BACKOFF_SECONDS)?;
-        (row, (standing.wanted)(&db, key)?, backoff)
+        (row, backoff)
     };
     let mut out = Vec::new();
     if let Some(row) = &row {
@@ -153,7 +131,7 @@ pub async fn keep_standing(
         }
         out.push(format!("{}: pane gone", row.name));
     }
-    if !wanted || backing_off(&memory.failed, key, now, backoff) {
+    if backing_off(&memory.failed, key, now, backoff) {
         return Ok(out);
     }
     match ops.spawn(key).await {
@@ -204,7 +182,7 @@ impl KeepOps for SwarmKeeper<'_> {
     }
 }
 
-/// The boot loop's `orchestrator` and `sweeper` passes: each running workspace's session of one standing role kept.
+/// The boot loop's `orchestrator` pass: each running workspace's session of one standing role kept.
 /// Holds the keeper's memory for the daemon's life.
 #[derive(Debug)]
 pub struct StandingPass {

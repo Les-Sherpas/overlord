@@ -177,13 +177,10 @@ export function Pinned({
   pins,
   now,
   onFile,
-  sweeping = false,
 }: {
   readonly pins: readonly PinView[];
   readonly now: number;
   readonly onFile: (open: OpenParam) => void;
-  /** The sweeper is going through the notes: each card takes its turn lighting up, top to bottom. */
-  readonly sweeping?: boolean;
 }) {
   const { both, count, pick, rows, shown } = usePinFilter(pins);
   const motion = useListMotion();
@@ -223,7 +220,7 @@ export function Pinned({
           })}
         </ToggleGroup>
       ) : null}
-      <AnimatedList as="ul" className={LIST} data-sweeping={sweeping} motion={motion}>
+      <AnimatedList as="ul" className={LIST} motion={motion}>
         {visible.map((pin) => {
           const artifact = artifactOfPin(pin);
           if (artifact !== null) {

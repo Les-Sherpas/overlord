@@ -1705,8 +1705,8 @@ fn config_set_refuses_a_secret_row_as_read_only_and_stores_nothing() {
 
 // ── the timeout policy ──────────────────────────────────────────────────────────────────────────────────────────────
 
-/// The 24 timeout-policy rows stored per workspace, each with its code default in the unit its id names.
-pub(crate) const TIMEOUT_STORED: [(&str, i64); 24] = {
+/// The 23 timeout-policy rows stored per workspace, each with its code default in the unit its id names.
+pub(crate) const TIMEOUT_STORED: [(&str, i64); 23] = {
     use crate::config::stored::*;
     [
         (WAIT_STALL_SETTING, WAIT_STALL_SECONDS),
@@ -1724,7 +1724,6 @@ pub(crate) const TIMEOUT_STORED: [(&str, i64); 24] = {
         (RESUME_SETTLE_POLL_SETTING, RESUME_SETTLE_POLL_MS),
         (CALLABLE_NUDGE_SETTING, CALLABLE_NUDGE_SECONDS),
         (CALLABLE_PIN_SETTING, CALLABLE_PIN_SECONDS),
-        (FAILURE_PIN_EVERY_SETTING, FAILURE_PIN_EVERY_SECONDS),
         (CI_STALE_AFTER_SETTING, CI_STALE_AFTER_SECONDS),
         (SPAWN_BACKOFF_SETTING, SPAWN_BACKOFF_SECONDS),
         (STARVED_BACKOFF_SETTING, STARVED_BACKOFF_SECONDS),

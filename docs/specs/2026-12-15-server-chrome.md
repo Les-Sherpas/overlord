@@ -85,7 +85,7 @@ placed on a node gets none (its overlays are dropped already).
 `browser.cdpUrl` yields to omp's relay when the user turned `browser.relay` on; overlay and relay settings are omp's.
 
 Role allowance, per workspace: `sessions.browser.<role>`, `on` or `off`; on by default for the main session, workers
-and documentalists, off for reviewers, the orchestrator and the sweeper. Under `sessions.*`, only the user changes it.
+and documentalists, off for reviewers and the orchestrator. Under `sessions.*`, only the user changes it.
 
 ## The live view
 

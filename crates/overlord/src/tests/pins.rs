@@ -161,9 +161,9 @@ fn a_pin_is_one_checked_line_with_http_links() {
         serde_json::to_value(&added).unwrap(),
         serde_json::json!({
             "cmd": "just jitsi-rotate", "created": "2027-01-15T08:00:00Z", "done": null,
-            "evidence": null, "expires": "2027-01-16T08:00:00Z", "id": "B", "keep_kind": null, "kind": "note",
+            "expires": "2027-01-16T08:00:00Z", "id": "B", "kind": "note",
             "level": "HIGH", "links": ["https://meet.jit.si/thursday", "http://docs.example/agenda"], "path": null,
-            "resolved_by": null, "source": null,
+            "source": null,
             "text": "", "title": "Jitsi room for Thursday", "until": null, "updated": "2027-01-15T08:00:00Z"
         })
     );
@@ -1367,7 +1367,6 @@ fn stored_end(db: &Db, id: &str) -> (String, Option<String>) {
 fn a_pin_end_stores_its_word_and_a_due_end_reads_as_its_phrase() {
     let ends = [
         PinEnd::Done,
-        PinEnd::Swept,
         PinEnd::Expired,
         PinEnd::Ticket,
         PinEnd::Pr,
@@ -1381,7 +1380,6 @@ fn a_pin_end_stores_its_word_and_a_due_end_reads_as_its_phrase() {
         ends,
         [
             ("done", "done"),
-            ("swept", "swept"),
             ("expired", "expired"),
             ("ticket", "ticket closed"),
             ("pr", "pull request done"),

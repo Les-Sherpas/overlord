@@ -115,8 +115,6 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "todo unlink"
         | "todo set-level"
         | "pin list"
-        // The handler admits the workspace's sweeper alone.
-        | "pin resolve"
         | "memory retain"
         | "memory recall"
         | "memory search"
@@ -139,7 +137,7 @@ pub fn access_of(path: &str) -> Option<Access> {
         // The caller's own ask, refused unless it is a session placed on a node (checked in the verb).
         | "node ask-approval"
         // The user's password manager: the verbs admit the user, builders and the main session, and refuse every other
-        // session (reviewers, the orchestrator, the sweeper, documentalists).
+        // session (reviewers, the orchestrator, documentalists).
         | "credential grant"
         | "credential search"
         | "credential run" => Access::Any,

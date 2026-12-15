@@ -46,7 +46,6 @@
         "cmd": null,
         "created": "2027-01-15T08:00:07Z",
         "done": null,
-        "evidence": null,
         "expires": null,
         "id": "H",
         "kind": "note",
@@ -60,15 +59,12 @@
           "ref": "fix-login"
         },
         "updated": "2027-01-15T08:00:07Z",
-        "title": "Freeze deploys until Friday",
-        "keep_kind": null,
-        "resolved_by": null
+        "title": "Freeze deploys until Friday"
       },
       {
         "cmd": "overlord upgrade",
         "created": "2027-01-15T08:00:00Z",
         "done": null,
-        "evidence": null,
         "expires": null,
         "id": "J",
         "kind": "note",
@@ -79,15 +75,12 @@
         "text": "",
         "until": null,
         "updated": "2027-01-15T08:00:00Z",
-        "title": "Upgrade to 1.2.0",
-        "keep_kind": null,
-        "resolved_by": null
+        "title": "Upgrade to 1.2.0"
       },
       {
         "cmd": null,
         "created": "2027-01-15T08:00:07Z",
         "done": null,
-        "evidence": null,
         "expires": "2027-01-22T08:00:07Z",
         "id": "K",
         "kind": "doc",
@@ -98,9 +91,7 @@
         "text": "",
         "until": null,
         "updated": "2027-01-15T08:00:07Z",
-        "title": "Merge queue review",
-        "keep_kind": null,
-        "resolved_by": null
+        "title": "Merge queue review"
       }
     ],
     "sessions": [

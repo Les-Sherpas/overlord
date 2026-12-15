@@ -55,7 +55,6 @@ pub const fn profile_brief_template(profile: Profile) -> &'static str {
         Profile::Documentalist => DOCUMENTALIST_TEMPLATE,
         Profile::Reviewer => include_str!("../../templates/reviewer.toml"),
         Profile::Orchestrator => include_str!("../../templates/orchestrator.toml"),
-        Profile::Sweeper => include_str!("../../templates/sweeper.toml"),
     }
 }
 

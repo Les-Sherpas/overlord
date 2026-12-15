@@ -73,7 +73,6 @@ pub mod skill_sources;
 pub mod store;
 pub mod supervisor;
 pub mod swarm;
-pub mod sweeper;
 pub mod telemetry;
 pub mod terminal;
 pub mod titles;

@@ -1420,7 +1420,7 @@ mod tests {
         let db = world();
         for (name, profile, pane) in [
             ("Rita", Some(Profile::Reviewer), Some("p9")),
-            ("Sam", Some(Profile::Sweeper), None),
+            ("Sam", Some(Profile::Orchestrator), None),
             ("Bea", None, Some("p8")),
         ] {
             add_session(
@@ -1457,12 +1457,7 @@ mod tests {
             blast.confirm,
             Confirm {
                 revision: 0,
-                roles: vec![
-                    Profile::Worker,
-                    Profile::Reviewer,
-                    Profile::Orchestrator,
-                    Profile::Sweeper
-                ]
+                roles: vec![Profile::Worker, Profile::Reviewer, Profile::Orchestrator]
             }
         );
         let merge = repo_part("merge").unwrap();

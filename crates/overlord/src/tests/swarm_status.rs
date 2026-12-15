@@ -171,8 +171,8 @@ async fn a_session_is_bound_while_its_child_runs_and_a_gone_pane_is_not() {
         "merge_trains": [],
         "pins_done": [],
         "pins": [{ "cmd": null, "created": "2027-01-15T08:00:00Z", "done": null,
-                   "evidence": null, "expires": "2027-01-16T08:00:00Z", "id": "B", "keep_kind": null,
-                   "kind": "note", "level": "LOW", "links": [], "path": null, "resolved_by": null, "source": null, "text": "", "title": "keep", "until": null,
+                   "expires": "2027-01-16T08:00:00Z", "id": "B",
+                   "kind": "note", "level": "LOW", "links": [], "path": null, "source": null, "text": "", "title": "keep", "until": null,
                    "updated": "2027-01-15T08:00:00Z" }],
     });
     assert_eq!(
@@ -468,7 +468,6 @@ impl StatusSections for Later {
                     detail: None,
                     phase: RunPhase::Never,
                 },
-                runs: None,
             },
         )]))
     }
