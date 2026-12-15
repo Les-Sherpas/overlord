@@ -124,6 +124,30 @@ jobs:
           CI_COMMIT_TARGET_BRANCH: ${{ github.base_ref || 'main' }}
         run: bash scripts/ci/linux-oasdiff-breaking.sh
 
+  # Session isolation, proved on the runner with sudo: the real spawner, with the unit's three capabilities, runs commands
+  # as pool users that hit EACCES on every secret of overlordd's and on another session's files
+  # (docs/specs/2026-12-15-session-isolation.md).
+  isolation:
+    name: isolation
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            ~/.rustup/toolchains
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: isolation-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: isolation-${{ runner.os }}-
+      - name: build overlord
+        run: cargo build --locked -p overlord --bin overlord
+      - name: sessions cannot read overlordd's secrets
+        run: bash scripts/ci/linux-isolation.sh target/debug/overlord
+
   web:
     name: web
     needs: changes

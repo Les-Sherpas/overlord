@@ -55,6 +55,33 @@ pub fn daemon_isolation(env: &Env, overlord_exe: &str) -> Option<Arc<session::Is
         .clone()
 }
 
+/// The spawner overlordd started, once its isolation exists.
+#[cfg(target_os = "linux")]
+pub fn daemon_spawner() -> Option<client::SpawnerClient> {
+    DAEMON.get()?.as_ref().map(|iso| iso.client().clone())
+}
+
+/// Who a `with_credentials` command a session asked runs as: under isolation, that session's own user (refused when it
+/// holds none); otherwise, or for the user's own call (no session), overlordd's.
+pub fn credential_run_as(
+    env: &Env,
+    session: Option<&str>,
+) -> Result<Option<crate::vault::run::RunAs>, Error> {
+    #[cfg(target_os = "linux")]
+    if let (Some(session), Some(iso)) = (
+        session,
+        daemon_isolation(env, &crate::omp::overlord_exe(env)),
+    ) {
+        return iso.run_as(session).map(Some).ok_or_else(|| {
+            Error::refused(format!(
+                "session isolation: {session} runs as no session user now: with_credentials runs only as the calling session's user"
+            ))
+        });
+    }
+    let _ = (env, session);
+    Ok(None)
+}
+
 /// What the session host runs children with: the spawner-backed processes and the session users under isolation, the
 /// machine's own processes otherwise.
 pub fn hosting_parts(

@@ -140,9 +140,19 @@ fn refused(why: impl std::fmt::Display) -> Error {
 
 /// Write `contents` to `path` for the area's group: `0640`, overlordd's, group `gid`.
 fn shared_file(path: &Path, contents: &[u8], gid: u32) -> Result<(), Error> {
-    crate::omp::write_if_changed(path, contents, Some(std::fs::Permissions::from_mode(0o640)))?;
+    shared_file_mode(path, contents, gid, 0o640)
+}
+
+/// [`shared_file`] at `mode`.
+fn shared_file_mode(path: &Path, contents: &[u8], gid: u32, mode: u32) -> Result<(), Error> {
+    crate::omp::write_if_changed(path, contents, Some(std::fs::Permissions::from_mode(mode)))?;
     rustix::fs::chown(path, None, Some(rustix::fs::Gid::from_raw(gid)))
         .map_err(|e| Error::io(path, &e.into()))
+}
+
+/// `sh` single-quoted `text`.
+fn sh_quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// What a session's launch becomes under isolation.
@@ -264,6 +274,17 @@ impl Isolation {
             .then(|| main.name.clone())
     }
 
+    /// Who a `with_credentials` command `session` asked runs as: its user and its area's home and tmp.
+    pub fn run_as(&self, session: &str) -> Option<crate::vault::run::RunAs> {
+        let user = self.user_of(session)?;
+        let area = self.area_of(session);
+        Some(crate::vault::run::RunAs {
+            user,
+            home: area.join("home"),
+            tmp: area.join("tmp"),
+        })
+    }
+
     /// The session's user: the main user for a main session, else its lease, or the first free pool user.
     fn take_user(&self, session: &str, main: bool) -> Result<UnixUser, Error> {
         if main {
@@ -357,6 +378,13 @@ impl Isolation {
         for name in ["TMPDIR", "TMP", "TEMP"] {
             env.insert(name.to_owned(), text(&tmp));
         }
+        let shims = text(&home.join(SHIM_DIR));
+        let path = match env.get("PATH").map(String::as_str) {
+            Some(path) if path.split(':').next() == Some(shims.as_str()) => path.to_owned(),
+            Some(path) if !path.is_empty() => format!("{shims}:{path}"),
+            _ => format!("{shims}:/usr/local/bin:/usr/bin:/bin"),
+        };
+        env.insert("PATH".to_owned(), path);
         if !main {
             let agent = area.join("agent");
             self.shared_dir(&agent, user.gid, 0o2770)?;
@@ -376,7 +404,8 @@ impl Isolation {
     }
 
     /// The area's home: `.gitconfig` (overlordd's own included, GitHub credentials through `overlord git-credential`,
-    /// every repository trusted and shared with the group), and links to overlordd's toolchains and omp's shared parts.
+    /// every repository trusted and shared with the group), `~/.local/bin/gh` (`overlord gh-shim`, first on the
+    /// session's `PATH`), and links to overlordd's toolchains and omp's shared parts.
     fn seed_home(&self, home: &Path, gid: u32) -> Result<(), Error> {
         let gitconfig = format!(
             "[include]\n\tpath = {own}\n[credential \"https://github.com\"]\n\thelper =\n\thelper = !{exe} git-credential\n\tuseHttpPath = true\n[safe]\n\tdirectory = *\n[core]\n\tsharedRepository = group\n",
@@ -384,6 +413,14 @@ impl Isolation {
             exe = self.overlord_exe,
         );
         shared_file(&home.join(".gitconfig"), gitconfig.as_bytes(), gid)?;
+        self.shared_dir(&home.join(".local"), gid, 0o2770)?;
+        let shims = home.join(SHIM_DIR);
+        self.shared_dir(&shims, gid, 0o2770)?;
+        let gh = format!(
+            "#!/bin/sh\nexec {} gh-shim -- \"$@\"\n",
+            sh_quoted(&self.overlord_exe)
+        );
+        shared_file_mode(&shims.join("gh"), gh.as_bytes(), gid, 0o750)?;
         let omp = home.join(".omp");
         self.shared_dir(&omp, gid, 0o2770)?;
         for tail in HOME_LINKS {
@@ -511,6 +548,9 @@ impl super::SessionUsers for Isolation {
     }
 }
 
+/// The session's own commands, under its home, first on its `PATH`: `gh` (`overlord gh-shim`).
+const SHIM_DIR: &str = ".local/bin";
+
 /// What a session's home links to in overlordd's: the toolchains (their caches group-writable, set by the host) and
 /// omp's shared, read-only parts (its plugins, native addons, marketplaces; `~/.agents/skills`).
 const HOME_LINKS: [&str; 7] = [
@@ -603,6 +643,14 @@ mod tests {
         );
         let gitconfig = std::fs::read_to_string(area.join("home/.gitconfig")).unwrap();
         assert!(gitconfig.contains("helper = !/opt/overlord/bin/overlord git-credential"), "{gitconfig}");
+        let shim = area.join("home/.local/bin/gh");
+        assert_eq!(
+            std::fs::read_to_string(&shim).unwrap(),
+            "#!/bin/sh\nexec '/opt/overlord/bin/overlord' gh-shim -- \"$@\"\n"
+        );
+        assert_eq!(mode(&shim), 0o750);
+        let shims = area.join("home/.local/bin").to_string_lossy().into_owned();
+        assert!(env["PATH"].starts_with(&format!("{shims}:")), "{}", env["PATH"]);
         assert!(
             std::fs::symlink_metadata(area.join("home/.cargo"))
                 .unwrap()
