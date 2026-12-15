@@ -574,6 +574,47 @@ mod tests {
     }
 
     #[test]
+    fn a_ladders_ask_waits_for_the_user_only_where_its_level_asks() {
+        let typed = words(&[
+            "merge",
+            "admin",
+            "ask",
+            "--repo",
+            "o/r",
+            "--pr",
+            "7",
+            "--session",
+            "Ann",
+        ]);
+        let inputs = Inputs::default();
+        let main = main_session();
+        for path in ["merge admin ask", "merge push ask"] {
+            // `off` needs no yes and `on` gives none: the verb answers by itself, no card is raised.
+            for level in ["off", "on"] {
+                let db = ladder_at(level);
+                let asked = Call {
+                    path,
+                    ..call(&typed, &inputs, &main, Hand::Token, 10.0)
+                };
+                gate(&db, &asked).unwrap();
+                assert!(list(&db, 10.0).unwrap().is_empty(), "{path} at {level}");
+            }
+            for level in ["ask-every-time", "ask-until-revoked", "ask-once"] {
+                let db = ladder_at(level);
+                let asked = Call {
+                    path,
+                    ..call(&typed, &inputs, &main, Hand::Token, 10.0)
+                };
+                assert!(
+                    matches!(gate(&db, &asked), Err(Error::NeedsHuman { .. })),
+                    "{path} at {level}"
+                );
+                assert_eq!(list(&db, 10.0).unwrap().len(), 1, "{path} at {level}");
+            }
+        }
+    }
+
+    #[test]
     fn a_token_is_the_default_hand() {
         assert_eq!(Hand::default(), Hand::Token);
     }

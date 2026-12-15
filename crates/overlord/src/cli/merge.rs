@@ -28,6 +28,7 @@ use crate::merge::attach::{
 };
 use crate::merge::ci::{ci_gating, override_refusal, ready_refusal};
 use crate::merge::gh::ignored_checks;
+use crate::merge::ladder::{Stance, stance};
 use crate::merge::mass_deletion;
 use crate::merge::slots::{
     Call, NewOrder, Place, Size, Slot, SlotState, Update, approve as approve_slot, ask_review,

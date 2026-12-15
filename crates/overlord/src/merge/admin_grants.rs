@@ -330,7 +330,15 @@ pub fn record_merge(
             merged_as,
             now,
         )?;
-        ticket_line(db, key, repo, pr, session, (now, id), Line::Merged)
+        ticket_line(
+            db,
+            key,
+            repo,
+            pr,
+            session,
+            (now, id),
+            Line::Merged(merged_as),
+        )
     })?;
     // The call is spent by this merge: the ticket's own TTL is measured from here, so the passes that weigh it run
     // now instead of at the round's own wait (`daemon::events`).

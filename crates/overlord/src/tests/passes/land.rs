@@ -364,3 +364,82 @@ async fn a_merge_the_base_branch_policy_blocks_goes_back_to_ready_and_the_orches
     );
     assert_eq!(told(&fx, "Ann"), Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn under_merge_admin_off_a_policy_blocked_merge_lands_as_the_owners_account_never_the_app() {
+    let mut fx = Fx::new();
+    called(&fx);
+    // overlordd's App is installed on the repository: its token reads and lands everything else, but no ruleset lists
+    // it as a bypass actor, so GitHub refuses its merge of a blocked pull request (HTTP 405).
+    let app = crate::github_app::daemon::tests::rig(&["/repos/alice-dev/minutier/installation"]);
+    fx.swarm.github = Arc::new(app.github);
+    crate::store::stored::store_value(&fx.db(), KEY, "merge.admin", "off", T0).unwrap();
+    crate::store::stored::store_value(&fx.db(), KEY, "github.accounts", "alice-dev=alice", T0)
+        .unwrap();
+    fx.exec
+        .on("gh auth token -u alice", Ran::ok("gho_alice\n".to_owned()));
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "BLOCKED",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    assert_eq!(
+        fx.exec.tokens(&format!("repos/{MERGE_REPO}/pulls/5/merge")),
+        [Some("gho_alice".to_owned())],
+        "merged once, as the owner's account"
+    );
+    assert_eq!(
+        fx.exec.tokens("gh pr view").first(),
+        Some(&Some("ghs_app".to_owned())),
+        "the reads stay the App's"
+    );
+    assert_eq!(
+        merge_slot_now(&fx).note.as_deref(),
+        Some("landing: merged as eeeeeee")
+    );
+    let line: String = fx
+        .db()
+        .conn()
+        .query_row(
+            "SELECT text FROM ticket_history WHERE workspace=?1 AND slug='fix' AND kind='pr_merged'",
+            [KEY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        line.contains("merged past its base branch policy as gh account alice")
+            && line.contains("the required review was skipped"),
+        "{line}"
+    );
+    assert_eq!(told(&fx, "Orch"), Vec::<String>::new(), "nothing to raise");
+}
+
+#[tokio::test]
+async fn a_policy_blocked_merge_whose_owner_maps_to_no_account_is_refused_never_tried_as_the_app() {
+    let mut fx = Fx::new();
+    called(&fx);
+    let app = crate::github_app::daemon::tests::rig(&["/repos/alice-dev/minutier/installation"]);
+    fx.swarm.github = Arc::new(app.github);
+    crate::store::stored::store_value(&fx.db(), KEY, "merge.admin", "off", T0).unwrap();
+    crate::store::stored::store_value(&fx.db(), KEY, "github.accounts", "", T0).unwrap();
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "BLOCKED",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    assert!(merges(&fx).is_empty(), "no merge tried");
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Called);
+    let orch = told(&fx, "Orch");
+    assert_eq!(orch.len(), 1, "{orch:?}");
+    assert!(orch[0].contains("github.accounts"), "{orch:?}");
+}
