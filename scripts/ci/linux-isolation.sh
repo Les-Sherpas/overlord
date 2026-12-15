@@ -137,11 +137,13 @@ if command -v gh >/dev/null; then
 fi
 
 # --- overlordd's own git runs as the code user: a hook a session plants never runs as overlordd's user
-as_user overlord-s01 "$H/code/wt" "${gitenv[@]}" git config core.fsmonitor "id -un >$R/A/tmp/whoran; false #" || bad "planting the fsmonitor"
-as_me chmod 0777 "$R/A/tmp"
+# The marker goes where the code user may write: it cannot reach a session's area.
+marks="$(mktemp -d)"
+chmod 1777 "$marks"
+as_user overlord-s01 "$H/code/wt" "${gitenv[@]}" git config core.fsmonitor "id -un >$marks/whoran; false #" || bad "planting the fsmonitor"
 (cd "$H/code/wt" && as_me env OVERLORD_SESSION_USERS="$OVERLORD_SESSION_USERS" OVERLORD_CODE_USER=overlord-code \
-  OVERLORD_STATE_DIR="$S" HOME="$H" PATH="$PATH" "$bin" __code-git status --short >/dev/null 2>&1) || true
-ran="$(cat "$R/A/tmp/whoran" 2>/dev/null || true)"
+  OVERLORD_STATE_DIR="$S" HOME="$H" PATH="$PATH" "$bin" __code-git status --short >/dev/null) || true
+ran="$(cat "$marks/whoran" 2>/dev/null || true)"
 [ "$ran" = overlord-code ] && ok "a planted hook ran as overlord-code under overlordd's git" || bad "the planted hook ran as '${ran:-nobody}'"
 as_user overlord-s01 "$H/code/wt" "${gitenv[@]}" git config --unset core.fsmonitor || true
 
