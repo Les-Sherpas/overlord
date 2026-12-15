@@ -113,10 +113,14 @@ pub fn check(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error
         Ok(None) => {
             let warning = probe.take_scan_warning();
             let standing = guard.standing();
-            if warning.is_some() && !standing.as_ref().is_some_and(|s| s.main) {
+            if let Some(why) = warning.as_deref()
+                && !standing.as_ref().is_some_and(|s| s.main)
+            {
                 let hit = Hit {
                     rule: Rule::GuardUnavailable,
-                    matched: "the secret scan of this commit or push".to_owned(),
+                    matched: format!(
+                        "the secret scan of this commit or push could not run ({why}); only a `git commit` or `git push` waits for it"
+                    ),
                     in_text: false,
                 };
                 let reply =

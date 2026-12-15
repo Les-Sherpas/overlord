@@ -306,7 +306,11 @@ impl<'a> HostProbe<'a> {
         )
         .map_err(|e| e.to_string())?;
         if !is_success(status) {
-            return Err(format!("overlordd answered {status}"));
+            let error = answer
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("no reason given");
+            return Err(format!("overlordd answered {status}: {error}"));
         }
         let hits = answer
             .get("hits")
