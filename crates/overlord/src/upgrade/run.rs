@@ -840,7 +840,8 @@ fn point_vigie_plist(plist: &Path, root: &Path, target: &Path) -> Result<(), Str
 /// Restart the Vigie job on the pinned tool. When its `LaunchAgent` plist is under `$HOME`, point it at this install's
 /// `bin/vigied` (the link `doctor --host --fix` moves to each pin) and reload the job on the plist: launchd reads a
 /// plist when it boots the job, so a kickstart alone keeps the old program, and a job disabled or booted out (by a
-/// migration, say) never starts. With no plist under `$HOME`, kickstart the label as before.
+/// migration, say) never starts. With no plist under `$HOME`, kickstart the label as before. A missing `bin/vigied`
+/// is an error before launchd is touched, so a stale plist is never booted out to a missing program.
 async fn reload_vigie(
     launchctl: &dyn Exec,
     clock: &dyn Clock,
@@ -853,9 +854,10 @@ async fn reload_vigie(
             .map_or(Ok(()), Err);
     };
     let target = root.join("bin").join("vigied");
-    if target.exists() {
-        point_vigie_plist(&plist, root, &target)?;
+    if !target.exists() {
+        return Err(format!("the Vigie program {} is missing", target.display()));
     }
+    point_vigie_plist(&plist, root, &target)?;
     core_job::reload_job(launchctl, clock, env, VIGIE_JOB_LABEL, &plist)
         .await
         .map_or(Ok(()), Err)
@@ -2440,6 +2442,36 @@ mod tests {
                 .any(|c| c.starts_with("launchctl bootstrap ") && c.ends_with(&plist_s)),
             "{calls:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_missing_bin_vigied_leaves_the_vigie_job_and_its_plist_alone() {
+        let f = Fixture::new();
+        pin_vigie(&f, VA, "0.1.0");
+        pin_vigie(&f, VB, "0.2.0");
+        f.current(VA);
+        let home = f.root.parent().unwrap().join("home");
+        let old = f.root.join("tools/vigie-0.1.0/vigied");
+        let plist = vigie_agent(&home, &old);
+        let before = std::fs::read_to_string(&plist).unwrap();
+        let env = Env::empty().with("HOME", home.to_string_lossy());
+        let mut d = deps(&f, &[Some(B)], "template", env);
+        d.deps.vigie = vigie_says(&[running("0.1.0")]);
+        let out = upgrade_to(VB, &d.deps).await.unwrap();
+        assert_eq!(out["action"], "upgraded");
+        let note = out["vigie"].as_str().unwrap();
+        let want = f.root.join("bin/vigied");
+        assert!(
+            note.starts_with(&format!(
+                "the Vigie job {VIGIE_JOB_LABEL} did not restart on 0.2.0 (the Vigie program {} is missing",
+                want.display()
+            )),
+            "{note}"
+        );
+        assert_eq!(std::fs::read_to_string(&plist).unwrap(), before);
+        let calls = d.kicks.0.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(is_kick(&calls[0], "core"), "{calls:?}");
     }
 
     #[tokio::test]
