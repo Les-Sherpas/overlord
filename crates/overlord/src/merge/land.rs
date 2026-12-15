@@ -12,12 +12,11 @@
 //!    that head first.
 //!
 //! Before any of these, a head that changes a sequenced path its base changed since the branch point
-//! (`super::sequenced`, checked this round) is renumbered, never sent back: the land asks the orchestrator once per
-//! head ([`RENUMBER_ASKED`]) to rebase the branch on its base, renumber the pull request's own entries after the base's
-//! last one, run the repository's check and push one fix-up commit, the one push the guard lets the orchestrator make
-//! (`guard::facts`, `renumber_push`). The head that push makes is adopted as the landing head ([`adopt_renumber`],
-//! [`RENUMBERED`]); its review is asked (a delta review of what changed since the approved head) and the land merges
-//! it only once that review approved it and its checks are green.
+//! (`super::sequenced`, checked this round) is renumbered by the orchestrator, never sent back ([`super::renumber`]).
+//! The land merges the renumbered head only once its review approved it and its checks are green.
+//!
+//! The GitHub calls it makes are [`super::gh`]'s ([`read_land_view`], [`update_branch`], [`merge_pr`]); its writes
+//! to the slot are compare-and-sets on the called head ([`change_called`]).
 //!
 //! What only the slot's session can fix sends the slot back to `preparing`, its session told what to do and the
 //! orchestrator told it came back ([`SendBack`]): a draft, a conflict with the base, a mass deletion, a title that is
@@ -30,25 +29,25 @@
 use std::sync::Arc;
 
 use overlord_core::Error;
-use overlord_core::conventional::{MergedPr, SquashMessage, squash_message};
+use overlord_core::conventional::{MergedPr, squash_message};
 use overlord_core::exec::Exec;
-use overlord_core::github::{Ci, CiCheck, PrState, RollupItem};
-use overlord_core::json::js_trim;
+use overlord_core::github::{Ci, CiCheck, PrState};
 use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
-use serde::Deserialize;
 
 use super::attach::{
     not_conventional, read_now, read_repo_now, repo_auth, squash_subject_required,
 };
 use super::ci::{ci_gating, slot_ci, uncovered};
 use super::facts::head_facts;
-use super::gh::{Env, call_with};
-use super::policy::MergeMethod;
+use super::gh::LandView;
+use super::gh::{Asked, behind_by, merge_pr, parents, read_land_view, update_branch};
+use super::renumber::{ask_renumber, renumber_asked_on, renumbered_head};
 use super::sequenced::{Collision, Sequenced};
 use super::slots::{
-    ReviewState, Settled, Slot, SlotState, event, minutes_to_seconds, review_gate, review_state,
-    settle, slot_of_no, tell_orchestrator, tell_worker, ttl_minutes,
+    CalledChange, ReviewState, Settled, Slot, SlotState, change_called, event, event_since,
+    minutes_to_seconds, review_gate, review_state, settle, slot_of_no, tell_orchestrator,
+    tell_worker, ttl_minutes,
 };
 use super::train::carried_prs;
 use crate::github_app::daemon::GhAuth;
@@ -67,192 +66,10 @@ pub const SENT_BACK: &str = "land-sent-back";
 pub const BLOCKED: &str = "land-blocked";
 /// GitHub refused a merge or an update the land asked for: detail, `<head> <GitHub's words>`.
 pub const REFUSED: &str = "land-refused";
-/// The land asked the orchestrator to renumber the head's sequenced entry: detail, `<head> <branch> <entry>`.
-pub const RENUMBER_ASKED: &str = "land-renumber-asked";
-/// The orchestrator's renumber fix-up became the slot's head: detail, that head.
-pub const RENUMBERED: &str = "land-renumbered";
 
 /// How long a head the land's own update made may show no check at all before the land takes it for a head that has
 /// none: GitHub registers the checks of a new commit a few seconds after it, CI hooks later still.
 pub const CHECKS_GRACE_SECONDS: f64 = 120.0;
-
-/// A pull request as the land reads it: `gh pr view --json` with what the merge depends on.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LandView {
-    pub state: PrState,
-    #[serde(rename = "headRefOid")]
-    pub head: String,
-    #[serde(rename = "baseRefName")]
-    pub base: String,
-    /// The pull request's head branch: the one branch a renumber may push to.
-    #[serde(default, rename = "headRefName")]
-    pub branch: String,
-    #[serde(default)]
-    pub is_draft: bool,
-    /// `MERGEABLE`, `CONFLICTING` or `UNKNOWN` (GitHub still computing).
-    #[serde(default)]
-    pub mergeable: String,
-    /// GitHub's `mergeStateStatus`: `BEHIND`, `BLOCKED`, `CLEAN`, `DIRTY`, `DRAFT`, `HAS_HOOKS`, `UNKNOWN`, `UNSTABLE`.
-    #[serde(default)]
-    pub merge_state_status: String,
-    #[serde(default, rename = "statusCheckRollup")]
-    pub rollup: Vec<RollupItem>,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub body: String,
-}
-
-const LAND_FIELDS: &str = "state,headRefOid,baseRefName,headRefName,isDraft,mergeable,mergeStateStatus,\
-                           statusCheckRollup,title,body";
-
-fn read_view(exec: &dyn Exec, env: &Env, repo: &str, pr: i64) -> Result<LandView, Error> {
-    let number = pr.to_string();
-    let read = exec.run(&call_with(
-        &[
-            "gh",
-            "pr",
-            "view",
-            &number,
-            "--repo",
-            repo,
-            "--json",
-            LAND_FIELDS,
-        ],
-        env,
-    ));
-    if read.code != 0 {
-        return Err(Error::internal(format!(
-            "gh pr view {repo}#{pr}: {}",
-            js_trim(&read.err)
-        )));
-    }
-    serde_json::from_str(&read.out)
-        .map_err(|e| Error::internal(format!("gh pr view {repo}#{pr}: malformed reply: {e}")))
-}
-
-/// How many commits `base` has that `head` lacks.
-fn behind_by(exec: &dyn Exec, env: &Env, repo: &str, base: &str, head: &str) -> Result<i64, Error> {
-    let path = format!("repos/{repo}/compare/{base}...{head}");
-    let read = exec.run(&call_with(&["gh", "api", &path, "--jq", ".behind_by"], env));
-    if read.code != 0 {
-        return Err(Error::internal(format!(
-            "gh api {path}: {}",
-            js_trim(&read.err)
-        )));
-    }
-    js_trim(&read.out).parse().map_err(|_| {
-        Error::internal(format!(
-            "gh api {path}: behind_by is no number: {:?}",
-            read.out
-        ))
-    })
-}
-
-/// The parents of commit `sha`, first parent first.
-fn parents(exec: &dyn Exec, env: &Env, repo: &str, sha: &str) -> Result<Vec<String>, Error> {
-    let path = format!("repos/{repo}/commits/{sha}");
-    let read = exec.run(&call_with(
-        &["gh", "api", &path, "--jq", "[.parents[].sha] | join(\" \")"],
-        env,
-    ));
-    if read.code != 0 {
-        return Err(Error::internal(format!(
-            "gh api {path}: {}",
-            js_trim(&read.err)
-        )));
-    }
-    Ok(js_trim(&read.out)
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect())
-}
-
-/// What GitHub answered an update-branch or a merge the land asked for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Asked {
-    /// Done: for a merge, the commit it made.
-    Done(String),
-    /// The branch conflicts with its base.
-    Conflict(String),
-    /// Refused for another reason, in GitHub's words.
-    Refused(String),
-}
-
-fn refused_text(err: &str) -> String {
-    let text = js_trim(err);
-    if text.is_empty() {
-        "no reason given".to_owned()
-    } else {
-        text.to_owned()
-    }
-}
-
-/// `PUT /repos/<repo>/pulls/<pr>/update-branch`, pinned to `head`: GitHub merges the base into the branch.
-fn update_branch(exec: &dyn Exec, env: &Env, repo: &str, pr: i64, head: &str) -> Asked {
-    let path = format!("repos/{repo}/pulls/{pr}/update-branch");
-    let expected = format!("expected_head_sha={head}");
-    let ran = exec.run(&call_with(
-        &["gh", "api", "-X", "PUT", &path, "-f", &expected],
-        env,
-    ));
-    if ran.code == 0 {
-        return Asked::Done(String::new());
-    }
-    let why = refused_text(&ran.err);
-    if why.to_ascii_lowercase().contains("conflict") {
-        Asked::Conflict(why)
-    } else {
-        Asked::Refused(why)
-    }
-}
-
-#[derive(Deserialize)]
-struct MergeReply {
-    sha: String,
-}
-
-/// `PUT /repos/<repo>/pulls/<pr>/merge` by `method`, pinned to `head`, with `message` for a squash.
-fn merge_pr(
-    exec: &dyn Exec,
-    env: &Env,
-    repo: &str,
-    pr: i64,
-    head: &str,
-    method: MergeMethod,
-    message: Option<&SquashMessage>,
-) -> Asked {
-    let path = format!("repos/{repo}/pulls/{pr}/merge");
-    let mut fields = vec![
-        format!("merge_method={}", method.as_str()),
-        format!("sha={head}"),
-    ];
-    if let Some(m) = message {
-        fields.push(format!("commit_title={}", m.subject));
-        if !m.body.is_empty() {
-            fields.push(format!("commit_message={}", m.body));
-        }
-    }
-    let mut argv: Vec<&str> = vec!["gh", "api", "-X", "PUT", &path];
-    for f in &fields {
-        argv.push("-f");
-        argv.push(f);
-    }
-    let ran = exec.run(&call_with(&argv, env));
-    if ran.code != 0 {
-        let why = refused_text(&ran.err);
-        return if why.to_ascii_lowercase().contains("conflict") {
-            Asked::Conflict(why)
-        } else {
-            Asked::Refused(why)
-        };
-    }
-    match serde_json::from_str::<MergeReply>(&ran.out) {
-        Ok(reply) => Asked::Done(reply.sha),
-        Err(e) => Asked::Refused(format!("merged, but its reply is malformed: {e}")),
-    }
-}
 
 /// What the land knows of a called slot this round, the input of [`decide`].
 #[derive(Debug, Clone, PartialEq)]
@@ -439,27 +256,6 @@ fn plural(n: usize, what: &str) -> String {
     }
 }
 
-/// When the newest event `kind` with `detail` was logged on slot `slot_no` at or after `since`; `None` when none was.
-fn event_since(
-    db: &Db,
-    key: &str,
-    slot_no: i64,
-    kind: &str,
-    detail: Option<&str>,
-    since: f64,
-) -> Result<Option<f64>, Error> {
-    Ok(db
-        .conn()
-        .query_row(
-            "SELECT MAX(ts) FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3 AND ts>=?4
-               AND (?5 IS NULL OR detail=?5)",
-            params![key, slot_no, kind, since, detail],
-            |r| r.get::<_, Option<f64>>(0),
-        )
-        .optional()?
-        .flatten())
-}
-
 /// Adopt `github_head` as called `slot`'s head when the land's own update made it: an update of `slot`'s head was asked
 /// during this call, and `github_head` is a merge commit whose first parent is that head. The call's deadline restarts,
 /// and an override of red checks on the old head carries over. True when adopted; any other move of a called slot's
@@ -505,89 +301,30 @@ pub async fn adopt_update(
     let db = s.db();
     let ttl = ttl_minutes(&db, &slot.workspace)?;
     let expires = now + minutes_to_seconds(ttl)?;
+    let note = format!(
+        "landing: {} is up to date with {}",
+        short(github_head),
+        slot.base
+    );
     db.tx(|_| -> Result<bool, Error> {
-        let written = db.conn().execute(
-            "UPDATE merge_slot SET head_sha=?1, expires_ts=?2, updated_ts=?3,
-                    ci_override_head=CASE WHEN ci_override_head=?4 THEN ?1 ELSE ci_override_head END,
-                    note=?7
-              WHERE workspace=?5 AND slot_no=?6 AND state='called' AND head_sha=?4",
-            params![
-                github_head,
-                expires,
-                now,
-                slot.head_sha,
-                slot.workspace,
-                slot.slot_no,
-                format!("landing: {} is up to date with {}", short(github_head), slot.base)
-            ],
-        )?;
-        if written == 0 {
+        let adopt = CalledChange::AdoptUpdate {
+            head: github_head,
+            expires,
+            note: &note,
+        };
+        if !change_called(&db, slot, adopt, now)? {
             return Ok(false);
         }
-        event(&db, &slot.workspace, slot.slot_no, now, ADOPTED, github_head)?;
-        Ok(true)
-    })
-}
-
-/// When the orchestrator was asked during `slot`'s current call to renumber `head`; `None` when it was not.
-fn renumber_asked_on(db: &Db, slot: &Slot, head: &str) -> Result<Option<f64>, Error> {
-    let since = slot.called_ts.unwrap_or(f64::MAX);
-    Ok(db
-        .conn()
-        .query_row(
-            "SELECT MAX(ts) FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3 AND ts>=?4
-               AND substr(detail, 1, length(?5)) = ?5",
-            params![slot.workspace, slot.slot_no, RENUMBER_ASKED, since, format!("{head} ")],
-            |r| r.get::<_, Option<f64>>(0),
-        )
-        .optional()?
-        .flatten())
-}
-
-/// Whether `session` may push to `branch` of `repo` (the guard's `renumber_push`): it is the workspace's orchestrator,
-/// and a called slot of `repo` has its renumber asked on its current head during its current call, its pull request's
-/// head branch being `branch`.
-pub fn renumber_push_allowed(
-    db: &Db,
-    key: &str,
-    repo: &str,
-    branch: &str,
-    session: Option<&str>,
-) -> Result<bool, Error> {
-    let Some(session) = session else {
-        return Ok(false);
-    };
-    if super::slots::orchestrator_name(db, key)?.as_deref() != Some(session) {
-        return Ok(false);
-    }
-    let found = db
-        .conn()
-        .query_row(
-            "SELECT 1 FROM merge_slot s JOIN merge_event e
-                 ON e.workspace=s.workspace AND e.slot_no=s.slot_no AND e.kind=?4
-              WHERE s.workspace=?1 AND lower(s.repo)=lower(?2) AND s.state='called'
-                AND e.ts >= s.called_ts
-                AND substr(e.detail, 1, length(s.head_sha) + length(?3) + 2) = s.head_sha || ' ' || ?3 || ' '
-              LIMIT 1",
-            params![key, repo, branch, RENUMBER_ASKED],
-            |_| Ok(()),
-        )
-        .optional()?;
-    Ok(found.is_some())
-}
-
-/// Whether called `slot`'s head is the orchestrator's renumber fix-up, adopted during its current call.
-pub fn renumbered_head(db: &Db, slot: &Slot) -> Result<bool, Error> {
-    Ok(slot.state == SlotState::Called
-        && event_since(
-            db,
+        event(
+            &db,
             &slot.workspace,
             slot.slot_no,
-            RENUMBERED,
-            Some(&slot.head_sha),
-            slot.called_ts.unwrap_or(f64::MAX),
-        )?
-        .is_some())
+            now,
+            ADOPTED,
+            github_head,
+        )?;
+        Ok(true)
+    })
 }
 
 /// The head of `slot`'s branch as its session or the orchestrator's renumber pushed it: its head with every merge commit
@@ -626,139 +363,11 @@ pub fn branch_head(db: &Db, slot: &Slot) -> Result<String, Error> {
     Ok(head)
 }
 
-/// Adopt `github_head` as called `slot`'s head when it is the orchestrator's renumber fix-up: the orchestrator was
-/// asked during this call to renumber `slot`'s head, and the branch moved. The call's deadline restarts, the old head's
-/// reviewer goes (the fix-up's review is asked anew: a delta review once an earlier head was approved), and the land
-/// waits for that review ([`decide`]). True when adopted.
-pub fn adopt_renumber(db: &Db, slot: &Slot, github_head: &str, now: f64) -> Result<bool, Error> {
-    if slot.state != SlotState::Called
-        || github_head == slot.head_sha
-        || !crate::sha::is_sha40(github_head)
-        || renumber_asked_on(db, slot, &slot.head_sha)?.is_none()
-    {
-        return Ok(false);
-    }
-    let ttl = ttl_minutes(db, &slot.workspace)?;
-    let expires = now + minutes_to_seconds(ttl)?;
-    db.tx(|_| -> Result<bool, Error> {
-        let written = db.conn().execute(
-            "UPDATE merge_slot SET head_sha=?1, reviewer=NULL, expires_ts=?2, updated_ts=?3, note=?7
-              WHERE workspace=?4 AND slot_no=?5 AND state='called' AND head_sha=?6",
-            params![
-                github_head,
-                expires,
-                now,
-                slot.workspace,
-                slot.slot_no,
-                slot.head_sha,
-                format!(
-                    "landing: renumbered onto {} as {}, waiting for its review",
-                    slot.base,
-                    short(github_head)
-                )
-            ],
-        )?;
-        if written == 0 {
-            return Ok(false);
-        }
-        event(
-            db,
-            &slot.workspace,
-            slot.slot_no,
-            now,
-            RENUMBERED,
-            github_head,
-        )?;
-        Ok(true)
-    })
-}
-
-/// What the orchestrator is told to do for a renumber: the steps, the one push the guard lets it make, and what
-/// happens next.
-pub fn renumber_body(slot: &Slot, branch: &str, c: &Collision) -> String {
-    let base = &slot.base;
-    let head = &slot.head_sha;
-    format!(
-        "slot {label} (`{name}`) is called, but its head {short} changes `{entry}`, a sequenced path, and {base} \
-         changed it since the branch point: renumber it before it lands. In a scratch clone under $TMPDIR (`gh repo \
-         clone {repo}`): `git fetch origin {base} {branch}`, `git checkout -B {branch} {head}`, `git rebase \
-         origin/{base}`, and resolve every conflict by keeping everything {base} has and moving the pull request's own \
-         entries after {base}'s last one, in whatever numbering that path uses. Run the repository's check for it \
-         (through `run_process`), commit the renumber as one commit, and push it with `git push \
-         --force-with-lease={branch}:{head} origin HEAD:{branch}`: while this renumber is asked, the guard lets you push \
-         to `{branch}` of {repo} and nowhere else, never a plain `--force`. Overlord adopts the new head, asks its \
-         review and lands it once that review approves it and its checks are green. A renumber you cannot make: \
-         `merge_revoke` (`slot` {slot_no}, `reason` what blocks it); its session then fixes it.",
-        label = slot.label(),
-        name = slot.name(),
-        short = short(head),
-        entry = c.entry,
-        repo = slot.repo,
-        slot_no = slot.slot_no,
-    )
-}
-
-/// Ask the orchestrator to renumber called `slot`'s head: the call's deadline restarts, the note says what it waits
-/// for, and [`RENUMBER_ASKED`] is logged once the notice reached it (a notice nobody took is sent again next round).
-async fn ask_renumber(
-    s: &Swarm,
-    slot: &Slot,
-    branch: &str,
-    c: &Collision,
-    now: f64,
-) -> Result<(), Error> {
-    {
-        let db = s.db();
-        let ttl = ttl_minutes(&db, &slot.workspace)?;
-        let expires = now + minutes_to_seconds(ttl)?;
-        db.conn().execute(
-            "UPDATE merge_slot SET expires_ts=?1, note=?2
-              WHERE workspace=?3 AND slot_no=?4 AND state='called' AND head_sha=?5",
-            params![
-                expires,
-                format!(
-                    "landing: waiting for the orchestrator to renumber `{}` onto {}",
-                    c.entry, slot.base
-                ),
-                slot.workspace,
-                slot.slot_no,
-                slot.head_sha
-            ],
-        )?;
-    }
-    tell_orchestrator(
-        &s.db,
-        s.notify.as_ref(),
-        slot,
-        None,
-        &renumber_body(slot, branch, c),
-    )
-    .await?;
-    let db = s.db();
-    event(
-        &db,
-        &slot.workspace,
-        slot.slot_no,
-        now,
-        RENUMBER_ASKED,
-        &format!("{} {branch} {}", slot.head_sha, c.entry),
-    )?;
-    tracing::info!(
-        "overlordd: slots {}: {}: renumber of `{}` asked",
-        slot.workspace,
-        slot.label(),
-        c.entry
-    );
-    Ok(())
-}
-
 /// Set a called slot's note to `landing: <text>` while it still lands `head`; never touches `updated_ts`, so a settle
 /// that read the row before still applies.
-fn note_step(db: &Db, slot: &Slot, text: &str) -> Result<(), Error> {
-    db.conn().execute(
-        "UPDATE merge_slot SET note=?1 WHERE workspace=?2 AND slot_no=?3 AND state='called' AND head_sha=?4",
-        params![format!("landing: {text}"), slot.workspace, slot.slot_no, slot.head_sha],
-    )?;
+fn note_step(db: &Db, slot: &Slot, text: &str, now: f64) -> Result<(), Error> {
+    let note = format!("landing: {text}");
+    change_called(db, slot, CalledChange::Note(&note), now)?;
     Ok(())
 }
 
@@ -820,6 +429,71 @@ fn read_land_inputs(
     }))
 }
 
+/// Called `slot`'s pull request off GitHub, and how far its head is behind its base: not read once an update already
+/// ran this call, nor for a head that moved or a pull request no longer open.
+async fn read_land_pr(
+    exec: &Arc<dyn Exec>,
+    auth: &GhAuth,
+    slot: &Slot,
+    pr: i64,
+    updated_this_call: bool,
+) -> Result<(LandView, Option<i64>), Error> {
+    let (reader, repo, head, read_auth) = (
+        Arc::clone(exec),
+        slot.repo.clone(),
+        slot.head_sha.clone(),
+        auth.clone(),
+    );
+    tokio::task::spawn_blocking(move || -> Result<(LandView, Option<i64>), Error> {
+        let env = read_auth.env();
+        let view = read_land_view(reader.as_ref(), env, &repo, pr)?;
+        let behind = if updated_this_call || view.head != head || view.state != PrState::Open {
+            None
+        } else {
+            Some(behind_by(
+                reader.as_ref(),
+                env,
+                &repo,
+                &view.base,
+                &view.head,
+            )?)
+        };
+        Ok((view, behind))
+    })
+    .await
+    .map_err(Error::internal)?
+}
+
+/// What overlord recorded about called `slot`'s head, the [`LandFacts`] GitHub does not give.
+struct Recorded {
+    head_facts_read: bool,
+    admin_allowed: bool,
+    renumber_asked_at: Option<f64>,
+    renumber_review: Option<ReviewState>,
+}
+
+fn read_recorded(db: &Db, key: &str, slot: &Slot, pr: i64, now: f64) -> Result<Recorded, Error> {
+    let renumber_review = if renumbered_head(db, slot)? {
+        let gate = review_gate(db, key, &slot.repo)?;
+        Some(review_state(db, key, slot, gate)?)
+    } else {
+        None
+    };
+    Ok(Recorded {
+        head_facts_read: head_facts(db, key, &slot.repo, pr, &slot.head_sha)?.is_some(),
+        admin_allowed: super::admin_grants::allowed(
+            db,
+            key,
+            &slot.repo,
+            pr,
+            Some(&slot.session),
+            now,
+        )?,
+        renumber_asked_at: renumber_asked_on(db, slot, &slot.head_sha)?,
+        renumber_review,
+    })
+}
+
 async fn land(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -840,31 +514,7 @@ async fn land(
         return Ok(());
     };
     let auth = repo_auth(&s.db, exec, &s.github, key, &t.repo).await?;
-    let (reader, repo, head, read_auth) = (
-        Arc::clone(exec),
-        t.repo.clone(),
-        t.head_sha.clone(),
-        auth.clone(),
-    );
-    let (view, behind) =
-        tokio::task::spawn_blocking(move || -> Result<(LandView, Option<i64>), Error> {
-            let env = read_auth.env();
-            let view = read_view(reader.as_ref(), env, &repo, pr)?;
-            let behind = if updated_this_call || view.head != head || view.state != PrState::Open {
-                None
-            } else {
-                Some(behind_by(
-                    reader.as_ref(),
-                    env,
-                    &repo,
-                    &view.base,
-                    &view.head,
-                )?)
-            };
-            Ok((view, behind))
-        })
-        .await
-        .map_err(Error::internal)??;
+    let (view, behind) = read_land_pr(exec, &auth, &t, pr, updated_this_call).await?;
     // A head that moved is the settle's (`adopt_update`, else back to preparing), never merged here.
     if view.head != t.head_sha {
         return Ok(());
@@ -874,35 +524,21 @@ async fn land(
         red: uncovered(&gating.red, &covered),
         ..gating
     };
-    let (facts_read, admin_allowed, renumber_asked_at, renumber_review) = {
-        let db = s.db();
-        let renumber_review = if renumbered_head(&db, &t)? {
-            let gate = review_gate(&db, key, &t.repo)?;
-            Some(review_state(&db, key, &t, gate)?)
-        } else {
-            None
-        };
-        (
-            head_facts(&db, key, &t.repo, pr, &t.head_sha)?.is_some(),
-            super::admin_grants::allowed(&db, key, &t.repo, pr, Some(&t.session), now)?,
-            renumber_asked_on(&db, &t, &t.head_sha)?,
-            renumber_review,
-        )
-    };
+    let recorded = read_recorded(&s.db(), key, &t, pr, now)?;
     let step = decide(&LandFacts {
         view: &view,
         ci: &ci,
         behind_by: behind,
         updated_this_call,
-        head_facts_read: facts_read,
+        head_facts_read: recorded.head_facts_read,
         adopted_ago,
-        admin_allowed,
+        admin_allowed: recorded.admin_allowed,
         sequenced,
-        renumber_asked_at,
-        renumber_review,
+        renumber_asked_at: recorded.renumber_asked_at,
+        renumber_review: recorded.renumber_review,
     });
     match step {
-        LandStep::Wait(text) => note_step(&s.db(), &t, &text),
+        LandStep::Wait(text) => note_step(&s.db(), &t, &text, now),
         LandStep::Red(checks) => {
             settle(
                 &s.db(),
@@ -943,22 +579,20 @@ async fn update(
             let db = s.db();
             let ttl = ttl_minutes(&db, &slot.workspace)?;
             let expires = now + minutes_to_seconds(ttl)?;
+            let note = format!(
+                "landing: bringing {} up to date with {}",
+                short(&slot.head_sha),
+                slot.base
+            );
             db.tx(|_| -> Result<(), Error> {
-                db.conn().execute(
-                    "UPDATE merge_slot SET expires_ts=?1, updated_ts=?2, note=?3
-                      WHERE workspace=?4 AND slot_no=?5 AND state='called' AND head_sha=?6",
-                    params![
+                change_called(
+                    &db,
+                    slot,
+                    CalledChange::Updated {
                         expires,
-                        now,
-                        format!(
-                            "landing: bringing {} up to date with {}",
-                            short(&slot.head_sha),
-                            slot.base
-                        ),
-                        slot.workspace,
-                        slot.slot_no,
-                        slot.head_sha
-                    ],
+                        note: &note,
+                    },
+                    now,
                 )?;
                 event(
                     &db,
@@ -1044,7 +678,7 @@ async fn merge(
     match asked {
         Asked::Done(sha) => {
             let db = s.db();
-            note_step(&db, slot, &format!("merged as {}", short(&sha)))?;
+            note_step(&db, slot, &format!("merged as {}", short(&sha)), now)?;
             event(&db, key, slot.slot_no, now, MERGED, &sha)?;
             if admin {
                 super::admin_grants::record_merge(&db, key, &slot.session, &slot.repo, pr, now)?;
@@ -1067,19 +701,10 @@ async fn send_back(s: &Swarm, slot: &Slot, why: &SendBack, now: f64) -> Result<(
     let reason = why.reason(&slot.base);
     let written = {
         let db = s.db();
+        let note = format!("sent back from its land: {reason}");
         db.tx(|_| -> Result<bool, Error> {
-            let written = db.conn().execute(
-                "UPDATE merge_slot SET state='preparing', note=?1, phase_ts=?2, updated_ts=?2
-                  WHERE workspace=?3 AND slot_no=?4 AND state='called' AND head_sha=?5",
-                params![
-                    format!("sent back from its land: {reason}"),
-                    now,
-                    slot.workspace,
-                    slot.slot_no,
-                    slot.head_sha
-                ],
-            )?;
-            if written > 0 {
+            let written = change_called(&db, slot, CalledChange::SendBack { note: &note }, now)?;
+            if written {
                 event(
                     &db,
                     &slot.workspace,
@@ -1089,7 +714,7 @@ async fn send_back(s: &Swarm, slot: &Slot, why: &SendBack, now: f64) -> Result<(
                     &format!("{} {reason}", slot.head_sha),
                 )?;
             }
-            Ok(written > 0)
+            Ok(written)
         })?
     };
     if !written {
@@ -1126,24 +751,22 @@ async fn blocked(s: &Swarm, slot: &Slot, now: f64) -> Result<(), Error> {
     let level = {
         let db = s.db();
         let level = super::admin_grants::level(&db, &slot.workspace)?;
-        let written = db.tx(|_| -> Result<usize, Error> {
-            let written = db.conn().execute(
-                "UPDATE merge_slot SET state='ready', called_ts=NULL, expires_ts=NULL, note=?1, phase_ts=?2, updated_ts=?2
-                  WHERE workspace=?3 AND slot_no=?4 AND state='called' AND head_sha=?5",
-                params![
-                    format!("blocked by {}'s branch policy", slot.base),
-                    now,
-                    slot.workspace,
+        let note = format!("blocked by {}'s branch policy", slot.base);
+        let written = db.tx(|_| -> Result<bool, Error> {
+            let written = change_called(&db, slot, CalledChange::Blocked { note: &note }, now)?;
+            if written {
+                event(
+                    &db,
+                    &slot.workspace,
                     slot.slot_no,
-                    slot.head_sha
-                ],
-            )?;
-            if written > 0 {
-                event(&db, &slot.workspace, slot.slot_no, now, BLOCKED, &slot.head_sha)?;
+                    now,
+                    BLOCKED,
+                    &slot.head_sha,
+                )?;
             }
             Ok(written)
         })?;
-        if written == 0 {
+        if !written {
             return Ok(());
         }
         level
@@ -1176,7 +799,7 @@ async fn refused(s: &Swarm, slot: &Slot, doing: &str, why: &str, now: f64) -> Re
     let detail = format!("{} {why}", slot.head_sha);
     let first = {
         let db = s.db();
-        note_step(&db, slot, &format!("GitHub refused to {doing}: {why}"))?;
+        note_step(&db, slot, &format!("GitHub refused to {doing}: {why}"), now)?;
         let first =
             !super::slots::event_logged(&db, &slot.workspace, slot.slot_no, REFUSED, &detail)?;
         if first {

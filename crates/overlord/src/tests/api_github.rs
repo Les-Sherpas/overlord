@@ -5,7 +5,7 @@ use crate::tests::api_support;
 
 use std::sync::{Arc, Mutex};
 
-use crate::github_broker::{GithubTokenSource, IssuedToken, TokenRequest};
+use crate::github_broker::{GithubTokenSource, IssuedToken, TokenRequest, TokenSourceKind};
 use crate::rpc::backend::BoxFuture;
 use crate::store::stored::store_value;
 use crate::store::tokens::{mint_session_token, mint_user_token};
@@ -28,7 +28,7 @@ impl GithubTokenSource for FakeSource {
             Ok(IssuedToken {
                 token: SECRET.to_owned(),
                 expires_at: Some("2026-12-15T13:00:00Z".to_owned()),
-                source: "app",
+                source: TokenSourceKind::App,
             })
         })
     }

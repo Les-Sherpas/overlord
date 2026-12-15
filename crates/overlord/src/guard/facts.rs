@@ -14,7 +14,10 @@ use serde::{Deserialize, Serialize};
 
 use super::PROBE_TIMEOUT;
 
-use crate::merge::slots::{slot_of_no, slot_of_pr, ticket_session_of};
+use crate::locks::lock;
+use crate::merge::slots::{SlotState, slot_of_no, slot_of_pr};
+use crate::store::sessions::recorded_main_name;
+use crate::store::tickets::ticket_session_of;
 
 /// The guard's facts about one workspace (and one row, when asked).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,7 +42,7 @@ pub struct Facts {
     #[serde(default)]
     pub repos: Vec<String>,
     /// The branches of the repository asked with `--protected` that no direct write may move: GitHub's protected
-    /// branches and its default branch, as overlordd's own gh account reads them ([`protected_of`]). Empty when none
+    /// branches and its default branch, as overlordd's own gh account reads them ([`protected_branches`]). Empty when none
     /// was asked; an overlordd that predates it sends none.
     #[serde(default)]
     pub protected_branches: Vec<String>,
@@ -55,10 +58,41 @@ static PROTECTED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, HeldBranc
 /// When a repository's protected branches were read, and what they were.
 type HeldBranches = (f64, Vec<String>);
 
+/// The branches the cache holds for `key` (`owner/name` in lower case), when read less than [`PROTECTED_TTL_S`] ago.
+fn protected_held(key: &str, now: f64) -> Option<Vec<String>> {
+    lock(&PROTECTED)
+        .get(key)
+        .filter(|(at, _)| now - at < PROTECTED_TTL_S)
+        .map(|(_, branches)| branches.clone())
+}
+
 /// `repo`'s protected branches and default branch (`gh api repos/<repo>/branches?protected=true` and `repos/<repo>`),
 /// read with overlordd's own gh account and kept [`PROTECTED_TTL_S`]: the session's credential never answers it, so
-/// a session cannot shape the answer. A read GitHub refuses is the `Err`: the guard then refuses the write it was for.
-pub fn protected_of(
+/// a session cannot shape the answer. `mint` gives that account's auth and is called only when the cache has no answer,
+/// so a cached repository mints no token. A read GitHub refuses is the `Err`: the guard then refuses the write it was
+/// for.
+pub async fn protected_branches<F, Fut>(
+    exec: &dyn overlord_core::exec::Exec,
+    repo: &str,
+    now: f64,
+    mint: F,
+) -> Result<Vec<String>, Error>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<crate::github_app::daemon::GhAuth, Error>>,
+{
+    repo_named(repo)?;
+    let key = repo.to_ascii_lowercase();
+    if let Some(branches) = protected_held(&key, now) {
+        return Ok(branches);
+    }
+    let auth = mint().await?;
+    protected_read(exec, &auth, repo, now, &key)
+}
+
+/// [`protected_branches`] with `auth` at hand.
+#[cfg(test)]
+fn protected_of(
     exec: &dyn overlord_core::exec::Exec,
     auth: &crate::github_app::daemon::GhAuth,
     repo: &str,
@@ -66,13 +100,7 @@ pub fn protected_of(
 ) -> Result<Vec<String>, Error> {
     repo_named(repo)?;
     let key = repo.to_ascii_lowercase();
-    let held = PROTECTED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&key)
-        .filter(|(at, _)| now - at < PROTECTED_TTL_S)
-        .map(|(_, branches)| branches.clone());
-    if let Some(branches) = held {
+    if let Some(branches) = protected_held(&key, now) {
         return Ok(branches);
     }
     protected_read(exec, auth, repo, now, &key)
@@ -97,15 +125,6 @@ pub fn repo_named(repo: &str) -> Result<(), Error> {
             "{repo}: no GitHub repository name (owner/name)"
         )))
     }
-}
-
-/// Whether the cache holds `repo`'s protected branches, as of `now`.
-pub fn protected_cached(repo: &str, now: f64) -> bool {
-    PROTECTED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&repo.to_ascii_lowercase())
-        .is_some_and(|(at, _)| now - at < PROTECTED_TTL_S)
 }
 
 fn protected_read(
@@ -154,10 +173,7 @@ fn protected_read(
         .collect();
     branches.sort();
     branches.dedup();
-    PROTECTED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(key.to_owned(), (now, branches.clone()));
+    lock(&PROTECTED).insert(key.to_owned(), (now, branches.clone()));
     Ok(branches)
 }
 
@@ -169,14 +185,7 @@ pub fn facts_of(
     session: Option<&str>,
     now: f64,
 ) -> Result<Facts, Error> {
-    let conn = db.conn();
-    let main = conn
-        .query_row(
-            "SELECT name FROM sessions WHERE workspace=? AND main=1",
-            [key],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?;
+    let main = recorded_main_name(db, key)?;
     let row_owner = match row {
         Some(row) => owner_of(db, key, row)?,
         None => None,
@@ -188,7 +197,7 @@ pub fn facts_of(
             ..
         }) => (
             crate::merge::push_grants::allowed(db, key, repo, branch, session, now)?,
-            crate::merge::land::renumber_push_allowed(db, key, repo, branch, session)?,
+            crate::merge::renumber::renumber_push_allowed(db, key, repo, branch, session)?,
         ),
         _ => (false, false),
     };
@@ -250,12 +259,15 @@ fn pr_owner(db: &Db, key: &str, repo: Option<&str>, pr: i64) -> Result<Option<St
     if let Some(repo) = repo {
         return Ok(slot_of_pr(db, key, repo, pr)?.map(|s| s.session));
     }
-    let conn = db.conn();
-    let found: Option<String> = conn
+    let found: Option<String> = db
+        .conn()
         .query_row(
-            "SELECT session FROM merge_slot
-             WHERE workspace=? AND pr=? AND state IN ('preparing','ready','called','expired')
-             ORDER BY slot_no DESC LIMIT 1",
+            &format!(
+                "SELECT session FROM merge_slot
+                 WHERE workspace=? AND pr=? AND state IN {}
+                 ORDER BY slot_no DESC LIMIT 1",
+                SlotState::LIVE_ATTACHED_SQL
+            ),
             rusqlite::params![key, pr],
             |r| r.get(0),
         )

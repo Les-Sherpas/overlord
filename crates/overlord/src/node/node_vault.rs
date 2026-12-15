@@ -41,7 +41,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use overlord_core::{Clock, Env};
@@ -366,7 +366,7 @@ impl NodeVault {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::locks::lock(&self.state)
     }
 
     /// What the node's `load` carries: the capabilities of the last probe (`vault:1password`, `vault:bitwarden`) and

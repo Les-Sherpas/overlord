@@ -25,7 +25,7 @@ pub struct StandingMemo {
     pub standing: Option<Standing>,
 }
 
-/// The rc snapshot and the stamp of the files it came from (TS `hostProbe`'s `shell`).
+/// The rc snapshot and the stamp of the files it came from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RcSnapshot {
     pub stamp: String,
@@ -193,7 +193,7 @@ pub fn launches(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Er
     let state = state_of(request);
     let cells = Cells::of(state);
     let probe = HostProbe::new(env, exec, key.as_deref(), &cells.rc);
-    // The rc definitions the probe loads; a probe that fails starts from none (TS `launches` catches the throw).
+    // The rc definitions the probe loads; a probe that fails starts from none: a launch check never fails on it.
     let mut defs = probe.shell_defs().unwrap_or_else(|_| Defs::empty());
     let who = Who::new(session.as_deref(), standing);
     let launched = builds_launch(command, cwd, &probe, &mut defs, &who);

@@ -15,12 +15,12 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 use utoipa_axum::router::{UtoipaMethodRouter, UtoipaMethodRouterExt};
 
-use super::auth::audit::{AuditEntry, audit};
 use super::http::{AuditWhat, Call, Outcome, Principal, Refusal, Shared, Target, param, problem};
 use super::{
     BODY_MAX, ICON_BODY_MAX, PROMPT_BODY_MAX, PROMPT_SETTING_BODY_MAX, SECRET_BODY_MAX,
     UPLOAD_BODY_MAX, VERB_BODY_MAX, session_auth, session_reads,
 };
+use crate::audit::{AuditEntry, audit};
 
 /// CORS for the origins the deps list (none without the web app): the request's Origin echoed when listed, with
 /// credentials; the preflight allows the API's methods and headers.
@@ -66,8 +66,7 @@ pub async fn gate(State(deps): State<Shared>, req: Request, next: Next) -> Respo
     }
     // Vigie's webhooks carry their own proof: the HMAC signature the route checks.
     if path.starts_with("/api/auth/") || path == "/api/vigie/events" {
-        parts.extensions.insert(call);
-        return next.run(Request::from_parts(parts, body)).await;
+        return forward(parts, call, body, next).await;
     }
     let Some(principal) = session_auth::authorize(&call) else {
         return problem(
@@ -77,10 +76,7 @@ pub async fn gate(State(deps): State<Shared>, req: Request, next: Next) -> Respo
     };
     call.principal = Some(principal.clone());
     match principal {
-        Principal::Bearer | Principal::User { .. } => {
-            parts.extensions.insert(call);
-            next.run(Request::from_parts(parts, body)).await
-        }
+        Principal::Bearer | Principal::User { .. } => forward(parts, call, body, next).await,
         // A session's client token runs verbs, as such or as its profile's MCP tools (their access classes and
         // gates decide); any other request of a session's is one of the allowlisted reads. `/api/mcp` is also open to
         // its `GET` and `DELETE`: the route answers 405, as Streamable HTTP's clients (omp's GET listener) expect,
@@ -88,16 +84,8 @@ pub async fn gate(State(deps): State<Shared>, req: Request, next: Next) -> Respo
         // `/api/artifacts` is open to publishing, listing its own and ending its own (the routes check ownership).
         // `/api/vault/clean` and `/api/vault/scan` are every session's extensions' cleaning and secret scan, unaudited
         // (the scan writes its own row on a hit). `/api/github/token` is a session's GitHub token, audited by its route.
-        Principal::Child { .. }
-            if (path == "/api/verb" && parts.method == Method::POST)
-                || (path == "/api/mcp"
-                    && matches!(parts.method, Method::POST | Method::GET | Method::DELETE))
-                || super::routes::artifacts::child_may(&parts.method, &path)
-                || super::routes::vault::child_may(&parts.method, &path)
-                || super::routes::github::child_may(&parts.method, &path) =>
-        {
-            parts.extensions.insert(call);
-            next.run(Request::from_parts(parts, body)).await
+        Principal::Child { .. } if child_may_call(&parts.method, &path) => {
+            forward(parts, call, body, next).await
         }
         Principal::Child { session, .. } => {
             let api_path = path.strip_prefix("/api").unwrap_or(&path);
@@ -153,6 +141,27 @@ pub async fn gate(State(deps): State<Shared>, req: Request, next: Next) -> Respo
             response
         }
     }
+}
+
+/// Whether a session's client token reaches `path` past the read allowlist: its verbs, its MCP endpoint, and the
+/// artifact, vault and GitHub token routes open to sessions.
+fn child_may_call(method: &Method, path: &str) -> bool {
+    (path == "/api/verb" && method == Method::POST)
+        || (path == "/api/mcp" && matches!(*method, Method::POST | Method::GET | Method::DELETE))
+        || super::routes::artifacts::child_may(method, path)
+        || super::routes::vault::child_may(method, path)
+        || super::routes::github::child_may(method, path)
+}
+
+/// Run the route with `call` as the request's caller.
+async fn forward(
+    mut parts: axum::http::request::Parts,
+    call: Call,
+    body: Body,
+    next: Next,
+) -> Response {
+    parts.extensions.insert(call);
+    next.run(Request::from_parts(parts, body)).await
 }
 
 /// What no route answers: 404, or the mutation guard's refusal of a session's write (it refused before the route was
@@ -363,18 +372,23 @@ impl Guard {
             return response;
         }
         let outcome = response.extensions().get::<Outcome>().cloned();
-        let entry = match outcome {
-            Some(o) if o.unaudited && !o.refused && !o.error => None,
-            Some(o) if o.error => Some(row("error", o.detail)),
-            Some(o) if o.refused => Some(row("refused", o.detail)),
-            Some(o) => Some(row("ok", o.detail)),
-            None if response.status().is_success() => Some(row("ok", String::new())),
-            None => Some(row("refused", String::new())),
-        };
-        if let Some(entry) = entry {
-            audit(&deps.db(), &entry, deps.now());
+        if let Some((kind, detail)) = audited_outcome(outcome, response.status()) {
+            audit(&deps.db(), &row(kind, detail), deps.now());
         }
         response
+    }
+}
+
+/// The audit row a route's answer gets: its outcome and detail, none for an unaudited success. An answer that set no
+/// [`Outcome`] is `ok` on a success status and `refused` otherwise.
+fn audited_outcome(outcome: Option<Outcome>, status: StatusCode) -> Option<(&'static str, String)> {
+    match outcome {
+        Some(o) if o.unaudited && !o.refused && !o.error => None,
+        Some(o) if o.error => Some(("error", o.detail)),
+        Some(o) if o.refused => Some(("refused", o.detail)),
+        Some(o) => Some(("ok", o.detail)),
+        None if status.is_success() => Some(("ok", String::new())),
+        None => Some(("refused", String::new())),
     }
 }
 
@@ -392,5 +406,49 @@ impl BodyCap {
             tracing::info!("api: {method} {path}: {}", outcome.detail);
         }
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::StatusCode;
+
+    use super::{Outcome, audited_outcome};
+
+    fn outcome(refused: bool, error: bool, unaudited: bool) -> Outcome {
+        Outcome {
+            refused,
+            error,
+            detail: "d".to_owned(),
+            unaudited,
+        }
+    }
+
+    #[test]
+    fn an_answer_is_audited_as_its_outcome_says_and_an_unaudited_success_is_not() {
+        let ok = StatusCode::OK;
+        assert_eq!(audited_outcome(Some(outcome(false, false, true)), ok), None);
+        let row = |kind: &'static str| Some((kind, "d".to_owned()));
+        assert_eq!(
+            audited_outcome(Some(outcome(true, false, true)), ok),
+            row("refused")
+        );
+        assert_eq!(
+            audited_outcome(Some(outcome(false, true, false)), ok),
+            row("error")
+        );
+        assert_eq!(
+            audited_outcome(Some(outcome(true, true, false)), ok),
+            row("error")
+        );
+        assert_eq!(
+            audited_outcome(Some(outcome(false, false, false)), ok),
+            row("ok")
+        );
+        assert_eq!(audited_outcome(None, ok), Some(("ok", String::new())));
+        assert_eq!(
+            audited_outcome(None, StatusCode::FORBIDDEN),
+            Some(("refused", String::new()))
+        );
     }
 }

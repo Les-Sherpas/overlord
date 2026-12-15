@@ -5,10 +5,8 @@
 //! For the [`DAEMON_SETTINGS`] names a non-empty file value beats the environment, which beats the code default. The
 //! file is read at each call; a malformed one is refused, naming it, and never rewritten.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use overlord_core::json::{dumps, repr};
 use overlord_core::{Env, Error};
@@ -24,7 +22,7 @@ use crate::telemetry::config as otel;
 pub const DAEMON_SETTINGS: [&str; 50] = [
     "OVERLORD_JOB_CONSUMERS",
     "OVERLORD_BACKUP_TARGET",
-    "backup.workspace",
+    BACKUP_WORKSPACE,
     "OVERLORD_BACKUP_RECIPIENT",
     "SOPS_AGE_KEY_FILE",
     "OVERLORD_OTEL_ENABLED",
@@ -178,6 +176,18 @@ pub const COMPACT_TIMEOUT_DEFAULT: i64 = 600;
 /// 0 never. The main session never is.
 pub const HIBERNATE_AFTER: &str = "rpc.hibernate-after-minutes";
 pub const HIBERNATE_AFTER_DEFAULT: i64 = 10;
+/// `capacity.job-consumers`: overlordd's job consumers.
+pub const JOB_CONSUMERS: &str = "capacity.job-consumers";
+/// `processes.enabled`: whether the processing queue runs.
+pub const PROCESSES_ENABLED: &str = "processes.enabled";
+/// `backup.target`: where a backup goes.
+pub const BACKUP_TARGET: &str = "backup.target";
+/// `backup.workspace`: the workspace holding the `backup` cron row; file-only, so it is its own file key too.
+pub const BACKUP_WORKSPACE: &str = "backup.workspace";
+/// `backup.recipient`: the age recipient a backup is encrypted to.
+pub const BACKUP_RECIPIENT: &str = "backup.recipient";
+/// `backup.identity`: the age identity file a restore decrypts with.
+pub const BACKUP_IDENTITY: &str = "backup.identity";
 
 /// overlordd's job consumers when neither the file nor `$OVERLORD_JOB_CONSUMERS` names a count.
 pub const JOB_CONSUMERS_DEFAULT: i64 = 2;
@@ -241,7 +251,7 @@ impl DaemonFile {
     /// `JSON.stringify(obj, null, 2)` and a newline, through a `0600` temp file renamed in place.
     fn write_key(&self, key: &str, value: &str) -> Result<(), Error> {
         static WRITING: Mutex<()> = Mutex::new(());
-        let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        let _writing = crate::locks::lock(&WRITING);
         let mut map = self.read()?;
         if value.is_empty() {
             map.shift_remove(key);
@@ -264,45 +274,14 @@ impl DaemonFile {
     }
 }
 
-trait Mode0600 {
-    fn mode_0600(&mut self) -> &mut Self;
-}
-
-impl Mode0600 for std::fs::OpenOptions {
-    fn mode_0600(&mut self) -> &mut Self {
-        std::os::unix::fs::OpenOptionsExt::mode(self, 0o600)
-    }
-}
-
 /// `bytes` become the file at `path`, through a synced `0600` temporary file of its own beside it renamed in place: no
 /// reader sees half of it, no other user reads any, and no concurrent writer shares the temporary. The directory is
 /// created.
 pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = PathBuf::from(format!(
-        "{}.{}.{}.tmp",
-        path.display(),
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode_0600()
-            .open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        rustix::fs::chmod(&tmp, rustix::fs::Mode::from_raw_mode(0o600))?;
-        std::fs::rename(&tmp, path)
-    })();
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e.into());
-    }
+    crate::atomic_file::write_synced(path, bytes, Some(0o600))?;
     Ok(())
 }
 
@@ -345,7 +324,7 @@ pub fn configured_backup_target(env: &Env) -> Result<Option<String>, Error> {
 /// `backup.workspace`: the workspace that holds the hourly `backup` cron row; none when unset. A file-only setting: no
 /// environment variable stands for it.
 pub fn backup_workspace(env: &Env) -> Result<Option<String>, Error> {
-    daemon_setting(env, "backup.workspace")
+    daemon_setting(env, BACKUP_WORKSPACE)
 }
 
 /// [`configured_backup_target`], refused when unset: a backup has nowhere to go.
@@ -420,7 +399,7 @@ fn text_mono() -> Control {
 /// Every host-wide row, by id, in `config get`'s order within each slot.
 pub const DAEMON_ROWS: &[DaemonRow] = &[
     DaemonRow {
-        id: "capacity.job-consumers",
+        id: JOB_CONSUMERS,
         name: "OVERLORD_JOB_CONSUMERS",
         section: Section::Capacity,
         label: "Background job workers",
@@ -443,7 +422,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         fallback: Some(|| JOB_CONSUMERS_DEFAULT.to_string()),
     },
     DaemonRow {
-        id: "processes.enabled",
+        id: PROCESSES_ENABLED,
         name: "OVERLORD_PROCESSES",
         section: Section::Capacity,
         label: "Processing queue",
@@ -454,7 +433,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         current: |env| {
             Ok(daemon_setting(env, "OVERLORD_PROCESSES")?.unwrap_or_else(|| "off".to_owned()))
         },
-        check: |_, v| switch("processes.enabled", v),
+        check: |_, v| switch(PROCESSES_ENABLED, v),
         warning: None,
         control: || Control::Switch,
         fallback: Some(|| "off".to_owned()),
@@ -837,7 +816,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         fallback: None,
     },
     DaemonRow {
-        id: "backup.target",
+        id: BACKUP_TARGET,
         name: "OVERLORD_BACKUP_TARGET",
         section: Section::Backup,
         label: "Backup target",
@@ -860,8 +839,8 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         fallback: None,
     },
     DaemonRow {
-        id: "backup.workspace",
-        name: "backup.workspace",
+        id: BACKUP_WORKSPACE,
+        name: BACKUP_WORKSPACE,
         section: Section::Backup,
         label: "Backup workspace",
         note: || {
@@ -883,7 +862,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         fallback: None,
     },
     DaemonRow {
-        id: "backup.recipient",
+        id: BACKUP_RECIPIENT,
         name: "OVERLORD_BACKUP_RECIPIENT",
         section: Section::Backup,
         label: "Backup age recipient",
@@ -908,7 +887,7 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         fallback: None,
     },
     DaemonRow {
-        id: "backup.identity",
+        id: BACKUP_IDENTITY,
         name: "SOPS_AGE_KEY_FILE",
         section: Section::Backup,
         label: "Backup age identity file",

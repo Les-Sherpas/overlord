@@ -225,10 +225,7 @@ impl FakeConfirm {
 
     /// Every dialog drawn, in order.
     pub fn shown(&self) -> Vec<Shown> {
-        self.shown
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        crate::locks::lock(&self.shown).clone()
     }
 }
 
@@ -241,13 +238,10 @@ impl LocalConfirm for FakeConfirm {
         timeout: Duration,
     ) -> Pending<'a, Confirmed> {
         Box::pin(async move {
-            self.shown
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(Shown {
-                    title: title.to_owned(),
-                    text: text.to_owned(),
-                });
+            crate::locks::lock(&self.shown).push(Shown {
+                title: title.to_owned(),
+                text: text.to_owned(),
+            });
             if self.delay > timeout {
                 tokio::time::sleep(timeout).await;
                 return Confirmed::TimedOut;

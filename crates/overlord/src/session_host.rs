@@ -34,11 +34,11 @@ pub struct PaneSession {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SessionPane {
     pub pane_id: String,
-    /// `agent` while its child runs; `None` between starts.
+    /// [`PROGRAM`] while its child runs; `None` between starts: read it as "the child runs".
     pub session: Option<String>,
     /// The session file its child runs, or none.
     pub env_session: Option<PaneSession>,
-    /// `working`, `idle` or `blocked` (an unanswered ask); `None` before the child's first state.
+    /// [`PaneStatus::as_str`]: `working`, `idle` or `blocked` (an unanswered ask); `None` before the child's first state.
     pub status: Option<String>,
     pub home_id: Option<String>,
     /// Where its agent runs, as the host last recorded it (its home, or where a `move_session` took it).
@@ -210,16 +210,40 @@ pub trait SessionHost: Send + Sync + std::fmt::Debug {
     }
 }
 
-/// The session's status word: `blocked` while it holds a form, then `idle` or `working` from the agent's own settled
+/// What a session's agent is doing, as its pane reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneStatus {
+    Idle,
+    Working,
+    /// It holds a form nobody answered.
+    Blocked,
+}
+
+impl PaneStatus {
+    /// The word the pane, the wire and the logs carry.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            PaneStatus::Idle => "idle",
+            PaneStatus::Working => "working",
+            PaneStatus::Blocked => "blocked",
+        }
+    }
+}
+
+/// The session's status: `Blocked` while it holds a form, then `Idle` or `Working` from the agent's own settled
 /// state; nothing before its first `get_state` answered.
-pub fn status_word(status: Option<&SessionStatus>) -> Option<&'static str> {
+pub fn status_word(status: Option<&SessionStatus>) -> Option<PaneStatus> {
     let status = status?;
     if status.asking {
-        return Some("blocked");
+        return Some(PaneStatus::Blocked);
     }
-    status
-        .settled
-        .map(|settled| if settled { "idle" } else { "working" })
+    status.settled.map(|settled| {
+        if settled {
+            PaneStatus::Idle
+        } else {
+            PaneStatus::Working
+        }
+    })
 }
 
 /// `SessionHost` over the session host's backend: the session's name is its handle.
@@ -322,7 +346,7 @@ impl SessionHost for RpcHost {
                         kind: Some("path".to_owned()),
                         value: Some(session),
                     }),
-                status: status_word(status).map(str::to_owned),
+                status: status_word(status).map(|word| word.as_str().to_owned()),
                 home_id: Some(pane.to_owned()),
                 cwd: status.and_then(|s| s.cwd.clone()),
                 node: self.backend.node_of(pane),
@@ -440,7 +464,7 @@ pub fn argv_model(argv: &[String]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    //! New tests (the TS module has none of its own): the status word, the pane mapping, `is_main`, `agent_pid` and
+    //! The status word, the pane mapping, `is_main`, `agent_pid` and
     //! `argv_model`, over the fake session host.
     #![allow(
         clippy::unwrap_used,
@@ -452,8 +476,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::{
-        Launch, PaneSession, RpcHost, SessionHost, SessionNode, SessionPane, agent_pid, argv_model,
-        pane_session, session_node, status_word,
+        Launch, PaneSession, PaneStatus, RpcHost, SessionHost, SessionNode, SessionPane, agent_pid,
+        argv_model, pane_session, session_node, status_word,
     };
     use crate::node::link::LiveNode;
     use crate::node::offline::{OfflineChoice, ParkReason, Parked};
@@ -480,15 +504,10 @@ mod tests {
 
     #[test]
     fn the_status_word_is_blocked_then_idle_or_working_then_nothing() {
-        assert_eq!(
-            status_word(Some(&status(true, Some(true)))),
-            Some("blocked")
-        );
-        assert_eq!(status_word(Some(&status(false, Some(true)))), Some("idle"));
-        assert_eq!(
-            status_word(Some(&status(false, Some(false)))),
-            Some("working")
-        );
+        let word = |s| status_word(Some(&s)).map(PaneStatus::as_str);
+        assert_eq!(word(status(true, Some(true))), Some("blocked"));
+        assert_eq!(word(status(false, Some(true))), Some("idle"));
+        assert_eq!(word(status(false, Some(false))), Some("working"));
         assert_eq!(status_word(Some(&status(false, None))), None);
         assert_eq!(status_word(None), None);
     }

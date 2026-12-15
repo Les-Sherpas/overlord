@@ -3,7 +3,7 @@
 //!
 //! The timer stays the backstop, and it is the invariant that makes this safe: an event can only make a pass run
 //! *sooner*, never postpone one. The boot loop still runs every pass in [`PASS_ORDER`](super::boot::PASS_ORDER) at
-//! [`SNAPSHOT_SECONDS`](super::boot::SNAPSHOT_SECONDS), so a partial round that does nothing costs nothing, and a
+//! [`ROUND_INTERVAL`](super::boot::ROUND_INTERVAL), so a partial round that does nothing costs nothing, and a
 //! pass whose event never fires still runs on the clock.
 //!
 //! Publishing is a typed call: a producer names a [`DaemonEvent`], and the event names the passes it makes due

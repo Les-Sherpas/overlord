@@ -2,6 +2,14 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.22.1](https://github.com/Les-Sherpas/overlord/compare/v10.22.0...v10.22.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **build:** overlord compiles on macOS again ([#190](https://github.com/Les-Sherpas/overlord/issues/190)) ([4556f87](https://github.com/Les-Sherpas/overlord/commit/4556f874503812edd3eab3da87ffd09f70401872))
+* **guard:** a commit or push where no checkout is yet is not refused ([#188](https://github.com/Les-Sherpas/overlord/issues/188)) ([c4e1417](https://github.com/Les-Sherpas/overlord/commit/c4e14171a265a438247b547155a01ef905322c7a))
+
 ## [10.22.0](https://github.com/Les-Sherpas/overlord/compare/v10.21.0...v10.22.0) (2026-12-15)
 
 

@@ -17,6 +17,7 @@ pub mod ids;
 pub mod jobs;
 pub mod json;
 pub mod levels;
+pub mod log_sink;
 pub mod main_only;
 pub mod physical_path;
 pub mod placement;
@@ -27,6 +28,7 @@ pub mod redact;
 pub mod state;
 pub mod template;
 pub mod ticket_history;
+pub mod time;
 pub mod version;
 
 #[cfg(any(test, feature = "fakes"))]

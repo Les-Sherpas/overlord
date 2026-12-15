@@ -29,3 +29,13 @@ pub use pass::{McpLoginsPass, expired_title, keep_login_pins, reload_limit, relo
 pub use probe::{
     Answer, FRESH_FOR, LoginState, McpProbes, PROBE_BOUND, ServerState, Standing, probe,
 };
+
+/// `clock`'s wall time in Unix milliseconds: the stamp logins and answers carry.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::as_conversions,
+    reason = "Unix milliseconds fit an i64 for any wall time the clock returns"
+)]
+fn now_ms(clock: &dyn overlord_core::clock::Clock) -> i64 {
+    (clock.now() * 1000.0) as i64
+}

@@ -12,11 +12,11 @@ use serde::Deserialize;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::auth::audit::{AuditEntry, audit};
 use crate::api::extract::{Json, Path};
 use crate::api::gate::{BodyCap, audited, read};
 use crate::api::http::{ApiError, Call, Reply, Shared, Target, ok};
 use crate::api::schema;
+use crate::audit::{AuditEntry, audit};
 use crate::node::registry::{self, NodeState};
 use crate::vault::scan::scan;
 

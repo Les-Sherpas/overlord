@@ -742,7 +742,7 @@ async fn the_system_prompt_labels_the_session_s_prompt_file_and_mcp_instructions
     );
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "<rule id=\"a\">Do it.</rule>\n").unwrap();
-    let instructions = crate::cli::tools::Role::Builder.instructions();
+    let instructions = crate::profile::Role::Builder.instructions();
     let block = format!(
         "ctx\n### overlord\n{instructions}\n\n## User Instructions\n\n<rule id=\"a\">Do it.</rule>"
     );

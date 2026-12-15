@@ -4,7 +4,9 @@
 //! lease of that node is refused with `stale_epoch`, whatever the op.
 //!
 //! The rules ([`granted`], [`released`], [`admits`]) are pure: they take the replica's current lease and say what
-//! follows. [`acquire`], [`release`] and [`check`] apply them to the row in one transaction. A replica with no row is
+//! follows. [`acquire`] and [`release`] apply them to the row in one transaction. Every op the central sends today
+//! is an approved `run` at [`NO_LEASE`], so no op is checked against the row yet: `check` and `check_op`, which would
+//! do it, are compiled for their tests only. A replica with no row is
 //! the central's and was never leased; a row whose holder is NULL is the central's again, its epoch kept so an epoch
 //! of an earlier holder never turns current again. On the node, [`EpochFloor`] refuses an op older than one it ran.
 
@@ -47,7 +49,8 @@ pub struct Lease {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeaseRefusal {
     /// The replica is leased to a node: it is released before another acquire, the same node's included. Taking back
-    /// the lease of a node that went offline or was revoked is the offline flow's (plan T10), not this module's.
+    /// the lease of a node that went offline or was revoked is the offline flow's ([`super::offline`]), not this
+    /// module's.
     Held {
         replica: String,
         holder: NodeId,
@@ -66,6 +69,7 @@ pub enum LeaseRefusal {
 
 impl LeaseRefusal {
     /// The `overlord-node/1` code a node is answered with, for a refusal that has one.
+    #[cfg(test)]
     pub fn code(&self) -> Option<ErrorCode> {
         match self {
             LeaseRefusal::StaleEpoch { .. } => Some(ErrorCode::StaleEpoch),
@@ -130,6 +134,7 @@ pub enum LeaseError {
 
 impl LeaseError {
     /// The refusal, as the `error` frame answering `of`, when it has a wire code.
+    #[cfg(test)]
     pub fn to_refusal(&self, of: Option<FrameId>) -> Option<Refusal> {
         match self {
             LeaseError::Refused(refusal) => refusal.code().map(|code| Refusal {
@@ -307,6 +312,7 @@ pub fn release(
 
 /// Whether `node`, live, at `epoch` holds `replica`'s current lease: [`LeaseRefusal::NotLive`] for a revoked node
 /// still named as its holder, [`LeaseRefusal::StaleEpoch`] otherwise.
+#[cfg(test)]
 pub fn check(db: &Db, replica: &str, node: &NodeId, epoch: Epoch) -> Result<(), LeaseError> {
     let conn = db.conn();
     if !registry::is_live_in(conn, node)? {
@@ -316,13 +322,15 @@ pub fn check(db: &Db, replica: &str, node: &NodeId, epoch: Epoch) -> Result<(), 
 }
 
 /// [`check`] for an `op` to or from `node`: every op, whatever it does, carries its replica and epoch.
+#[cfg(test)]
 pub fn check_op(db: &Db, node: &NodeId, op: &OpBody) -> Result<(), LeaseError> {
     check(db, &op.replica, node, Epoch(op.epoch))
 }
 
 /// The node's side: the highest epoch of each replica it took an op at, in this process, by the replica as the op
-/// names it. A second line of defence only: the central's [`check_op`] is the authority, and sends an op at the
-/// current epoch alone, so one below the highest was sent before the lease moved, and the node refuses it.
+/// names it. The central sends an op at the current epoch alone, so one below the highest was sent before the lease
+/// moved, and the node refuses it. The central checks no op against its lease row yet: every op it sends is an
+/// approved `run` at [`NO_LEASE`], which this floor lets through.
 #[derive(Debug, Default)]
 pub struct EpochFloor {
     highest: BTreeMap<String, Epoch>,

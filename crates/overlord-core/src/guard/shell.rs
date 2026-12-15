@@ -333,11 +333,20 @@ fn parse_nested(text: &str) -> Result<Script, ParseError> {
     read(text)
 }
 
+/// What a read outside a parse meets: no budget is installed on this thread, so no step is allowed. Only [`parse`]
+/// installs one; a reader called any other way is refused rather than left unbounded.
+fn unbudgeted() -> ParseLimit {
+    ParseLimit {
+        limit: LimitKind::Steps,
+        bound: 0,
+    }
+}
+
 /// One step, counted against the running parse's budget.
 fn tick() -> Result<(), ParseLimit> {
     BUDGET.with_borrow_mut(|budget| {
         let Some(budget) = budget else {
-            return Ok(());
+            return Err(unbudgeted());
         };
         budget.steps += 1;
         if budget.steps > budget.steps_bound {
@@ -365,19 +374,20 @@ fn clock_of(budget: &Budget) -> Result<(), ParseLimit> {
 
 /// The running parse's clock, read once a call into brush-parser returns.
 fn clock() -> Result<(), ParseLimit> {
-    BUDGET.with_borrow(|budget| budget.as_ref().map_or(Ok(()), clock_of))
+    BUDGET.with_borrow(|budget| budget.as_ref().map_or(Err(unbudgeted()), clock_of))
 }
 
 /// One level deeper, given back when the returned guard drops.
 fn deeper() -> Result<Nested, ParseLimit> {
     let over = BUDGET.with_borrow_mut(|budget| {
-        budget.as_mut().and_then(|budget| {
-            budget.depth += 1;
-            (budget.depth > budget.depth_bound).then_some(budget.depth_bound)
-        })
+        let Some(budget) = budget else {
+            return Err(unbudgeted());
+        };
+        budget.depth += 1;
+        Ok((budget.depth > budget.depth_bound).then_some(budget.depth_bound))
     });
     let nested = Nested;
-    match over {
+    match over? {
         Some(bound) => Err(ParseLimit {
             limit: LimitKind::Depth,
             bound,
@@ -396,13 +406,14 @@ fn room(levels: u64) -> Result<(), ParseLimit> {
         });
     }
     BUDGET.with_borrow(|budget| match budget {
+        None => Err(unbudgeted()),
         Some(budget) if budget.depth.saturating_add(levels) > budget.depth_bound => {
             Err(ParseLimit {
                 limit: LimitKind::Depth,
                 bound: budget.depth_bound,
             })
         }
-        _ => Ok(()),
+        Some(_) => Ok(()),
     })
 }
 
@@ -497,40 +508,11 @@ fn nesting(tokens: &[Token]) -> Result<u64, ParseLimit> {
             }
             Token::Word(w, _) => {
                 let w = w.as_str();
-                match w {
-                    "if" => open.push(Opener::If),
-                    "while" | "until" | "for" | "select" => open.push(Opener::Loop),
-                    "case" => open.push(Opener::Case),
-                    "{" => open.push(Opener::Brace),
-                    "[[" => open.push(Opener::Test),
-                    "coproc" => open.push(Opener::Coproc),
-                    "!" if open.contains(&Opener::Test) => open.push(Opener::Not),
-                    _ => {}
+                if let Some(opener) = word_opens(w, open.contains(&Opener::Test)) {
+                    open.push(opener);
                 }
-                let closes = match w {
-                    "fi" if head => Some(Opener::If),
-                    "done" if head => Some(Opener::Loop),
-                    "esac" if head => Some(Opener::Case),
-                    "}" if head => Some(Opener::Brace),
-                    "]]" => Some(Opener::Test),
-                    _ => None,
-                };
-                head = matches!(
-                    w,
-                    "if" | "then"
-                        | "else"
-                        | "elif"
-                        | "do"
-                        | "while"
-                        | "until"
-                        | "{"
-                        | "}"
-                        | "!"
-                        | "time"
-                        | "fi"
-                        | "done"
-                        | "esac"
-                );
+                let closes = word_closes(w, head);
+                head = word_starts_command(w);
                 closes
             }
         };
@@ -556,6 +538,52 @@ fn nesting(tokens: &[Token]) -> Result<u64, ParseLimit> {
         }
     }
     Ok(u64::try_from(deepest).unwrap_or(u64::MAX))
+}
+
+/// What the word `w` opens, if anything: `!` opens only inside `[[ … ]]` (`in_test`).
+fn word_opens(w: &str, in_test: bool) -> Option<Opener> {
+    match w {
+        "if" => Some(Opener::If),
+        "while" | "until" | "for" | "select" => Some(Opener::Loop),
+        "case" => Some(Opener::Case),
+        "{" => Some(Opener::Brace),
+        "[[" => Some(Opener::Test),
+        "coproc" => Some(Opener::Coproc),
+        "!" if in_test => Some(Opener::Not),
+        _ => None,
+    }
+}
+
+/// What the word `w` closes, if anything: a keyword closer only at a command's head (`head`), `]]` anywhere.
+fn word_closes(w: &str, head: bool) -> Option<Opener> {
+    match w {
+        "fi" if head => Some(Opener::If),
+        "done" if head => Some(Opener::Loop),
+        "esac" if head => Some(Opener::Case),
+        "}" if head => Some(Opener::Brace),
+        "]]" => Some(Opener::Test),
+        _ => None,
+    }
+}
+
+/// Whether the word after `w` is at a command's head: `w` is a keyword a command follows.
+fn word_starts_command(w: &str) -> bool {
+    matches!(
+        w,
+        "if" | "then"
+            | "else"
+            | "elif"
+            | "do"
+            | "while"
+            | "until"
+            | "{"
+            | "}"
+            | "!"
+            | "time"
+            | "fi"
+            | "done"
+            | "esac"
+    )
 }
 
 /// The literal text of a word whose segments are all literal, else `None`.
@@ -1183,151 +1211,50 @@ impl Reader<'_> {
     /// A parameter expansion as a segment: the operators the rules evaluate with their word parsed, any other form
     /// `Other` with the parameters and substitutions bash expands in it.
     fn param(&mut self, expr: &ParameterExpr, quoted: bool) -> Result<Segment, ParseError> {
-        let colon = |test: &ParameterTestType, with: ParamOp, without: ParamOp| match test {
-            ParameterTestType::UnsetOrNull => with,
-            ParameterTestType::Unset => without,
-        };
-        let (parameter, indirect, evaluated) = match expr {
-            ParameterExpr::Parameter {
+        match param_form(expr) {
+            ParamForm::Evaluated {
                 parameter,
                 indirect,
-            } => (parameter, *indirect, None),
-            ParameterExpr::UseDefaultValues {
-                parameter,
-                indirect,
-                test_type,
-                default_value: value,
-            } => (
-                parameter,
-                *indirect,
-                Some((colon(test_type, ParamOp::ColonDash, ParamOp::Dash), value)),
-            ),
-            ParameterExpr::AssignDefaultValues {
-                parameter,
-                indirect,
-                test_type,
-                default_value: value,
-            } => (
-                parameter,
-                *indirect,
-                Some((colon(test_type, ParamOp::ColonEq, ParamOp::Eq), value)),
-            ),
-            ParameterExpr::UseAlternativeValue {
-                parameter,
-                indirect,
-                test_type,
-                alternative_value: value,
-            } => (
-                parameter,
-                *indirect,
-                Some((colon(test_type, ParamOp::ColonPlus, ParamOp::Plus), value)),
-            ),
-            ParameterExpr::IndicateErrorIfNullOrUnset {
-                parameter,
-                indirect,
-                test_type,
-                error_message: value,
-            } => (
-                parameter,
-                *indirect,
-                Some((
-                    colon(test_type, ParamOp::ColonQuestion, ParamOp::Question),
-                    value,
-                )),
-            ),
-            ParameterExpr::ParameterLength { parameter, .. } => {
-                return Ok(Segment::Param {
-                    name: name_of(parameter),
-                    quoted,
-                    op: Some(ParamOp::Other),
-                    arg: None,
-                });
-            }
-            ParameterExpr::RemoveSmallestSuffixPattern {
-                parameter, pattern, ..
-            }
-            | ParameterExpr::RemoveLargestSuffixPattern {
-                parameter, pattern, ..
-            }
-            | ParameterExpr::RemoveSmallestPrefixPattern {
-                parameter, pattern, ..
-            }
-            | ParameterExpr::RemoveLargestPrefixPattern {
-                parameter, pattern, ..
-            }
-            | ParameterExpr::UppercaseFirstChar {
-                parameter, pattern, ..
-            }
-            | ParameterExpr::UppercasePattern {
-                parameter, pattern, ..
-            }
-            | ParameterExpr::LowercaseFirstChar {
-                parameter, pattern, ..
-            }
-            | ParameterExpr::LowercasePattern {
-                parameter, pattern, ..
-            } => {
-                let texts: Vec<&str> = pattern.iter().map(String::as_str).collect();
-                return self.other(parameter, &texts, quoted);
-            }
-            ParameterExpr::Substring {
-                parameter,
-                offset,
-                length,
-                ..
-            } => {
-                let texts: Vec<&str> = std::iter::once(offset)
-                    .chain(length)
-                    .map(|expr| expr.value.as_str())
-                    .collect();
-                return self.other(parameter, &texts, quoted);
-            }
-            ParameterExpr::Transform { parameter, .. } => {
-                return self.other(parameter, &[], quoted);
-            }
-            ParameterExpr::ReplaceSubstring {
-                parameter,
-                pattern,
-                replacement,
-                ..
-            } => {
-                let texts: Vec<&str> = std::iter::once(pattern)
-                    .chain(replacement)
-                    .map(String::as_str)
-                    .collect();
-                return self.other(parameter, &texts, quoted);
-            }
-            ParameterExpr::VariableNames { prefix: name, .. }
-            | ParameterExpr::MemberKeys {
-                variable_name: name,
-                ..
-            } => {
-                return Ok(Segment::Param {
-                    name: name.clone(),
-                    quoted,
-                    op: Some(ParamOp::Other),
-                    arg: Some(Box::new(self.embedded(&[], quoted)?)),
-                });
-            }
-        };
+                operator,
+            } => self.evaluated(parameter, indirect, operator, quoted),
+            ParamForm::Other { parameter, texts } => self.other(parameter, &texts, quoted),
+            ParamForm::Length(parameter) => Ok(Segment::Param {
+                name: name_of(parameter),
+                quoted,
+                op: Some(ParamOp::Other),
+                arg: None,
+            }),
+            ParamForm::Names(name) => Ok(Segment::Param {
+                name: name.to_owned(),
+                quoted,
+                op: Some(ParamOp::Other),
+                arg: Some(Box::new(self.embedded(&[], quoted)?)),
+            }),
+        }
+    }
+
+    /// A plain parameter or one with a test operator (`${a:-w}`, `${a=w}`…): its word parsed as the operator's
+    /// argument. Indirect (`${!a}`) and indexed (`${a[i]}`) forms are `Other`, the word kept as text bash expands.
+    fn evaluated(
+        &mut self,
+        parameter: &Parameter,
+        indirect: bool,
+        operator: Option<(ParamOp, Option<&str>)>,
+        quoted: bool,
+    ) -> Result<Segment, ParseError> {
         let indexed = matches!(
             parameter,
             Parameter::NamedWithIndex { .. } | Parameter::NamedWithAllIndices { .. }
         );
         if indirect || indexed {
-            let texts: Vec<&str> = evaluated
-                .and_then(|(_, value)| value.as_deref())
-                .into_iter()
-                .collect();
+            let texts: Vec<&str> = operator.and_then(|(_, value)| value).into_iter().collect();
             return self.other(parameter, &texts, quoted);
         }
-        let (op, arg) = match evaluated {
+        let (op, arg) = match operator {
             None => (None, None),
             Some((op, value)) => (
                 Some(op),
-                Some(Box::new(parse_nested(
-                    value.as_deref().unwrap_or_default(),
-                )?)),
+                Some(Box::new(parse_nested(value.unwrap_or_default())?)),
             ),
         };
         Ok(Segment::Param {
@@ -1394,6 +1321,164 @@ impl Reader<'_> {
             .into_iter()
             .filter(|segment| !matches!(segment, Segment::Lit { .. }))
             .collect())
+    }
+}
+
+/// What a parameter expansion is, as [`Parser::param`] turns it into a segment.
+enum ParamForm<'e> {
+    /// A plain parameter, or one with a test operator and its word (`${a:-w}`, `${a=w}`, `${a+w}`, `${a?w}`).
+    Evaluated {
+        parameter: &'e Parameter,
+        indirect: bool,
+        operator: Option<(ParamOp, Option<&'e str>)>,
+    },
+    /// A form the rules do not evaluate (patterns, substrings, replacements, transforms), with the texts bash
+    /// expands in it.
+    Other {
+        parameter: &'e Parameter,
+        texts: Vec<&'e str>,
+    },
+    /// `${#a}`.
+    Length(&'e Parameter),
+    /// `${!prefix*}` and `${!a[@]}`: a name, no parameter read.
+    Names(&'e str),
+}
+
+/// A parameter with a test operator and its word.
+fn tested<'e>(
+    parameter: &'e Parameter,
+    indirect: bool,
+    op: ParamOp,
+    value: Option<&'e str>,
+) -> ParamForm<'e> {
+    ParamForm::Evaluated {
+        parameter,
+        indirect,
+        operator: Some((op, value)),
+    }
+}
+
+/// `expr`'s form: the operator a test variant names (`:` tests null as well as unset), or the texts of a form the
+/// rules do not evaluate.
+fn param_form(expr: &ParameterExpr) -> ParamForm<'_> {
+    let colon = |test: &ParameterTestType, with: ParamOp, without: ParamOp| match test {
+        ParameterTestType::UnsetOrNull => with,
+        ParameterTestType::Unset => without,
+    };
+    match expr {
+        ParameterExpr::Parameter {
+            parameter,
+            indirect,
+        } => ParamForm::Evaluated {
+            parameter,
+            indirect: *indirect,
+            operator: None,
+        },
+        ParameterExpr::UseDefaultValues {
+            parameter,
+            indirect,
+            test_type,
+            default_value: value,
+        } => tested(
+            parameter,
+            *indirect,
+            colon(test_type, ParamOp::ColonDash, ParamOp::Dash),
+            value.as_deref(),
+        ),
+        ParameterExpr::AssignDefaultValues {
+            parameter,
+            indirect,
+            test_type,
+            default_value: value,
+        } => tested(
+            parameter,
+            *indirect,
+            colon(test_type, ParamOp::ColonEq, ParamOp::Eq),
+            value.as_deref(),
+        ),
+        ParameterExpr::UseAlternativeValue {
+            parameter,
+            indirect,
+            test_type,
+            alternative_value: value,
+        } => tested(
+            parameter,
+            *indirect,
+            colon(test_type, ParamOp::ColonPlus, ParamOp::Plus),
+            value.as_deref(),
+        ),
+        ParameterExpr::IndicateErrorIfNullOrUnset {
+            parameter,
+            indirect,
+            test_type,
+            error_message: value,
+        } => tested(
+            parameter,
+            *indirect,
+            colon(test_type, ParamOp::ColonQuestion, ParamOp::Question),
+            value.as_deref(),
+        ),
+        ParameterExpr::ParameterLength { parameter, .. } => ParamForm::Length(parameter),
+        ParameterExpr::RemoveSmallestSuffixPattern {
+            parameter, pattern, ..
+        }
+        | ParameterExpr::RemoveLargestSuffixPattern {
+            parameter, pattern, ..
+        }
+        | ParameterExpr::RemoveSmallestPrefixPattern {
+            parameter, pattern, ..
+        }
+        | ParameterExpr::RemoveLargestPrefixPattern {
+            parameter, pattern, ..
+        }
+        | ParameterExpr::UppercaseFirstChar {
+            parameter, pattern, ..
+        }
+        | ParameterExpr::UppercasePattern {
+            parameter, pattern, ..
+        }
+        | ParameterExpr::LowercaseFirstChar {
+            parameter, pattern, ..
+        }
+        | ParameterExpr::LowercasePattern {
+            parameter, pattern, ..
+        } => ParamForm::Other {
+            parameter,
+            texts: pattern.iter().map(String::as_str).collect(),
+        },
+        ParameterExpr::Substring {
+            parameter,
+            offset,
+            length,
+            ..
+        } => ParamForm::Other {
+            parameter,
+            texts: std::iter::once(offset)
+                .chain(length)
+                .map(|expr| expr.value.as_str())
+                .collect(),
+        },
+        ParameterExpr::Transform { parameter, .. } => ParamForm::Other {
+            parameter,
+            texts: Vec::new(),
+        },
+        ParameterExpr::ReplaceSubstring {
+            parameter,
+            pattern,
+            replacement,
+            ..
+        } => ParamForm::Other {
+            parameter,
+            texts: std::iter::once(pattern)
+                .chain(replacement)
+                .map(String::as_str)
+                .collect(),
+        },
+        ParameterExpr::VariableNames { prefix: name, .. }
+        | ParameterExpr::MemberKeys {
+            variable_name: name,
+            ..
+        } => ParamForm::Names(name),
     }
 }
 
@@ -1558,9 +1643,34 @@ fn ansi_c(raw: &str) -> String {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 mod tests {
     use super::{
-        BRUSH_DEPTH, LimitKind, OPAQUE, PANICS, ParamOp, ParseError, ParseLimit, ParseLimits,
-        Segment, literal, nesting, options, parse,
+        BRUSH_DEPTH, BUDGET, Budget, Installed, LimitKind, OPAQUE, PANICS, ParamOp, ParseError,
+        ParseLimit, ParseLimits, Segment, literal, nesting, options, parse, unbudgeted,
     };
+
+    /// `f` run on this thread with a budget installed, as [`parse`]'s own thread has one.
+    fn budgeted<T>(f: impl FnOnce() -> T) -> T {
+        BUDGET.with_borrow_mut(|slot| {
+            *slot = Some(Budget {
+                steps_bound: u64::MAX,
+                ms_bound: u64::MAX,
+                depth_bound: u64::MAX,
+                deadline: None,
+                steps: 0,
+                depth: 0,
+            });
+        });
+        let _installed = Installed;
+        f()
+    }
+
+    #[test]
+    fn a_read_outside_a_parse_is_refused_never_unbounded() {
+        let tokens =
+            brush_parser::uncached_tokenize_str("echo a", &options().tokenizer_options()).unwrap();
+        assert_eq!(nesting(&tokens), Err(unbudgeted()));
+        assert_eq!(budgeted(|| nesting(&tokens)), Ok(0));
+        assert_eq!(nesting(&tokens), Err(unbudgeted()), "the budget is removed");
+    }
 
     fn writes(text: &str) -> Vec<Option<String>> {
         parse(text, ParseLimits::default())
@@ -1924,7 +2034,7 @@ mod tests {
                 let tokens =
                     brush_parser::uncached_tokenize_str(text, &options().tokenizer_options())
                         .unwrap();
-                let depth = nesting(&tokens);
+                let depth = budgeted(|| nesting(&tokens));
                 assert!(
                     depth.as_ref().map_or(true, |d| *d > BRUSH_DEPTH),
                     "{depth:?}: {}",

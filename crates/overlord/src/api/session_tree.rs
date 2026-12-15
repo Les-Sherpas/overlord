@@ -28,7 +28,7 @@ const REPLY_CUT: usize = 2000;
 /// UTF-16 units a tool call's string argument keeps: the dialog draws its first line, cut at 200.
 const ARG_CUT: usize = 400;
 
-/// A session file's entry, as far as a tree reads it (TS `zEntry`): the rest is dropped unread.
+/// A session file's entry, as far as a tree reads it: the rest is dropped unread.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionEntry {
     pub id: String,
@@ -358,7 +358,7 @@ fn received(value: Option<&Value>) -> &'static str {
     }
 }
 
-/// `get_entries`'s answer as TS's `zLive` parses it: its entries and its leaf, or the `ZodError`'s words.
+/// `get_entries`'s answer: its entries and its leaf, or why it does not parse.
 fn live_of(live: &Value) -> Result<(&[Value], Option<String>), ApiError> {
     let Some(o) = live.as_object() else {
         return Err(ApiError::Invalid(format!(

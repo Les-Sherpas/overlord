@@ -15,8 +15,8 @@ use overlord_db::Db;
 
 use super::Swarm;
 use crate::daemon::boot::Pass;
+use crate::future::BoxFuture;
 use crate::notice::{Notice, OVERLORD, tell};
-use crate::rpc::backend::BoxFuture;
 
 /// How much of each session file is searched for a changed path: the recent tool calls, not the whole history.
 const SESSION_TAIL_BYTES: u64 = 2 * 1024 * 1024;

@@ -20,9 +20,10 @@ use super::identity::NodeIdentity;
 use super::local_approval::NodeLocal;
 use super::mesh_relay::NodeMeshRelay;
 use super::node_vault::{self, NodeVault, VaultConfig};
-use super::session::NodeSessions;
+use super::session::{NodeSessions, NodeSessionsConfig};
 use super::uplink::Probe as _;
 use super::uplink::{Uplink, UplinkConfig, WsDial};
+use crate::build::RELEASE;
 use crate::mesh_bridge::MeshBridge;
 use crate::mimic::config::{self as mimic_settings, MimicConfig};
 use crate::mimic::sync::{Outcome, SYNC_EVERY, sync_with};
@@ -155,11 +156,10 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     let state = StateDir::resolve(&env)?;
     let marker = state.path().join(follow::MARKER);
     let install = Install::of_running();
-    let started = follow::at_start(&marker, &install, follow::RELEASE, clock.now());
+    let started = follow::at_start(&marker, &install, RELEASE, clock.now());
     if started == Started::RolledBack {
         return Err(Error::refused(format!(
-            "{} stopped before it was ready to serve on its last start: the node goes back to the release it came from",
-            follow::RELEASE
+            "{RELEASE} stopped before it was ready to serve on its last start: the node goes back to the release it came from"
         )));
     }
     let Ready {
@@ -170,13 +170,13 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     } = match ready(&env, central).await {
         Ok(ready) => ready,
         Err(e) => {
-            follow::roll_back(&marker, &install, &started, follow::RELEASE, e.message());
+            follow::roll_back(&marker, &install, &started, RELEASE, e.message());
             return Err(e);
         }
     };
-    follow::settle_start(&marker, &install, follow::RELEASE, &started);
+    follow::settle_start(&marker, &install, RELEASE, &started);
     if let Started::Arrived { from } = &started {
-        tracing::info!("overlordd: node moved from {from} to {}", follow::RELEASE);
+        tracing::info!("overlordd: node moved from {from} to {}", RELEASE);
     }
     let first = sync_with(&env, mimic.clone()).await;
     tracing::info!("overlordd: node models.yml {first}, from {}", mimic.url);
@@ -197,7 +197,7 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         });
         Follow::new(
             FollowConfig {
-                running: follow::RELEASE.to_owned(),
+                running: RELEASE.to_owned(),
                 install,
                 releases: follow::releases_url(),
                 release_key: crate::upgrade::signature::ReleaseKey::pinned(),
@@ -235,7 +235,7 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         home.clone(),
         running,
         vault_facts,
-        follow::RELEASE.to_owned(),
+        RELEASE.to_owned(),
         upgrade_facts,
         mesh_peers,
     ));
@@ -258,19 +258,6 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     follow.set_announce(Arc::clone(&announce));
     let mesh_relay = NodeMeshRelay::install(Arc::new(sender.clone()), &bridge);
     let relaying = tokio::spawn(Arc::clone(&mesh_relay).run(Arc::clone(&clock), announce));
-    let node = NodeSessions::new(
-        Arc::clone(&hosting.rpc),
-        home,
-        &central,
-        Arc::new(sender.clone()),
-        Arc::clone(&clock),
-        Arc::new(RealExec::new(env.clone())),
-        state.node_snapshots_dir(),
-        overlord_core::version::agent_dir(&env).join("sessions"),
-        PasswordPrompt::for_node(&env, state.node_approval_runs_dir()),
-        NodeLocal::for_node(&env, state.path()),
-        &env,
-    );
     let node_vault = NodeVault::new(
         VaultConfig {
             env: env.clone(),
@@ -282,11 +269,26 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         Arc::new(sender.clone()),
         Arc::clone(&clock),
     );
+    let node = NodeSessions::new(
+        NodeSessionsConfig {
+            backend: Arc::clone(&hosting.rpc),
+            home,
+            central,
+            uplink: Arc::new(sender.clone()),
+            clock: Arc::clone(&clock),
+            exec: Arc::new(RealExec::new(env.clone())),
+            snapshots: state.node_snapshots_dir(),
+            sessions_root: overlord_core::version::agent_dir(&env).join("sessions"),
+            prompt: PasswordPrompt::for_node(&env, state.node_approval_runs_dir()),
+            local: NodeLocal::for_node(&env, state.path()),
+            vault: Some(Arc::clone(&node_vault)),
+            follow: Some(Arc::clone(&follow)),
+            mesh_relay: Some(mesh_relay),
+        },
+        &env,
+    );
     let probes = tokio::spawn(Arc::clone(&node_vault).run_probes());
     let _ = vault.set(Arc::clone(&node_vault));
-    node.set_vault(Arc::clone(&node_vault));
-    node.set_follow(Arc::clone(&follow));
-    node.set_mesh_relay(mesh_relay);
     let _ = sessions.set(Arc::clone(&node));
     hosting.resume();
     let signals = crate::daemon::signals()?;

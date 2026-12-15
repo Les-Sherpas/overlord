@@ -7,7 +7,7 @@
 //! Light ticket model: `POST /tickets/{slug}/pause` and `/start` are not ported (a ticket has no state to pause or
 //! start); `deallocate` answers the store's [`Ticket`](crate::store::tickets::Ticket); `investigate` writes its status
 //! line into the new ticket's body (a ticket has no status); `/processes` names a session's head ticket (its oldest
-//! open one) where TS named the first of its held (`assigned|blocked|paused`) tickets.
+//! open one).
 
 mod alerts;
 mod cells;
@@ -36,7 +36,7 @@ use crate::api::schema::{self, Project};
 pub(crate) use pins::pin_set_done;
 pub(crate) use processes::{Processes, processes_view};
 
-/// Whether a footprint analysis of a repository runs now (TS `deps.footprintRunning`).
+/// Whether a footprint analysis of a repository runs now.
 pub type FootprintRunning = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// What this group may be handed instead of its production default.
@@ -54,7 +54,7 @@ impl std::fmt::Debug for PanelSeams {
     }
 }
 
-/// TS turns a store's refusal (an unknown slug or id) into a 404.
+/// A store's refusal (an unknown slug or id) as a 404.
 fn not_found(e: Error) -> Error {
     match e {
         Error::Refused { message, .. } => Error::NotFound(message),

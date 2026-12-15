@@ -37,8 +37,8 @@ use crate::config::stored::{
     WAIT_STALL_SETTING,
 };
 use crate::daemon::boot::Pass;
+use crate::future::BoxFuture;
 use crate::notice::{Notice, OVERLORD, tell, tell_main};
-use crate::rpc::backend::BoxFuture;
 use crate::session_files::entry::{newest_turn, newest_worktree};
 use crate::session_host::{PROGRAM, SessionPane};
 use crate::store::sessions::{record_pane_read, set_last_activity};
@@ -280,6 +280,25 @@ struct Row {
     /// Its merge slot is ready or called: its review, its call and its land are others' work, and a slot that stops
     /// moving is the supervisor's stuck rule's (`supervisor::tickets`), so an idle session here is no stall.
     in_merge: bool,
+}
+
+impl Row {
+    /// The pass claims it: open, given to a session, and either that session's started head ticket or the one its
+    /// turn is on.
+    fn held(&self, turn_here: bool) -> bool {
+        !self.closed && self.session.is_some() && ((self.head && self.started) || turn_here)
+    }
+
+    /// What clears the stall of a ticket the pass does not claim.
+    fn unheld_by(&self) -> &'static str {
+        if self.closed {
+            "closed"
+        } else if self.session.is_none() {
+            "unassigned"
+        } else {
+            "queued"
+        }
+    }
 }
 
 /// The tickets this pass weighs: every open one with a session, and any with an alert still open (to clear it).
@@ -660,43 +679,29 @@ async fn reconcile_ticket(
         .session
         .as_deref()
         .is_some_and(|a| turns.get(a) == Some(&ticket.slug));
-    let held = !ticket.closed
-        && ticket.session.is_some()
-        && ((ticket.head && ticket.started) || turn_here);
-    let mut stall = None;
-    let mut by = if ticket.closed {
-        "closed".to_owned()
-    } else if ticket.session.is_none() {
-        "unassigned".to_owned()
-    } else {
-        "queued".to_owned()
-    };
-    if let (true, Some(session)) = (held, ticket.session.as_deref()) {
-        let commit = commit_ts(c.exec, ticket.worktree.as_deref()).await;
-        // A turn on another of its tickets reads idle here.
-        let seen = view.map(|v| SessionView {
-            live: if v.live == Live::Working && !turn_here {
-                Live::Idle
-            } else {
-                v.live
-            },
-            ..v.clone()
-        });
-        let claimed = claim(c, ticket, session, seen.as_ref(), commit).await?;
-        stall = claimed.stall;
-        by = claimed.by;
-        out.live.push(ticket.slug.clone());
-        if claimed.nudged {
-            out.nudged.push(ticket.slug.clone());
+    let held = ticket.held(turn_here);
+    let claimed = match ticket.session.as_deref().filter(|_| held) {
+        Some(session) => {
+            let claimed = claim_held(c, ticket, session, view, turn_here).await?;
+            out.live.push(ticket.slug.clone());
+            if claimed.nudged {
+                out.nudged.push(ticket.slug.clone());
+            }
+            claimed
         }
-    }
+        None => StallClaim {
+            stall: None,
+            by: ticket.unheld_by().to_owned(),
+            nudged: false,
+        },
+    };
     let silent = no_turn(ticket, view, c.now, c.clocks);
     let facts = [
-        (SubjectAlertKind::Stall, stall, by.as_str()),
+        (SubjectAlertKind::Stall, claimed.stall, claimed.by.as_str()),
         (
             SubjectAlertKind::WaitReleased,
             wait_released(ticket, held, view, c.now, c.clocks),
-            by.as_str(),
+            claimed.by.as_str(),
         ),
         (
             SubjectAlertKind::AssignedNoTurn,
@@ -709,18 +714,50 @@ async fn reconcile_ticket(
             silent.by.as_str(),
         ),
     ];
+    record_alerts(c, &ticket.slug, facts, out)
+}
+
+/// A held ticket's claim: its session's view as this ticket reads it (a turn on another of its tickets reads idle
+/// here) and its worktree's newest commit.
+async fn claim_held(
+    c: &Ctx<'_>,
+    ticket: &Row,
+    session: &str,
+    view: Option<&SessionView>,
+    turn_here: bool,
+) -> Result<StallClaim, Error> {
+    let commit = commit_ts(c.exec, ticket.worktree.as_deref()).await;
+    let seen = view.map(|v| SessionView {
+        live: if v.live == Live::Working && !turn_here {
+            Live::Idle
+        } else {
+            v.live
+        },
+        ..v.clone()
+    });
+    claim(c, ticket, session, seen.as_ref(), commit).await
+}
+
+/// Opens or clears each alert kind of ticket `slug` on its fact (`None` clears it, as `cleared_by` says), and lists
+/// and logs each that moved, in `facts`' order.
+fn record_alerts(
+    c: &Ctx<'_>,
+    slug: &str,
+    facts: [(SubjectAlertKind, Option<Fact>, &str); 4],
+    out: &mut ReconcileOutcome,
+) -> Result<(), Error> {
     for (kind, fact, cleared_by) in facts {
         let moved = record_alert(
             &c.s.db(),
             c.key,
-            &ticket.slug,
+            slug,
             kind,
             fact.as_ref(),
             c.now,
             cleared_by,
         )?;
         if let Some(moved) = moved {
-            let entry = format!("{}:{}", ticket.slug, kind.as_str());
+            let entry = format!("{slug}:{}", kind.as_str());
             match moved {
                 super::alerts::Moved::Opened => out.opened.push(entry),
                 super::alerts::Moved::Cleared => out.cleared.push(entry),
@@ -728,9 +765,8 @@ async fn reconcile_ticket(
             let tail =
                 fact.map_or_else(|| format!(" ({cleared_by})"), |f| format!(": {}", f.detail));
             tracing::info!(
-                "reconcile: {} {}: {} {}{tail}",
+                "reconcile: {} {slug}: {} {}{tail}",
                 c.key,
-                ticket.slug,
                 kind.as_str(),
                 moved.as_str()
             );

@@ -8,8 +8,8 @@ use overlord_core::Error;
 use overlord_core::state::open_lock_file;
 
 use crate::daemon::boot::Pass;
+use crate::future::BoxFuture;
 use crate::notice::{Notice, OVERLORD};
-use crate::rpc::backend::BoxFuture;
 use crate::store::workspaces::workspace_keys;
 use crate::swarm::Swarm;
 use crate::swarm::rebrief::{brief_drift, rebrief_held, rebrief_lock};

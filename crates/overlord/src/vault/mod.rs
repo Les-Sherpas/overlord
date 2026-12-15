@@ -13,7 +13,7 @@ pub mod scan;
 pub mod template;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -87,11 +87,11 @@ impl CentralVault {
     }
 
     fn waiting(&self) -> MutexGuard<'_, Waiting> {
-        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::locks::lock(&self.waiting)
     }
 
     fn grants_held(&self) -> MutexGuard<'_, BTreeMap<String, CentralGrant>> {
-        self.grants.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::locks::lock(&self.grants)
     }
 
     /// Wait for `node`'s answer to `request`: taken before the `vault` leaves, so no answer comes before anyone listens.

@@ -20,14 +20,14 @@ use overlord_core::state::api_port;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::auth::audit::{AuditEntry, audit};
-use crate::api::auth::base64url;
 use crate::api::auth::challenges::{ChallengeKind, consume_challenge, store_challenge};
 use crate::api::auth::google::{Google, Pending, Pkce};
 use crate::api::auth::sessions::{
     SESSION_SECONDS, Session, create_session, csrf_ok, revoke_all, session_count, sweep_sessions,
 };
 use crate::api::extract::{Query, RawBody};
+use crate::audit::{AuditEntry, audit};
+use crate::digest::base64url;
 use crate::api::gate::read;
 use crate::api::http::{ApiError, Call, Reply, Shared};
 use crate::api::schema;

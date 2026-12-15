@@ -30,7 +30,7 @@ use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
 use crate::node::link::Links;
 use crate::node::local_approval::{Confirmed, FakeConfirm, LocalApprover, NodeLocal};
-use crate::node::session::{NodeSessions, Outgoing};
+use crate::node::session::{NodeSessions, NodeSessionsConfig, Outgoing};
 use crate::node::uplink::{Dial, OutboxFull, Probe, Uplink, UplinkConfig};
 use crate::node::wire::Wire;
 use crate::rpc::backend::BoxFuture;
@@ -438,16 +438,21 @@ async fn the_node_takes_approve_deny_and_run_frames_off_its_uplink() {
     let sent = Arc::new(Sent::default());
     let exec = Arc::new(FakeExec::new().otherwise(Ran::ok("")));
     let sessions = NodeSessions::new(
-        Arc::new(FakeHost::of(Arc::clone(&rpc))),
-        std::env::temp_dir(),
-        "https://central.test",
-        Arc::<Sent>::clone(&sent),
-        Arc::new(FakeClock::new(1_000.0)),
-        Arc::<FakeExec>::clone(&exec),
-        std::env::temp_dir().join("snapshots"),
-        std::env::temp_dir().join("sessions"),
-        None,
-        approved_local(),
+        NodeSessionsConfig {
+            backend: Arc::new(FakeHost::of(Arc::clone(&rpc))),
+            home: std::env::temp_dir(),
+            central: "https://central.test".to_owned(),
+            uplink: Arc::<Sent>::clone(&sent),
+            clock: Arc::new(FakeClock::new(1_000.0)),
+            exec: Arc::<FakeExec>::clone(&exec),
+            snapshots: std::env::temp_dir().join("snapshots"),
+            sessions_root: std::env::temp_dir().join("sessions"),
+            prompt: None,
+            local: approved_local(),
+            vault: None,
+            follow: None,
+            mesh_relay: None,
+        },
         &Env::empty(),
     );
     let request = sessions
@@ -984,16 +989,21 @@ async fn approved_runs_denied_never_runs_a_mismatch_is_refused_and_no_frame_carr
     rpc.lock().unwrap().child("S").cwd = Some(CWD.to_owned());
     let exec = Arc::new(FakeExec::new().otherwise(Ran::ok("==> Installation successful!\n")));
     let sessions = NodeSessions::new(
-        Arc::new(FakeHost::of(Arc::clone(&rpc))),
-        std::env::temp_dir(),
-        "https://central.test",
-        Arc::new(uplink.sender()),
-        Arc::new(clock.clone()),
-        Arc::<FakeExec>::clone(&exec),
-        std::env::temp_dir().join("snapshots"),
-        std::env::temp_dir().join("sessions"),
-        None,
-        approved_local(),
+        NodeSessionsConfig {
+            backend: Arc::new(FakeHost::of(Arc::clone(&rpc))),
+            home: std::env::temp_dir(),
+            central: "https://central.test".to_owned(),
+            uplink: Arc::new(uplink.sender()),
+            clock: Arc::new(clock.clone()),
+            exec: Arc::<FakeExec>::clone(&exec),
+            snapshots: std::env::temp_dir().join("snapshots"),
+            sessions_root: std::env::temp_dir().join("sessions"),
+            prompt: None,
+            local: approved_local(),
+            vault: None,
+            follow: None,
+            mesh_relay: None,
+        },
         &Env::empty(),
     );
     let serving = {
@@ -1169,16 +1179,21 @@ async fn a_session_s_ask_reaches_a_card_and_the_user_s_approval_runs_it() {
     rpc.lock().unwrap().child("S").cwd = Some(CWD.to_owned());
     let exec = Arc::new(FakeExec::new().otherwise(Ran::ok("==> Installation successful!\n")));
     let sessions = NodeSessions::new(
-        Arc::new(FakeHost::of(Arc::clone(&rpc))),
-        std::env::temp_dir(),
-        "https://central.test",
-        Arc::new(uplink.sender()),
-        Arc::new(clock.clone()),
-        Arc::<FakeExec>::clone(&exec),
-        std::env::temp_dir().join("snapshots"),
-        std::env::temp_dir().join("sessions"),
-        None,
-        approved_local(),
+        NodeSessionsConfig {
+            backend: Arc::new(FakeHost::of(Arc::clone(&rpc))),
+            home: std::env::temp_dir(),
+            central: "https://central.test".to_owned(),
+            uplink: Arc::new(uplink.sender()),
+            clock: Arc::new(clock.clone()),
+            exec: Arc::<FakeExec>::clone(&exec),
+            snapshots: std::env::temp_dir().join("snapshots"),
+            sessions_root: std::env::temp_dir().join("sessions"),
+            prompt: None,
+            local: approved_local(),
+            vault: None,
+            follow: None,
+            mesh_relay: None,
+        },
         &Env::empty(),
     );
     let serving = {

@@ -13,7 +13,7 @@
 //! omp records as for any message, so a send that reached its receiver counts as delivered there.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use overlord_core::Clock;
@@ -22,15 +22,12 @@ use tokio::sync::oneshot;
 
 use super::link::Links;
 use super::session::Outgoing;
+use crate::locks::lock;
 use crate::mesh_bridge::{CARRY_WITHIN, IrcFuture, IrcRoute, MeshBridge, failed};
 use crate::notice::OVERLORD;
 
 /// How often each host reads its own sessions off its mesh and brings its proxies to the other hosts' sessions.
 pub const RELAY_EVERY: Duration = Duration::from_secs(3);
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// The `irc`s waiting for their `irc_result`, by `request`, with the host each was sent to.
 #[derive(Debug)]
@@ -356,7 +353,7 @@ impl NodeMeshRelay {
 
     /// A frame of the central's for the bridge: `peers`, `irc` or `irc_result`. Never waits: a delivery runs in a
     /// task of its own.
-    pub fn take(self: &Arc<Self>, body: Body) {
+    pub fn deliver(self: &Arc<Self>, body: Body) {
         match body {
             Body::Peers(PeersBody { peers }) => {
                 let bridge = Arc::clone(&self.bridge);

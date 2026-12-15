@@ -28,8 +28,9 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::check::StandingMemo;
-use crate::cli::tools::{Role, tool_for, tool_name};
+use crate::cli::tools::{tool_for, tool_name};
 use crate::profile::Profile;
+use crate::profile::Role;
 
 /// The session's identity: its name, its standing and its workspace key, each as its environment names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +72,7 @@ pub fn role_of(standing: Option<&Standing>) -> Role {
     }))
 }
 
-/// TS `stateDir(env)`: `OVERLORD_STATE_DIR` as set (`??`: an empty value stays), else `~/.local/state/overlord`.
+/// The state dir: `OVERLORD_STATE_DIR` as set (an empty value stays), else `~/.local/state/overlord`.
 pub fn state_dir(env: &Env) -> PathBuf {
     match env.raw("OVERLORD_STATE_DIR") {
         Some(dir) => PathBuf::from(dir),
@@ -194,7 +195,7 @@ impl<'a> Guard<'a> {
         ))
     }
 
-    /// The verdict on one tool call at `cwd`: `None` lets it run (TS `Guard.check`). A probe read that fails is the
+    /// The verdict on one tool call at `cwd`: `None` lets it run. A probe read that fails is the
     /// `Err`, which the caller answers with [`Guard::fallback`].
     pub fn check(&self, tool: &str, input: &Value, cwd: &str) -> Result<Option<Hit>, ProbeError> {
         let resolve = || self.standing();
@@ -265,7 +266,7 @@ impl<'a> Guard<'a> {
 /// Why no session merges a pull request (`gh pr merge`, `--admin` included, and the merge API), for every session.
 pub(crate) const MERGE_TOLD: &str = "No session merges a pull request: overlord lands it. A worker marks its merge slot ready (`merge_update` with `ready: true`) and ends its turn; once the orchestrator calls the slot, overlord lands it itself: it brings it up to date with its base, waits for its checks and merges it through the GitHub API. The orchestrator calls a ready slot with `merge_call` and never merges by hand.";
 
-/// What the session reads in place of the command's output (TS `reason`).
+/// What the session reads in place of the command's output.
 pub fn reason(hit: &Hit, standing: Option<&Standing>) -> String {
     let verb_told = if hit.rule == Rule::OverlordMainVerb {
         main_verb_told(&hit.matched)
@@ -308,26 +309,66 @@ fn rule_guard(rule: Rule, told: bool) -> &'static str {
     }
 }
 
-/// The text of a refusal of `hit`: `told` is a main-only verb's own refusal ([`main_verb_told`]).
-fn rule_text(hit: &Hit, standing: Option<&Standing>, told: Option<&str>) -> String {
-    match hit.rule {
+/// The fixed text a rule shows the session; `None` for a rule whose text is computed or told.
+fn static_text(rule: Rule) -> Option<&'static str> {
+    Some(match rule {
         Rule::SessionHostReach => {
-            "The session host's socket and overlordd's API token are overlordd's and the user's: a session reaches another, the main session included, by message (`write` to its `agent://<pid>`) alone, never by prompting, steering or aborting it.".to_owned()
+            "The session host's socket and overlordd's API token are overlordd's and the user's: a session reaches another, the main session included, by message (`write` to its `agent://<pid>`) alone, never by prompting, steering or aborting it."
         }
         Rule::IdentityForge => {
-            "A command runs under the session's own identity: no identity variable set or stripped for it, and nothing started through launchd, `open`, AppleScript, `at`, cron, a detached `screen` or tmux, which drop it and pass for the user.".to_owned()
+            "A command runs under the session's own identity: no identity variable set or stripped for it, and nothing started through launchd, `open`, AppleScript, `at`, cron, a detached `screen` or tmux, which drop it and pass for the user."
         }
         Rule::KillPattern => {
-            "The host is shared: a kill by name or pattern also stops other sessions' runs, and overlordd's jobs. Stop only what you started, by the PID you recorded (`cmd & pid=$!`, then `kill $pid`, or `%1`); bound a build or a suite with `run_process`'s `timeout_s`.".to_owned()
+            "The host is shared: a kill by name or pattern also stops other sessions' runs, and overlordd's jobs. Stop only what you started, by the PID you recorded (`cmd & pid=$!`, then `kill $pid`, or `%1`); bound a build or a suite with `run_process`'s `timeout_s`."
         }
+        Rule::SecretScan => {
+            "The change holds a value a credential grant handed out, at the lines named above: a secret never goes into a commit or a push. Take it out (the code reads it from its environment, which `with_credentials` fills at run time), stage that, and run the command again."
+        }
+        Rule::DocumentalistDelivery => {
+            "This session is a documentalist: it produces reports, documents and artifacts, and never opens the delivery cycle (no commit, push, pull request, merge slot, review or merge). Publish the output with `overlord lavish <file>`, or put it in a message; for a change to a repository, message the main session (`write` to its `agent://<pid>`, first line `QUESTION:`): it dispatches a worker ticket that follows this one, carrying its summary and files over."
+        }
+        Rule::GitPushProtected => {
+            "A push to main, master or the default branch follows the user's `guard.push` ladder (Settings → Merge): under `on` it is always refused, under an asking level only a plain `git push` after the user's yes to that branch, which the main session gives and you ask for with `merge_push_request` (`repo` owner/name, `branch`). A force push, a branch deletion and a remote that is no github.com repository stay refused; open a pull request instead."
+        }
+        Rule::OrchestratorPush => {
+            "The orchestrator pushes one thing: the renumber overlord's land asked of it, to the head branch of that called slot's pull request, while that renumber is asked, as `git push --force-with-lease=<branch>:<head> origin HEAD:<branch>`. No other branch or repository, no plain `--force`, deletion or prune, no tags (`--tags`, `--follow-tags`, `push.followTags`) or submodules, and nothing a configured `remote.<name>.push`, `push.default` or mirror adds; no `git config` of `remote.*.push`, `push.*` or `branch.*.merge` outside a scratch repository. A push to a scratch repository under $TMPDIR stays allowed."
+        }
+        Rule::GitConfigInjected => {
+            "A push is judged on the repository's config as it is on disk: no push runs with git config handed in on git's command line (`-c`, `--config-env`, `--git-dir`) or through the environment (`GIT_CONFIG_COUNT` and `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`), and no command line sets or exports one of those variables, nor one that moves where git or gh read their config or programs (`HOME`, `XDG_CONFIG_HOME`, `GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_PROXY_COMMAND`, `GIT_ASKPASS`, `GIT_EXTERNAL_DIFF`, `GH_CONFIG_DIR`, `GH_HOST`). Push from the checkout itself with its refspec spelled: `git push origin HEAD:<branch>`."
+        }
+        Rule::McpAction => {
+            "This MCP tool acts outside the session's ticket (it merges, deploys, syncs, executes, sends, publishes or deletes), and only the main session calls one. Ask the main session (`write` to its `agent://<pid>`, first line `QUESTION:`), naming the tool and its input."
+        }
+        Rule::GhAdmin => {
+            "Outside the main session, `gh` reads anything, and writes only what a ticket's work needs: pull requests (create, edit, comment, ready, close), issues, labels, project items, reactions and CI reruns, as subcommands or as the matching API calls. Settings, rulesets, branch protection, environments and deployment approvals, secrets and variables, workflow dispatches, releases, repository changes, `gh auth` changes (`gh auth token` and `gh auth status` stay), `gh config set`, extensions and any other API write are the main session's: ask it (`write` to its `agent://<pid>`, first line `QUESTION:`)."
+        }
+        Rule::GitControlWrite => {
+            "Git hooks and the git, gh and ssh config run commands later, with the session's credentials, where the guard never reads them: outside the main session nothing writes `.git/hooks`, the repository's `core.hooksPath`, `.git/config`, `~/.gitconfig`, `~/.config/git`, `~/.config/gh` or `~/.ssh`, and no `git config` or `git -c` sets a key that names a command (`core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, `core.pager`, `*.editor`, `credential.helper`, `filter.*`, `diff.*`, `alias.*` with `!`, `include.path`…). Run the command itself instead."
+        }
+        Rule::OpaqueScript => {
+            "The guard reads every script before it runs, and could not read this one: a file this same command line writes or downloads, a file not there yet or past 64 KiB, a path it cannot resolve (`$(mktemp)`, a variable a program set), a process substitution of a program's output, or a wrapper it does not know. Write the script with the `write` tool or in one call, then run it by its path in a later call; run a known command directly rather than through an unknown wrapper."
+        }
+        Rule::GuardUnavailable => {
+            "The guard's checker could not answer, and this call names a program it guards (`git`, `gh`, `hub`, `curl`, `wget`, an HTTP client or `overlord`): outside the main session such a call waits for the checker. Retry in a moment; if it keeps failing, tell the main session."
+        }
+        Rule::ParseLimit => {
+            "The guard could not read this command, so it did not run: it does not parse, or passes the parse limit. Fix its syntax, or split it into simpler commands: fewer nested substitutions, a long script in a file."
+        }
+        _ => return None,
+    })
+}
+
+/// The text of a refusal of `hit`: `told` is a main-only verb's own refusal ([`main_verb_told`]).
+fn rule_text(hit: &Hit, standing: Option<&Standing>, told: Option<&str>) -> String {
+    if let Some(text) = static_text(hit.rule) {
+        return text.to_owned();
+    }
+    match hit.rule {
         Rule::VaultHabit => {
             format!(
                 "Credentials come only from credential_grant, search_credential and with_credentials. {} was refused.",
                 redact(&hit.matched)
             )
-        }
-        Rule::SecretScan => {
-            "The change holds a value a credential grant handed out, at the lines named above: a secret never goes into a commit or a push. Take it out (the code reads it from its environment, which `with_credentials` fills at run time), stage that, and run the command again.".to_owned()
         }
         Rule::OverlordTool => {
             let role = role_of(standing);
@@ -342,36 +383,6 @@ fn rule_text(hit: &Hit, standing: Option<&Standing>, told: Option<&str>) -> Stri
                 "`overlord {path}` is your tool `mcp__overlord_{}`: call it instead. In this session your overlord verbs are MCP tools, never shell commands.",
                 tool_name(path)
             )
-        }
-        Rule::DocumentalistDelivery => {
-            "This session is a documentalist: it produces reports, documents and artifacts, and never opens the delivery cycle (no commit, push, pull request, merge slot, review or merge). Publish the output with `overlord lavish <file>`, or put it in a message; for a change to a repository, message the main session (`write` to its `agent://<pid>`, first line `QUESTION:`): it dispatches a worker ticket that follows this one, carrying its summary and files over.".to_owned()
-        }
-        Rule::GitPushProtected => {
-            "A push to main, master or the default branch follows the user's `guard.push` ladder (Settings → Merge): under `on` it is always refused, under an asking level only a plain `git push` after the user's yes to that branch, which the main session gives and you ask for with `merge_push_request` (`repo` owner/name, `branch`). A force push, a branch deletion and a remote that is no github.com repository stay refused; open a pull request instead.".to_owned()
-        }
-        Rule::OrchestratorPush => {
-            "The orchestrator pushes one thing: the renumber overlord's land asked of it, to the head branch of that called slot's pull request, while that renumber is asked, as `git push --force-with-lease=<branch>:<head> origin HEAD:<branch>`. No other branch or repository, no plain `--force`, deletion or prune, no tags (`--tags`, `--follow-tags`, `push.followTags`) or submodules, and nothing a configured `remote.<name>.push`, `push.default` or mirror adds; no `git config` of `remote.*.push`, `push.*` or `branch.*.merge` outside a scratch repository. A push to a scratch repository under $TMPDIR stays allowed.".to_owned()
-        }
-        Rule::GitConfigInjected => {
-            "A push is judged on the repository's config as it is on disk: no push runs with git config handed in on git's command line (`-c`, `--config-env`, `--git-dir`) or through the environment (`GIT_CONFIG_COUNT` and `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`), and no command line sets or exports one of those variables, nor one that moves where git or gh read their config or programs (`HOME`, `XDG_CONFIG_HOME`, `GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_PROXY_COMMAND`, `GIT_ASKPASS`, `GIT_EXTERNAL_DIFF`, `GH_CONFIG_DIR`, `GH_HOST`). Push from the checkout itself with its refspec spelled: `git push origin HEAD:<branch>`.".to_owned()
-        }
-        Rule::McpAction => {
-            "This MCP tool acts outside the session's ticket (it merges, deploys, syncs, executes, sends, publishes or deletes), and only the main session calls one. Ask the main session (`write` to its `agent://<pid>`, first line `QUESTION:`), naming the tool and its input.".to_owned()
-        }
-        Rule::GhAdmin => {
-            "Outside the main session, `gh` reads anything, and writes only what a ticket's work needs: pull requests (create, edit, comment, ready, close), issues, labels, project items, reactions and CI reruns, as subcommands or as the matching API calls. Settings, rulesets, branch protection, environments and deployment approvals, secrets and variables, workflow dispatches, releases, repository changes, `gh auth` changes (`gh auth token` and `gh auth status` stay), `gh config set`, extensions and any other API write are the main session's: ask it (`write` to its `agent://<pid>`, first line `QUESTION:`).".to_owned()
-        }
-        Rule::GitControlWrite => {
-            "Git hooks and the git, gh and ssh config run commands later, with the session's credentials, where the guard never reads them: outside the main session nothing writes `.git/hooks`, the repository's `core.hooksPath`, `.git/config`, `~/.gitconfig`, `~/.config/git`, `~/.config/gh` or `~/.ssh`, and no `git config` or `git -c` sets a key that names a command (`core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, `core.pager`, `*.editor`, `credential.helper`, `filter.*`, `diff.*`, `alias.*` with `!`, `include.path`…). Run the command itself instead.".to_owned()
-        }
-        Rule::OpaqueScript => {
-            "The guard reads every script before it runs, and could not read this one: a file this same command line writes or downloads, a file not there yet or past 64 KiB, a path it cannot resolve (`$(mktemp)`, a variable a program set), a process substitution of a program's output, or a wrapper it does not know. Write the script with the `write` tool or in one call, then run it by its path in a later call; run a known command directly rather than through an unknown wrapper.".to_owned()
-        }
-        Rule::GuardUnavailable => {
-            "The guard's checker could not answer, and this call names a program it guards (`git`, `gh`, `hub`, `curl`, `wget`, an HTTP client or `overlord`): outside the main session such a call waits for the checker. Retry in a moment; if it keeps failing, tell the main session.".to_owned()
-        }
-        Rule::ParseLimit => {
-            "The guard could not read this command, so it did not run: it does not parse, or passes the parse limit. Fix its syntax, or split it into simpler commands: fewer nested substitutions, a long script in a file.".to_owned()
         }
         _ => {
             if let Some(told) = told {

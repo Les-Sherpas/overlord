@@ -3,10 +3,8 @@
 //! overlord upgrades itself, which panel sections show (`panel.section.todos` off pauses every scout), where and to whom backups
 //! and the secrets store are sealed, the reviewer pool, the footprint model, where telemetry goes, and which Mimic every
 //! model call goes to (`mimic.`) and which Vigie holds the to-dos (`vigie.`). The panel writes them in its own process (`direct`): the settings page
-//! is the user's keypress. One list, read by the `config` verbs' gate and by the guard (layer 08), so a write the verb
-//! refuses another session is refused by the guard too.
-//!
-//! The reduced product has no role switches: TS's `roles.` prefix is gone.
+//! is the user's keypress. One list, read by the `config` verbs' gate and by the guard, so a write the verb refuses
+//! another session is refused by the guard too.
 
 /// `(prefix, what a change under it does)`.
 pub const MAIN_ONLY: [(&str, &str); 14] = [

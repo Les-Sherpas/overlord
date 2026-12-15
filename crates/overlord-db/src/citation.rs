@@ -30,7 +30,7 @@ fn sent_ts(channel: &str, id: &str) -> Option<f64> {
             // Whole seconds past 2106 overflow a u32: no time, as the range below would say.
             let secs = u32::try_from(ms / 1000).ok()?;
             let millis = u32::try_from(ms % 1000).ok()?;
-            f64::from(secs) + f64::from(millis) / 1000.0
+            f64::from(secs) + f64::from(millis) / overlord_core::clock::MILLIS_PER_SECOND
         }
         "slack" => id.rsplit(':').next()?.parse::<f64>().ok()?,
         _ => return None,

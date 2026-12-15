@@ -12,7 +12,9 @@ use overlord_core::Clock;
 use overlord_core::clock::FakeClock;
 use serde_json::{Value, json};
 
-use super::{AppKey, GithubAppMinter, GithubHttp, GithubRequest, GithubResponse, Use, split_repo};
+use super::{
+    AppKey, GithubAppMinter, GithubHttp, GithubRequest, GithubResponse, TokenUse, split_repo,
+};
 use crate::rpc::backend::BoxFuture;
 
 const NOW: f64 = 1_800_000_000.0;
@@ -227,7 +229,7 @@ async fn a_token_names_one_repository_and_the_session_permissions_and_is_asked_w
     let rig = rig();
     let token = rig
         .minter
-        .token("Les-Sherpas/overlord", Use::Session)
+        .token("Les-Sherpas/overlord", TokenUse::Session)
         .await
         .unwrap();
     assert_eq!(token.token, "ghs_overlord");
@@ -270,20 +272,22 @@ async fn a_token_names_one_repository_and_the_session_permissions_and_is_asked_w
 
 #[tokio::test]
 async fn no_use_ever_asks_for_administration_and_workflows_is_only_asked_on_demand() {
-    for use_ in [Use::Session, Use::SessionWithWorkflows] {
-        assert!(!use_.permissions().contains_key("administration"));
+    for tier in [TokenUse::Session, TokenUse::SessionWithWorkflows] {
+        assert!(!tier.permissions().contains_key("administration"));
     }
-    assert!(!Use::Session.permissions().contains_key("workflows"));
+    assert!(!TokenUse::Session.permissions().contains_key("workflows"));
     assert_eq!(
-        Use::SessionWithWorkflows.permissions().get("workflows"),
+        TokenUse::SessionWithWorkflows
+            .permissions()
+            .get("workflows"),
         Some(&"write")
     );
 
     let rig = rig();
-    let plain = rig.minter.token("o/r", Use::Session).await.unwrap();
+    let plain = rig.minter.token("o/r", TokenUse::Session).await.unwrap();
     let workflows = rig
         .minter
-        .token("o/r", Use::SessionWithWorkflows)
+        .token("o/r", TokenUse::SessionWithWorkflows)
         .await
         .unwrap();
     assert!(!plain.permissions.contains_key("workflows"));
@@ -297,12 +301,12 @@ async fn no_use_ever_asks_for_administration_and_workflows_is_only_asked_on_dema
 async fn a_token_is_reused_until_ten_minutes_before_it_expires_and_the_installation_is_asked_once()
 {
     let rig = rig();
-    rig.minter.token("o/r", Use::Session).await.unwrap();
+    rig.minter.token("o/r", TokenUse::Session).await.unwrap();
     rig.clock.advance(Duration::from_mins(50));
-    rig.minter.token("O/R", Use::Session).await.unwrap();
+    rig.minter.token("O/R", TokenUse::Session).await.unwrap();
     assert_eq!(rig.github.requests().len(), 2, "still cached: 600 s left");
     rig.clock.advance(Duration::from_secs(10));
-    rig.minter.token("o/r", Use::Session).await.unwrap();
+    rig.minter.token("o/r", TokenUse::Session).await.unwrap();
     let seen = rig.github.requests();
     assert_eq!(seen.len(), 3, "re-minted, the installation id kept");
     assert!(seen[2].post);
@@ -339,8 +343,8 @@ async fn only_the_main_session_gets_a_workflows_token() {
 #[tokio::test]
 async fn each_repository_and_each_use_has_its_own_token() {
     let rig = rig();
-    let a = rig.minter.token("o/a", Use::Session).await.unwrap();
-    let b = rig.minter.token("o/b", Use::Session).await.unwrap();
+    let a = rig.minter.token("o/a", TokenUse::Session).await.unwrap();
+    let b = rig.minter.token("o/b", TokenUse::Session).await.unwrap();
     assert_ne!(a.token, b.token);
     assert_eq!(a.repositories, ["a"]);
     assert_eq!(b.repositories, ["b"]);
@@ -358,13 +362,17 @@ async fn a_token_wider_than_asked_is_refused_and_never_cached() {
             response
         })
     });
-    let error = rig.minter.token("o/r", Use::Session).await.unwrap_err();
+    let error = rig
+        .minter
+        .token("o/r", TokenUse::Session)
+        .await
+        .unwrap_err();
     assert!(
         error.message().contains("administration"),
         "{}",
         error.message()
     );
-    assert!(rig.minter.token("o/r", Use::Session).await.is_err());
+    assert!(rig.minter.token("o/r", TokenUse::Session).await.is_err());
     assert_eq!(
         rig.github.requests().iter().filter(|r| r.post).count(),
         2,
@@ -384,7 +392,11 @@ async fn a_token_for_more_repositories_than_asked_is_refused() {
             response
         })
     });
-    let error = rig.minter.token("o/r", Use::Session).await.unwrap_err();
+    let error = rig
+        .minter
+        .token("o/r", TokenUse::Session)
+        .await
+        .unwrap_err();
     assert!(
         error.message().contains("repositories"),
         "{}",
@@ -400,7 +412,11 @@ async fn a_repository_the_app_is_not_installed_on_says_how_to_install_it() {
             body: json!({"message": "Not Found"}),
         })
     });
-    let error = rig.minter.token("o/r", Use::Session).await.unwrap_err();
+    let error = rig
+        .minter
+        .token("o/r", TokenUse::Session)
+        .await
+        .unwrap_err();
     assert!(
         error.message().contains("not installed on o/r"),
         "{}",
@@ -417,7 +433,11 @@ async fn github_refusing_the_jwt_is_a_refusal_naming_the_status() {
             body: json!({"message": "A JSON web token could not be decoded"}),
         })
     });
-    let error = rig.minter.token("o/r", Use::Session).await.unwrap_err();
+    let error = rig
+        .minter
+        .token("o/r", TokenUse::Session)
+        .await
+        .unwrap_err();
     assert!(error.message().contains("401"), "{}", error.message());
     assert!(error.message().contains("could not be decoded"));
 }
@@ -425,7 +445,7 @@ async fn github_refusing_the_jwt_is_a_refusal_naming_the_status() {
 #[tokio::test]
 async fn debug_output_never_carries_a_token() {
     let rig = rig();
-    let token = rig.minter.token("o/r", Use::Session).await.unwrap();
+    let token = rig.minter.token("o/r", TokenUse::Session).await.unwrap();
     assert!(!format!("{token:?}").contains(&token.token));
     assert!(!format!("{:?}", rig.minter).contains("BEGIN"));
 }
@@ -488,8 +508,8 @@ fn the_manifest_covers_every_session_permission_and_grants_no_administration() {
     ))
     .unwrap();
     let granted = manifest["default_permissions"].as_object().unwrap();
-    for use_ in [Use::Session, Use::SessionWithWorkflows] {
-        for (name, level) in use_.permissions() {
+    for tier in [TokenUse::Session, TokenUse::SessionWithWorkflows] {
+        for (name, level) in tier.permissions() {
             let has = granted.get(name).and_then(Value::as_str);
             assert!(
                 has == Some(level) || (level == "read" && has == Some("write")),
@@ -511,7 +531,7 @@ fn the_manifest_covers_every_session_permission_and_grants_no_administration() {
 }
 
 /// overlordd's App asks for exactly what its own calls need: never an administration write, never a session's
-/// workflows ceiling beyond it, and every permission [`Use::Overlordd`] and [`Use::OverlorddRead`] mint.
+/// workflows ceiling beyond it, and every permission [`TokenUse::Overlordd`] and [`TokenUse::OverlorddRead`] mint.
 #[test]
 fn the_overlord_manifest_covers_overlordds_permissions_and_writes_no_administration() {
     let manifest: Value = serde_json::from_str(include_str!(
@@ -519,8 +539,8 @@ fn the_overlord_manifest_covers_overlordds_permissions_and_writes_no_administrat
     ))
     .unwrap();
     let granted = manifest["default_permissions"].as_object().unwrap();
-    for use_ in [Use::Overlordd, Use::OverlorddRead] {
-        for (name, level) in use_.permissions() {
+    for tier in [TokenUse::Overlordd, TokenUse::OverlorddRead] {
+        for (name, level) in tier.permissions() {
             let has = granted.get(name).and_then(Value::as_str);
             assert!(
                 has == Some(level) || (level == "read" && has == Some("write")),
@@ -544,19 +564,19 @@ fn the_overlord_manifest_covers_overlordds_permissions_and_writes_no_administrat
         "overlordd's App takes no webhook"
     );
     assert!(
-        Use::OverlorddRead
+        TokenUse::OverlorddRead
             .permissions()
             .values()
             .all(|level| *level == "read"),
         "a plugin's read token writes nothing"
     );
-    for use_ in [
-        Use::Session,
-        Use::SessionWithWorkflows,
-        Use::Overlordd,
-        Use::OverlorddRead,
+    for tier in [
+        TokenUse::Session,
+        TokenUse::SessionWithWorkflows,
+        TokenUse::Overlordd,
+        TokenUse::OverlorddRead,
     ] {
-        assert_ne!(use_.permissions().get("administration"), Some(&"write"));
+        assert_ne!(tier.permissions().get("administration"), Some(&"write"));
     }
 }
 
@@ -565,7 +585,7 @@ async fn an_owner_token_names_no_repository_and_is_cached_per_owner() {
     let rig = rig();
     let token = rig
         .minter
-        .owner_token_if_installed("o", Use::OverlorddRead)
+        .owner_token_if_installed("o", TokenUse::OverlorddRead)
         .await
         .unwrap();
     assert!(token.is_some());
@@ -580,7 +600,7 @@ async fn an_owner_token_names_no_repository_and_is_cached_per_owner() {
             .is_none()
     );
     rig.minter
-        .owner_token_if_installed("O", Use::OverlorddRead)
+        .owner_token_if_installed("O", TokenUse::OverlorddRead)
         .await
         .unwrap();
     assert_eq!(
@@ -590,7 +610,7 @@ async fn an_owner_token_names_no_repository_and_is_cached_per_owner() {
     );
     assert!(
         rig.minter
-            .owner_token_if_installed("o/r", Use::OverlorddRead)
+            .owner_token_if_installed("o/r", TokenUse::OverlorddRead)
             .await
             .unwrap_err()
             .is_refusal()
@@ -608,7 +628,7 @@ async fn a_repository_without_the_app_is_none_and_asked_again_only_after_ten_min
     for _ in 0..2 {
         assert!(
             rig.minter
-                .token_if_installed("o/r", Use::Overlordd)
+                .token_if_installed("o/r", TokenUse::Overlordd)
                 .await
                 .unwrap()
                 .is_none()
@@ -617,7 +637,7 @@ async fn a_repository_without_the_app_is_none_and_asked_again_only_after_ten_min
     assert_eq!(rig.github.requests().len(), 1);
     rig.clock.advance(Duration::from_secs(601));
     rig.minter
-        .token_if_installed("o/r", Use::Overlordd)
+        .token_if_installed("o/r", TokenUse::Overlordd)
         .await
         .unwrap();
     assert_eq!(rig.github.requests().len(), 2);
@@ -699,7 +719,7 @@ async fn as_the_brokers_source_the_app_issues_an_expiring_app_token() {
     use crate::github_broker::GithubTokenSource as _;
     let rig = rig();
     let issued = rig.minter.issue(&ask("o/r", false, false)).await.unwrap();
-    assert_eq!(issued.source, "app");
+    assert_eq!(issued.source, crate::github_broker::TokenSourceKind::App);
     assert_eq!(issued.token, "ghs_r");
     assert_eq!(issued.expires_at, Some(iso(NOW + 3600.0)));
     let refused = rig

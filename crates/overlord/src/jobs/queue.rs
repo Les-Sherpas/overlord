@@ -1,6 +1,5 @@
 //! The job queue, a table of the db: [`enqueue`], the consumer's pass ([`work_once`]),
-//! [`stats`], [`dead`] and [`requeue`]. TS's `agentLoop` is the daemon's consumer loop (layer 11
-//! Task 6, `daemon::loops::Consumer`).
+//! [`stats`], [`dead`] and [`requeue`]. The daemon's consumer loop is `daemon::loops::Consumer`.
 //!
 //! A row is queued until a consumer claims it (`claimed_by`, `claimed_ts`, one more `deliveries`), and pending from
 //! then until its handler returns: done deletes it; a failure records its error and leaves it claimed, so another pass
@@ -123,7 +122,7 @@ impl Outcome {
     }
 }
 
-/// The type word a failed job's stored error starts with (plan Decision 2; TS: the thrown class's name).
+/// The type word a failed job's stored error starts with: the error's kind, as the stored rows have always named it.
 fn type_word(e: &Error) -> &'static str {
     match e {
         Error::Refused { .. } | Error::NeedsHuman { .. } => "Refused",

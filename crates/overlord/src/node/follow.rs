@@ -23,7 +23,7 @@
 //! never in a loop.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -37,12 +37,9 @@ use crate::rpc::backend::BoxFuture;
 use crate::upgrade::queue::{APT_DIR, Handoff, HandoffOptions, UpgradeJob, hand_off, last_result};
 use crate::upgrade::release::{SUMS, download_timeout, tarball_name};
 use crate::upgrade::runtime::{
-    TREE_OVERLORD, check_tree, must, step_timeout, swap_link, unpack, verify,
+    TREE_OVERLORD, check_tree, run_step_or_refuse, step_timeout, swap_link, unpack, verify,
 };
 use crate::upgrade::signature::{ReleaseKey, SIGNATURE};
-
-/// The release this binary is.
-pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
 
 /// Where the release tarballs come from: the GitHub Releases the node role downloads them from.
 pub fn releases_url() -> String {
@@ -158,9 +155,7 @@ fn read_marker(file: &Path) -> Option<Marker> {
 
 fn write_marker(file: &Path, marker: &Marker) -> Result<(), Error> {
     let text = serde_json::to_vec(marker).map_err(Error::internal)?;
-    let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(Error::internal)?;
-    std::fs::rename(&tmp, file).map_err(Error::internal)
+    crate::atomic_file::write(file, &text, None).map_err(Error::internal)
 }
 
 /// What the run that starts makes of the marker the last one left.
@@ -378,7 +373,7 @@ impl Follow {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::locks::lock(&self.state)
     }
 
     /// The release this process runs.
@@ -575,7 +570,7 @@ impl Follow {
             tree.to_string_lossy().into_owned(),
             scratch.path().to_string_lossy().into_owned(),
         );
-        must(
+        run_step_or_refuse(
             self.exec.as_ref(),
             "smoke",
             &[&bin, "version", "--no-fetch"],

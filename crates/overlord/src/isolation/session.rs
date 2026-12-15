@@ -18,10 +18,10 @@ use overlord_core::state::StateDir;
 use overlord_core::version::agent_dir;
 use overlord_core::{Env, Error};
 
-use super::IsolationConfig;
 use super::client::{SOCKET_NAME, SpawnerClient};
 use super::spawner::{Allowed, serve};
 use super::users::{UnixUser, UserDb};
+use super::{IsolationConfig, encoded};
 use crate::locks::lock;
 
 /// The spawner overlordd started at its boot: its stdin, held open for overlordd's life, and how its start went.
@@ -121,20 +121,6 @@ fn spawner_ready() -> Result<(), String> {
     }
 }
 
-/// `session` as a directory name: `[A-Za-z0-9_-]` kept, every other byte `%XX`; never `.`-led, never a `/`.
-pub fn encoded(session: &str) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(session.len());
-    for byte in session.bytes() {
-        if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' {
-            out.push(char::from(byte));
-        } else {
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
-}
-
 fn refused(why: impl std::fmt::Display) -> Error {
     Error::refused(format!("session isolation: {why}"))
 }
@@ -146,7 +132,7 @@ fn shared_file(path: &Path, contents: &[u8], gid: u32) -> Result<(), Error> {
 
 /// [`shared_file`] at `mode`.
 fn shared_file_mode(path: &Path, contents: &[u8], gid: u32, mode: u32) -> Result<(), Error> {
-    crate::omp::write_if_changed(path, contents, Some(std::fs::Permissions::from_mode(mode)))?;
+    crate::atomic_file::write_if_changed(path, contents, Some(mode))?;
     rustix::fs::chown(path, None, Some(rustix::fs::Gid::from_raw(gid)))
         .map_err(|e| Error::io(path, &e.into()))
 }
@@ -552,11 +538,7 @@ impl Isolation {
                 self.shared_dir(&dir, gid, 0o2770)?;
             }
             let bytes = std::fs::read(&path).map_err(|e| Error::io(&path, &e))?;
-            crate::omp::write_if_changed(
-                &copy,
-                &bytes,
-                Some(std::fs::Permissions::from_mode(0o660)),
-            )?;
+            crate::atomic_file::write_if_changed(&copy, &bytes, Some(0o660))?;
             rustix::fs::chown(&copy, None, Some(rustix::fs::Gid::from_raw(gid)))
                 .map_err(|e| Error::io(&copy, &e.into()))?;
         }
@@ -846,10 +828,5 @@ mod tests {
         assert_eq!(mode(&omp), 0o2750);
         assert_eq!(mode(&omp.join("extensions/lib")), 0o2750);
         assert_eq!(mode(&omp.join("1/config.yml")), 0o640);
-    }
-
-    #[test]
-    fn a_session_name_never_escapes_the_root() {
-        assert_eq!(encoded("../x/.y"), "%2E%2E%2Fx%2F%2Ey");
     }
 }

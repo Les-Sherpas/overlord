@@ -16,7 +16,15 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::caller::Principal;
-use crate::cli::Inputs;
+
+/// The bytes a call carried besides its words: what an approval binds with them.
+#[derive(Debug, Clone, Copy)]
+pub struct CallBytes<'a> {
+    /// Stdin's bytes, whole; none when the call sent none.
+    pub stdin: Option<&'a [u8]>,
+    /// A file option's contents, by the path as the option gives it.
+    pub files: &'a std::collections::BTreeMap<String, Vec<u8>>,
+}
 
 /// How long an approved call stays runnable once: the session is told at once, and runs it again in its next turn.
 pub const APPROVED_FOR_SECONDS: f64 = 30.0 * 60.0;
@@ -86,7 +94,7 @@ impl Requester {
 
 /// The digest an approval binds: the verb, its words as typed, and the stdin and files the client sent with it. The
 /// same call again matches; any other word, value or input does not.
-pub fn digest(path: &str, typed: &[String], inputs: &Inputs) -> String {
+pub fn digest(path: &str, typed: &[String], inputs: CallBytes<'_>) -> String {
     let hex = |bytes: &[u8]| crate::digest::sha256_hex(bytes);
     let files: Map<String, Value> = inputs
         .files
@@ -96,7 +104,7 @@ pub fn digest(path: &str, typed: &[String], inputs: &Inputs) -> String {
     let bound = json!({
         "verb": path,
         "argv": typed,
-        "stdin": inputs.stdin.as_deref().map(hex),
+        "stdin": inputs.stdin.map(hex),
         "files": files,
     });
     hex(bound.to_string().as_bytes())
@@ -182,7 +190,7 @@ pub struct Call<'a> {
     /// The `--id` of `config set|unset`.
     pub setting: Option<&'a str>,
     pub typed: &'a [String],
-    pub inputs: &'a Inputs,
+    pub inputs: CallBytes<'a>,
     pub principal: &'a Principal,
     pub hand: Hand,
     /// The workspace the verb acts in, when it names one.
@@ -365,7 +373,7 @@ mod tests {
             path: "merge admin ask",
             setting: None,
             typed,
-            inputs,
+            inputs: inputs.bytes(),
             principal,
             hand,
             key: Some("/w"),

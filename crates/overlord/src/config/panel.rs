@@ -1,7 +1,7 @@
 //! The panel's feature flags as overlord reads them (`panel.section.<flag>`, each flag's own default when the
 //! workspace stores none) and the web chat's one setting. Every flag hides what it covers;
-//! TODOS off also pauses the scouts (layer 14 reads [`scouts_paused`]): cron rows and cursors are left as they are,
-//! so turning it back on resumes at the next slot, from where each scout stopped.
+//! TODOS off also pauses the scouts (Vigie's outbox and reconcile read [`scouts_paused`]): cron rows and cursors are
+//! left as they are, so turning it back on resumes at the next slot, from where each scout stopped.
 
 use overlord_core::{Env, Error};
 use overlord_db::Db;

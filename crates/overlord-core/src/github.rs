@@ -63,11 +63,18 @@ pub fn origin_repo_of(exec: &dyn Exec, dir: &Path) -> Option<GithubRepo> {
     repo_of(&origin_url(exec, dir)?)
 }
 
-/// `gh auth token` for one signed-in account; `None` when it is not signed in here.
-pub(crate) fn gh_token(exec: &dyn Exec, account: &str) -> Option<String> {
-    let out = exec.run(&Call::new(["gh", "auth", "token", "-u", account]));
-    let token = js_trim(&out.out);
-    (out.code == 0 && !token.is_empty()).then(|| token.to_owned())
+/// `gh auth token` for one signed-in account. Errors naming the account (and `gh`'s stderr) when it is not signed in
+/// here: the read exits non-zero or prints no token.
+pub fn account_token(exec: &dyn Exec, account: &str) -> Result<String, Error> {
+    let ran = exec.run(&Call::new(["gh", "auth", "token", "-u", account]));
+    let token = js_trim(&ran.out);
+    if ran.code != 0 || token.is_empty() {
+        return Err(Error::internal(format!(
+            "gh auth token -u {account} failed: {}",
+            js_trim(&ran.err)
+        )));
+    }
+    Ok(token.to_owned())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -478,7 +485,7 @@ fn gh_read(exec: &dyn Exec, argv: &[String], what: &str) -> Result<String, Error
             if out.code == 0 {
                 break;
             }
-            if let Some(token) = gh_token(exec, account) {
+            if let Ok(token) = account_token(exec, account) {
                 out = exec.run(&Call::new(argv.iter().cloned()).env_add("GH_TOKEN", token));
             }
         }
@@ -498,7 +505,9 @@ fn malformed(what: &str, e: &serde_json::Error) -> Error {
     Error::internal(format!("{what}: malformed gh reply: {e}"))
 }
 
-/// The newest pull request whose head is `branch`, or `None` when there is none. Errors as `gh_read` does.
+/// The newest pull request whose head is `branch`, or `None` when there is none. Errors as `gh_read` does. Only the
+/// tests read a pull request by branch: they pin the `PR_FIELDS` reply parsing [`url_pr`] shares.
+#[cfg(test)]
 pub fn branch_pr(
     exec: &dyn Exec,
     repo: &GithubRepo,
@@ -528,51 +537,6 @@ pub struct OpenPr {
     pub body: String,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OpenPrJson {
-    number: i64,
-    head_ref_name: String,
-    base_ref_name: String,
-    body: Option<String>,
-}
-
-/// How many open pull requests one read lists: past it the oldest are not seen.
-const OPEN_PR_LIMIT: &str = "300";
-
-/// Every open pull request of `repo`, drafts included (`gh pr list` lists them). Errors as `gh_read` does.
-pub fn open_prs(exec: &dyn Exec, repo: &GithubRepo) -> Result<Vec<OpenPr>, Error> {
-    let name = repo_name(repo);
-    let argv: Vec<String> = [
-        "gh",
-        "pr",
-        "list",
-        "--repo",
-        &name,
-        "--state",
-        "open",
-        "--limit",
-        OPEN_PR_LIMIT,
-        "--json",
-        "number,headRefName,baseRefName,body",
-    ]
-    .iter()
-    .map(|s| (*s).to_owned())
-    .collect();
-    let what = format!("gh pr list {name} --state open");
-    let out = gh_read(exec, &argv, &what)?;
-    let prs: Vec<OpenPrJson> = serde_json::from_str(&out).map_err(|e| malformed(&what, &e))?;
-    Ok(prs
-        .into_iter()
-        .map(|p| OpenPr {
-            number: p.number,
-            head: p.head_ref_name,
-            base: p.base_ref_name,
-            body: p.body.unwrap_or_default(),
-        })
-        .collect())
-}
-
 /// The pull request at `url`, read once with `env` on top of the runner's (a `GH_TOKEN`): no other account is tried.
 pub fn url_pr_with(
     exec: &dyn Exec,
@@ -597,7 +561,8 @@ pub fn url_pr_with(
     Ok(pull_request_of(pr))
 }
 
-/// The pull request at `url`, as [`branch_pr`] reads it. Errors as `gh_read` does.
+/// The pull request at `url` (`gh pr view --json PR_FIELDS`), read as the active account, then each other working
+/// account. Errors as `gh_read` does.
 pub fn url_pr(exec: &dyn Exec, url: &str) -> Result<PullRequest, Error> {
     let argv: Vec<String> = ["gh", "pr", "view", url, "--json", PR_FIELDS]
         .iter()

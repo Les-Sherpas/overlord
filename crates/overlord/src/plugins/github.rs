@@ -12,7 +12,7 @@
 //!   reason [`PluginBridgeErrorReason::MissingScope`], so a screen can show its scope note without reading prose.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -52,7 +52,7 @@ impl GithubReads {
     /// Counts one call of `plugin` at `now`; when the plugin already made [`CALLS_PER_MINUTE`] in the last minute,
     /// counts nothing and gives the seconds until the oldest of them leaves the window.
     pub fn take(&self, plugin: &str, now: f64) -> Result<(), f64> {
-        let mut held = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = crate::locks::lock(&self.calls);
         if !held.contains_key(plugin) {
             held.insert(plugin.to_owned(), VecDeque::new());
         }
@@ -72,7 +72,7 @@ impl GithubReads {
 
     /// The shared client under `env`'s routes (a test's fake GitHub).
     fn client(&self, env: &Env) -> Result<HttpClient, Error> {
-        let mut held = self.client.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = crate::locks::lock(&self.client);
         if let Some(client) = held.as_ref() {
             return Ok(client.routed_by(env));
         }

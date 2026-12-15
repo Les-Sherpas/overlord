@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::process::{Exit, Launch, Spawned};
 use super::{
-    BRIEF_PROMPT_TIMEOUT, COMMAND_TIMEOUT, CUT_TURN_PROMPT, ChildRef, Entry, Mode, Nap,
+    BRIEF_PROMPT_TIMEOUT, COMMAND_TIMEOUT, CUT_TURN_PROMPT, ChildRef, Entry, LogFn, Mode, Nap,
     QUIET_EVENTS, READY_TIMEOUT, State, Supervisor, exited_mid_turn, str_of,
 };
 use crate::daemon::events::DaemonEvent;
@@ -48,7 +48,7 @@ const OVERLORD_EXTENSIONS: [(&str, &str); 6] = [
 ];
 /// The dialogs a tool's UI context may open besides a form: each answered at once with the default it would get.
 const DEFAULTED_DIALOGS: [&str; 5] = ["ask", "confirm", "editor", "input", "select"];
-/// The frame fields TS's schema types as strings: a frame carrying one of another type is relayed untouched.
+/// The frame fields the RPC protocol types as strings: a frame carrying one of another type is relayed untouched.
 const STRING_FIELDS: [&str; 11] = [
     "command",
     "error",
@@ -115,7 +115,7 @@ fn ending(status: &std::io::Result<ExitStatus>) -> (String, bool) {
     }
 }
 
-/// True when the frame's fields have the types TS's schema gives them (`frame.safeParse`); a frame failing it is
+/// True when the frame's fields have the types the RPC protocol gives them; a frame failing it is
 /// only relayed.
 fn typed(frame: &Map<String, Value>) -> bool {
     STRING_FIELDS
@@ -313,7 +313,7 @@ impl Supervisor {
             if let Some(label) = &spec.label {
                 entry.label.clone_from(label);
             }
-            entry.failed = None;
+            entry.gave_up = None;
             entry.attempts = 0;
             self.persist(state);
         }
@@ -377,7 +377,10 @@ impl Supervisor {
     /// a path with no file behind it exits 1 on every restart: a session that never answered starts a fresh session
     /// instead.
     fn resumable(&self, entry: &mut Entry, session: &str) -> Option<String> {
-        let recorded = entry.session.clone().or_else(|| entry.spec.restore.clone());
+        let recorded = entry
+            .session_file
+            .clone()
+            .or_else(|| entry.spec.restore.clone());
         let resume = recorded
             .clone()
             .filter(|r| !r.starts_with('/') || Path::new(r).exists());
@@ -385,7 +388,7 @@ impl Supervisor {
             self.log(&format!(
                 "rpc: {session}: {recorded} was never written; starting a fresh session"
             ));
-            entry.session = None;
+            entry.session_file = None;
         }
         resume
     }
@@ -519,7 +522,7 @@ impl Supervisor {
         entry.pid = Some(pid);
         entry.argv = argv;
         entry.ready = false;
-        entry.failing = None;
+        entry.start_error = None;
         entry.calls.clear();
         entry.offered = None;
         entry.protocol = Protocol::V1;
@@ -541,97 +544,94 @@ impl Supervisor {
 
     /// The child's four tasks: its stdin writer, its stdout frames, its stderr ring, and its exit.
     fn wire(&self, session: &str, ids: ChildIds, io: ChildIo) {
-        let ChildIds {
-            entry_id,
-            child_id,
-            pid,
-        } = ids;
         let ChildIo {
             process,
-            mut stdin,
-            mut queued,
+            stdin,
+            queued,
             stdout,
             stderr,
             stderr_ring,
             exited,
         } = io;
         let log = Arc::clone(&self.0.opts.log);
-        let stderr_log = Arc::clone(&log);
-        let stderr_name = session.to_owned();
-        let name = session.to_owned();
-        tokio::spawn(async move {
-            while let Some(line) = queued.recv().await {
-                let written = async {
-                    stdin.write_all(line.as_bytes()).await?;
-                    stdin.flush().await
-                };
-                if let Err(e) = written.await {
-                    log(&format!("rpc: {name} stdin: {e}"));
+        tokio::spawn(pump_stdin(
+            session.to_owned(),
+            stdin,
+            queued,
+            Arc::clone(&log),
+        ));
+        let reader = tokio::spawn(self.clone().read_frames(session.to_owned(), ids, stdout));
+        tokio::spawn(collect_stderr(session.to_owned(), stderr, stderr_ring, log));
+        tokio::spawn(
+            self.clone()
+                .await_exit(session.to_owned(), ids, process, reader, exited),
+        );
+    }
+
+    /// The child's stdout, line by line, decoded into frames until it ends or breaks the protocol.
+    async fn read_frames(
+        self,
+        name: String,
+        ids: ChildIds,
+        stdout: Box<dyn AsyncRead + Send + Unpin>,
+    ) {
+        let ChildIds {
+            entry_id,
+            child_id,
+            pid,
+        } = ids;
+        let mut lines = LineReader::new(stdout, FRAME_MAX);
+        // One decoder per child: protocol v2's chunked logical frames are reassembled here, and a violation ends
+        // this stream (see [`Supervisor::stop_broken_stream`]).
+        let mut decoder = FrameDecoder::default();
+        loop {
+            match lines.next_line().await {
+                Ok(Some(line)) if line.is_empty() => {}
+                Ok(Some(line)) => {
+                    let protocol = self.protocol_of(&name, entry_id);
+                    match decoder.push(&line, protocol) {
+                        Ok(Some(frame)) => self.on_frame(&name, ids, frame),
+                        Ok(None) => {}
+                        Err(e) => {
+                            self.stop_broken_stream(&name, entry_id, child_id, pid, &e);
+                            break;
+                        }
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    self.log(&format!("rpc: {name} stdout: {e}"));
                     break;
                 }
             }
-        });
-        let sup = self.clone();
-        let name = session.to_owned();
-        let reader = tokio::spawn(async move {
-            let mut lines = LineReader::new(stdout, FRAME_MAX);
-            // One decoder per child: protocol v2's chunked logical frames are reassembled here, and a violation ends
-            // this stream (see [`Supervisor::stop_broken_stream`]).
-            let mut decoder = FrameDecoder::default();
-            loop {
-                match lines.next_line().await {
-                    Ok(Some(line)) if line.is_empty() => {}
-                    Ok(Some(line)) => {
-                        let protocol = sup.protocol_of(&name, entry_id);
-                        match decoder.push(&line, protocol) {
-                            Ok(Some(frame)) => sup.on_frame(&name, ids, frame),
-                            Ok(None) => {}
-                            Err(e) => {
-                                sup.stop_broken_stream(&name, entry_id, child_id, pid, &e);
-                                break;
-                            }
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(e) => {
-                        sup.log(&format!("rpc: {name} stdout: {e}"));
-                        break;
-                    }
-                }
-            }
-        });
-        tokio::spawn(async move {
-            let mut lines = LineReader::new(stderr, FRAME_MAX);
-            while let Ok(Some(line)) = lines.next_line().await {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if trimmed.contains(LOAD_FAILURE) {
-                    stderr_log(&format!("rpc: {stderr_name} {trimmed}"));
-                }
-                let mut ring = lock(&stderr_ring);
-                ring.push_back(line);
-                if ring.len() > STDERR_LINES {
-                    ring.pop_front();
-                }
-            }
-        });
-        let sup = self.clone();
-        let name = session.to_owned();
-        tokio::spawn(async move {
-            let status = process.await;
-            // Its pid is free for another process from now on: never signalled again.
-            sup.reaped(&name, entry_id, child_id);
-            // What the child wrote before it ended (the answer to a request, its last events) is handled first.
-            let _ = tokio::time::timeout(STDOUT_DRAIN, reader).await;
-            sup.exited(&name, entry_id, child_id, pid, &status);
-            // After the state update: `stop()` returning means the entry is gone.
-            let _ = exited.send(true);
-            if let Some(on_exit) = &sup.0.opts.on_exit {
-                on_exit(&name);
-            }
-        });
+        }
+    }
+
+    /// Wait for the child to end, let `reader` drain what it wrote before, then settle the entry.
+    async fn await_exit(
+        self,
+        name: String,
+        ids: ChildIds,
+        process: Exit,
+        reader: tokio::task::JoinHandle<()>,
+        exited: watch::Sender<bool>,
+    ) {
+        let ChildIds {
+            entry_id,
+            child_id,
+            pid,
+        } = ids;
+        let status = process.await;
+        // Its pid is free for another process from now on: never signalled again.
+        self.reaped(&name, entry_id, child_id);
+        // What the child wrote before it ended (the answer to a request, its last events) is handled first.
+        let _ = tokio::time::timeout(STDOUT_DRAIN, reader).await;
+        self.exited(&name, entry_id, child_id, pid, &status);
+        // After the state update: `stop()` returning means the entry is gone.
+        let _ = exited.send(true);
+        if let Some(on_exit) = &self.0.opts.on_exit {
+            on_exit(&name);
+        }
     }
 
     /// The child `child_id` was waited on: its pid may name another process from now on.
@@ -683,7 +683,7 @@ impl Supervisor {
                 && let Some(child) = entry.child.as_ref().filter(|c| c.child_id == child_id)
             {
                 let live = (!child.reaped).then_some(child.pid);
-                entry.failing = Some(why.clone());
+                entry.start_error = Some(why.clone());
                 if let Some(pid) = live {
                     self.0.opts.processes.signal(pid, Signal::TERM);
                 }
@@ -738,7 +738,7 @@ impl Supervisor {
             .get_mut(session)
             .filter(|e| e.id == entry_id)
         {
-            entry.session.clone_from(&session_file);
+            entry.session_file.clone_from(&session_file);
             entry.settled = settled;
         }
         // A resumed session reopens its transcript; the turn it was in does not continue by itself. The agent closes
@@ -1224,13 +1224,13 @@ impl Supervisor {
             entry.next_start_at = f64::INFINITY;
             entry.settled = Some(true);
             None
-        } else if let Some(failing) = entry.failing.clone() {
-            self.fail(entry, session, &format!("start failed: {failing}"));
+        } else if let Some(start_error) = entry.start_error.clone() {
+            self.fail(entry, session, &format!("start failed: {start_error}"));
             None
         } else if sigterm {
             // `set-model` SIGTERMs the pid itself and calls start again: restarting here would race that relaunch.
             Some(format!("rpc: {session} exited on SIGTERM: not restarted"))
-        } else if entry.session.is_none()
+        } else if entry.session_file.is_none()
             && entry.spec.restore.is_none()
             && entry.spec.append_system_prompt.is_empty()
         {
@@ -1248,6 +1248,49 @@ impl Supervisor {
         }
         drop(state);
         self.changed();
+    }
+}
+
+/// Write each queued request line to the child's stdin, in order, until the queue closes or a write fails.
+async fn pump_stdin(
+    name: String,
+    mut stdin: Box<dyn AsyncWrite + Send + Unpin>,
+    mut queued: mpsc::UnboundedReceiver<String>,
+    log: LogFn,
+) {
+    while let Some(line) = queued.recv().await {
+        let written = async {
+            stdin.write_all(line.as_bytes()).await?;
+            stdin.flush().await
+        };
+        if let Err(e) = written.await {
+            log(&format!("rpc: {name} stdin: {e}"));
+            break;
+        }
+    }
+}
+
+/// Keep the child's last [`STDERR_LINES`] stderr lines in `ring`, logging a load failure as it comes.
+async fn collect_stderr(
+    name: String,
+    stderr: Box<dyn AsyncRead + Send + Unpin>,
+    ring: Arc<Mutex<VecDeque<String>>>,
+    log: LogFn,
+) {
+    let mut lines = LineReader::new(stderr, FRAME_MAX);
+    while let Ok(Some(line)) = lines.next_line().await {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.contains(LOAD_FAILURE) {
+            log(&format!("rpc: {name} {trimmed}"));
+        }
+        let mut held = lock(&ring);
+        held.push_back(line);
+        if held.len() > STDERR_LINES {
+            held.pop_front();
+        }
     }
 }
 

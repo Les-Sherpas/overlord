@@ -1,11 +1,11 @@
-//! A task's links (docs/design/2026-12-12-task-prs): every pull request it opened, in any repository, open or not, each
-//! with the merge slot that carries it when one does. They are the only record of a task's pull requests; where one
+//! A ticket's links (docs/design/2026-12-12-task-prs): every pull request it opened, in any repository, open or not, each
+//! with the merge slot that carries it when one does. They are the only record of a ticket's pull requests; where one
 //! pull request is asked for, it is the newest link that names one ([`primary_pr`]).
 //!
-//! A pull request is the task's when (strongest first): a merge slot of the task names it; it was recorded
-//! before; its head is a branch the task's work has been on (its own `feat/<slug>`, or one its worktree checked
-//! out); its body has a `Ticket: <slug>` line; its base is the head of another pull request of the task (a stack).
-//! The first task to claim a pull request keeps it. The `prs` pass reads the set from GitHub and records it
+//! A pull request is the ticket's when (strongest first): a merge slot of the ticket names it; it was recorded
+//! before; its head is a branch the ticket's work has been on (its own `feat/<slug>`, or one its worktree checked
+//! out); its body has a `Ticket: <slug>` line; its base is the head of another pull request of the ticket (a stack).
+//! The first ticket to claim a pull request keeps it. The `prs` pass reads the set from GitHub and records it
 //! ([`crate::swarm::pr_set`]); this module is the rows, the rule that picks the claims, and the SQL its readers share.
 
 use std::collections::HashSet;
@@ -174,7 +174,7 @@ pub fn claims(slug: &str, branches: &[String], held: &[Held], open: &[OpenPr]) -
     }
 }
 
-/// One link of a task, as the `prs` pass or a merge attach writes it.
+/// One link of a ticket, as the `prs` pass or a merge attach writes it.
 #[derive(Debug, Clone, Copy)]
 pub struct Row<'a> {
     pub slug: &'a str,
@@ -274,9 +274,6 @@ pub fn recorded(db: &Db, key: &str, slug: &str) -> Result<Vec<Recorded>, Error> 
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
-
-// `swarm::pr_facts` reads the slots' pull requests under this name.
-pub use crate::merge::slots::prs_of_ticket as merge_slot_prs;
 
 /// The ticket that holds `repo#pr` in its set, if one does.
 pub fn owner(db: &Db, key: &str, repo: &str, pr: i64) -> Result<Option<String>, Error> {
@@ -460,7 +457,7 @@ macro_rules! link_base_sql {
     };
 }
 
-/// The task `s` (a `subjects` row under that alias) holds an open pull request (`open_link_sql!`). A draft is open, and
+/// The ticket `s` (a `subjects` row under that alias) holds an open pull request (`open_link_sql!`). A draft is open, and
 /// so is one with no slot.
 pub const HAS_OPEN_PR_SQL: &str = concat!(
     "EXISTS (SELECT 1 FROM task_links p WHERE p.workspace=s.workspace AND p.slug=s.slug AND ",
@@ -468,7 +465,7 @@ pub const HAS_OPEN_PR_SQL: &str = concat!(
     ")"
 );
 
-/// Task `slug`'s pull request where one is asked for: its newest link that names one, as (`owner/name` lowercased,
+/// Ticket `slug`'s pull request where one is asked for: its newest link that names one, as (`owner/name` lowercased,
 /// number); None while none does.
 pub fn primary_pr(db: &Db, key: &str, slug: &str) -> Result<Option<(String, i64)>, Error> {
     Ok(db
@@ -533,7 +530,7 @@ pub fn link_of_slot(db: &Db, key: &str, slot_no: i64) -> Result<Option<i64>, Err
 }
 
 /// The link of `repo#pr` (GitHub names ignore case) as the repository GitHub gives id `repo_id` (none: whichever bears
-/// the name); `None` when no task holds it, or when the one under the name was recorded for another repository that
+/// the name); `None` when no ticket holds it, or when the one under the name was recorded for another repository that
 /// bore it.
 pub fn link_of_pr(
     db: &Db,
@@ -553,7 +550,7 @@ pub fn link_of_pr(
         .optional()?)
 }
 
-/// The link of task `slug`'s pull request `pr`, in whichever repository; the oldest when several repositories have one.
+/// The link of ticket `slug`'s pull request `pr`, in whichever repository; the oldest when several repositories have one.
 /// Only `swarm::waiting_on`'s tests read a link this way.
 #[cfg(test)]
 pub fn link_of_task_pr(db: &Db, key: &str, slug: &str, pr: i64) -> Result<Option<i64>, Error> {
@@ -567,7 +564,7 @@ pub fn link_of_task_pr(db: &Db, key: &str, slug: &str, pr: i64) -> Result<Option
         .optional()?)
 }
 
-/// A link of a task still to land: a pending one has no pull request yet.
+/// A link of a ticket still to land: a pending one has no pull request yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Left {
     pub repo: String,
@@ -575,7 +572,7 @@ pub struct Left {
     pub pr: Option<i64>,
 }
 
-/// The links of task `slug` still to land: pending, or open (`open_link_sql!`), oldest first.
+/// The links of ticket `slug` still to land: pending, or open (`open_link_sql!`), oldest first.
 pub fn left_links(db: &Db, key: &str, slug: &str) -> Result<Vec<Left>, Error> {
     let mut stmt = db.conn().prepare(concat!(
         "SELECT p.repo, p.branch, p.pr FROM task_links p WHERE p.workspace=?1 AND p.slug=?2 AND (p.state=?3 OR (",
@@ -604,7 +601,7 @@ pub struct MergedLink {
     pub pr: i64,
     pub slot_no: i64,
     pub merge_sha: String,
-    /// Whether its task is still open.
+    /// Whether its ticket is still open.
     pub task_open: bool,
 }
 
@@ -704,7 +701,7 @@ fn link_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<LinkRow> {
     })
 }
 
-/// Every link of task `slug`, oldest first.
+/// Every link of ticket `slug`, oldest first.
 pub fn links_of(db: &Db, key: &str, slug: &str) -> Result<Vec<LinkRow>, Error> {
     let mut stmt = db.conn().prepare(concat!(
         link_row_sql!(),
@@ -716,7 +713,7 @@ pub fn links_of(db: &Db, key: &str, slug: &str) -> Result<Vec<LinkRow>, Error> {
     Ok(rows)
 }
 
-/// Every link of the tasks `slugs` of workspace `key`, oldest first: one read where a surface lists many tasks.
+/// Every link of the tickets `slugs` of workspace `key`, oldest first: one read where a surface lists many tickets.
 pub fn links_of_tasks(db: &Db, key: &str, slugs: &[String]) -> Result<Vec<LinkRow>, Error> {
     let slugs_json = serde_json::to_string(slugs).map_err(Error::internal)?;
     let mut stmt = db.conn().prepare(concat!(
@@ -729,7 +726,7 @@ pub fn links_of_tasks(db: &Db, key: &str, slugs: &[String]) -> Result<Vec<LinkRo
     Ok(rows)
 }
 
-/// The pull requests of task `slug` that merged, as `(repo, pr)`, oldest link first: the link says so, or a merge slot
+/// The pull requests of ticket `slug` that merged, as `(repo, pr)`, oldest link first: the link says so, or a merge slot
 /// settled it as merged.
 pub fn merged_links(db: &Db, key: &str, slug: &str) -> Result<Vec<(String, i64)>, Error> {
     let mut stmt = db.conn().prepare(concat!(

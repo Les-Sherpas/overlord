@@ -25,12 +25,12 @@ use overlord_node_proto::vault::{
 };
 use serde_json::{Value, json};
 
-use super::tools::Role;
 use super::{Ctx, Handler, Keyed, Output, Registry};
-use crate::api::auth::audit::{AuditEntry, audit};
+use crate::audit::{AuditEntry, audit};
 use crate::caller::{Gate, profile_in, require_session};
 use crate::node::link::{Links, LiveNode};
 use crate::node::registry::{self, NodeState};
+use crate::profile::Role;
 use crate::store::stored::stored_text;
 use crate::swarm::panes::session_home;
 use crate::vault::CentralGrant;

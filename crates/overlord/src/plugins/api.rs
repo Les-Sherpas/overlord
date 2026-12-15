@@ -226,10 +226,10 @@ pub async fn authorize(call: &Call, needs: Option<PermissionKind>) -> Result<Cal
         }
     }
     let components = Components::read(&plugin.root);
-    let key = grants::grant_key(&manifest.permissions, &components);
+    let grant_key = grants::grant_key(&manifest.permissions, &components);
     let stored = grants::stored(&call.deps.db(), id)?;
     let nothing = grants::nothing_to_review(&manifest.permissions, &components);
-    if grants::state_of(&key, nothing, stored.as_ref()) != grants::GrantState::Granted {
+    if grants::state_of(&grant_key, nothing, stored.as_ref()) != grants::GrantState::Granted {
         return Err(V1Failure::denied(format!(
             "plugin `{id}` needs the user's review: its permissions or components are not allowed yet"
         )));

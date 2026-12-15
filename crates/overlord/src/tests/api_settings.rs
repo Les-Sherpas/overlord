@@ -15,7 +15,7 @@ use crate::api::setup::CatalogFn;
 use crate::api::{ApiDeps, Verbs};
 use crate::catalog::CatalogEntry;
 use crate::config::row::{VALUE, is_changed, tab_of, visible_rows};
-use crate::config::{Slot, register_slot, settings};
+use crate::config::settings;
 use crate::model::thinking::ThinkingLevel;
 use crate::secrets::age::tests::throwaway_recipient;
 use api_support::{As, Fixture, KEY, Session, T0, TOKEN, app, audit_rows, send, sign_in};
@@ -105,11 +105,6 @@ fn launchd_panel(env: &Env) -> crate::upgrade::panel::PanelDeps {
 }
 
 fn api(setup: Setup) -> Api {
-    // overlordd registers the settings slots where it starts (`cli::registry`).
-    register_slot(
-        Slot::Schedules,
-        Arc::new(crate::cron::settings::CronSettings),
-    );
     let f = Fixture::new();
     let clock = FakeClock::new(T0);
     let swarm = f.swarm(T0);

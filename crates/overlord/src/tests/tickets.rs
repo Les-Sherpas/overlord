@@ -9,6 +9,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::future::BoxFuture;
 use crate::rpc::fake::FakeHost;
 use crate::store::asks::{
     Ask, AskState, add_ask, ask_of, gone_asks, keep_ask, pending_asks, settle_ask, withdraw_ask,
@@ -19,7 +20,7 @@ use crate::store::tickets::{self, Closed, NewTicket, close, is_head, open_of_ses
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::swarm::Swarm;
 use crate::swarm::table::render_table;
-use crate::swarm::tickets::{CloseHook, HookFuture, TicketHooks};
+use crate::swarm::tickets::{CloseHook, TicketHooks};
 use crate::swarm::waits::waits_of;
 use overlord_core::levels::Level;
 use overlord_core::{Env, Error, FixedClock};
@@ -573,7 +574,12 @@ impl CloseHook for Probe {
         "probe"
     }
 
-    fn run<'a>(&'a self, _swarm: &'a Swarm, _key: &'a str, closed: &'a Closed) -> HookFuture<'a> {
+    fn run<'a>(
+        &'a self,
+        _swarm: &'a Swarm,
+        _key: &'a str,
+        closed: &'a Closed,
+    ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             self.ran.lock().unwrap().push(closed.ticket.slug.clone());
             if self.fail {

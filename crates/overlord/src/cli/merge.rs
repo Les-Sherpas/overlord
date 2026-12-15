@@ -7,7 +7,7 @@
 //! (`merge::mass_deletion`) unless the main session, on the user's word, or the user allowed its slot.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use overlord_core::Error;
 use overlord_core::conventional::{MergedPr, squash_message};
@@ -21,6 +21,7 @@ use super::{Ctx, Handler, Keyed, Output, Registry};
 use crate::caller::{Caller, Gate, require_main_or_user, require_session};
 use crate::config::stored::{TICKET_TTL_MAX, TICKET_TTL_MIN};
 use crate::github_app::daemon::DaemonGithub;
+use crate::locks::lock;
 use crate::merge::attach::{
     AttachCtx, attach_pr, merge_auth, not_conventional, queue_lines, read_now, read_repo_now,
     squash_subject_required,
@@ -31,9 +32,9 @@ use crate::merge::mass_deletion;
 use crate::merge::slots::{
     Call, NewOrder, Place, Size, Slot, SlotState, Update, approve as approve_slot, ask_review,
     call as call_slot, cancel as cancel_slot, extend as extend_slot, live_slots,
-    message_orchestrator, minutes, orchestrator_name, plan, require_orchestrator,
-    revoke as revoke_slot, slot_json, slot_line, slot_of_no, slot_of_pr, tell_orchestrator,
-    tell_worker, ticket_id_of, ticket_session_of, ttl_minutes, waive as waive_dependency,
+    message_orchestrator, minutes, plan, require_orchestrator, revoke as revoke_slot, slot_json,
+    slot_line, slot_of_no, slot_of_pr, tell_orchestrator, tell_worker, ttl_minutes,
+    waive as waive_dependency,
 };
 use crate::merge::train::{
     NewTrain, Train, carried_prs, declare_train, drop_carried, end_train, register_carried,
@@ -43,16 +44,20 @@ use crate::merge::{admin_grants, push_grants};
 use crate::notice::{Notice, RpcNotify, tell_main};
 use crate::reviewer::requests::is_pool_reviewer;
 use crate::sha::short;
-use crate::store::sessions::main_name;
+use crate::store::sessions::{main_name, orchestrator_name};
+use crate::store::tickets::{ticket_id_of, ticket_session_of};
 use crate::store::workspaces::assert_workspace;
 use crate::vocab::{Say, TermId, vocabulary, word};
 
-fn ticket_word(db: &Db, key: &str) -> Result<String, Error> {
-    Ok(word(&vocabulary(db, key)?, TermId::Ticket, Say::ONE))
+/// A notice or follow-up the verb does not wait on: its failure is logged under `what`, never the verb's answer.
+fn best_effort<T>(what: &str, result: Result<T, Error>) {
+    if let Err(e) = result {
+        tracing::info!("{what}: {}", e.message());
+    }
 }
 
-fn lock(db: &Mutex<Db>) -> std::sync::MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
+fn ticket_word(db: &Db, key: &str) -> Result<String, Error> {
+    Ok(word(&vocabulary(db, key)?, TermId::Ticket, Say::ONE))
 }
 
 /// Refused unless `caller` is the work ticket's own session or the main session.
@@ -75,7 +80,7 @@ fn own_ticket(db: &Db, key: &str, caller: &str, slug: &str) -> Result<(), Error>
 
 fn ticket_slug(db: &Db, key: &str, id: Option<&str>, slug: Option<&str>) -> Result<String, Error> {
     if let Some(id) = id {
-        return crate::merge::slots::slug_of_ticket(db, key, id);
+        return crate::store::tickets::ticket_slug_of(db, key, id);
     }
     if let Some(slug) = slug {
         return Ok(slug.to_owned());
@@ -326,9 +331,10 @@ async fn order(mut ctx: Ctx) -> Result<Output, Error> {
             }
         )
     };
-    if let Err(e) = tell_orchestrator(&k.db, &notify, &slot, Some(&session), &body).await {
-        tracing::info!("merge order: orchestrator: {}", e.message());
-    }
+    best_effort(
+        "merge order: orchestrator",
+        tell_orchestrator(&k.db, &notify, &slot, Some(&session), &body).await,
+    );
     let out = slot_json(&k.db(), &slot, ctx.now)?;
     Ok(Output::Json(out))
 }
@@ -553,9 +559,10 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
             "{caller} marked slot {} ready over its CI, reason: {reason}. The gate would have refused: {refusal}",
             slot.label()
         );
-        if let Err(e) = tell_orchestrator(&k.db, &notify, &slot, Some(&caller), &body).await {
-            tracing::info!("merge update: ci override: orchestrator: {}", e.message());
-        }
+        best_effort(
+            "merge update: ci override: orchestrator",
+            tell_orchestrator(&k.db, &notify, &slot, Some(&caller), &body).await,
+        );
         let is_main = main_name(&k.db(), &k.key).is_ok_and(|main| main == caller);
         if !is_main {
             let subject = format!("ci override: {}", slot.subject());
@@ -565,9 +572,10 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
                 from: &caller,
                 body: &body,
             };
-            if let Err(e) = tell_main(&notify, &k.db, &k.key, &notice).await {
-                tracing::info!("merge update: ci override: main session: {}", e.message());
-            }
+            best_effort(
+                "merge update: ci override: main session",
+                tell_main(&notify, &k.db, &k.key, &notice).await,
+            );
         }
     }
     // A new head is asked for its review as it is recorded, and handed to an idle reviewer at once, as an attach does:
@@ -600,12 +608,11 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
         };
         match asked {
             Ok(true) => {
-                if let Err(e) =
+                best_effort(
+                    "merge update: dispatch",
                     crate::reviewer::dispatch::dispatch_reviews(&k.db, &k.key, &notify, ctx.now)
-                        .await
-                {
-                    tracing::info!("merge update: dispatch: {}", e.message());
-                }
+                        .await,
+                );
             }
             Ok(false) => {}
             Err(e) => tracing::info!("merge update: review ask: {}", e.message()),
@@ -676,9 +683,10 @@ async fn cancel(mut ctx: Ctx) -> Result<Output, Error> {
         cancel_slot(&db, &k.key, slot_no, note.as_deref(), ctx.now)?
     };
     let body = format!("{caller} cancelled slot {}: nothing to call.", slot.label());
-    if let Err(e) = tell_orchestrator(&k.db, &notify, &slot, Some(&caller), &body).await {
-        tracing::info!("merge cancel: orchestrator: {}", e.message());
-    }
+    best_effort(
+        "merge cancel: orchestrator",
+        tell_orchestrator(&k.db, &notify, &slot, Some(&caller), &body).await,
+    );
     let out = slot_json(&k.db(), &slot, ctx.now)?;
     Ok(Output::Json(out))
 }
@@ -703,6 +711,58 @@ fn place_of(p: &Place) -> Value {
     })
 }
 
+/// Whether `repo` passes `merge status --repo`: no filter, or the same name in any case.
+fn matches_repo(filter: Option<&str>, repo: &str) -> bool {
+    filter.is_none_or(|r| repo.eq_ignore_ascii_case(r))
+}
+
+/// A declared train's row under its base: what it carries, its driver, and whether that driver is gone.
+fn declared_train_line(db: &Db, key: &str, t: &Train, now: f64) -> Result<String, Error> {
+    let carries = crate::merge::train::carried_slots_of_train(db, key, t.id)?;
+    let stale = if crate::merge::train::stale(db, key, t, now)? {
+        " · its driver is gone: `merge_train_end` gives what it carries back"
+    } else {
+        ""
+    };
+    let carrying = if carries.is_empty() {
+        "nothing yet".to_owned()
+    } else {
+        carries
+            .iter()
+            .map(|n| format!("#{n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Ok(format!(
+        "  train {} assembling (id {}) · carrying {carrying} · driver {} · waits for its pull request{stale}",
+        t.label(),
+        t.id,
+        t.driver
+    ))
+}
+
+/// A plan place's row under its base: its slot's line once it has a pull request, else what it was ordered with.
+fn place_line(db: &Db, key: &str, p: &Place, now: f64) -> Result<String, Error> {
+    let state = if let Some(pr) = p.pr {
+        match slot_of_pr(db, key, &p.repo, pr)? {
+            Some(s) if s.slot_no == p.slot_no => slot_line(db, &s, now)?,
+            _ => format!("{} {} · {}", p.label, p.state, p.waiting),
+        }
+    } else {
+        let areas = if p.areas.is_empty() {
+            String::new()
+        } else {
+            format!("areas {} · ", p.areas.join(", "))
+        };
+        format!(
+            "{} {} (ordered) · {areas}{} · {}",
+            p.label, p.repo, p.session, p.waiting
+        )
+    };
+    let position = p.position.map_or_else(String::new, |n| format!("[{n}] "));
+    Ok(format!("  {position}{state}"))
+}
+
 fn status(ctx: &Ctx) -> Result<Output, Error> {
     let db = ctx.db()?;
     let key = ctx.key()?;
@@ -712,7 +772,7 @@ fn status(ctx: &Ctx) -> Result<Output, Error> {
     let mut places: Vec<&Place> = board
         .places
         .iter()
-        .filter(|p| repo_filter.is_none_or(|r| p.repo.eq_ignore_ascii_case(r)))
+        .filter(|p| matches_repo(repo_filter, &p.repo))
         .collect();
     // The live slots the plan leaves out (auto-merge no, a dependency unmet) are in `places` too: the plan reports them.
     places.sort_by(|a, b| {
@@ -726,7 +786,7 @@ fn status(ctx: &Ctx) -> Result<Output, Error> {
     if ctx.args.flag("json") {
         let all = live_slots(db, key)?
             .iter()
-            .filter(|s| repo_filter.is_none_or(|r| s.repo.eq_ignore_ascii_case(r)))
+            .filter(|s| matches_repo(repo_filter, &s.repo))
             .map(|s| slot_json(db, s, ctx.now))
             .collect::<Result<Vec<_>, _>>()?;
         return Ok(Output::Json(Value::Array(all)));
@@ -735,7 +795,7 @@ fn status(ctx: &Ctx) -> Result<Output, Error> {
     let declared: Vec<Train> = crate::merge::train::open_trains_of(db, key)?
         .into_iter()
         .filter(|t| t.train_pr.is_none())
-        .filter(|t| repo_filter.is_none_or(|r| t.repo.eq_ignore_ascii_case(r)))
+        .filter(|t| matches_repo(repo_filter, &t.repo))
         .collect();
     let live = live_slots(db, key)?;
     if live.is_empty() && declared.is_empty() {
@@ -743,49 +803,16 @@ fn status(ctx: &Ctx) -> Result<Output, Error> {
     }
     let mut queues: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for t in &declared {
-        let carries = crate::merge::train::carried_slots_of_train(db, key, t.id)?;
-        let stale = if crate::merge::train::stale(db, key, t, ctx.now)? {
-            " · its driver is gone: `merge_train_end` gives what it carries back"
-        } else {
-            ""
-        };
-        queues.entry(format!("{}#{}", t.repo, t.base)).or_default().push(format!(
-            "  train {} assembling (id {}) · carrying {} · driver {} · waits for its pull request{stale}",
-            t.label(),
-            t.id,
-            if carries.is_empty() {
-                "nothing yet".to_owned()
-            } else {
-                carries.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ")
-            },
-            t.driver
-        ));
+        queues
+            .entry(format!("{}#{}", t.repo, t.base))
+            .or_default()
+            .push(declared_train_line(db, key, t, ctx.now)?);
     }
     for p in &places {
-        let state = if p.pr.is_some() {
-            match slot_of_pr(db, key, &p.repo, p.pr.unwrap_or(0))? {
-                Some(s) if s.slot_no == p.slot_no => slot_line(db, &s, ctx.now)?,
-                _ => format!("{} {} · {}", p.label, p.state, p.waiting),
-            }
-        } else {
-            format!(
-                "{} {} (ordered) · {}{} · {}",
-                p.label,
-                p.repo,
-                if p.areas.is_empty() {
-                    String::new()
-                } else {
-                    format!("areas {} · ", p.areas.join(", "))
-                },
-                p.session,
-                p.waiting
-            )
-        };
-        let position = p.position.map_or_else(String::new, |n| format!("[{n}] "));
         queues
             .entry(format!("{}#{}", p.repo, p.base))
             .or_default()
-            .push(format!("  {position}{state}"));
+            .push(place_line(db, key, p, ctx.now)?);
     }
     let mut out = Vec::new();
     for (queue, lines) in queues {
@@ -988,9 +1015,10 @@ async fn revoke(mut ctx: Ctx) -> Result<Output, Error> {
         slot.label(),
         message_orchestrator(orchestrator.as_deref())
     );
-    if let Err(e) = tell_worker(&k.db, &notify, &slot, revoker.as_deref(), &body).await {
-        tracing::info!("merge revoke: session: {}", e.message());
-    }
+    best_effort(
+        "merge revoke: session",
+        tell_worker(&k.db, &notify, &slot, revoker.as_deref(), &body).await,
+    );
     if !by_orchestrator
         && let Err(e) = tell_orchestrator(&k.db, &notify, &slot, revoker.as_deref(), &body).await
     {
@@ -1021,9 +1049,10 @@ async fn approve(mut ctx: Ctx) -> Result<Output, Error> {
         short(&slot.head_sha),
         slot.slot_no
     );
-    if let Err(e) = tell_orchestrator(&k.db, &notify, &slot, by.as_deref(), &body).await {
-        tracing::info!("merge approve: orchestrator: {}", e.message());
-    }
+    best_effort(
+        "merge approve: orchestrator",
+        tell_orchestrator(&k.db, &notify, &slot, by.as_deref(), &body).await,
+    );
     let out = slot_json(&k.db(), &slot, ctx.now)?;
     Ok(Output::Json(out))
 }
@@ -1054,12 +1083,14 @@ async fn allow_mass_deletion(mut ctx: Ctx) -> Result<Output, Error> {
         slot.label(),
         slot.name()
     );
-    if let Err(e) = tell_worker(&k.db, &notify, &slot, by.as_deref(), &body).await {
-        tracing::info!("merge allow-mass-deletion: session: {}", e.message());
-    }
-    if let Err(e) = tell_orchestrator(&k.db, &notify, &slot, by.as_deref(), &body).await {
-        tracing::info!("merge allow-mass-deletion: orchestrator: {}", e.message());
-    }
+    best_effort(
+        "merge allow-mass-deletion: session",
+        tell_worker(&k.db, &notify, &slot, by.as_deref(), &body).await,
+    );
+    best_effort(
+        "merge allow-mass-deletion: orchestrator",
+        tell_orchestrator(&k.db, &notify, &slot, by.as_deref(), &body).await,
+    );
     let out = slot_json(&k.db(), &slot, ctx.now)?;
     Ok(Output::Json(out))
 }
@@ -1093,9 +1124,10 @@ async fn waive(mut ctx: Ctx) -> Result<Output, Error> {
          where it stands.",
         slot.label()
     );
-    if let Err(e) = tell_worker(&k.db, &notify, &slot, waiver.as_deref(), &body).await {
-        tracing::info!("merge waive: session: {}", e.message());
-    }
+    best_effort(
+        "merge waive: session",
+        tell_worker(&k.db, &notify, &slot, waiver.as_deref(), &body).await,
+    );
     if !by_orchestrator
         && let Err(e) = tell_orchestrator(&k.db, &notify, &slot, waiver.as_deref(), &body).await
     {
@@ -1125,9 +1157,10 @@ async fn extend(mut ctx: Ctx) -> Result<Output, Error> {
     };
     let left = slot.expires_ts.map_or(0, |e| minutes(e - ctx.now));
     let body = format!("slot {}'s call now runs {left} more minutes.", slot.label());
-    if let Err(e) = tell_worker(&k.db, &notify, &slot, Some(&caller), &body).await {
-        tracing::info!("merge extend: session: {}", e.message());
-    }
+    best_effort(
+        "merge extend: session",
+        tell_worker(&k.db, &notify, &slot, Some(&caller), &body).await,
+    );
     let out = slot_json(&k.db(), &slot, ctx.now)?;
     Ok(Output::Json(out))
 }
@@ -1158,7 +1191,7 @@ fn train_named(
                     )));
                 };
                 if create && s.pr.is_some() && s.state.is_open() {
-                    crate::merge::train::train_for_slot(db, key, &s, ctx.now)?
+                    crate::merge::train::ensure_train_for_slot(db, key, &s, ctx.now)?
                 } else {
                     return Err(Error::refused(format!(
                         "slot {} carries nothing: it is no merge train",
@@ -1297,9 +1330,10 @@ async fn train_add(mut ctx: Ctx) -> Result<Output, Error> {
             train.driver,
             train.label()
         );
-        if let Err(e) = tell_worker(&k.db, &notify, &slot, Some(&caller), &body).await {
-            tracing::info!("merge train add: carried session: {}", e.message());
-        }
+        best_effort(
+            "merge train add: carried session",
+            tell_worker(&k.db, &notify, &slot, Some(&caller), &body).await,
+        );
     }
     if !own {
         let body = format!(
@@ -1309,10 +1343,10 @@ async fn train_add(mut ctx: Ctx) -> Result<Output, Error> {
             slot.name(),
             train.name()
         );
-        if let Err(e) = tell_train(&k.db, &notify, &train, Some(&caller), &body, "train add").await
-        {
-            tracing::info!("merge train add: train session: {}", e.message());
-        }
+        best_effort(
+            "merge train add: train session",
+            tell_train(&k.db, &notify, &train, Some(&caller), &body, "train add").await,
+        );
     }
     let out = train_view(&k.db(), &k.key, &train, ctx.now)?;
     crate::cli::json(out)
@@ -1350,9 +1384,10 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
         back.name(),
         train.name()
     );
-    if let Err(e) = tell_worker(&k.db, &notify, &back, Some(&caller), &body).await {
-        tracing::info!("merge train drop: dropped session: {}", e.message());
-    }
+    best_effort(
+        "merge train drop: dropped session",
+        tell_worker(&k.db, &notify, &back, Some(&caller), &body).await,
+    );
     if !own
         && let Err(e) = tell_train(
             &k.db,
@@ -1378,10 +1413,10 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
             back.label(),
             train.name()
         );
-        if let Err(e) = tell_train_orchestrator(&k.db, &notify, &train, Some(&caller), &body).await
-        {
-            tracing::info!("merge train drop: orchestrator: {}", e.message());
-        }
+        best_effort(
+            "merge train drop: orchestrator",
+            tell_train_orchestrator(&k.db, &notify, &train, Some(&caller), &body).await,
+        );
     }
     let out = slot_json(&k.db(), &back, ctx.now)?;
     Ok(Output::Json(out))
@@ -1462,9 +1497,10 @@ async fn train_declare(mut ctx: Ctx) -> Result<Output, Error> {
             train.name(),
             train.label()
         );
-        if let Err(e) = tell_worker(&k.db, &notify, s, Some(&caller), &body).await {
-            tracing::info!("merge train declare: carried session: {}", e.message());
-        }
+        best_effort(
+            "merge train declare: carried session",
+            tell_worker(&k.db, &notify, s, Some(&caller), &body).await,
+        );
     }
     let body = format!(
         "{caller} declared the merge train `{}` on {repo} {base}: it carries {} and has no pull request yet. It \
@@ -1480,9 +1516,10 @@ async fn train_declare(mut ctx: Ctx) -> Result<Output, Error> {
                 .join(", ")
         }
     );
-    if let Err(e) = tell_train_orchestrator(&k.db, &notify, &train, Some(&caller), &body).await {
-        tracing::info!("merge train declare: orchestrator: {}", e.message());
-    }
+    best_effort(
+        "merge train declare: orchestrator",
+        tell_train_orchestrator(&k.db, &notify, &train, Some(&caller), &body).await,
+    );
     let out = train_view(&k.db(), &k.key, &train, ctx.now)?;
     crate::cli::json(out)
 }
@@ -1507,9 +1544,10 @@ async fn train_end(mut ctx: Ctx) -> Result<Output, Error> {
             s.name(),
             ended.name()
         );
-        if let Err(e) = tell_worker(&k.db, &notify, s, Some(&caller), &body).await {
-            tracing::info!("merge train end: carried session: {}", e.message());
-        }
+        best_effort(
+            "merge train end: carried session",
+            tell_worker(&k.db, &notify, s, Some(&caller), &body).await,
+        );
     }
     let body = format!(
         "{caller} ended the merge train `{}`: {note}\n\n{} is ready again on its own head.",
@@ -1523,9 +1561,10 @@ async fn train_end(mut ctx: Ctx) -> Result<Output, Error> {
             )
         }
     );
-    if let Err(e) = tell_train_orchestrator(&k.db, &notify, &ended, Some(&caller), &body).await {
-        tracing::info!("merge train end: orchestrator: {}", e.message());
-    }
+    best_effort(
+        "merge train end: orchestrator",
+        tell_train_orchestrator(&k.db, &notify, &ended, Some(&caller), &body).await,
+    );
     let out = train_view(&k.db(), &k.key, &ended, ctx.now)?;
     crate::cli::json(out)
 }
@@ -1628,34 +1667,59 @@ async fn admin_request(mut ctx: Ctx) -> Result<Output, Error> {
     })))
 }
 
+/// One kind of yes a session may revoke: the gate's `does` and the word the own-yes refusal names it by.
+struct YesKind {
+    does: &'static str,
+    word: &'static str,
+}
+
+const ADMIN_YES: YesKind = YesKind {
+    does: "revokes a `--admin` yes",
+    word: "`--admin`",
+};
+const PUSH_YES: YesKind = YesKind {
+    does: "revokes a push yes",
+    word: "push",
+};
+
+/// Who revokes and whose yeses: the user ends any session's (`given`, or every one); the main session likewise; any
+/// other session only its own.
+fn revoker(
+    k: &Keyed,
+    given: Option<String>,
+    kind: &YesKind,
+) -> Result<(String, Option<String>), Error> {
+    if k.caller.claimed_session().is_none() {
+        return Ok(("the user".to_owned(), given));
+    }
+    let caller = require_session(
+        &k.db,
+        &k.key,
+        &Gate {
+            does: kind.does,
+            instead: "the main session, the user, or the session the yes was given to",
+        },
+        &k.caller,
+    )?;
+    if caller == main_name(&k.db(), &k.key)? {
+        Ok((caller, given))
+    } else if given.as_deref().is_none_or(|s| s == caller) {
+        Ok((caller.clone(), Some(caller)))
+    } else {
+        Err(Error::refused(format!(
+            "{caller} drops only its own {} yes: only the main session or the user ends another session's",
+            kind.word
+        )))
+    }
+}
+
 /// `merge admin revoke`: the main session and the user end the yeses of a repository, naming whose; a session drops its own.
 /// Answers how many were live.
 async fn admin_revoke(mut ctx: Ctx) -> Result<Output, Error> {
     let k = Keyed::of(&mut ctx)?;
     let repo = ctx.required("repo")?.to_owned();
     let given = ctx.args.str("session").map(str::to_owned);
-    let (by, session) = if k.caller.claimed_session().is_none() {
-        ("the user".to_owned(), given)
-    } else {
-        let caller = require_session(
-            &k.db,
-            &k.key,
-            &Gate {
-                does: "revokes a `--admin` yes",
-                instead: "the main session, the user, or the session the yes was given to",
-            },
-            &k.caller,
-        )?;
-        if caller == main_name(&k.db(), &k.key)? {
-            (caller, given)
-        } else if given.as_deref().is_none_or(|s| s == caller) {
-            (caller.clone(), Some(caller))
-        } else {
-            return Err(Error::refused(format!(
-                "{caller} drops only its own `--admin` yes: only the main session or the user ends another session's"
-            )));
-        }
-    };
+    let (by, session) = revoker(&k, given, &ADMIN_YES)?;
     let ended = {
         let db = k.db();
         admin_grants::revoke(&db, &k.key, &repo, session.as_deref(), &by, ctx.now)?
@@ -1746,28 +1810,7 @@ async fn push_revoke(mut ctx: Ctx) -> Result<Output, Error> {
     let repo = ctx.required("repo")?.to_owned();
     let branch = ctx.args.str("branch").map(str::to_owned);
     let given = ctx.args.str("session").map(str::to_owned);
-    let (by, session) = if k.caller.claimed_session().is_none() {
-        ("the user".to_owned(), given)
-    } else {
-        let caller = require_session(
-            &k.db,
-            &k.key,
-            &Gate {
-                does: "revokes a push yes",
-                instead: "the main session, the user, or the session the yes was given to",
-            },
-            &k.caller,
-        )?;
-        if caller == main_name(&k.db(), &k.key)? {
-            (caller, given)
-        } else if given.as_deref().is_none_or(|s| s == caller) {
-            (caller.clone(), Some(caller))
-        } else {
-            return Err(Error::refused(format!(
-                "{caller} drops only its own push yes: only the main session or the user ends another session's"
-            )));
-        }
-    };
+    let (by, session) = revoker(&k, given, &PUSH_YES)?;
     let ended = {
         let db = k.db();
         push_grants::revoke(

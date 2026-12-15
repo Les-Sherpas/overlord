@@ -1,4 +1,4 @@
-//! A holder's end of a transcript transfer (docs/design/distributed-overlord README section 7, plan T9): the `session`
+//! A holder's end of a transcript transfer (docs/design/distributed-overlord README section 7): the `session`
 //! frames a move sends it, run against the holder's own sessions root, so a transcript lands in its own tree and no
 //! caller ever names a path on the holder's machine.
 //!
@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use overlord_core::Error;
 use overlord_node_proto::{Body, SessionBody, SessionOp};
@@ -40,13 +40,11 @@ impl Transfers {
     }
 
     fn receivers(&self) -> MutexGuard<'_, BTreeMap<String, Receiver>> {
-        self.receivers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        crate::locks::lock(&self.receivers)
     }
 
     /// Take one `session` frame of a caller's. `root` is this holder's sessions root.
-    pub fn take(&self, root: &Path, sends: &dyn Sends, body: SessionBody) {
+    pub fn handle_frame(&self, root: &Path, sends: &dyn Sends, body: SessionBody) {
         let session = body.session.clone();
         if let Err(e) = self.run(root, sends, body) {
             tracing::warn!("node: the session transfer of {session}: {}", e.message());

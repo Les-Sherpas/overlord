@@ -216,9 +216,8 @@ impl McpLogins {
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::as_conversions)]
     fn now_ms(&self) -> i64 {
-        (self.clock.now() * 1000.0) as i64
+        super::now_ms(self.clock.as_ref())
     }
 
     /// Start omp's login to `name`, replacing (and cancelling) one already waiting: the authorization URL, as soon as omp

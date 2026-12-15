@@ -18,7 +18,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::isolation::session::encoded;
+use crate::isolation::encoded;
 
 /// The variables the child's temp directory is given in: `TMPDIR` (POSIX, Rust, Bun, Node, git), `TMP` and `TEMP`
 /// (what some tools read first).

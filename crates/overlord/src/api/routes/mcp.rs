@@ -23,8 +23,9 @@ use crate::api::gate::{BodyCap, audited};
 use crate::api::http::{ApiError, ok};
 use crate::api::{Call, Principal, Reply, Shared, Target, schema};
 use crate::caller;
-use crate::cli::tools::{Built, ListedTool, Role, Tool, for_session, tools};
+use crate::cli::tools::{Built, ListedTool, Tool, for_session, tools};
 use crate::cli::{Inputs, Invocation};
+use crate::profile::Role;
 use crate::telemetry::mcp_analytics;
 
 /// The MCP revisions this server answers in; an `initialize` asking another gets the first.
@@ -73,6 +74,11 @@ fn rpc(id: &Value, result: schema::McpResult) -> Result<Reply, ApiError> {
         error: None,
     })
 }
+
+/// JSON-RPC 2.0 reserved error codes.
+const PARSE_ERROR: i64 = -32700;
+const INVALID_REQUEST: i64 = -32600;
+const METHOD_NOT_FOUND: i64 = -32601;
 
 fn rpc_error(id: &Value, code: i64, message: &str) -> Result<Reply, ApiError> {
     ok(schema::McpAnswer {
@@ -128,14 +134,17 @@ fn on_node(call: &Call, session: Option<&str>) -> bool {
 )]
 async fn answer(call: Call, RawBody(body): RawBody) -> Result<Reply, ApiError> {
     let Ok(message) = serde_json::from_slice::<Value>(&body) else {
-        return Ok(
-            rpc_error(&Value::Null, -32700, "parse error: the body is no JSON")?.unaudited(true),
-        );
+        return Ok(rpc_error(
+            &Value::Null,
+            PARSE_ERROR,
+            "parse error: the body is no JSON",
+        )?
+        .unaudited(true));
     };
     let Some(object) = message.as_object() else {
         return Ok(rpc_error(
             &Value::Null,
-            -32600,
+            INVALID_REQUEST,
             "one JSON-RPC message per request: a batch is not served",
         )?
         .unaudited(true));
@@ -176,7 +185,9 @@ async fn answer(call: Call, RawBody(body): RawBody) -> Result<Reply, ApiError> {
                 .refused(answer.failed)
                 .detail(answer.detail))
         }
-        _ => Ok(rpc_error(&id, -32601, &format!("no method `{method}`"))?.unaudited(true)),
+        _ => {
+            Ok(rpc_error(&id, METHOD_NOT_FOUND, &format!("no method `{method}`"))?.unaudited(true))
+        }
     }
 }
 

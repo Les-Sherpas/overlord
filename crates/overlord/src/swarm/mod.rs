@@ -1,8 +1,17 @@
-//! The swarm: what the swarm verbs act through ([`Swarm`]), the reads of who runs
-//! where (`panes`, `status`, `which_id`), and a brief's values (`brief`). Later layers add the
-//! verbs that change it (spawn, dispatch, retire, …) and the seams they still need on [`Swarm`]: `pause_cron` and
-//! `hooks` (11). The notice seam (`notify`) and the close hooks (`tickets`, 10's) are here; so are the ticket
-//! table (`table`) and `waitsOf` (`waits`).
+//! The swarm: the sessions of a workspace and the tickets they hold. [`Swarm`] is what every verb acts through (db,
+//! session host, clock, notice seam, close hooks). Its modules, by family:
+//!
+//! - Session life: `sessions_life` (spawn, create, retire), `spawn`, `launch`, `panes`, `names`, `placement`,
+//!   `restore`, `restart`, `stop`, `snapshot`, `set_model`, `models`, `legacy`.
+//! - Ticket life: `dispatch`, `start`, `fresh`, `handoff`, `reassign`, `aside`, `self_close`, `tickets` (the close
+//!   hooks), `retire_on_close`, `build_cache`.
+//! - Waits and what a ticket waits on: `waits`, `waiting_on`, `idle` (the nudge).
+//! - Briefs, prompts and rules: `brief`, `brief_notice`, `rebrief`, `assembly`, `stack`, `parts`, `part_edit`,
+//!   `rules`, `rule_store`, `rules_pass`, `peers`, `hooks` (the hindsight seam).
+//! - Repository and worktrees: `repo`, `worktree`, `checkout_guard`.
+//! - Pull requests: `pr_facts`, `pr_set`, `links`.
+//! - Health passes and alerts: `reconcile`, `alerts`, `hung`, `fallback`.
+//! - Reads for people: `status`, `panel_read`, `table`, `which_id`.
 
 pub mod alerts;
 pub mod aside;

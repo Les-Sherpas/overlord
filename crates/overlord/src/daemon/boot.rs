@@ -1,7 +1,7 @@
-//! The daemon's boot thread and start: `restoreLoop` ([`BootLoop`]: the restore, then every pass of [`PASS_ORDER`]
-//! whose slot is filled), `runStartupSchedules` ([`Startup`]: the schedules seeded at start, one slot each), and
-//! `seedNewWorkspaces` ([`JobsPass`]). Layer 11 fills the `jobs` pass and the `Notify` slot; each later
-//! layer fills its own (plan Decisions 9, 10). `SNAPSHOT_SECONDS` and `RESTORE_RETRY` are owned here (Decision 7).
+//! The daemon's boot thread and start: [`BootLoop`] (the restore, then every pass of [`PASS_ORDER`] whose slot is
+//! filled), [`Startup`] (the schedules seeded at start, one slot each) and [`JobsPass`] (a new workspace's seeded
+//! rows). The composition root (`daemon::compose`) fills the slots; the round's clocks ([`ROUND_INTERVAL`],
+//! [`RESTORE_RETRY`], [`PARTIAL_GAP`]) are owned here.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -18,8 +18,8 @@ use crate::cron::seed::{CronSeed, ensure_live_cron};
 use crate::rpc::backend::BoxFuture;
 use crate::swarm::Swarm;
 
-/// The wait between two rounds of passes once restored (`SNAPSHOT_SECONDS`).
-pub const SNAPSHOT_SECONDS: Duration = Duration::from_secs(60);
+/// The wait between two full rounds of every pass once restored.
+pub const ROUND_INTERVAL: Duration = Duration::from_secs(60);
 /// The wait after a busy or failed restore, or a failed pass (`RESTORE_RETRY`).
 pub const RESTORE_RETRY: Duration = Duration::from_secs(10);
 
@@ -118,7 +118,7 @@ impl Restore for Restored {
     }
 }
 
-/// A fresh swarm over a fresh db handle: one per round (TS's `connect` per pass).
+/// A fresh swarm over a fresh db handle: one per round.
 pub type OpenSwarm = Arc<dyn Fn() -> Result<Swarm, Error> + Send + Sync>;
 
 /// The boot loop's slots: one pass per name, and the restore.
@@ -161,8 +161,8 @@ impl BootPasses {
     }
 }
 
-/// `restoreLoop`: restore until restored, then every filled pass in [`PASS_ORDER`], each round on a fresh swarm. A
-/// busy or failed restore and a failed round wait [`RESTORE_RETRY`], a good round [`SNAPSHOT_SECONDS`]; nothing ever
+/// Restore until restored, then every filled pass in [`PASS_ORDER`], each round on a fresh swarm. A
+/// busy or failed restore and a failed round wait [`RESTORE_RETRY`], a good round [`ROUND_INTERVAL`]; nothing ever
 /// stops the loop.
 ///
 /// With [`DaemonEvents`] the round has two shapes. A **full** round is every pass, on the round's own schedule, and
@@ -202,7 +202,7 @@ impl BootLoop {
             passes,
             open,
             restored: false,
-            wait: SNAPSHOT_SECONDS,
+            wait: ROUND_INTERVAL,
             events: None,
             clock,
             last_partial: None,
@@ -258,7 +258,7 @@ impl BootLoop {
     /// The wait before the next full round, floored at [`PARTIAL_GAP`] so a round never returns a zero wait and the
     /// loop never spins.
     fn wait_left(&self) -> Duration {
-        let left = self.next_full.map_or(SNAPSHOT_SECONDS, |full| {
+        let left = self.next_full.map_or(ROUND_INTERVAL, |full| {
             full.saturating_sub(self.clock.monotonic())
         });
         left.max(PARTIAL_GAP)
@@ -301,8 +301,8 @@ impl BootLoop {
                 Ok::<(), Error>(())
             })
             .await?;
-            self.next_full = Some(self.clock.monotonic() + SNAPSHOT_SECONDS);
-            return Ok(SNAPSHOT_SECONDS);
+            self.next_full = Some(self.clock.monotonic() + ROUND_INTERVAL);
+            return Ok(ROUND_INTERVAL);
         }
         let out = self.passes.restore.restore(&swarm).await?;
         let wait = if let Some(busy) = out.busy {
@@ -316,7 +316,7 @@ impl BootLoop {
                 tracing::info!("restore: {}", dumps(workspace));
             }
             self.restored = !out.workspaces.iter().any(|w| w.get("failed").is_some());
-            SNAPSHOT_SECONDS
+            ROUND_INTERVAL
         };
         self.next_full = Some(self.clock.monotonic() + wait);
         Ok(wait)
@@ -385,7 +385,7 @@ impl Loop for BootLoop {
     }
 }
 
-/// `runStartupSchedules`' steps, in its order.
+/// The steps of [`Startup`], in their order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ScheduleSlot {
     Backup,
@@ -398,7 +398,7 @@ pub enum ScheduleSlot {
 /// `<label> schedule `.
 pub type Ensure = Box<dyn Fn(Arc<Mutex<Db>>, Env, f64) -> BoxFuture<'static, Value> + Send + Sync>;
 
-/// The schedules seeded at the daemon's start (`runStartupSchedules`), one slot each, run in [`ScheduleSlot`] order.
+/// The schedules seeded at the daemon's start, one slot each, run in [`ScheduleSlot`] order.
 #[derive(Default)]
 pub struct Startup {
     slots: BTreeMap<ScheduleSlot, (&'static str, Ensure)>,
@@ -455,7 +455,7 @@ impl Startup {
 #[derive(Debug, Clone, Default)]
 pub struct NewWorkspaceSeeds(pub Vec<CronSeed>);
 
-/// `seedNewWorkspaces`: every seed's row for each live workspace that has none. Nothing is added, nothing is logged;
+/// Every seed's row for each live workspace that has none. Nothing is added, nothing is logged;
 /// a failure is logged, never the round's.
 #[derive(Debug)]
 pub struct JobsPass {
@@ -481,7 +481,7 @@ impl JobsPass {
         if added.is_empty() {
             return Ok(());
         }
-        // A seed's cron name read as words: `supervisor-pass` is TS's "supervisor pass".
+        // A seed's cron name read as words: `supervisor-pass` is "supervisor pass".
         let names: Vec<String> = self
             .seeds
             .0

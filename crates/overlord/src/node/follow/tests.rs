@@ -32,7 +32,7 @@ use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
 use crate::node::link::Links;
 use crate::node::run::serve;
-use crate::node::session::NodeSessions;
+use crate::node::session::{NodeSessions, NodeSessionsConfig};
 use crate::node::uplink::{Dial, Probe, Uplink, UplinkConfig};
 use crate::node::wire::Wire;
 use crate::rpc::backend::BoxFuture;
@@ -272,22 +272,26 @@ fn run_node(
     });
     let home = tempfile::tempdir().unwrap().keep();
     let node = NodeSessions::new(
-        Arc::new(FakeHost::of(Arc::new(Mutex::new(FakeRpc::new())))),
-        home.clone(),
-        "http://central.test",
-        Arc::new(sender),
-        Arc::new(clock.clone()),
-        Arc::new(FakeExec::new()),
-        home.join("snapshots"),
-        home.join("sessions"),
-        None,
-        crate::node::local_approval::NodeLocal::with(
-            std::sync::Arc::new(crate::node::local_approval::NoConfirm),
-            &std::env::temp_dir(),
-        ),
+        NodeSessionsConfig {
+            backend: Arc::new(FakeHost::of(Arc::new(Mutex::new(FakeRpc::new())))),
+            home: home.clone(),
+            central: "http://central.test".to_owned(),
+            uplink: Arc::new(sender),
+            clock: Arc::new(clock.clone()),
+            exec: Arc::new(FakeExec::new()),
+            snapshots: home.join("snapshots"),
+            sessions_root: home.join("sessions"),
+            prompt: None,
+            local: crate::node::local_approval::NodeLocal::with(
+                std::sync::Arc::new(crate::node::local_approval::NoConfirm),
+                &std::env::temp_dir(),
+            ),
+            vault: None,
+            follow: Some(Arc::clone(&follow)),
+            mesh_relay: None,
+        },
         &Env::empty(),
     );
-    node.set_follow(Arc::clone(&follow));
     let done = {
         let follow = Arc::clone(&follow);
         tokio::spawn(async move {

@@ -23,7 +23,7 @@ use super::{ApiDeps, schema};
 /// The deps every route shares.
 pub type Shared = Arc<ApiDeps>;
 
-/// Who called (TS `Principal`).
+/// Who called.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Principal {
     /// The bearer token.
@@ -50,7 +50,7 @@ pub struct Refusal {
     pub error: String,
 }
 
-/// Who sent an action (TS `Caller`): the socket's peer, the workspace the query names, and whether the user's web session
+/// Who sent an action: the socket's peer, the workspace the query names, and whether the user's web session
 /// sent it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
@@ -59,10 +59,10 @@ pub struct Caller {
     pub from_web_session: bool,
 }
 
-/// What a route fails with, mapped as `app.onError` maps TS's errors.
+/// What a route fails with, mapped to its HTTP answer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ApiError {
-    /// TS `HTTPException`: its status and words; audited as refused.
+    /// A status and its words; audited as refused.
     Http(StatusCode, String),
     /// The input does not fit its type: 400, audited as refused.
     Invalid(String),
@@ -168,7 +168,7 @@ impl Reply {
         }
     }
 
-    /// The audit row's detail (TS `c.set("auditDetail", …)`).
+    /// The audit row's detail.
     #[must_use]
     pub fn detail(mut self, detail: impl Into<String>) -> Reply {
         self.detail = Some(detail.into());
@@ -270,7 +270,7 @@ impl fmt::Debug for Target {
     }
 }
 
-/// Which action a route performs (TS `AuditWhat`).
+/// Which action a route performs.
 #[derive(Debug, Clone, Copy)]
 pub struct AuditWhat {
     pub verb: &'static str,
@@ -337,7 +337,7 @@ impl Call {
         matches!(self.principal, Some(Principal::Session { .. }))
     }
 
-    /// TS `caller(c)`: the peer, the query's non-empty `project`, the session flag.
+    /// The caller: the peer, the query's non-empty `project`, the session flag.
     pub fn caller(&self) -> Caller {
         Caller {
             ip: self.ip.clone(),

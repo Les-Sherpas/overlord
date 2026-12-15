@@ -40,7 +40,7 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use overlord_core::Env;
@@ -57,9 +57,13 @@ use super::local_approval::{Confirmed, NodeLocal, visible};
 
 /// How long the node's confirm of one `exec` waits for the user.
 pub const EXEC_CONFIRM_WITHIN: Duration = Duration::from_secs(120);
+/// What the central allows past the run's own `timeout_s` and the confirm for the run's stop ([`KILL_GRACE`]), its
+/// drain ([`DRAIN_GRACE`]) and the `exec_result` frame's way back, with room to spare.
+pub const EXEC_RETURN_MARGIN: Duration = Duration::from_secs(30);
 /// How long the central waits for an `exec_result` past the run's own `timeout_s`: the node's confirm
-/// ([`EXEC_CONFIRM_WITHIN`]), its stop, its drain and the frame's way back.
-pub const EXEC_ANSWER_GRACE: Duration = Duration::from_secs(30 + EXEC_CONFIRM_WITHIN.as_secs());
+/// ([`EXEC_CONFIRM_WITHIN`]) and [`EXEC_RETURN_MARGIN`].
+pub const EXEC_ANSWER_GRACE: Duration =
+    Duration::from_secs(EXEC_RETURN_MARGIN.as_secs() + EXEC_CONFIRM_WITHIN.as_secs());
 /// The node's `exec` audit log, one JSON object per line, in the node's state directory.
 pub const EXEC_AUDIT: &str = "node-exec-audit.jsonl";
 /// The dialog's title for an `exec`.
@@ -247,7 +251,7 @@ impl Execs {
     fn waiting(
         &self,
     ) -> MutexGuard<'_, BTreeMap<String, (NodeId, oneshot::Sender<ExecResultBody>)>> {
-        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::locks::lock(&self.waiting)
     }
 
     /// Wait for `node`'s answer to `request`: taken before the `exec` leaves, so no answer can come before anyone
@@ -308,7 +312,7 @@ async fn capture(mut pipe: impl AsyncRead + Unpin, into: Arc<Mutex<Captured>>) {
             Ok(0) | Err(_) => return,
             Ok(n) => n,
         };
-        let mut captured = into.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut captured = crate::locks::lock(&into);
         let room = EXEC_OUTPUT_MAX_BYTES.saturating_sub(captured.bytes.len());
         let kept = n.min(room);
         captured
@@ -332,7 +336,7 @@ async fn drained(
     {
         reader.abort();
     }
-    let captured = std::mem::take(&mut *captured.lock().unwrap_or_else(PoisonError::into_inner));
+    let captured = std::mem::take(&mut *crate::locks::lock(captured));
     (
         String::from_utf8_lossy(&captured.bytes).into_owned(),
         captured.truncated,
@@ -598,7 +602,7 @@ impl NodeExecs {
         }
         let mut bytes = serde_json::to_vec(&line)?;
         bytes.push(b'\n');
-        let _auditing = self.auditing.lock().unwrap_or_else(PoisonError::into_inner);
+        let _auditing = crate::locks::lock(&self.auditing);
         let path = &self.local.exec_audit;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;

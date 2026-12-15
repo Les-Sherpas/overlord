@@ -33,6 +33,9 @@ use crate::store::sessions::{require_live, session_load};
 use crate::store::tickets::{NewTicket, Ticket, add_with, record_placement};
 use crate::store::workspaces::read_workspace;
 
+/// How much of a dispatched brief's body, in UTF-16 units, the memory context query reads beside its title.
+const BRIEF_EXCERPT_UTF16: usize = 500;
+
 /// What a dispatch sends.
 #[derive(Debug, Clone, Copy)]
 pub struct Dispatch<'a> {
@@ -592,7 +595,10 @@ async fn start(job: Job<'_>, to: &str, p: &Prepared<'_>) -> Result<Value, Error>
     let body = async {
         let context = s
             .hooks
-            .context_block(key, &format!("{}\n{}", d.title, slice_utf16(d.body, 500)))
+            .context_block(
+                key,
+                &format!("{}\n{}", d.title, slice_utf16(d.body, BRIEF_EXCERPT_UTF16)),
+            )
             .await?;
         Ok::<_, Error>(format!("{}{}{handoff}{context}", p.head, d.body))
     }

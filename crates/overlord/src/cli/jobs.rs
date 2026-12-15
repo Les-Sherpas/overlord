@@ -2,6 +2,7 @@
 //! choices are the declared actions (`tree.rs` reads [`JOB_ACTIONS`](crate::jobs::actions::JOB_ACTIONS)).
 
 use overlord_core::Error;
+use overlord_core::clock::to_ms;
 use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_core::json::js_trim;
 use serde_json::{Value, json};
@@ -62,7 +63,7 @@ fn untrack_verb(ctx: &Ctx) -> Result<Output, Error> {
         &processes_dir(&state_dir(&ctx.env)),
         &id,
         &Untrack {
-            at: ctx.now * 1000.0,
+            at: to_ms(ctx.now),
             by: USER_PRINCIPAL.to_owned(),
         },
     )

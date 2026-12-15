@@ -775,6 +775,94 @@ fn pinned_vigie(tree: &Path) -> Option<String> {
         .map(|pin| pin.version)
 }
 
+/// The Vigie job's plist under the upgrade job's `HOME`, when `HOME` is set.
+fn vigie_plist(env: &Env) -> Option<PathBuf> {
+    env.get("HOME").map(|home| {
+        Path::new(home)
+            .join("Library/LaunchAgents")
+            .join(format!("{VIGIE_JOB_LABEL}.plist"))
+    })
+}
+
+/// Point the Vigie job's `ProgramArguments[0]` at this install's `bin/vigied` when the plist names a program inside
+/// `root`: `vigie init --service` resolves the symlink it is run through and writes `tools/vigie-<version>/vigied`,
+/// which a pin bump never moves. A program outside `root` is left alone. `Err` says why the plist was not changed.
+fn point_vigie_plist(plist: &Path, root: &Path, target: &Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(plist)
+        .map_err(|e| format!("{} cannot be read ({e})", plist.display()))?;
+    let mut value = plist::Value::from_reader_xml(text.as_bytes())
+        .map_err(|e| format!("{} is not a plist ({e})", plist.display()))?;
+    let Some(dict) = value.as_dictionary_mut() else {
+        return Err(format!("{} is not a plist dictionary", plist.display()));
+    };
+    let mut args = dict
+        .get("ProgramArguments")
+        .and_then(plist::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let Some(current) = args
+        .first()
+        .and_then(plist::Value::as_string)
+        .map(str::to_owned)
+    else {
+        return Ok(());
+    };
+    let wanted = target.to_string_lossy().into_owned();
+    if current == wanted || !Path::new(&current).starts_with(root) {
+        return Ok(());
+    }
+    if let Some(first) = args.first_mut() {
+        *first = plist::Value::String(wanted);
+    }
+    dict.insert("ProgramArguments".to_owned(), plist::Value::Array(args));
+    let mut out = Vec::new();
+    value
+        .to_writer_xml(&mut out)
+        .map_err(|e| format!("{} could not be written ({e})", plist.display()))?;
+    let mut tmp = plist.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let mode = std::fs::metadata(plist).map(|m| m.permissions()).ok();
+    let written = (|| -> std::io::Result<()> {
+        std::fs::write(&tmp, &out)?;
+        if let Some(mode) = mode {
+            std::fs::set_permissions(&tmp, mode)?;
+        }
+        std::fs::rename(&tmp, plist)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{} cannot be written ({e})", plist.display()));
+    }
+    Ok(())
+}
+
+/// Restart the Vigie job on the pinned tool. When its `LaunchAgent` plist is under `$HOME`, point it at this install's
+/// `bin/vigied` (the link `doctor --host --fix` moves to each pin) and reload the job on the plist: launchd reads a
+/// plist when it boots the job, so a kickstart alone keeps the old program, and a job disabled or booted out (by a
+/// migration, say) never starts. With no plist under `$HOME`, kickstart the label as before. A missing `bin/vigied`
+/// is an error before launchd is touched, so a stale plist is never booted out to a missing program.
+async fn reload_vigie(
+    launchctl: &dyn Exec,
+    clock: &dyn Clock,
+    env: &Env,
+    root: &Path,
+) -> Result<(), String> {
+    let Some(plist) = vigie_plist(env).filter(|path| path.exists()) else {
+        return kickstart_label(launchctl, env, VIGIE_JOB_LABEL)
+            .await
+            .map_or(Ok(()), Err);
+    };
+    let target = root.join("bin").join("vigied");
+    if !target.exists() {
+        return Err(format!("the Vigie program {} is missing", target.display()));
+    }
+    point_vigie_plist(&plist, root, &target)?;
+    core_job::reload_job(launchctl, clock, env, VIGIE_JOB_LABEL, &plist)
+        .await
+        .map_or(Ok(()), Err)
+}
+
 /// The running Vigie's `version` (`GET <vigie.url>/v1/health`, which needs no token) when Vigie is on and `vigie.url`
 /// is this machine; else [`VigieSeen::Unmanaged`]: a Vigie elsewhere has no job here to restart.
 pub async fn vigie_seen(env: &Env) -> VigieSeen {
@@ -839,7 +927,13 @@ async fn ensure_vigie(
     }
     let gated = matches!(before, VigieSeen::Version(_))
         && pinned_vigie(&f.versions.join(&f.prev)).as_deref() != Some(pinned.as_str());
-    if let Some(kicked) = kickstart_label(deps.launchctl.as_ref(), &deps.env, VIGIE_JOB_LABEL).await
+    if let Err(kicked) = reload_vigie(
+        deps.launchctl.as_ref(),
+        deps.clock.as_ref(),
+        &deps.env,
+        &f.root,
+    )
+    .await
     {
         return Ok(Some(format!(
             "the Vigie job {VIGIE_JOB_LABEL} did not restart on {pinned} ({kicked})"
@@ -883,9 +977,16 @@ async fn restore_vigie(f: &Flip, deps: &ApplyDeps) -> String {
             }
         }
     }
-    match kickstart_label(deps.launchctl.as_ref(), &deps.env, VIGIE_JOB_LABEL).await {
-        None => format!(", Vigie restarted on {before}"),
-        Some(b) => format!(", and the Vigie job did not restart on {before} ({b})"),
+    match reload_vigie(
+        deps.launchctl.as_ref(),
+        deps.clock.as_ref(),
+        &deps.env,
+        &f.root,
+    )
+    .await
+    {
+        Ok(()) => format!(", Vigie restarted on {before}"),
+        Err(b) => format!(", and the Vigie job did not restart on {before} ({b})"),
     }
 }
 
@@ -2192,6 +2293,227 @@ mod tests {
             note.starts_with("the Vigie job com.spare-cycles.vigied did not restart on 0.2.0"),
             "{note}"
         );
+    }
+
+    /// The Vigie `LaunchAgent` plist under `home`, running `program`, with the keys `vigie init --service` writes.
+    fn vigie_agent(home: &Path, program: &Path) -> PathBuf {
+        let agents = home.join("Library/LaunchAgents");
+        std::fs::create_dir_all(&agents).unwrap();
+        let plist = agents.join("com.spare-cycles.vigied.plist");
+        std::fs::write(
+            &plist,
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+                 <plist version=\"1.0\">\n<dict>\n\
+                 \t<key>Label</key><string>com.spare-cycles.vigied</string>\n\
+                 \t<key>ProgramArguments</key><array><string>{}</string></array>\n\
+                 \t<key>KeepAlive</key><true/>\n\
+                 </dict>\n</plist>\n",
+                program.display()
+            ),
+        )
+        .unwrap();
+        plist
+    }
+
+    fn vigie_plist_program(plist: &Path) -> Vec<String> {
+        let bytes = std::fs::read(plist).unwrap();
+        let value = plist::Value::from_reader_xml(bytes.as_slice()).unwrap();
+        value
+            .as_dictionary()
+            .unwrap()
+            .get("ProgramArguments")
+            .and_then(plist::Value::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(plist::Value::as_string)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// A launchctl with the Vigie job disabled and booted out: kickstart and print fail as launchd answers, while
+    /// enable and bootstrap succeed.
+    #[derive(Debug, Default)]
+    struct DisabledVigieJob(Mutex<Vec<String>>);
+
+    impl Exec for DisabledVigieJob {
+        fn run(&self, call: &Call) -> ExecRan {
+            let line = call.argv.join(" ");
+            self.0.lock().unwrap().push(line.clone());
+            if is_vigie_kick(&line)
+                || (line.starts_with("launchctl print gui/")
+                    && line.ends_with("/com.spare-cycles.vigied"))
+            {
+                ExecRan::code(113).with_err("Could not find service")
+            } else {
+                ExecRan::ok("")
+            }
+        }
+        fn run_async<'a>(
+            &'a self,
+            call: &'a Call,
+        ) -> std::pin::Pin<Box<dyn Future<Output = ExecRan> + Send + 'a>> {
+            Box::pin(std::future::ready(self.run(call)))
+        }
+    }
+
+    #[tokio::test]
+    async fn the_vigie_launchagent_is_pointed_at_bin_vigied_and_reloaded_on_the_plist() {
+        let f = Fixture::new();
+        pin_vigie(&f, VA, "0.1.0");
+        pin_vigie(&f, VB, "0.2.0");
+        f.current(VA);
+        link_vigie_bins(&f, "0.2.0");
+        std::fs::create_dir_all(f.root.join("tools/vigie-0.2.0")).unwrap();
+        std::fs::write(f.root.join("tools/vigie-0.2.0/vigied"), b"new").unwrap();
+        let home = f.root.parent().unwrap().join("home");
+        let plist = vigie_agent(&home, &f.root.join("tools/vigie-0.1.0/vigied"));
+        let env = Env::empty().with("HOME", home.to_string_lossy());
+        let mut d = deps(&f, &[Some(B)], "template", env);
+        d.deps.vigie = vigie_says(&[running("0.1.0"), running("0.2.0")]);
+        let out = upgrade_to(VB, &d.deps).await.unwrap();
+        assert_eq!(out["vigie"], "Vigie restarted on 0.2.0");
+        let want = f.root.join("bin/vigied").to_string_lossy().into_owned();
+        assert_eq!(vigie_plist_program(&plist), [want]);
+        let bytes = std::fs::read(&plist).unwrap();
+        let value = plist::Value::from_reader_xml(bytes.as_slice()).unwrap();
+        let dict = value.as_dictionary().unwrap();
+        assert_eq!(
+            dict.get("Label").and_then(plist::Value::as_string),
+            Some(VIGIE_JOB_LABEL)
+        );
+        assert_eq!(dict.get("KeepAlive"), Some(&plist::Value::Boolean(true)));
+        let plist_s = plist.to_string_lossy().into_owned();
+        let calls = d.kicks.0.lock().unwrap().clone();
+        let bootout = calls
+            .iter()
+            .position(|c| {
+                c.starts_with("launchctl bootout ") && c.ends_with(&format!("/{VIGIE_JOB_LABEL}"))
+            })
+            .unwrap();
+        let enable = calls
+            .iter()
+            .position(|c| {
+                c.starts_with("launchctl enable ") && c.ends_with(&format!("/{VIGIE_JOB_LABEL}"))
+            })
+            .unwrap();
+        let bootstrap = calls
+            .iter()
+            .position(|c| c.starts_with("launchctl bootstrap ") && c.ends_with(&plist_s))
+            .unwrap();
+        assert!(bootout < enable && enable < bootstrap, "{calls:?}");
+        assert!(!calls.iter().any(|c| is_vigie_kick(c)), "{calls:?}");
+        assert!(calls.iter().any(|c| is_kick(c, "core")), "{calls:?}");
+    }
+
+    #[tokio::test]
+    async fn a_disabled_vigie_job_is_enabled_and_bootstrapped_on_the_fixed_plist() {
+        let f = Fixture::new();
+        pin_vigie(&f, VA, "0.1.0");
+        pin_vigie(&f, VB, "0.2.0");
+        f.current(VA);
+        link_vigie_bins(&f, "0.2.0");
+        std::fs::create_dir_all(f.root.join("tools/vigie-0.2.0")).unwrap();
+        std::fs::write(f.root.join("tools/vigie-0.2.0/vigied"), b"new").unwrap();
+        let home = f.root.parent().unwrap().join("home");
+        let plist = vigie_agent(&home, &f.root.join("tools/vigie-0.1.0/vigied"));
+        let env = Env::empty().with("HOME", home.to_string_lossy());
+        let mut d = deps(&f, &[Some(B)], "template", env);
+        let launchctl = Arc::new(DisabledVigieJob::default());
+        d.deps.launchctl = launchctl.clone();
+        d.deps.vigie = vigie_says(&[running("0.1.0"), running("0.2.0")]);
+        let out = upgrade_to(VB, &d.deps).await.unwrap();
+        assert_eq!(out["vigie"], "Vigie restarted on 0.2.0");
+        let want = f.root.join("bin/vigied").to_string_lossy().into_owned();
+        assert_eq!(vigie_plist_program(&plist), [want]);
+        let plist_s = plist.to_string_lossy().into_owned();
+        let calls = launchctl.0.lock().unwrap().clone();
+        assert!(!calls.iter().any(|c| is_vigie_kick(c)), "{calls:?}");
+        assert!(
+            calls.iter().any(|c| {
+                c.starts_with("launchctl enable ") && c.ends_with(&format!("/{VIGIE_JOB_LABEL}"))
+            }),
+            "{calls:?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.starts_with("launchctl bootstrap ") && c.ends_with(&plist_s)),
+            "{calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_bin_vigied_leaves_the_vigie_job_and_its_plist_alone() {
+        let f = Fixture::new();
+        pin_vigie(&f, VA, "0.1.0");
+        pin_vigie(&f, VB, "0.2.0");
+        f.current(VA);
+        let home = f.root.parent().unwrap().join("home");
+        let old = f.root.join("tools/vigie-0.1.0/vigied");
+        let plist = vigie_agent(&home, &old);
+        let before = std::fs::read_to_string(&plist).unwrap();
+        let env = Env::empty().with("HOME", home.to_string_lossy());
+        let mut d = deps(&f, &[Some(B)], "template", env);
+        d.deps.vigie = vigie_says(&[running("0.1.0")]);
+        let out = upgrade_to(VB, &d.deps).await.unwrap();
+        assert_eq!(out["action"], "upgraded");
+        let note = out["vigie"].as_str().unwrap();
+        let want = f.root.join("bin/vigied");
+        assert!(
+            note.starts_with(&format!(
+                "the Vigie job {VIGIE_JOB_LABEL} did not restart on 0.2.0 (the Vigie program {} is missing",
+                want.display()
+            )),
+            "{note}"
+        );
+        assert_eq!(std::fs::read_to_string(&plist).unwrap(), before);
+        let calls = d.kicks.0.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(is_kick(&calls[0], "core"), "{calls:?}");
+    }
+
+    #[tokio::test]
+    async fn a_vigie_rollback_reloads_the_old_pin_through_the_plist() {
+        let f = Fixture::new();
+        pin_vigie(&f, VA, "0.1.0");
+        pin_vigie(&f, VB, "0.2.0");
+        f.current(VA);
+        link_vigie_bins(&f, "0.2.0");
+        for version in ["0.1.0", "0.2.0"] {
+            std::fs::create_dir_all(f.root.join(format!("tools/vigie-{version}"))).unwrap();
+            std::fs::write(f.root.join(format!("tools/vigie-{version}/vigied")), b"bin").unwrap();
+        }
+        let home = f.root.parent().unwrap().join("home");
+        let plist = vigie_agent(&home, &f.root.join("tools/vigie-0.1.0/vigied"));
+        let env = Env::empty().with("HOME", home.to_string_lossy());
+        let mut d = deps(&f, &[Some(B)], "template", env);
+        d.deps.vigie = vigie_says(&[running("0.1.0"), VigieSeen::Down]);
+        let err = upgrade_to(VB, &d.deps).await.unwrap_err();
+        assert!(
+            err.message().contains("Vigie restarted on 0.1.0"),
+            "{}",
+            err.message()
+        );
+        assert_eq!(f.readlink("current"), format!("versions/{VA}"));
+        let link = std::fs::read_link(f.root.join("bin/vigied")).unwrap();
+        assert_eq!(link.to_string_lossy(), "../tools/vigie-0.1.0/vigied");
+        let want = f.root.join("bin/vigied").to_string_lossy().into_owned();
+        assert_eq!(vigie_plist_program(&plist), [want]);
+        let calls = d.kicks.0.lock().unwrap().join("\n");
+        assert_eq!(calls.matches("launchctl bootout ").count(), 2, "{calls}");
+        assert_eq!(calls.matches("launchctl bootstrap ").count(), 2, "{calls}");
+    }
+
+    #[test]
+    fn a_vigie_plist_running_a_program_outside_the_install_root_is_left_alone() {
+        let f = Fixture::new();
+        let home = f.root.parent().unwrap().join("home");
+        let plist = vigie_agent(&home, Path::new("/opt/vigie/bin/vigied"));
+        let before = std::fs::read_to_string(&plist).unwrap();
+        point_vigie_plist(&plist, &f.root, &f.root.join("bin/vigied")).unwrap();
+        assert_eq!(std::fs::read_to_string(&plist).unwrap(), before);
     }
 
     #[tokio::test]

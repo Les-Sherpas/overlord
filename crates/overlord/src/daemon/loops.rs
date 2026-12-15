@@ -1,6 +1,6 @@
-//! overlordd's background loops beside the boot loop: the job consumers (TS's `agentLoop`), and the cron scheduler's
-//! tick and its change listener (`start`, `listen`). Each is a [`Loop`]: TS's `while (!stop.isSet())` is the daemon's `run_loop`, its
-//! `stop.wait(s)` the loop's `interval`.
+//! overlordd's background loops beside the boot loop: the job consumers, and the cron scheduler's tick and its change
+//! listener (`start`, `listen`). Each is a [`Loop`]: the daemon's `run_loop` runs it until the stop, waiting its
+//! `interval` between two passes.
 
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};

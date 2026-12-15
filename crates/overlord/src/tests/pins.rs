@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use crate::pins::{
     Due, KeptAction, PinChange, PinEnd, PinInput, PinKind, PrRead, Store, TodoReads, Until,
-    UntilKind, end_due, end_due_with, parse_span, parse_until, pr_reads_due,
+    UntilKind, end_due_with, parse_span, parse_until, pr_reads_due,
 };
 use crate::swarm::which_id::{IdKind, which_id};
 use overlord_core::Error;
@@ -491,7 +491,7 @@ fn note(text: &str, until: Option<Until>, expires_in: Option<i64>) -> PinInput {
 }
 
 fn ended(db: &Db, now: f64, reads: &HashMap<String, Option<bool>>) -> Vec<(String, String)> {
-    end_due(db, KEY, now, reads)
+    end_due_with(db, KEY, now, reads, &TodoReads::new())
         .unwrap()
         .into_iter()
         .map(|Due { id, why }| (id, why))

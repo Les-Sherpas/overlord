@@ -7,10 +7,10 @@ use serde_json::{Value, json};
 
 use super::IdPath;
 use super::cells::{fit_cells, string_width};
-use crate::api::auth::audit::{AuditEntry, audit};
 use crate::api::extract::{Json, Path, Query};
 use crate::api::http::{ApiError, Call, Reply, ok};
 use crate::api::schema::{self, BulkAction, Project, wire_name};
+use crate::audit::{AuditEntry, audit};
 use crate::store::tickets::{self, NewTicket};
 use crate::vigie::client::{Request, Timeout};
 use crate::vigie::forward;

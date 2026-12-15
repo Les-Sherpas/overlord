@@ -13,7 +13,7 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -99,7 +99,7 @@ async fn capture(mut pipe: impl AsyncRead + Unpin, into: Arc<Mutex<Captured>>) {
             Ok(0) | Err(_) => return,
             Ok(n) => n,
         };
-        let mut captured = into.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut captured = crate::locks::lock(&into);
         let kept = n.min(OUTPUT_MAX_BYTES.saturating_sub(captured.bytes.len()));
         captured
             .bytes
@@ -122,7 +122,7 @@ async fn drained(
     {
         reader.abort();
     }
-    let captured = std::mem::take(&mut *captured.lock().unwrap_or_else(PoisonError::into_inner));
+    let captured = std::mem::take(&mut *crate::locks::lock(captured));
     (
         String::from_utf8_lossy(&captured.bytes).into_owned(),
         captured.truncated,

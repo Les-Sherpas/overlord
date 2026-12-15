@@ -31,6 +31,7 @@ use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 
 use super::tickets::{LiveState, Observed, js_round};
+use crate::clip::clip_chars;
 use crate::config::stored::{
     STALL_ESCALATE_MINUTES, STALL_ESCALATE_SETTING, STALL_HUNG_MINUTES, STALL_HUNG_SETTING,
     STALL_PROGRESS_MINUTES, STALL_PROGRESS_SETTING, WORKING_HELD_MINUTES, WORKING_HELD_SETTING,
@@ -47,7 +48,7 @@ use crate::reviewer::requests::{
 };
 use crate::session_files::tools::{ToolCall, tool_calls, working_since};
 use crate::store::sessions::{live_session_file_of, main_name};
-use crate::store::stored::stored_int;
+use crate::store::stored::stored_minutes;
 use crate::swarm::alerts::{Fact, SubjectAlertKind, open_since, record_alert, set_open_detail};
 
 /// A process tree using less than this share of one core between two readings reads idle.
@@ -69,13 +70,9 @@ pub struct Thresholds {
     pub working_held: f64,
 }
 
-#[allow(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "stored minutes, far below f64's exact range"
-)]
+/// [`stored_minutes`], at least a minute.
 fn minutes_setting(db: &Db, key: &str, id: &str, fallback: i64) -> Result<f64, Error> {
-    Ok(stored_int(db, key, id, fallback)?.max(1) as f64 * 60.0)
+    Ok(stored_minutes(db, key, id, fallback)?.max(60.0))
 }
 
 impl Thresholds {
@@ -299,12 +296,7 @@ impl Verdict {
 }
 
 fn short(command: &str) -> String {
-    if command.chars().count() <= COMMAND_MAX {
-        return command.to_owned();
-    }
-    let mut out: String = command.chars().take(COMMAND_MAX - 1).collect();
-    out.push('…');
-    out
+    clip_chars(command, COMMAND_MAX)
 }
 
 #[allow(
@@ -403,6 +395,88 @@ fn when(ts: f64) -> String {
     iso(Some(ts)).unwrap_or_default()
 }
 
+/// ` (timeout_s <t>)` when the run was given one, else nothing.
+fn timeout_note(timeout_s: Option<f64>) -> String {
+    timeout_s.map_or_else(String::new, |t| format!(" (timeout_s {t})"))
+}
+
+/// The body's lines on the run in flight: the call, its processes' CPU, its output and last lines.
+fn in_flight_lines(run: &RunReading, now: f64) -> Vec<String> {
+    let mut lines = vec![format!(
+        "- in flight: `run_process` `{}`{}, called {} ({} ago)",
+        short(&run.command),
+        timeout_note(run.timeout_s),
+        when(run.called),
+        mins(now - run.called)
+    )];
+    lines.push(match run.busy_at_s {
+        Some(busy) => format!(
+            "- its processes (pid {}{}): under {}% of a core since {} ({})",
+            run.pid,
+            run.leaf.as_ref().map_or_else(String::new, |l| format!(
+                ", deepest `{}` pid {}",
+                l.name, l.pid
+            )),
+            js_round(IDLE_CPU_SHARE * 100.0),
+            when(busy.max(run.started)),
+            mins(now - busy.max(run.started))
+        ),
+        None => format!("- its processes (pid {}): not readable", run.pid),
+    });
+    if run.tail.is_empty() {
+        lines.push(format!(
+            "- output: none since it started ({})",
+            mins(now - run.output_at_s)
+        ));
+    } else {
+        lines.push(format!(
+            "- output: none since {} ({}); its last lines:",
+            when(run.output_at_s),
+            mins(now - run.output_at_s)
+        ));
+        let fence = fence_for(&run.tail);
+        lines.push(format!("{fence}text"));
+        lines.extend(run.tail.iter().cloned());
+        lines.push(fence);
+    }
+    lines
+}
+
+/// The body's line on a retry: when, and how each earlier run of the same command ended.
+fn retry_line(retry: &RetryLoop) -> String {
+    let runs: Vec<String> = retry
+        .earlier
+        .iter()
+        .map(|r| {
+            format!(
+                "{} {}{}",
+                hhmm(r.started),
+                r.code
+                    .map_or_else(|| "no exit code".to_owned(), |c| format!("exit {c}")),
+                timeout_note(r.timeout_s)
+            )
+        })
+        .collect();
+    format!(
+        "- retried at {}{}; earlier runs of the same command: {}",
+        hhmm(retry.started),
+        retry
+            .timeout_s
+            .map_or_else(String::new, |t| format!(" with timeout_s {t}")),
+        runs.join("; ")
+    )
+}
+
+/// The body's line on no progress: since when, and the newest sign of progress.
+fn stale_line(stale: &NoProgress, now: f64) -> String {
+    format!(
+        "- no commit, note, file change, watcher progress or merge move since {} ({}; the newest: {})",
+        when(stale.since),
+        mins(now - stale.since),
+        stale.by
+    )
+}
+
 /// The notice's body: every fact found, then the first diagnostic.
 pub fn body(verdict: &Verdict, session: &str, name: &str, now: f64) -> String {
     let mut lines = vec![
@@ -413,76 +487,13 @@ pub fn body(verdict: &Verdict, session: &str, name: &str, now: f64) -> String {
         String::new(),
     ];
     if let Some(run) = verdict.hung.as_ref().or(verdict.run.as_ref()) {
-        lines.push(format!(
-            "- in flight: `run_process` `{}`{}, called {} ({} ago)",
-            short(&run.command),
-            run.timeout_s
-                .map_or_else(String::new, |t| format!(" (timeout_s {t})")),
-            when(run.called),
-            mins(now - run.called)
-        ));
-        match run.busy_at_s {
-            Some(busy) => lines.push(format!(
-                "- its processes (pid {}{}): under {}% of a core since {} ({})",
-                run.pid,
-                run.leaf.as_ref().map_or_else(String::new, |l| format!(
-                    ", deepest `{}` pid {}",
-                    l.name, l.pid
-                )),
-                js_round(IDLE_CPU_SHARE * 100.0),
-                when(busy.max(run.started)),
-                mins(now - busy.max(run.started))
-            )),
-            None => lines.push(format!("- its processes (pid {}): not readable", run.pid)),
-        }
-        if run.tail.is_empty() {
-            lines.push(format!(
-                "- output: none since it started ({})",
-                mins(now - run.output_at_s)
-            ));
-        } else {
-            lines.push(format!(
-                "- output: none since {} ({}); its last lines:",
-                when(run.output_at_s),
-                mins(now - run.output_at_s)
-            ));
-            let fence = fence_for(&run.tail);
-            lines.push(format!("{fence}text"));
-            lines.extend(run.tail.iter().cloned());
-            lines.push(fence);
-        }
+        lines.extend(in_flight_lines(run, now));
     }
     if let Some(retry) = &verdict.retry {
-        let runs: Vec<String> = retry
-            .earlier
-            .iter()
-            .map(|r| {
-                format!(
-                    "{} {}{}",
-                    hhmm(r.started),
-                    r.code
-                        .map_or_else(|| "no exit code".to_owned(), |c| format!("exit {c}")),
-                    r.timeout_s
-                        .map_or_else(String::new, |t| format!(" (timeout_s {t})"))
-                )
-            })
-            .collect();
-        lines.push(format!(
-            "- retried at {}{}; earlier runs of the same command: {}",
-            hhmm(retry.started),
-            retry
-                .timeout_s
-                .map_or_else(String::new, |t| format!(" with timeout_s {t}")),
-            runs.join("; ")
-        ));
+        lines.push(retry_line(retry));
     }
     if let Some(stale) = &verdict.stale {
-        lines.push(format!(
-            "- no commit, note, file change, watcher progress or merge move since {} ({}; the newest: {})",
-            when(stale.since),
-            mins(now - stale.since),
-            stale.by
-        ));
+        lines.push(stale_line(stale, now));
     }
     lines.push(String::new());
     lines.push(format!(

@@ -8,7 +8,7 @@
 //! ([`crate::node::node_exec`]); `overlord node join`: this machine enrolls as a node of a central.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use overlord_core::jobs::USER_PRINCIPAL;
@@ -22,8 +22,9 @@ use overlord_node_proto::{
 use serde_json::{Value, json};
 
 use super::{Ctx, Handler, Keyed, Output, Registry};
-use crate::api::auth::audit::{AuditEntry, audit};
+use crate::audit::{AuditEntry, audit};
 use crate::caller::{Gate, Principal, require_session};
+use crate::locks::lock;
 use crate::mimic::{node_keys, sync};
 use crate::node::approval::command_sha256;
 use crate::node::identity::join;
@@ -33,7 +34,7 @@ use crate::node::offline::{OfflineChoice, drop_waits};
 use crate::node::run::{mimic_config, node_home};
 use crate::node::{enroll, registry};
 use crate::profile::Profile;
-use crate::session_host::status_word;
+use crate::session_host::{PaneStatus, status_word};
 use crate::store::sessions::{
     add_node_session, node_sessions, read_session, retire_node_session, set_session_file,
     set_session_node,
@@ -458,12 +459,8 @@ async fn move_verb(mut ctx: Ctx) -> Result<Output, Error> {
     // The last is the one the session runs on now; the rest must stop proving it, or a start that never happened
     // leaves a live credential behind -- and so does a failed move, whose earlier token is not reached by the
     // success path's retirement.
-    let db = launches.db.lock().unwrap_or_else(PoisonError::into_inner);
-    let tokens = launches
-        .tokens
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let db = lock(&launches.db);
+    let tokens = lock(&launches.tokens).clone();
     if let Some(token) = tokens.last() {
         retire_session_tokens(&db, &key, &session, token, ctx.now)?;
     }
@@ -534,7 +531,7 @@ struct RowLaunches {
 
 impl Launches for RowLaunches {
     fn launch(&self, session: &str, on: &Place) -> Result<SpawnSpec, Error> {
-        let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+        let db = lock(&self.db);
         let row = read_session(&db, &self.key, session)?
             .ok_or_else(|| Error::refused(format!("{session} is no session of {}", self.key)))?;
         let profile = row.profile.unwrap_or(Profile::Worker);
@@ -564,10 +561,7 @@ impl Launches for RowLaunches {
                 crate::bind::session_layer(session, Some(profile), false, &self.key, &token)
             }
         };
-        self.tokens
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(token);
+        lock(&self.tokens).push(token);
         Ok(spec)
     }
 }
@@ -585,7 +579,7 @@ async fn sessions_verb(ctx: Ctx) -> Result<Output, Error> {
             "session": session,
             "node": node,
             "running": status.as_ref().is_some_and(|s| s.running),
-            "status": status_word(status.as_ref()),
+            "status": status_word(status.as_ref()).map(PaneStatus::as_str),
             "pid": status.as_ref().and_then(|s| s.pid),
             "file": status.as_ref().and_then(|s| s.session.clone()),
             "cwd": status.as_ref().and_then(|s| s.cwd.clone()),
@@ -677,11 +671,7 @@ fn list_verb(ctx: &Ctx) -> Result<Output, Error> {
 async fn revoke_verb(mut ctx: Ctx) -> Result<Output, Error> {
     let name = ctx.required("name")?.to_owned();
     let db = Mutex::new(ctx.take_db()?);
-    let revoked = registry::revoke(
-        &db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
-        &name,
-        ctx.now,
-    )?;
+    let revoked = registry::revoke(&lock(&db), &name, ctx.now)?;
     if let Some(rpc) = &ctx.rpc {
         rpc.unlink(&revoked.id);
     }

@@ -23,7 +23,8 @@ use serde_json::json;
 
 use crate::config::stored::PROTECTED_PUSH;
 use crate::merge::ladder::{
-    PROTECTED_PUSH_LADDER, Stance, Yes, named_repo, spent_by_use, stance, yes_holds,
+    GrantRow, PROTECTED_PUSH_GRANTS, PROTECTED_PUSH_LADDER, Stance, Yes, named_repo, spent_by_use,
+    stance, yes_holds,
 };
 
 /// One live yes: the session it was given to may `git push` to `branch` of `repo`.
@@ -48,6 +49,20 @@ impl PushGrant {
             && self.repo.eq_ignore_ascii_case(repo)
             && self.branch == branch
             && yes_holds(&self.level, self.expires_ts, now, current)
+    }
+}
+
+impl From<GrantRow<String>> for PushGrant {
+    fn from(row: GrantRow<String>) -> PushGrant {
+        PushGrant {
+            repo: row.repo,
+            branch: row.scope,
+            session: row.session,
+            level: row.level,
+            granted_by: row.granted_by,
+            granted_ts: row.granted_ts,
+            expires_ts: row.expires_ts,
+        }
     }
 }
 
@@ -90,24 +105,11 @@ fn named_branch(branch: &str) -> Result<(), Error> {
 }
 
 fn read_grants(db: &Db, key: &str, repo: Option<&str>) -> Result<Vec<PushGrant>, Error> {
-    let mut stmt = db.conn().prepare(
-        "SELECT repo, branch, session, level, granted_by, granted_ts, expires_ts FROM protected_push_grant
-          WHERE workspace=?1 AND (?2 IS NULL OR repo=lower(?2)) ORDER BY repo, branch, session",
-    )?;
-    let rows = stmt
-        .query_map(params![key, repo], |r| {
-            Ok(PushGrant {
-                repo: r.get(0)?,
-                branch: r.get(1)?,
-                session: r.get(2)?,
-                level: r.get(3)?,
-                granted_by: r.get(4)?,
-                granted_ts: r.get(5)?,
-                expires_ts: r.get(6)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+    Ok(PROTECTED_PUSH_GRANTS
+        .read(db, key, repo)?
+        .into_iter()
+        .map(PushGrant::from)
+        .collect())
 }
 
 /// The yes that lets `session` push to `branch` of `repo` at `now`, when one is live.
@@ -178,9 +180,9 @@ pub fn grant(
     if let Some(refused) = nothing_to(level, "give") {
         return Err(refused);
     }
-    let given = PushGrant {
+    let given = GrantRow {
         repo: repo.to_owned(),
-        branch: branch.to_owned(),
+        scope: branch.to_owned(),
         session: session.to_owned(),
         level: level.to_owned(),
         granted_by: by.to_owned(),
@@ -188,28 +190,24 @@ pub fn grant(
         expires_ts: PROTECTED_PUSH_LADDER.expiry(db, key, level, now)?,
     };
     db.atomically(|| -> Result<(), Error> {
-        db.conn().execute(
-            "INSERT INTO protected_push_grant (workspace, repo, branch, session, level, granted_by, granted_ts, expires_ts)
-             VALUES (?1,lower(?2),?3,?4,?5,?6,?7,?8)
-             ON CONFLICT(workspace, repo, branch, session) DO UPDATE SET
-               level=excluded.level, granted_by=excluded.granted_by, granted_ts=excluded.granted_ts,
-               expires_ts=excluded.expires_ts",
-            params![
-                key,
-                given.repo,
-                given.branch,
-                given.session,
-                given.level,
-                given.granted_by,
-                given.granted_ts,
-                given.expires_ts
-            ],
+        PROTECTED_PUSH_GRANTS.upsert(db, key, &given)?;
+        let at = Where {
+            repo,
+            branch,
+            session,
+        };
+        let id = event(
+            db,
+            key,
+            &at,
+            by,
+            "granted",
+            &format!("for {session} ({level})"),
+            now,
         )?;
-        let at = Where { repo, branch, session };
-        let id = event(db, key, &at, by, "granted", &format!("for {session} ({level})"), now)?;
         ticket_line(db, key, &at, by, (now, id), Line::Granted)
     })?;
-    Ok(given)
+    Ok(PushGrant::from(given))
 }
 
 /// A session asks for a yes it cannot give itself: the event and its ticket line say so, and the caller tells the main
@@ -257,7 +255,7 @@ pub fn revoke(
         .collect();
     db.atomically(|| -> Result<(), Error> {
         for g in &ended {
-            delete_grant(db, key, &g.repo, &g.branch, &g.session)?;
+            PROTECTED_PUSH_GRANTS.delete(db, key, &g.repo, g.branch.as_str(), &g.session)?;
             let at = Where {
                 repo: &g.repo,
                 branch: &g.branch,
@@ -311,7 +309,7 @@ pub fn record_push(
     };
     db.atomically(|| -> Result<(), Error> {
         if grant.as_ref().is_some_and(|g| spent_by_use(&g.level)) {
-            delete_grant(db, key, repo, branch, session)?;
+            PROTECTED_PUSH_GRANTS.delete(db, key, repo, branch, session)?;
         }
         let at = Where {
             repo,
@@ -321,15 +319,6 @@ pub fn record_push(
         let id = event(db, key, &at, session, "pushed", level, now)?;
         ticket_line(db, key, &at, session, (now, id), Line::Pushed)
     })
-}
-
-fn delete_grant(db: &Db, key: &str, repo: &str, branch: &str, session: &str) -> Result<(), Error> {
-    db.conn().execute(
-        "DELETE FROM protected_push_grant
-          WHERE workspace=?1 AND repo=lower(?2) AND branch=?3 AND session=?4",
-        params![key, repo, branch, session],
-    )?;
-    Ok(())
 }
 
 /// The branch a line is about, and the session whose yes and push it is.

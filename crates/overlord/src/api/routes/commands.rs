@@ -3,8 +3,8 @@
 //! prompt can name. Each is one allowlisted command (`rpc::agent_commands`) answered with the agent's `data`, but the
 //! tree, which overlordd builds from the session file (`api::session_tree`); the mutations are audited.
 //!
-//! TS's `untimed` (lifting Bun's idle timeout for the slow `set_model`, `compact` and `navigate_tree`) has no
-//! counterpart: the axum listener sets no idle timeout, so a slow answer is already waited for.
+//! The slow `set_model`, `compact` and `navigate_tree` need no timeout lifted: the axum listener sets no idle timeout,
+//! so a slow answer is already waited for.
 
 use std::collections::HashSet;
 use std::path::{self, PathBuf};
@@ -29,7 +29,7 @@ use crate::api::schema::{self, MaybeProject, wire_name};
 use crate::api::session_tree::rewind_tree;
 use crate::api::system_prompt::{OverlordTexts, SessionSystemPrompt, label_system_prompt};
 use crate::catalog::split;
-use crate::cli::tools::Role;
+use crate::profile::Role;
 use crate::rpc::agent_commands::AgentCommand;
 use crate::store::overrides::drop_override;
 use crate::store::sessions::{find_session, set_session_file};
@@ -208,7 +208,7 @@ async fn home_files(env: &overlord_core::Env, cwd: PathBuf, query: &str) -> Vec<
     pick_entries(&with_folders(files), query)
 }
 
-/// TS `levelsData`: `{levels: string[]}`, loose.
+/// The levels answer's data: `{levels: string[]}`, loose.
 fn levels_of(levels: &Value) -> Option<Vec<String>> {
     levels
         .get("levels")?
@@ -218,7 +218,7 @@ fn levels_of(levels: &Value) -> Option<Vec<String>> {
         .collect()
 }
 
-/// TS `stateData`: the session's thinking level and model, `None` when the state does not fit.
+/// The state answer's data: the session's thinking level and model, `None` when the state does not fit.
 fn state_of(state: &Value) -> Option<(Option<String>, Option<schema::Model>)> {
     let o = state.as_object()?;
     let current = match o.get("thinkingLevel") {

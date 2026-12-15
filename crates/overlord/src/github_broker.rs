@@ -26,14 +26,44 @@ pub struct TokenRequest {
     pub main_session: bool,
 }
 
+/// Which source issued a token, and the value of [`TOKEN_SOURCE_SETTING`] naming it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenSourceKind {
+    /// The account's own token ([`AccountTokenSource`]).
+    Account,
+    /// The GitHub App's installation tokens.
+    App,
+}
+
+impl TokenSourceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TokenSourceKind::Account => "account",
+            TokenSourceKind::App => "app",
+        }
+    }
+
+    /// The kind `value` spells, `None` for any other.
+    pub fn parse(value: &str) -> Option<TokenSourceKind> {
+        [TokenSourceKind::Account, TokenSourceKind::App]
+            .into_iter()
+            .find(|kind| kind.as_str() == value)
+    }
+}
+
+impl std::fmt::Display for TokenSourceKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// A token issued for one [`TokenRequest`]. Its `Debug` never prints the token.
 #[derive(Clone, PartialEq, Eq)]
 pub struct IssuedToken {
     pub token: String,
     /// When it stops working (ISO 8601); `None` for a token that lasts until revoked.
     pub expires_at: Option<String>,
-    /// `"account"` or `"app"`.
-    pub source: &'static str,
+    pub source: TokenSourceKind,
 }
 
 impl std::fmt::Debug for IssuedToken {
@@ -41,7 +71,7 @@ impl std::fmt::Debug for IssuedToken {
         f.debug_struct("IssuedToken")
             .field("token", &"[redacted]")
             .field("expires_at", &self.expires_at)
-            .field("source", &self.source)
+            .field("source", &self.source.as_str())
             .finish()
     }
 }
@@ -75,7 +105,7 @@ impl GithubTokenSource for AccountTokenSource {
             Ok(IssuedToken {
                 token,
                 expires_at: None,
-                source: "account",
+                source: TokenSourceKind::Account,
             })
         })
     }
@@ -100,8 +130,10 @@ impl GithubTokenSource for RefusingSource {
 pub fn source_for_daemon(env: &Env, exec: Arc<dyn Exec>) -> Arc<dyn GithubTokenSource> {
     match crate::config::daemon::daemon_setting(env, TOKEN_SOURCE_SETTING) {
         Ok(None) => Arc::new(AccountTokenSource { exec }),
-        Ok(Some(value)) if value == "account" => Arc::new(AccountTokenSource { exec }),
-        Ok(Some(value)) if value == "app" => {
+        Ok(Some(value)) if TokenSourceKind::parse(&value) == Some(TokenSourceKind::Account) => {
+            Arc::new(AccountTokenSource { exec })
+        }
+        Ok(Some(value)) if TokenSourceKind::parse(&value) == Some(TokenSourceKind::App) => {
             match crate::github_app::app_source(
                 &crate::guard::session::state_dir(env),
                 Arc::new(overlord_core::SystemClock),
@@ -189,7 +221,7 @@ mod tests {
         let issued = IssuedToken {
             token: "gho_secret".to_owned(),
             expires_at: None,
-            source: "account",
+            source: TokenSourceKind::Account,
         };
         assert!(!format!("{issued:?}").contains("gho_secret"));
     }
@@ -199,7 +231,7 @@ mod tests {
         let exec = Arc::new(FakeExec::new().on("auth token -u octocat", Ran::ok("gho_abc\n")));
         let issued = AccountTokenSource { exec }.issue(&request()).await.unwrap();
         assert_eq!(issued.token, "gho_abc");
-        assert_eq!(issued.source, "account");
+        assert_eq!(issued.source, TokenSourceKind::Account);
         assert_eq!(issued.expires_at, None);
     }
 

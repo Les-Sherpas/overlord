@@ -4,22 +4,17 @@
 //! hook's error is logged and neither undoes the close nor skips a later hook. `subject close` (10) and the
 //! close-by-facts loop (13a) both close through [`crate::store::tickets::close`] then [`TicketHooks::closed`].
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
-use overlord_core::Error;
-
 use super::Swarm;
+use crate::future::BoxFuture;
 use crate::store::tickets::Closed;
-
-pub type HookFuture<'a> = Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>>;
 
 /// One step run after a close.
 pub trait CloseHook: Send + Sync + std::fmt::Debug {
     /// Its name in the log line of a failure.
     fn name(&self) -> &'static str;
-    fn run<'a>(&'a self, swarm: &'a Swarm, key: &'a str, closed: &'a Closed) -> HookFuture<'a>;
+    fn run<'a>(&'a self, swarm: &'a Swarm, key: &'a str, closed: &'a Closed) -> BoxFuture<'a, ()>;
 }
 
 /// The hooks a close runs, in order. One value on [`Swarm`]; tests replace it.

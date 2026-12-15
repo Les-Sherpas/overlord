@@ -3,7 +3,8 @@
 //! the guard lets it make, and the land merges the fix-up head once its review approved it.
 
 use super::*;
-use crate::merge::land::{MERGED, RENUMBER_ASKED, RENUMBERED, renumber_push_allowed};
+use crate::merge::land::MERGED;
+use crate::merge::renumber::{RENUMBER_ASKED, RENUMBERED, renumber_push_allowed};
 use crate::merge::sequenced::{CLAIMED, COLLISION};
 use crate::merge::slots::slot_json;
 use crate::reviewer::requests::open_merge_request;

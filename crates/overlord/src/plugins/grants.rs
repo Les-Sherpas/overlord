@@ -206,12 +206,12 @@ pub fn stored(db: &Db, plugin_id: &str) -> Result<Option<Grant>, Error> {
         .optional()?)
 }
 
-/// Records that the user allowed `key` for `plugin_id`, replacing any earlier grant of that plugin.
-pub fn allow(db: &Db, plugin_id: &str, key: &str, now: f64) -> Result<(), Error> {
+/// Records that the user allowed `grant_key` ([`grant_key`]) for `plugin_id`, replacing any earlier grant of that plugin.
+pub fn allow(db: &Db, plugin_id: &str, grant_key: &str, now: f64) -> Result<(), Error> {
     db.conn().execute(
         "INSERT INTO plugin_grants (plugin_id, key_sha256, granted_ts) VALUES (?1, ?2, ?3)
          ON CONFLICT (plugin_id) DO UPDATE SET key_sha256 = excluded.key_sha256, granted_ts = excluded.granted_ts",
-        rusqlite::params![plugin_id, key, now],
+        rusqlite::params![plugin_id, grant_key, now],
     )?;
     Ok(())
 }
@@ -224,9 +224,9 @@ pub fn forget(db: &Db, plugin_id: &str) -> Result<bool, Error> {
         > 0)
 }
 
-/// Where a plugin stands: granted when there is nothing to review, or the stored grant is its current key.
-pub fn state_of(key: &str, nothing: bool, stored: Option<&Grant>) -> GrantState {
-    if nothing || stored.is_some_and(|grant| grant.key_sha256 == key) {
+/// Where a plugin stands: granted when there is nothing to review, or the stored grant is its current `grant_key`.
+pub fn state_of(grant_key: &str, nothing: bool, stored: Option<&Grant>) -> GrantState {
+    if nothing || stored.is_some_and(|grant| grant.key_sha256 == grant_key) {
         GrantState::Granted
     } else {
         GrantState::NeedsReview

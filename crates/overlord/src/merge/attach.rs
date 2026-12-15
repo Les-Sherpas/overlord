@@ -297,32 +297,64 @@ pub async fn attach_pr(
     reviewer: Option<&str>,
     by: &str,
 ) -> Result<Slot, Error> {
-    let (db, exec, key, now) = (c.db, c.exec, c.key, c.now);
-    let slot_no = slot.slot_no;
-    let slug = slot.slug.clone();
-    let repo = slot.repo.clone();
-    merge_auth(db, exec, c.github, key, &repo).await?;
-    let read = read_now(db, exec, c.github, key, &repo, pr).await?;
-    let facts = read_repo_now(db, exec, c.github, key, &repo).await?;
-    let method = facts.method;
+    let (db, exec, key) = (c.db, c.exec, c.key);
+    let repo = &slot.repo;
+    merge_auth(db, exec, c.github, key, repo).await?;
+    let read = read_now(db, exec, c.github, key, repo, pr).await?;
+    let facts = read_repo_now(db, exec, c.github, key, repo).await?;
     // Links an earlier repository of this name left neither claim nor block this pull request. A failed adopt is told
     // and the attach goes on, judged by the links as they stand.
-    if let Err(e) = adopt_repo_name(c, &repo, facts.id).await {
+    if let Err(e) = adopt_repo_name(c, repo, facts.id).await {
         tracing::info!(
             "merge attach: {repo}: links of an earlier repository of the name: {}",
             e.message()
         );
     }
-    // A work ticket whose pull request overlordd read attaches pull requests of its own: its links (every one of its
-    // branches, its `Ticket: <slug>` marked ones, those stacked on them) or a merge train that carries one of them.
-    let mine = ticket_pr_of(&lock(db), key, &slug)?;
-    let label = ticket_label(&lock(db), key, &slug)?;
+    check_attachable(c, slot, pr, &read, facts.method).await?;
+    // What the head changes is read now, so the call (a verdict's carry, a parallel call, the low-risk rule) need not
+    // wait for overlordd's next pass; the pass reads it again if this fails.
+    if let Err(e) = ensure_head_facts(
+        db,
+        exec,
+        c.github,
+        key,
+        &HeadOf {
+            repo,
+            pr,
+            base: &read.base,
+            sha: &read.head,
+        },
+        c.now,
+    )
+    .await
+    {
+        tracing::info!("merge attach: head facts: {}", e.message());
+    }
+    let (slot, carried) = record_attached(c, slot, pr, reviewer, &read, facts.id)?;
+    let body = attached_notice(c, &slot, pr, by)?;
+    tell_attached(c, &slot, pr, &carried, &body).await;
+    Ok(slot)
+}
+
+/// Refuse `pr` (read as `read`) for `slot` unless it is the ticket's own (its links: every one of its branches, its
+/// `Ticket: <slug>` marked ones, those stacked on them, or a merge train that carries one of them), open, and, where
+/// its repository squashes by `method` under `merge.conventional-owners`, titled as a Conventional Commit header.
+async fn check_attachable(
+    c: &AttachCtx<'_>,
+    slot: &Slot,
+    pr: i64,
+    read: &PrView,
+    method: MergeMethod,
+) -> Result<(), Error> {
+    let (db, key, repo) = (c.db, c.key, &slot.repo);
+    let mine = ticket_pr_of(&lock(db), key, &slot.slug)?;
+    let label = ticket_label(&lock(db), key, &slot.slug)?;
     if let Some(mine) = mine {
         let db = Arc::clone(db);
-        let exec = Arc::clone(exec);
+        let exec = Arc::clone(c.exec);
         let ask = OwnAsk {
             key: key.to_owned(),
-            slug: slug.clone(),
+            slug: slot.slug.clone(),
             label,
             mine,
             repo: repo.clone(),
@@ -339,102 +371,110 @@ pub async fn attach_pr(
             read.state.as_str().to_lowercase()
         )));
     }
-    if squash_subject_required(&lock(db), key, &repo, method)? {
+    if squash_subject_required(&lock(db), key, repo, method)? {
         squash_message(&read.merged_as(pr), &[]).map_err(|e| {
             Error::refused(format!(
                 "{}, then attach it again",
-                not_conventional(&repo, &e)
+                not_conventional(repo, &e)
             ))
         })?;
     }
-    // What the head changes is read now, so the call (a verdict's carry, a parallel call, the low-risk rule) need not
-    // wait for overlordd's next pass; the pass reads it again if this fails.
-    if let Err(e) = ensure_head_facts(
-        db,
-        exec,
-        c.github,
+    Ok(())
+}
+
+/// Record `pr` (read as `read`, of the repository whose GitHub id is `repo_id`) on `slot` in one lock: the slot's
+/// head, its link (its pending link gives way), the reviewer when one is named, a merge train its body declares and
+/// the slots it carries, and its review asked. Returns the slot as attached and the slots the train took.
+fn record_attached(
+    c: &AttachCtx<'_>,
+    slot: &Slot,
+    pr: i64,
+    reviewer: Option<&str>,
+    read: &PrView,
+    repo_id: i64,
+) -> Result<(Slot, Vec<Slot>), Error> {
+    let (key, now, slot_no, repo) = (c.key, c.now, slot.slot_no, &slot.repo);
+    let db = lock(c.db);
+    let head = HeadOf {
+        repo,
+        pr,
+        base: &read.base,
+        sha: &read.head,
+    };
+    let mut attached = super::slots::attach(&db, key, slot_no, &head, now)?;
+    task_links::attach_link(
+        &db,
         key,
-        &HeadOf {
-            repo: &repo,
+        slot_no,
+        &task_links::Row {
+            slug: &slot.slug,
+            repo,
             pr,
-            base: &read.base,
-            sha: &read.head,
+            state: read.state,
+            head: &read.branch,
+            how: task_links::How::MergeSlot,
+            slot_no: Some(slot_no),
+            repo_id: Some(repo_id),
         },
         now,
-    )
-    .await
-    {
-        tracing::info!("merge attach: head facts: {}", e.message());
+    )?;
+    if let Some(name) = reviewer {
+        super::slots::reassign_reviewer(&db, key, slot_no, Some(name), now)?;
+        attached.reviewer = Some(name.to_owned());
     }
-    let (slot, carried) = {
-        let db = lock(db);
-        let mut slot =
-            super::slots::attach(&db, key, slot_no, &repo, &read.base, pr, &read.head, now)?;
-        task_links::attach_link(
+    // A pull request whose body names what it carries is a train: the train its session declared on its base adopts
+    // it, keeping its id, so the carriages already recorded under the declaration belong to it.
+    if !read.carries.is_empty() {
+        super::train::attach_in(
             &db,
             key,
+            &attached.repo,
+            &attached.base,
+            &attached.session,
             slot_no,
-            &task_links::Row {
-                slug: &slug,
-                repo: &repo,
-                pr,
-                state: read.state,
-                head: &read.branch,
-                how: task_links::How::MergeSlot,
-                slot_no: Some(slot_no),
-                repo_id: Some(facts.id),
-            },
+            pr,
             now,
         )?;
-        if let Some(name) = reviewer {
-            super::slots::reassign_reviewer(&db, key, slot_no, Some(name), now)?;
-            slot.reviewer = Some(name.to_owned());
-        }
-        // A pull request whose body names what it carries is a train: the train its session declared on its base adopts
-        // it, keeping its id, so the carriages already recorded under the declaration belong to it.
-        if !read.carries.is_empty() {
-            super::train::attach_in(
-                &db,
-                key,
-                &slot.repo,
-                &slot.base,
-                &slot.session,
-                slot_no,
-                pr,
-                now,
-            )?;
-        }
-        let taken = super::train::register_in(&db, key, &slot, &read.carries, false, now)?;
-        // Asked as the pull request is attached; the pool hands it out once the head's checks are green.
-        let gate = super::slots::review_gate(&db, key, &slot.repo)?;
-        if let Err(e) = ask_review(&db, key, &slot, gate, now) {
-            tracing::info!("merge attach: review ask: {}", e.message());
-        }
-        (slot, taken)
+    }
+    let taken = super::train::register_in(&db, key, &attached, &read.carries, false, now)?;
+    // Asked as the pull request is attached; the pool hands it out once the head's checks are green.
+    let gate = super::slots::review_gate(&db, key, &attached.repo)?;
+    if let Err(e) = ask_review(&db, key, &attached, gate, now) {
+        tracing::info!("merge attach: review ask: {}", e.message());
+    }
+    Ok((attached, taken))
+}
+
+/// The orchestrator's notice of `pr` attached to `slot` by `by`: its line, the train it is, the other slots of its base.
+fn attached_notice(c: &AttachCtx<'_>, slot: &Slot, pr: i64, by: &str) -> Result<String, Error> {
+    let (key, now) = (c.key, c.now);
+    let db = lock(c.db);
+    let train = match super::train::carried_prs(&db, key, &slot.repo, pr)? {
+        list if list.is_empty() => String::new(),
+        list => format!(
+            "\n\nIt is a merge train carrying {}: one call merges them all, and its review covers them all.",
+            super::train::pr_list(&list)
+        ),
     };
-    let body = {
-        let db = lock(db);
-        let train = match super::train::carried_prs(&db, key, &slot.repo, pr)? {
-            list if list.is_empty() => String::new(),
-            list => format!(
-                "\n\nIt is a merge train carrying {}: one call merges them all, and its review covers them all.",
-                super::train::pr_list(&list)
-            ),
-        };
-        format!(
-            "slot {}: {by} attached `{name}` on {head}.\n\n- {line}{train}{carried}\n\nIt is called once its gate \
-             is green (`merge_update` with `ready: true`).",
-            slot.label(),
-            name = slot.name(),
-            head = short(&slot.head_sha),
-            line = slot_line(&db, &slot, now)?,
-            carried = match queue_lines(&db, &slot, now)? {
-                lines if lines.is_empty() => String::new(),
-                lines => format!("\nThe other slots of its base:\n{}\n", lines.join("\n")),
-            },
-        )
-    };
-    for s in &carried {
+    Ok(format!(
+        "slot {}: {by} attached `{name}` on {head}.\n\n- {line}{train}{carried}\n\nIt is called once its gate \
+         is green (`merge_update` with `ready: true`).",
+        slot.label(),
+        name = slot.name(),
+        head = short(&slot.head_sha),
+        line = slot_line(&db, slot, now)?,
+        carried = match queue_lines(&db, slot, now)? {
+            lines if lines.is_empty() => String::new(),
+            lines => format!("\nThe other slots of its base:\n{}\n", lines.join("\n")),
+        },
+    ))
+}
+
+/// Tell the sessions of the slots `slot`'s train `carried`, the orchestrator `body`, and hand out reviews: each best
+/// effort, logged when it fails.
+async fn tell_attached(c: &AttachCtx<'_>, slot: &Slot, pr: i64, carried: &[Slot], body: &str) {
+    let (db, key, now) = (c.db, c.key, c.now);
+    for s in carried {
         let carried_body = format!(
             "`{}` is carried by the merge train `{}` ({driver}): the train merges it, and overlord closes it with \
              \"Merged in #{pr}\" once the train merged. Do not attach it to a slot of its own or merge it yourself. New \
@@ -447,13 +487,12 @@ pub async fn attach_pr(
             tracing::info!("merge attach: carried session: {}", e.message());
         }
     }
-    if let Err(e) = tell_orchestrator(db, c.notify, &slot, Some(&slot.session), &body).await {
+    if let Err(e) = tell_orchestrator(db, c.notify, slot, Some(&slot.session), body).await {
         tracing::info!("merge attach: orchestrator: {}", e.message());
     }
     if let Err(e) = crate::reviewer::dispatch::dispatch_reviews(db, key, c.notify, now).await {
         tracing::info!("merge attach: dispatch: {}", e.message());
     }
-    Ok(slot)
 }
 
 /// The slots pass's attach of an ordered slot: the open pull request on its pending link's branch (`open_on` names it,

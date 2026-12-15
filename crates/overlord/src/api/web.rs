@@ -7,7 +7,7 @@ use overlord_core::{Env, Error};
 
 use crate::config::daemon::daemon_setting;
 
-/// TS `WebDeps`, but the db and the clock, which are the API's own (`ApiDeps`).
+/// What the web routes are handed, but the db and the clock, which are the API's own (`ApiDeps`).
 #[derive(Debug, Clone)]
 pub struct WebDeps {
     /// The web origin: the first CORS and the guards accept, and the one whose scheme sets the cookies' rules.

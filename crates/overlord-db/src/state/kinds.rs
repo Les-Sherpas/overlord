@@ -27,7 +27,7 @@ impl EntityTable {
         }
     }
 
-    /// `LIVE_TABLE`: the live table each entity table follows.
+    /// The live table each entity table follows.
     pub(crate) fn live_table(self) -> &'static str {
         match self {
             EntityTable::Upgrade => "upgrades",

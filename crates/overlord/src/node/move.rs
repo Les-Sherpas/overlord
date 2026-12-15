@@ -1,4 +1,4 @@
-//! Moving a session between holders (docs/design/distributed-overlord README section 7, decisions D8 and D9, plan T9):
+//! Moving a session between holders (docs/design/distributed-overlord README section 7, decisions D8 and D9):
 //! from this machine to a node, from a node to this machine, or from one node to another.
 //!
 //! A move happens **between turns only**: it waits for the session's quiet point (no turn running, no form asked),
@@ -18,7 +18,7 @@
 //! `--resume` (`SpawnSpec.restore`) and re-roots its recorded cwd itself: no omp change is needed (D8).
 //!
 //! The replica's files are not moved here: the session starts on the replica the destination holds, made empty when
-//! it has none. Moving a replica's files is the replica move's (plan T8).
+//! it has none. Moving a replica's files is not this module's.
 //!
 //! Processes do not move (D9). Each service the session runs on this machine's processing queue declares `on_move`
 //! ([`crate::processes::files::Request::on_move`]): `stop` ends it, `none` leaves it running, and `restart` (the
@@ -27,7 +27,7 @@
 //! Overlord's record of the service. A node's own services are its business: a move off a node ends none of them.
 
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use overlord_core::{Clock, Error};
@@ -214,7 +214,7 @@ pub async fn move_session(deps: &MoveDeps, session: &str, target: &Target) -> Re
 
     let waited_s = wait_quiet(deps, session).await?;
     let source_file = session_file(deps, session, &from).await?;
-    let copy = take(deps, session, &from, &replica, &source_file).await?;
+    let copy = stop_and_copy_transcript(deps, session, &from, &replica, &source_file).await?;
     let sent = copy.tree.digest();
 
     let landed = match land(deps, session, &to, &copy).await {
@@ -431,7 +431,7 @@ fn replica_path(deps: &MoveDeps, replica: &str) -> PathBuf {
 
 /// Refused when the replica is leased to a node other than the session's own holder: two writers.
 fn check_lease(deps: &MoveDeps, replica: &str, from: &Place) -> Result<(), Error> {
-    let db = deps.db.lock().unwrap_or_else(PoisonError::into_inner);
+    let db = crate::locks::lock(&deps.db);
     match lease::current(&db, replica)? {
         Some(lease::Lease {
             holder: Holder::Node(holder),
@@ -523,7 +523,7 @@ struct Copy {
 /// Stop `session` and take its transcript off `from`. Off this machine it is read once the child exited; off a node
 /// it is read at the quiet point, then the child is stopped, as the node finds the file through its running child. A
 /// read that fails leaves the session running, or starts it again.
-async fn take(
+async fn stop_and_copy_transcript(
     deps: &MoveDeps,
     session: &str,
     from: &Place,
@@ -883,7 +883,7 @@ fn hand_over(
     from: &Place,
     to: &Place,
 ) -> Result<Option<lease::Lease>, Error> {
-    let db = deps.db.lock().unwrap_or_else(PoisonError::into_inner);
+    let db = crate::locks::lock(&deps.db);
     let now = deps.clock.now();
     let previous = lease::current(&db, replica)?;
     if let (Place::Node { id, .. }, Some(held)) = (from, &previous)
@@ -975,7 +975,7 @@ async fn back(
                 stop.message()
             );
         }
-        let db = deps.db.lock().unwrap_or_else(PoisonError::into_inner);
+        let db = crate::locks::lock(&deps.db);
         put_back(&db, replica, to, previous.as_ref(), deps.clock.now());
     }
     // The placement is what says where the session belongs now: another actor may have changed it while this move

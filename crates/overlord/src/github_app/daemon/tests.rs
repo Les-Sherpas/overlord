@@ -14,7 +14,7 @@ use overlord_core::{Env, Exec};
 use serde_json::{Value, json};
 
 use super::{DaemonGithub, GhAuth, account_auth, pr_url_repo};
-use crate::github_app::{GithubHttp, GithubRequest, GithubResponse, Use};
+use crate::github_app::{GithubHttp, GithubRequest, GithubResponse, TokenUse};
 use crate::rpc::backend::BoxFuture;
 
 const NOW: f64 = 1_800_000_000.0;
@@ -147,7 +147,7 @@ async fn a_repository_the_app_is_installed_on_is_called_as_the_app_never_as_its_
     assert!(calls.calls().is_empty(), "no gh account token was read");
 
     let asked = rig.fake.seen.lock().unwrap()[1].body.clone().unwrap();
-    let wanted: Value = serde_json::to_value(Use::Overlordd.permissions()).unwrap();
+    let wanted: Value = serde_json::to_value(TokenUse::Overlordd.permissions()).unwrap();
     assert_eq!(asked["permissions"], wanted);
     assert_eq!(asked["repositories"], json!(["overlord"]));
 

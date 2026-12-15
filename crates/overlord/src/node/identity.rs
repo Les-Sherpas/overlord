@@ -11,7 +11,7 @@
 //! its first sealed handshake ([`NodeIdentity::pin_central_key`]), and is held to it from then on.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 use base64::Engine as _;
@@ -100,29 +100,20 @@ impl NodeIdentity {
     /// This identity, `key` pinned as its central's.
     #[must_use]
     pub fn with_central_key(self, key: CentralPublicKey) -> NodeIdentity {
-        *self
-            .central_key
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(key);
+        *crate::locks::lock(&self.central_key) = Some(key);
         self
     }
 
     /// The central's key this node pinned; `None` until it pinned one.
     pub fn central_key(&self) -> Option<CentralPublicKey> {
-        self.central_key
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        crate::locks::lock(&self.central_key).clone()
     }
 
     /// Pin `key` as the central's, on an identity that has none (trust on first use): written to the identity's file
     /// first when it was loaded from one, so a key that could not be kept is not used. Refused when another key is
     /// pinned already: a pinned key never changes.
     pub fn pin_central_key(&self, key: &CentralPublicKey) -> Result<(), Error> {
-        let mut pinned = self
-            .central_key
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut pinned = crate::locks::lock(&self.central_key);
         match &*pinned {
             Some(held) if held == key => return Ok(()),
             Some(held) => {

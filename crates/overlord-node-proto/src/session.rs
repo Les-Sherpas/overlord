@@ -36,7 +36,7 @@ pub struct SpawnSpec {
 }
 
 impl SpawnSpec {
-    /// The spec of an entry nobody started yet (TS `newEntry`): the session's name, nothing else.
+    /// The spec of an entry nobody started yet: the session's name, nothing else.
     pub fn blank(session: &str) -> SpawnSpec {
         SpawnSpec {
             session: session.to_owned(),

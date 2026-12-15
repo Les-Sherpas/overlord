@@ -281,22 +281,20 @@ pub const CHAT_NOTICES: &str = "chat.internal-notices";
 /// The workspace's kill switch for plugin screens (`crate::plugins::shown`).
 pub const PLUGINS_ENABLED: &str = "plugins.enabled";
 
-/// The tickets a session may hold waiting behind its one running ticket when the workspace stores none (11's
-/// per-session queue; a session always runs exactly one).
-/// The reviewer pool's size when the workspace stores none (13).
+/// The reviewer pool's size when the workspace stores none.
 pub const POOL_SIZE_DEFAULT: i64 = 3;
-/// The footprint model when the workspace stores none (14).
+/// The footprint model when the workspace stores none.
 pub const FOOTPRINT_DEFAULT: &str = "mimic/claude-haiku-5-5";
-/// Minutes a change may wait to merge with no progress before the main session hears (12).
+/// Minutes a change may wait to merge with no progress before the main session hears.
 pub const STUCK_MINUTES: i64 = 15;
 /// Minutes a land may go without progress when the workspace stores none, and the least and most a call may name.
 pub const TICKET_TTL_MINUTES: i64 = 20;
 pub const TICKET_TTL_MIN: i64 = 5;
 pub const TICKET_TTL_MAX: i64 = 24 * 60;
-/// The model a session falls back to on a provider refusal (11), and the value that turns the fallback off.
+/// The model a session falls back to on a provider refusal, and the value that turns the fallback off.
 pub const FALLBACK_DEFAULT: &str = "mimic/auto-max";
 pub const FALLBACK_OFF: &str = "off";
-/// Auto-upgrade is opt-in (15): an install that never stored `upgrade.auto` only advises.
+/// Auto-upgrade is opt-in: an install that never stored `upgrade.auto` only advises.
 pub const AUTO_CHOICES: [&str; 2] = ["on", "off"];
 pub const AUTO_DEFAULT: &str = "off";
 

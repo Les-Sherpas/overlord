@@ -484,7 +484,10 @@ pub struct HeadOf<'a> {
 }
 
 /// Keep what a head changes and the earlier heads it is a clean rebase of; the same head read again is the same row.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the head's key (repository, pull request, sha), what it changes and the heads it rebases: one row"
+)]
 pub fn save_head_facts(
     db: &Db,
     key: &str,

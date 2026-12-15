@@ -5,7 +5,7 @@
 //!
 //! The reduced product dropped the terms of what it dropped: `janitor` and `sweep`, the dispatch roles
 //! (`role.{builder,debugger,coordinator,researcher}[.short]`), the 22 pipeline steps and the ticket machine's
-//! `state.ticket.{queued,assigned,blocked,paused}`. A light ticket is open or closed (layer 10); `done` stays the
+//! `state.ticket.{queued,assigned,blocked,paused}`. A light ticket is open or closed; `done` stays the
 //! closed ticket's display word, and `group.*` stay for the panel's lanes. A stored `vocab.<dropped term>`
 //! row is ignored, as any unknown term is.
 

@@ -214,16 +214,16 @@ pub enum PromptDocError {
         line: usize,
         id: String,
     },
-    /// A rule, example, header or footer whose text is empty or blank (`where_` names it).
+    /// A rule, example, header or footer whose text is empty or blank (`part` names it).
     EmptyText {
         line: usize,
-        where_: String,
+        part: String,
     },
     /// A text holding a line the rendered prompt reserves for its tags (`<rule …>`, `</rule>`, `<example …>`,
     /// `</example>`): the renderer adds them. `line` is the tag line's, when the text is written over several lines.
     TagLine {
         line: usize,
-        where_: String,
+        part: String,
     },
 }
 
@@ -248,12 +248,12 @@ impl fmt::Display for PromptDocError {
                     "line {line}: rule `{id}` appears twice: give one another id"
                 )
             }
-            PromptDocError::EmptyText { line, where_ } => {
-                write!(f, "line {line}: {where_} has no text")
+            PromptDocError::EmptyText { line, part } => {
+                write!(f, "line {line}: {part} has no text")
             }
-            PromptDocError::TagLine { line, where_ } => write!(
+            PromptDocError::TagLine { line, part } => write!(
                 f,
-                "line {line}: {where_} holds a <rule> or <example> tag line: the prompt adds those around each rule and example"
+                "line {line}: {part} holds a <rule> or <example> tag line: the prompt adds those around each rule and example"
             ),
         }
     }
@@ -334,13 +334,13 @@ impl At<'_> {
 fn checked_text(
     text: &str,
     at: At<'_>,
-    where_: impl Fn() -> String,
+    part: impl Fn() -> String,
 ) -> Result<String, PromptDocError> {
     let text = trim_blank_lines(text);
     if has_tag_line(&text) {
         return Err(PromptDocError::TagLine {
             line: at.tag_line(),
-            where_: where_(),
+            part: part(),
         });
     }
     Ok(text)
@@ -350,13 +350,13 @@ fn checked_text(
 fn checked_body(
     text: &str,
     at: At<'_>,
-    where_: impl Fn() -> String,
+    part: impl Fn() -> String,
 ) -> Result<String, PromptDocError> {
-    let text = checked_text(text, at, &where_)?;
+    let text = checked_text(text, at, &part)?;
     if text.is_empty() {
         return Err(PromptDocError::EmptyText {
             line: at.line(),
-            where_: where_(),
+            part: part(),
         });
     }
     Ok(text)
@@ -692,28 +692,28 @@ Then stop.
                 "[[rule]]\nid = \"a\"\ntext = \"\\n  \\n\"",
                 PromptDocError::EmptyText {
                     line: 3,
-                    where_: "rule `a`".into(),
+                    part: "rule `a`".into(),
                 },
             ),
             (
                 "[[rule]]\nid = \"a\"\ntext = \"x\"\n[[rule.example]]\nkind = \"pass\"\ntext = \" \"",
                 PromptDocError::EmptyText {
                     line: 6,
-                    where_: "an example of rule `a`".into(),
+                    part: "an example of rule `a`".into(),
                 },
             ),
             (
                 "[header]\ntext = \"<rule id=\\\"x\\\">\"",
                 PromptDocError::TagLine {
                     line: 2,
-                    where_: "the header".into(),
+                    part: "the header".into(),
                 },
             ),
             (
                 "[[rule]]\nid = \"a\"\ntext = '''\nFine.\n</rule>\n'''",
                 PromptDocError::TagLine {
                     line: 5,
-                    where_: "rule `a`".into(),
+                    part: "rule `a`".into(),
                 },
             ),
         ];

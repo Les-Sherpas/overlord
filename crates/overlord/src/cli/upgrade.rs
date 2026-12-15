@@ -1,7 +1,7 @@
 //! The bare verbs `version` and `upgrade`, and who may hand the upgrade job an upgrade.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use overlord_core::exec::Exec;
 use overlord_core::jobs::USER_PRINCIPAL;
@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use super::{Ctx, Handler, Output, Registry};
 use crate::caller::{Caller, Gate, proven_spawned, require_main, spawned_session};
+use crate::locks::lock;
 use crate::store::sessions::main_name;
 use crate::store::workspaces::list_workspaces;
 use crate::upgrade::Fut;
@@ -83,10 +84,6 @@ fn version(ctx: &Ctx) -> Result<Output, Error> {
 #[derive(Debug)]
 struct UpgradeCaller {
     caller: Caller,
-}
-
-fn lock(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Identify for UpgradeCaller {
