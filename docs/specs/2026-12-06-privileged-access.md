@@ -296,7 +296,12 @@ The guard (`overlord guard check`, run by `overlord-merge-guard.ts` on every `to
 overlordd reads the change in that `cwd` (commit: `git diff --cached`; push: `git log -p HEAD --not --remotes`, the
 commits no remote-tracking ref holds, so lines the remote's default branch or the branch's own remote head already has,
 such as those a rebase onto main carries, are never scanned again) and checks every added line against the cleaner.
-Every value a grant resolved counts, whatever its vault field type. A hit refuses the command under rule
+Every value a grant resolved counts, whatever its vault field type. An added line whose every matching form already
+occurs in the base version of the same file is no hit: the base is `HEAD` for a commit and, for a push, the remote's
+default branch (`origin/HEAD`, else `origin/main`, else `origin/master`; `git show <base>:<file>`). A value absent from
+that file, or present only in another file of the base, still hits. Accepted risk: re-copying a value already leaked
+into a file, inside that same file, is no longer flagged (a public login a grant once handed out as a username field,
+repeated across `machine-credentials.yaml`, was refused on every new entry). A hit refuses the command under rule
 `secret-scan`, naming `file:line`, never the value; it writes a `vault.scan` audit row.
 
 ## 8. Agent environment

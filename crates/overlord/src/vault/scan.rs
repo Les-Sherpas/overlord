@@ -1,5 +1,5 @@
 //! The secret scan before a commit or push (spec section 7): every line the change adds, checked against the
-//! [`Cleaner`]; a hit names `file:line`, never the value.
+//! [`Cleaner`] and against the base version of its file; a hit names `file:line`, never the value.
 
 use std::path::Path;
 
@@ -40,6 +40,14 @@ fn new_start(header: &str) -> Option<u64> {
 
 /// Every added line of `patch` (a `git diff` or `git log -p`) that holds a form of a value `cleaner` holds.
 pub fn added_hits(patch: &str, cleaner: &Cleaner) -> Vec<Hit> {
+    added_hit_lines(patch, cleaner)
+        .into_iter()
+        .map(|(hit, _)| hit)
+        .collect()
+}
+
+/// [`added_hits`], each with the added line's text.
+fn added_hit_lines<'p>(patch: &'p str, cleaner: &Cleaner) -> Vec<(Hit, &'p str)> {
     let mut hits = Vec::new();
     let mut file: Option<String> = None;
     let mut line = 0_u64;
@@ -66,11 +74,14 @@ pub fn added_hits(patch: &str, cleaner: &Cleaner) -> Vec<Hit> {
             if let Some(file) = &file
                 && cleaner.hits(added)
             {
-                hits.push(Hit {
-                    file: file.clone(),
-                    line,
-                    what: WHAT.to_owned(),
-                });
+                hits.push((
+                    Hit {
+                        file: file.clone(),
+                        line,
+                        what: WHAT.to_owned(),
+                    },
+                    added,
+                ));
             }
             line += 1;
         } else if text.starts_with(' ') {
@@ -106,7 +117,25 @@ async fn git(cwd: &Path, args: &[&str]) -> Result<Option<String>, Error> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned()))
 }
 
-/// The hits of the change `kind` names in the checkout at `cwd`. An inactive cleaner scans nothing.
+/// The commit a hit's file is compared with: `HEAD` for a commit; for a push the remote's default branch
+/// (`origin/HEAD`, else `origin/main`, else `origin/master`). `None` when there is none: every hit stands.
+async fn base_rev(cwd: &Path, kind: ScanKind) -> Result<Option<String>, Error> {
+    let candidates: &[&str] = match kind {
+        ScanKind::Commit => &["HEAD"],
+        ScanKind::Push => &["origin/HEAD", "origin/main", "origin/master"],
+    };
+    for candidate in candidates {
+        let verify = format!("{candidate}^{{commit}}");
+        if let Some(sha) = git(cwd, &["rev-parse", "--verify", "--quiet", &verify]).await? {
+            return Ok(Some(sha.trim().to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+/// The hits of the change `kind` names in the checkout at `cwd`. An inactive cleaner scans nothing. A hit whose every
+/// matching form already occurs in the base version of the same file (see [`base_rev`]) is no hit: that value is
+/// already where it is being copied to.
 pub async fn scan(cwd: &Path, kind: ScanKind, cleaner: &Cleaner) -> Result<Vec<Hit>, Error> {
     if !cleaner.active() {
         return Ok(Vec::new());
@@ -138,7 +167,33 @@ pub async fn scan(cwd: &Path, kind: ScanKind, cleaner: &Cleaner) -> Result<Vec<H
             cwd.display()
         ))
     })?;
-    Ok(added_hits(&patch, cleaner))
+    let lines = added_hit_lines(&patch, cleaner);
+    if lines.is_empty() {
+        return Ok(Vec::new());
+    }
+    let base = base_rev(cwd, kind).await?;
+    let mut base_files: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut hits = Vec::new();
+    for (hit, text) in lines {
+        if let Some(base) = &base {
+            if !base_files.contains_key(&hit.file) {
+                let spec = format!("{base}:{}", hit.file);
+                let known = git(cwd, &["show", "--no-textconv", &spec])
+                    .await?
+                    .unwrap_or_default();
+                base_files.insert(hit.file.clone(), known);
+            }
+            if base_files
+                .get(&hit.file)
+                .is_some_and(|known| !cleaner.hits_beyond(text, known))
+            {
+                continue;
+            }
+        }
+        hits.push(hit);
+    }
+    Ok(hits)
 }
 
 #[cfg(test)]
@@ -312,5 +367,76 @@ mod tests {
             .unwrap();
         let at: Vec<(&str, u64)> = hits.iter().map(|h| (h.file.as_str(), h.line)).collect();
         assert_eq!(at, [("leak.txt", 2)]);
+    }
+
+    /// `main` holds `creds.yaml` with `owner: <VALUE>` and `other.yaml` with the value too; `work` is on a new branch
+    /// `infra` from it.
+    fn remote_with_creds_on_main() -> Remote {
+        let remote = remote_with_feat();
+        run_git(&remote.work, &["checkout", "-q", "main"]);
+        commit_file(
+            &remote.work,
+            "creds.yaml",
+            &format!("- name: a\n  owner: {VALUE}\n"),
+        );
+        commit_file(&remote.work, "other.yaml", &format!("owner: {VALUE}\n"));
+        run_git(&remote.work, &["push", "-q", "origin", "main"]);
+        run_git(&remote.work, &["checkout", "-q", "-b", "infra"]);
+        remote
+    }
+
+    #[tokio::test]
+    async fn a_value_already_in_the_base_version_of_the_same_file_is_not_refused() {
+        let remote = remote_with_creds_on_main();
+        commit_file(
+            &remote.work,
+            "creds.yaml",
+            &format!("- name: a\n  owner: {VALUE}\n- name: b\n  owner: {VALUE}\n"),
+        );
+        let hits = scan(&remote.work, ScanKind::Push, &cleaner())
+            .await
+            .unwrap();
+        assert_eq!(hits, Vec::new());
+    }
+
+    #[tokio::test]
+    async fn a_value_missing_from_the_base_file_is_refused() {
+        let remote = remote_with_creds_on_main();
+        let other = cleaner();
+        other.add("another-secret-value");
+        commit_file(
+            &remote.work,
+            "creds.yaml",
+            &format!("- name: a\n  owner: {VALUE}\n- name: b\n  token: another-secret-value\n"),
+        );
+        let hits = scan(&remote.work, ScanKind::Push, &other).await.unwrap();
+        let at: Vec<(&str, u64)> = hits.iter().map(|h| (h.file.as_str(), h.line)).collect();
+        assert_eq!(at, [("creds.yaml", 4)]);
+    }
+
+    #[tokio::test]
+    async fn a_value_present_only_in_another_base_file_is_refused() {
+        let remote = remote_with_creds_on_main();
+        commit_file(&remote.work, "new.yaml", &format!("owner: {VALUE}\n"));
+        let hits = scan(&remote.work, ScanKind::Push, &cleaner())
+            .await
+            .unwrap();
+        let at: Vec<(&str, u64)> = hits.iter().map(|h| (h.file.as_str(), h.line)).collect();
+        assert_eq!(at, [("new.yaml", 1)]);
+    }
+
+    #[tokio::test]
+    async fn a_staged_value_already_in_the_file_at_head_is_not_refused_in_a_commit_scan() {
+        let remote = remote_with_creds_on_main();
+        std::fs::write(
+            remote.work.join("creds.yaml"),
+            format!("- name: a\n  owner: {VALUE}\n- name: c\n  owner: {VALUE}\n"),
+        )
+        .unwrap();
+        run_git(&remote.work, &["add", "creds.yaml"]);
+        let hits = scan(&remote.work, ScanKind::Commit, &cleaner())
+            .await
+            .unwrap();
+        assert_eq!(hits, Vec::new());
     }
 }
