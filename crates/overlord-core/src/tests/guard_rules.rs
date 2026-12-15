@@ -2742,6 +2742,7 @@ fn reads_valid_shell_the_checker_must_not_refuse_as_parse_limit() {
         "echo ${s:-\"abc}",
         "cat ${X:-<(gh pr merge 5) <}",
         "cat ${X:->(gh pr merge 5) <}",
+        "cat ${X:-<\\\n(gh pr merge 5) <}",
     ] {
         assert_eq!(
             check(command, &World::default(), &ann()),
