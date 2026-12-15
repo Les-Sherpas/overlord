@@ -201,6 +201,112 @@ env -i bun gh-app-token.ts --repo o/r --out .ci-tokens/release-read`),
     ]);
   });
 
+  it("refuses a secret in a job's env, which every step of the job gets", () => {
+    expect(
+      check({
+        "release.yml": {
+          on: { push: { branches: ["main"] } },
+          jobs: {
+            apt: {
+              environment: "release",
+              env: { APT_BUCKET: "sherpas-apt", APT_SIGNING_KEY: "${{ secrets.apt_signing_key }}" },
+              steps: [
+                { run: "sudo apt-get install -y gnupg" },
+                { run: "bash scripts/ci/linux-apt.sh" },
+              ],
+            },
+            tap: {
+              environment: "release",
+              env: { APT_BUCKET: "sherpas-apt" },
+              steps: [
+                {
+                  run: "bash scripts/ci/linux-apt.sh",
+                  env: { APT_SIGNING_KEY: "${{ secrets.apt_signing_key }}" },
+                },
+              ],
+            },
+          },
+        },
+      }),
+    ).toEqual([
+      expect.stringContaining('release.yml: job "apt" puts a secret in the job\'s `env`'),
+    ]);
+  });
+
+  it("refuses an ad hoc signature or an unnotarised Overlord.app in the release workflow only", () => {
+    const build = {
+      name: "build Overlord.app",
+      run: 'app="$(packaging/macos/build-app.sh dist/app)"',
+    };
+    const sign = {
+      name: "sign",
+      run: "packaging/release/developer-id-sign.sh io.spare-cycles.overlord.app dist/app/Overlord.app",
+    };
+    const notarize = {
+      name: "notarise",
+      run: "packaging/release/notarize.sh dist/app/Overlord.app",
+    };
+    const adHoc = {
+      name: "re-sign",
+      run: 'codesign --force --sign - "$app"\ncodesign --verify --strict "$app"',
+    };
+    const identity = {
+      name: "identity",
+      run: 'codesign --force --sign "$sha" --options runtime "$app"',
+    };
+    expect(
+      check({
+        "release.yml": {
+          on: { push: { branches: ["main"] } },
+          jobs: {
+            shipped: { steps: [build, sign, notarize, identity] },
+            "ad-hoc": { steps: [build, adHoc] },
+            "signed-only": { steps: [build, sign] },
+          },
+        },
+        "pr.yml": { on: { pull_request: {} }, jobs: { macos: { steps: [build, adHoc] } } },
+      }),
+    ).toEqual([
+      expect.stringContaining('release.yml: job "ad-hoc", step "re-sign" signs ad hoc'),
+      expect.stringContaining(
+        'release.yml: job "ad-hoc" builds Overlord.app but never runs developer-id-sign.sh',
+      ),
+      expect.stringContaining(
+        'release.yml: job "ad-hoc" builds Overlord.app but never runs notarize.sh',
+      ),
+      expect.stringContaining(
+        'release.yml: job "signed-only" builds Overlord.app but never runs notarize.sh',
+      ),
+    ]);
+  });
+
+  it("refuses a release job that attaches files without attesting their provenance", () => {
+    const attest = {
+      uses: `actions/attest-build-provenance@${SHA}`,
+      with: { "subject-path": "dist/*" },
+    };
+    expect(
+      check({
+        "release.yml": {
+          on: { push: { branches: ["main"] } },
+          jobs: {
+            attested: { steps: [attest, { run: 'gh release upload "$TAG" dist/*.zip' }] },
+            upload: { steps: [{ run: 'gh release upload "$TAG" dist/*.zip' }] },
+            asset: { steps: [{ run: "bun gh-release-asset.ts --file x.deb" }] },
+            look: { steps: [{ run: 'gh release view "$TAG"' }] },
+          },
+        },
+      }),
+    ).toEqual([
+      expect.stringContaining(
+        'release.yml: job "upload" attaches files to the release without attesting',
+      ),
+      expect.stringContaining(
+        'release.yml: job "asset" attaches files to the release without attesting',
+      ),
+    ]);
+  });
+
   it("holds a token-minting step to the checked copy: a sha256 check and env -i", () => {
     const good = `t=$(mktemp -d)
 cp scripts/gh-app-token.ts "$t/"

@@ -130,6 +130,33 @@ export function trustViolations(workflows: ReadonlyMap<string, unknown>): string
             `${where} restores a cache (${caches.join(", ")}): a release builds from nothing, so a cache a pull request wrote can never reach the bytes it ships. Delete the cache step.`,
           );
         }
+        const runs = stepsOf(job).map((step) => String(field(step, "run") ?? ""));
+        const adHoc = stepsOf(job).filter((step) =>
+          AD_HOC_SIGN.test(String(field(step, "run") ?? "")),
+        );
+        for (const step of adHoc) {
+          violations.push(
+            `${where}, step "${String(field(step, "name") ?? "")}" signs ad hoc (\`--sign -\`): a release ships only what the Les Sherpas Developer ID signed. Sign with packaging/release/developer-id-sign.sh.`,
+          );
+        }
+        if (runs.some((run) => run.includes(APP_BUILD))) {
+          for (const needed of [APP_SIGN, APP_NOTARIZE]) {
+            if (!runs.some((run) => run.includes(needed))) {
+              violations.push(
+                `${where} builds Overlord.app but never runs ${needed}: a release app is Developer ID signed and notarised, or the release fails. Run packaging/release/${needed} on it.`,
+              );
+            }
+          }
+        }
+        const attaches = runs.some((run) => RELEASE_ATTACH.test(run));
+        const attests = stepsOf(job).some((step) =>
+          ATTEST_USES.test(String(field(step, "uses") ?? "")),
+        );
+        if (attaches && !attests) {
+          violations.push(
+            `${where} attaches files to the release without attesting their build provenance: nobody could prove they came out of this workflow. Add an actions/attest-build-provenance step on them before the upload.`,
+          );
+        }
       }
       const steps = stepsOf(job);
       for (const [index, step] of steps.entries()) {
