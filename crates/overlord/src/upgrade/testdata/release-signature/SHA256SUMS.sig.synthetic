@@ -1,0 +1,1 @@
+Made by scripts/release-sign.ts over the synthetic SHA256SUMS next to it, with the throwaway test key in scripts/release-sign.test.ts; never the release key.
