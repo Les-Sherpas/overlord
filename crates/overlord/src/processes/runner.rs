@@ -6,6 +6,7 @@
 use std::collections::VecDeque;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -552,16 +553,16 @@ async fn run_admitted(
 ) -> Outcome {
     // The queue is asked off the runtime, on a thread of its own: its calls block (an HTTP round trip to overlordd),
     // and the command's output is read on this runtime meanwhile. The same thread reports the output as it grows, so
-    // the supervisor can tell a silent run from a talking one.
+    // the supervisor can tell a silent run from a talking one. Dropping `stop` wakes it from its tick at once.
     let flag = Arc::new(AtomicBool::new(false));
-    let stop = Arc::new(AtomicBool::new(false));
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let tail: Arc<Mutex<Option<String>>> = Arc::default();
-    {
+    let watcher = {
         let (queue, id, tick) = (Arc::clone(&deps.queue), deps.id.clone(), deps.tick);
-        let (flag, stop, tail) = (Arc::clone(&flag), Arc::clone(&stop), Arc::clone(&tail));
+        let (flag, tail) = (Arc::clone(&flag), Arc::clone(&tail));
         let mut reports = OutputReports::new(deps.output_every);
         std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
+            loop {
                 if queue.state(&id, Duration::ZERO).cancelled {
                     flag.store(true, Ordering::Relaxed);
                     return;
@@ -570,10 +571,12 @@ async fn run_admitted(
                 if let Some(lines) = reports.due(seen.as_deref(), std::time::Instant::now()) {
                     queue.output(&id, &lines);
                 }
-                std::thread::sleep(tick);
+                if stopped.recv_timeout(tick) != Err(RecvTimeoutError::Timeout) {
+                    return;
+                }
             }
-        });
-    }
+        })
+    };
     let seen = Arc::clone(&flag);
     let cancelled = move || seen.load(Ordering::Relaxed);
     let report = |text: &str| {
@@ -594,8 +597,12 @@ async fn run_admitted(
         },
     )
     .await;
-    // The watcher ends at its next look; nothing waits for it.
-    stop.store(true, Ordering::Relaxed);
+    // The watcher may be inside a queue call: it is joined, so no output report reaches the queue after `done`.
+    drop(stop);
+    let joined = tokio::task::spawn_blocking(move || watcher.join()).await;
+    if !matches!(joined, Ok(Ok(()))) {
+        tracing::warn!(id = %deps.id, "the run's queue watcher panicked");
+    }
     deps.queue.done(&deps.id, code);
     Outcome::Ran { code, output }
 }
@@ -778,6 +785,75 @@ mod tests {
         );
         assert!(!ran.exists());
         assert_eq!(leftover(&s), Vec::<String>::new());
+    }
+
+    /// Admits at once, but each `state` takes `slow` (a slow round trip to overlordd); records the calls it gets.
+    #[derive(Debug)]
+    struct SlowQueue {
+        slow: Duration,
+        calls: std::sync::Mutex<Vec<&'static str>>,
+    }
+
+    impl crate::processes::queue::Queue for SlowQueue {
+        fn request(&self, _: &str, _: &crate::processes::files::Request) -> bool {
+            true
+        }
+        fn state(&self, _: &str, _: Duration) -> crate::processes::queue::QueueState {
+            std::thread::sleep(self.slow);
+            crate::processes::queue::QueueState {
+                admitted: true,
+                cancelled: false,
+                queueing: true,
+            }
+        }
+        fn queueing(&self) -> bool {
+            true
+        }
+        fn done(&self, _: &str, _: i32) {
+            self.calls.lock().unwrap().push("done");
+        }
+        fn cancel(&self, _: &str) {}
+        fn remove(&self, _: &str) {
+            self.calls.lock().unwrap().push("remove");
+        }
+        fn output(&self, _: &str, _: &[String]) {
+            self.calls.lock().unwrap().push("output");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_output_is_reported_after_the_run_is_done() {
+        let s = setup();
+        let queue = Arc::new(SlowQueue {
+            slow: Duration::from_millis(400),
+            calls: std::sync::Mutex::default(),
+        });
+        let watched: Arc<dyn crate::processes::queue::Queue> = queue.clone();
+        let deps = RunnerDeps {
+            queue: watched,
+            output_every: Duration::ZERO,
+            ..deps(&s, "e.r3")
+        };
+        let params = Params {
+            command: "echo hi; sleep 0.1".to_owned(),
+            cwd: s.cwd.clone(),
+            timeout_s: None,
+            service: false,
+            port: None,
+            ticket: None,
+            on_move: None,
+        };
+        // The run ends while the watcher waits on `state`; the output it saw meanwhile must not follow `done`.
+        let out = run_process(&deps, &params, None, None).await;
+        assert!(matches!(out, Outcome::Ran { code: 0, .. }), "{out:?}");
+        // A watcher left running would report once its `state` returns: give it that long.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let calls = queue.calls.lock().unwrap().clone();
+        let done = calls.iter().position(|c| *c == "done").unwrap();
+        assert!(
+            !calls[done..].contains(&"output"),
+            "output reported after done: {calls:?}"
+        );
     }
 }
 
