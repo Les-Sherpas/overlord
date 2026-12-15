@@ -170,6 +170,14 @@ it("with no code on stdin, says how to finish later and changes nothing", async 
   expect(hub.accounts).toBe(0);
 });
 
+it("reads a hub key filed with a trailing newline as the same key", async () => {
+  // The hub's key file may end its line: the header curl reads must not carry that newline.
+  writeFileSync(join(home, "state/mimic-key"), `${KEY}\n`);
+  const run = await stack(["mimic-login", "abc#s1"]);
+  expect(run.code).toBe(0);
+  expect(hub.calls.every((c) => c.auth === `Bearer ${KEY}`)).toBe(true);
+});
+
 it("refuses a code without its #state before asking the hub", async () => {
   const run = await stack(["mimic-login", "abc"]);
   expect(run.code).toBe(1);

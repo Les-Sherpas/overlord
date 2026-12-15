@@ -154,7 +154,8 @@ write_key() {
 # hub_api <method> <path> [<body file>]: the hub's network router with overlordd's instance key, which curl reads from
 # its stdin config (never an argument); the body lands in $reply, the HTTP status is printed.
 hub_api() {
-  { printf 'header = "Authorization: Bearer '; cat "$state/mimic-key"; printf '"\n'; } \
+  # The key file's newline, if any, would break the config line: stripped before it lands inside the quotes.
+  { printf 'header = "Authorization: Bearer '; tr -d '\n\r' <"$state/mimic-key"; printf '"\n'; } \
     | curl -sS -K - -X "$1" -H 'content-type: application/json' ${3:+--data-binary "@$3"} -o "$reply" \
       -w '%{http_code}' "$hub_url$2" \
     || die "the hub did not answer at $hub_url"
