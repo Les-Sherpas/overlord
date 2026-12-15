@@ -136,10 +136,12 @@ impl Pin {
         self.attr("dest")
     }
 
-    /// A part of macOS itself (`system <name> … macos`, e.g. `launchctl`): no other OS has it, nor needs it. A system row
-    /// whose source names a macOS installer (git's `xcode-command-line-tools`) is the tool every OS needs.
+    /// A part of macOS itself (`system <name> … macos`, e.g. `launchctl`), or a macOS app bundle (`app`, e.g. Mimic.app
+    /// into `/Applications`): no other OS has it, nor needs it. Off macOS, Mimic runs as a hub of its own (the compose
+    /// stack's `mimic` service, a server's systemd unit), which the provider check asks. A system row whose source names
+    /// a macOS installer (git's `xcode-command-line-tools`) is the tool every OS needs.
     pub fn macos_only(&self) -> bool {
-        self.kind == Kind::System && self.source == "macos"
+        (self.kind == Kind::System && self.source == "macos") || self.kind == Kind::App
     }
 
     /// Installed by the runtime with the tree that pins it, not by `doctor --host --fix`.

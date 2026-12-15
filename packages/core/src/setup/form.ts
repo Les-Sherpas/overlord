@@ -137,6 +137,9 @@ export function mimicSays(p: Preflight): {
       };
     case "unconfigured":
       return null;
+    // Mimic took its key: the setup shows the Claude sign-in, not the address and key form.
+    case "no-account":
+      return null;
     default:
       return p.mimic satisfies never;
   }

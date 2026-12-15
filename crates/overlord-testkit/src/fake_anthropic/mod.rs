@@ -96,8 +96,8 @@ struct State {
     /// `max_input_tokens` and `max_tokens` a listed model carries, by id; a model without lists neither.
     limits: BTreeMap<String, (u64, u64)>,
     page: usize,
-    /// What `GET /v1/models` answers instead of its pages: an error status.
-    models_error: Option<u16>,
+    /// What `GET /v1/models` answers instead of its pages: an error status and its message.
+    models_error: Option<(u16, String)>,
     /// `GET /status`'s body (Mimic's usage status); none: the route is not served (404).
     status: Option<Value>,
     /// `GET /requests`'s body; none: the route is not served (404).
@@ -220,7 +220,12 @@ impl FakeAnthropic {
 
     /// `GET /v1/models` answers `status` (an `api_error`) when some, its pages again when none.
     pub fn fail_models(&self, status: Option<u16>) {
-        self.state().models_error = status;
+        self.state().models_error = status.map(|s| (s, "models unavailable".to_owned()));
+    }
+
+    /// `GET /v1/models` answers 503 as a hub with no account connected does, until [`FakeAnthropic::fail_models`].
+    pub fn serve_no_account(&self) {
+        self.state().models_error = Some((503, "the hub has no account connected".to_owned()));
     }
 
     /// `GET /status` answers `body` (Mimic's usage status), or 404 when none.
@@ -403,11 +408,11 @@ fn answer(
             let state = lock();
             (
                 models_page(&state.models, &state.limits, state.page, &recorded.path),
-                state.models_error,
+                state.models_error.clone(),
             )
         };
         return Some(match failed {
-            Some(status) => failure(status, "api_error", "models unavailable"),
+            Some((status, message)) => failure(status, "api_error", &message),
             None => reply(200, &[], &page.to_string()),
         });
     }

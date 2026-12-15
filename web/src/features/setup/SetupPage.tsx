@@ -139,7 +139,13 @@ function SetupForm({
         step={1}
         title="Connect Mimic"
       >
-        <ModelPart model={model} models={form.models} onModel={form.setPicked} query={check} />
+        <ModelPart
+          model={model}
+          models={form.models}
+          onModel={form.setPicked}
+          project={project}
+          query={check}
+        />
       </Part>
       <Part
         description={

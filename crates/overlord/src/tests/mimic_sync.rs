@@ -29,6 +29,10 @@ async fn sync_writes_what_mimic_lists_and_keeps_the_last_file_when_it_cannot() {
     fake.fail_models(Some(503));
     assert!(matches!(sync(&env).await, Outcome::Kept(why) if why.contains("503")));
     assert_eq!(listed(&env), ["auto", "claude-sonnet-5-5"]);
+    fake.serve_no_account();
+    assert!(
+        matches!(sync(&env).await, Outcome::Kept(why) if why.ends_with("has no Claude account connected: connect one in Settings › Models (or `overlord-stack mimic-login` on a server's compose stack)"))
+    );
     fake.fail_models(None);
     fake.set_models(&[], 10);
     assert!(matches!(sync(&env).await, Outcome::Kept(why) if why.contains("lists no model")));

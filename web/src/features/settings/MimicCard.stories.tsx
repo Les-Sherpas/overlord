@@ -59,6 +59,26 @@ export const Unreachable: Story = {
   },
 };
 
+/** It answers with its key but has no Claude account: the sign-in that connects one. */
+export const NoAccount: Story = {
+  parameters: {
+    api: {
+      "GET /api/mimic": {
+        ...RUNNING,
+        detail: "Mimic at http://127.0.0.1:8080 has no Claude account connected",
+        models: [],
+        status: "no-account",
+        url: "http://127.0.0.1:8080",
+      },
+      "POST /api/mimic/accounts/sign-in": { url: "https://claude.example/oauth/authorize" },
+    },
+  },
+  play: async () => {
+    await expect(await screen.findByText("Connect your Claude account")).toBeVisible();
+    await expect(screen.getByRole("button", { name: "Open the sign-in page" })).toBeVisible();
+  },
+};
+
 /** No address or key yet. */
 export const NotConfigured: Story = {
   parameters: {
