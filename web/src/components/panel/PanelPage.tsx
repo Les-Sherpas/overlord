@@ -76,11 +76,6 @@ export function PanelPage({
   useEffect(() => {
     if (asks !== undefined) {
       dropSettledDrafts(project, asks);
-      // The snapshot dropped these replies: they no longer need remembering.
-      setReplied((was) => {
-        const kept = was.filter((id) => asks.some((a) => a.id === id));
-        return kept.length === was.length ? was : kept;
-      });
     }
   }, [project, asks]);
   return (

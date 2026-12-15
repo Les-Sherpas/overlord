@@ -3,11 +3,11 @@
 import {
   cubic,
   LAYOUT_SPRING,
-  MOTION_DURATION_S,
+  MOTION_DURATION_MS,
   MOTION_EASE,
   MOTION_EASE_MOVE,
-  MOTION_FAST_S,
-  MOTION_SLOW_S,
+  MOTION_FAST_MS,
+  MOTION_SLOW_MS,
 } from "@overlord/core/tokens/motion";
 import { AnimatePresence, LayoutGroupContext, m, PresenceContext, usePresence } from "motion/react";
 import {
@@ -18,6 +18,7 @@ import {
   createElement,
   type ElementType,
   isValidElement,
+  type RefObject,
   useCallback,
   useContext,
   useEffect,
@@ -274,32 +275,8 @@ function guardClicks(list: Element | null): void {
 /** Whether a row of this tag closes by shrinking (a list item) or is moved aside by `layout` (a table row). */
 const flows = (tag: ItemTag): boolean => tag !== "tr";
 
-/**
- * One row of an `AnimatedList`, drawn as `as` (`li`, `tr`, `div`) with the props given. `itemKey` is the key it is
- * listed under. A row that goes fades out while a list item shrinks to nothing (what is below it flows up with the fade)
- * and a table row, once faded, is passed by the rows after it (`layout`, the spring); a restored one opens its gap the
- * same way, fades in and holds a tint. While it fades out it takes no pointer, focus or screen reader, its list ignores
- * pointer clicks for `CLICK_GUARD_MS`, and a keyboard that was on it lands on the same control in the row that takes its
- * place. A reader who asked for less motion sees the fades and the tint, and the rows snap.
- */
-export function AnimatedItem<T extends ItemTag>({
-  as,
-  itemKey,
-  kind = "row",
-  ...rest
-}: ComponentPropsWithoutRef<T> & {
-  readonly as: T;
-  readonly itemKey: string;
-  /** What keyboard focus may move between when a row goes: rows of one kind (a table's group rows are another). */
-  readonly kind?: string;
-}) {
-  const { faded, motion, version } = useContext(ListContext);
-  const [present, safeToRemove] = usePresence();
-  const still = useReducedMotion();
-  const node = useRef<HTMLElement | null>(null);
-  // Whether it arrived restored: read once, as it mounts.
-  const [restored] = useState(() => motion?.restored.has(itemKey) ?? false);
-  // The control a keyboard last used in it, while focus has not left for somewhere of its own.
+/** The control a keyboard last used in `node`, while focus has not left for somewhere of its own. */
+function useLastFocused(node: RefObject<HTMLElement | null>): RefObject<Element | null> {
   const last = useRef<Element | null>(null);
   useEffect(() => {
     const el = node.current;
@@ -321,7 +298,27 @@ export function AnimatedItem<T extends ItemTag>({
       el.removeEventListener("focusin", onIn);
       el.removeEventListener("focusout", onOut);
     };
-  }, []);
+  }, [node]);
+  return last;
+}
+
+/** A restored row opens its gap, fades in and holds a tint, once, as it arrives. */
+function useEnterAnimation(
+  node: RefObject<HTMLElement | null>,
+  {
+    as,
+    itemKey,
+    motion,
+    restored,
+    still,
+  }: {
+    readonly as: ItemTag;
+    readonly itemKey: string;
+    readonly motion: ListMotion | null;
+    readonly restored: boolean;
+    readonly still: boolean;
+  },
+): void {
   useLayoutEffect(() => {
     const el = node.current;
     if (!restored || el === null || typeof el.animate !== "function") {
@@ -330,12 +327,12 @@ export function AnimatedItem<T extends ItemTag>({
     if (flows(as) && !still) {
       const [open, shut] = boxFrames(el);
       el.animate([shut, open], {
-        duration: MOTION_SLOW_S * 1000,
+        duration: MOTION_SLOW_MS,
         easing: cubic(MOTION_EASE_MOVE),
       });
     }
     el.animate([{ opacity: 0 }, { opacity: 1 }], {
-      duration: MOTION_DURATION_S * 1000,
+      duration: MOTION_DURATION_MS,
       easing: cubic(MOTION_EASE),
     });
     el.animate(
@@ -349,6 +346,31 @@ export function AnimatedItem<T extends ItemTag>({
     return () => clearTimeout(done);
     // Once, as it arrives: a later mark is another row's business.
   }, []);
+}
+
+/** A row that goes fades out (a list item also shrinks), hands keyboard focus on and ends its presence when done. */
+function useExitAnimation(
+  node: RefObject<HTMLElement | null>,
+  {
+    as,
+    faded,
+    itemKey,
+    last,
+    motion,
+    present,
+    safeToRemove,
+    still,
+  }: {
+    readonly as: ItemTag;
+    readonly faded: RefObject<boolean>;
+    readonly itemKey: string;
+    readonly last: RefObject<Element | null>;
+    readonly motion: ListMotion | null;
+    readonly present: boolean;
+    readonly safeToRemove: (() => void) | null | undefined;
+    readonly still: boolean;
+  },
+): void {
   // `motion` and the key as of this exit; a change while it fades does not restart it.
   // After the list's own layout effects: AnimatePresence must have marked the row as leaving before it is done.
   const fades = motion === null || motion.leaving.has(itemKey);
@@ -376,7 +398,7 @@ export function AnimatedItem<T extends ItemTag>({
     const fade =
       fades && typeof el.animate === "function"
         ? el.animate([{ opacity: 1 }, { opacity: 0 }], {
-            duration: MOTION_FAST_S * 1000,
+            duration: MOTION_FAST_MS,
             easing: cubic(MOTION_EASE_MOVE),
             fill: "forwards",
           })
@@ -389,7 +411,7 @@ export function AnimatedItem<T extends ItemTag>({
       if (flows(as) && !still) {
         running.push(
           el.animate(boxFrames(el).slice(), {
-            duration: MOTION_DURATION_S * 1000,
+            duration: MOTION_DURATION_MS,
             easing: cubic(MOTION_EASE_MOVE),
             fill: "forwards",
           }),
@@ -414,6 +436,36 @@ export function AnimatedItem<T extends ItemTag>({
       el.removeAttribute("data-exiting");
     };
   }, [present]);
+}
+
+/**
+ * One row of an `AnimatedList`, drawn as `as` (`li`, `tr`, `div`) with the props given. `itemKey` is the key it is
+ * listed under. A row that goes fades out while a list item shrinks to nothing (what is below it flows up with the fade)
+ * and a table row, once faded, is passed by the rows after it (`layout`, the spring); a restored one opens its gap the
+ * same way, fades in and holds a tint. While it fades out it takes no pointer, focus or screen reader, its list ignores
+ * pointer clicks for `CLICK_GUARD_MS`, and a keyboard that was on it lands on the same control in the row that takes its
+ * place. A reader who asked for less motion sees the fades and the tint, and the rows snap.
+ */
+export function AnimatedItem<T extends ItemTag>({
+  as,
+  itemKey,
+  kind = "row",
+  ...rest
+}: ComponentPropsWithoutRef<T> & {
+  readonly as: T;
+  readonly itemKey: string;
+  /** What keyboard focus may move between when a row goes: rows of one kind (a table's group rows are another). */
+  readonly kind?: string;
+}) {
+  const { faded, motion, version } = useContext(ListContext);
+  const [present, safeToRemove] = usePresence();
+  const still = useReducedMotion();
+  const node = useRef<HTMLElement | null>(null);
+  // Whether it arrived restored: read once, as it mounts.
+  const [restored] = useState(() => motion?.restored.has(itemKey) ?? false);
+  const last = useLastFocused(node);
+  useEnterAnimation(node, { as, itemKey, motion, restored, still });
+  useExitAnimation(node, { as, faded, itemKey, last, motion, present, safeToRemove, still });
   if (!flows(as)) {
     // One component type per tag, whose props are the tag's own: the per-tag unions of Motion's types do not unify.
     const Tag: ElementType = m[as];

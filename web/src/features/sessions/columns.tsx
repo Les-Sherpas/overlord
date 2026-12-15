@@ -18,6 +18,7 @@ import { TriangleAlertIcon } from "lucide-react";
 import { CopyText } from "@/components/CopyText";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { COL } from "@/features/table/columnScale";
 import { type Col, oneOf } from "@/features/table/features";
 import type { InAppLink } from "@/lib/links";
 import { AskChip } from "./AskChip";
@@ -416,10 +417,10 @@ export function panelColumns({
         return id === "" ? null : <CopyText label="id" text={id} />;
       },
       id: "id",
-      maxSize: 160,
+      maxSize: COL.ID_CEILING_SHORT,
       meta: { from: "sm", label: "ID", search: true },
-      minSize: 40,
-      size: 56,
+      minSize: COL.ID_FLOOR,
+      size: COL.ID,
       sortFn: "alphanumeric",
     },
     {
@@ -433,7 +434,7 @@ export function panelColumns({
         search: true,
         sortWords: ["A to Z", "Z to A"],
       },
-      minSize: 200,
+      minSize: COL.TITLE_FLOOR,
       sortFn: "text",
     },
     {
@@ -472,8 +473,8 @@ export function panelColumns({
         label: "Status",
         valueLabel: (v) => (v === "" ? "no state" : v),
       },
-      minSize: 96,
-      size: 224,
+      minSize: COL.WORD,
+      size: COL.STATUS,
       sortFn: "text",
       sortUndefined: "last",
     },
@@ -495,8 +496,8 @@ export function panelColumns({
               label: "Progress",
               sortWords: ["least done first", "most done first"],
             },
-            minSize: 104,
-            size: 128,
+            minSize: COL.BADGE_FLOOR,
+            size: COL.BADGE,
             sortFn: "basic",
             sortUndefined: "last",
           } satisfies Col<PanelRow>,
@@ -529,8 +530,8 @@ export function panelColumns({
       cell: ({ row }) => <LinksCell links={row.original.subject.links} />,
       id: "pr",
       meta: { from: "lg", label: "PR" },
-      minSize: 96,
-      size: 168,
+      minSize: COL.WORD,
+      size: COL.LINK,
       sortFn: "basic",
       sortUndefined: "last",
     },
@@ -547,8 +548,8 @@ export function panelColumns({
       filterFn: oneOf,
       id: "train",
       meta: { filter: true, from: "lg", label: "Merge train" },
-      minSize: 64,
-      size: 96,
+      minSize: COL.NARROW,
+      size: COL.WORD,
       sortFn: "basic",
       sortUndefined: "last",
     },
@@ -569,8 +570,8 @@ export function panelColumns({
         label: "Age",
         sortWords: ["newest first", "oldest first"],
       },
-      minSize: 56,
-      size: 80,
+      minSize: COL.ID,
+      size: COL.COMPACT,
       sortFn: "basic",
       sortUndefined: "last",
     },
@@ -581,7 +582,7 @@ export function panelColumns({
       enableSorting: false,
       id: "actions",
       meta: { className: "px-1 text-right max-sm:w-14", label: "Actions", quiet: true },
-      size: 64,
+      size: COL.NARROW,
     },
   ];
 }

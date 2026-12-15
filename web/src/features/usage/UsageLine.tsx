@@ -6,6 +6,7 @@ import {
   type Tint,
 } from "@overlord/core/usage/mimic-status";
 import type { CSSProperties } from "react";
+import { clamp } from "@/lib/clamp";
 
 /**
  * A theme colour or an animation, on the panel's palette; an RGB part is drawn by `PartView`. `dim` reads as muted:
@@ -32,7 +33,7 @@ const SHARE_LEFT = /^≈?(\d+)% left$/u;
  * so does every mix between two of them.
  */
 export function gaugeTone(usedPct: number): CSSProperties {
-  const used = Math.min(100, Math.max(0, usedPct));
+  const used = clamp(usedPct, 0, 100);
   let color = "var(--ok)";
   if (used > 75) {
     color = `color-mix(in oklab, var(--destructive) ${(used - 75) * 4}%, var(--warn))`;

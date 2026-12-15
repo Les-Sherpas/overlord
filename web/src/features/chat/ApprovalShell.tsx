@@ -26,15 +26,9 @@ export function ApprovalShell({
   status,
   asker,
   why,
-  commandLabel,
   command,
   failure,
-  open,
-  deciding,
-  approveLabel,
-  deniable = true,
-  onApprove,
-  onDeny,
+  answer,
   children,
 }: {
   /** The card's accessible name. */
@@ -44,19 +38,21 @@ export function ApprovalShell({
   readonly status: { readonly tone: ApprovalTone; readonly word: string };
   readonly asker: string;
   readonly why: string;
-  /** The command region's accessible name. */
-  readonly commandLabel: string;
-  readonly command: string;
+  /** The exact command or call, in a region named `label`. */
+  readonly command: { readonly label: string; readonly text: string };
   /** What to say about the last answer that did not land; null when none failed. */
   readonly failure: ReactNode;
-  /** The approval still waits for an answer: the buttons show. */
-  readonly open: boolean;
-  /** This card's answer is under way. */
-  readonly deciding: boolean;
-  readonly approveLabel: string;
-  readonly deniable?: boolean;
-  readonly onApprove: () => void;
-  readonly onDeny: () => void;
+  /** How the card is answered: Approve and Deny, shown while `open`. */
+  readonly answer: {
+    /** The approval still waits for an answer: the buttons show. */
+    readonly open: boolean;
+    /** This card's answer is under way. */
+    readonly deciding: boolean;
+    readonly approveLabel: string;
+    readonly deniable?: boolean;
+    readonly onApprove: () => void;
+    readonly onDeny: () => void;
+  };
   readonly children: ReactNode;
 }) {
   return (
@@ -78,13 +74,13 @@ export function ApprovalShell({
       </p>
       {/* A region the keyboard reaches: a long command scrolls inside it. */}
       <section
-        aria-label={commandLabel}
+        aria-label={command.label}
         className="max-h-48 overflow-auto rounded-md border bg-muted px-3 py-2 focus-visible:outline-2 focus-visible:outline-ring"
         // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region is focusable so a keyboard can scroll it.
         tabIndex={0}
       >
         <pre className="font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
-          {command}
+          {command.text}
         </pre>
       </section>
       {children}
@@ -94,17 +90,19 @@ export function ApprovalShell({
           <span className="min-w-0 [overflow-wrap:anywhere]">{failure}</span>
         </p>
       )}
-      {open ? (
+      {answer.open ? (
         <div className="flex flex-wrap items-center gap-2">
-          <Button disabled={deciding} onClick={onApprove}>
-            {deciding ? <LoaderCircleIcon aria-hidden="true" className="animate-spin" /> : null}
-            {approveLabel}
+          <Button disabled={answer.deciding} onClick={answer.onApprove}>
+            {answer.deciding ? (
+              <LoaderCircleIcon aria-hidden="true" className="animate-spin" />
+            ) : null}
+            {answer.approveLabel}
           </Button>
-          {deniable ? (
-            <Button disabled={deciding} onClick={onDeny} variant="outline">
+          {answer.deniable === false ? null : (
+            <Button disabled={answer.deciding} onClick={answer.onDeny} variant="outline">
               Deny
             </Button>
-          ) : null}
+          )}
         </div>
       ) : null}
     </section>

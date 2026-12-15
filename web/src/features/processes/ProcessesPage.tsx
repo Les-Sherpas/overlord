@@ -20,6 +20,7 @@ import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import { TableEmpty } from "@/features/table/TableEmpty";
 import { useDataTable } from "@/features/table/useDataTable";
 import { followInApp, type InAppLink } from "@/lib/links";
+import { plural } from "@/lib/plural";
 import { processColumns } from "./columns";
 
 /** The Processes page's view with nothing in its URL: running first, then the queue in its order. */
@@ -203,7 +204,7 @@ export function ProcessesPage({
     ],
     label: "Processes",
     name: "processes",
-    noun: (n) => (n === 1 ? "process" : "processes"),
+    noun: (n) => plural(n, "process", "processes"),
     onView,
     rowId: (r) => r.id,
     rowOptions: {
@@ -259,7 +260,7 @@ export function ProcessesPage({
             <p className="flex flex-col gap-0.5" role="status">
               <span className="font-medium">
                 {running} running · {queued} queued
-                {services > 0 ? ` · ${services} ${services === 1 ? "service" : "services"}` : ""}
+                {services > 0 ? ` · ${services} ${plural(services, "service", "services")}` : ""}
                 {untracked > 0 ? ` · ${untracked} uncounted` : ""}
               </span>
               {words.held === null ? null : (

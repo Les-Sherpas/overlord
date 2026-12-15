@@ -12,6 +12,7 @@ import { useRef } from "react";
 import { PageHeader } from "@/components/page/PageHeader";
 import { Button } from "@/components/ui/button";
 import { WorkspacePage } from "@/features/asks/WorkspacePage";
+import { useDockSheet } from "@/features/dock/dockSheet";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
 import { usePanelFocus } from "@/features/table/panelParts";
 import { useDataTable } from "@/features/table/useDataTable";
@@ -74,7 +75,13 @@ export function TicketsPage({
     return { follow: () => open(link), href: hrefOf(link) };
   };
   const heading = useRef<HTMLHeadingElement>(null);
-  const peek = usePanelFocus(shown, openRow !== null, hrefOfTicket, heading);
+  const peek = usePanelFocus({
+    shown,
+    drawn: openRow !== null,
+    hrefOf: hrefOfTicket,
+    fallback: heading,
+    sheet: useDockSheet(),
+  });
   const title = word(vocab, "ticket", { many: true, sentence: true });
   const tickets = word(vocab, "ticket", { many: true });
   const ticketLink = (slug: string) => ({ follow: () => show(slug), href: hrefOfTicket(slug) });

@@ -8,6 +8,7 @@ import {
 import { countdown } from "@overlord/core/usage/mimic-status";
 import { cn } from "cn";
 import { memo, useEffect, useId, useRef } from "react";
+import { clamp } from "@/lib/clamp";
 
 /** Room left of the plot for the 100 / 50 / 0 labels, right of it, above it for the refill chips, and below it for the days. */
 const GUTTER = 26;
@@ -61,7 +62,7 @@ export function geometry(forecast: Forecast, width: number): Geometry {
     floor: TOP + PLOT_H,
     msPerPx: span / (right - left),
     x: (at) => left + ((at - forecast.start) / span) * (right - left),
-    y: (leftPct) => TOP + PLOT_H * (1 - Math.min(100, Math.max(0, leftPct)) / 100),
+    y: (leftPct) => TOP + PLOT_H * (1 - clamp(leftPct, 0, 100) / 100),
   };
 }
 

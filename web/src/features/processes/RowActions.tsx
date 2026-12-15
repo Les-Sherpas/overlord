@@ -41,6 +41,49 @@ export type RowActionHandlers = {
 /** The actions that ask before they act: running over the budget, freeing a slot, and ending the entry. */
 type Asked = "force" | "untrack" | "cancel";
 
+/** What a confirm dialog says for one act: its title, what follows the command in its body, and its button. */
+type AskText = {
+  readonly title: string;
+  readonly description: string;
+  readonly verb: string;
+};
+
+const ASKS: Record<"force" | "untrack", AskText> = {
+  force: {
+    description:
+      "runs now, over the CPU/memory budget and ahead of the queue. Its load counts from then on, so what waits behind it waits for that room too.",
+    title: "Run it now?",
+    verb: "Force run",
+  },
+  untrack: {
+    description:
+      "keeps running, but the queue no longer counts its load. Its slot is free, so the next build in line may start in it now, beside it.",
+    title: "Stop counting it?",
+    verb: "Stop counting",
+  },
+};
+
+/** How an entry ends: the menu's name for it (also the dialog's button) and the dialog's texts. */
+const ENDS: Record<"queued" | "service" | "process", AskText> = {
+  process: {
+    description:
+      "is killed now. Work it has not saved is lost, and the session that asked for it sees it fail.",
+    title: "Kill the process?",
+    verb: "Kill process",
+  },
+  queued: {
+    description:
+      "never started. It leaves the queue, and the session that asked is told it was cancelled before it ran.",
+    title: "Take it out of the queue?",
+    verb: "Remove from queue",
+  },
+  service: {
+    description: "is stopped now and stays stopped until something starts it again.",
+    title: "Stop the service?",
+    verb: "Stop service",
+  },
+};
+
 /** The ticket as one line: `BF: Port the queue`, its id first when it has one. */
 function ticketLine(ticket: NonNullable<ProcessEntry["ticket"]>): string {
   return `${ticket.id === null ? "" : `${ticket.id}: `}${ticket.title}`;
@@ -77,7 +120,9 @@ export function RowActions({
   // A service holds no slot, a queued entry is admitted at once and uncounted by it (not what "stop counting" says), and
   // an uncounted one is already not counted: only a running counted process frees a slot.
   const untrackable = entry.running && !entry.service && entry.untrackedBy === null;
-  const endName = queued ? "Remove from queue" : entry.service ? "Stop service" : "Kill process";
+  const end = ENDS[queued ? "queued" : entry.service ? "service" : "process"];
+  // The dialog keeps the end's texts while it closes, once nothing is asked.
+  const ask: AskText = asking === "force" || asking === "untrack" ? ASKS[asking] : end;
   const command = <code className="break-all">{entry.command}</code>;
   return (
     <>
@@ -166,7 +211,7 @@ export function RowActions({
                 </DropdownMenuItem>
               ) : null}
               <DropdownMenuItem onClick={() => setAsking("cancel")} variant="destructive">
-                <XIcon /> {endName}
+                <XIcon /> {end.verb}
               </DropdownMenuItem>
             </DropdownMenuGroup>
           </DropdownMenuContent>
@@ -177,58 +222,24 @@ export function RowActions({
         open={asking !== null}
       >
         <AlertDialogContent>
-          {asking === "force" ? (
-            <AlertDialogHeader>
-              <AlertDialogTitle>Run it now?</AlertDialogTitle>
-              <AlertDialogDescription>
-                {command} runs now, over the CPU/memory budget and ahead of the queue. Its load
-                counts from then on, so what waits behind it waits for that room too.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-          ) : asking === "untrack" ? (
-            <AlertDialogHeader>
-              <AlertDialogTitle>Stop counting it?</AlertDialogTitle>
-              <AlertDialogDescription>
-                {command} keeps running, but the queue no longer counts its load. Its slot is free,
-                so the next build in line may start in it now, beside it.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-          ) : (
-            <AlertDialogHeader>
-              <AlertDialogTitle>
-                {queued
-                  ? "Take it out of the queue?"
-                  : entry.service
-                    ? "Stop the service?"
-                    : "Kill the process?"}
-              </AlertDialogTitle>
-              <AlertDialogDescription>
-                {command}{" "}
-                {queued
-                  ? "never started. It leaves the queue, and the session that asked is told it was cancelled before it ran."
-                  : entry.service
-                    ? "is stopped now and stays stopped until something starts it again."
-                    : "is killed now. Work it has not saved is lost, and the session that asked for it sees it fail."}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-          )}
+          <AlertDialogHeader>
+            <AlertDialogTitle>{ask.title}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {command} {ask.description}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Keep it</AlertDialogCancel>
             <Button
               onClick={() => {
-                const was = asking;
                 setAsking(null);
-                if (was === "force") {
-                  actions.force(entry);
-                } else if (was === "untrack") {
-                  actions.untrack(entry);
-                } else if (was === "cancel") {
-                  actions.cancel(entry);
+                if (asking !== null) {
+                  actions[asking](entry);
                 }
               }}
               variant={asking === "cancel" ? "destructive" : "default"}
             >
-              {asking === "force" ? "Force run" : asking === "untrack" ? "Stop counting" : endName}
+              {ask.verb}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

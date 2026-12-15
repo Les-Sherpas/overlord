@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { WorkspacePage } from "@/features/asks/WorkspacePage";
 import { useDockLayoutOrNull } from "@/features/dock/DockProvider";
+import { useDockSheet } from "@/features/dock/dockSheet";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
 import { COMPACT_ICON } from "@/features/table/compact";
 import { Pager } from "@/features/table/Pager";
@@ -148,7 +149,13 @@ export function InboxPage({
   const noun = word(vocab, "todo");
   const dock = useDockLayoutOrNull();
   const heading = useRef<HTMLHeadingElement>(null);
-  const peek = usePanelFocus(shownTodo, openRow !== null, hrefOfTodo, heading);
+  const peek = usePanelFocus({
+    shown: shownTodo,
+    drawn: openRow !== null,
+    hrefOf: hrefOfTodo,
+    fallback: heading,
+    sheet: useDockSheet(),
+  });
   const sessionChatLinkOf = (ticket: TableTicket): InAppLink | null => {
     if (ticket.session === null) {
       return null;

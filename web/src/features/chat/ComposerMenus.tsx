@@ -1,3 +1,4 @@
+import { UPLOAD_MAX } from "@overlord/core/chat/files";
 import type { Builtins } from "@overlord/core/chat/useBuiltins";
 import {
   EllipsisIcon,
@@ -38,6 +39,9 @@ const NOTE = "ml-auto text-[11px] text-muted-foreground";
 /** The 28px icon button of a door: no border or fill until hovered, as the bar already frames it. */
 const DOOR = "border-transparent bg-transparent text-muted-foreground";
 
+/** overlordd's upload cap in whole megabytes, as the attach door words it (`100 MB`). */
+const UPLOAD_LIMIT = `${UPLOAD_MAX / (1024 * 1024)} MB`;
+
 /** What the attach door offers: an image, any other file (a video), a folder's path. */
 export type AttachKind = "image" | "file" | "folder";
 
@@ -62,7 +66,7 @@ export function AttachMenu({
             className={DOOR}
             disabled={disabled}
             size="icon-compact"
-            title="Attach an image, a video or any file up to 100 MB (or paste or drop one)"
+            title={`Attach an image, a video or any file up to ${UPLOAD_LIMIT} (or paste or drop one)`}
             variant="ghost"
           />
         }
@@ -81,7 +85,7 @@ export function AttachMenu({
           <Row icon={<ImageIcon />} note="PNG, JPEG, GIF, WebP" onClick={() => onPick("image")}>
             Image
           </Row>
-          <Row icon={<FileIcon />} note="up to 100 MB" onClick={() => onPick("file")}>
+          <Row icon={<FileIcon />} note={`up to ${UPLOAD_LIMIT}`} onClick={() => onPick("file")}>
             File or video
           </Row>
           <Row icon={<FolderIcon />} note="a path the agent reads" onClick={() => onPick("folder")}>

@@ -305,6 +305,15 @@ describe("the plugin kit following a session", () => {
     fromHost({ kind: "changed", topics: ["plugin", 7], v: 1 });
     fromHost({ event: null, kind: "session-event", session: "Lead", v: 1 });
     fromHost({ event: {}, kind: "session-event", session: 3, v: 1 });
+    fromHost({ event: {}, kind: "session-event", session: "Lead", v: 1 });
+    fromHost({
+      event: { live: "yes", type: "live" },
+      kind: "session-event",
+      session: "Lead",
+      v: 1,
+    });
+    fromHost({ event: { type: "entry" }, kind: "session-event", session: "Lead", v: 1 });
+    fromHost({ event: { reason: 3, type: "reset" }, kind: "session-event", session: "Lead", v: 1 });
     expect(themed).not.toHaveBeenCalled();
     expect(changed).not.toHaveBeenCalled();
     expect(events).not.toHaveBeenCalled();

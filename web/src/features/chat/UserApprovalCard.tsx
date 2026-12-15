@@ -21,17 +21,12 @@ export function UserApprovalCardView({
 }) {
   return (
     <ApprovalShell
-      approveLabel="Approve"
+      answer={{ approveLabel: "Approve", deciding, onApprove, onDeny, open: card.open }}
       asker={card.requester}
-      command={card.command}
-      commandLabel="Call"
-      deciding={deciding}
+      command={{ label: "Call", text: card.command }}
       failure={failure === null ? null : <>Your answer didn't land: {failure}</>}
       icon={ShieldCheckIcon}
       label={`Approval #${card.id}: ${card.title}`}
-      onApprove={onApprove}
-      onDeny={onDeny}
-      open={card.open}
       status={card.status}
       title={card.title}
       why={card.why}

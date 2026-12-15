@@ -33,7 +33,7 @@ function minimap(log: HTMLElement | null, over: Partial<Parameters<typeof Minima
     <Minimap
       current={1}
       layout={layout}
-      log={log}
+      log={{ current: log }}
       marks={outline.marks}
       scrollTop={0}
       sections={outline.sections}
@@ -260,7 +260,7 @@ describe("the minimap filling its column", () => {
         <Minimap
           current={1}
           layout={layout}
-          log={log}
+          log={{ current: log }}
           loadEarlier={loadEarlier}
           marks={outline.marks}
           scrollTop={0}

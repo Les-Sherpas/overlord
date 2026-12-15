@@ -2,6 +2,7 @@
 import { valueCounts } from "@overlord/core/table/filters";
 import type { View } from "@overlord/core/table/view";
 import type { RowData } from "@tanstack/react-table";
+import { cn } from "cn";
 import { ChevronDownIcon, XIcon } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
 import {
@@ -35,6 +36,44 @@ export function facets<T extends RowData>(
 }
 
 /** The checkboxes of one column's filter: its distinct values with their counts, the chosen ones checked. */
+/**
+ * One value of a filter as a checkable row: its `mark` (if any), its `name` and how many rows it holds. `wrap` lets a
+ * long name take a second line on a phone. Checking it adds it to `chosen`, unchecking drops it, and the menu stays open.
+ */
+export function FilterValueRow({
+  value,
+  name,
+  count,
+  mark,
+  wrap = false,
+  chosen,
+  onChoose,
+}: {
+  readonly value: string;
+  readonly name: ReactNode;
+  readonly count: number;
+  readonly mark?: ReactNode;
+  readonly wrap?: boolean;
+  readonly chosen: readonly string[];
+  readonly onChoose: (values: string[]) => void;
+}) {
+  return (
+    <DropdownMenuCheckboxItem
+      checked={chosen.includes(value)}
+      closeOnClick={false}
+      onCheckedChange={(on) =>
+        onChoose(on ? [...chosen, value] : chosen.filter((v) => v !== value))
+      }
+    >
+      {mark}
+      <span className={cn("min-w-0 flex-1 truncate", wrap && "max-md:whitespace-normal")}>
+        {name}
+      </span>
+      <span className="pl-3 text-xs text-muted-foreground tabular-nums">{count}</span>
+    </DropdownMenuCheckboxItem>
+  );
+}
+
 export function FilterItems<T extends RowData>({
   column,
   chosen,
@@ -50,19 +89,15 @@ export function FilterItems<T extends RowData>({
     <DropdownMenuGroup>
       <DropdownMenuLabel>{column.columnDef.meta?.label}</DropdownMenuLabel>
       {facets(column, served).map(([value, n]) => (
-        <DropdownMenuCheckboxItem
-          checked={chosen.includes(value)}
-          closeOnClick={false}
+        <FilterValueRow
+          chosen={chosen}
+          count={n}
           key={value}
-          onCheckedChange={(on) =>
-            onChoose(on ? [...chosen, value] : chosen.filter((v) => v !== value))
-          }
-        >
-          <span className="min-w-0 flex-1 truncate max-md:whitespace-normal">
-            {valueText(column, value)}
-          </span>
-          <span className="pl-3 text-xs text-muted-foreground tabular-nums">{n}</span>
-        </DropdownMenuCheckboxItem>
+          name={valueText(column, value)}
+          onChoose={onChoose}
+          value={value}
+          wrap
+        />
       ))}
     </DropdownMenuGroup>
   );

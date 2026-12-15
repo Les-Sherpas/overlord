@@ -4,7 +4,7 @@ import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import type { Act } from "@overlord/core/panel/actions";
 import { usePanel } from "@overlord/core/panel/context";
 import { agoPast } from "@overlord/core/time";
-import { MOTION_EASE_MOVE, MOTION_FAST_S, MOTION_SLOW_S } from "@overlord/core/tokens/motion";
+import { MOTION_EASE_MOVE, MOTION_FAST_MS, MOTION_SLOW_MS } from "@overlord/core/tokens/motion";
 import { word } from "@overlord/core/vocab";
 import {
   type ReactNode,
@@ -397,7 +397,7 @@ function step(
           { opacity: from.opacity, transform: from.transform },
           { opacity: 0, transform: "translateX(-12px)" },
         ],
-    { duration: MOTION_FAST_S * 1000, easing: EASE_MOVE, fill: "forwards" },
+    { duration: MOTION_FAST_MS, easing: EASE_MOVE, fill: "forwards" },
   );
   gone.onfinish = () => node.remove();
   gone.oncancel = () => node.remove();
@@ -408,11 +408,11 @@ function step(
           { opacity: 0, transform: "translateX(12px)" },
           { opacity: 1, transform: "none" },
         ],
-    { delay: ENTER_DELAY_MS, duration: MOTION_SLOW_S * 1000, easing: EASE_MOVE, fill: "backwards" },
+    { delay: ENTER_DELAY_MS, duration: MOTION_SLOW_MS, easing: EASE_MOVE, fill: "backwards" },
   );
   if (!still && height !== from.box) {
     run.current = box.animate([{ height: `${from.box}px` }, { height: `${height}px` }], {
-      duration: MOTION_SLOW_S * 1000,
+      duration: MOTION_SLOW_MS,
       easing: EASE_MOVE,
     });
   }

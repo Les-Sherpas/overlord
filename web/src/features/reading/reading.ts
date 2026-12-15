@@ -60,21 +60,15 @@ function applyOsText(root: HTMLElement): void {
   }
 }
 
-let started = false;
-
 /**
  * Draw the stored setting before the first render, so the chat never shows at the default size first, then follow it:
  * a change here, a change in another tab, the OS text size. Once per page.
  */
 export function startReading(root: HTMLElement = document.documentElement): void {
-  if (started) {
+  if (!readingStore.drawOnce(() => applyReading(readingNow(), root))) {
     return;
   }
-  started = true;
-  applyReading(readingNow(), root);
   applyOsText(root);
-  readingStore.subscribe(() => applyReading(readingNow(), root));
-  readingStore.followOtherTabs();
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
       applyOsText(root);
