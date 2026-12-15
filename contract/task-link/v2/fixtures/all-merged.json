@@ -1,0 +1,18 @@
+{
+  "notice": "task-link",
+  "version": 2,
+  "task": "ticket-autoclose-multi-pr",
+  "event": "all-merged",
+  "slot": 337,
+  "merge_sha": null,
+  "prs": [
+    {
+      "repo": "les-sherpas/overlord",
+      "pr": 1281
+    },
+    {
+      "repo": "les-sherpas/overlord",
+      "pr": 1282
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "notice": "task-link",
+  "version": 2,
+  "task": "ticket-autoclose-multi-pr",
+  "event": "pr-merged",
+  "slot": 334,
+  "repo": "les-sherpas/overlord",
+  "pr": 1281,
+  "merge_sha": "041e5ee36818b9e9fd81ce876d7d1bd914f5fe2e",
+  "left": [
+    {
+      "repo": "les-sherpas/overlord",
+      "branch": "fix/ci-red-cause-excerpt",
+      "pr": 1282
+    },
+    {
+      "repo": "les-sherpas/vigie",
+      "branch": "feat/ticket-autoclose-multi-pr",
+      "pr": null
+    }
+  ]
+}

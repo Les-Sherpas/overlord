@@ -1,7 +1,7 @@
 //! What overlord installs: the GitHub Releases of the update channel's repository ([`Channel`]), each carrying
-//! `overlord-X.Y.Z-darwin-arm64.tar.gz` and its `SHA256SUMS` (the `release / macos` job of
-//! `.github/workflows/release.yml`, copied to the tap by its `release / tap` job). The repository's newest is read off
-//! its release list; the tap's off its cask's version.
+//! `overlord-X.Y.Z-darwin-arm64.tar.gz`, its `SHA256SUMS` and the Ed25519 signature of those sums
+//! ([`super::signature::SIGNATURE`]) (the `release / macos` job of `.github/workflows/release.yml`, copied to the tap by
+//! its `release / tap` job). The repository's newest is read off its release list; the tap's off its cask's version.
 //!
 //! GitHub is read with `gh`: first as overlordd's own GitHub App when the caller holds its token
 //! ([`crate::github_app::daemon::DaemonGithub::app_auth`]), then as each github.com account `gh` is logged in to (the
@@ -22,6 +22,7 @@ use overlord_core::{Env, Error, Exec};
 use serde::{Deserialize, Serialize};
 
 use super::channel::{Channel, TAP_CASK, cask_version};
+use super::signature::{ReleaseKey, SIGNATURE};
 use crate::github_app::daemon::GhAuth;
 
 /// How old the cached newest release may grow before the advise pass asks GitHub again.
@@ -393,7 +394,9 @@ pub fn fetch_release(
     )
 }
 
-/// The release's tarball and `SHA256SUMS` on `channel`, downloaded into `dir`: their paths.
+/// The release's tarball, `SHA256SUMS` and [`SIGNATURE`] on `channel`, downloaded into `dir`: the tarball's and the
+/// sums' paths, once the signature verifies the sums against `key`. A release without the signature, or whose
+/// signature does not verify, is refused: its tarball is never installed.
 pub fn download(
     exec: &dyn Exec,
     env: &Env,
@@ -401,6 +404,7 @@ pub fn download(
     channel: Channel,
     version: SemVer,
     dir: &Path,
+    key: &ReleaseKey,
 ) -> Result<(PathBuf, PathBuf), Error> {
     let (repo, tag) = (channel.repo(), channel.tag(version));
     let tarball = tarball_name(version);
@@ -420,6 +424,8 @@ pub fn download(
             &tarball,
             "--pattern",
             SUMS,
+            "--pattern",
+            SIGNATURE,
             "--dir",
             &into,
             "--clobber",
@@ -432,6 +438,7 @@ pub fn download(
             "{repo}'s {tag} downloaded without {tarball} and {SUMS}"
         )));
     }
+    key.verify_files(&s, &dir.join(SIGNATURE))?;
     Ok((t, s))
 }
 
@@ -804,13 +811,24 @@ mod tests {
             .on("release download", download)
     }
 
+    fn test_key() -> ReleaseKey {
+        super::super::signature::key_of(&super::super::signature::test_signer())
+    }
+
+    /// `dir` holding what gh left of a release: its tarball, its sums `s` and their signature by the tests' key.
+    fn signed_release(dir: &Path, version: SemVer) {
+        std::fs::write(dir.join(tarball_name(version)), "t").unwrap();
+        std::fs::write(dir.join(SUMS), "s").unwrap();
+        let sig = super::super::signature::sign(&super::super::signature::test_signer(), b"s");
+        std::fs::write(dir.join(SIGNATURE), sig).unwrap();
+    }
+
     #[test]
     fn download_asks_gh_for_the_tarball_and_the_sums_into_dir_and_returns_their_paths() {
         let dir = tempfile::tempdir().unwrap();
         let version = version_arg("0.4.0").unwrap();
         let tarball = tarball_name(version);
-        std::fs::write(dir.path().join(&tarball), "t").unwrap();
-        std::fs::write(dir.path().join(SUMS), "s").unwrap();
+        signed_release(dir.path(), version);
         let exec = logged_in(Ran::ok(""));
         let got = download(&exec, &under_test(), None, SC, version, dir.path()).unwrap();
         assert_eq!(got, (dir.path().join(&tarball), dir.path().join(SUMS)));
@@ -833,12 +851,58 @@ mod tests {
                 &tarball,
                 "--pattern",
                 SUMS,
+                "--pattern",
+                SIGNATURE,
                 "--dir",
                 &into,
                 "--clobber",
             ]
         );
         assert_eq!(call.timeout, download_timeout(&Env::empty()));
+    }
+
+    #[test]
+    fn download_refuses_sums_without_a_signature_or_whose_signature_does_not_verify() {
+        let version = version_arg("0.4.0").unwrap();
+        let unsigned = tempfile::tempdir().unwrap();
+        std::fs::write(unsigned.path().join(tarball_name(version)), "t").unwrap();
+        std::fs::write(unsigned.path().join(SUMS), "s").unwrap();
+        let e = download(
+            &logged_in(Ran::ok("")),
+            &under_test(),
+            None,
+            SC,
+            version,
+            unsigned.path(),
+            &test_key(),
+        )
+        .unwrap_err();
+        assert!(e.is_refusal());
+        assert_eq!(
+            e.message(),
+            "the release carries no SHA256SUMS.sig: an unsigned release is not installed"
+        );
+
+        let forged = tempfile::tempdir().unwrap();
+        signed_release(forged.path(), version);
+        std::fs::write(forged.path().join(SUMS), "s, rewritten after signing").unwrap();
+        let e = download(
+            &logged_in(Ran::ok("")),
+            &under_test(),
+            None,
+            SC,
+            version,
+            forged.path(),
+            &test_key(),
+        )
+        .unwrap_err();
+        assert!(e.is_refusal());
+        assert!(
+            e.message()
+                .starts_with("SHA256SUMS.sig does not verify SHA256SUMS against the release key "),
+            "{}",
+            e.message()
+        );
     }
 
     #[test]
@@ -853,6 +917,7 @@ mod tests {
             SC,
             version,
             empty.path(),
+            &test_key(),
         )
         .unwrap_err();
         assert_eq!(e.message(), refusal);
@@ -865,6 +930,7 @@ mod tests {
             SC,
             version,
             half.path(),
+            &test_key(),
         )
         .unwrap_err();
         assert_eq!(e.message(), refusal);
@@ -1134,8 +1200,7 @@ mod tests {
     fn the_tap_downloads_its_own_copy_by_its_own_tag() {
         let dir = tempfile::tempdir().unwrap();
         let version = version_arg("0.5.0").unwrap();
-        std::fs::write(dir.path().join(tarball_name(version)), "t").unwrap();
-        std::fs::write(dir.path().join(SUMS), "s").unwrap();
+        signed_release(dir.path(), version);
         let exec = logged_in(Ran::ok(""));
         download(&exec, &under_test(), None, TAP, version, dir.path()).unwrap();
         let call = exec.calls().pop().unwrap();

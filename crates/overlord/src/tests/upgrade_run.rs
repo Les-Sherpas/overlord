@@ -758,6 +758,26 @@ impl Exec for Gh {
     }
 }
 
+/// The tests' release key, whose signer [`signed`] signs with.
+fn test_key() -> ReleaseKey {
+    key_of(&test_signer())
+}
+
+/// `dir`'s `SHA256SUMS` signed by the tests' release key into its `SHA256SUMS.sig`, as the release workflow does.
+fn signed(dir: &Path) {
+    let sums = std::fs::read(dir.join("SHA256SUMS")).unwrap();
+    std::fs::write(dir.join(SIGNATURE), sign(&test_signer(), &sums)).unwrap();
+}
+
+/// The assets a signed release of `version` serves.
+fn signed_assets(version: &str) -> Vec<String> {
+    vec![
+        release::tarball_name(SemVer::parse(version).unwrap()),
+        "SHA256SUMS".to_owned(),
+        SIGNATURE.to_owned(),
+    ]
+}
+
 fn runtime_root(world: &World) -> PathBuf {
     let root = world.root().join("runtime");
     std::fs::create_dir_all(root.join("bun-1.4.4")).unwrap();
@@ -775,12 +795,14 @@ async fn the_fetch_downloads_verifies_and_installs_a_release_without_activating_
     let served = world.root().join("served");
     std::fs::create_dir_all(&served).unwrap();
     release_tarball(&served, NEW);
+    signed(&served);
     let root = runtime_root(&world);
+    let assets = signed_assets(NEW);
     let gh = Gh::serving(
         &served,
         &[&release::tarball_name(version(NEW)), "SHA256SUMS"],
     );
-    let fetch = real_fetch(&root, gh.clone(), world.env.clone(), None);
+    let fetch = real_fetch(&root, gh.clone(), world.env.clone(), None, test_key());
     fetch(version(NEW)).await.unwrap();
     assert_eq!(
         read_version(&root.join("versions").join(NEW)),
@@ -820,9 +842,10 @@ async fn a_download_that_does_not_match_its_checksum_installs_nothing() {
         format!("{}  {name}\n", "0".repeat(64)),
     )
     .unwrap();
+    signed(&served);
     let root = runtime_root(&world);
-    let gh = Gh::serving(&served, &[&name, "SHA256SUMS"]);
-    let err = real_fetch(&root, gh, world.env.clone(), None)(version(NEW))
+    let gh = Gh::serving(&served, &[&name, "SHA256SUMS", SIGNATURE]);
+    let err = real_fetch(&root, gh, world.env.clone(), None, test_key())(version(NEW))
         .await
         .unwrap_err();
     assert!(err.is_refusal());
@@ -847,7 +870,7 @@ async fn a_release_gh_leaves_without_its_sums_or_that_names_another_version_inst
     let name = release::tarball_name(version(NEW));
 
     let gh = Gh::serving(&served, &[&name]);
-    let err = real_fetch(&root, gh, world.env.clone(), None)(version(NEW))
+    let err = real_fetch(&root, gh, world.env.clone(), None, test_key())(version(NEW))
         .await
         .unwrap_err();
     assert_eq!(
@@ -861,8 +884,9 @@ async fn a_release_gh_leaves_without_its_sums_or_that_names_another_version_inst
     std::fs::copy(served.join(&name), served.join(&renamed)).unwrap();
     let digest = crate::digest::sha256_hex(&std::fs::read(served.join(&renamed)).unwrap());
     std::fs::write(served.join("SHA256SUMS"), format!("{digest}  {renamed}\n")).unwrap();
-    let gh = Gh::serving(&served, &[&renamed, "SHA256SUMS"]);
-    let err = real_fetch(&root, gh, world.env.clone(), None)(version("0.4.1"))
+    signed(&served);
+    let gh = Gh::serving(&served, &[&renamed, "SHA256SUMS", SIGNATURE]);
+    let err = real_fetch(&root, gh, world.env.clone(), None, test_key())(version("0.4.1"))
         .await
         .unwrap_err();
     assert!(
@@ -872,6 +896,66 @@ async fn a_release_gh_leaves_without_its_sums_or_that_names_another_version_inst
     );
     assert!(!root.join("versions/0.4.1").exists());
     assert!(!root.join("versions/0.4.1.tmp").exists());
+}
+
+#[tokio::test]
+async fn an_unsigned_release_installs_nothing() {
+    let world = World::new();
+    let served = world.root().join("served");
+    std::fs::create_dir_all(&served).unwrap();
+    release_tarball(&served, NEW);
+    let root = runtime_root(&world);
+    let name = release::tarball_name(version(NEW));
+    let gh = Gh::serving(&served, &[&name, "SHA256SUMS"]);
+    let err = real_fetch(&root, gh, world.env.clone(), None, test_key())(version(NEW))
+        .await
+        .unwrap_err();
+    assert!(err.is_refusal(), "{err}");
+    assert_eq!(
+        err.message(),
+        "the release carries no SHA256SUMS.sig: an unsigned release is not installed"
+    );
+    assert!(!root.join("versions").exists());
+}
+
+#[tokio::test]
+async fn a_release_signed_by_another_key_or_whose_sums_changed_after_signing_installs_nothing() {
+    let world = World::new();
+    let served = world.root().join("served");
+    std::fs::create_dir_all(&served).unwrap();
+    release_tarball(&served, NEW);
+    signed(&served);
+    let root = runtime_root(&world);
+    let assets = signed_assets(NEW);
+    let assets: Vec<&str> = assets.iter().map(String::as_str).collect();
+
+    // The pinned release key never signed the tests' release.
+    let gh = Gh::serving(&served, &assets);
+    let err = real_fetch(&root, gh, world.env.clone(), None, ReleaseKey::pinned())(version(NEW))
+        .await
+        .unwrap_err();
+    assert!(err.is_refusal(), "{err}");
+    assert!(
+        err.message()
+            .starts_with("SHA256SUMS.sig does not verify SHA256SUMS against the release key "),
+        "{err}"
+    );
+    assert!(!root.join("versions").exists());
+
+    // A SHA256SUMS rewritten for another tarball after signing: its signature no longer covers it.
+    let digest = crate::digest::sha256_hex(b"another tarball");
+    let name = release::tarball_name(version(NEW));
+    std::fs::write(served.join("SHA256SUMS"), format!("{digest}  {name}\n")).unwrap();
+    let gh = Gh::serving(&served, &assets);
+    let err = real_fetch(&root, gh, world.env.clone(), None, test_key())(version(NEW))
+        .await
+        .unwrap_err();
+    assert!(
+        err.message()
+            .starts_with("SHA256SUMS.sig does not verify SHA256SUMS against the release key "),
+        "{err}"
+    );
+    assert!(!root.join("versions").exists());
 }
 
 // ── the update channel ──
@@ -948,12 +1032,14 @@ async fn on_the_tap_the_fetch_downloads_the_taps_own_copy() {
     let served = world.root().join("served");
     std::fs::create_dir_all(&served).unwrap();
     release_tarball(&served, NEW);
+    signed(&served);
     let root = runtime_root(&world);
+    let assets = signed_assets(NEW);
     let gh = Gh::serving(
         &served,
         &[&release::tarball_name(version(NEW)), "SHA256SUMS"],
     );
-    real_fetch(&root, gh.clone(), world.env.clone(), None)(version(NEW))
+    real_fetch(&root, gh.clone(), world.env.clone(), None, test_key())(version(NEW))
         .await
         .unwrap();
     assert!(root.join("versions").join(NEW).exists());

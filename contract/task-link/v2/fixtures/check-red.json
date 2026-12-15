@@ -1,0 +1,15 @@
+{
+  "notice": "task-link",
+  "version": 2,
+  "task": "ticket-autoclose-multi-pr",
+  "event": "check-red",
+  "slot": 334,
+  "repo": "les-sherpas/overlord",
+  "pr": 1281,
+  "head": "efa221ec1324039cb9b6cc2fc3ad831a9afd2210",
+  "check": "linux-rust",
+  "url": "https://ci.sherpas.com/repos/1/pipeline/9",
+  "failed_step": {
+    "step": "linux-rust/test"
+  }
+}
