@@ -753,8 +753,9 @@ Each other immediate folder of the workspace holding a `plugin.json` is a dev fo
 setting written: `dev_dirs` returns the configured `plugins.dev_dirs`, then these, sorted, each once. So it is listed as
 `<name>@dev`, served `no-store`, and reloads its tab on a save. Under session isolation
 (`docs/specs/2026-12-15-session-isolation.md`) sessions run as other users: overlordd makes `<state dir>/plugins`
-`0711` and the workspace `2770` (setgid), and the host must give the workspace the group `overlord-agents`
-(overlord-ansible); overlordd changes no owner (decisions D25).
+`0711` and the workspace `2770` (setgid), and the host gives the workspace and its contents the group `overlord-agents`
+(the stack's `docker/server/setup`, overlord-ansible's `session_isolation` role); overlordd changes no owner (decisions
+D25).
 
 **The skill.** `overlord-plugin` tells the agent the manifest, the kit, the sandbox's limits, the check loop, the
 consent rule and how to show the result. It names the workspace by its absolute path, filled in at seeding.
