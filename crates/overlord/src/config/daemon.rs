@@ -21,7 +21,7 @@ use crate::secrets::age;
 use crate::telemetry::config as otel;
 
 /// The environment variables the file may set.
-pub const DAEMON_SETTINGS: [&str; 48] = [
+pub const DAEMON_SETTINGS: [&str; 50] = [
     "OVERLORD_JOB_CONSUMERS",
     "OVERLORD_BACKUP_TARGET",
     "backup.workspace",
@@ -42,6 +42,8 @@ pub const DAEMON_SETTINGS: [&str; 48] = [
     "OVERLORD_WORKTREE_COMMAND",
     "OVERLORD_WORKTREES",
     "OVERLORD_MIMIC_URL",
+    crate::browser::SOCKET_SETTING,
+    crate::browser::PORT_SETTING,
     "OVERLORD_MIMIC_NODE_URL",
     "OVERLORD_VIGIE_ENABLED",
     "OVERLORD_VIGIE_URL",
@@ -753,6 +755,36 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
         warning: None,
         control: text_mono,
         fallback: None,
+    },
+    DaemonRow {
+        id: crate::browser::SOCKET_ROW,
+        name: crate::browser::SOCKET_SETTING,
+        section: Section::Capacity,
+        label: "Server browser socket",
+        note: || {
+            "For every workspace on this host: the Unix socket of the server's Chrome (`overlord __browser-host`), such as /run/overlord-chrome/cdp.sock. Set: the roles allowed it drive that Chrome and the Browser page shows its tabs. Empty: there is no server browser.".to_owned()
+        },
+        applies: Applies::Restart,
+        current: |env| Ok(daemon_setting(env, crate::browser::SOCKET_SETTING)?.unwrap_or_default()),
+        check: |_, v| crate::browser::check_socket(v),
+        warning: None,
+        control: text_mono,
+        fallback: None,
+    },
+    DaemonRow {
+        id: crate::browser::PORT_ROW,
+        name: crate::browser::PORT_SETTING,
+        section: Section::Capacity,
+        label: "Server browser port",
+        note: || {
+            "The loopback port sessions' omp attaches to for the server browser; nothing outside this host reaches it.".to_owned()
+        },
+        applies: Applies::Restart,
+        current: |env| Ok(crate::browser::port(env)?.to_string()),
+        check: |_, v| crate::browser::check_port(v).map(|_| ()),
+        warning: None,
+        control: || Control::Number { min: 1024 },
+        fallback: Some(|| crate::browser::PORT_DEFAULT.to_string()),
     },
     DaemonRow {
         id: crate::vigie::config::ENABLED_ROW,

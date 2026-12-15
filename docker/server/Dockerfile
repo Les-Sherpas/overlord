@@ -4,7 +4,7 @@
 #   chrome  the server image plus Chrome, Xvfb and fonts, for `overlord __browser-host`
 # Build context: this directory. Two inputs are not in git:
 #   dist/    the /opt/overlord tree of the release (bin/overlord, web/dist, version.json): the `overlord` deb's, unpacked
-#            by .woodpecker/scripts/linux-server-image.sh; docker/server/ci-isolation.sh lays out a CI build instead
+#            by scripts/ci/linux-server-image.sh; docker/server/ci-isolation.sh lays out a CI build instead
 #   vendor/  the private releases pinned below (proxyd, Vigie, omp), fetched by docker/server/fetch-vendor; each one
 #            absent is left out of the image, and REQUIRE_VENDOR=1 (the release build) refuses that
 

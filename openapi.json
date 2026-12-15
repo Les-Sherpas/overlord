@@ -9636,6 +9636,117 @@
         ]
       }
     },
+    "/api/browser": {
+      "get": {
+        "tags": [
+          "browser"
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether there is a server browser and its host answers, and its open tabs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserState"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not the user's web session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/browser/tabs/{id}/live": {
+      "get": {
+        "tags": [
+          "browser"
+        ],
+        "responses": {
+          "101": {
+            "description": "The tab's live view: text frames {\"type\":\"frame\",\"data\":<base64 JPEG>,\"width\":n,\"height\":n}, {\"type\":\"state\",\"tab\":{…}} and {\"type\":\"gone\",\"reason\":…}; the user sends {\"type\":\"take\"}, {\"type\":\"release\"} and, while holding the tab, mouse, wheel, key and text events"
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An Origin the web app is not served from",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no server browser",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not the user's web session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Not a WebSocket upgrade",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/files/read": {
       "get": {
         "tags": [
@@ -17919,6 +18030,63 @@
           },
           "baseMoved": {
             "type": "boolean"
+          }
+        }
+      },
+      "BrowserState": {
+        "type": "object",
+        "description": "The server browser's state.",
+        "required": [
+          "enabled",
+          "up",
+          "tabs"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "`browser.socket` is set: there is a server browser."
+          },
+          "up": {
+            "type": "boolean",
+            "description": "Its host answers."
+          },
+          "tabs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BrowserTab"
+            }
+          }
+        }
+      },
+      "BrowserTab": {
+        "type": "object",
+        "description": "One open tab of the server's Chrome.",
+        "required": [
+          "id",
+          "title",
+          "url",
+          "held"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The session driving it; none for a tab the user opened."
+          },
+          "held": {
+            "type": "boolean",
+            "description": "The user has taken it over: its session's commands wait."
           }
         }
       },

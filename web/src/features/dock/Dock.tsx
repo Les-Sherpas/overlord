@@ -1,7 +1,9 @@
 import { useBriefAsks } from "@overlord/core/brief/useBriefPanel";
 import {
+  browserIdOf,
   drawnWidth,
   type ItemTab,
+  isBrowserTab,
   isPromptTab,
   isScreenTab,
   isTerminalTab,
@@ -24,6 +26,7 @@ import {
 } from "react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { BriefTab } from "@/features/brief/Brief";
+import { BrowserLiveView } from "@/features/browser/BrowserLiveView";
 import { PluginFrame } from "@/features/plugins/PluginFrame";
 import { SessionPromptTab } from "@/features/prompts/SessionPromptTab";
 import { TerminalView } from "@/features/terminal/TerminalView";
@@ -127,6 +130,9 @@ function BodyOf({ tab }: { readonly tab: Tab }) {
   }
   if (isTerminalTab(tab)) {
     return <TerminalView id={terminalIdOf(tab)} />;
+  }
+  if (isBrowserTab(tab)) {
+    return <BrowserLiveView id={browserIdOf(tab)} />;
   }
   return isPromptTab(tab) ? (
     <SessionPromptTab session={promptSessionOf(tab)} />

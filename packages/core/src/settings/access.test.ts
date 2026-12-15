@@ -5,6 +5,7 @@ import {
   accessRowOf,
   allowanceOf,
   allowedOf,
+  browserRowOf,
   entryMatches,
   formatAccess,
   parseAccess,
@@ -105,6 +106,12 @@ describe("role access rows", () => {
       role: "worker",
     });
     expect(accessRowOf({ id: "model.fallback" })).toBeNull();
+  });
+
+  it("knows the role of a server-browser switch, which is no list", () => {
+    expect(browserRowOf({ id: "sessions.browser.worker" })).toEqual({ role: "worker" });
+    expect(browserRowOf({ id: "sessions.mcp.worker" })).toBeNull();
+    expect(accessRowOf({ id: "sessions.browser.worker" })).toBeNull();
   });
 });
 

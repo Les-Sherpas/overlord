@@ -18,6 +18,7 @@ import {
   BriefcaseBusinessIcon,
   CalendarClockIcon,
   CpuIcon,
+  GlobeIcon,
   InboxIcon,
   ListTodoIcon,
   type LucideIcon,
@@ -47,6 +48,7 @@ import { RailLinkCounts } from "./railIndicators";
 
 /** The icon each rail page wears. */
 const RAIL_ICONS: Readonly<Record<RailLink["to"], LucideIcon>> = {
+  "/browser": GlobeIcon,
   "/inbox": InboxIcon,
   "/memory": BrainIcon,
   "/processes": CpuIcon,

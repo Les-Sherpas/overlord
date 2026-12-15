@@ -447,6 +447,14 @@ const fn skills_spec(profile: Profile) -> StoredSpec {
     )
 }
 
+const fn browser_spec(profile: Profile) -> StoredSpec {
+    plain(
+        crate::browser::setting_id(profile),
+        Section::Roles,
+        choice(crate::browser::default_for(profile), ON_OFF),
+    )
+}
+
 fn role_word(v: &Vocabulary, profile: Profile) -> String {
     match profile {
         Profile::Lead => word(v, TermId::MainSession, Say::ONE),
@@ -801,6 +809,64 @@ pub const STORED: &[StoredSpec] = &[
                 .to_owned()
         },
         ..skills_spec(Profile::Documentalist)
+    },
+    StoredSpec {
+        label: |v| format!("Server browser of the {}", role_word(v, Profile::Lead)),
+        note: |_| {
+            "On: its sessions drive the server's Chrome, which stays signed in between sessions, through omp's browser tool; you watch and take over its tabs in the Browser page. Off: they do not get it. Takes effect when a session starts."
+                .to_owned()
+        },
+        ..browser_spec(Profile::Lead)
+    },
+    StoredSpec {
+        label: |v| {
+            format!(
+                "Server browser of the {}",
+                role_word(v, Profile::Orchestrator)
+            )
+        },
+        note: |_| {
+            "On: its sessions drive the server's Chrome, which stays signed in between sessions, through omp's browser tool; you watch and take over its tabs in the Browser page. Off: they do not get it. Takes effect when a session starts."
+                .to_owned()
+        },
+        ..browser_spec(Profile::Orchestrator)
+    },
+    StoredSpec {
+        label: |v| format!("Server browser of the {}", role_word(v, Profile::Sweeper)),
+        note: |_| {
+            "On: its sessions drive the server's Chrome, which stays signed in between sessions, through omp's browser tool; you watch and take over its tabs in the Browser page. Off: they do not get it. Takes effect when a session starts."
+                .to_owned()
+        },
+        ..browser_spec(Profile::Sweeper)
+    },
+    StoredSpec {
+        label: |v| format!("Server browser of the {}", role_word(v, Profile::Reviewer)),
+        note: |_| {
+            "On: its sessions drive the server's Chrome, which stays signed in between sessions, through omp's browser tool; you watch and take over its tabs in the Browser page. Off: they do not get it. Takes effect when a session starts."
+                .to_owned()
+        },
+        ..browser_spec(Profile::Reviewer)
+    },
+    StoredSpec {
+        label: |v| format!("Server browser of the {}", role_word(v, Profile::Worker)),
+        note: |_| {
+            "On: its sessions drive the server's Chrome, which stays signed in between sessions, through omp's browser tool; you watch and take over its tabs in the Browser page. Off: they do not get it. Takes effect when a session starts."
+                .to_owned()
+        },
+        ..browser_spec(Profile::Worker)
+    },
+    StoredSpec {
+        label: |v| {
+            format!(
+                "Server browser of the {}",
+                role_word(v, Profile::Documentalist)
+            )
+        },
+        note: |_| {
+            "On: its sessions drive the server's Chrome, which stays signed in between sessions, through omp's browser tool; you watch and take over its tabs in the Browser page. Off: they do not get it. Takes effect when a session starts."
+                .to_owned()
+        },
+        ..browser_spec(Profile::Documentalist)
     },
     StoredSpec {
         label: |v| {
