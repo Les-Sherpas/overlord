@@ -3386,6 +3386,7 @@ dependencies = [
  "overlord-core",
  "overlord-db",
  "overlord-node-proto",
+ "overlord-release-signature",
  "overlord-testkit",
  "percent-encoding",
  "plist",
@@ -3431,6 +3432,12 @@ dependencies = [
 [[package]]
 name = "overlord-app"
 version = "10.21.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "overlord-release-signature",
+ "tempfile",
+]
 
 [[package]]
 name = "overlord-core"
@@ -3480,6 +3487,15 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "overlord-release-signature"
+version = "10.21.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "tempfile",
 ]
 
 [[package]]

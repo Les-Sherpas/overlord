@@ -5,6 +5,7 @@ use std::path::Path;
 
 use overlord_core::Error;
 pub use overlord_release_signature::SIGNATURE;
+use overlord_release_signature::SignatureError;
 
 /// An Ed25519 public key that release signatures are checked against.
 #[derive(Clone, PartialEq, Eq, Debug)]

@@ -13,6 +13,33 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use overlord_release_signature::{ReleaseKey, SignatureError};
+
+/// The argument that selects the signature check over the launcher.
+const VERIFY_RELEASE: &str = "verify-release";
+
+/// `verify-release`'s verdict on `args` (what follows it): the line to print on success, else its exit code and why.
+fn verify_release(args: &[OsString]) -> Result<String, (u8, String)> {
+    let [sums, signature] = args else {
+        return Err((
+            2,
+            format!("usage: Overlord {VERIFY_RELEASE} <SHA256SUMS> <SHA256SUMS.sig>"),
+        ));
+    };
+    let key = ReleaseKey::pinned();
+    match key.verify_files(Path::new(sums), Path::new(signature)) {
+        Ok(()) => Ok(format!(
+            "{} is signed by the release key {}",
+            Path::new(sums).display(),
+            key.to_base64url()
+        )),
+        Err(SignatureError::Refused(why)) => Err((1, why)),
+        Err(SignatureError::Unreadable(why)) => {
+            Err((1, format!("cannot check the signature: {why}")))
+        }
+    }
+}
+
 /// `<bundle>/Contents/Resources/launcher.sh`, from `<bundle>/Contents/MacOS/Overlord` with symlinks resolved.
 fn launcher() -> io::Result<PathBuf> {
     launcher_for(&std::env::current_exe()?.canonicalize()?)
@@ -67,6 +94,43 @@ mod tests {
             Some(PathBuf::from(
                 "/A/Overlord.app/Contents/Resources/launcher.sh"
             ))
+        );
+    }
+
+    #[test]
+    fn verify_release_takes_exactly_the_sums_and_the_signature() {
+        let one = [OsString::from("SHA256SUMS")];
+        assert_eq!(verify_release(&one).map_err(|(code, _)| code), Err(2));
+        let three = [
+            OsString::from("a"),
+            OsString::from("b"),
+            OsString::from("c"),
+        ];
+        assert_eq!(verify_release(&three).map_err(|(code, _)| code), Err(2));
+    }
+
+    #[test]
+    fn verify_release_accepts_a_published_release_and_refuses_an_unsigned_one() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../overlord-release-signature/testdata/v10.21.0");
+        let sums = fixture.join("SHA256SUMS").into_os_string();
+        let line = verify_release(&[
+            sums.clone(),
+            fixture.join("SHA256SUMS.sig").into_os_string(),
+        ]);
+        assert!(
+            line.as_ref().is_ok_and(|l| l.ends_with(
+                "is signed by the release key naK2m7xropqMIJB4eNynsBUWJgQ1OBiMeXxtwbFZrgI"
+            )),
+            "{line:?}"
+        );
+        let missing = fixture.join("absent.sig").into_os_string();
+        let refused = verify_release(&[sums, missing]);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|(code, why)| *code == 1 && why.contains("unsigned")),
+            "{refused:?}"
         );
     }
 
