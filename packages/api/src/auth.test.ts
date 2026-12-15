@@ -44,8 +44,7 @@ describe("pasteCallback", () => {
 
   it("reads a refusal as AuthRefused with overlordd's status and words, and adopts nothing", async () => {
     serve({
-      "POST /api/auth/google/paste": () =>
-        Response.json({ error: "not-allowed" }, { status: 403 }),
+      "POST /api/auth/google/paste": () => Response.json({ error: "not-allowed" }, { status: 403 }),
     });
     const thrown = await pasteCallback(queryClient, CALLBACK).catch((error: unknown) => error);
     expect(thrown).toBeInstanceOf(AuthRefused);

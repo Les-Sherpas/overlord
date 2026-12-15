@@ -2,8 +2,8 @@ import { type QueryClient, queryOptions } from "@tanstack/react-query";
 import { getApiAuthMeQueryKey } from "./client/@tanstack/react-query.gen";
 import { getApiAuthMe, postApiAuthGooglePaste } from "./client/sdk.gen";
 import { dropCsrf, rememberCsrf } from "./csrf";
-import { platform } from "./platform";
 import { messageOf } from "./errors";
+import { platform } from "./platform";
 
 /** overlordd answered 401: no session, or it expired or was revoked. Anything else is an error, not a login. */
 export class SessionGone extends Error {}
