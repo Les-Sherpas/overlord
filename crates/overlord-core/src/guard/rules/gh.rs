@@ -4,9 +4,7 @@
 //! Left out (removed with the pipeline): `ghCommand`'s `pr create` branch and `api`'s pull-request `POST` branch,
 //! which only led to `pipelineHit("pr", …)` (and the branch read it needed); `PULLS_PATH`, `OWNER_PREFIX`.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
@@ -138,14 +136,7 @@ fn define_alias(args: &[String], pos: &[String], ctx: &Ctx<'_>) -> Check {
     } else {
         expansion.clone()
     };
-    // A definition runs nothing: its scratch context owns a push queue nobody reads, so evaluating an alias that would
-    // push records no push and spends no yes.
-    let scratch = Ctx {
-        seen: None,
-        protected_pushes: Rc::new(RefCell::new(Vec::new())),
-        ..isolated(ctx, Some(None))
-    };
-    let verdict = expand_alias(&alias, &[], &scratch)?;
+    let verdict = expand_alias(&alias, &[], &scratch(ctx))?;
     if verdict.is_none() {
         ctx.aliases_written
             .borrow_mut()
