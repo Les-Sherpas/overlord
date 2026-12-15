@@ -351,7 +351,89 @@ fn an_enroll_request_and_reply_round_trip_and_fit_their_schemas() {
     );
     let decoded: enroll::EnrollReply = serde_json::from_value(older.clone()).unwrap();
     assert_eq!(decoded.mimic, None);
+    assert_eq!(decoded.central_key, None);
     assert_eq!(serde_json::to_value(&decoded).unwrap(), older);
+    let keyed = json!({
+        "node": "nd_0123",
+        "mimic": { "url": "https://mimic.example.ts.net", "key": "k" },
+        "central_key": "B".repeat(43),
+    });
+    let decoded: enroll::EnrollReply = serde_json::from_value(keyed.clone()).unwrap();
+    assert_eq!(
+        decoded.central_key,
+        Some(enroll::CentralPublicKey("B".repeat(43)))
+    );
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), keyed);
+    assert_eq!(errors(&schema, &keyed), Vec::<String>::new());
+}
+
+/// A sealed offer, answer and accept round-trip and fit their schemas; a legacy offer and answer (no keys) still
+/// decode, so a node and a central of an earlier release still meet.
+#[test]
+fn a_sealed_handshake_s_messages_round_trip_and_fit_their_schemas_and_legacy_ones_still_decode() {
+    let offer = json!({
+        "v": 1, "challenge": "A".repeat(43), "ephemeral": "E".repeat(43), "central_key": "C".repeat(43),
+    });
+    let decoded: enroll::ChallengeOffer = serde_json::from_value(offer.clone()).unwrap();
+    assert_eq!(
+        decoded.ephemeral,
+        Some(enroll::EphemeralKey("E".repeat(43)))
+    );
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), offer);
+    assert_eq!(
+        errors(&validator("challenge-offer.schema.json"), &offer),
+        Vec::<String>::new()
+    );
+    let legacy: enroll::ChallengeOffer =
+        serde_json::from_value(json!({ "v": 1, "challenge": "A".repeat(43) })).unwrap();
+    assert_eq!((legacy.ephemeral, legacy.central_key), (None, None));
+
+    let answer =
+        json!({ "v": 1, "node": "nd_1", "signature": "A".repeat(86), "ephemeral": "N".repeat(43) });
+    let decoded: enroll::ChallengeAnswer = serde_json::from_value(answer.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), answer);
+    assert_eq!(
+        errors(&validator("challenge-answer.schema.json"), &answer),
+        Vec::<String>::new()
+    );
+
+    let accept = json!({ "v": 1, "signature": "S".repeat(86) });
+    let decoded: enroll::ChallengeAccept = serde_json::from_value(accept.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), accept);
+    let schema = validator("challenge-accept.schema.json");
+    assert_eq!(errors(&schema, &accept), Vec::<String>::new());
+    assert_ne!(
+        errors(&schema, &json!({ "v": 1, "signature": "S".repeat(85) })),
+        Vec::<String>::new()
+    );
+}
+
+/// The handshake's signed bytes are pinned: the node and the central must sign and verify the same ones, each side's
+/// signature is over its own marked bytes, and every field is in them.
+#[test]
+fn a_handshake_s_signed_bytes_hold_every_field_and_name_the_signer() {
+    let handshake = enroll::Handshake {
+        node: NodeId("nd_1".to_owned()),
+        challenge: enroll::Challenge("ch".to_owned()),
+        central_ephemeral: enroll::EphemeralKey("ce".to_owned()),
+        node_ephemeral: enroll::EphemeralKey("ne".to_owned()),
+        central_key: enroll::CentralPublicKey("ck".to_owned()),
+    };
+    assert_eq!(
+        handshake.bytes(),
+        b"overlord-node/1 handshake\nnd_1\nch\nce\nne\nck".to_vec()
+    );
+    assert_eq!(
+        handshake.node_signed_bytes(),
+        b"overlord-node/1 handshake\nnd_1\nch\nce\nne\nck\nsigned by the node".to_vec()
+    );
+    assert_eq!(
+        handshake.central_signed_bytes(),
+        b"overlord-node/1 handshake\nnd_1\nch\nce\nne\nck\nsigned by the central".to_vec()
+    );
+    let mut other = handshake.clone();
+    other.node_ephemeral = enroll::EphemeralKey("nf".to_owned());
+    assert_ne!(other.bytes(), handshake.bytes());
 }
 
 #[test]

@@ -6,8 +6,10 @@
 )]
 
 //! `node exec`: the node's run of one command (exit code, streams, stdin, cwd, timeout, output cap) on this machine's
-//! `/bin/sh`, and the round trip from the central's [`Links::exec`] to an in-process fake node and back.
+//! `/bin/sh`, the node's own decision before it (`nodes.exec`, the read-only allowlist, the node's confirm, the audit
+//! log), and the round trip from the central's [`Links::exec`] to an in-process fake node and back.
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,9 +17,11 @@ use overlord_core::Env;
 use overlord_core::clock::FakeClock;
 use overlord_db::testdb;
 use overlord_node_proto::{EXEC_OUTPUT_MAX_BYTES, ExecBody, ExecResultBody, NodeId};
+use serde_json::Value;
 
-use super::{Execs, NodeExecs, exec_problem, run};
+use super::{EXEC_AUDIT, Execs, NodeExecs, exec_problem, read_only, run};
 use crate::node::link::Links;
+use crate::node::local_approval::{Confirmed, FakeConfirm, LocalConfirm, NoConfirm, NodeLocal};
 use crate::rpc::remote::fake_node::{FakeCaps, link_fake_node, link_fake_node_on};
 
 const LAPTOP: &str = "laptop-work-fpwffdbk";
@@ -39,6 +43,335 @@ fn env() -> Env {
 async fn run_here(exec: &ExecBody) -> ExecResultBody {
     let home = tempfile::tempdir().unwrap();
     run(exec, &env(), home.path()).await
+}
+
+fn argv(words: &[&str]) -> ExecBody {
+    ExecBody {
+        argv: words.iter().map(|w| (*w).to_owned()).collect(),
+        ..sh("")
+    }
+}
+
+/// A node's `exec`s in a directory of their own: its home, its `overlordd.json` and its audit log there.
+struct Node {
+    execs: NodeExecs,
+    dir: tempfile::TempDir,
+}
+
+impl Node {
+    /// A node whose confirm is `confirm`.
+    fn with(confirm: Arc<dyn LocalConfirm>) -> Node {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env().with("HOME", dir.path().display().to_string()).with(
+            "OVERLORD_DAEMON_CONFIG",
+            dir.path().join("overlordd.json").display().to_string(),
+        );
+        let local = NodeLocal::with(confirm, &dir.path().join("state"));
+        Node {
+            execs: NodeExecs::new(env, "https://central.test", local),
+            dir,
+        }
+    }
+
+    /// This node's `overlordd.json` holds `nodes.exec` = `value`.
+    fn set_exec(&self, value: &str) {
+        std::fs::write(
+            self.dir.path().join("overlordd.json"),
+            format!("{{\"nodes.exec\": \"{value}\"}}\n"),
+        )
+        .unwrap();
+    }
+
+    fn audit_path(&self) -> std::path::PathBuf {
+        self.dir.path().join("state").join(EXEC_AUDIT)
+    }
+
+    /// The audit log's lines, each its JSON object.
+    fn audit(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.audit_path())
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// The audit log's `(event, decision)` of each line.
+    fn decisions(&self) -> Vec<(String, String)> {
+        self.audit()
+            .iter()
+            .map(|line| {
+                (
+                    line["event"].as_str().unwrap().to_owned(),
+                    line["decision"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn marker(&self) -> std::path::PathBuf {
+        self.dir.path().join("ran")
+    }
+
+    /// A command that leaves [`Node::marker`] when it runs.
+    fn touching(&self) -> ExecBody {
+        ExecBody {
+            cwd: Some(self.dir.path().display().to_string()),
+            ..sh("touch ran")
+        }
+    }
+}
+
+fn pair(event: &str, decision: &str) -> (String, String) {
+    (event.to_owned(), decision.to_owned())
+}
+
+#[tokio::test]
+async fn an_allowlisted_argv_runs_with_no_confirm_and_is_recorded() {
+    let confirm = FakeConfirm::answering(Confirmed::Denied);
+    let node = Node::with(Arc::<FakeConfirm>::clone(&confirm));
+    let result = node.execs.answer(&argv(&["uname", "-s"])).await;
+    assert_eq!(result.exit_code, Some(0), "{result:?}");
+    assert!(!result.stdout.trim().is_empty(), "{result:?}");
+    let result = node.execs.answer(&argv(&["date", "-u", "+%Y"])).await;
+    assert_eq!(result.exit_code, Some(0), "{result:?}");
+    assert_eq!(confirm.shown(), Vec::new(), "no dialog for the allowlist");
+    assert_eq!(
+        node.decisions(),
+        [
+            pair("started", "allowlisted"),
+            pair("ended", "allowlisted"),
+            pair("started", "allowlisted"),
+            pair("ended", "allowlisted"),
+        ]
+    );
+    let ended = &node.audit()[1];
+    assert_eq!(ended["argv"], serde_json::json!(["uname", "-s"]));
+    assert_eq!(ended["exit_code"], 0);
+    assert_eq!(ended["cwd"], node.dir.path().display().to_string());
+    let mode = std::fs::metadata(node.audit_path())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+}
+
+#[test]
+fn the_allowlist_takes_only_a_bare_listed_program_with_its_flags_and_no_stdin() {
+    assert!(read_only(&argv(&["uname", "-a"])).is_some());
+    assert!(read_only(&argv(&["whoami"])).is_some());
+    let mut with_stdin = argv(&["uname"]);
+    with_stdin.stdin = Some(String::new());
+    for (exec, why) in [
+        (sh("uname"), "the shell form"),
+        (argv(&["/usr/bin/uname"]), "a program named by its path"),
+        (argv(&["./uname"]), "a relative path"),
+        (argv(&["uname", "/etc/passwd"]), "an operand"),
+        (argv(&["uname", "-s", "--", "x"]), "an unlisted argument"),
+        (argv(&["date", "-f", "/etc/passwd"]), "date reading a file"),
+        (argv(&["date", "-r", "/etc/passwd"]), "date naming a file"),
+        (argv(&["df", "/"]), "df given a path"),
+        (with_stdin, "stdin"),
+        (argv(&["ls", "/home"]), "a file lister"),
+        (argv(&["ps"]), "a process lister"),
+        (argv(&["which", "sh"]), "a path lookup"),
+        (argv(&["env"]), "an environment dumper"),
+    ] {
+        assert_eq!(read_only(&exec), None, "{why}");
+    }
+}
+
+/// What reads a file or a secret is never on the allowlist: each asks the node's confirm, which shows the full argv.
+#[tokio::test]
+async fn reading_a_file_or_a_secret_asks_the_confirm_and_shows_the_full_argv() {
+    let confirm = FakeConfirm::answering(Confirmed::Denied);
+    let node = Node::with(Arc::<FakeConfirm>::clone(&confirm));
+    let mut piped = argv(&["uname", "-s"]);
+    piped.stdin = Some("a script the dialog shows\n".to_owned());
+    let cases = [
+        (argv(&["ls", "/home/loup/.ssh"]), "ls /home/loup/.ssh"),
+        (
+            argv(&["cat", "/home/loup/.ssh/id_ed25519"]),
+            "cat /home/loup/.ssh/id_ed25519",
+        ),
+        (
+            argv(&["security", "find-generic-password", "-w", "-s", "my vault"]),
+            "security find-generic-password -w -s 'my vault'",
+        ),
+        (argv(&["printenv"]), "printenv"),
+        (argv(&["ps", "-axww"]), "ps -axww"),
+        (sh("echo hi; id"), "/bin/sh -c 'echo hi; id'"),
+        (argv(&["/usr/bin/uname"]), "/usr/bin/uname"),
+        (piped, "uname -s"),
+    ];
+    for (exec, quoted) in &cases {
+        let result = node.execs.answer(exec).await;
+        assert_eq!((result.exit_code, result.signal), (None, None), "{quoted}");
+        assert!(
+            result.not_run.as_deref().unwrap().contains("denied"),
+            "{result:?}"
+        );
+        let shown = confirm.shown().pop().unwrap();
+        assert!(
+            shown.text.contains(&format!("\n\n{quoted}\n\n")),
+            "{quoted}: {}",
+            shown.text
+        );
+        assert!(
+            shown.text.contains("https://central.test"),
+            "{}",
+            shown.text
+        );
+        assert!(
+            shown.text.contains(&node.dir.path().display().to_string()),
+            "{}",
+            shown.text
+        );
+    }
+    assert_eq!(confirm.shown().len(), cases.len());
+    let piped_shown = &confirm.shown()[cases.len() - 1].text;
+    assert!(
+        piped_shown.contains("26 bytes, in full:\n<<< stdin >>>\na script the dialog shows\n"),
+        "{piped_shown}"
+    );
+    assert!(
+        node.decisions()
+            .iter()
+            .all(|d| *d == pair("refused", "denied")),
+        "{:?}",
+        node.decisions()
+    );
+}
+
+#[tokio::test]
+async fn an_approved_command_runs_once_the_user_approved_it_on_the_node() {
+    let confirm = FakeConfirm::answering(Confirmed::Approved);
+    let node = Node::with(Arc::<FakeConfirm>::clone(&confirm));
+    let result = node.execs.answer(&node.touching()).await;
+    assert_eq!(result.exit_code, Some(0), "{result:?}");
+    assert!(node.marker().exists());
+    assert_eq!(confirm.shown().len(), 1);
+    assert_eq!(
+        confirm.shown()[0].title,
+        "Overlord: run a command on this computer?"
+    );
+    assert_eq!(
+        node.decisions(),
+        [pair("started", "approved"), pair("ended", "approved")]
+    );
+}
+
+#[tokio::test]
+async fn a_command_denied_cancelled_unanswered_or_with_no_approver_runs_nothing() {
+    let answers: [(Arc<dyn LocalConfirm>, &str, &str); 5] = [
+        (
+            FakeConfirm::answering(Confirmed::Denied),
+            "denied",
+            "denied",
+        ),
+        (
+            FakeConfirm::answering(Confirmed::Cancelled),
+            "cancelled",
+            "cancelled",
+        ),
+        (
+            FakeConfirm::answering(Confirmed::TimedOut),
+            "timed_out",
+            "nobody answered",
+        ),
+        (
+            FakeConfirm::answering(Confirmed::Unavailable),
+            "unavailable",
+            "no local approver",
+        ),
+        (
+            Arc::new(NoConfirm),
+            "unavailable",
+            "only the read-only allowlist runs",
+        ),
+    ];
+    for (confirm, decision, says) in answers {
+        let node = Node::with(confirm);
+        let result = node.execs.answer(&node.touching()).await;
+        assert!(
+            result.not_run.as_deref().unwrap().contains(says),
+            "{decision}: {result:?}"
+        );
+        assert!(!node.marker().exists(), "{decision}: it ran");
+        assert_eq!(node.decisions(), [pair("refused", decision)]);
+        assert_eq!(node.audit()[0]["not_run"], result.not_run.unwrap().as_str());
+    }
+    let node = Node::with(Arc::new(NoConfirm));
+    assert_eq!(
+        node.execs.answer(&argv(&["whoami"])).await.exit_code,
+        Some(0),
+        "with no approver, the allowlist still runs"
+    );
+}
+
+#[tokio::test]
+async fn nodes_exec_off_refuses_every_command_the_allowlist_included() {
+    let confirm = FakeConfirm::answering(Confirmed::Approved);
+    let node = Node::with(Arc::<FakeConfirm>::clone(&confirm));
+    node.set_exec("off");
+    for exec in [argv(&["uname"]), node.touching()] {
+        let result = node.execs.answer(&exec).await;
+        let why = result.not_run.as_deref().unwrap();
+        assert!(why.contains("nodes.exec is off"), "{why}");
+        assert!(why.contains("overlordd.json"), "{why}");
+    }
+    assert!(!node.marker().exists());
+    assert_eq!(confirm.shown(), Vec::new(), "nothing is asked");
+    assert_eq!(
+        node.decisions(),
+        [pair("refused", "off"), pair("refused", "off")]
+    );
+
+    node.set_exec("yes please");
+    let result = node.execs.answer(&argv(&["uname"])).await;
+    assert!(
+        result
+            .not_run
+            .as_deref()
+            .unwrap()
+            .contains("neither approve nor off"),
+        "an unknown value refuses: {result:?}"
+    );
+    node.set_exec("approve");
+    assert_eq!(
+        node.execs.answer(&argv(&["uname"])).await.exit_code,
+        Some(0)
+    );
+}
+
+#[tokio::test]
+async fn a_command_whose_audit_line_cannot_be_written_does_not_run() {
+    let node = Node::with(FakeConfirm::answering(Confirmed::Approved));
+    std::fs::create_dir_all(node.audit_path()).unwrap();
+    let result = node.execs.answer(&node.touching()).await;
+    assert!(
+        result.not_run.as_deref().unwrap().contains("audit log"),
+        "{result:?}"
+    );
+    assert!(!node.marker().exists());
+    let result = node.execs.answer(&argv(&["uname"])).await;
+    assert!(result.not_run.is_some(), "the allowlist too: {result:?}");
+}
+
+#[tokio::test]
+async fn a_command_never_sees_the_password_managers_sessions() {
+    let home = tempfile::tempdir().unwrap();
+    let env = env()
+        .with("OP_SESSION_my", "op-token")
+        .with("OP_SERVICE_ACCOUNT_TOKEN", "ops-token")
+        .with("BW_SESSION", "bw-token")
+        .with("SUDO_ASKPASS", "/tmp/askpass")
+        .with("KEPT", "kept");
+    let result = run(&sh("env"), &env, home.path()).await;
+    assert_eq!(result.exit_code, Some(0), "{result:?}");
+    for token in ["op-token", "ops-token", "bw-token", "/tmp/askpass"] {
+        assert!(!result.stdout.contains(token), "{token}: {}", result.stdout);
+    }
+    assert!(result.stdout.contains("KEPT=kept"), "{}", result.stdout);
 }
 
 #[tokio::test]
@@ -168,7 +501,8 @@ fn a_command_that_cannot_travel_is_named_before_it_is_sent() {
 
 #[tokio::test]
 async fn a_node_runs_at_most_its_limit_of_commands_at_once() {
-    let execs = Arc::new(NodeExecs::new(env()));
+    let node = Node::with(FakeConfirm::answering(Confirmed::Approved));
+    let execs = Arc::new(node.execs);
     let mut slow = sh("sleep 2");
     slow.timeout_s = 5;
     let running: Vec<_> = (0..super::EXECS_MAX)

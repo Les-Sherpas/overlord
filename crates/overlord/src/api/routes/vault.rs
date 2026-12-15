@@ -134,6 +134,7 @@ async fn vault_revoke(
         .ok_or_else(|| overlord_core::Error::NotFound(format!("no vault grant {grant} is open")))?;
     let call_revoke = VaultCall::Revoke {
         grant: grant.clone(),
+        session: Some(open.info.session.clone()),
     };
     match links
         .vault_call(&open.node, call_revoke, REVOKE_WITHIN)

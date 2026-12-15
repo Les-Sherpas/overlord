@@ -685,11 +685,19 @@
           "$ref": "#/$defs/Provider"
         },
         "session": {
-          "description": "The session that asked for it.",
+          "description": "The session that asked for it: the only one the node answers for it.",
           "type": "string"
         },
+        "items": {
+          "description": "The items it covers, as the session named them; empty from a node predating item scope, whose grant no session\nreuses.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
         "reason": {
-          "description": "Why, as the session said it.",
+          "description": "Why, as the central said it.",
           "type": "string"
         },
         "opened_ts": {
@@ -1430,7 +1438,7 @@
       "description": "What a `vault` asks.",
       "oneOf": [
         {
-          "description": "Open a grant: the user approves on the node, the node signs in. One of the provider already open is answered\nas it is, `reused`.",
+          "description": "Open a grant: the user approves on the node, the node signs in. One of the provider open already for the same\nsession, covering every item asked ([`items_cover`]), is answered as it is, `reused`.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1443,18 +1451,28 @@
             "duration_s": {
               "type": "integer",
               "format": "uint32",
-              "minimum": 3600,
+              "minimum": 300,
               "maximum": 21600
             },
             "reason": {
-              "description": "Why, shown to the user: 1 to 200 characters.",
+              "description": "Why, shown to the user quoted as the central's words: 1 to 200 characters.",
               "type": "string",
               "minLength": 1,
               "maxLength": 200
             },
             "session": {
-              "description": "The session that asks, shown to the user.",
+              "description": "The session that asks, as the central authenticated it: shown to the user, and the only session the grant\nanswers.",
               "type": "string"
+            },
+            "items": {
+              "description": "The items the grant covers ([`items_problem`]), shown to the user. None from a central predating item\nscope: the node refuses the grant `invalid`.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 16,
+              "default": []
             }
           },
           "required": [
@@ -1466,7 +1484,7 @@
           ]
         },
         {
-          "description": "Find items whose title matches `query`: refs only, never a value.",
+          "description": "Find items of the grant whose title matches `query`: refs only, never a value.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1478,6 +1496,14 @@
             },
             "query": {
               "type": "string"
+            },
+            "session": {
+              "description": "The session that calls, as the central authenticated it; none from a central predating session binding,\nrefused `invalid`.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
             }
           },
           "required": [
@@ -1487,7 +1513,7 @@
           ]
         },
         {
-          "description": "The values `refs` name (`op://…`, `bw://<id>/<field>`), each of the grant's provider.",
+          "description": "The values `refs` name (`op://…`, `bw://<id>/<field>`), each of the grant's provider and items.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1504,6 +1530,14 @@
               },
               "minItems": 1,
               "maxItems": 32
+            },
+            "session": {
+              "description": "As in `search`.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
             }
           },
           "required": [
@@ -1522,6 +1556,14 @@
             },
             "grant": {
               "type": "string"
+            },
+            "session": {
+              "description": "As in `search`: the grant's own session, which the central names too when the user revokes it.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
             }
           },
           "required": [
@@ -1767,6 +1809,11 @@
           "description": "The node daemon stopped.",
           "type": "string",
           "const": "stopped"
+        },
+        {
+          "description": "It resolved its [`GRANT_REFS_MAX`] refs.",
+          "type": "string",
+          "const": "exhausted"
         }
       ]
     },
@@ -1799,7 +1846,7 @@
           "const": "sign_in_failed"
         },
         {
-          "description": "The grant named is not open on this node.",
+          "description": "The grant named is not open on this node for the calling session.",
           "type": "string",
           "const": "no_grant"
         },
@@ -1809,12 +1856,22 @@
           "const": "bad_ref"
         },
         {
+          "description": "A ref names an item the grant does not cover.",
+          "type": "string",
+          "const": "out_of_scope"
+        },
+        {
+          "description": "The resolve would take the grant past its [`GRANT_REFS_MAX`] refs.",
+          "type": "string",
+          "const": "exhausted"
+        },
+        {
           "description": "Another approval waits on the user already.",
           "type": "string",
           "const": "busy"
         },
         {
-          "description": "The call does not fit (a duration out of range, an empty reason).",
+          "description": "The call does not fit (a duration out of range, an empty reason, no session or no items).",
           "type": "string",
           "const": "invalid"
         }
@@ -2577,7 +2634,7 @@
           "const": "op_failed"
         },
         {
-          "description": "The user cancelled the node's own password prompt (`sudo`'s askpass) during an approved `run`: what needed the\npassword did not run. The password, typed or not, never leaves the node.",
+          "description": "The user denied or cancelled a prompt on the node itself during an approved `run`, or left it unanswered: the\nnode's own confirm of the command (then nothing ran), or the password prompt of a `sudo` in it (`sudo`'s askpass:\nwhat needed the password did not run). `detail` says which. The password, typed or not, never leaves the node.",
           "type": "string",
           "const": "prompt_cancelled"
         }

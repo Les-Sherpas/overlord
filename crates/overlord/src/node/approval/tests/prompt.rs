@@ -17,7 +17,8 @@ use super::super::{
     command_sha256, decide,
 };
 use super::{
-    CWD, INSTALL, LAPTOP, LaptopProbe, Sent, ToCentral, approval, enrolled, keys, laptop, until,
+    CWD, INSTALL, LAPTOP, LaptopProbe, Sent, ToCentral, approval, approved, approved_local,
+    enrolled, keys, laptop, until,
 };
 use crate::node::link::Links;
 use crate::node::session::NodeSessions;
@@ -127,6 +128,7 @@ fn prompted(user: AtTheDialog) -> Prompted {
             runs_dir: runs.path().join("approval-runs"),
             path: NODE_PATH.to_owned(),
         }),
+        approved(),
         &Env::empty(),
     );
     Prompted {
@@ -358,13 +360,13 @@ async fn a_cancelled_prompt_reaches_the_card_and_no_frame_carries_the_password()
     let clock = FakeClock::new(1_000.0);
     let links = Links::on_testdb(Arc::new(clock.clone()));
     let crossed = Arc::new(Mutex::new(Vec::new()));
+    links.record_frames(Arc::clone(&crossed));
     let uplink = Uplink::connect(
         UplinkConfig::new("ws://central.test/node/v1/uplink"),
         Arc::new(identity),
         Arc::new(ToCentral {
             links: Arc::clone(&links),
             db: Arc::new(Mutex::new(db)),
-            crossed: Arc::clone(&crossed),
         }),
         Arc::new(LaptopProbe),
         Arc::new(clock.clone()),
@@ -386,6 +388,7 @@ async fn a_cancelled_prompt_reaches_the_card_and_no_frame_carries_the_password()
             runs_dir: runs.path().join("approval-runs"),
             path: NODE_PATH.to_owned(),
         }),
+        approved_local(),
         &Env::empty(),
     );
     let serving = {

@@ -85,11 +85,19 @@
           "$ref": "#/$defs/Provider"
         },
         "session": {
-          "description": "The session that asked for it.",
+          "description": "The session that asked for it: the only one the node answers for it.",
           "type": "string"
         },
+        "items": {
+          "description": "The items it covers, as the session named them; empty from a node predating item scope, whose grant no session\nreuses.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
         "reason": {
-          "description": "Why, as the session said it.",
+          "description": "Why, as the central said it.",
           "type": "string"
         },
         "opened_ts": {

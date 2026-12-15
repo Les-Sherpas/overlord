@@ -1,10 +1,14 @@
 //! A node follows its central's release. After each `hello` naming another release than its own, the central sends
-//! `upgrade` with its own ([`super::link`]); older or newer, the node moves to it ([`Follow::want`]):
+//! `upgrade` with its own ([`super::link`]); a newer one, the node moves to it ([`Follow::want`]). An older one is
+//! refused, reported as the move's failure in its `load`s: the central never downgrades a node, the node's own
+//! installer (the node role, or apt on Debian) does.
 //!
 //! 1. Install it beside the running one, the way the node role does ([`Install`]): in the role's tarball layout,
-//!    `<opt>/overlord-<X.Y.Z>/` from the release's darwin-arm64 tarball, checked against its `SHA256SUMS` and smoked
-//!    (a version the role or an earlier move left there is checked and kept); on a Debian node the `overlord` package
-//!    is root's, so the move hands the version to the package's root upgrade unit instead. Its sessions run on.
+//!    `<opt>/overlord-<X.Y.Z>/` from the release's darwin-arm64 tarball, checked against its `SHA256SUMS`, itself
+//!    checked first against its `SHA256SUMS.sig` and the release key this binary pins
+//!    ([`crate::upgrade::signature`]; an unsigned release is refused), and smoked (a version the role or an earlier
+//!    move left there is checked and kept); on a Debian node the `overlord` package is root's, so the move hands the
+//!    version to the package's root upgrade unit instead. Its sessions run on.
 //! 2. Wait for its sessions' turns to end (the central's own upgrade's quiet point, bounded by
 //!    [`crate::rpc::supervisor::QUIET_BOUND`]), stopping and keeping them.
 //! 3. Point `<opt>/overlord` at the new tree (apt: the unit installs it), leave [`MARKER`] in the state dir, and stop:
@@ -35,6 +39,7 @@ use crate::upgrade::release::{SUMS, download_timeout, tarball_name};
 use crate::upgrade::runtime::{
     TREE_OVERLORD, check_tree, must, step_timeout, swap_link, unpack, verify,
 };
+use crate::upgrade::signature::{ReleaseKey, SIGNATURE};
 
 /// The release this binary is.
 pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
@@ -292,8 +297,11 @@ pub struct FollowConfig {
     /// The release this process runs.
     pub running: String,
     pub install: Install,
-    /// Where `v<X.Y.Z>/<tarball>` and `v<X.Y.Z>/SHA256SUMS` are downloaded from ([`releases_url`]).
+    /// Where `v<X.Y.Z>/<tarball>`, `v<X.Y.Z>/SHA256SUMS` and `v<X.Y.Z>/SHA256SUMS.sig` are downloaded from
+    /// ([`releases_url`]).
     pub releases: String,
+    /// The key `SHA256SUMS.sig` must verify against: [`ReleaseKey::pinned`] outside tests.
+    pub release_key: ReleaseKey,
     /// [`MARKER`] in the node's state dir.
     pub marker: PathBuf,
     /// Whether a service manager starts the node again once it stops ([`supervised`]).
@@ -421,7 +429,8 @@ impl Follow {
     }
 
     /// The central runs `version`: move to it unless this process runs it, a move is under way, or it failed in the
-    /// run before this one and this is that run's first word of it.
+    /// run before this one and this is that run's first word of it. A `version` older than the running one is
+    /// refused and reported as a failed move ([`Follow::downgrade_refusal`]); nothing is downloaded or handed off.
     pub fn want(self: &Arc<Self>, version: &str) {
         if version == self.config.running {
             return;
@@ -430,6 +439,27 @@ impl Follow {
             tracing::warn!("node: the central runs {version:?}, no release version: not followed");
             return;
         };
+        match SemVer::parse(&self.config.running) {
+            Some(running) if semver == running => return,
+            Some(running) if semver > running => {}
+            _ => {
+                let why = self.downgrade_refusal(version);
+                let skip = {
+                    let s = self.state();
+                    s.busy
+                        || s.upgrade.as_ref().is_some_and(|u| {
+                            u.state == NodeUpgradeState::Failed
+                                && u.version == version
+                                && u.detail.as_deref() == Some(why.as_str())
+                        })
+                };
+                if !skip {
+                    tracing::warn!("node: {why}");
+                    self.set(NodeUpgradeState::Failed, version, Some(why));
+                }
+                return;
+            }
+        }
         {
             let mut s = self.state();
             if s.busy {
@@ -450,6 +480,24 @@ impl Follow {
         self.set(NodeUpgradeState::Installing, version, None);
         let this = Arc::clone(self);
         tokio::spawn(async move { this.move_to(semver).await });
+    }
+
+    /// Why a move to `version`, older than the running release (or not comparable with it), is refused, with the
+    /// local command that downgrades this install.
+    fn downgrade_refusal(&self, version: &str) -> String {
+        let running = &self.config.running;
+        let how = match &self.config.install {
+            Install::Opt { .. } => {
+                format!("run the node role with overlord {version} on this machine")
+            }
+            Install::Apt { .. } => {
+                format!("`sudo apt-get install overlord={version}` on this machine")
+            }
+            Install::Unmanaged { .. } => format!("reinstall overlord {version} by hand"),
+        };
+        format!(
+            "refuses to downgrade from {running} to {version}: a node follows its central only to a newer release; to downgrade, {how}"
+        )
     }
 
     async fn move_to(&self, version: SemVer) {
@@ -542,8 +590,10 @@ impl Follow {
         Ok(())
     }
 
-    /// The release's tarball and `SHA256SUMS` downloaded into `work`, the tarball checked against them and unpacked
-    /// there, then its tree renamed to `tree`.
+    /// The release's `SHA256SUMS` and `SHA256SUMS.sig` downloaded into `work` and the signature checked against
+    /// [`FollowConfig::release_key`]; only then its tarball, checked against `SHA256SUMS` and unpacked there, its tree
+    /// renamed to `tree`. A release without the signature, or whose signature does not verify, is refused before its
+    /// tarball is downloaded.
     async fn download_tree(&self, work: &Path, tree: &Path, version: SemVer) -> Result<(), Error> {
         let client = reqwest::Client::builder()
             .timeout(download_timeout(&self.config.env))
@@ -555,9 +605,16 @@ impl Follow {
             self.config.releases.trim_end_matches('/'),
             version.tag()
         );
-        let (tarball, sums) = (work.join(&name), work.join(SUMS));
-        fetch(&client, &format!("{base}/{name}"), &tarball).await?;
+        let (tarball, sums, signature) = (work.join(&name), work.join(SUMS), work.join(SIGNATURE));
         fetch(&client, &format!("{base}/{SUMS}"), &sums).await?;
+        if let Err(e) = fetch(&client, &format!("{base}/{SIGNATURE}"), &signature).await {
+            return Err(Error::refused(format!(
+                "the release carries no {SIGNATURE} ({}): an unsigned release is not installed",
+                e.message()
+            )));
+        }
+        self.config.release_key.verify_files(&sums, &signature)?;
+        fetch(&client, &format!("{base}/{name}"), &tarball).await?;
         verify(&tarball, &sums)?;
         let unpacked = work.join("tree");
         unpack(&tarball, &unpacked)?;

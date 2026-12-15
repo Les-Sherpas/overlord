@@ -16,6 +16,7 @@ pub mod queue;
 pub mod release;
 pub mod run;
 pub mod runtime;
+pub mod signature;
 pub mod source;
 pub mod store;
 

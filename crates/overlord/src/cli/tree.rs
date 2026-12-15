@@ -746,21 +746,22 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
             ])),
         ])),
         ("credential", group("credentials from the user's password manager, through a grant a node holds (1Password, Bitwarden)", vec![
-            ("grant", keyed_verb("Ask for time-boxed access to the user's password manager and wait: the user approves with Touch ID on a node. An open grant of that provider is returned at once. Prints {grant, node, provider, opened_ts, until_ts, reused, how}.", vec![
+            ("grant", keyed_verb("Ask for time-boxed access to named items of the user's password manager and wait for Touch ID on a node. The grant is yours alone, covers only those items and up to 256 refs; your open grant covering them all is returned at once. Prints {grant, node, provider, items, opened_ts, until_ts, reused, how}.", vec![
                 Opt::string("provider").help("1password or bitwarden; default: either"),
-                Opt::string("duration").required().help("1h to 6h, or 60m to 360m"),
+                Opt::strings("items").required().help("1 to 16 items the grant covers, each an item's title or id (GitHub), or vault/item for 1Password (Private/GitHub); shown on the approval"),
+                Opt::string("duration").help("5m to 360m, or 1h to 6h; default 15m"),
                 Opt::string("reason").required().help("why, shown on the approval (1 to 200 characters)"),
             ])),
-            ("search", keyed_verb("Find items of the granted vault by title: their fields' refs, never a value. Prints {grant, items: [{provider, vault, item, id, fields: [{label, type, ref}]}]}.", vec![
+            ("search", keyed_verb("Find items of your grant by title, among the items it covers: their fields' refs, never a value. Prints {grant, items: [{provider, vault, item, id, fields: [{label, type, ref}]}]}.", vec![
                 Opt::positional("query").help("words of the item's title"),
-                Opt::string("grant").help("the grant's id; default: the only one open"),
+                Opt::string("grant").help("the grant's id; default: the only one of yours open"),
             ])),
             ("run", keyed_verb("Run one command with credentials filled from refs into env, files or stdin, never into the command; values in its output read [secret]. Prints {exit_code, signal, timed_out, stdout, stderr, stdout_truncated, stderr_truncated}, 1 MiB per stream.", vec![
                 Opt::string("command").required().help("run by /bin/bash -c; it reads the values from env, files or stdin"),
                 Opt::strings("env").help("NAME=<template>, e.g. GH_TOKEN=op://Private/GitHub/token or AUTH=Bearer {{op://Private/API/token}}"),
                 Opt::strings("file").help("NAME=<template>: filled into a temporary file whose path is $NAME, removed after"),
                 Opt::string("stdin").help("a template fed to stdin, e.g. {{bw://<id>/password}}"),
-                Opt::string("grant").help("the grant's id; default: the only one open"),
+                Opt::string("grant").help("the grant's id; default: the only one of yours open"),
                 Opt::string("cwd").help("an absolute directory; default: the session's worktree"),
                 Opt::int("timeout").default_int(300).help("seconds, 1 to 540"),
             ])),

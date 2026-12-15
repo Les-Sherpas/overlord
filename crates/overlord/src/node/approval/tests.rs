@@ -29,6 +29,7 @@ use super::{
 use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
 use crate::node::link::Links;
+use crate::node::local_approval::{Confirmed, FakeConfirm, LocalApprover, NodeLocal};
 use crate::node::session::{NodeSessions, Outgoing};
 use crate::node::uplink::{Dial, OutboxFull, Probe, Uplink, UplinkConfig};
 use crate::node::wire::Wire;
@@ -40,6 +41,21 @@ mod prompt;
 const LAPTOP: &str = "laptop-work-fpwffdbk";
 const CWD: &str = "/home/node/.overlord/home/folders/setup";
 const INSTALL: &str = "/bin/bash -c \"$(curl -fsSL https://brew.example/install.sh)\"";
+
+/// A node confirm the user approves every time: the tests of what runs after it.
+fn approved() -> Arc<LocalApprover> {
+    Arc::new(LocalApprover::new(FakeConfirm::answering(
+        Confirmed::Approved,
+    )))
+}
+
+/// A node's local decisions with [`approved`]'s confirm, its audit log in the temporary directory.
+fn approved_local() -> NodeLocal {
+    NodeLocal::with(
+        FakeConfirm::answering(Confirmed::Approved),
+        &std::env::temp_dir(),
+    )
+}
 
 /// What the node sent the central, in order.
 #[derive(Debug, Default)]
@@ -87,10 +103,17 @@ struct Node {
     rpc: Arc<Mutex<FakeRpc>>,
     sent: Arc<Sent>,
     exec: Arc<FakeExec>,
+    /// The node's own confirm, which records what it showed.
+    confirm: Arc<FakeConfirm>,
 }
 
-/// A node hosting session `S` in [`CWD`], whose runs of `brew` answer a version.
+/// A node hosting session `S` in [`CWD`], whose runs of `brew` answer a version, its user approving its confirm.
 fn node() -> Node {
+    node_confirming(FakeConfirm::answering(Confirmed::Approved))
+}
+
+/// [`node`], its own confirm `confirm`.
+fn node_confirming(confirm: Arc<FakeConfirm>) -> Node {
     let rpc = Arc::new(Mutex::new(FakeRpc::new()));
     rpc.lock().unwrap().child("S").cwd = Some(CWD.to_owned());
     let sent = Arc::new(Sent::default());
@@ -105,6 +128,7 @@ fn node() -> Node {
         Arc::<FakeExec>::clone(&exec),
         Arc::new(FakeClock::new(1_000.0)),
         None,
+        Arc::new(LocalApprover::new(Arc::<FakeConfirm>::clone(&confirm))),
         &Env::empty(),
     );
     Node {
@@ -112,6 +136,7 @@ fn node() -> Node {
         rpc,
         sent,
         exec,
+        confirm,
     }
 }
 
@@ -211,6 +236,121 @@ async fn an_approved_command_runs_once_in_its_session_s_directory_and_the_sessio
     assert_eq!(node.exec.calls().len(), 1);
 }
 
+impl Sent {
+    /// The `error` frames sent, as `(code, the frame it names, detail)`.
+    fn errors(&self) -> Vec<(ErrorCode, String, String)> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|body| match body {
+                Body::Error(error) => Some((
+                    error.code,
+                    error.of.clone().unwrap().0,
+                    error.detail.clone(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// The central's `approve` and `run` alone run nothing: the node's own confirm comes first, showing the whole command
+/// however long, its directory, and the session's why quoted as its claim.
+#[tokio::test]
+async fn an_approved_command_runs_only_after_the_nodes_own_confirm_which_shows_it_whole() {
+    let node = node();
+    let long = format!("{INSTALL} && {}", "brew install jq; ".repeat(40));
+    assert!(
+        long.chars().count() > 600,
+        "past what the sudo dialog shows"
+    );
+    let request = node
+        .approvals
+        .request(
+            "S",
+            &long,
+            Some(command_sha256("#!/bin/bash\n")),
+            "Homebrew is \"missing\"",
+        )
+        .await
+        .unwrap();
+    node.approve("c1", &request, &long);
+    let run = node
+        .approvals
+        .take_run(&FrameId("c2".to_owned()), &request, &long)
+        .unwrap();
+    node.approvals.execute(run).await;
+    let shown = node.confirm.shown();
+    assert_eq!(shown.len(), 1);
+    let text = &shown[0].text;
+    assert!(
+        text.contains(&format!("\n\n{long}\n\n")),
+        "the full command: {text}"
+    );
+    assert!(text.contains(&request) && text.contains(CWD), "{text}");
+    assert!(
+        text.contains("session S, which says why (the session's claim, not checked):\n\"Homebrew is \"missing\"\""),
+        "{text}"
+    );
+    assert!(
+        text.contains(command_sha256("#!/bin/bash\n").as_str()),
+        "{text}"
+    );
+    assert_eq!(
+        node.exec.calls().len(),
+        1,
+        "it ran once approved on the node"
+    );
+}
+
+#[tokio::test]
+async fn an_approved_command_the_node_does_not_confirm_never_runs_and_both_ends_hear_why() {
+    for (answer, code, says) in [
+        (Confirmed::Denied, ErrorCode::PromptCancelled, "denied"),
+        (
+            Confirmed::Cancelled,
+            ErrorCode::PromptCancelled,
+            "cancelled",
+        ),
+        (
+            Confirmed::TimedOut,
+            ErrorCode::PromptCancelled,
+            "nobody answered",
+        ),
+        (
+            Confirmed::Unavailable,
+            ErrorCode::OpFailed,
+            "no local approver",
+        ),
+    ] {
+        let node = node_confirming(FakeConfirm::answering(answer));
+        let request = node.request(INSTALL).await;
+        node.approve("c1", &request, INSTALL);
+        let run = node
+            .approvals
+            .take_run(&FrameId("c2".to_owned()), &request, INSTALL)
+            .unwrap();
+        node.approvals.execute(run).await;
+        assert_eq!(node.exec.calls().len(), 0, "{answer:?}: it ran");
+        let errors = node.sent.errors();
+        assert_eq!(errors.len(), 1, "{answer:?}: {errors:?}");
+        assert_eq!((errors[0].0, errors[0].1.as_str()), (code, "c2"));
+        assert!(errors[0].2.contains(says), "{answer:?}: {errors:?}");
+        let told = node.told();
+        assert!(
+            told.len() == 1 && told[0].contains(says) && told[0].contains("did not run"),
+            "{answer:?}: {told:?}"
+        );
+        assert!(
+            node.approvals
+                .take_run(&FrameId("c3".to_owned()), &request, INSTALL)
+                .is_none(),
+            "a run the node refused is spent"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_changed_command_with_the_same_request_id_is_refused_and_runs_nothing() {
     let node = node();
@@ -307,6 +447,7 @@ async fn the_node_takes_approve_deny_and_run_frames_off_its_uplink() {
         std::env::temp_dir().join("snapshots"),
         std::env::temp_dir().join("sessions"),
         None,
+        approved_local(),
         &Env::empty(),
     );
     let request = sessions
@@ -571,6 +712,7 @@ async fn a_request_no_answer_came_for_is_forgotten_after_its_ttl_and_never_runs(
         Arc::new(FakeExec::new()),
         Arc::new(clock.clone()),
         None,
+        approved(),
         &Env::empty(),
     );
     let mut stale = Vec::new();
@@ -720,12 +862,12 @@ fn enrolled(db: &Db) -> NodeIdentity {
     NodeIdentity::new("http://central.test", node, &pkcs8).unwrap()
 }
 
-/// Each dial is served by the central in-process, every message both ways kept as it crossed.
+/// Each dial is served by the central in-process; a test reads the frames that crossed with `Links::record_frames`
+/// (the wire itself carries them sealed).
 #[derive(Debug)]
 struct ToCentral {
     links: Arc<Links>,
     db: Arc<Mutex<Db>>,
-    crossed: Arc<Mutex<Vec<String>>>,
 }
 
 impl Dial for ToCentral {
@@ -738,10 +880,8 @@ impl Dial for ToCentral {
             (node_side.rx, central_side.tx),
             (central_side.rx, node_side.tx),
         ] {
-            let crossed = Arc::clone(&self.crossed);
             tokio::spawn(async move {
                 while let Some(text) = from.recv().await {
-                    crossed.lock().unwrap().push(text.clone());
                     if to.send(text).is_err() {
                         break;
                     }
@@ -829,13 +969,13 @@ async fn approved_runs_denied_never_runs_a_mismatch_is_refused_and_no_frame_carr
     let clock = FakeClock::new(1_000.0);
     let links = Links::on_testdb(Arc::new(clock.clone()));
     let crossed = Arc::new(Mutex::new(Vec::new()));
+    links.record_frames(Arc::clone(&crossed));
     let uplink = Uplink::connect(
         UplinkConfig::new("ws://central.test/node/v1/uplink"),
         Arc::new(identity),
         Arc::new(ToCentral {
             links: Arc::clone(&links),
             db: Arc::new(Mutex::new(db)),
-            crossed: Arc::clone(&crossed),
         }),
         Arc::new(LaptopProbe),
         Arc::new(clock.clone()),
@@ -853,6 +993,7 @@ async fn approved_runs_denied_never_runs_a_mismatch_is_refused_and_no_frame_carr
         std::env::temp_dir().join("snapshots"),
         std::env::temp_dir().join("sessions"),
         None,
+        approved_local(),
         &Env::empty(),
     );
     let serving = {
@@ -1020,7 +1161,6 @@ async fn a_session_s_ask_reaches_a_card_and_the_user_s_approval_runs_it() {
         Arc::new(ToCentral {
             links: Arc::clone(&links),
             db: Arc::new(Mutex::new(db)),
-            crossed: Arc::new(Mutex::new(Vec::new())),
         }),
         Arc::new(LaptopProbe),
         Arc::new(clock.clone()),
@@ -1038,6 +1178,7 @@ async fn a_session_s_ask_reaches_a_card_and_the_user_s_approval_runs_it() {
         std::env::temp_dir().join("snapshots"),
         std::env::temp_dir().join("sessions"),
         None,
+        approved_local(),
         &Env::empty(),
     );
     let serving = {

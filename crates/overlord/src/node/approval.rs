@@ -16,21 +16,29 @@
 //!    sends `approve` with it, then `op` `run` with the command; a denial sends `deny`.
 //! 4. Node: `approve` is taken only when its digest is the requested command's, `run` only when its command's digest
 //!    is the approved one; anything else is refused with an `approval_mismatch` `error` frame and runs nothing. A run
-//!    is single use, a denied request is forgotten: neither ever runs. The command runs in the session's directory
-//!    with no stdin and its output and exit code go back to the session as a notice ([`NodeApprovals::execute`]).
-//! 5. A `sudo` in it asks for the password on the node itself, in the OS's own dialog ([`PasswordPrompt`]: `sudo`'s
+//!    is single use, a denied request is forgotten: neither ever runs.
+//! 5. Node: before anything spawns, the node draws its own confirm ([`super::local_approval`]): a dialog on the node's
+//!    screen showing the full command, its directory, the session that asked and its why (quoted as the session's
+//!    claim), then Touch ID or the Mac password ([`NodeApprovals::execute`]). Denied, cancelled or unanswered within
+//!    [`LOCAL_CONFIRM_WITHIN`], nothing runs: the central gets a `prompt_cancelled` `error` frame naming the `run`, and
+//!    the session a notice. A node with no confirm (not macOS, no helper) runs no machine change: `op_failed`. Once
+//!    approved there, the command runs in the session's directory with no stdin and its output and exit code go back
+//!    to the session as a notice.
+//! 6. A `sudo` in it asks for the password on the node itself, in the OS's own dialog ([`PasswordPrompt`]: `sudo`'s
 //!    askpass, macOS's dialog through `osascript`); the user types it there. A cancelled prompt is answered to the
 //!    central with a `prompt_cancelled` `error` frame naming the `run`, and its card says so.
 //!
 //! No secret travels: no frame has a field that could carry one (`overlord_node_proto`'s schema test), the run has no
-//! stdin, and the password goes from the dialog to `sudo`'s pipe only. A node with no [`PasswordPrompt`] (one not on
-//! macOS) runs the command as is: a `sudo` that wants a password fails there, unless the node daemon was started from a
-//! terminal's foreground, where `sudo` prompts on that terminal. A request's script digest is the session's claim,
-//! shown as such: only the command's digest is bound.
+//! stdin, and the password goes from the dialog to `sudo`'s pipe only. A node with no [`PasswordPrompt`] has no
+//! confirm either, so it runs no machine change. A request's script digest is the session's claim, shown as such: only
+//! the command's digest is bound.
 //!
-//! Known limits (decision D12): the node trusts the central's `approve`. A central taken over can approve any request a
-//! node holds; the node still runs only the exact command its own session asked for. A run's askpass lives in a private
-//! directory (0700) of the node user: a process of that same user, the node's sessions included, could still reach it.
+//! Known limits (decision D12, security finding NODE-5): the node no longer trusts the central's `approve` alone. A
+//! central taken over can approve any request a node holds and send its `run`; the command still runs only once the
+//! user approved it again on the node's own screen, which shows it whole ([`COMMAND_MAX_BYTES`] at most). The request
+//! itself still comes from the central (`ask_approval`), so the session and why the node's confirm names are what the
+//! central relayed: the confirm quotes them as the session's claim. A run's askpass lives in a private directory (0700)
+//! of the node user: a process of that same user, the node's sessions included, could still reach it.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -47,6 +55,7 @@ use overlord_node_proto::{
 use sha2::Digest as _;
 
 use super::link::Links;
+use super::local_approval::{Confirmed, LocalApprover, visible};
 use super::session::Outgoing;
 use crate::rpc::backend::Backend;
 
@@ -87,15 +96,19 @@ pub const OUTPUT_TAIL_BYTES: usize = 4000;
 pub const NODE_REQUESTS_MAX: usize = 64;
 /// Cards the central keeps: past it, the oldest settled one goes; a new request is refused while every card is open.
 pub const CARDS_MAX: usize = 256;
-/// The longest command a request carries.
-pub const COMMAND_MAX_BYTES: usize = 64 * 1024;
+/// The longest command a request carries: what the node's confirm shows whole, short enough to read before approving.
+pub const COMMAND_MAX_BYTES: usize = 16 * 1024;
+/// How long the node's own confirm of an approved command waits for the user.
+pub const LOCAL_CONFIRM_WITHIN: Duration = Duration::from_secs(300);
+/// The node's confirm's title for a machine change.
+const LOCAL_CONFIRM_TITLE: &str = "Overlord: run a machine change on this computer?";
 /// The longest `why` a request carries, in characters.
 pub const WHY_MAX_CHARS: usize = 2000;
 
 /// Whether `c` reads as something else than the shell reads, or as nothing: a control character, any whitespace but the
 /// space, the tab and the newline (a no-break space, U+2028, U+0085: `sh` reads them as word characters), a format
 /// character (zero-width, bidirectional, soft hyphen, BOM, tags) or a Hangul filler (drawn blank).
-fn hides(c: char) -> bool {
+pub(crate) fn hides(c: char) -> bool {
     if matches!(c, ' ' | '\t' | '\n') {
         return false;
     }
@@ -189,8 +202,8 @@ pub enum CardState {
     Denied,
     /// The node refused the approval or the run with `approval_mismatch`: it did not run on that answer.
     Refused,
-    /// The node ran it and the user cancelled its password prompt there (`prompt_cancelled`): what needed the password
-    /// did not run.
+    /// The user denied, cancelled or left unanswered a prompt on the node (`prompt_cancelled`): its own confirm of the
+    /// command, and nothing ran; or the password prompt of a `sudo` in it, and what needed the password did not run.
     Cancelled,
 }
 
@@ -590,6 +603,10 @@ struct NodeRequest {
     session: String,
     command: String,
     command_sha256: Sha256,
+    /// The script digest the session states, shown on the node's confirm as its claim.
+    script_sha256: Option<Sha256>,
+    /// Why the session asks, shown on the node's confirm as its claim.
+    why: String,
     /// The session's directory when it asked: where the command runs.
     cwd: String,
     /// The digest the central's `approve` named, once taken.
@@ -721,6 +738,31 @@ pub struct ApprovedRun {
     session: String,
     command: String,
     cwd: String,
+    script_sha256: Option<Sha256>,
+    why: String,
+}
+
+impl ApprovedRun {
+    /// What the node's confirm shows of this run, whole: the command, its directory, the session that asked, and the
+    /// session's why and script digest quoted as its claim. Every character that could hide what runs is written as
+    /// `<U+XXXX>` ([`visible`]).
+    pub fn confirm_text(&self) -> String {
+        let script = self
+            .script_sha256
+            .as_ref()
+            .map_or("none stated", Sha256::as_str);
+        format!(
+            "Overlord's central approved this machine change and asks this computer to run it as you (request {}):\n\n\
+             {}\n\nDirectory: {}\nAsked by session {}, which says why (the session's claim, not checked):\n\"{}\"\n\
+             Script digest the session states (not checked): {script}\n\nApprove only a change you expect. Approve, \
+             then Touch ID or your Mac password, runs it once; a sudo in it asks for your password again.",
+            self.request,
+            visible(&self.command),
+            visible(&self.cwd),
+            visible(&self.session),
+            visible(&self.why)
+        )
+    }
 }
 
 /// A node's requests, each waiting for the central's answer.
@@ -732,6 +774,8 @@ pub struct NodeApprovals {
     clock: Arc<dyn Clock>,
     /// How a `sudo` asks for the password; none: it gets no prompt.
     prompt: Option<PasswordPrompt>,
+    /// The node's own confirm, drawn before an approved command runs.
+    approver: Arc<LocalApprover>,
     /// `nodes.approval-run-seconds`, resolved once when the node daemon starts: a run past it is stopped.
     run_for: Duration,
     /// `nodes.approval-request-ttl-seconds`: a request unanswered past it is forgotten and never runs.
@@ -746,6 +790,7 @@ impl NodeApprovals {
         exec: Arc<dyn Exec>,
         clock: Arc<dyn Clock>,
         prompt: Option<PasswordPrompt>,
+        approver: Arc<LocalApprover>,
         env: &Env,
     ) -> NodeApprovals {
         NodeApprovals {
@@ -754,6 +799,7 @@ impl NodeApprovals {
             exec,
             clock,
             prompt,
+            approver,
             run_for: run_for(env),
             request_ttl: request_ttl(env),
             requests: Mutex::new(BTreeMap::new()),
@@ -812,6 +858,8 @@ impl NodeApprovals {
                     session: session.to_owned(),
                     command: command.to_owned(),
                     command_sha256: command_sha256(command),
+                    script_sha256: script_sha256.clone(),
+                    why: why.to_owned(),
                     cwd,
                     approved: None,
                     asked_ts: now,
@@ -948,6 +996,8 @@ impl NodeApprovals {
                             session: taken.session,
                             command: taken.command,
                             cwd: taken.cwd,
+                            script_sha256: taken.script_sha256,
+                            why: taken.why,
                         });
                     }
                 },
@@ -974,12 +1024,17 @@ impl NodeApprovals {
         }
     }
 
-    /// Run an approved command in its session's directory, with no stdin and at most `nodes.approval-run-seconds`,
-    /// then tell the
-    /// session how it went: its exit code and the end of its output. With a [`PasswordPrompt`], a `sudo` in it asks
-    /// for the password in the node's own dialog; a cancelled dialog is answered to the central (`prompt_cancelled`)
-    /// and told to the session. A prompt directory that cannot be made runs nothing (`op_failed`).
+    /// Run an approved command once the user approved it again on the node's own screen ([`ApprovedRun::confirm_text`]
+    /// within [`LOCAL_CONFIRM_WITHIN`]), in its session's directory, with no stdin and at most
+    /// `nodes.approval-run-seconds`, then tell the session how it went: its exit code and the end of its output. A
+    /// confirm denied, cancelled or unanswered runs nothing and is answered to the central (`prompt_cancelled`); a node
+    /// with no confirm runs nothing (`op_failed`); both are told to the session. With a [`PasswordPrompt`], a `sudo` in
+    /// it asks for the password in the node's own dialog; a cancelled dialog is answered to the central
+    /// (`prompt_cancelled`) and told to the session. A prompt directory that cannot be made runs nothing (`op_failed`).
     pub async fn execute(&self, run: ApprovedRun) {
+        if !self.confirmed(&run).await {
+            return;
+        }
         let call = Call::new(["/bin/sh", "-c", run.command.as_str()])
             .cwd(&run.cwd)
             .timeout(self.run_for);
@@ -1049,6 +1104,59 @@ impl NodeApprovals {
             }
         }
         self.tell(&run.session, &text).await;
+    }
+
+    /// Draw the node's own confirm of `run`: true when the user approved it. Otherwise nothing runs: the central hears
+    /// why (`prompt_cancelled` for an answer of the user's or none in time, `op_failed` for a node with no confirm),
+    /// and so does the session.
+    async fn confirmed(&self, run: &ApprovedRun) -> bool {
+        let answer = self
+            .approver
+            .confirm(
+                LOCAL_CONFIRM_TITLE,
+                &run.confirm_text(),
+                LOCAL_CONFIRM_WITHIN,
+            )
+            .await;
+        let (code, why) = match answer {
+            Confirmed::Approved => return true,
+            Confirmed::Denied => (
+                ErrorCode::PromptCancelled,
+                "the user denied it in this node's own confirm".to_owned(),
+            ),
+            Confirmed::Cancelled => (
+                ErrorCode::PromptCancelled,
+                "the user cancelled this node's own confirm".to_owned(),
+            ),
+            Confirmed::TimedOut => (
+                ErrorCode::PromptCancelled,
+                format!(
+                    "nobody answered this node's own confirm within {} s",
+                    LOCAL_CONFIRM_WITHIN.as_secs()
+                ),
+            ),
+            Confirmed::Unavailable => (
+                ErrorCode::OpFailed,
+                "this node has no local approver (overlord-vault-helper on macOS, with Touch ID or a Mac password), \
+                 and an approved machine change runs on a node only once its user approves it there too"
+                    .to_owned(),
+            ),
+        };
+        self.answer_run(
+            &run.of,
+            code,
+            format!("request {}: {why}: nothing ran", run.request),
+        );
+        self.tell(
+            &run.session,
+            &format!(
+                "Approval {}: the central approved this command, and it did not run: {why}. It will not run; ask \
+                 again only if the user wants it.\n{}",
+                run.request, run.command
+            ),
+        )
+        .await;
+        false
     }
 
     /// Tell `session` how its run went; a session gone is only logged.

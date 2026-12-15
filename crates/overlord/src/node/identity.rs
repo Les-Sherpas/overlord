@@ -1,13 +1,17 @@
 //! A node's identity, on the node's own disk (docs/design/distributed-overlord, decision D1): the central it enrolled
-//! with, the id the central gave it, the Ed25519 key pair it generated, and the central's Mimic hub its model calls go
-//! to (decision N6). The private key never leaves this file (0600, `node-identity.json` in the state dir); the central
-//! holds the public key alone. The node's hub key is `<state>/mimic-key` (0600), which its `models.yml` reads.
+//! with, the id the central gave it, the Ed25519 key pair it generated, the central's Mimic hub its model calls go
+//! to (decision N6), and the central's long-term key it pinned. The private key never leaves this file (0600,
+//! `node-identity.json` in the state dir); the central holds the public key alone. The node's hub key is
+//! `<state>/mimic-key` (0600), which its `models.yml` reads.
 //!
 //! [`join`] enrolls: it generates the key pair, redeems the one-time code at the central's `/node/v1/enroll` with the
-//! public key, and writes the hub key and the identity. [`NodeIdentity::answer`] signs the challenge the central offers
-//! on each connection.
+//! public key, and writes the hub key and the identity with the central's key its reply carries.
+//! [`NodeIdentity::sign_handshake`] signs each connection's handshake; the uplink links only with a central that signs
+//! it back with the pinned key. An identity enrolled before centrals had a key pins the one its central presents on
+//! its first sealed handshake ([`NodeIdentity::pin_central_key`]), and is held to it from then on.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 use base64::Engine as _;
@@ -15,8 +19,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use overlord_core::http::HttpClient;
 use overlord_core::{Env, Error};
 use overlord_node_proto::enroll::{
-    Challenge, ChallengeAnswer, EnrollReply, EnrollRequest, NodePublicKey, Signature,
+    CentralPublicKey, EnrollReply, EnrollRequest, Handshake, NodePublicKey, Signature,
 };
+#[cfg(test)]
+use overlord_node_proto::enroll::{Challenge, ChallengeAnswer};
 use overlord_node_proto::{MAJOR, NodeId};
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +40,10 @@ struct Stored {
     /// their own hub key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mimic_url: Option<String>,
+    /// The central's long-term key the node pinned; absent from an identity enrolled before centrals had one, until
+    /// its first sealed handshake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    central_key: Option<CentralPublicKey>,
 }
 
 /// A node's enrolled identity.
@@ -43,21 +53,28 @@ pub struct NodeIdentity {
     key: Ed25519KeyPair,
     pkcs8: String,
     mimic_url: Option<String>,
+    /// The central's key the node pinned. Behind a lock: the uplink pins it on the first sealed handshake of an identity
+    /// that has none.
+    central_key: Mutex<Option<CentralPublicKey>>,
+    /// The file [`NodeIdentity::load`] read, where a key pinned later is written; none for an identity built in memory.
+    path: Option<PathBuf>,
 }
 
-/// The central and the node, never the key.
+/// The central, the node and the central's key, never the node's key.
 impl std::fmt::Debug for NodeIdentity {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NodeIdentity")
             .field("central", &self.central)
             .field("node", &self.node)
             .field("mimic_url", &self.mimic_url)
+            .field("central_key", &self.central_key())
             .finish_non_exhaustive()
     }
 }
 
 impl NodeIdentity {
-    /// `node` at `central`, proved by the PKCS#8 key pair `pkcs8`, with no Mimic hub yet ([`NodeIdentity::with_mimic_url`]).
+    /// `node` at `central`, proved by the PKCS#8 key pair `pkcs8`, with no Mimic hub yet ([`NodeIdentity::with_mimic_url`])
+    /// and no central key pinned ([`NodeIdentity::with_central_key`]).
     pub fn new(central: &str, node: NodeId, pkcs8: &[u8]) -> Result<NodeIdentity, Error> {
         let key = Ed25519KeyPair::from_pkcs8(pkcs8).map_err(|e| {
             Error::refused(format!("node key: not an Ed25519 PKCS#8 key pair: {e}"))
@@ -68,6 +85,8 @@ impl NodeIdentity {
             key,
             pkcs8: URL_SAFE_NO_PAD.encode(pkcs8),
             mimic_url: None,
+            central_key: Mutex::new(None),
+            path: None,
         })
     }
 
@@ -76,6 +95,49 @@ impl NodeIdentity {
     pub fn with_mimic_url(mut self, url: String) -> NodeIdentity {
         self.mimic_url = Some(url);
         self
+    }
+
+    /// This identity, `key` pinned as its central's.
+    #[must_use]
+    pub fn with_central_key(self, key: CentralPublicKey) -> NodeIdentity {
+        *self
+            .central_key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(key);
+        self
+    }
+
+    /// The central's key this node pinned; `None` until it pinned one.
+    pub fn central_key(&self) -> Option<CentralPublicKey> {
+        self.central_key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Pin `key` as the central's, on an identity that has none (trust on first use): written to the identity's file
+    /// first when it was loaded from one, so a key that could not be kept is not used. Refused when another key is
+    /// pinned already: a pinned key never changes.
+    pub fn pin_central_key(&self, key: &CentralPublicKey) -> Result<(), Error> {
+        let mut pinned = self
+            .central_key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match &*pinned {
+            Some(held) if held == key => return Ok(()),
+            Some(held) => {
+                return Err(Error::refused(format!(
+                    "node {} pinned central key {}, not {}: a pinned key never changes",
+                    self.node.0, held.0, key.0
+                )));
+            }
+            None => {}
+        }
+        if let Some(path) = &self.path {
+            self.write(path, Some(key.clone()))?;
+        }
+        *pinned = Some(key.clone());
+        Ok(())
     }
 
     /// The identity `path` holds, or a refusal naming `node join`.
@@ -91,20 +153,30 @@ impl NodeIdentity {
         let pkcs8 = URL_SAFE_NO_PAD.decode(&stored.pkcs8).map_err(|e| {
             Error::refused(format!("{}: its key is not base64url: {e}", path.display()))
         })?;
-        let identity = NodeIdentity::new(&stored.central, stored.node, &pkcs8)?;
-        Ok(match stored.mimic_url {
-            Some(url) => identity.with_mimic_url(url),
-            None => identity,
-        })
+        let mut identity = NodeIdentity::new(&stored.central, stored.node, &pkcs8)?;
+        identity.path = Some(path.to_owned());
+        if let Some(url) = stored.mimic_url {
+            identity = identity.with_mimic_url(url);
+        }
+        if let Some(key) = stored.central_key {
+            identity = identity.with_central_key(key);
+        }
+        Ok(identity)
     }
 
     /// Write the identity to `path`, 0600.
     pub fn save(&self, path: &Path) -> Result<(), Error> {
+        self.write(path, self.central_key())
+    }
+
+    /// Write the identity to `path` with `central_key` as its pinned key, 0600.
+    fn write(&self, path: &Path, central_key: Option<CentralPublicKey>) -> Result<(), Error> {
         let stored = Stored {
             central: self.central.clone(),
             node: self.node.clone(),
             pkcs8: self.pkcs8.clone(),
             mimic_url: self.mimic_url.clone(),
+            central_key,
         };
         let text = serde_json::to_string_pretty(&stored).map_err(Error::internal)?;
         write_private(path, format!("{text}\n").as_bytes())
@@ -130,13 +202,22 @@ impl NodeIdentity {
         })
     }
 
-    /// The answer to the central's challenge: this node's signature over its signed bytes.
+    /// This node's signature over a sealed handshake's [`Handshake::node_signed_bytes`].
+    pub fn sign_handshake(&self, handshake: &Handshake) -> Signature {
+        let signature = self.key.sign(&handshake.node_signed_bytes());
+        Signature(URL_SAFE_NO_PAD.encode(signature.as_ref()))
+    }
+
+    /// The legacy answer to the central's challenge, as a node of an earlier release sends it: its signature over
+    /// [`Challenge::signed_bytes`], no ephemeral key, nothing sealed after it. For tests that play such a node.
+    #[cfg(test)]
     pub fn answer(&self, challenge: &Challenge) -> ChallengeAnswer {
         let signature = self.key.sign(&challenge.signed_bytes(&self.node));
         ChallengeAnswer {
             v: MAJOR,
             node: self.node.clone(),
             signature: Signature(URL_SAFE_NO_PAD.encode(signature.as_ref())),
+            ephemeral: None,
         }
     }
 
@@ -269,8 +350,25 @@ pub async fn join(
             e.message()
         ))
     })?;
-    crate::mimic::config::write_key(env, &mimic.key)?;
     let identity = NodeIdentity::new(central, reply.node, &pkcs8)?.with_mimic_url(hub);
+    let mut identity = match reply.central_key {
+        Some(key) if super::channel::is_central_key(&key) => identity.with_central_key(key),
+        Some(_) => {
+            return Err(Error::refused(format!(
+                "{url} enrolled node {} but its central key is no Ed25519 public key (32 bytes, base64url): revoke the node there (`overlord node revoke <name>`) and enroll again",
+                identity.node().0
+            )));
+        }
+        None => {
+            tracing::warn!(
+                "{url} enrolled node {} without its central key (a central older than sealed uplinks): the node pins the key its central presents on its first sealed connection",
+                identity.node().0
+            );
+            identity
+        }
+    };
+    crate::mimic::config::write_key(env, &mimic.key)?;
     identity.save(path)?;
+    identity.path = Some(path.to_owned());
     Ok(identity)
 }

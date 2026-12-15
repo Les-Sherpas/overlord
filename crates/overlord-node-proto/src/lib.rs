@@ -866,8 +866,9 @@ pub enum ErrorCode {
     /// An `op` the node took could not be carried out (its replica is not on the node, git failed, the node's
     /// outbox filled partway through its artifact); `detail` says which. Nothing of it is to be used.
     OpFailed,
-    /// The user cancelled the node's own password prompt (`sudo`'s askpass) during an approved `run`: what needed the
-    /// password did not run. The password, typed or not, never leaves the node.
+    /// The user denied or cancelled a prompt on the node itself during an approved `run`, or left it unanswered: the
+    /// node's own confirm of the command (then nothing ran), or the password prompt of a `sudo` in it (`sudo`'s askpass:
+    /// what needed the password did not run). `detail` says which. The password, typed or not, never leaves the node.
     PromptCancelled,
 }
 
@@ -1033,6 +1034,10 @@ pub fn schemas() -> Vec<(String, Value)> {
     files.push((
         "challenge-answer.schema.json".to_owned(),
         to_value(schemars::schema_for!(enroll::ChallengeAnswer)),
+    ));
+    files.push((
+        "challenge-accept.schema.json".to_owned(),
+        to_value(schemars::schema_for!(enroll::ChallengeAccept)),
     ));
     files.push((
         "manifest.schema.json".to_owned(),
