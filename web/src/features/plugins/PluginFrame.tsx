@@ -252,6 +252,9 @@ function Screen({
   useEffect(
     () =>
       onStreamHeard((heard) => {
+        if (heard.kind === "artifact") {
+          return;
+        }
         if (shown === null) {
           return;
         }
