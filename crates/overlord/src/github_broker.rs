@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use overlord_core::exec::Exec;
+use overlord_core::state::StateDir;
 use overlord_core::{Env, Error};
 
 use crate::rpc::backend::BoxFuture;
@@ -125,8 +126,9 @@ impl GithubTokenSource for RefusingSource {
 }
 
 /// overlordd's source, by [`TOKEN_SOURCE_SETTING`] read once here: `account` (or unset) gives the account's token, `app`
-/// the GitHub App's installation tokens (`github_app`, its key in the state dir); any other value, an `app` with no App
-/// registered, or a setting that cannot be read, refuses every ask naming the setting.
+/// the GitHub App's installation tokens (`github_app`, its key in the state dir as [`StateDir::resolve`] finds it); any
+/// other value, an `app` with no App registered or no valid state dir, or a setting that cannot be read, refuses every
+/// ask naming why.
 pub fn source_for_daemon(env: &Env, exec: Arc<dyn Exec>) -> Arc<dyn GithubTokenSource> {
     match crate::config::daemon::daemon_setting(env, TOKEN_SOURCE_SETTING) {
         Ok(None) => Arc::new(AccountTokenSource { exec }),
@@ -134,10 +136,9 @@ pub fn source_for_daemon(env: &Env, exec: Arc<dyn Exec>) -> Arc<dyn GithubTokenS
             Arc::new(AccountTokenSource { exec })
         }
         Ok(Some(value)) if TokenSourceKind::parse(&value) == Some(TokenSourceKind::App) => {
-            match crate::github_app::app_source(
-                &crate::guard::session::state_dir(env),
-                Arc::new(overlord_core::SystemClock),
-            ) {
+            match StateDir::resolve(env).and_then(|dir| {
+                crate::github_app::app_source(dir.path(), Arc::new(overlord_core::SystemClock))
+            }) {
                 Ok(source) => source,
                 Err(e) => Arc::new(RefusingSource {
                     why: e.message().to_owned(),
@@ -245,6 +246,21 @@ mod tests {
         let refused = source.issue(&request()).await.unwrap_err();
         assert!(
             refused.message().contains(TOKEN_SOURCE_SETTING),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_app_source_refuses_a_state_dir_overlordd_itself_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env::empty()
+            .with("HOME", dir.path().to_str().unwrap())
+            .with("OVERLORD_STATE_DIR", "state")
+            .with(TOKEN_SOURCE_SETTING, "app");
+        let source = source_for_daemon(&env, Arc::new(FakeExec::new()));
+        let refused = source.issue(&request()).await.unwrap_err();
+        assert!(
+            refused.message().contains("not an absolute path"),
             "{refused:?}"
         );
     }

@@ -305,6 +305,38 @@ fn a_browser_context_belongs_to_the_session_that_made_it() {
 }
 
 #[test]
+fn a_disposed_browser_context_is_forgotten_and_a_refused_dispose_keeps_it() {
+    let mut rig = Rig::new();
+    let (a, _) = rig.connect("A");
+    for ctx in ["KEPT", "GONE"] {
+        rig.ask(
+            a,
+            "Target.createBrowserContext",
+            json!({}),
+            json!({ "browserContextId": ctx }),
+        );
+    }
+    let outs = rig.mux.client(a, json!({ "id": 4, "method": "Target.disposeBrowserContext", "params": { "browserContextId": "KEPT" } }));
+    let sent = only(upstream(&outs));
+    rig.mux.upstream(
+        json!({ "id": sent["id"], "error": { "code": -32000, "message": "Failed to find context" } }),
+    );
+    rig.ask(
+        a,
+        "Target.disposeBrowserContext",
+        json!({ "browserContextId": "GONE" }),
+        json!({}),
+    );
+    assert_eq!(
+        rig.mux.contexts.keys().collect::<Vec<_>>(),
+        ["KEPT"],
+        "a dispose Chrome answered forgets its context; one it refused keeps it"
+    );
+    let outs = rig.mux.client(a, json!({ "id": 5, "method": "Target.createTarget", "params": { "url": "https://x/", "browserContextId": "GONE" } }));
+    assert!(error_of(&outs, a).contains("no browser context GONE"));
+}
+
+#[test]
 fn a_popup_belongs_to_its_openers_session() {
     let mut rig = Rig::new();
     let (a, sa) = rig.connect("A");

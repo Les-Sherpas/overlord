@@ -119,8 +119,7 @@ enum Pending {
         id: Value,
         session_id: Option<String>,
         method: String,
-        /// The `targetId` it named.
-        target: Option<String>,
+        named: Named,
     },
     ConnBrowser(ConnId),
     DiscoveryAttach,
@@ -128,6 +127,15 @@ enum Pending {
     ViewerCast(ViewerId),
     Version,
     Ignore,
+}
+
+/// What an omp command named in its params, kept until Chrome answers it.
+#[derive(Debug)]
+struct Named {
+    /// The `targetId`.
+    target: Option<String>,
+    /// The `browserContextId`.
+    context: Option<String>,
 }
 
 /// The tab ids a creation in flight would own, and whose.
@@ -512,7 +520,10 @@ impl Mux {
                 id,
                 session_id: session_id.clone(),
                 method: method.clone(),
-                target: str_of(&params, "targetId").map(str::to_owned),
+                named: Named {
+                    target: str_of(&params, "targetId").map(str::to_owned),
+                    context: str_of(&params, "browserContextId").map(str::to_owned),
+                },
             },
         );
         let mut forward = Map::new();
@@ -641,16 +652,9 @@ impl Mux {
                 id,
                 session_id,
                 method,
-                target,
+                named,
             } => {
-                out.extend(self.client_reply(
-                    conn,
-                    msg,
-                    id,
-                    session_id.as_deref(),
-                    &method,
-                    target,
-                ));
+                out.extend(self.client_reply(conn, msg, id, session_id.as_deref(), &method, named));
             }
         }
         out
@@ -665,7 +669,7 @@ impl Mux {
         id: Value,
         session_id: Option<&str>,
         method: &str,
-        target: Option<String>,
+        named: Named,
     ) -> Option<Out> {
         let session = self.conns.get(&conn).map(|c| c.session.clone())?;
         let mut reply = msg;
@@ -680,7 +684,7 @@ impl Mux {
                 }
             }
             if let Some(result) = obj.get_mut("result") {
-                self.filter_result(conn, &session, method, target, result);
+                self.filter_result(conn, &session, method, named, result);
             }
         }
         Some(Out::Client(conn, reply))
@@ -716,13 +720,14 @@ impl Mux {
         out
     }
 
-    /// A command's result as `session` may read it: only its own targets and contexts, its attaches recorded.
+    /// A command's result as `session` may read it: only its own targets and contexts, its attaches and contexts
+    /// recorded. CDP has no event for a context's end: it ends with its `disposeBrowserContext` or the connection.
     fn filter_result(
         &mut self,
         conn: ConnId,
         session: &str,
         method: &str,
-        target: Option<String>,
+        named: Named,
         result: &mut Value,
     ) {
         match method {
@@ -751,10 +756,15 @@ impl Mux {
                     self.contexts.insert(ctx.to_owned(), session.to_owned());
                 }
             }
+            "Target.disposeBrowserContext" => {
+                if let Some(ctx) = named.context {
+                    self.contexts.remove(&ctx);
+                }
+            }
             "Target.attachToTarget" => {
                 // The target was checked to be the session's when the command passed; its `attachedToTarget` event,
                 // which Chrome sends first, usually recorded the attach already.
-                if let (Some(sid), Some(target)) = (str_of(result, "sessionId"), target) {
+                if let (Some(sid), Some(target)) = (str_of(result, "sessionId"), named.target) {
                     self.children
                         .entry(sid.to_owned())
                         .or_insert((conn, target));
