@@ -452,7 +452,7 @@ async fn a_red_head_is_restarted_once_and_a_second_red_opens_one_ticket() {
     for part in [
         "on its first run and again on its restart: https://github.com/o/r/actions/runs/9",
         "### main / rust, step `test`\nhttps://github.com/o/r/actions/runs/9/attempts/2",
-        "running 40 tests\ntest api::login ... FAILED\n1\n```",
+        "<untrusted origin=\"github-actions-log\">\n```\nrunning 40 tests\ntest api::login ... FAILED\n1\n```\n</untrusted>",
         "Last green run: https://github.com/o/r/actions/runs/8 at 0000006",
         "- 0000007 change 7 (#7) (Ada)",
         "None noted.",

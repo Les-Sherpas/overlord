@@ -157,8 +157,9 @@ body ends with a fenced JSON block, as `CiRed` does. Slice 4a (`merge/link_notic
   slots round (`link_notice::tell_settled`) over the slots settled in the last hour whose holder was not told yet
   (event `link-settled-told`): a failed send is sent again next round, and a slot a merge train carried is told like
   any other (4b).
-- The JSON shape is a contract: `contract/task-link/v1/notice.schema.json` (`just task-link-schema`) with one fixture
-  per event, under `scripts/contract-breaking.ts` like `contract/node/v1`.
+- The JSON shape is a contract: `contract/task-link/v2/notice.schema.json` (`just task-link-schema`) with one fixture
+  per event, under `scripts/contract-breaking.ts` like `contract/node/v1`. v2 dropped `failed_step.log`: the log is
+  in the prose only, fenced as untrusted data (`<untrusted origin="github-actions-log">`); v1 stays frozen.
 
 ### Push and tag CI on every linked repo
 
