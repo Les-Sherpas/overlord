@@ -20,6 +20,7 @@ use super::build_cache::open_worktrees;
 use super::sessions_life::retire;
 use super::tickets::{CloseHook, HookFuture};
 use super::worktree::{WorktreeRemoval, remove_clean_worktree};
+use crate::locks::lock;
 use crate::profile::Profile;
 use crate::rpc::supervisor::trim::{self, Descend};
 use crate::store::sessions::{read_session, session_load};
@@ -49,8 +50,7 @@ impl CloseHook for RetireSession {
             let db = Arc::clone(&swarm.db);
             let ticket = closed.ticket.clone();
             tokio::task::spawn_blocking(move || {
-                let open =
-                    open_worktrees(&db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?;
+                let open = open_worktrees(&lock(&db))?;
                 drop_worktree(
                     exec.as_ref(),
                     &ticket.slug,

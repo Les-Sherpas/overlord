@@ -8,7 +8,7 @@
 //! never moved: it started in its ticket's replica on that node, and stays there.
 
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
 use overlord_core::Error;
 use overlord_core::physical_path::physical_path;
@@ -16,6 +16,7 @@ use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 
 use super::panes::session_dir;
+use crate::locks::lock;
 use crate::session_host::SessionHost;
 use crate::store::sessions::{ListOptions, list_sessions};
 use crate::store::tickets::{open_of_session, record_of};
@@ -23,10 +24,6 @@ use crate::store::tickets::{open_of_session, record_of};
 /// The text that starts a ticket: its line, then the ticket as sent.
 pub fn start_prompt(slug: &str, title: &str, body: &str) -> String {
     format!("[{slug}] {title}\n\nThis is ticket `{slug}`:\n\n{body}")
-}
-
-fn lock(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// How long [`starting`] believes a [`mark_starting`] row, in seconds: a longer one is a crash's leftover.

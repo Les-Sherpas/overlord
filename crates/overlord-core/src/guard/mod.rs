@@ -24,7 +24,7 @@ pub mod target;
 pub mod told;
 
 use crate::json::slice_utf16;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::rc::Rc;
@@ -581,7 +581,7 @@ fn root_ctx<'a>(
         positional,
         probe,
         rc: Rc::new(ShellDefs::from(&probe.shell_defs()?)),
-        remotes_written: false,
+        remotes_written: Rc::new(Cell::new(false)),
         written: Rc::new(RefCell::new(BTreeMap::new())),
         run_text,
         seen,

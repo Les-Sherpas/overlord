@@ -15,9 +15,9 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { InAppLink } from "@/lib/links";
 import { stubMatchMedia } from "@/test/matchMedia";
-import { useDataTable } from "./DataTable";
 import { type Col, oneOf } from "./features";
 import { useColumnVisibility } from "./state";
+import { useDataTable } from "./useDataTable";
 
 type Row = {
   readonly id: string;

@@ -1,5 +1,15 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { agoPast, fullDateTime, LOCALE, spanShort } from "./time";
+import {
+  agoPast,
+  DAY_MS,
+  fullDateTime,
+  HOUR_MS,
+  LOCALE,
+  MINUTE_MS,
+  SECOND_MS,
+  spanShort,
+  WEEK_MS,
+} from "./time";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -30,4 +40,10 @@ test("dates a past event ahead of this clock as now, never in the future", () =>
   expect(agoPast(now + 33 * 86_400_000, now)).toBe("0s ago");
   expect(agoPast(now - 12 * 60_000, now)).toBe("12m ago");
   expect(agoPast(null, now)).toBe("");
+});
+
+test("the time units are the milliseconds every caller declared before", () => {
+  expect([SECOND_MS, MINUTE_MS, HOUR_MS, DAY_MS, WEEK_MS]).toEqual([
+    1000, 60_000, 3_600_000, 86_400_000, 604_800_000,
+  ]);
 });

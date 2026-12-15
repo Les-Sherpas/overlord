@@ -4,7 +4,7 @@
 //! and the next process pass asks again.
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use overlord_core::exec::RealExec;
 use overlord_core::{Clock, Env, Error};
@@ -12,6 +12,7 @@ use overlord_db::Db;
 use tokio::sync::Notify;
 
 use super::analyse::{AnalyseDeps, analyse};
+use crate::locks::lock;
 use crate::model::Omp;
 
 /// A fresh connection for one analysis, the one it closes (drops) when it ends.
@@ -51,11 +52,7 @@ impl Runner {
     /// Start an analysis of `repo` for the workspace at `key`, unless one of `repo` is running. Runs on the current
     /// tokio runtime.
     pub fn want(&self, key: &str, repo: &str) {
-        let mut runs = self
-            .inner
-            .runs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut runs = lock(&self.inner.runs);
         if !runs.insert(repo.to_owned()) {
             return;
         }
@@ -63,22 +60,14 @@ impl Runner {
         // Spawned under the lock: the run's own removal waits for the insert above to be seen.
         tokio::spawn(async move {
             inner.start(&key, &repo).await;
-            inner
-                .runs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&repo);
+            lock(&inner.runs).remove(&repo);
             inner.done.notify_waiters();
         });
     }
 
     /// Whether an analysis of `repo` runs now.
     pub fn running(&self, repo: &str) -> bool {
-        self.inner
-            .runs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(repo)
+        lock(&self.inner.runs).contains(repo)
     }
 
     /// `running` as a shareable closure, for the door and the API.
@@ -99,13 +88,7 @@ impl Runner {
             let notified = self.inner.done.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if self
-                .inner
-                .runs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_empty()
-            {
+            if lock(&self.inner.runs).is_empty() {
                 return;
             }
             notified.await;

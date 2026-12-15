@@ -14,8 +14,8 @@ import {
   useState,
 } from "react";
 import { expect, userEvent, waitFor, within } from "storybook/test";
+import { PAGE_MARGIN } from "@/components/page/PageHeader";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { PAGE_MARGIN } from "@/features/shell/PageHeader";
 import { FLASH } from "../Cited";
 import { Legend } from "./kinds";
 import { LOOK_LABELS } from "./looks";

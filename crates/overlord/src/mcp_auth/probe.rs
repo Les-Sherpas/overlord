@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use overlord_core::Env;
@@ -20,6 +20,7 @@ use utoipa::ToSchema;
 
 use super::config::{HttpServer, http_servers, mcp_config_file};
 use super::omp_mcp::{Probe, ask as ask_omp};
+use crate::locks::lock;
 
 /// How long one server's probe for the page may take before its row says it did not answer.
 pub const PROBE_BOUND: Duration = Duration::from_secs(15);
@@ -167,7 +168,7 @@ impl McpProbes {
     }
 
     fn slots(&self) -> MutexGuard<'_, HashMap<String, Slot>> {
-        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.slots)
     }
 
     /// Moves each time an answer is kept or a login completed: the `mcp-auth` topic's print includes it.

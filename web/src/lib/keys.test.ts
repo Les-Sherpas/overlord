@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { pageKey, setSingleKeys } from "./keys";
+import { isSendChord, pageKey, setSingleKeys } from "./keys";
 
 const press = (key: string, init: KeyboardEventInit = {}) =>
   new KeyboardEvent("keydown", { key, ...init });
@@ -31,5 +31,15 @@ describe("pageKey", () => {
     dialog.setAttribute("role", "dialog");
     document.body.append(dialog);
     expect(pageKey(press("a"))).toBe(false);
+  });
+});
+
+describe("isSendChord", () => {
+  it("is Enter with ⌘ or Ctrl held, on any keyboard, and nothing else", () => {
+    expect(isSendChord(press("Enter", { metaKey: true }))).toBe(true);
+    expect(isSendChord(press("Enter", { ctrlKey: true }))).toBe(true);
+    expect(isSendChord(press("Enter"))).toBe(false);
+    expect(isSendChord(press("Enter", { altKey: true, shiftKey: true }))).toBe(false);
+    expect(isSendChord(press("a", { metaKey: true }))).toBe(false);
   });
 });

@@ -9,6 +9,7 @@ import {
   sessionsText,
 } from "@overlord/core/prompts/roles";
 import { useId, useState } from "react";
+import { Callout } from "@/components/panel/Callout";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -19,7 +20,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Callout } from "../Callout";
 
 function Fact({ term, children }: { readonly term: string; readonly children: React.ReactNode }) {
   return (

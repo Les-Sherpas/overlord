@@ -5,13 +5,15 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use overlord_core::version::agent_dir;
 use overlord_core::{Env, Error};
 use tokio::process::Command;
 use yaml_rust2::{Yaml, YamlLoader};
+
+use crate::locks::lock;
 
 /// How long a `!command` value has to print.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -90,7 +92,7 @@ static WRITE: Mutex<()> = Mutex::new(());
 static TEMP: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn writing() -> MutexGuard<'static, ()> {
-    WRITE.lock().unwrap_or_else(PoisonError::into_inner)
+    lock(&WRITE)
 }
 
 /// `text` becomes the file at `path`, through a temporary file of its own beside it renamed over it; the temporary

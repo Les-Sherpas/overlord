@@ -212,7 +212,7 @@ function Viewer({
       document.exitFullscreen().catch(() => undefined);
     }
     const left = () => {
-      if (expanded && document.fullscreenElement !== el && document.fullscreenElement === null) {
+      if (expanded && document.fullscreenElement === null) {
         setExpanded(false);
       }
     };

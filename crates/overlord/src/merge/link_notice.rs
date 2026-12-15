@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::ci_red::FailedStep;
-use super::slots::{Slot, tell_holder};
+use super::slots::{SETTLED_KINDS_SQL, Slot, event_kind, tell_holder};
 use crate::sha::short;
 use crate::store::task_links::{Left, left_links, merged_links};
 use crate::swarm::Swarm;
@@ -405,7 +405,7 @@ pub async fn tell_settled(s: &Swarm, key: &str, now: f64) -> Result<(), Error> {
             // One row per slot, its earliest settle: with MIN as the one aggregate, SQLite takes `kind` from that row.
             "SELECT e.slot_no, e.kind, MIN(e.id) FROM merge_event e
               WHERE e.workspace=?1 AND e.ts>=?2
-                AND e.kind IN ('merged','merged-outside','merged-in-train','closed-outside')
+                AND e.kind IN {SETTLED_KINDS_SQL}
                 AND NOT EXISTS (SELECT 1 FROM merge_event t WHERE t.workspace=e.workspace AND t.slot_no=e.slot_no
                                   AND t.kind='{SETTLED_TOLD}')
               GROUP BY e.slot_no ORDER BY MIN(e.id)"
@@ -424,7 +424,7 @@ pub async fn tell_settled(s: &Swarm, key: &str, now: f64) -> Result<(), Error> {
             )
         };
         let Some(t) = slot else { continue };
-        let told = if kind == "closed-outside" {
+        let told = if kind == event_kind::CLOSED_OUTSIDE {
             tell_closed(s, &t).await
         } else {
             tell_merged(s, &t, merge_sha.as_deref()).await

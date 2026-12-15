@@ -3,7 +3,7 @@
 //! stale, or whose granted permissions lack the operation's kind, with the same `permission_denied` code the host answers
 //! a frame with before it fetches anything.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -19,6 +19,7 @@ use super::loader::{LoadedPlugin, Loader, PluginState};
 use super::manifest::PluginManifestV1;
 use super::permission::PermissionKind;
 use crate::api::http::{ApiError, Call, Outcome, Principal, json_response};
+use crate::locks::lock;
 
 /// The header the host names the calling plugin in.
 pub const PLUGIN_HEADER: &str = "x-overlord-plugin";
@@ -32,7 +33,7 @@ pub struct ListCache(Mutex<Option<(f64, Vec<LoadedPlugin>)>>);
 
 impl ListCache {
     fn get(&self, now: f64) -> Option<Vec<LoadedPlugin>> {
-        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = lock(&self.0);
         held.as_ref()
             .filter(|(at, _)| (0.0..LIST_TTL_SECONDS).contains(&(now - at)))
             .map(|(_, plugins)| plugins.clone())
@@ -40,18 +41,18 @@ impl ListCache {
 
     /// The last list read, however old: the plugins whose topics the change stream follows.
     pub fn last(&self) -> Vec<LoadedPlugin> {
-        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = lock(&self.0);
         held.as_ref()
             .map_or_else(Vec::new, |(_, plugins)| plugins.clone())
     }
 
     pub(crate) fn put(&self, now: f64, plugins: &[LoadedPlugin]) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((now, plugins.to_vec()));
+        *lock(&self.0) = Some((now, plugins.to_vec()));
     }
 
     /// Forgets the list: the next call reads omp's again, after an install, upgrade or removal changed it.
     pub fn clear(&self) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *lock(&self.0) = None;
     }
 }
 

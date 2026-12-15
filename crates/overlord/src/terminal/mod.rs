@@ -15,7 +15,7 @@ pub mod pty;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -26,6 +26,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::{Notify, broadcast, watch};
 
 use crate::api::auth::audit::{AuditEntry, audit};
+use crate::locks::lock;
 
 /// The output a socket that attaches gets first: what the shell printed last, so a reload or a reconnect shows the screen.
 pub const SCROLLBACK_MAX: usize = 256 * 1024;
@@ -237,7 +238,7 @@ pub struct Attached {
 
 impl Terminal {
     fn emit(&self, chunk: &[u8]) {
-        let mut screen = self.screen.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut screen = lock(&self.screen);
         screen.scrollback.extend(chunk);
         let over = screen.scrollback.len().saturating_sub(SCROLLBACK_MAX);
         screen.scrollback.drain(..over);
@@ -253,7 +254,7 @@ impl Terminal {
             h.held = true;
             generation = h.generation;
         });
-        let screen = self.screen.lock().unwrap_or_else(PoisonError::into_inner);
+        let screen = lock(&self.screen);
         let (front, back) = screen.scrollback.as_slices();
         Attached {
             generation,
@@ -306,7 +307,7 @@ impl Terminal {
 
     /// Ends the shell for `end`; a second ask keeps the first reason.
     fn ask_end(&self, end: End) {
-        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut asked = lock(&self.asked);
         if asked.is_none() {
             *asked = Some(end);
         }
@@ -314,10 +315,7 @@ impl Terminal {
     }
 
     fn asked_end(&self) -> End {
-        self.asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .unwrap_or(End::Closed)
+        lock(&self.asked).unwrap_or(End::Closed)
     }
 }
 
@@ -356,7 +354,7 @@ impl Terminals {
     }
 
     fn table(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Terminal>>> {
-        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.open)
     }
 
     /// The open terminals' ids, sorted.
@@ -486,11 +484,7 @@ impl Terminals {
                 outcome: "ok",
                 detail: Some(end.reason().to_owned()),
             };
-            audit(
-                &self.db.lock().unwrap_or_else(PoisonError::into_inner),
-                &entry,
-                self.clock.now(),
-            );
+            audit(&lock(&self.db), &entry, self.clock.now());
         }
         terminal.ended.send_replace(Some(end));
     }

@@ -11,7 +11,6 @@
 
 use std::fmt::{self, Write as _};
 use std::io;
-use std::sync::PoisonError;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -26,6 +25,7 @@ use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::registry::LookupSpan;
 
 use super::otel::{LogRecords, trace_suffix, tracer_layer};
+use crate::locks::lock;
 
 /// The crates whose events are overlord's log lines.
 const OURS: [&str; 3] = ["overlord", "overlord_core", "overlord_db"];
@@ -146,9 +146,7 @@ impl<W: io::Write> io::Write for Target<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
             Target::Sink(sink) => {
-                sink.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push_str(&String::from_utf8_lossy(buf));
+                lock(sink).push_str(&String::from_utf8_lossy(buf));
                 Ok(buf.len())
             }
             Target::Other(w) => w.write(buf),

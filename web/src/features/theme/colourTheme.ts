@@ -19,33 +19,23 @@ import {
 } from "@overlord/core/theme/themeStore";
 import { THEME_TOKENS, type Theme } from "@overlord/core/theme/themeTokens";
 import { useSyncExternalStore } from "react";
-import { createListeners } from "@/lib/listeners";
-import { readStored, writeStored } from "@/lib/storage";
+import { writeStored } from "@/lib/storage";
+import { storedSetting } from "@/lib/storedSetting";
 
 export type ColourThemes = { readonly active: Theme; readonly customs: readonly Theme[] };
 
-const { notify, subscribe } = createListeners();
-
-/** The last stored strings and what they read as: one snapshot per value, as `useSyncExternalStore` needs. */
-let cached: { activeRaw: string | null; customsRaw: string | null; themes: ColourThemes } | null =
-  null;
+const themes = storedSetting([ACTIVE_THEME_KEY, CUSTOM_THEMES_KEY], ([activeRaw, customsRaw]) => {
+  const customs = parseCustomThemes(customsRaw ?? null);
+  return { active: resolveTheme(activeRaw ?? null, customs), customs };
+});
+const { notify } = themes;
 
 export function colourThemesNow(): ColourThemes {
-  const activeRaw = readStored(ACTIVE_THEME_KEY);
-  const customsRaw = readStored(CUSTOM_THEMES_KEY);
-  if (cached === null || cached.activeRaw !== activeRaw || cached.customsRaw !== customsRaw) {
-    const customs = parseCustomThemes(customsRaw);
-    cached = {
-      activeRaw,
-      customsRaw,
-      themes: { active: resolveTheme(activeRaw, customs), customs },
-    };
-  }
-  return cached.themes;
+  return themes.now();
 }
 
 export function useColourThemes(): ColourThemes {
-  return useSyncExternalStore(subscribe, colourThemesNow, colourThemesNow);
+  return useSyncExternalStore(themes.subscribe, colourThemesNow, colourThemesNow);
 }
 
 function writeActive(id: string): boolean {
@@ -121,11 +111,7 @@ export function startColourTheme(root: HTMLElement = document.documentElement): 
   started = true;
   const apply = () => applyColourTheme(colourThemesNow().active, root);
   apply();
-  subscribe(apply);
-  window.addEventListener("storage", (event) => {
-    if (event.key === ACTIVE_THEME_KEY || event.key === CUSTOM_THEMES_KEY || event.key === null) {
-      notify();
-    }
-  });
+  themes.subscribe(apply);
+  themes.followOtherTabs();
   new MutationObserver(apply).observe(root, { attributeFilter: ["class"], attributes: true });
 }

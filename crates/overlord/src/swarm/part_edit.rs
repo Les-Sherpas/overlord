@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use overlord_core::Error;
 use overlord_core::json::js_trim;
-use overlord_core::prompt_doc::{Example, PromptDoc, has_tag_line, is_rule_id};
+use overlord_core::prompt_doc::{Example, PromptDoc, Rule, has_tag_line, is_rule_id};
 use overlord_core::prompt_layer::{
     BlockLayer, Layer, Origin, Place, RuleLayer, RuleWhen, delta, delta_prose, shipped_place,
 };
@@ -333,6 +333,41 @@ fn fresh_layer(doc: &PromptDoc, now: f64) -> Layer {
     layer
 }
 
+/// A patch's `text` on `row` over the `shipped` rule: none when it is the shipped body.
+fn patch_text(row: &mut RuleLayer, shipped: Option<&Rule>, text: &str) {
+    match shipped {
+        Some(s) if s.body == text => {
+            row.text = None;
+            row.base_hash = None;
+        }
+        _ => {
+            row.text = Some(text.to_owned());
+            row.base_hash = shipped.map(|s| rule_hash(&s.body));
+        }
+    }
+    row.told_hash = None;
+}
+
+/// A patch's `examples` on `row` over the `shipped` rule: none when they are the shipped ones, or none at all for a
+/// rule of the workspace's own.
+fn patch_examples(row: &mut RuleLayer, shipped: Option<&Rule>, examples: &[Example]) {
+    row.examples = match shipped {
+        Some(s) if s.examples == examples => None,
+        None if examples.is_empty() => None,
+        _ => Some(examples.to_vec()),
+    };
+}
+
+/// A patch's `when` on `row` over the `shipped` rule: none when it is the shipped flag, or always for a rule of the
+/// workspace's own.
+fn patch_when(row: &mut RuleLayer, shipped: Option<&Rule>, when: RuleWhen) {
+    row.when = match shipped {
+        Some(s) if RuleWhen::of(s.when) == when => None,
+        None if when == RuleWhen::Always => None,
+        _ => Some(when),
+    };
+}
+
 /// The rows of `old` and `p`'s shipped part a [`PartOp::EditRule`] patch leaves; the row removed when it no longer
 /// changes the shipped rule.
 fn patch_rule(
@@ -363,25 +398,11 @@ fn patch_rule(
     });
     if let Some(text) = &patch.text {
         check_text(&format!("rule `{rule}`"), text, false)?;
-        match shipped {
-            Some(s) if s.body == *text => {
-                row.text = None;
-                row.base_hash = None;
-            }
-            _ => {
-                row.text = Some(text.clone());
-                row.base_hash = shipped.map(|s| rule_hash(&s.body));
-            }
-        }
-        row.told_hash = None;
+        patch_text(&mut row, shipped, text);
     }
     if let Some(examples) = &patch.examples {
         check_examples(rule, examples)?;
-        row.examples = match shipped {
-            Some(s) if s.examples == *examples => None,
-            _ if shipped.is_none() && examples.is_empty() => None,
-            _ => Some(examples.clone()),
-        };
+        patch_examples(&mut row, shipped, examples);
     }
     if let Some(active) = patch.active {
         if !active && p.id == COMMON && rule == IDENTITY_RULE {
@@ -392,11 +413,7 @@ fn patch_rule(
         row.active = active;
     }
     if let Some(when) = patch.when {
-        row.when = match shipped {
-            Some(s) if RuleWhen::of(s.when) == when => None,
-            None if when == RuleWhen::Always => None,
-            _ => Some(when),
-        };
+        patch_when(&mut row, shipped, when);
     }
     if let Some(place) = &patch.place {
         check_place(views, rule, place)?;
@@ -422,6 +439,123 @@ fn patch_rule(
     Ok(())
 }
 
+/// The layer `p` held at revision `rev`.
+fn layer_at(db: &Db, key: &str, p: &Part, rev: i64) -> Result<Layer, Error> {
+    Ok(revisions(db, key, &p.id)?
+        .into_iter()
+        .find(|r| r.rev == rev)
+        .ok_or_else(|| Error::NotFound(format!("part `{}` has no revision {rev}", p.id)))?
+        .layer)
+}
+
+/// [`PartOp::SetBlock`]: the ruled part's `block` reads `text`; no row when that is the shipped text.
+fn set_block(
+    p: &Part,
+    layer: &mut Layer,
+    block: RuledBlock,
+    text: &str,
+    now: f64,
+) -> Result<(), EditError> {
+    ruled(p)?;
+    check_text(&format!("the {}", block.name()), text, true)?;
+    let shipped = p.shipped_doc()?;
+    let repo = match block {
+        RuledBlock::Header => &shipped.header,
+        RuledBlock::Footer => &shipped.footer,
+    };
+    let row = (text != repo).then(|| BlockLayer {
+        text: text.to_owned(),
+        base_hash: p.shipped.map(|_| block_hash(repo)),
+        set_ts: now,
+    });
+    match block {
+        RuledBlock::Header => layer.header = row,
+        RuledBlock::Footer => layer.footer = row,
+    }
+    Ok(())
+}
+
+/// [`PartOp::AddRule`]: a rule of the workspace's own, refused when its id, text, examples or place are not valid or
+/// the part already has that rule.
+fn add_rule(p: &Part, layer: &mut Layer, r: &NewRule, now: f64) -> Result<(), EditError> {
+    ruled(p)?;
+    if !is_rule_id(&r.id) {
+        return Err(refused(format!(
+            "`{}` is no rule id: lowercase words, a dot for a role's rules",
+            r.id
+        )));
+    }
+    check_text(&format!("rule `{}`", r.id), &r.text, false)?;
+    check_examples(&r.id, &r.examples)?;
+    let views = rule_views(p, layer)?;
+    if views.iter().any(|v| v.rule.id == r.id) || layer.rule(&r.id).is_some() {
+        return Err(refused(format!(
+            "part `{}` already has a rule `{}`: edit it instead",
+            p.id, r.id
+        )));
+    }
+    check_place(&views, &r.id, &r.place)?;
+    layer.rules.push(RuleLayer {
+        id: r.id.clone(),
+        origin: Origin::Workspace,
+        text: Some(r.text.clone()),
+        active: true,
+        examples: (!r.examples.is_empty()).then(|| r.examples.clone()),
+        when: (r.when != RuleWhen::Always).then_some(r.when),
+        place: r.place.clone(),
+        base_after: None,
+        base_hash: None,
+        told_hash: None,
+        set_ts: now,
+    });
+    sort_rows(layer);
+    Ok(())
+}
+
+/// [`PartOp::DeleteRule`]: the rule's row goes; refused when the part has no such rule.
+fn delete_rule(p: &Part, layer: &mut Layer, rule: &str) -> Result<(), EditError> {
+    ruled(p)?;
+    if !rule_views(p, layer)?.iter().any(|v| v.rule.id == rule) && layer.rule(rule).is_none() {
+        return Err(Error::NotFound(format!("part `{}` has no rule `{rule}`", p.id)).into());
+    }
+    layer.rules.retain(|r| r.id != rule);
+    Ok(())
+}
+
+/// [`PartOp::RestoreRule`]: the rule's row as revision `rev` held it, stamped `now`; no row when it had none. Refused
+/// when the rule is neither in the part now nor in that revision.
+fn restore_rule(
+    db: &Db,
+    key: &str,
+    p: &Part,
+    layer: &mut Layer,
+    rule: &str,
+    rev: i64,
+    now: f64,
+) -> Result<(), EditError> {
+    ruled(p)?;
+    let then = layer_at(db, key, p, rev)?;
+    let known = |l: &Layer| -> Result<bool, Error> {
+        Ok(rule_views(p, l)?.iter().any(|v| v.rule.id == rule))
+    };
+    if !known(&then)? && !known(layer)? {
+        return Err(Error::NotFound(format!(
+            "part `{}` has no rule `{rule}`, now or in revision {rev}",
+            p.id
+        ))
+        .into());
+    }
+    layer.rules.retain(|r| r.id != rule);
+    if let Some(row) = then.rule(rule) {
+        layer.rules.push(RuleLayer {
+            set_ts: now,
+            ..row.clone()
+        });
+    }
+    sort_rows(layer);
+    Ok(())
+}
+
 /// The new layer of `p` for a layer-only op; `None` for an op that is not one.
 fn next_layer(
     db: &Db,
@@ -432,24 +566,7 @@ fn next_layer(
 ) -> Result<Option<Layer>, EditError> {
     let mut layer = load_layer(db, key, &p.id)?;
     match op {
-        PartOp::SetBlock { block, text } => {
-            ruled(p)?;
-            check_text(&format!("the {}", block.name()), text, true)?;
-            let shipped = p.shipped_doc()?;
-            let repo = match block {
-                RuledBlock::Header => &shipped.header,
-                RuledBlock::Footer => &shipped.footer,
-            };
-            let row = (text != repo).then(|| BlockLayer {
-                text: text.clone(),
-                base_hash: p.shipped.map(|_| block_hash(repo)),
-                set_ts: now,
-            });
-            match block {
-                RuledBlock::Header => layer.header = row,
-                RuledBlock::Footer => layer.footer = row,
-            }
-        }
+        PartOp::SetBlock { block, text } => set_block(p, &mut layer, *block, text, now)?,
         PartOp::ResetBlock { block } => {
             ruled(p)?;
             match block {
@@ -467,88 +584,15 @@ fn next_layer(
             layer = prose_layer_for(p, &layer, text, now);
         }
         PartOp::ResetBody => layer.body = None,
-        PartOp::AddRule(r) => {
-            ruled(p)?;
-            if !is_rule_id(&r.id) {
-                return Err(refused(format!(
-                    "`{}` is no rule id: lowercase words, a dot for a role's rules",
-                    r.id
-                )));
-            }
-            check_text(&format!("rule `{}`", r.id), &r.text, false)?;
-            check_examples(&r.id, &r.examples)?;
-            let views = rule_views(p, &layer)?;
-            if views.iter().any(|v| v.rule.id == r.id) || layer.rule(&r.id).is_some() {
-                return Err(refused(format!(
-                    "part `{}` already has a rule `{}`: edit it instead",
-                    p.id, r.id
-                )));
-            }
-            check_place(&views, &r.id, &r.place)?;
-            layer.rules.push(RuleLayer {
-                id: r.id.clone(),
-                origin: Origin::Workspace,
-                text: Some(r.text.clone()),
-                active: true,
-                examples: (!r.examples.is_empty()).then(|| r.examples.clone()),
-                when: (r.when != RuleWhen::Always).then_some(r.when),
-                place: r.place.clone(),
-                base_after: None,
-                base_hash: None,
-                told_hash: None,
-                set_ts: now,
-            });
-            sort_rows(&mut layer);
-        }
+        PartOp::AddRule(r) => add_rule(p, &mut layer, r, now)?,
         PartOp::EditRule { rule, patch } => {
             ruled(p)?;
             let views = rule_views(p, &layer)?;
             patch_rule(p, &mut layer, &views, rule, patch, now)?;
         }
-        PartOp::DeleteRule { rule } => {
-            ruled(p)?;
-            if !rule_views(p, &layer)?.iter().any(|v| v.rule.id == *rule)
-                && layer.rule(rule).is_none()
-            {
-                return Err(
-                    Error::NotFound(format!("part `{}` has no rule `{rule}`", p.id)).into(),
-                );
-            }
-            layer.rules.retain(|r| r.id != *rule);
-        }
-        PartOp::Restore { rev } => {
-            layer = revisions(db, key, &p.id)?
-                .into_iter()
-                .find(|r| r.rev == *rev)
-                .ok_or_else(|| Error::NotFound(format!("part `{}` has no revision {rev}", p.id)))?
-                .layer;
-        }
-        PartOp::RestoreRule { rule, rev } => {
-            ruled(p)?;
-            let then = revisions(db, key, &p.id)?
-                .into_iter()
-                .find(|r| r.rev == *rev)
-                .ok_or_else(|| Error::NotFound(format!("part `{}` has no revision {rev}", p.id)))?
-                .layer;
-            let known = |l: &Layer| -> Result<bool, Error> {
-                Ok(rule_views(p, l)?.iter().any(|v| v.rule.id == *rule))
-            };
-            if !known(&then)? && !known(&layer)? {
-                return Err(Error::NotFound(format!(
-                    "part `{}` has no rule `{rule}`, now or in revision {rev}",
-                    p.id
-                ))
-                .into());
-            }
-            layer.rules.retain(|r| r.id != *rule);
-            if let Some(row) = then.rule(rule) {
-                layer.rules.push(RuleLayer {
-                    set_ts: now,
-                    ..row.clone()
-                });
-            }
-            sort_rows(&mut layer);
-        }
+        PartOp::DeleteRule { rule } => delete_rule(p, &mut layer, rule)?,
+        PartOp::Restore { rev } => layer = layer_at(db, key, p, *rev)?,
+        PartOp::RestoreRule { rule, rev } => restore_rule(db, key, p, &mut layer, rule, *rev, now)?,
         PartOp::Reset => {
             if p.shipped.is_none() {
                 return Err(refused(format!(

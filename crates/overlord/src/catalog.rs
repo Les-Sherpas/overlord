@@ -6,7 +6,7 @@
 mod resolve;
 
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use overlord_core::exec::{Call, Exec};
@@ -14,6 +14,7 @@ use overlord_core::json::repr;
 use overlord_core::{Env, RealExec};
 use serde_json::Value;
 
+use crate::locks::lock;
 use crate::model::failure_reason;
 use crate::model::thinking::ThinkingLevel;
 use crate::models_file::{ProviderConfig, load_providers, models_file};
@@ -163,7 +164,7 @@ pub async fn load_with(env: &Env, exec: &dyn Exec) -> Result<Catalog, CatalogErr
         .ok()
         .map(|modified| (path, modified, meta.len(), program.clone()));
     if let Some(key) = &key
-        && let Some((cached, at, catalog)) = &*CACHE.lock().unwrap_or_else(PoisonError::into_inner)
+        && let Some((cached, at, catalog)) = &*lock(&CACHE)
         && cached == key
         && at.elapsed() < CACHE_TTL
     {
@@ -182,8 +183,7 @@ pub async fn load_with(env: &Env, exec: &dyn Exec) -> Result<Catalog, CatalogErr
         entries: scoped(&listed, &providers),
     };
     if let Some(key) = key {
-        *CACHE.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some((key, Instant::now(), catalog.clone()));
+        *lock(&CACHE) = Some((key, Instant::now(), catalog.clone()));
     }
     Ok(catalog)
 }

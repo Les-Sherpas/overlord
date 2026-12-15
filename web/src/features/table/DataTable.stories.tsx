@@ -2,8 +2,8 @@ import type { View } from "@overlord/core/table/view";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
 import { expect, userEvent, waitFor, within } from "storybook/test";
-import { useDataTable } from "./DataTable";
 import type { Col } from "./features";
+import { useDataTable } from "./useDataTable";
 
 type Row = {
   readonly id: string;

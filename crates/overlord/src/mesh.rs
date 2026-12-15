@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use overlord_core::{Clock, Error};
@@ -19,6 +19,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::locks::lock;
 use crate::rpc::backend::BoxFuture;
 
 /// The title overlordd publishes on the mesh: what a receiver shows as the message's sender (`fromLabel`).
@@ -44,21 +45,10 @@ pub trait Irc: Send + Sync + fmt::Debug {
     fn subagents(&self) -> BoxFuture<'_, HashMap<u32, usize>>;
 }
 
-/// How long the mesh waits: each connection's handshake, and a message's receipt (the daemon gives up at 30 s).
-#[derive(Debug, Clone, Copy)]
-pub struct Timeouts {
-    pub handshake: Duration,
-    pub receipt: Duration,
-}
-
-impl Default for Timeouts {
-    fn default() -> Self {
-        Self {
-            handshake: Duration::from_secs(5),
-            receipt: Duration::from_secs(35),
-        }
-    }
-}
+/// How long the mesh waits for each connection's handshake.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the mesh waits for a message's receipt: past the daemon's own 30 s give-up.
+const RECEIPT_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// overlordd's mesh peer: connects on the first notice, again after the daemon drops it, and keeps each target pid's
 /// deliveries of the last [`WINDOW`] so the [`BUDGET`]-th is the last it sends.
@@ -67,7 +57,6 @@ pub struct Mesh {
     dir: PathBuf,
     home: String,
     clock: Arc<dyn Clock>,
-    timeouts: Timeouts,
     conn: tokio::sync::Mutex<Option<Arc<Conn>>>,
     delivered: Mutex<HashMap<u32, VecDeque<f64>>>,
     seq: AtomicU64,
@@ -161,10 +150,6 @@ fn fold_roster(roster: &mut HashMap<u32, MeshPeerFacts>, frame: &Value) {
         }
         _ => {}
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub(crate) async fn write_line(w: &mut OwnedWriteHalf, frame: &Value) -> std::io::Result<()> {
@@ -349,17 +334,10 @@ impl Mesh {
             dir,
             home: home.to_string_lossy().into_owned(),
             clock,
-            timeouts: Timeouts::default(),
             conn: tokio::sync::Mutex::new(None),
             delivered: Mutex::new(HashMap::new()),
             seq: AtomicU64::new(0),
         }
-    }
-
-    #[must_use]
-    pub fn with_timeouts(mut self, timeouts: Timeouts) -> Mesh {
-        self.timeouts = timeouts;
-        self
     }
 
     /// A slot in `pid`'s window at `now`, refused once `pid` holds [`BUDGET`] in the last [`WINDOW`]. Taken before the
@@ -403,12 +381,12 @@ impl Mesh {
             return Ok(Arc::clone(c));
         }
         *conn = None;
-        let joined = tokio::time::timeout(self.timeouts.handshake, self.join())
+        let joined = tokio::time::timeout(HANDSHAKE_TIMEOUT, self.join())
             .await
             .unwrap_or_else(|_| {
                 Err(format!(
                     "no answer within {} s",
-                    self.timeouts.handshake.as_secs_f64()
+                    HANDSHAKE_TIMEOUT.as_secs_f64()
                 ))
             })
             .map_err(|why| Error::Unavailable(format!("omp's agent mesh: {why}")))?;
@@ -500,7 +478,7 @@ impl Mesh {
             lock(&conn.pending).remove(&id);
             return Err(Error::Unavailable(format!("omp's agent mesh: send: {e}")));
         }
-        let receipt = match tokio::time::timeout(self.timeouts.receipt, rx).await {
+        let receipt = match tokio::time::timeout(RECEIPT_TIMEOUT, rx).await {
             Ok(Ok(receipt)) => receipt,
             Ok(Err(_)) => {
                 return Err(Error::Unavailable(
@@ -511,7 +489,7 @@ impl Mesh {
                 lock(&conn.pending).remove(&id);
                 return Err(Error::refused(format!(
                     "omp's agent mesh: no receipt within {} s",
-                    self.timeouts.receipt.as_secs_f64()
+                    RECEIPT_TIMEOUT.as_secs_f64()
                 )));
             }
         };

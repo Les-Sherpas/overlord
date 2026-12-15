@@ -793,3 +793,25 @@ fn testdb_twice_gives_two_independent_dbs() {
     assert_eq!(b.user_version().unwrap(), SCHEMA_VERSION);
     assert_eq!(b.path(), Path::new(":memory:"));
 }
+
+#[test]
+fn open_asks_for_its_code_only_once_the_live_db_is_not_refused_and_the_parent_dir_exists() {
+    let w = world();
+    let asked = std::cell::Cell::new(false);
+    let failing = || {
+        asked.set(true);
+        Err(std::io::Error::other("no executable"))
+    };
+    let live = live_db_path(&w.env);
+    let message = refusal(Db::open_with_code(&live, &w.env, failing));
+    assert!(message.contains("live state dir"), "{message}");
+    assert!(!asked.get(), "a refused live db never asks for the code");
+    let path = w.dir.path().join("fresh/realm.db");
+    let e = Db::open_with_code(&path, &w.env, failing).unwrap_err();
+    assert!(asked.get());
+    assert!(e.message().contains("no executable"), "{}", e.message());
+    assert!(
+        path.parent().unwrap().is_dir(),
+        "the parent dir is made before the code is asked"
+    );
+}

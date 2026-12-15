@@ -1281,13 +1281,7 @@ impl FallbackOps for FbFx {
         Box::pin(async move { Ok(found) })
     }
 
-    fn recorded(
-        &self,
-        _db: &Db,
-        _key: &str,
-        _profile: crate::profile::Profile,
-        name: &str,
-    ) -> Option<String> {
+    fn recorded(&self, _db: &Db, _key: &str, name: &str) -> Option<String> {
         self.sessions
             .lock()
             .unwrap()

@@ -8,7 +8,7 @@ import { LazyMotion, MotionConfig } from "motion/react";
 import { ThemeProvider } from "next-themes";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { tabStore } from "@/lib/notify";
+import { tabStore } from "@/lib/storage";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { RouteError, RoutePending } from "./components/RouteError";
 import { TooltipProvider } from "./components/ui/tooltip";

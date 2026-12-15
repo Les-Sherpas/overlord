@@ -5,6 +5,7 @@ use crate::sha::short;
 use overlord_core::Error;
 use overlord_db::Db;
 use rusqlite::params;
+use std::borrow::Cow;
 
 /// What GitHub says of a slot's PR now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,104 +96,135 @@ pub fn settlement(slot: &Slot, pr: Option<PrNow<'_>>, now: f64) -> Option<Settle
     })
 }
 
+/// How a slot whose pull request merged (`merged`) or closed outside any call settles: its state, its event's kind, and
+/// what its task link records.
+pub(crate) const fn outside_settlement(
+    merged: bool,
+) -> (SlotState, &'static str, overlord_core::github::PrState) {
+    if merged {
+        (
+            SlotState::Merged,
+            "merged-outside",
+            overlord_core::github::PrState::Merged,
+        )
+    } else {
+        (
+            SlotState::Cancelled,
+            "closed-outside",
+            overlord_core::github::PrState::Closed,
+        )
+    }
+}
+
+/// What a settlement writes: its event, the `SET` terms of the slot's row update (`?1` is `value`), and what its task
+/// link records.
+struct Decision<'a> {
+    kind: &'static str,
+    detail: &'a str,
+    set: String,
+    value: Option<Cow<'a, str>>,
+    link: Option<overlord_core::github::PrState>,
+}
+
+impl<'a> Decision<'a> {
+    /// A settlement that changes the slot's state: the new state, its `note` (`?1`), its phase starting now.
+    fn state(
+        state: SlotState,
+        kind: &'static str,
+        detail: &'a str,
+        note: Option<Cow<'a, str>>,
+        link: Option<overlord_core::github::PrState>,
+    ) -> Self {
+        Decision {
+            kind,
+            detail,
+            set: format!("state='{}', note=?1, phase_ts=?2", state.as_str()),
+            value: note,
+            link,
+        }
+    }
+}
+
+impl Settled {
+    /// What settling `slot` this way writes.
+    fn decision<'a>(&'a self, slot: &'a Slot) -> Decision<'a> {
+        let head = slot.head_sha.as_str();
+        match self {
+            Settled::Merged { called: true } => Decision::state(
+                SlotState::Merged,
+                "merged",
+                head,
+                None,
+                Some(overlord_core::github::PrState::Merged),
+            ),
+            Settled::Merged { called: false } => {
+                let (state, kind, link) = outside_settlement(true);
+                Decision::state(state, kind, head, None, Some(link))
+            }
+            Settled::Closed => {
+                let (state, kind, link) = outside_settlement(false);
+                Decision::state(state, kind, head, None, Some(link))
+            }
+            Settled::Expired => Decision::state(SlotState::Expired, "expired", head, None, None),
+            Settled::CiRed { head: red, checks } => Decision::state(
+                SlotState::Preparing,
+                "ci-red",
+                red,
+                Some(Cow::Owned(format!(
+                    "CI red on {}: {}",
+                    short(red),
+                    crate::merge::ci::names(checks)
+                ))),
+                None,
+            ),
+            Settled::HeadMoved { to, .. } => Decision {
+                kind: "head-moved",
+                detail: to,
+                set: "head_sha=?1, reviewer=NULL, state='preparing'".to_owned(),
+                value: Some(Cow::Borrowed(to)),
+                link: None,
+            },
+            Settled::HeadCompleted { to } => Decision {
+                kind: "head-completed",
+                detail: to,
+                set: "head_sha=?1".to_owned(),
+                value: Some(Cow::Borrowed(to)),
+                link: None,
+            },
+        }
+    }
+}
+
 /// Record a slot's settlement, its event logged: a head that moved drops the old head's reviewer, a completed one keeps
 /// it. Written only while the row is still the one `slot` read (its state and `updated_ts`): false, nothing written, when a
 /// call, an extension or a refresh landed since.
 pub fn settle(db: &Db, key: &str, slot: &Slot, settled: &Settled, now: f64) -> Result<bool, Error> {
-    let ci_note = match settled {
-        Settled::CiRed { head, checks } => Some(format!(
-            "CI red on {}: {}",
-            short(head),
-            crate::merge::ci::names(checks)
-        )),
-        _ => None,
-    };
-    let (state, kind, detail) = match settled {
-        Settled::Merged { called: true } => (SlotState::Merged, "merged", slot.head_sha.as_str()),
-        Settled::Merged { called: false } => {
-            (SlotState::Merged, "merged-outside", slot.head_sha.as_str())
-        }
-        Settled::Closed => (
-            SlotState::Cancelled,
-            "closed-outside",
-            slot.head_sha.as_str(),
-        ),
-        Settled::Expired => (SlotState::Expired, "expired", slot.head_sha.as_str()),
-        Settled::HeadMoved { to, .. } => (SlotState::Preparing, "head-moved", to.as_str()),
-        Settled::CiRed { head, .. } => (SlotState::Preparing, "ci-red", head.as_str()),
-        Settled::HeadCompleted { to } => (slot.state, "head-completed", to.as_str()),
-    };
+    let d = settled.decision(slot);
     db.tx(|_| {
-        let written = match settled {
-            Settled::HeadMoved { to, .. } => db.conn().execute(
-                "UPDATE merge_slot SET head_sha=?1, reviewer=NULL, state='preparing', updated_ts=?2
+        let written = db.conn().execute(
+            &format!(
+                "UPDATE merge_slot SET {}, updated_ts=?2
                  WHERE workspace=?3 AND slot_no=?4 AND state=?5 AND updated_ts=?6",
-                params![
-                    to,
-                    now,
-                    key,
-                    slot.slot_no,
-                    slot.state.as_str(),
-                    slot.updated_ts
-                ],
-            )?,
-            Settled::HeadCompleted { to } => db.conn().execute(
-                "UPDATE merge_slot SET head_sha=?1, updated_ts=?2
-                 WHERE workspace=?3 AND slot_no=?4 AND state=?5 AND updated_ts=?6",
-                params![
-                    to,
-                    now,
-                    key,
-                    slot.slot_no,
-                    slot.state.as_str(),
-                    slot.updated_ts
-                ],
-            )?,
-            Settled::Merged { .. } | Settled::Closed | Settled::Expired | Settled::CiRed { .. } => {
-                db.conn().execute(
-                    "UPDATE merge_slot SET state=?1, note=?7, phase_ts=?2, updated_ts=?2
-                 WHERE workspace=?3 AND slot_no=?4 AND state=?5 AND updated_ts=?6",
-                    params![
-                        state.as_str(),
-                        now,
-                        key,
-                        slot.slot_no,
-                        slot.state.as_str(),
-                        slot.updated_ts,
-                        ci_note
-                    ],
-                )?
-            }
-        };
+                d.set
+            ),
+            params![
+                d.value,
+                now,
+                key,
+                slot.slot_no,
+                slot.state.as_str(),
+                slot.updated_ts
+            ],
+        )?;
         if written == 0 {
             return Ok(false);
         }
-        event(db, key, slot.slot_no, now, kind, detail)?;
-        match settled {
-            Settled::Merged { .. } => crate::store::task_links::settle_slot_link(
-                db,
-                key,
-                slot.slot_no,
-                overlord_core::github::PrState::Merged,
-                now,
-            )?,
-            Settled::Closed => {
-                crate::store::task_links::settle_slot_link(
-                    db,
-                    key,
-                    slot.slot_no,
-                    overlord_core::github::PrState::Closed,
-                    now,
-                )?;
-                crate::merge::train::dissolve_in(
-                    db,
-                    key,
-                    slot,
-                    "its pull request was closed",
-                    now,
-                )?;
-            }
-            _ => {}
+        event(db, key, slot.slot_no, now, d.kind, d.detail)?;
+        if let Some(link) = d.link {
+            crate::store::task_links::settle_slot_link(db, key, slot.slot_no, link, now)?;
+        }
+        if matches!(settled, Settled::Closed) {
+            crate::merge::train::dissolve_in(db, key, slot, "its pull request was closed", now)?;
         }
         Ok(true)
     })

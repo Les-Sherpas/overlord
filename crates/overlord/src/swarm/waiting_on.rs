@@ -15,7 +15,7 @@ use crate::merge::policy::{AutoMerge, auto_merge};
 use crate::merge::slots::{
     ReviewState, Slot, SlotState, live_slots, minutes, review_gate, review_state,
 };
-use crate::merge::train::{carried_by_slot, carrying_slot, landed_member, landed_slot_rows};
+use crate::merge::train::{carrying_slot, landed_member, landed_slot_rows};
 use crate::pins::{PinKind, Store as Pins, UntilKind};
 use crate::reviewer::requests::{RequestState, open_merge_request};
 use crate::sha::short;
@@ -503,41 +503,47 @@ fn session_gone(db: &Db, key: &str, session: &str, now: f64) -> Result<Option<Wa
 /// The slots in their base, then those a merge train carries, then those that landed with one.
 fn live_and_carried(db: &Db, key: &str) -> Result<Vec<Slot>, Error> {
     let mut all = live_slots(db, key)?;
-    all.extend(crate::merge::train::carrying_slot_rows(db, key)?);
+    all.extend(crate::merge::train::carried_slot_rows(db, key)?);
     all.extend(landed_slot_rows(db, key)?);
     Ok(all)
 }
 
 /// A merge slot's fact: its train (declared or live), what `merge.auto-merge` holds, its call, its review, then its
 /// base's other call.
-fn merge_fact(db: &Db, key: &str, m: &Slot, facts: &Facts, now: f64) -> Result<WaitingOn, Error> {
-    let pr = match m.pr {
+fn merge_fact(
+    db: &Db,
+    key: &str,
+    slot: &Slot,
+    facts: &Facts,
+    now: f64,
+) -> Result<WaitingOn, Error> {
+    let pr = match slot.pr {
         Some(pr) => format!("#{pr}"),
-        None => m.label(),
+        None => slot.label(),
     };
-    if let Some(train) = train_fact(db, key, m, &pr)? {
+    if let Some(train) = train_fact(db, key, slot, &pr)? {
         return Ok(train);
     }
-    if let Some(held) = auto_merge_fact(db, key, m, &pr)? {
+    if let Some(held) = auto_merge_fact(db, key, slot, &pr)? {
         return Ok(held);
     }
-    let session = if m.session.is_empty() {
+    let session = if slot.session.is_empty() {
         "its session"
     } else {
-        m.session.as_str()
+        slot.session.as_str()
     };
-    if let Some(call) = call_fact(m, &pr, session, now) {
+    if let Some(call) = call_fact(slot, &pr, session, now) {
         return Ok(call);
     }
-    if let Some(review) = review_fact(db, key, m, &pr, session, now)? {
+    if let Some(review) = review_fact(db, key, slot, &pr, session, now)? {
         return Ok(review);
     }
-    Ok(turn_fact(m, &pr, session, facts))
+    Ok(turn_fact(slot, &pr, session, facts))
 }
 
-/// Slot `m` (its pull request `pr` as named) on a merge train: landed with one, or carried by one, declared or live.
-fn train_fact(db: &Db, key: &str, m: &Slot, pr: &str) -> Result<Option<WaitingOn>, Error> {
-    if let Some((train_pr, sha, _)) = landed_member(db, key, &m.repo, m.pr.unwrap_or(0))? {
+/// `slot` (its pull request `pr` as named) on a merge train: landed with one, or carried by one, declared or live.
+fn train_fact(db: &Db, key: &str, slot: &Slot, pr: &str) -> Result<Option<WaitingOn>, Error> {
+    if let Some((train_pr, sha, _)) = landed_member(db, key, &slot.repo, slot.pr.unwrap_or(0))? {
         let train = train_pr.map_or_else(|| "its train".to_owned(), |n| format!("#{n}"));
         return Ok(Some(fact(
             WaitingKind::MergeCall,
@@ -545,51 +551,50 @@ fn train_fact(db: &Db, key: &str, m: &Slot, pr: &str) -> Result<Option<WaitingOn
             format!(
                 "{pr}'s commits are on {} already, merged with train {train} as {}: its own pull request is \
                  redundant.",
-                m.base,
+                slot.base,
                 short(&sha)
             ),
             format!("merge of train {train}"),
         )));
     }
-    if carried_by_slot(db, key, m.slot_no)?.is_none() {
+    let Some(train) = carrying_slot(db, key, slot.slot_no)? else {
         return Ok(None);
-    }
-    let train = carrying_slot(db, key, m.slot_no)?;
-    let (name, shown) = match &train {
-        Some(t) if t.train_pr.is_some() => {
-            (t.label(), format!("{} ({})", t.label(), t.state.as_str()))
-        }
-        Some(t) => (t.label(), t.label()),
-        None => ("its train".to_owned(), "its train (assembling)".to_owned()),
+    };
+    let name = train.label();
+    let shown = if train.train_pr.is_some() {
+        format!("{name} ({})", train.state.as_str())
+    } else {
+        name.clone()
     };
     Ok(Some(fact(
         WaitingKind::MergeCall,
         format!("In merge train {shown} · {pr}"),
-        match train {
-            Some(t) if t.state == crate::merge::train::TrainState::Assembling => format!(
+        if train.state == crate::merge::train::TrainState::Assembling {
+            format!(
                 "{pr} rides the merge train {} {driver} declared, which has no pull request yet: it is called \
                  on nothing of its own, and merges when the train's pull request does.",
-                t.name(),
-                driver = t.driver
-            ),
-            _ => format!("{pr} rides merge train {name}: it merges when the train does."),
+                train.name(),
+                driver = train.driver
+            )
+        } else {
+            format!("{pr} rides merge train {name}: it merges when the train does.")
         },
         format!("merge of train {name}"),
     )))
 }
 
-/// Ready slot `m` held for the user by `merge.auto-merge`: `no`, or `ask` with its call not yet approved.
-fn auto_merge_fact(db: &Db, key: &str, m: &Slot, pr: &str) -> Result<Option<WaitingOn>, Error> {
+/// Ready `slot` held for the user by `merge.auto-merge`: `no`, or `ask` with its call not yet approved.
+fn auto_merge_fact(db: &Db, key: &str, slot: &Slot, pr: &str) -> Result<Option<WaitingOn>, Error> {
     let held = match auto_merge(db, key)? {
-        AutoMerge::No if m.state == SlotState::Ready => Some(format!(
+        AutoMerge::No if slot.state == SlotState::Ready => Some(format!(
             "merge.auto-merge is no: {pr} waits for you to set it to yes or ask."
         )),
         AutoMerge::Ask
-            if m.state == SlotState::Ready && !crate::merge::slots::approved(db, key, m)? =>
+            if slot.state == SlotState::Ready && !crate::merge::slots::approved(db, key, slot)? =>
         {
             Some(format!(
                 "merge.auto-merge is ask: {pr} waits for your approval of its call (`overlord merge approve --slot {}`).",
-                m.slot_no
+                slot.slot_no
             ))
         }
         AutoMerge::Yes | AutoMerge::No | AutoMerge::Ask => None,
@@ -604,11 +609,11 @@ fn auto_merge_fact(db: &Db, key: &str, m: &Slot, pr: &str) -> Result<Option<Wait
     }))
 }
 
-/// Slot `m`'s call: called, overlord lands it; expired, its `session` marks it ready again.
-fn call_fact(m: &Slot, pr: &str, session: &str, now: f64) -> Option<WaitingOn> {
-    match m.state {
+/// `slot`'s call: called, overlord lands it; expired, its `session` marks it ready again.
+fn call_fact(slot: &Slot, pr: &str, session: &str, now: f64) -> Option<WaitingOn> {
+    match slot.state {
         SlotState::Called => {
-            let expires = m.expires_ts.map_or_else(String::new, |e| {
+            let expires = slot.expires_ts.map_or_else(String::new, |e| {
                 format!(" within {}m", minutes(e - now).max(0))
             });
             Some(fact(
@@ -616,8 +621,8 @@ fn call_fact(m: &Slot, pr: &str, session: &str, now: f64) -> Option<WaitingOn> {
                 format!("Merge called · {pr}"),
                 format!(
                     "Slot {} is called: overlord lands {pr}{expires}{step}.",
-                    m.label(),
-                    step = m
+                    slot.label(),
+                    step = slot
                         .note
                         .as_deref()
                         .map_or_else(String::new, |n| format!(" ({n})"))
@@ -630,7 +635,7 @@ fn call_fact(m: &Slot, pr: &str, session: &str, now: f64) -> Option<WaitingOn> {
             format!("Merge call expired · {pr}"),
             format!(
                 "Slot {}'s call ran out before {pr} merged: {session} marks it ready again to requeue it.",
-                m.label()
+                slot.label()
             ),
             format!("requeue of {pr}"),
         )),
@@ -638,17 +643,17 @@ fn call_fact(m: &Slot, pr: &str, session: &str, now: f64) -> Option<WaitingOn> {
     }
 }
 
-/// Slot `m`'s review when it holds the merge: changes asked, or waiting for (or under) a pool reviewer.
+/// `slot`'s review when it holds the merge: changes asked, or waiting for (or under) a pool reviewer.
 fn review_fact(
     db: &Db,
     key: &str,
-    m: &Slot,
+    slot: &Slot,
     pr: &str,
     session: &str,
     now: f64,
 ) -> Result<Option<WaitingOn>, Error> {
-    let gate = review_gate(db, key, &m.repo)?;
-    match review_state(db, key, m, gate)? {
+    let gate = review_gate(db, key, &slot.repo)?;
+    match review_state(db, key, slot, gate)? {
         ReviewState::Changes => Ok(Some(fact(
             WaitingKind::ReviewChanges,
             format!("Changes requested · {pr}"),
@@ -658,14 +663,15 @@ fn review_fact(
             format!("review fixes on {pr}"),
         ))),
         ReviewState::Pending => {
-            let request = open_merge_request(db, key, &m.repo, m.pr.unwrap_or(0), &m.head_sha)?;
+            let request =
+                open_merge_request(db, key, &slot.repo, slot.pr.unwrap_or(0), &slot.head_sha)?;
             Ok(Some(match request {
                 Some(r) if r.state == RequestState::Assigned => {
                     let who = r.reviewer.unwrap_or_else(|| "a reviewer".to_owned());
                     fact(
                         WaitingKind::InReview,
                         format!("Under review by {who} · {pr}"),
-                        format!("{who} reviews {pr} at {}.", short(&m.head_sha)),
+                        format!("{who} reviews {pr} at {}.", short(&slot.head_sha)),
                         format!("review of {pr}"),
                     )
                 }
@@ -691,24 +697,24 @@ fn review_fact(
     }
 }
 
-/// Approved slot `m` waiting its turn: still preparing, behind another slot's call on its base, or ready to be called.
-fn turn_fact(m: &Slot, pr: &str, session: &str, facts: &Facts) -> WaitingOn {
-    if m.state == SlotState::Preparing {
+/// Approved `slot` waiting its turn: still preparing, behind another slot's call on its base, or ready to be called.
+fn turn_fact(slot: &Slot, pr: &str, session: &str, facts: &Facts) -> WaitingOn {
+    if slot.state == SlotState::Preparing {
         return fact(
             WaitingKind::MergePreparing,
-            format!("Slot {} attached · {pr}", m.label()),
+            format!("Slot {} attached · {pr}", slot.label()),
             format!(
                 "{pr} is attached to slot {}: {session} marks it ready once its gate is green.",
-                m.label()
+                slot.label()
             ),
             format!("gate on {pr}"),
         );
     }
     let holder = facts.live.iter().find(|o| {
         o.state == SlotState::Called
-            && o.slug != m.slug
-            && o.repo.eq_ignore_ascii_case(&m.repo)
-            && o.base == m.base
+            && o.slug != slot.slug
+            && o.repo.eq_ignore_ascii_case(&slot.repo)
+            && o.base == slot.base
     });
     if let Some(o) = holder {
         let other = facts
@@ -718,12 +724,12 @@ fn turn_fact(m: &Slot, pr: &str, session: &str, facts: &Facts) -> WaitingOn {
             .map_or(o.slug.as_str(), name_of);
         return WaitingOn {
             kind: WaitingKind::BaseBusy,
-            text: format!("Waiting behind a merge on {} · {pr}", m.base),
+            text: format!("Waiting behind a merge on {} · {pr}", slot.base),
             detail: format!(
                 "{other} ({}) holds {} {}'s call: {pr} is called once it merges.",
                 o.label(),
-                m.repo,
-                m.base
+                slot.repo,
+                slot.base
             ),
             ticket: Some(o.slug.clone()),
             note: None,
@@ -736,7 +742,7 @@ fn turn_fact(m: &Slot, pr: &str, session: &str, facts: &Facts) -> WaitingOn {
         format!("Waiting to be called · {pr}"),
         format!(
             "Slot {} is ready: the orchestrator calls it in its turn (`merge_plan`).",
-            m.label()
+            slot.label()
         ),
         format!("merge call for {pr}"),
     )

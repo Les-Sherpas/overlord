@@ -3,7 +3,7 @@
 // TanStack Table keeps its state in a store and hands back the same table object every render: the React compiler
 // would memoize what the builder methods (`getRowModel`, `getIsSorted`…) returned and draw a stale table.
 
-import { flattenRows, pageFilters, setColumnFilter } from "@overlord/core/table/filters";
+import { pageFilters, setColumnFilter } from "@overlord/core/table/filters";
 import { useRowSelection } from "@overlord/core/table/selection";
 import type { SortKey, View } from "@overlord/core/table/view";
 import { viewTableOptions } from "@overlord/core/table/viewOptions";
@@ -41,9 +41,8 @@ import { Toolbar } from "./Toolbar";
  * as a list and only the page's header and a group row stick; the columns menu hides the rest, also
  * remembered. A row with a `rowLink` carries it on a link in its primary cell (the column marked `primary`, else the
  * first shown): the row's page, or its panel beside the table; a click elsewhere on the row follows it too. `selectable` adds a checkbox per row (shift-click selects
- * a range) and, while any is checked, a floating bar with `bulk` and Clear; Escape clears it. `subRows` nests rows under a
- * row, drawn right under it and kept by a search or filter that holds one of them; `counted` says which rows the count
- * beside the filters counts.
+ * a range) and, while any is checked, a floating bar with `bulk` and Clear; Escape clears it. `counted` says which rows
+ * the count beside the filters counts.
  */
 /** The page's own starting points, before the reader changes them (each then remembered per browser or in the URL). */
 export type TableDefaults = {
@@ -99,27 +98,8 @@ export type RemoteRows = {
   readonly defaults?: View["filters"];
 };
 
-export function useDataTable<T extends RowData>({
-  name,
-  label,
-  rows,
-  columns,
-  rowId,
-  view,
-  onView,
-  groups,
-  defaults = {},
-  noun,
-  selectable = false,
-  bulk,
-  subRows,
-  counted,
-  rowOptions = {},
-  empty,
-  toolbarOptions,
-  remote,
-  motion,
-}: {
+/** What a list page hands `useDataTable`: its rows and columns, its view, and what its table says and does. */
+export type DataTableOptions<T extends RowData> = {
   /** The key its folds and hidden columns are kept under in the browser. */
   readonly name: string;
   /** The table's accessible name. */
@@ -139,8 +119,6 @@ export function useDataTable<T extends RowData>({
    * matches (a remote list, its page all checked): the actions then reach past the rows handed here.
    */
   readonly bulk?: (rows: readonly T[], clear: () => void, all: boolean) => ReactNode;
-  /** The rows nested under a row, in their order; a search or filter keeps a row that holds a match. */
-  readonly subRows?: (row: T) => readonly T[];
   /** Whether the count beside the filters counts a top row (a row standing for a group of others need not). */
   readonly counted?: (row: T) => boolean;
   /** How the data rows are drawn beyond their cells: their link, the current one, their hint, name and tints. */
@@ -157,7 +135,10 @@ export function useDataTable<T extends RowData>({
    */
   readonly motion?: ListMotion;
   readonly remote?: RemoteRows | undefined;
-}): {
+};
+
+/** What `useDataTable` hands back to the page. */
+export type DataTable = {
   readonly toolbar: ReactNode;
   readonly body: ReactNode;
   /** The ids of the data rows on screen, in the order drawn: what a panel's next and previous step through. */
@@ -165,16 +146,154 @@ export function useDataTable<T extends RowData>({
   /** The floating selection bar's height, px, while it is on screen (some row is checked and the page has `bulk`
    * actions); 0 while it is not, or before it is measured. */
   readonly selectionHeight: number;
-} {
+};
+
+export function useDataTable<T extends RowData>(options: DataTableOptions<T>): DataTable {
   const {
-    folded: defaultFolded = [],
-    hidden: defaultHidden = [],
-    sort: defaultSort = [],
-  } = defaults;
+    label,
+    view,
+    onView,
+    groups,
+    defaults = {},
+    noun,
+    selectable = false,
+    bulk,
+    rowOptions = {},
+    empty,
+    toolbarOptions,
+    remote,
+    motion,
+    columns,
+  } = options;
   const { searchLabel, tools, phoneTool, secondaryTools, filterInView = false } = toolbarOptions;
+  const model = useTableModel(options);
+  const { all, drawn, filtered, onScreen, phone, table } = model;
+  const { chosen, measureSelection, selection, selectionHeight } = useTableSelection(
+    onScreen,
+    remote?.total,
+  );
+  const { allOn, clear, everything, more } = selection;
+  const filterable = columns.filter((c) => c.meta?.filter === true).map((c) => c.id);
+  // A phone's Filter steps into View (`filterInView`), and the chips with it: a line over the rows says what holds.
+  const mobile = useIsMobile();
+  const held = filterInView && mobile && drawn.length > 0 ? heldFilters(table, view) : [];
+  const phoneSelectAll = selectable && phone && bulk !== undefined && !allOn && onScreen.length > 0;
+  const toolbar = (
+    <Toolbar
+      columns={{
+        empty: model.blankColumns.map((c) => c.id),
+        hideable: model.hideable,
+        primary: model.primary,
+        widths: model.reset,
+      }}
+      count={{ noun, shown: filtered, text: remote?.count, total: all }}
+      filterInView={filterInView}
+      groups={groups}
+      onView={onView}
+      search={{ label: searchLabel, settle: remote !== undefined }}
+      served={remote?.facets}
+      sort={{ columns: model.sortable, defaults: defaults.sort ?? [] }}
+      table={table}
+      tools={{
+        phoneTool,
+        secondary: secondaryTools?.(onScreen.map((r) => r.original)) ?? [],
+        selectAll: phoneSelectAll
+          ? { count: onScreen.length, run: () => selection.pickAll(true) }
+          : undefined,
+      }}
+      view={view}
+    >
+      {tools?.(onScreen.map((r) => r.original))}
+    </Toolbar>
+  );
+  const body = (
+    <>
+      {held.length === 0 ? null : (
+        <FilteredLine
+          count={filtered === all ? `${all} ${noun(all)}` : `${filtered} of ${all}`}
+          held={held}
+          onClear={() => onView({ ...view, filters: pageFilters(view, filterable) })}
+        />
+      )}
+      {drawn.length === 0 ? (
+        <NoRows
+          empty={empty}
+          filterable={filterable}
+          noun={noun}
+          onView={onView}
+          remote={remote}
+          total={all}
+          view={view}
+        />
+      ) : (
+        <TableGrid
+          chosen={chosen.length}
+          label={label}
+          model={model}
+          motion={motion}
+          onView={onView}
+          rowOptions={rowOptions}
+          selectable={selectable}
+          selection={selection}
+          served={remote?.facets}
+          view={view}
+        />
+      )}
+      <SelectionBar
+        actions={
+          chosen.length === 0 || bulk === undefined
+            ? null
+            : bulk(
+                chosen.map((r) => r.original),
+                clear,
+                everything,
+              )
+        }
+        measure={measureSelection}
+        state={
+          chosen.length === 0 || bulk === undefined
+            ? null
+            : {
+                all,
+                chosen: chosen.length,
+                clear,
+                everything,
+                more,
+                noun,
+                pickAll: () => selection.pickAll(true),
+                selectAll: phone && !allOn ? onScreen.length : null,
+                toggleEverything: selection.toggleEverything,
+              }
+        }
+      />
+    </>
+  );
+  return {
+    body,
+    order: onScreen.map((r) => r.id),
+    selectionHeight: chosen.length > 0 && bulk !== undefined ? selectionHeight : 0,
+    toolbar,
+  };
+}
+
+/**
+ * The table itself, without its toolbar or selection: the TanStack table over the page's rows and view, its shown
+ * columns and widths, the count beside the filters, and the rows drawn (group folds applied) and on screen (data rows).
+ */
+function useTableModel<T extends RowData>({
+  name,
+  rows,
+  columns,
+  rowId,
+  view,
+  onView,
+  defaults = {},
+  selectable = false,
+  counted,
+  remote,
+}: DataTableOptions<T>) {
+  const { folded: defaultFolded = [], hidden: defaultHidden = [] } = defaults;
   const [folded, setFolded] = useStoredList(`workspace.table.${name}.folded`, defaultFolded);
-  // Every row, nested ones too: a column is empty only when no row at any depth fills it.
-  const flat = subRows === undefined ? rows : flattenRows(rows, subRows);
   const {
     aside,
     empty: blankColumns,
@@ -182,7 +301,7 @@ export function useDataTable<T extends RowData>({
     onVisibilityChange,
     phone,
     visibility,
-  } = useColumnVisibility(`workspace.table.${name}.hidden`, columns, flat, defaultHidden);
+  } = useColumnVisibility(`workspace.table.${name}.hidden`, columns, rows, defaultHidden);
   const stored = useStoredWidths(name);
   const { sizes, setSizes, dragging } = stored;
   const viewed = viewTableOptions(view, onView);
@@ -195,9 +314,6 @@ export function useDataTable<T extends RowData>({
     getColumnCanGlobalFilter: (column) =>
       columns.some((c) => c.id === column.id && c.meta.search === true),
     getRowId: (row) => rowId(row),
-    ...(subRows === undefined
-      ? {}
-      : { filterFromLeafRows: true, getSubRows: (row: T) => [...subRows(row)] }),
     globalFilterFn: "includesString",
     groupedColumnMode: false,
     enableColumnResizing: !phone,
@@ -258,11 +374,41 @@ export function useDataTable<T extends RowData>({
     .getRowModel()
     .rows.filter((row) => !row.getParentRows().some((parent) => folded.includes(parent.id)));
   const onScreen = drawn.filter((row) => !row.getIsGrouped());
+  return {
+    aside,
+    all,
+    blankColumns,
+    drawn,
+    filtered,
+    fold,
+    folded,
+    headless,
+    hideable,
+    leaves,
+    onScreen,
+    phone,
+    primary,
+    resizeOf,
+    reset,
+    sortable,
+    span,
+    stored,
+    table,
+    widths,
+  };
+}
+
+type TableModel<T extends RowData> = ReturnType<typeof useTableModel<T>>;
+
+/** The ticks on the rows on screen, Escape clearing them, and the floating selection bar's measured height. */
+function useTableSelection<T extends RowData>(
+  onScreen: TableModel<T>["onScreen"],
+  total: number | undefined,
+) {
   const selection = useRowSelection(
     onScreen.map((r) => r.id),
-    remote?.total,
+    total,
   );
-  const { allOn, clear, everything, more, picked, select } = selection;
   // Escape clears the ticks, from a field too, unless something there or a dialog or menu over the page takes the key.
   useHotkeys("escape", () => selection.setPicked([]), {
     enableOnContentEditable: true,
@@ -273,173 +419,135 @@ export function useDataTable<T extends RowData>({
   const [selectionHeight, setSelectionHeight] = useState(0);
   const [measureSelection] = useState(() => heightRef(setSelectionHeight));
   const chosen = onScreen.filter((row) => selection.chosen.includes(row.id));
-  const filterable = columns.filter((c) => c.meta?.filter === true).map((c) => c.id);
-  // A phone's Filter steps into View (`filterInView`), and the chips with it: a line over the rows says what holds.
-  const mobile = useIsMobile();
-  const held = filterInView && mobile && drawn.length > 0 ? heldFilters(table, view) : [];
-  const toolbar = (
-    <Toolbar
-      columns={{ empty: blankColumns.map((c) => c.id), hideable, primary, widths: reset }}
-      count={{ noun, shown: filtered, text: remote?.count, total: all }}
-      filterInView={filterInView}
-      groups={groups}
-      onView={onView}
-      search={{ label: searchLabel, settle: remote !== undefined }}
-      served={remote?.facets}
-      sort={{ columns: sortable, defaults: defaultSort }}
-      table={table}
-      tools={{
-        phoneTool,
-        secondary: secondaryTools?.(onScreen.map((r) => r.original)) ?? [],
-        selectAll:
-          selectable && phone && bulk !== undefined && !allOn && onScreen.length > 0
-            ? { count: onScreen.length, run: () => selection.pickAll(true) }
-            : undefined,
-      }}
-      view={view}
+  return { chosen, measureSelection, selection, selectionHeight };
+}
+
+/** The table drawn from its model: its columns, the header row with Select all, and the group and data rows. */
+function TableGrid<T extends RowData>({
+  chosen,
+  label,
+  model,
+  motion,
+  onView,
+  rowOptions,
+  selectable,
+  selection,
+  served,
+  view,
+}: {
+  /** How many of the rows on screen are ticked. */
+  readonly chosen: number;
+  readonly label: string;
+  readonly model: TableModel<T>;
+  readonly motion: ListMotion | undefined;
+  readonly onView: (view: View) => void;
+  readonly rowOptions: RowOptions<T>;
+  readonly selectable: boolean;
+  readonly selection: ReturnType<typeof useTableSelection<T>>["selection"];
+  readonly served: Facets | undefined;
+  readonly view: View;
+}) {
+  const {
+    aside,
+    drawn,
+    fold,
+    folded,
+    headless,
+    leaves,
+    phone,
+    primary,
+    resizeOf,
+    span,
+    stored,
+    table,
+    widths,
+  } = model;
+  const { allOn, picked, select } = selection;
+  return (
+    // `clip` on both axes, not `auto`: a scroller would hold the sticky column header and group rows to itself, and
+    // they would scroll away with the page; clipping only one axis leaves the header's and the last row's square
+    // backgrounds over the rounded corners.
+    <div
+      className="relative shrink-0 overflow-clip rounded-md border bg-card"
+      ref={stored.measureRoom}
     >
-      {tools?.(onScreen.map((r) => r.original))}
-    </Toolbar>
-  );
-  const body = (
-    <>
-      {held.length === 0 ? null : (
-        <FilteredLine
-          count={filtered === all ? `${all} ${noun(all)}` : `${filtered} of ${all}`}
-          held={held}
-          onClear={() => onView({ ...view, filters: pageFilters(view, filterable) })}
-        />
-      )}
-      {drawn.length === 0 ? (
-        <NoRows
-          empty={empty}
-          filterable={filterable}
-          noun={noun}
-          onView={onView}
-          remote={remote}
-          total={all}
-          view={view}
-        />
-      ) : (
-        // `clip` on both axes, not `auto`: a scroller would hold the sticky column header and group rows to itself, and
-        // they would scroll away with the page; clipping only one axis leaves the header's and the last row's square
-        // backgrounds over the rounded corners.
-        <div
-          className="relative shrink-0 overflow-clip rounded-md border bg-card"
-          ref={stored.measureRoom}
-        >
-          <table aria-label={label} className="w-full table-fixed border-collapse text-sm">
-            <colgroup>
-              {selectable ? <col className={headless ? "w-9" : undefined} /> : null}
-              {leaves.map((c) => {
-                const width = widths?.[c.id];
-                return (
-                  <col
-                    // A phone's header row is out of the layout (`headless`) and its first row may be a group row
-                    // spanning the table: the fixed layout takes each column's own phone width from here.
-                    className={headless ? c.columnDef.meta?.className : undefined}
-                    data-column={c.id}
-                    key={c.id}
-                    style={width === undefined ? undefined : { width }}
+      <table aria-label={label} className="w-full table-fixed border-collapse text-sm">
+        <colgroup>
+          {selectable ? <col className={headless ? "w-9" : undefined} /> : null}
+          {leaves.map((c) => {
+            const width = widths?.[c.id];
+            return (
+              <col
+                // A phone's header row is out of the layout (`headless`) and its first row may be a group row
+                // spanning the table: the fixed layout takes each column's own phone width from here.
+                className={headless ? c.columnDef.meta?.className : undefined}
+                data-column={c.id}
+                key={c.id}
+                style={width === undefined ? undefined : { width }}
+              />
+            );
+          })}
+        </colgroup>
+        {/* On a phone the header row is said, not drawn: the cells fold into a list there, so it would only stick
+            a sort over the rows (View's Sort holds it, and View's Select all the checkbox it carried). */}
+        <thead className={headless ? "sr-only" : "bg-card"} ref={measureHead}>
+          {table.getHeaderGroups().map((group) => (
+            <tr className="group/head" key={group.id}>
+              {selectable ? (
+                <th
+                  className={cn("w-10 pl-4 max-sm:w-9 max-sm:pl-3", !headless && STUCK_HEAD)}
+                  scope="col"
+                >
+                  <Checkbox
+                    aria-label="Select all"
+                    checked={allOn}
+                    indeterminate={chosen > 0 && !allOn}
+                    onCheckedChange={selection.pickAll}
                   />
-                );
-              })}
-            </colgroup>
-            {/* On a phone the header row is said, not drawn: the cells fold into a list there, so it would only stick
-                a sort over the rows (View's Sort holds it, and View's Select all the checkbox it carried). */}
-            <thead className={headless ? "sr-only" : "bg-card"} ref={measureHead}>
-              {table.getHeaderGroups().map((group) => (
-                <tr className="group/head" key={group.id}>
-                  {selectable ? (
-                    <th
-                      className={cn("w-10 pl-4 max-sm:w-9 max-sm:pl-3", !headless && STUCK_HEAD)}
-                      scope="col"
-                    >
-                      <Checkbox
-                        aria-label="Select all"
-                        checked={allOn}
-                        indeterminate={chosen.length > 0 && !allOn}
-                        onCheckedChange={selection.pickAll}
-                      />
-                    </th>
-                  ) : null}
-                  {group.headers.map((header, i) => (
-                    <HeaderCell
-                      bare={headless}
-                      header={header}
-                      key={header.id}
-                      resize={resizeOf(header.column, i)}
-                      served={remote?.facets}
-                      setFilter={(id, values) => onView(setColumnFilter(view, id, values))}
-                      view={view}
-                    />
-                  ))}
-                </tr>
+                </th>
+              ) : null}
+              {group.headers.map((header, i) => (
+                <HeaderCell
+                  bare={headless}
+                  header={header}
+                  key={header.id}
+                  resize={resizeOf(header.column, i)}
+                  served={served}
+                  setFilter={(id, values) => onView(setColumnFilter(view, id, values))}
+                  view={view}
+                />
               ))}
-            </thead>
-            <AnimatedList as="tbody" motion={motion ?? NO_MOTION}>
-              {drawn.map((row) =>
-                row.getIsGrouped() ? (
-                  <GroupRow
-                    headless={headless}
-                    fold={fold}
-                    folded={folded.includes(row.id)}
-                    key={row.id}
-                    row={row}
-                    span={span}
-                    table={table}
-                  />
-                ) : (
-                  <BodyRow
-                    aside={aside}
-                    key={row.id}
-                    onSelect={select}
-                    options={rowOptions}
-                    primary={primary}
-                    row={row}
-                    selectable={selectable}
-                    tapToSelect={phone}
-                    selected={picked.includes(row.id)}
-                  />
-                ),
-              )}
-            </AnimatedList>
-          </table>
-        </div>
-      )}
-      <SelectionBar
-        actions={
-          chosen.length === 0 || bulk === undefined
-            ? null
-            : bulk(
-                chosen.map((r) => r.original),
-                clear,
-                everything,
-              )
-        }
-        measure={measureSelection}
-        state={
-          chosen.length === 0 || bulk === undefined
-            ? null
-            : {
-                all,
-                chosen: chosen.length,
-                clear,
-                everything,
-                more,
-                noun,
-                pickAll: () => selection.pickAll(true),
-                selectAll: phone && !allOn ? onScreen.length : null,
-                toggleEverything: selection.toggleEverything,
-              }
-        }
-      />
-    </>
+            </tr>
+          ))}
+        </thead>
+        <AnimatedList as="tbody" motion={motion ?? NO_MOTION}>
+          {drawn.map((row) =>
+            row.getIsGrouped() ? (
+              <GroupRow
+                headless={headless}
+                fold={fold}
+                folded={folded.includes(row.id)}
+                key={row.id}
+                row={row}
+                span={span}
+                table={table}
+              />
+            ) : (
+              <BodyRow
+                aside={aside}
+                key={row.id}
+                onSelect={select}
+                options={rowOptions}
+                primary={primary}
+                row={row}
+                selectable={selectable}
+                tapToSelect={phone}
+                selected={picked.includes(row.id)}
+              />
+            ),
+          )}
+        </AnimatedList>
+      </table>
+    </div>
   );
-  return {
-    body,
-    order: onScreen.map((r) => r.id),
-    selectionHeight: chosen.length > 0 && bulk !== undefined ? selectionHeight : 0,
-    toolbar,
-  };
 }

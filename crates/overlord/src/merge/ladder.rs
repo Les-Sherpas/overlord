@@ -78,12 +78,86 @@ pub fn yes_holds(given: &str, expires: Option<f64>, now: f64, current: &str) -> 
     expires.is_none_or(|expires| now < expires) && rank(current) >= rank(given)
 }
 
-/// Whether a yes given at `level` is spent by the act it lets through: only `ask-every-time`'s.
+/// Whether a yes given at `level` is spent by the act it lets through: only `ask-every-time`'s, which is also why such a
+/// yes names its one act and never a whole scope.
 pub fn spent_by_use(level: &str) -> bool {
     level == "ask-every-time"
 }
 
+/// A yes as its table stores it, whatever its scope: the level it was given at and when it lapses.
+pub trait Yes {
+    fn given_at(&self) -> &str;
+    fn expires_ts(&self) -> Option<f64>;
+}
+
+/// A repository spelled `owner/name`, as GitHub, every merge slot and the guard reading a GitHub remote spell it: a yes
+/// stored under any other spelling would never match an act.
+pub fn named_repo(repo: &str) -> Result<(), Error> {
+    let part = |p: &str| {
+        !p.is_empty()
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    };
+    let spelled = repo.split_once('/').is_some_and(|(owner, name)| {
+        part(owner) && part(name) && !name.to_ascii_lowercase().ends_with(".git")
+    });
+    if spelled {
+        Ok(())
+    } else {
+        Err(Error::refused(format!(
+            "`{repo}` is not a repository spelled owner/name (as `Les-Sherpas/overlord`)"
+        )))
+    }
+}
+
 impl Ladder {
+    /// Whether the guarded act may run when `session` runs it: `off` lets any caller through; the asking levels need
+    /// `live_yes(session)`, whether a live yes covers that session's act; `on` and a caller no session proves never
+    /// pass.
+    pub fn allowed(
+        &self,
+        db: &Db,
+        key: &str,
+        session: Option<&str>,
+        live_yes: impl FnOnce(&str) -> Result<bool, Error>,
+    ) -> Result<bool, Error> {
+        Ok(match stance(self.level(db, key)?) {
+            Stance::Allow => true,
+            Stance::Ask => match session {
+                Some(session) => live_yes(session)?,
+                None => false,
+            },
+            Stance::Refuse => false,
+        })
+    }
+
+    /// The first yes of `stored` that `covers` accepts, given the level stored now: the yes that lets an act through.
+    pub fn covering<Y>(
+        &self,
+        db: &Db,
+        key: &str,
+        stored: Vec<Y>,
+        covers: impl Fn(&Y, &str) -> bool,
+    ) -> Result<Option<Y>, Error> {
+        let current = self.level(db, key)?;
+        Ok(stored.into_iter().find(|y| covers(y, current)))
+    }
+
+    /// The yeses of `stored` that hold at `now` under the level stored now ([`yes_holds`]), in their order.
+    pub fn holding<Y: Yes>(
+        &self,
+        db: &Db,
+        key: &str,
+        stored: Vec<Y>,
+        now: f64,
+    ) -> Result<Vec<Y>, Error> {
+        let current = self.level(db, key)?;
+        Ok(stored
+            .into_iter()
+            .filter(|y| yes_holds(y.given_at(), y.expires_ts(), now, current))
+            .collect())
+    }
+
     /// The level stored for `key`, the default (`on`) when none or an unknown one is.
     pub fn level(&self, db: &Db, key: &str) -> Result<&'static str, Error> {
         stored_choice(db, key, self.setting, &LADDER_LEVELS, LADDER_LEVEL_DEFAULT)
@@ -105,6 +179,9 @@ impl Ladder {
     }
 }
 
+/// A window of minutes in seconds, exactly: the window is a stored setting of at least one minute, so every value is
+/// one to honour, never refused. A call's TTL refuses one past `i32` instead (`slots::minutes_to_seconds`): there the
+/// orchestrator named it and is told.
 fn minutes_as_seconds(minutes: i64) -> f64 {
     #[expect(
         clippy::as_conversions,

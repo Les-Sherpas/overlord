@@ -5,7 +5,7 @@ import { STORY_PROJECT } from "../../../.storybook/dock";
 import { RoleFinalPrompt } from "./RoleFinalPrompt";
 
 const meta = {
-  args: { profile: "worker", project: STORY_PROJECT },
+  args: { project: STORY_PROJECT, roleId: "worker" },
   component: RoleFinalPrompt,
   decorators: [
     (Story) => (

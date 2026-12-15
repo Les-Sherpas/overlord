@@ -28,6 +28,9 @@ use serde_json::{Map, Value, json};
 use super::actions::sorted_job_actions;
 use super::{JobDeps, JobPayload, JobTables};
 use crate::locks::lock;
+use crate::telemetry::attributes::{
+    JOB_DELIVERIES, JOB_ID, JOB_OUTCOME, JOB_TYPE, JOB_WAIT_S, WORKSPACE,
+};
 use crate::telemetry::otel::{
     AttrValue, Attrs, Span, SpanKind, fail_span, record_job_duration, set_attrs, with_span,
 };
@@ -144,35 +147,29 @@ fn workspace_of(payload: &str) -> Option<String> {
 /// One job run in its span (named after its type), timed into `overlord.job.duration` by outcome.
 async fn run_job(deps: &JobDeps, tables: &JobTables, job: &JobRow) -> Result<Outcome, Error> {
     let mut attrs: Attrs = vec![
-        ("overlord.job.deliveries", AttrValue::Int(job.deliveries)),
-        ("overlord.job.id", AttrValue::Str(job.id.to_string())),
-        ("overlord.job.type", AttrValue::Str(job.kind.clone())),
+        (JOB_DELIVERIES, AttrValue::Int(job.deliveries)),
+        (JOB_ID, AttrValue::Str(job.id.to_string())),
+        (JOB_TYPE, AttrValue::Str(job.kind.clone())),
         (
-            "overlord.job.wait_s",
+            JOB_WAIT_S,
             AttrValue::Float((deps.clock.now() - job.enqueued).max(0.0)),
         ),
     ];
     if let Some(workspace) = workspace_of(&job.payload) {
-        attrs.push(("overlord.workspace", AttrValue::Str(workspace)));
+        attrs.push((WORKSPACE, AttrValue::Str(workspace)));
     }
     with_span(&job.kind, attrs, SpanKind::Internal, |span| async move {
         let start = deps.clock.monotonic();
         let outcome = run_handler(deps, tables, job, &span).await?;
         set_attrs(
             &span,
-            vec![(
-                "overlord.job.outcome",
-                AttrValue::Str(outcome.name().to_owned()),
-            )],
+            vec![(JOB_OUTCOME, AttrValue::Str(outcome.name().to_owned()))],
         );
         record_job_duration(
             deps.clock.monotonic().saturating_sub(start).as_secs_f64(),
             vec![
-                (
-                    "overlord.job.outcome",
-                    AttrValue::Str(outcome.name().to_owned()),
-                ),
-                ("overlord.job.type", AttrValue::Str(job.kind.clone())),
+                (JOB_OUTCOME, AttrValue::Str(outcome.name().to_owned())),
+                (JOB_TYPE, AttrValue::Str(job.kind.clone())),
             ],
         );
         Ok(outcome)

@@ -5,10 +5,10 @@ import {
   isTerminalTab,
   itemOf,
   promptSessionOf,
+  type ScreenBadge,
   type Tab,
   terminalOf,
 } from "@overlord/core/dock/state";
-import { reasonParts } from "@overlord/core/notify/words";
 import { cn } from "cn";
 import {
   ListTodoIcon,
@@ -18,7 +18,7 @@ import {
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react";
-import { type KeyboardEvent, type RefObject, useEffect, useRef } from "react";
+import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { HEADER_BAR, HEADER_INSET } from "@/components/page/PageHeader";
 import { SourceMark } from "@/components/SourceMark";
 import { Button } from "@/components/ui/button";
@@ -31,10 +31,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SheetClose } from "@/components/ui/sheet";
 import { SCREEN_ICONS } from "@/features/plugins/screenIcons";
-import { postNotice } from "@/lib/notify";
-import { useDock, useFocusRequest } from "./DockProvider";
+import { postFailure } from "@/lib/notify";
+import { type DockApi, useDock, useFocusRequest } from "./DockProvider";
 import { DOCK_SHORTCUT } from "./shortcut";
-import { BUILTIN_TABS, isBuiltinTab } from "./tabs/builtin";
+import { BUILTIN_TABS, type BuiltinTabStrip, isBuiltinTab } from "./tabs/builtin";
 
 /**
  * A strip too narrow for its tabs scrolls: a tab that becomes the shown one (opened, picked, a row's link) comes into
@@ -65,6 +65,108 @@ function useRevealActiveTab(
 export const tabId = (tab: Tab) => `dock-tab-${tab}`;
 export const panelId = (tab: Tab) => `dock-panel-${tab}`;
 
+const ICON = "size-4 shrink-0";
+
+/** What the strip draws and does for one tab, decided once by its kind. */
+type TabView = {
+  readonly label: string | undefined;
+  readonly icon: ReactNode;
+  /** A title the user or a page chose (an item, a terminal, a prompt) is cut to the tab's width. */
+  readonly truncate: boolean;
+  /** The tab is an item's: its × drops on a phone. */
+  readonly item: boolean;
+  /** Brief and the resident plugin screens stay; every other tab closes from the strip. */
+  readonly closable: boolean;
+  readonly close: () => void;
+  readonly subtitle: string | null | undefined;
+  readonly badge: ScreenBadge | null | undefined;
+  readonly Badge: BuiltinTabStrip["Badge"];
+};
+
+function tabView(dock: DockApi, tab: Tab): TabView {
+  const plain = {
+    badge: undefined,
+    Badge: null,
+    item: false,
+    subtitle: undefined,
+    truncate: false,
+  };
+  if (isBuiltinTab(tab)) {
+    const builtin = BUILTIN_TABS[tab];
+    return {
+      ...plain,
+      Badge: builtin.Badge,
+      close: () => builtin.close?.(dock),
+      closable: builtin.close !== null,
+      icon: builtin.Icon == null ? null : <builtin.Icon aria-hidden="true" className={ICON} />,
+      label: builtin.label,
+    };
+  }
+  if (isTerminalTab(tab)) {
+    const terminal = terminalOf(dock.state, tab);
+    return {
+      ...plain,
+      close: () =>
+        void dock.terminals
+          .close(tab)
+          .catch((error: unknown) =>
+            postFailure("Couldn't end the terminal's shell", messageOf(error), { area: "Actions" }),
+          ),
+      closable: true,
+      icon: terminal === null ? null : <SquareTerminalIcon aria-hidden="true" className={ICON} />,
+      label: terminal?.title,
+      truncate: terminal !== null,
+    };
+  }
+  if (isPromptTab(tab)) {
+    return {
+      ...plain,
+      close: () => dock.prompts.close(tab),
+      closable: true,
+      icon: <ScrollTextIcon aria-hidden="true" className={ICON} />,
+      label: `Prompt · ${promptSessionOf(tab)}`,
+      truncate: true,
+    };
+  }
+  if (isScreenTab(tab)) {
+    const screen = dock.registry.byKey.get(tab);
+    const status = dock.state.screenStatus[tab];
+    const ScreenIcon = screen === undefined ? null : SCREEN_ICONS[screen.icon];
+    return {
+      ...plain,
+      badge: status?.badge,
+      close: () => dock.screens.close(tab),
+      closable: screen?.placement !== "resident",
+      icon: ScreenIcon === null ? null : <ScreenIcon aria-hidden="true" className={ICON} />,
+      label: screen?.title,
+      subtitle: status?.subtitle,
+    };
+  }
+  const item = itemOf(dock.state, tab);
+  return {
+    ...plain,
+    close: () => dock.items.close(tab),
+    closable: true,
+    icon:
+      item === null ? null : item.channels[0] === undefined ? (
+        <ListTodoIcon aria-hidden="true" className={ICON} />
+      ) : (
+        <SourceMark channel={item.channels[0]} decorative={true} />
+      ),
+    item: item !== null,
+    label: item?.title,
+    truncate: item !== null,
+  };
+}
+
+/** Where each arrow, Home and End move the shown tab, from the index `at` of the one shown now. */
+const STEPS: Readonly<Record<string, (tabs: readonly Tab[], at: number) => Tab | undefined>> = {
+  ArrowLeft: (tabs, at) => tabs[(at - 1 + tabs.length) % tabs.length],
+  ArrowRight: (tabs, at) => tabs[(at + 1) % tabs.length],
+  End: (tabs) => tabs.at(-1),
+  Home: (tabs) => tabs[0],
+};
+
 /**
  * The dock's head: the tab strip on the header line, and at the outer edge Fold (the column) or Close (the sheet).
  * One tab stop for the strip: arrow keys move between tabs and show the one they land on, Home and End jump to the
@@ -73,35 +175,14 @@ export const panelId = (tab: Tab) => `dock-panel-${tab}`;
 export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
   const dock = useDock();
   const buttons = useRef(new Map<Tab, HTMLButtonElement>());
-  // Brief and the resident plugin screens stay; every other tab closes from the strip.
-  const isClosable = (tab: Tab) =>
-    !(isBuiltinTab(tab) && BUILTIN_TABS[tab].close === null) &&
-    !(isScreenTab(tab) && dock.registry.byKey.get(tab)?.placement === "resident");
   const launchable = dock.registry.launcher.filter(
     (entry) => !dock.state.screens.open.includes(entry.key),
   );
   useRevealActiveTab(buttons, dock.active, dock.tabs.length);
   useFocusRequest("tab", () => buttons.current.get(dock.active)?.focus());
   // Closing the shown tab shows the Brief, and the focus follows it there; closing another leaves both where they are.
-  const closeTab = (tab: Tab) => {
-    if (isBuiltinTab(tab)) {
-      BUILTIN_TABS[tab].close?.(dock);
-    } else if (isTerminalTab(tab)) {
-      dock.terminals.close(tab).catch((error: unknown) =>
-        postNotice({
-          ...reasonParts(messageOf(error)),
-          area: "Actions",
-          kind: "error",
-          title: "Couldn't end the terminal's shell",
-        }),
-      );
-    } else if (isPromptTab(tab)) {
-      dock.prompts.close(tab);
-    } else if (isScreenTab(tab)) {
-      dock.screens.close(tab);
-    } else {
-      dock.items.close(tab);
-    }
+  const closeTab = (tab: Tab, view: TabView) => {
+    view.close();
     if (tab === dock.active) {
       buttons.current.get("brief")?.focus();
     }
@@ -116,17 +197,12 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
     }
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const at = dock.tabs.indexOf(dock.active);
-    if (event.key === "ArrowRight") {
-      go(dock.tabs[(at + 1) % dock.tabs.length]);
-    } else if (event.key === "ArrowLeft") {
-      go(dock.tabs[(at - 1 + dock.tabs.length) % dock.tabs.length]);
-    } else if (event.key === "Home") {
-      go(dock.tabs[0]);
-    } else if (event.key === "End") {
-      go(dock.tabs.at(-1));
-    } else if ((event.key === "Delete" || event.key === "Backspace") && isClosable(dock.active)) {
-      closeTab(dock.active);
+    const step = Object.hasOwn(STEPS, event.key) ? STEPS[event.key] : undefined;
+    const shown = tabView(dock, dock.active);
+    if (step !== undefined) {
+      go(step(dock.tabs, dock.tabs.indexOf(dock.active)));
+    } else if ((event.key === "Delete" || event.key === "Backspace") && shown.closable) {
+      closeTab(dock.active, shown);
     } else {
       return;
     }
@@ -142,109 +218,17 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
         role="tablist"
       >
         {dock.tabs.map((tab) => {
-          const current = tab === dock.active;
-          const item = itemOf(dock.state, tab);
-          const terminal = terminalOf(dock.state, tab);
-          const prompt = isPromptTab(tab) ? promptSessionOf(tab) : null;
-          const screen = isScreenTab(tab) ? dock.registry.byKey.get(tab) : undefined;
-          const status = isScreenTab(tab) ? dock.state.screenStatus[tab] : undefined;
-          const ScreenIcon = screen === undefined ? null : SCREEN_ICONS[screen.icon];
-          const builtin = isBuiltinTab(tab) ? BUILTIN_TABS[tab] : null;
-          const label =
-            item?.title ??
-            terminal?.title ??
-            (prompt === null ? null : `Prompt · ${prompt}`) ??
-            screen?.title ??
-            builtin?.label;
+          const view = tabView(dock, tab);
           return (
-            <span
-              className="group/tab relative flex shrink-0 items-stretch text-muted-foreground"
+            <DockTab
+              buttons={buttons}
+              current={tab === dock.active}
               key={tab}
-              role="presentation"
-            >
-              <button
-                aria-controls={panelId(tab)}
-                aria-keyshortcuts={isClosable(tab) ? "Delete Backspace" : undefined}
-                aria-selected={current}
-                className={cn(
-                  "relative flex items-center gap-1.5 rounded-md px-2.5 text-sm font-medium outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
-                  // An item's tab drops its × on a phone: the sheet's Close is its one ×, and the item's panel closes
-                  // its row from inside (Escape), the focused tab from the keyboard (Delete).
-                  isClosable(tab) && (item === null ? "pr-1" : "pr-1 max-md:pr-2.5"),
-                  current &&
-                    "font-semibold text-foreground after:absolute after:inset-x-2.5 after:-bottom-px after:h-0.5 after:rounded-t-full after:bg-primary",
-                )}
-                id={tabId(tab)}
-                onClick={() => dock.activate(tab)}
-                ref={(el) => {
-                  if (el === null) {
-                    buttons.current.delete(tab);
-                  } else {
-                    buttons.current.set(tab, el);
-                  }
-                }}
-                role="tab"
-                tabIndex={current ? 0 : -1}
-                title={status?.subtitle == null ? undefined : `${label} · ${status.subtitle}`}
-                type="button"
-              >
-                {ScreenIcon === null ? null : (
-                  <ScreenIcon aria-hidden="true" className="size-4 shrink-0" />
-                )}
-                {builtin?.Icon == null ? null : (
-                  <builtin.Icon aria-hidden="true" className="size-4 shrink-0" />
-                )}
-                {terminal === null ? null : (
-                  <SquareTerminalIcon aria-hidden="true" className="size-4 shrink-0" />
-                )}
-                {prompt === null ? null : (
-                  <ScrollTextIcon aria-hidden="true" className="size-4 shrink-0" />
-                )}
-                {item === null ? null : item.channels[0] === undefined ? (
-                  <ListTodoIcon aria-hidden="true" className="size-4 shrink-0" />
-                ) : (
-                  <SourceMark channel={item.channels[0]} decorative={true} />
-                )}
-                <span
-                  className={cn(
-                    (item !== null || terminal !== null || prompt !== null) && "max-w-40 truncate",
-                  )}
-                >
-                  {label}
-                </span>
-                {status?.badge == null ? null : (
-                  <span className="rounded-sm bg-muted px-1.5 text-2xs font-semibold text-muted-foreground tabular-nums">
-                    <span aria-hidden="true">
-                      {status.badge.count === null ? null : <Count value={status.badge.count} />}
-                    </span>
-                    <span className="sr-only">
-                      {" "}
-                      {status.badge.count} {status.badge.label}
-                    </span>
-                  </span>
-                )}
-                {builtin?.Badge == null ? null : <builtin.Badge />}
-              </button>
-              {isClosable(tab) ? (
-                <button
-                  aria-hidden="true"
-                  // Hidden from assistive tech: a tablist holds tabs only; the focused tab's Delete closes it.
-                  className={cn(
-                    "my-auto grid size-6 place-items-center rounded-sm text-subtle-foreground hover:bg-muted hover:text-foreground pointer-coarse:size-11",
-                    // Only the shown tab, or the one under the pointer, shows its ×; a touch screen always does.
-                    !current &&
-                      "opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
-                    item !== null && "max-md:hidden",
-                  )}
-                  onClick={() => closeTab(tab)}
-                  tabIndex={-1}
-                  title={`Close ${label} (Delete)`}
-                  type="button"
-                >
-                  <XIcon className="size-3" />
-                </button>
-              ) : null}
-            </span>
+              onActivate={() => dock.activate(tab)}
+              onClose={() => closeTab(tab, view)}
+              tab={tab}
+              view={view}
+            />
           );
         })}
       </div>
@@ -304,5 +288,90 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
         )}
       </div>
     </div>
+  );
+}
+
+/** One tab of the strip, and its × when it closes. */
+function DockTab({
+  buttons,
+  current,
+  onActivate,
+  onClose,
+  tab,
+  view,
+}: {
+  readonly buttons: RefObject<Map<Tab, HTMLButtonElement>>;
+  readonly current: boolean;
+  readonly onActivate: () => void;
+  readonly onClose: () => void;
+  readonly tab: Tab;
+  readonly view: TabView;
+}) {
+  return (
+    <span
+      className="group/tab relative flex shrink-0 items-stretch text-muted-foreground"
+      role="presentation"
+    >
+      <button
+        aria-controls={panelId(tab)}
+        aria-keyshortcuts={view.closable ? "Delete Backspace" : undefined}
+        aria-selected={current}
+        className={cn(
+          "relative flex items-center gap-1.5 rounded-md px-2.5 text-sm font-medium outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
+          // An item's tab drops its × on a phone: the sheet's Close is its one ×, and the item's panel closes
+          // its row from inside (Escape), the focused tab from the keyboard (Delete).
+          view.closable && (view.item ? "pr-1 max-md:pr-2.5" : "pr-1"),
+          current &&
+            "font-semibold text-foreground after:absolute after:inset-x-2.5 after:-bottom-px after:h-0.5 after:rounded-t-full after:bg-primary",
+        )}
+        id={tabId(tab)}
+        onClick={onActivate}
+        ref={(el) => {
+          if (el === null) {
+            buttons.current.delete(tab);
+          } else {
+            buttons.current.set(tab, el);
+          }
+        }}
+        role="tab"
+        tabIndex={current ? 0 : -1}
+        title={view.subtitle == null ? undefined : `${view.label} · ${view.subtitle}`}
+        type="button"
+      >
+        {view.icon}
+        <span className={cn(view.truncate && "max-w-40 truncate")}>{view.label}</span>
+        {view.badge == null ? null : (
+          <span className="rounded-sm bg-muted px-1.5 text-2xs font-semibold text-muted-foreground tabular-nums">
+            <span aria-hidden="true">
+              {view.badge.count === null ? null : <Count value={view.badge.count} />}
+            </span>
+            <span className="sr-only">
+              {" "}
+              {view.badge.count} {view.badge.label}
+            </span>
+          </span>
+        )}
+        {view.Badge == null ? null : <view.Badge />}
+      </button>
+      {view.closable ? (
+        <button
+          aria-hidden="true"
+          // Hidden from assistive tech: a tablist holds tabs only; the focused tab's Delete closes it.
+          className={cn(
+            "my-auto grid size-6 place-items-center rounded-sm text-subtle-foreground hover:bg-muted hover:text-foreground pointer-coarse:size-11",
+            // Only the shown tab, or the one under the pointer, shows its ×; a touch screen always does.
+            !current &&
+              "opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
+            view.item && "max-md:hidden",
+          )}
+          onClick={onClose}
+          tabIndex={-1}
+          title={`Close ${view.label} (Delete)`}
+          type="button"
+        >
+          <XIcon className="size-3" />
+        </button>
+      ) : null}
+    </span>
   );
 }

@@ -1,4 +1,4 @@
-import { KIND_LABELS, type NavLine } from "@overlord/core/chat/navigator/entries";
+import { KIND_LABELS, type NavKind, type NavLine } from "@overlord/core/chat/navigator/entries";
 import { titleId } from "@overlord/core/chat/navigator/useTitles";
 import { cn } from "cn";
 import {
@@ -41,9 +41,12 @@ function scrollToLine(list: HTMLElement, at: number): void {
   }
 }
 
+/** A section's lines, its first and last, by index in the list. */
+type SectionSpan = { first: number; last: number };
+
 /** Each section's lines, first and last, by section index. */
-function spansOf(lines: readonly NavLine[]): { first: number; last: number }[] {
-  const spans: { first: number; last: number }[] = [];
+function spansOf(lines: readonly NavLine[]): SectionSpan[] {
+  const spans: SectionSpan[] = [];
   lines.forEach((line, at) => {
     if (line.level === 0) {
       spans[line.section] = { first: at, last: at };
@@ -64,6 +67,87 @@ const MOMENT_NODE = 20;
 /** A line's title: the model's once kept, else the heuristic one. */
 export function lineTitle(line: NavLine, titles: ReadonlyMap<string, string>): string {
   return (line.ref === null ? undefined : titles.get(titleId(line.ref))) ?? line.title;
+}
+
+/** A section's line in its kind's icon and colour: a filled node, a moment's a ring hung from it. */
+function LineNode({ kind, section }: { readonly kind: NavKind; readonly section: boolean }) {
+  return section ? (
+    <span
+      className={cn(
+        "flex size-6 shrink-0 items-center justify-center rounded-full bg-current/15",
+        KIND_STYLE[kind].text,
+      )}
+    >
+      <KindIcon kind={kind} />
+    </span>
+  ) : (
+    <span
+      className={cn(
+        "ml-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border border-current/45",
+        KIND_STYLE[kind].text,
+      )}
+    >
+      <KindIcon className="size-3" kind={kind} />
+    </span>
+  );
+}
+
+/**
+ * Under the lines, for the sections with a line drawn (`first` to `last`, exclusive): the reader's section tinted whole,
+ * and each section's spine from its node down through its moments'.
+ */
+function SectionSpans({
+  current,
+  first,
+  last,
+  lines,
+  spans,
+}: {
+  readonly current: number;
+  readonly first: number;
+  readonly last: number;
+  readonly lines: readonly NavLine[];
+  readonly spans: readonly SectionSpan[];
+}) {
+  return (
+    <div aria-hidden="true" className="relative" style={{ height: 0 }}>
+      {spans.map((span, section) => {
+        if (span.last < first || span.first >= last) {
+          return null;
+        }
+        const here = section === current;
+        const moments = span.last > span.first;
+        return here || moments ? (
+          <div key={`span:${lines[span.first]?.key}`}>
+            {here ? (
+              <span
+                className="absolute inset-x-0 rounded-lg bg-accent"
+                data-span="current"
+                style={{ height: (span.last - span.first + 1) * LINE, top: span.first * LINE }}
+              />
+            ) : null}
+            {moments ? (
+              <span data-span="spine">
+                {Array.from({ length: span.last - span.first }, (_, i) => {
+                  // From under one node to the top of the next, so the spine never shows through a ring.
+                  const from =
+                    (span.first + i) * LINE + (LINE + (i === 0 ? SECTION_NODE : MOMENT_NODE)) / 2;
+                  const to = (span.first + i + 1) * LINE + (LINE - MOMENT_NODE) / 2;
+                  return (
+                    <span
+                      className="absolute left-6 w-px -translate-x-1/2 bg-border-strong"
+                      key={lines[span.first + i + 1]?.key}
+                      style={{ height: to - from, top: from }}
+                    />
+                  );
+                })}
+              </span>
+            ) : null}
+          </div>
+        ) : null;
+      })}
+    </div>
+  );
 }
 
 /**
@@ -170,43 +254,7 @@ export function Contents({
       ref={list}
     >
       {/* The reader's section and each section's spine, drawn under its lines for the sections in the window. */}
-      <div aria-hidden="true" className="relative" style={{ height: 0 }}>
-        {spans.map((span, section) => {
-          if (span.last < first || span.first >= last) {
-            return null;
-          }
-          const here = section === current;
-          const moments = span.last > span.first;
-          return here || moments ? (
-            <div key={`span:${lines[span.first]?.key}`}>
-              {here ? (
-                <span
-                  className="absolute inset-x-0 rounded-lg bg-accent"
-                  data-span="current"
-                  style={{ height: (span.last - span.first + 1) * LINE, top: span.first * LINE }}
-                />
-              ) : null}
-              {moments ? (
-                <span data-span="spine">
-                  {Array.from({ length: span.last - span.first }, (_, i) => {
-                    // From under one node to the top of the next, so the spine never shows through a ring.
-                    const from =
-                      (span.first + i) * LINE + (LINE + (i === 0 ? SECTION_NODE : MOMENT_NODE)) / 2;
-                    const to = (span.first + i + 1) * LINE + (LINE - MOMENT_NODE) / 2;
-                    return (
-                      <span
-                        className="absolute left-6 w-px -translate-x-1/2 bg-border-strong"
-                        key={lines[span.first + i + 1]?.key}
-                        style={{ height: to - from, top: from }}
-                      />
-                    );
-                  })}
-                </span>
-              ) : null}
-            </div>
-          ) : null;
-        })}
-      </div>
+      <SectionSpans current={current} first={first} last={last} lines={lines} spans={spans} />
       <ul
         className="relative"
         onBlur={(event) => {
@@ -225,25 +273,7 @@ export function Contents({
           const section = line.level === 0;
           const here = section && line.section === current;
           const title = lineTitle(line, titles);
-          const node = section ? (
-            <span
-              className={cn(
-                "flex size-6 shrink-0 items-center justify-center rounded-full bg-current/15",
-                KIND_STYLE[line.kind].text,
-              )}
-            >
-              <KindIcon kind={line.kind} />
-            </span>
-          ) : (
-            <span
-              className={cn(
-                "ml-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border border-current/45",
-                KIND_STYLE[line.kind].text,
-              )}
-            >
-              <KindIcon className="size-3" kind={line.kind} />
-            </span>
-          );
+          const node = <LineNode kind={line.kind} section={section} />;
           const button = (
             <button
               aria-current={here ? "location" : undefined}

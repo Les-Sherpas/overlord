@@ -75,6 +75,61 @@ pub struct FrameDecoder {
     broken: bool,
 }
 
+impl ChunkFrame {
+    /// The chunk's metadata is within what omp's decoder accepts: an id, a count of at least two chunks, an index in
+    /// it, and a logical frame too long for one line but within [`REASSEMBLED_MAX`].
+    fn meta_ok(&self) -> bool {
+        !self.chunk_id.is_empty()
+            && self.chunk_id.len() <= CHUNK_ID_MAX
+            && (2..=CHUNK_COUNT_MAX).contains(&self.count)
+            && self.index < self.count
+            && (FRAME_MAX..=REASSEMBLED_MAX).contains(&self.byte_length)
+    }
+}
+
+impl Pending {
+    /// The sequence `chunk` opens: it must be its first.
+    fn open(chunk: ChunkFrame) -> Result<Self, &'static str> {
+        if chunk.index != 0 {
+            return Err("rpc chunk sequence must start at index 0");
+        }
+        Ok(Self {
+            chunk_id: chunk.chunk_id,
+            count: chunk.count,
+            byte_length: chunk.byte_length,
+            next_index: 0,
+            bytes: Vec::new(),
+        })
+    }
+
+    /// This sequence, which `chunk` must continue: the same id, count and length, at the next index.
+    fn continued_by(self, chunk: &ChunkFrame) -> Result<Self, &'static str> {
+        if self.chunk_id != chunk.chunk_id
+            || self.count != chunk.count
+            || self.byte_length != chunk.byte_length
+            || self.next_index != chunk.index
+        {
+            return Err("rpc chunk sequence mismatch");
+        }
+        Ok(self)
+    }
+
+    /// The logical frame a complete sequence carries: exactly its declared length, of UTF-8 JSON, an object.
+    fn finish(&self) -> Result<Map<String, Value>, &'static str> {
+        if self.bytes.len() != self.byte_length {
+            return Err("rpc chunk sequence length mismatch");
+        }
+        let Ok(text) = std::str::from_utf8(&self.bytes) else {
+            return Err("rpc frame reassembled from its chunks is not UTF-8");
+        };
+        match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(frame)) => Ok(frame),
+            Ok(_) => Err("rpc frame must be an object"),
+            Err(_) => Err("rpc frame reassembled from its chunks is not JSON"),
+        }
+    }
+}
+
 impl FrameDecoder {
     /// One line of a child's stdout: the frame it carries, `None` while a chunk sequence is still open (or when the
     /// line is no frame at all, which v1 ignores), or the error that ends the stream.
@@ -89,96 +144,62 @@ impl FrameDecoder {
         if self.broken {
             return Ok(None);
         }
+        match self.read(line, protocol) {
+            Ok(frame) => Ok(frame),
+            Err(why) => {
+                self.pending = None;
+                self.broken = true;
+                Err(Error::refused(why))
+            }
+        }
+    }
+
+    /// [`push`](Self::push) on a stream not yet ended: the violation, by name, that ends it.
+    fn read(
+        &mut self,
+        line: &str,
+        protocol: Protocol,
+    ) -> Result<Option<Map<String, Value>>, &'static str> {
         // A line that is not a JSON object is not a frame: stderr leaked into stdout, a half-written line. v1 ignores
         // those, and so does this, unless a chunk sequence was open (then that sequence is over).
-        let Ok(Value::Object(frame)) = serde_json::from_str::<Value>(line) else {
-            return self.not_a_frame();
+        let frame = match serde_json::from_str::<Value>(line) {
+            Ok(Value::Object(frame)) => Some(frame),
+            _ => None,
         };
-        if frame.get("type").and_then(Value::as_str) != Some("rpc_chunk") {
+        let is_chunk = frame
+            .as_ref()
+            .is_some_and(|f| f.get("type").and_then(Value::as_str) == Some("rpc_chunk"));
+        if !is_chunk {
             if self.pending.is_some() {
-                return self.fail("rpc chunk sequence interrupted");
+                return Err("rpc chunk sequence interrupted");
             }
-            return Ok(Some(frame));
+            return Ok(frame);
         }
         if protocol != Protocol::V2 {
-            return self.fail("rpc chunk received before protocol negotiation");
+            return Err("rpc chunk received before protocol negotiation");
         }
-        let chunk: ChunkFrame = match serde_json::from_value(Value::Object(frame)) {
-            Ok(chunk) => chunk,
-            Err(_) => return self.fail("invalid rpc chunk metadata"),
-        };
-        if chunk.chunk_id.is_empty()
-            || chunk.chunk_id.len() > CHUNK_ID_MAX
-            || chunk.count < 2
-            || chunk.count > CHUNK_COUNT_MAX
-            || chunk.index >= chunk.count
-            || chunk.byte_length < FRAME_MAX
-            || chunk.byte_length > REASSEMBLED_MAX
-        {
-            return self.fail("invalid rpc chunk metadata");
-        }
-        let Some(bytes) = decode_base64(&chunk.data) else {
-            return self.fail("invalid rpc chunk data");
-        };
+        let chunk: ChunkFrame = frame
+            .and_then(|f| serde_json::from_value(Value::Object(f)).ok())
+            .filter(ChunkFrame::meta_ok)
+            .ok_or("invalid rpc chunk metadata")?;
+        let bytes = decode_base64(&chunk.data).ok_or("invalid rpc chunk data")?;
         if bytes.len() > CHUNK_PAYLOAD_MAX {
-            return self.fail("rpc chunk payload exceeds the transport limit");
+            return Err("rpc chunk payload exceeds the transport limit");
         }
-        let mut pending = if let Some(pending) = self.pending.take() {
-            if pending.chunk_id != chunk.chunk_id
-                || pending.count != chunk.count
-                || pending.byte_length != chunk.byte_length
-                || pending.next_index != chunk.index
-            {
-                return self.fail("rpc chunk sequence mismatch");
-            }
-            pending
-        } else {
-            if chunk.index != 0 {
-                return self.fail("rpc chunk sequence must start at index 0");
-            }
-            Pending {
-                chunk_id: chunk.chunk_id,
-                count: chunk.count,
-                byte_length: chunk.byte_length,
-                next_index: 0,
-                bytes: Vec::new(),
-            }
+        let mut pending = match self.pending.take() {
+            Some(pending) => pending.continued_by(&chunk)?,
+            None => Pending::open(chunk)?,
         };
         pending.bytes.extend_from_slice(&bytes);
         pending.next_index += 1;
         if pending.bytes.len() > pending.byte_length {
-            return self.fail("rpc chunk sequence exceeds declared length");
+            return Err("rpc chunk sequence exceeds declared length");
         }
         if pending.next_index < pending.count {
             self.pending = Some(pending);
             return Ok(None);
         }
-        if pending.bytes.len() != pending.byte_length {
-            return self.fail("rpc chunk sequence length mismatch");
-        }
-        let Ok(text) = std::str::from_utf8(&pending.bytes) else {
-            return self.fail("rpc frame reassembled from its chunks is not UTF-8");
-        };
-        match serde_json::from_str::<Value>(text) {
-            Ok(Value::Object(frame)) => Ok(Some(frame)),
-            Ok(_) => self.fail("rpc frame must be an object"),
-            Err(_) => self.fail("rpc frame reassembled from its chunks is not JSON"),
-        }
-    }
-
-    /// A line that is not a frame: nothing when no sequence was open, else that sequence is interrupted.
-    fn not_a_frame(&mut self) -> Result<Option<Map<String, Value>>, Error> {
-        if self.pending.is_some() {
-            return self.fail("rpc chunk sequence interrupted");
-        }
-        Ok(None)
-    }
-
-    /// End this stream on `why`.
-    fn fail(&mut self, why: &str) -> Result<Option<Map<String, Value>>, Error> {
-        self.pending = None;
-        self.broken = true;
-        Err(Error::refused(why))
+        pending.finish().map(Some)
     }
 }
 
