@@ -162,6 +162,35 @@ export function trustViolations(workflows: ReadonlyMap<string, unknown>): string
             }
           }
         }
+        for (const step of stepsOf(job)) {
+          const run = String(field(step, "run") ?? "");
+          const stepWhere = `${where}, step "${String(field(step, "name") ?? "")}"`;
+          if (NOTARY_SECRET_READ.test(run)) {
+            violations.push(
+              `${stepWhere} reads a MACOS_NOTARY_* variable in its script: only notarize.sh reads the notary key, and a script that tests it can ship an unnotarised app. Pass the secrets in the step's \`env\` and run notarize.sh unconditionally.`,
+            );
+          }
+          const gates = NOTARY_GATES.filter((gate) => run.includes(gate));
+          if (gates.length === 0) {
+            continue;
+          }
+          const continues = field(step, "continue-on-error");
+          if (field(step, "if") !== undefined || (continues !== undefined && continues !== false)) {
+            violations.push(
+              `${stepWhere} runs ${gates.join(", ")} under an \`if\` or \`continue-on-error\`: a release that skips or ignores it ships an unnotarised app. Drop the condition; a failed notarisation fails the release.`,
+            );
+          }
+          const swallowed = run
+            .split("\n")
+            .filter(
+              (line) => gates.some((gate) => line.includes(gate)) && SWALLOWED_FAILURE.test(line),
+            );
+          for (const line of swallowed) {
+            violations.push(
+              `${stepWhere} swallows the failure of \`${line.trim()}\`: a release that ignores it ships an unnotarised app. Drop the \`|| true\`.`,
+            );
+          }
+        }
         const attaches = runs.some((run) => RELEASE_ATTACH.test(run));
         const attests = stepsOf(job).some((step) =>
           ATTEST_USES.test(String(field(step, "uses") ?? "")),

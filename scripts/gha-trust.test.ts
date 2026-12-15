@@ -284,6 +284,63 @@ env -i bun gh-app-token.ts --repo o/r --out .ci-tokens/release-read`),
     ]);
   });
 
+  it("refuses any release fallback that ships Overlord.app unnotarised or unchecked", () => {
+    const build = { name: "build", run: "packaging/macos/build-app.sh dist/app" };
+    const sign = {
+      name: "sign",
+      run: "packaging/release/developer-id-sign.sh id dist/app/Overlord.app",
+    };
+    const notarize = { name: "notarise", run: 'packaging/release/notarize.sh "$app"' };
+    const checks = {
+      name: "check",
+      run: 'xcrun stapler validate "$app"\nspctl --assess --type execute "$app"',
+    };
+    const job = (...steps: unknown[]) => ({ steps: [build, sign, ...steps] });
+    expect(
+      check({
+        "release.yml": {
+          on: { push: { branches: ["main"] } },
+          jobs: {
+            mandatory: job(notarize, checks),
+            "skips-without-key": job(
+              {
+                name: "notarise",
+                run: 'if [ -n "$MACOS_NOTARY_KEY" ]; then\n  packaging/release/notarize.sh "$app"\nfi',
+              },
+              checks,
+            ),
+            "step-if": job({ ...notarize, if: "${{ env.HAS_KEY }}" }, checks),
+            continues: job({ ...notarize, "continue-on-error": true }, checks),
+            swallows: job(notarize, {
+              name: "check",
+              run: 'xcrun stapler validate "$app" || true\nspctl --assess --type execute "$app"',
+            }),
+            unchecked: job(notarize),
+          },
+        },
+      }),
+    ).toEqual([
+      expect.stringContaining(
+        'release.yml: job "skips-without-key", step "notarise" reads a MACOS_NOTARY_* variable',
+      ),
+      expect.stringContaining(
+        'release.yml: job "step-if", step "notarise" runs notarize.sh under an `if` or `continue-on-error`',
+      ),
+      expect.stringContaining(
+        'release.yml: job "continues", step "notarise" runs notarize.sh under an `if` or `continue-on-error`',
+      ),
+      expect.stringContaining(
+        'release.yml: job "swallows", step "check" swallows the failure of `xcrun stapler validate "$app" || true`',
+      ),
+      expect.stringContaining(
+        'release.yml: job "unchecked" builds Overlord.app but never runs `stapler validate`',
+      ),
+      expect.stringContaining(
+        'release.yml: job "unchecked" builds Overlord.app but never runs `spctl --assess`',
+      ),
+    ]);
+  });
+
   it("refuses a release job that attaches files without attesting their provenance", () => {
     const attest = {
       uses: `actions/attest-build-provenance@${SHA}`,
