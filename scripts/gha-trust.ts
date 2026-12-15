@@ -78,7 +78,7 @@ const APP_NOTARIZE = "notarize.sh";
 const APP_NOTARY_CHECKS = ["stapler validate", "spctl --assess"];
 const NOTARY_GATES = [APP_NOTARIZE, ...APP_NOTARY_CHECKS];
 const NOTARY_SECRET_READ = /\$\{?MACOS_NOTARY_/u;
-const SWALLOWED_FAILURE = /\|\|\s*(?:true|:)\s*(?:#.*)?$/u;
+const SWALLOWED_FAILURE = /\|\|\s*(?:true|:)(?:\s*#.*)?(?:\s*[;&].*)?\s*$/u;
 const RELEASE_ATTACH = /gh release upload|gh-release-asset\.ts/u;
 const ATTEST_USES = /^actions\/attest-build-provenance@/u;
 

@@ -315,6 +315,18 @@ env -i bun gh-app-token.ts --repo o/r --out .ci-tokens/release-read`),
               name: "check",
               run: 'xcrun stapler validate "$app" || true\nspctl --assess --type execute "$app"',
             }),
+            "swallows-then-runs": job(
+              { name: "notarise", run: 'packaging/release/notarize.sh "$app" || true; echo done' },
+              checks,
+            ),
+            "swallows-then-chains": job(
+              { name: "notarise", run: 'packaging/release/notarize.sh "$app" || true && echo ok' },
+              checks,
+            ),
+            "fails-loudly": job(
+              { name: "notarise", run: 'packaging/release/notarize.sh "$app" || exit 1' },
+              checks,
+            ),
             unchecked: job(notarize),
           },
         },
@@ -331,6 +343,12 @@ env -i bun gh-app-token.ts --repo o/r --out .ci-tokens/release-read`),
       ),
       expect.stringContaining(
         'release.yml: job "swallows", step "check" swallows the failure of `xcrun stapler validate "$app" || true`',
+      ),
+      expect.stringContaining(
+        'release.yml: job "swallows-then-runs", step "notarise" swallows the failure of `packaging/release/notarize.sh "$app" || true; echo done`',
+      ),
+      expect.stringContaining(
+        'release.yml: job "swallows-then-chains", step "notarise" swallows the failure of `packaging/release/notarize.sh "$app" || true && echo ok`',
       ),
       expect.stringContaining(
         'release.yml: job "unchecked" builds Overlord.app but never runs `stapler validate`',
