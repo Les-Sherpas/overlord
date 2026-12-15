@@ -216,7 +216,7 @@ const HISTORY_QUERY: &str = "query($owner: String!, $name: String!, $branch: Str
 repository(owner: $owner, name: $name) { ref(qualifiedName: $branch) { target { ... on Commit { \
 history(first: $count) { nodes { oid messageHeadline committedDate author { name } \
 statusCheckRollup { contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl } \
-... on StatusContext { context state targetUrl } } } } } } } } } }";
+... on StatusContext { context state targetUrl } } } } } } } } } } }";
 
 #[derive(Deserialize)]
 struct Reply {
@@ -435,7 +435,7 @@ pub async fn release_exists(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
 
     use super::*;
 
