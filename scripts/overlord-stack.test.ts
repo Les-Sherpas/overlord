@@ -1,0 +1,209 @@
+// `bun test scripts/overlord-stack.test.ts`: docker/server/overlord-stack's `mimic-login`, against a fake Mimic hub
+// (Bun.serve) that answers its network router as proxyd's does: `/control/oauth/start`, `/control/oauth/finish` and
+// `/v1/models` (503 "the hub has no account connected" until an account is added), each behind overlordd's instance key.
+// `id` is stubbed to say root; the stack's files live in a temporary directory.
+import { afterEach, beforeEach, expect, test as it } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const STACK = join(import.meta.dir, "../docker/server/overlord-stack");
+const KEY = "sk-hub-test-key";
+const AUTHORIZE = "https://claude.example/oauth/authorize?state=s1";
+
+interface Hub {
+  readonly url: string;
+  readonly calls: { method: string; path: string; auth: string | null; body: string }[];
+  accounts: number;
+  refuseCode: boolean;
+  stop: () => void;
+}
+
+let home = "";
+let hub: Hub;
+
+function startHub(): Hub {
+  const state: Omit<Hub, "url" | "stop"> = { accounts: 0, calls: [], refuseCode: false };
+  const json = (status: number, body: unknown) => Response.json(body, { status });
+  const server = Bun.serve({
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      const auth = request.headers.get("authorization");
+      const body = await request.text();
+      state.calls.push({ auth, body, method: request.method, path });
+      if (auth !== `Bearer ${KEY}`) {
+        return json(401, { error: "unknown instance key" });
+      }
+      if (request.method === "POST" && path === "/control/oauth/start") {
+        return json(200, { url: AUTHORIZE });
+      }
+      if (request.method === "POST" && path === "/control/oauth/finish") {
+        const parsed: unknown = JSON.parse(body);
+        const code =
+          typeof parsed === "object" && parsed !== null && "code" in parsed ? parsed.code : null;
+        if (state.refuseCode || code !== "abc#s1") {
+          return json(400, { error: "the code does not match the sign-in" });
+        }
+        state.accounts += 1;
+        return json(200, { added: "acct-1" });
+      }
+      if (request.method === "GET" && path === "/v1/models") {
+        return state.accounts === 0
+          ? json(503, {
+              error: { message: "the hub has no account connected", type: "api_error" },
+              type: "error",
+            })
+          : json(200, { data: [{ id: "auto" }, { id: "claude-opus-5-5" }] });
+      }
+      return json(404, { error: "no route" });
+    },
+    hostname: "127.0.0.1",
+    port: 0,
+  });
+  return Object.assign(state, {
+    stop: () => server.stop(true),
+    url: `http://127.0.0.1:${server.port}`,
+  });
+}
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "overlord-stack-test-"));
+  for (const d of ["stack", "state", "bin"]) {
+    mkdirSync(join(home, d));
+  }
+  writeFileSync(join(home, "stack/host.env"), "OVERLORD_OWNER=anna\n");
+  writeFileSync(join(home, "state/mimic-key"), KEY);
+  writeFileSync(join(home, "bin/id"), "#!/bin/sh\necho 0\n");
+  chmodSync(join(home, "bin/id"), 0o755);
+  hub = startHub();
+});
+
+afterEach(() => {
+  hub.stop();
+  rmSync(home, { force: true, recursive: true });
+});
+
+/** `overlord-stack <args>` with `input` on its stdin (a pipe, never a terminal). */
+async function stack(args: readonly string[], input = "") {
+  const env = {
+    OVERLORD_STACK_DIR: join(home, "stack"),
+    OVERLORD_STACK_HUB_URL: hub.url,
+    OVERLORD_STACK_STATE: join(home, "state"),
+    PATH: `${join(home, "bin")}:/usr/bin:/bin`,
+  };
+  // Async: the fake hub answers on this process's event loop, which a sync spawn would block.
+  const run = Bun.spawn(["bash", STACK, ...args], {
+    env,
+    stdin: new Blob([input]),
+    stderr: "pipe",
+    stdout: "pipe",
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(run.stdout).text(),
+    new Response(run.stderr).text(),
+    run.exited,
+  ]);
+  return { code, stderr, stdout };
+}
+
+/** The stubs `up` needs: `docker` (no engine here), and `curl` for its own /healthz probe (`up` waits for it). */
+function stubUp(): void {
+  writeFileSync(join(home, "bin/docker"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(home, "bin/docker"), 0o755);
+  writeFileSync(
+    join(home, "bin/curl"),
+    `#!/bin/bash\nfor a in "$@"; do [ "$a" = http://127.0.0.1:7380/healthz ] && exit 0; done\nexec /usr/bin/curl "$@"\n`,
+  );
+  chmodSync(join(home, "bin/curl"), 0o755);
+  writeFileSync(
+    join(home, "stack/images.env"),
+    "OVERLORD_SERVER_IMAGE=x\nOVERLORD_CHROME_IMAGE=\n",
+  );
+}
+
+it("`up` ends by saying the hub has no Claude account and what connects one", async () => {
+  stubUp();
+  const run = await stack(["up"]);
+  expect(run.code).toBe(0);
+  expect(run.stderr).toBe("");
+  expect(run.stdout).toContain(
+    "overlord-stack: the hub has no Claude account connected: `overlord-stack mimic-login`, or Settings › Models in the web app\n",
+  );
+});
+
+it("`up` ends by saying how many models the hub serves", async () => {
+  stubUp();
+  hub.accounts = 1;
+  const run = await stack(["up"]);
+  expect(run.code).toBe(0);
+  expect(run.stdout).toContain("overlord-stack: the hub serves 2 models\n");
+});
+
+it("prints the sign-in link, finishes with the code read from stdin, and waits for the hub to serve models", async () => {
+  const run = await stack(["mimic-login"], "abc#s1\n");
+  expect(run.stderr).toBe("");
+  expect(run.code).toBe(0);
+  expect(run.stdout).toContain(`\n${AUTHORIZE}\n`);
+  expect(run.stdout).toContain("overlord-stack: the hub took the account\n");
+  expect(run.stdout).toContain("overlord-stack: the hub serves 2 models");
+  expect(hub.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+    "POST /control/oauth/start",
+    "POST /control/oauth/finish",
+    "GET /v1/models",
+  ]);
+  expect(hub.calls.every((c) => c.auth === `Bearer ${KEY}`)).toBe(true);
+  expect(JSON.parse(hub.calls[1]?.body ?? "")).toEqual({ code: "abc#s1" });
+});
+
+it("finishes a sign-in already started with the code as its argument, without starting another", async () => {
+  const run = await stack(["mimic-login", "abc#s1"]);
+  expect(run.code).toBe(0);
+  expect(hub.calls.map((c) => c.path)).toEqual(["/control/oauth/finish", "/v1/models"]);
+});
+
+it("with no code on stdin, says how to finish later and changes nothing", async () => {
+  const run = await stack(["mimic-login"]);
+  expect(run.code).toBe(0);
+  expect(run.stdout).toContain("finish with `overlord-stack mimic-login '<code>#<state>'`");
+  expect(hub.calls.map((c) => c.path)).toEqual(["/control/oauth/start"]);
+  expect(hub.accounts).toBe(0);
+});
+
+it("refuses a code without its #state before asking the hub", async () => {
+  const run = await stack(["mimic-login", "abc"]);
+  expect(run.code).toBe(1);
+  expect(run.stderr).toContain("the code is <code>#<state>");
+  expect(hub.calls).toEqual([]);
+});
+
+it("says the hub's refusal of the code, in its own words", async () => {
+  hub.refuseCode = true;
+  const run = await stack(["mimic-login", "abc#s1"]);
+  expect(run.code).toBe(1);
+  expect(run.stderr).toBe(
+    "overlord-stack: the hub refused the code (400): the code does not match the sign-in\n",
+  );
+});
+
+it("without overlordd's hub key, names `keys` and asks nothing", async () => {
+  rmSync(join(home, "state/mimic-key"));
+  const run = await stack(["mimic-login"]);
+  expect(run.code).toBe(1);
+  expect(run.stderr).toContain("`overlord-stack keys` mints it");
+  expect(hub.calls).toEqual([]);
+});
+
+it("never puts the hub key on a command line", async () => {
+  // curl reads the header from its stdin config: a stub that records its argv shows the key is not in it.
+  writeFileSync(
+    join(home, "bin/curl"),
+    `#!/bin/bash\necho "$@" >>"${join(home, "curl-argv")}"\nexec /usr/bin/curl "$@"\n`,
+  );
+  chmodSync(join(home, "bin/curl"), 0o755);
+  const run = await stack(["mimic-login", "abc#s1"]);
+  expect(run.code).toBe(0);
+  const argv = spawnSync("cat", [join(home, "curl-argv")]).stdout.toString();
+  expect(argv).toContain("/control/oauth/finish");
+  expect(argv).not.toContain(KEY);
+});

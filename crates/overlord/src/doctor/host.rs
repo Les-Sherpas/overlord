@@ -583,6 +583,7 @@ mod tests {
 system git 2.54.0 - xcode-command-line-tools need=hard
 system launchctl 0 - macos need=hard
 gh-extension gh-x v1 - o/gh-x need=x
+app mimic 1.12.0 0000000000000000000000000000000000000000000000000000000000000000 gh:o/tap@mimic-v{version}/Mimic-{version}.zip dest=/Applications bundle=Mimic.app probe=/Applications/Mimic.app/Contents/MacOS/Mimic min=1.8.0 need=mimic
 ";
 
     fn names(pins: &[Pin], macos: bool) -> Vec<&str> {
@@ -590,9 +591,9 @@ gh-extension gh-x v1 - o/gh-x need=x
     }
 
     #[test]
-    fn off_macos_the_doctor_leaves_out_macoss_own_parts_and_keeps_git() {
+    fn off_macos_the_doctor_leaves_out_macoss_own_parts_and_apps_and_keeps_git() {
         let pins = crate::tool_pins::read(LOCK).unwrap();
         assert_eq!(names(&pins, false), ["git"]);
-        assert_eq!(names(&pins, true), ["git", "launchctl"]);
+        assert_eq!(names(&pins, true), ["git", "launchctl", "mimic"]);
     }
 }

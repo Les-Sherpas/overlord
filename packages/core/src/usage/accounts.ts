@@ -135,14 +135,12 @@ export function signInCodeError(code: string): string | null {
 }
 
 /**
- * The Usage panel's account controls: the add dialog's steps (the sign-in page opened in a tab prepared in the click,
- * then the pasted code finishing it), switching an account on or off, renaming one, reordering them, removing one, and
- * the last failure of each. A name or an order being saved shows at once (`labels`, `order`) and gives way to Mimic's
- * answer, or to Mimic's unchanged list when it refuses.
+ * Adding a Mimic account: the sign-in page opened in a tab prepared in the click, then the pasted code finishing it.
+ * The Usage panel's add dialog and the "Connect your Claude account" card (a hub with no account) both drive it.
  */
-export interface MimicAccounts {
+export interface MimicSignInFlow {
   readonly signIn: SignInStep;
-  /** Why the dialog's last step did not happen: a code that does not fit, or Mimic's refusal. */
+  /** Why the last step did not happen: a code that does not fit, or Mimic's refusal. */
   readonly signInFailure: string | null;
   readonly starting: boolean;
   readonly finishing: boolean;
@@ -151,6 +149,66 @@ export interface MimicAccounts {
   /** Opens the sign-in page: call it in the click, which prepares the tab. */
   readonly startSignIn: () => void;
   readonly finishSignIn: (code: string, label: string) => void;
+}
+
+export function useMimicSignIn(project: string, openTarget: () => LoginTarget): MimicSignInFlow {
+  const [signIn, setSignIn] = useState<SignInStep>({ step: "closed" });
+  const [signInFailure, setSignInFailure] = useState<string | null>(null);
+  const start = useStartMimicSignIn<LoginTarget>({
+    onFailed: (e, target) => {
+      target.cancel();
+      setSignInFailure(messageOf(e));
+    },
+    onStarted: ({ url }, target) => {
+      if (!webPage(url)) {
+        target.cancel();
+        setSignInFailure(`Mimic's sign-in page is no web address: ${url}`);
+        return;
+      }
+      target.show(url);
+      setSignIn({ step: "code", url });
+    },
+  });
+  const finish = useFinishMimicSignIn(project);
+  return {
+    closeSignIn: () => {
+      setSignIn({ step: "closed" });
+      setSignInFailure(null);
+    },
+    finishing: finish.isPending,
+    finishSignIn: (code: string, label: string) => {
+      const refused = signInCodeError(code);
+      if (refused !== null) {
+        setSignInFailure(refused);
+        return;
+      }
+      setSignInFailure(null);
+      const name = label.trim();
+      finish.mutate(name === "" ? { code: code.trim() } : { code: code.trim(), label: name }, {
+        onError: (e) => setSignInFailure(messageOf(e)),
+        onSuccess: () => setSignIn({ step: "closed" }),
+      });
+    },
+    openSignIn: () => {
+      setSignInFailure(null);
+      setSignIn({ step: "start" });
+    },
+    signIn,
+    signInFailure,
+    startSignIn: () => {
+      setSignInFailure(null);
+      start.mutate(openTarget());
+    },
+    starting: start.isPending,
+  };
+}
+
+/**
+ * The Usage panel's account controls: the add dialog's steps (`MimicSignInFlow`), switching an account on or off,
+ * renaming one, reordering them, removing one, and the last failure of each. A name or an order being saved shows at
+ * once (`labels`, `order`) and gives way to Mimic's answer, or to Mimic's unchanged list when it refuses.
+ */
+export interface MimicAccounts extends MimicSignInFlow {
   /** A switch or a removal is under way. */
   readonly busy: boolean;
   /** Why the last switch, rename, reorder or removal did not happen. */
@@ -168,25 +226,8 @@ export interface MimicAccounts {
 }
 
 export function useMimicAccounts(project: string, openTarget: () => LoginTarget): MimicAccounts {
-  const [signIn, setSignIn] = useState<SignInStep>({ step: "closed" });
-  const [signInFailure, setSignInFailure] = useState<string | null>(null);
+  const flow = useMimicSignIn(project, openTarget);
   const [failure, setFailure] = useState<string | null>(null);
-  const start = useStartMimicSignIn<LoginTarget>({
-    onFailed: (e, target) => {
-      target.cancel();
-      setSignInFailure(messageOf(e));
-    },
-    onStarted: ({ url }, target) => {
-      if (!webPage(url)) {
-        target.cancel();
-        setSignInFailure(`Mimic's sign-in page is no web address: ${url}`);
-        return;
-      }
-      target.show(url);
-      setSignIn({ step: "code", url });
-    },
-  });
-  const finish = useFinishMimicSignIn(project);
   const enable = useSetMimicAccountEnabled(project);
   const remove = useRemoveMimicAccount(project);
   const renaming = useRenameMimicAccount(project);
@@ -227,31 +268,10 @@ export function useMimicAccounts(project: string, openTarget: () => LoginTarget)
       return left;
     });
   return {
+    ...flow,
     busy: enable.isPending || remove.isPending,
-    closeSignIn: () => {
-      setSignIn({ step: "closed" });
-      setSignInFailure(null);
-    },
     failure,
-    finishSignIn: (code: string, label: string) => {
-      const refused = signInCodeError(code);
-      if (refused !== null) {
-        setSignInFailure(refused);
-        return;
-      }
-      setSignInFailure(null);
-      const name = label.trim();
-      finish.mutate(name === "" ? { code: code.trim() } : { code: code.trim(), label: name }, {
-        onError: (e) => setSignInFailure(messageOf(e)),
-        onSuccess: () => setSignIn({ step: "closed" }),
-      });
-    },
-    finishing: finish.isPending,
     labels,
-    openSignIn: () => {
-      setSignInFailure(null);
-      setSignIn({ step: "start" });
-    },
     order,
     remove: (id: string) => {
       setFailure(null);
@@ -285,12 +305,5 @@ export function useMimicAccounts(project: string, openTarget: () => LoginTarget)
       setFailure(null);
       enable.mutate({ enabled, id }, { onError: (e) => setFailure(messageOf(e)) });
     },
-    signIn,
-    signInFailure,
-    startSignIn: () => {
-      setSignInFailure(null);
-      start.mutate(openTarget());
-    },
-    starting: start.isPending,
   };
 }

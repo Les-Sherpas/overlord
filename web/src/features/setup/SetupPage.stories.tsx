@@ -75,6 +75,19 @@ export const MimicRefused: Story = {
   },
 };
 
+/** Mimic takes its key but has no Claude account: the sign-in that connects one, in place of the key form. */
+export const MimicNoAccount: Story = {
+  parameters: {
+    api: {
+      "GET /api/setup/preflight": {
+        ...NO_MODEL,
+        mimic: "no-account",
+        mimicUrl: "http://127.0.0.1:8080",
+      },
+    },
+  },
+};
+
 /** Connecting fails: why, under the key. */
 export const MimicConnectFailed: Story = {
   parameters: {

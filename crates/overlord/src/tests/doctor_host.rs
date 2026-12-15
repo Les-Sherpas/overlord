@@ -214,6 +214,9 @@ fn a_version_that_is_not_the_pin_but_passes_the_minimum_is_a_mismatch_that_does_
 
 #[test]
 fn a_mimic_inside_the_rows_accept_range_is_ok_and_past_it_a_mismatch() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
     // Mimic ships often: `accept=^1.12.0` takes every later 1.x without a mismatch, while the row keeps the one
     // version and sha256 `--fix` installs.
     let later = doctor_host(&Deps::new().version("mimic", "1.13.4"));
@@ -257,6 +260,20 @@ fn macos_tools_without_a_version_pass_when_found_and_bun_is_fixed_by_the_runtime
 }
 
 #[test]
+fn off_macos_mimic_app_is_never_reported_missing_its_hub_is_asked_instead() {
+    // A server's Mimic is its own service (the compose stack's `mimic` container): no /Applications/Mimic.app, and
+    // `doctor --host --fix --tool mimic` would install nothing there. Only the provider check asks it.
+    let report = doctor_host(&Deps::new().missing(&["mimic"]));
+    let text = render_host(&report);
+    if cfg!(target_os = "macos") {
+        assert_eq!(row(&report, "mimic").status, Status::Missing);
+    } else {
+        assert!(report.rows.iter().all(|r| r.tool != "mimic"), "{text}");
+        assert!(!text.contains("--tool mimic"), "{text}");
+    }
+}
+
+#[test]
 fn an_os_tool_is_found_or_not_whatever_its_version() {
     let report = doctor_host(&Deps::new().version("git", "git version 2.50.1"));
     let git = row(&report, "git");
@@ -274,7 +291,9 @@ fn the_toolchain_and_the_app_are_read_through_their_own_commands() {
             .missing(&["mimic"])
             .version("cargo", "cargo 1.99.0"),
     );
-    assert_eq!(row(&report, "mimic").status, Status::Missing);
+    if cfg!(target_os = "macos") {
+        assert_eq!(row(&report, "mimic").status, Status::Missing);
+    }
     assert_eq!(row(&report, "cargo").status, Status::TooOld);
     assert_eq!(row(&report, "cargo").pinned, "1.100.1");
     assert!(report.ok);

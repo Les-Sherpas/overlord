@@ -115,6 +115,11 @@ pull, `cosign verify --key /etc/overlord/cosign.pub` (refuses an unsigned digest
 replace itself with the image's copy. `overlord-stack rollback` restores the previous digests. `overlord-stack keys`
 mints the Mimic keys that are missing (overlordd's admin, or issuer with access levels; the sessions' gateway key;
 Vigie's) and sets enrolled nodes' instances to gateway, what mimic_hub, session_isolation's `mimic.yml` and vigie did.
+`overlord-stack mimic-login [<code>#<state>]` connects a Claude account to the hub with overlordd's key over its network
+router (`/control/oauth/start`, `/control/oauth/finish`, then `/v1/models` until 200); the web app's Mimic card and setup
+page offer the same sign-in while `GET /api/mimic` says `no-account`. `up` ends by saying which applies.
+Off macOS, `doctor --host` and overlordd's start leave out the pins of macOS apps (Mimic.app): the stack's Mimic is its
+own service, which the provider check asks.
 The host play's timer runs `overlord-stack upgrade latest` nightly, as unattended-upgrades did for the deb.
 
 ## 7. Host vs container
