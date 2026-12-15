@@ -20,6 +20,7 @@ import { ChatViewItems } from "./ComposerMenus";
 import { useChatDetails } from "./details";
 import { NodeApprovals } from "./NodeApprovalCard";
 import { OwnerAsks } from "./OwnerAsks";
+import { PendingDock } from "./PendingDock";
 import { Queued } from "./Queued";
 import { StateChip } from "./StateChip";
 import { Stopped } from "./Stopped";
@@ -27,6 +28,7 @@ import { TaskLink } from "./TaskLink";
 import { Transcript } from "./Transcript";
 import { transcriptDepths } from "./transcriptDepths";
 import { UserApprovals } from "./UserApprovalCard";
+import { usePendingSummary } from "./usePendingSummary";
 
 /**
  * A chat with any session of the workspace: its history, its live stream, and a composer to prompt, steer or abort it.
@@ -120,6 +122,13 @@ export function SessionChat({
   // A session on a task: the task is one tap away, a link in the head and the way back on a phone.
   const task = isMain ? null : (state?.task ?? null);
   const notLive = chat.loaded && !chat.connected && !chat.unrecorded && !stopped;
+  const pending = usePendingSummary({
+    main: isMain,
+    ownAsks: ownerAsks.length,
+    project,
+    session,
+    vocab: words,
+  });
   return (
     // `reading`: the chat's text, measure and paper, set by Settings → Reading (`index.css`).
     <div className="reading flex h-full min-w-0 flex-col gap-3">
@@ -228,20 +237,25 @@ export function SessionChat({
         />
         {/* Below the log, in the log's own column (`chat-column`): the composer's edges are the message text's. */}
         <div className="chat-column flex min-w-0 flex-col gap-3">
-          {isMain || panel === undefined ? null : (
-            <OwnerAsks all={panel.asks} asks={ownerAsks} project={project} vocab={words} />
-          )}
-          {needs}
-          <UserApprovals main={isMain} project={project} session={session} />
-          <NodeApprovals session={session} />
-          <Queued
-            deliver={deliver}
-            dismiss={dismiss}
-            queue={chat.state.queue}
-            remove={removeQueued}
-            resend={resend}
-            unsent={inQueue}
-          />
+          <PendingDock count={pending.count} line={pending.line}>
+            {isMain || panel === undefined ? null : (
+              <OwnerAsks all={panel.asks} asks={ownerAsks} project={project} vocab={words} />
+            )}
+            {needs}
+            <UserApprovals main={isMain} project={project} session={session} />
+            <NodeApprovals session={session} />
+          </PendingDock>
+          {/* A long queue scrolls in a third of the screen on a phone: it never pushes the box off. */}
+          <div className="flex min-w-0 flex-col empty:hidden max-md:max-h-[30dvh] max-md:overflow-y-auto">
+            <Queued
+              deliver={deliver}
+              dismiss={dismiss}
+              queue={chat.state.queue}
+              remove={removeQueued}
+              resend={resend}
+              unsent={inQueue}
+            />
+          </div>
           <Composer
             key={session}
             abort={abort}

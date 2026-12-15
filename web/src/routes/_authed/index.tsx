@@ -54,7 +54,7 @@ function Home() {
         <NoMain project={project} />
       ) : (
         <SessionChat
-          needs={phone ? <NeedsYou folded project={project} /> : undefined}
+          needs={phone ? <NeedsYou project={project} /> : undefined}
           project={project}
           session={main.session}
         />

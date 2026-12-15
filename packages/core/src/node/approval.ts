@@ -11,8 +11,6 @@ import { useState } from "react";
  * node checks the command's digest (`crates/overlord/src/node/approval.rs`); this file only words it.
  */
 
-/** How long a decided card stays in its chat, so the owner sees what came of it. */
-export const SETTLED_SHOWN_MS = 5 * 60_000;
 /** The digits of a digest the card shows; the whole digest is its title. */
 export const DIGEST_SHOWN = 12;
 
@@ -103,22 +101,17 @@ export function cardView(approval: NodeApproval): ApprovalCardView {
   };
 }
 
-/** Whether a request still shows at `now` (ms): while it waits or is sent, and for `SETTLED_SHOWN_MS` after its decision. */
-function shown(approval: NodeApproval, now: number): boolean {
-  if (approval.state === "pending" || approval.state === "approving") {
-    return true;
-  }
-  const decided = approval.decided === null ? Number.NaN : Date.parse(approval.decided);
-  return Number.isFinite(decided) && now - decided < SETTLED_SHOWN_MS;
-}
-
-/** Session `session`'s requests that show at `now` (ms), oldest first. */
+/**
+ * Session `session`'s requests over its composer, oldest first: the ones waiting for the owner or whose approval is
+ * being sent. A decided one leaves the chat: what came of it goes to the notifications (`approvalOutcomes`).
+ */
 export function approvalCards(
   approvals: readonly NodeApproval[],
   session: string,
-  now: number,
 ): ApprovalCardView[] {
-  return approvals.filter((a) => a.session === session && shown(a, now)).map(cardView);
+  return approvals
+    .filter((a) => a.session === session && (a.state === "pending" || a.state === "approving"))
+    .map(cardView);
 }
 
 /** A decision overlordd refused or never answered, on the card it was for. */
@@ -134,7 +127,7 @@ export function useNodeApprovalCards(session: string) {
   const decide = useDecideNodeApproval();
   const [deciding, setDeciding] = useState<string | null>(null);
   const [failure, setFailure] = useState<ApprovalFailure | null>(null);
-  const cards = approvalCards(data?.approvals ?? [], session, Date.now());
+  const cards = approvalCards(data?.approvals ?? [], session);
   const answer = async (card: ApprovalCardView, approve: boolean): Promise<void> => {
     setDeciding(card.key);
     setFailure(null);
