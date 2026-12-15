@@ -1,5 +1,9 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { copyText } from "./copy";
+import { postNotice } from "@/lib/notify";
+import { copyText, useCopy } from "./copy";
+
+vi.mock("@/lib/notify", () => ({ postNotice: vi.fn() }));
 
 const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 
@@ -21,4 +25,18 @@ it("writes the text to the clipboard", async () => {
 it("rejects, rather than throwing, on a page with no clipboard (not a secure context)", async () => {
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
   await expect(copyText("hello")).rejects.toThrow("no clipboard");
+});
+
+it("tells the failure, rather than throwing, when a copy finds no clipboard", async () => {
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+  const { result } = renderHook(() => useCopy("Couldn't copy"));
+  act(() => result.current.copy("hello"));
+  await waitFor(() =>
+    expect(postNotice).toHaveBeenCalledWith({
+      area: "Clipboard",
+      kind: "error",
+      title: "Couldn't copy",
+    }),
+  );
+  expect(result.current.copied).toBe(false);
 });

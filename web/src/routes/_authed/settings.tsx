@@ -38,6 +38,10 @@ export const Route = createFileRoute("/_authed/settings")({
       to: "/settings",
     });
   },
+  loaderDeps: ({ search }) => ({ project: search.project }),
+  loader: ({ context, deps }) => {
+    void context.queryClient.prefetchQuery(settingsQuery(deps.project));
+  },
   component: Settings,
 });
 

@@ -30,7 +30,7 @@ export function useCopy(failed: string): {
   }, [copied]);
   const copy = useCallback(
     (text: string) => {
-      void navigator.clipboard.writeText(text).then(
+      void copyText(text).then(
         () => setCopied(true),
         () => postNotice({ area: "Clipboard", kind: "error", title: failed }),
       );
