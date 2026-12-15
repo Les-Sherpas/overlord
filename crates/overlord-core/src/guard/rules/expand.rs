@@ -289,7 +289,7 @@ pub(crate) fn output_found(c: Option<&Command>, ctx: &Ctx<'_>) -> Result<bool, S
             if PID_FINDERS.contains(&name.as_str()) {
                 return Ok(true);
             }
-            words = unwrap(&name, list.get(1..).unwrap_or_default()).flatten();
+            words = unwrap(&name, list.get(1..).unwrap_or_default()).command();
             n += 1;
         }
         if fed_found(cmd, ctx)? {

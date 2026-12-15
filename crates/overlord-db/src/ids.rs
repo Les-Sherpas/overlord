@@ -38,31 +38,17 @@ pub fn next_id(db: &Db, workspace: &str) -> Result<String, Error> {
     Ok(id)
 }
 
-/// The tables whose rows carry a per-workspace unique `id` and a unique `old_id`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IdTable {
-    Pins,
-}
-
-impl IdTable {
-    pub fn name(self) -> &'static str {
-        match self {
-            IdTable::Pins => "pins",
-        }
-    }
-}
-
-/// The tables `near_ids` searches: the `IdTable`s and `subjects`.
+/// The tables `near_ids` searches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NearTable {
-    Id(IdTable),
+    Pins,
     Subjects,
 }
 
 impl NearTable {
     pub fn name(self) -> &'static str {
         match self {
-            NearTable::Id(table) => table.name(),
+            NearTable::Pins => "pins",
             NearTable::Subjects => "subjects",
         }
     }
@@ -75,19 +61,13 @@ pub struct FoundId {
     pub old: bool,
 }
 
-/// The id `given` names in `table`: itself, else the row whose `old_id` it is; `None` when neither.
-pub fn find_id(
-    db: &Db,
-    table: IdTable,
-    workspace: &str,
-    given: &str,
-) -> Result<Option<FoundId>, Error> {
-    let name = table.name();
+/// The pin id `given` names: itself, else the pin whose `old_id` it is; `None` when neither.
+pub fn find_pin_id(db: &Db, workspace: &str, given: &str) -> Result<Option<FoundId>, Error> {
     let lookup = |column: &str| -> Result<Option<String>, Error> {
         Ok(db
             .conn()
             .query_row(
-                &format!("SELECT id FROM {name} WHERE workspace=?1 AND {column}=?2"),
+                &format!("SELECT id FROM pins WHERE workspace=?1 AND {column}=?2"),
                 [workspace, given],
                 |row| row.get(0),
             )
@@ -118,23 +98,17 @@ pub fn near_ids(
     Ok(ids)
 }
 
-/// `find_id`, with a stderr note when it went through an old id; else a refusal naming any case near-miss.
-pub fn require_id(
-    db: &Db,
-    table: IdTable,
-    workspace: &str,
-    given: &str,
-    noun: &str,
-) -> Result<String, Error> {
-    if let Some(hit) = find_id(db, table, workspace, given)? {
+/// `find_pin_id`, with a stderr note when it went through an old id; else a refusal naming any case near-miss.
+pub fn require_pin_id(db: &Db, workspace: &str, given: &str) -> Result<String, Error> {
+    if let Some(hit) = find_pin_id(db, workspace, given)? {
         if hit.old {
-            tracing::info!("{given} is the old id of {noun} {}", hit.id);
+            tracing::info!("{given} is the old id of pin {}", hit.id);
         }
         return Ok(hit.id);
     }
-    let near = near_ids(db, NearTable::Id(table), workspace, given)?;
+    let near = near_ids(db, NearTable::Pins, workspace, given)?;
     Err(Error::refused(format!(
-        "no {noun} {} in workspace {}{}",
+        "no pin {} in workspace {}{}",
         repr(given),
         repr(workspace),
         did_you_mean(&near),

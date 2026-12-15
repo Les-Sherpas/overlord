@@ -19,10 +19,15 @@ pub fn processes_enabled(env: &Env) -> bool {
         == Some("on")
 }
 
+/// A `u32` pid (as std and tokio give it) as rustix's [`Pid`]; `None` for 0 or a pid past `i32`.
+pub fn pid_of(pid: u32) -> Option<Pid> {
+    i32::try_from(pid).ok().and_then(Pid::from_raw)
+}
+
 /// Whether `pid` leads a process group of its own that is neither init's nor this process's: the only pid whose
 /// group a service's reap may signal. Anything else (pid 1, a pid that shares a group, a dead one) is not a service.
 pub fn leads_group(pid: u32) -> bool {
-    let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+    let Some(pid) = pid_of(pid) else {
         return false;
     };
     !pid.is_init() && getpgid(Some(pid)) == Ok(pid) && getpgid(None) != Ok(pid)
@@ -31,7 +36,7 @@ pub fn leads_group(pid: u32) -> bool {
 /// SIGKILL the process group `pid` leads (a service's own group). A dead group is nothing to kill; a pid that leads no
 /// group of its own is no service's, and kills nothing.
 pub fn kill_group(pid: u32) {
-    let Some(group) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+    let Some(group) = pid_of(pid) else {
         return;
     };
     if leads_group(pid) {
@@ -41,7 +46,7 @@ pub fn kill_group(pid: u32) {
 
 /// Whether `pid` runs: a signal 0 that reaches it, or one it refuses (another user's process, alive all the same).
 pub fn alive(pid: u32) -> bool {
-    let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+    let Some(pid) = pid_of(pid) else {
         return false;
     };
     match test_kill_process(pid) {

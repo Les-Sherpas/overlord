@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use overlord_core::{Error, RealExec};
 
@@ -17,6 +17,7 @@ use utoipa_axum::routes;
 use crate::api::extract::{self, Json, Query};
 use crate::api::gate::{audited, read};
 use crate::api::{ApiError, Call, Reply, Shared, Target, ok, schema};
+use crate::locks::lock;
 use crate::swarm::sessions_life::{CreateSpec, CreatedWorkspace, create};
 
 /// What this group may be handed instead of its production default: TS's `fetchCatalog`.
@@ -55,7 +56,7 @@ struct Claims {
 
 impl Drop for Claims {
     fn drop(&mut self) {
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = lock(&self.held);
         for claim in &self.claims {
             held.remove(claim);
         }
@@ -134,7 +135,7 @@ async fn create_workspace(
     call.user_only("only the user's session creates a workspace through the API")?;
     let name = body.name;
     let claims = {
-        let mut held = creating.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = lock(&creating);
         let claims = [format!("key:{project}"), format!("name:{name}")];
         if claims.iter().any(|claim| held.contains(claim)) {
             return Err(Error::refused(format!(

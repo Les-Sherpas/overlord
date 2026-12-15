@@ -217,20 +217,33 @@ pub struct CreateSpec<'a> {
     pub repo: Option<&'a str>,
 }
 
-/// Open the main session's home in `cwd`, labelled for the workspace `label` names, record it as `key`'s main session
-/// on `model`, and start its child as the lead: how `create` and `restart` both launch a main session. `name` is the
-/// workspace's name to record (`None` keeps the recorded one). `restore` is the session file its conversation resumes.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn launch_main(
-    s: &Swarm,
-    key: &str,
-    cwd: &str,
-    main_session: &str,
-    model: &str,
-    label: Option<&str>,
-    name: Option<&str>,
-    restore: Option<&str>,
-) -> Result<Home, Error> {
+/// A main session [`launch_main`] starts.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct MainLaunch<'a> {
+    /// The directory its home opens in.
+    pub cwd: &'a str,
+    /// The main session's name.
+    pub session: &'a str,
+    pub model: &'a str,
+    /// The workspace name its home's label shows.
+    pub label: Option<&'a str>,
+    /// The workspace's name to record; `None` keeps the recorded one.
+    pub name: Option<&'a str>,
+    /// The session file its conversation resumes.
+    pub restore: Option<&'a str>,
+}
+
+/// Open the main session's home in `m.cwd`, labelled for the workspace `m.label` names, record it as `key`'s main
+/// session on `m.model`, and start its child as the lead: how `create` and `restart` both launch a main session.
+pub(super) async fn launch_main(s: &Swarm, key: &str, m: MainLaunch<'_>) -> Result<Home, Error> {
+    let MainLaunch {
+        cwd,
+        session: main_session,
+        model,
+        label,
+        name,
+        restore,
+    } = m;
     let home = s
         .host
         .open_home(cwd, &main_label(label), main_session)
@@ -310,12 +323,14 @@ pub async fn create(
     launch_main(
         s,
         key,
-        &cwd,
-        &main_session,
-        spec.model,
-        spec.name,
-        spec.name,
-        None,
+        MainLaunch {
+            cwd: &cwd,
+            session: &main_session,
+            model: spec.model,
+            label: spec.name,
+            name: spec.name,
+            restore: None,
+        },
     )
     .await?;
     s.hooks.on_create(key).await?;

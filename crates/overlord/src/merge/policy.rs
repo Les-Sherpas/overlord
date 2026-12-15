@@ -26,21 +26,24 @@ pub const AUTO_MERGE_MIGRATED: &str = "merge.auto-merge.migrated";
 /// What a fresh install does: no slot is called until the user chooses.
 pub const AUTO_MERGE_DEFAULT: AutoMerge = AutoMerge::No;
 
-/// A GitHub owner or `gh` account name: one word, no `/`, `=` or `,`.
-fn is_name(text: &str) -> bool {
+/// A GitHub owner, repository or `gh` account name: one word, no `/`, `=` or `,`.
+fn is_github_name(text: &str) -> bool {
     !text.is_empty() && !text.contains(|c: char| c.is_whitespace() || matches!(c, '/' | '=' | ','))
+}
+
+/// One `github.accounts` entry as `(owner, account)`; `None` for an entry that is no `owner=account`.
+fn account_pair(entry: &str) -> Option<(String, String)> {
+    let (owner, account) = entry.split_once('=')?;
+    let (owner, account) = (owner.trim(), account.trim());
+    (is_github_name(owner) && is_github_name(account))
+        .then(|| (owner.to_owned(), account.to_owned()))
 }
 
 /// `github.accounts`' pairs, each `(owner, account)`, or the first entry that is no `owner=account`.
 fn parse_accounts(text: &str) -> Result<Vec<(String, String)>, String> {
     list(text)
         .into_iter()
-        .map(|entry| match entry.split_once('=') {
-            Some((owner, account)) if is_name(owner.trim()) && is_name(account.trim()) => {
-                Ok((owner.trim().to_owned(), account.trim().to_owned()))
-            }
-            _ => Err(entry),
-        })
+        .map(|entry| account_pair(&entry).ok_or(entry))
         .collect()
 }
 
@@ -56,7 +59,7 @@ pub fn check_accounts(text: &str) -> Result<(), Error> {
 
 /// Refuses a `merge.conventional-owners` value that is not comma separated GitHub owners.
 pub fn check_owners(text: &str) -> Result<(), Error> {
-    match list(text).into_iter().find(|owner| !is_name(owner)) {
+    match list(text).into_iter().find(|owner| !is_github_name(owner)) {
         Some(bad) => Err(Error::refused(format!(
             "{CONVENTIONAL_OWNERS} takes GitHub owners, comma separated (acme,widgets), not {}",
             overlord_core::json::repr(&bad)
@@ -68,7 +71,7 @@ pub fn check_owners(text: &str) -> Result<(), Error> {
 /// `owner/repo` or `owner/*`.
 fn is_pattern(text: &str) -> bool {
     text.split_once('/')
-        .is_some_and(|(owner, name)| is_name(owner) && (name == "*" || is_name(name)))
+        .is_some_and(|(owner, name)| is_github_name(owner) && (name == "*" || is_github_name(name)))
 }
 
 /// Refuses a `merge.deploys` value that is not comma separated `owner/repo` or `owner/*` patterns.
@@ -88,11 +91,7 @@ pub fn github_accounts(db: &Db, key: &str) -> Result<Vec<(String, String)>, Erro
     let text = stored_text(db, key, GITHUB_ACCOUNTS, "")?;
     Ok(list(&text)
         .into_iter()
-        .filter_map(|entry| {
-            let (owner, account) = entry.split_once('=')?;
-            let (owner, account) = (owner.trim(), account.trim());
-            (is_name(owner) && is_name(account)).then(|| (owner.to_owned(), account.to_owned()))
-        })
+        .filter_map(|entry| account_pair(&entry))
         .collect())
 }
 

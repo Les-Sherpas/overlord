@@ -19,6 +19,7 @@ use crate::cli::registry;
 use crate::daemon::compose::job_tables as tables;
 use crate::hindsight::handlers::queue_retain;
 use crate::jobs::actions::JOB_ACTIONS;
+use crate::jobs::poll::POLL_INTERVAL;
 use crate::jobs::queue::{
     CLAIM_IDLE, ClaimFilter, DEAD_MAXLEN, MAX_DELIVERIES, Outcome, WorkOpts, dead, enqueue,
     release_claims, requeue, stats, work_once,
@@ -32,7 +33,6 @@ use overlord_core::cli::Command;
 use overlord_core::cli::argv::OptKind;
 use overlord_core::compare::compare_strings;
 use overlord_core::jobs::JobName;
-use overlord_core::poll::POLL_INTERVAL;
 use overlord_core::{Error, FakeClock};
 use overlord_db::{Db, testdb};
 use overlord_testkit::World;

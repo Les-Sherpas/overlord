@@ -1,19 +1,19 @@
 //! `GET /lavish/v/{cap}/{*rest}`: the artifact's content for a sandboxed frame. The frame's document has an opaque origin
-//! and sends no cookie, so a capability in the path is its authority (`capability`); the route sits on the root router,
+//! and sends no cookie, so a capability in the path is its authority ([`crate::capability`]); the route sits on the root router,
 //! outside `/api` and its gate. What is forwarded to lavish is the path the adapter allows and three query parameters
 //! rebuilt from the browser's, from this process alone: nothing else of the browser's request, and none of lavish's `Set-Cookie`.
 
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header};
-use axum::response::Response;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
-use percent_encoding::utf8_percent_encode;
 use tower_http::services::ServeDir;
 
 use super::adapter::{self, Route};
 use crate::api::Shared;
+use crate::capability::frame::{apply, encode_path};
 
 /// The largest page held whole to rewrite its SDK tag.
 const MAX_PAGE: usize = 32 * 1024 * 1024;
@@ -26,23 +26,7 @@ pub fn router(deps: Shared) -> Router {
 }
 
 fn gone() -> Response {
-    status(StatusCode::NOT_FOUND)
-}
-
-fn status(code: StatusCode) -> Response {
-    let mut response = Response::new(Body::empty());
-    *response.status_mut() = code;
-    response
-}
-
-fn apply(response: &mut Response, headers: Vec<(&'static str, String)>) {
-    for (name, value) in headers {
-        if let Ok(value) = HeaderValue::from_str(&value) {
-            response
-                .headers_mut()
-                .insert(HeaderName::from_static(name), value);
-        }
-    }
+    StatusCode::NOT_FOUND.into_response()
 }
 
 /// What the frame's document shows for a navigation the proxy could not answer: the viewer's frame never shows a bare
@@ -74,7 +58,7 @@ fn failed_page(code: StatusCode) -> Response {
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
-    apply(&mut response, adapter::security_headers(None, false));
+    apply(&mut response, &adapter::security_headers(None, false));
     response
 }
 
@@ -117,11 +101,7 @@ async fn answer(
         }
         Some(Route::Page) => format!("artifact/{}/index.html", grant.key),
         Some(Route::Asset(tail)) => {
-            let tail: Vec<String> = tail
-                .split('/')
-                .map(|part| utf8_percent_encode(part, adapter::STRICT).to_string())
-                .collect();
-            format!("artifact/{}/{}", grant.key, tail.join("/"))
+            format!("artifact/{}/{}", grant.key, encode_path(tail))
         }
         Some(Route::Sdk) | None => return gone(),
     };
@@ -137,7 +117,7 @@ async fn forward(deps: &Shared, cap: &str, target: &str, query: &str, page: bool
         Ok(endpoint) => endpoint,
         Err(e) => {
             tracing::info!("lavish: proxy: {}", e.message());
-            return status(StatusCode::SERVICE_UNAVAILABLE);
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
     let url = if query.is_empty() {
@@ -149,7 +129,7 @@ async fn forward(deps: &Shared, cap: &str, target: &str, query: &str, page: bool
         Ok(reply) => reply,
         Err(e) => {
             tracing::info!("lavish: proxy: {e}");
-            return status(StatusCode::BAD_GATEWAY);
+            return StatusCode::BAD_GATEWAY.into_response();
         }
     };
     let code = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -164,17 +144,17 @@ async fn forward(deps: &Shared, cap: &str, target: &str, query: &str, page: bool
     let rewrite = page && code == StatusCode::OK;
     let body = if rewrite {
         if reply.body.len() > MAX_PAGE {
-            return status(StatusCode::BAD_GATEWAY);
+            return StatusCode::BAD_GATEWAY.into_response();
         }
         let Ok(html) = String::from_utf8(reply.body) else {
             tracing::warn!("lavish: proxy: adapter check failed: the page is not UTF-8");
-            return status(StatusCode::BAD_GATEWAY);
+            return StatusCode::BAD_GATEWAY.into_response();
         };
         match adapter::rewrite_index(&html, cap) {
             Ok(page) => Body::from(page),
             Err(why) => {
                 tracing::warn!("lavish: proxy: {why}");
-                return status(StatusCode::BAD_GATEWAY);
+                return StatusCode::BAD_GATEWAY.into_response();
             }
         }
     } else {
@@ -193,7 +173,7 @@ async fn forward(deps: &Shared, cap: &str, target: &str, query: &str, page: bool
     }
     apply(
         &mut response,
-        adapter::security_headers(csp.as_deref(), false),
+        &adapter::security_headers(csp.as_deref(), false),
     );
     response
 }
@@ -219,6 +199,6 @@ async fn kit(deps: &Shared, file: &str) -> Response {
         return gone();
     }
     let mut response = served.map(Body::new);
-    apply(&mut response, adapter::security_headers(None, true));
+    apply(&mut response, &adapter::security_headers(None, true));
     response
 }

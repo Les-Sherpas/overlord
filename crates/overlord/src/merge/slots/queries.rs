@@ -231,10 +231,10 @@ pub fn newest_merged_slot(db: &Db, key: &str, slug: &str) -> Result<Option<(i64,
               AND e.kind IN ",
                 merged_kinds_sql!(),
                 "
-             WHERE q.workspace=?1 AND q.slug=?2 AND q.state='merged' AND q.pr IS NOT NULL
+             WHERE q.workspace=?1 AND q.slug=?2 AND q.state=?3 AND q.pr IS NOT NULL
              ORDER BY e.ts DESC, e.id DESC LIMIT 1"
             ),
-            [key, slug],
+            [key, slug, SlotState::Merged.as_str()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?)
@@ -296,15 +296,17 @@ pub fn attached_uncalled_slots(db: &Db, key: &str) -> Result<Vec<(String, String
 
 #[cfg(test)]
 mod tests {
-    use super::super::rows::{MERGED_KINDS_SQL, SETTLED_KINDS_SQL, event_kind};
-    use super::kinds_sql;
+    use super::super::rows::{SETTLED_KINDS_SQL, event_kind};
+    use super::{kinds_sql, merged_kinds_sql};
 
     #[test]
     fn the_kind_lists_spliced_into_sql_are_the_named_kinds() {
-        assert_eq!(MERGED_KINDS_SQL, kinds_sql(&event_kind::MERGED_KINDS));
-        assert_eq!(SETTLED_KINDS_SQL, kinds_sql(&event_kind::SETTLED_KINDS));
+        assert_eq!(merged_kinds_sql!(), kinds_sql(&event_kind::MERGED_KINDS));
+        let mut settled = event_kind::MERGED_KINDS.to_vec();
+        settled.push(event_kind::CLOSED_OUTSIDE);
+        assert_eq!(SETTLED_KINDS_SQL, kinds_sql(&settled));
         assert_eq!(
-            MERGED_KINDS_SQL,
+            merged_kinds_sql!(),
             "('merged','merged-outside','merged-in-train')"
         );
         assert_eq!(

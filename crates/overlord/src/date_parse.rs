@@ -2,10 +2,13 @@
 //! renderings the tests build fixtures with.
 
 #[cfg(test)]
-use overlord_core::pyfloat::py_float_repr;
+mod pyfloat;
+
 #[cfg(test)]
 use overlord_core::state::iso_millis;
 use overlord_core::state::parse_ts;
+#[cfg(test)]
+use pyfloat::py_float_repr;
 
 fn leap(year: i64) -> bool {
     (year % 4 == 0 && year % 100 != 0) || year % 400 == 0

@@ -274,15 +274,11 @@ impl Drop for Nested {
 }
 
 /// Parse `text`, within `limits` (defaults: steps by its length, 2 s, 64 levels, 1 MiB); past one, or text that does
-/// not parse, `Err`. A parse while another runs on this thread is nested in it and shares its budget, as a
-/// substitution's is. A top-level parse runs on a thread of its own with `BRUSH_STACK` of stack, waited for until
+/// not parse, `Err`. Only the reader's own nested parses run on a thread that has a budget ([`parse_nested`]); this
+/// entry is always top-level. A top-level parse runs on a thread of its own with `BRUSH_STACK` of stack, waited for until
 /// its deadline at most: past it the parse is refused and its thread left to finish alone, since brush-parser's own
 /// calls cannot be stopped midway. A parse whose thread panics is refused too.
 pub fn parse(text: &str, limits: ParseLimits) -> Result<Script, ParseError> {
-    if BUDGET.with_borrow(Option::is_some) {
-        let _nested = deeper()?;
-        return read(text);
-    }
     if text.len() > TEXT_BYTES {
         return Err(ParseError::Limit(ParseLimit {
             limit: LimitKind::Length,
@@ -328,6 +324,13 @@ pub fn parse(text: &str, limits: ParseLimits) -> Result<Script, ParseError> {
         })),
         Err(RecvTimeoutError::Disconnected) => Err(ParseError::Thread("it panicked".to_owned())),
     }
+}
+
+/// A substitution's or expansion's text, read inside the parse running on this thread: one level deeper, sharing its
+/// budget (steps, clock and depth), never a limit of its own.
+fn parse_nested(text: &str) -> Result<Script, ParseError> {
+    let _nested = deeper()?;
+    read(text)
 }
 
 /// One step, counted against the running parse's budget.
@@ -812,7 +815,7 @@ impl Reader<'_> {
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return Ok(());
         }
-        let script = match parse(inner, ParseLimits::default()) {
+        let script = match parse_nested(inner) {
             Ok(script) => script,
             Err(ParseError::Syntax(_)) => return Ok(()),
             Err(other) => return Err(other),
@@ -840,36 +843,7 @@ impl Reader<'_> {
         match compound {
             CompoundCommand::BraceGroup(group) => self.list(&group.list)?,
             CompoundCommand::Subshell(subshell) => self.list(&subshell.list)?,
-            CompoundCommand::ForClause(clause) => {
-                let mut b = self.built();
-                b.words.push(lit("for"));
-                b.words.push(lit(&clause.variable_name));
-                let mut listed = Vec::new();
-                if let Some(values) = &clause.values {
-                    b.words.push(lit("in"));
-                    for value in values {
-                        let word = self.word(value)?;
-                        listed.push(literal(&word).filter(|text| !text.contains(GLOB_CHARS)));
-                        b.words.push(word);
-                    }
-                }
-                self.emit(b);
-                // A list of plain words runs the body once for each: it is read that many times, the variable
-                // set to each word before its turn, so no word hides in a loop the body reads once.
-                let turns: Option<Vec<String>> = listed.into_iter().collect();
-                match turns {
-                    Some(turns) if turns.len() > 1 => {
-                        for turn in turns {
-                            let mut set = self.built();
-                            set.words
-                                .push(lit(&format!("{}={turn}", clause.variable_name)));
-                            self.emit(set);
-                            self.list(&clause.body.list)?;
-                        }
-                    }
-                    _ => self.list(&clause.body.list)?,
-                }
-            }
+            CompoundCommand::ForClause(clause) => self.for_clause(clause)?,
             CompoundCommand::ArithmeticForClause(clause) => {
                 let texts: Vec<&str> = [&clause.initializer, &clause.condition, &clause.updater]
                     .into_iter()
@@ -882,31 +856,8 @@ impl Reader<'_> {
                 self.emit(b);
                 self.list(&clause.body.list)?;
             }
-            CompoundCommand::CaseClause(clause) => {
-                let mut b = self.built();
-                b.words.push(lit("case"));
-                b.words.push(self.word(&clause.value)?);
-                b.words.push(lit("in"));
-                for pattern in clause.cases.iter().flat_map(|case| &case.patterns) {
-                    b.words.push(self.word(pattern)?);
-                }
-                self.emit(b);
-                for case in &clause.cases {
-                    if let Some(body) = &case.cmd {
-                        self.list(body)?;
-                    }
-                }
-            }
-            CompoundCommand::IfClause(clause) => {
-                self.list(&clause.condition)?;
-                self.list(&clause.then)?;
-                for other in clause.elses.iter().flatten() {
-                    if let Some(condition) = &other.condition {
-                        self.list(condition)?;
-                    }
-                    self.list(&other.body)?;
-                }
-            }
+            CompoundCommand::CaseClause(clause) => self.case_clause(clause)?,
+            CompoundCommand::IfClause(clause) => self.if_clause(clause)?,
             CompoundCommand::WhileClause(clause) | CompoundCommand::UntilClause(clause) => {
                 let start = self.commands.len();
                 self.list(&clause.0)?;
@@ -941,6 +892,71 @@ impl Reader<'_> {
             }
         }
         self.emit(b);
+        Ok(())
+    }
+
+    /// `for NAME in WORDS; do BODY; done`: the header as a command, then the body, read once for each plain word the
+    /// list holds.
+    fn for_clause(&mut self, clause: &ast::ForClauseCommand) -> Result<(), ParseError> {
+        let mut b = self.built();
+        b.words.push(lit("for"));
+        b.words.push(lit(&clause.variable_name));
+        let mut listed = Vec::new();
+        if let Some(values) = &clause.values {
+            b.words.push(lit("in"));
+            for value in values {
+                let word = self.word(value)?;
+                listed.push(literal(&word).filter(|text| !text.contains(GLOB_CHARS)));
+                b.words.push(word);
+            }
+        }
+        self.emit(b);
+        // A list of plain words runs the body once for each: it is read that many times, the variable
+        // set to each word before its turn, so no word hides in a loop the body reads once.
+        let turns: Option<Vec<String>> = listed.into_iter().collect();
+        match turns {
+            Some(turns) if turns.len() > 1 => {
+                for turn in turns {
+                    let mut set = self.built();
+                    set.words
+                        .push(lit(&format!("{}={turn}", clause.variable_name)));
+                    self.emit(set);
+                    self.list(&clause.body.list)?;
+                }
+            }
+            _ => self.list(&clause.body.list)?,
+        }
+        Ok(())
+    }
+
+    /// `case WORD in PATTERNS) BODY;; … esac`: the header as a command, then every body.
+    fn case_clause(&mut self, clause: &ast::CaseClauseCommand) -> Result<(), ParseError> {
+        let mut b = self.built();
+        b.words.push(lit("case"));
+        b.words.push(self.word(&clause.value)?);
+        b.words.push(lit("in"));
+        for pattern in clause.cases.iter().flat_map(|case| &case.patterns) {
+            b.words.push(self.word(pattern)?);
+        }
+        self.emit(b);
+        for case in &clause.cases {
+            if let Some(body) = &case.cmd {
+                self.list(body)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `if CONDITION; then BODY; elif …; else …; fi`: each condition and body in turn.
+    fn if_clause(&mut self, clause: &ast::IfClauseCommand) -> Result<(), ParseError> {
+        self.list(&clause.condition)?;
+        self.list(&clause.then)?;
+        for other in clause.elses.iter().flatten() {
+            if let Some(condition) = &other.condition {
+                self.list(condition)?;
+            }
+            self.list(&other.body)?;
+        }
         Ok(())
     }
 
@@ -1103,30 +1119,11 @@ impl Reader<'_> {
                     continue;
                 }
                 WordPiece::EscapeSequence(escaped) => {
-                    let c = escaped.strip_prefix('\\').unwrap_or(escaped);
-                    if c != "\n" {
-                        text.push_str(c);
-                    }
+                    push_escaped(&mut text, escaped);
                     continue;
                 }
                 WordPiece::TildeExpansion(tilde) => {
-                    text.push('~');
-                    match tilde {
-                        TildeExpr::Home => {}
-                        TildeExpr::UserHome(user) => text.push_str(user),
-                        TildeExpr::WorkingDir => text.push('+'),
-                        TildeExpr::OldWorkingDir => text.push('-'),
-                        TildeExpr::NthDirFromTopOfDirStack { n, plus_used } => {
-                            if *plus_used {
-                                text.push('+');
-                            }
-                            text.push_str(&n.to_string());
-                        }
-                        TildeExpr::NthDirFromBottomOfDirStack { n } => {
-                            text.push('-');
-                            text.push_str(&n.to_string());
-                        }
-                    }
+                    push_tilde(&mut text, tilde);
                     continue;
                 }
                 WordPiece::SingleQuotedText(t) => Segment::Lit {
@@ -1153,7 +1150,7 @@ impl Reader<'_> {
                 WordPiece::ParameterExpansion(expr) => self.param(expr, quoted)?,
                 WordPiece::CommandSubstitution(body)
                 | WordPiece::BackquotedCommandSubstitution(body) => Segment::Sub {
-                    script: Box::new(parse(body, ParseLimits::default())?),
+                    script: Box::new(parse_nested(body)?),
                     quoted,
                     proc_: false,
                 },
@@ -1328,9 +1325,8 @@ impl Reader<'_> {
             None => (None, None),
             Some((op, value)) => (
                 Some(op),
-                Some(Box::new(parse(
+                Some(Box::new(parse_nested(
                     value.as_deref().unwrap_or_default(),
-                    ParseLimits::default(),
                 )?)),
             ),
         };
@@ -1441,6 +1437,35 @@ fn digits(s: &[char], at: &mut usize, radix: u32, max: u32) -> Option<(u32, u32)
         *at += 1;
     }
     (len > 0).then_some((value, len))
+}
+
+/// A backslash escape's text: the escaped character, or nothing for an escaped newline (a line join).
+fn push_escaped(text: &mut String, escaped: &str) {
+    let c = escaped.strip_prefix('\\').unwrap_or(escaped);
+    if c != "\n" {
+        text.push_str(c);
+    }
+}
+
+/// A tilde expansion kept as the text it was written as, which the rules expand themselves.
+fn push_tilde(text: &mut String, tilde: &TildeExpr) {
+    text.push('~');
+    match tilde {
+        TildeExpr::Home => {}
+        TildeExpr::UserHome(user) => text.push_str(user),
+        TildeExpr::WorkingDir => text.push('+'),
+        TildeExpr::OldWorkingDir => text.push('-'),
+        TildeExpr::NthDirFromTopOfDirStack { n, plus_used } => {
+            if *plus_used {
+                text.push('+');
+            }
+            text.push_str(&n.to_string());
+        }
+        TildeExpr::NthDirFromBottomOfDirStack { n } => {
+            text.push('-');
+            text.push_str(&n.to_string());
+        }
+    }
 }
 
 /// The inside of `$'…'`, raw: every escape bash's `ansicstr` reads is decoded to the bytes bash makes, an unknown one

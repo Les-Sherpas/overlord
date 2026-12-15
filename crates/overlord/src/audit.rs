@@ -1,7 +1,9 @@
-//! Every web action, in one row (actor, verb, target, time, client IP, outcome), written
-//! even when the action failed.
+//! Every audited overlord action, in one row (actor, verb, target, time, client IP, outcome), written even when the
+//! action failed: the web's actions, and the CLI verbs and daemon ends that stand for one (a `config set`, a to-do
+//! closed, a terminal ended). The table keeps its first name, `web_audit`.
 
 use overlord_core::Error;
+use overlord_core::clock::DAY_SECONDS;
 use overlord_db::Db;
 use rusqlite::params;
 
@@ -27,7 +29,7 @@ pub struct AuditEntry {
 pub fn prune(db: &Db, now: f64) -> Result<usize, Error> {
     Ok(db.conn().execute(
         "DELETE FROM web_audit WHERE ts < ?",
-        [now - AUDIT_DAYS * 86_400.0],
+        [now - AUDIT_DAYS * DAY_SECONDS],
     )?)
 }
 

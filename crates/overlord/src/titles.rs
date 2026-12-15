@@ -19,11 +19,11 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Semaphore;
 
-use crate::config::stored::{TITLES_ENABLED, TITLES_MODEL, TITLES_MODEL_DEFAULT};
+use crate::config::stored::{TITLES_ENABLED, TITLES_MODEL, TITLES_MODEL_DEFAULT, stored_value};
 use crate::locks::lock;
 use crate::model::{OneShot, json_reply, model_failed};
 use crate::prompts;
-use crate::store::stored::{stored_choice, stored_text};
+use crate::store::stored::stored_text;
 
 /// The prompt a batch renders.
 pub const PROMPT: &str = "chat-titles";
@@ -83,7 +83,7 @@ impl Wanted {
 
 /// Whether the workspace titles its chats with a model (`navigator.titles`, on by default).
 pub fn enabled(db: &Db, key: &str) -> Result<bool, Error> {
-    Ok(stored_choice(db, key, TITLES_ENABLED, &["on", "off"], "on")? == "on")
+    Ok(stored_value(db, key, TITLES_ENABLED)? == "on")
 }
 
 /// The model the row names, else the cheap default.

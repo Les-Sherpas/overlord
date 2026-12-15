@@ -4,7 +4,7 @@ use overlord_core::Error;
 use overlord_core::http::{HttpClient, encode_uri_component};
 use serde_json::Value;
 
-use super::{Ctx, Handler, Output, Registry};
+use super::{Ctx, Handler, Output, Registry, is_success};
 use crate::client::endpoint;
 use crate::swarm::Swarm;
 use crate::swarm::panel_read::panel_read;
@@ -57,7 +57,7 @@ async fn get(ctx: Ctx) -> Result<Output, Error> {
         .await
         .map_err(|e| Error::internal(e.to_string()))?;
     let body = body_of(&reply.body);
-    if !(200..300).contains(&reply.status) {
+    if !is_success(reply.status) {
         let said = match &body {
             Value::String(text) => text.clone(),
             other => other.to_string(),

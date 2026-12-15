@@ -11,7 +11,7 @@ publish = false
 default = []
 # The async parts (Clock::sleep, Exec::run_async, poll_until, the HTTP client, the RPC line reader): off, the crate runs without tokio, as
 # `overlord guard check` must (layer 09).
-rt = ["dep:tokio", "dep:tokio-util", "dep:futures-core", "dep:reqwest", "dep:url"]
+rt = ["dep:tokio", "dep:reqwest", "dep:url"]
 # `From<rusqlite::Error> for Error`, for overlord-db and its callers.
 sqlite = ["dep:rusqlite"]
 # The test doubles (`clock::FakeClock`): only dependants' [dev-dependencies] enable it, so no shipped binary compiles them.
@@ -35,8 +35,6 @@ http.workspace = true
 overlord-node-proto.workspace = true
 rusqlite = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
-tokio-util = { workspace = true, optional = true }
-futures-core = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 

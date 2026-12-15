@@ -4,6 +4,7 @@
 //! afresh, so the panel shows it at once. Names and order stay Mimic's: overlordd keeps no copy.
 
 use axum::http::StatusCode;
+use overlord_core::clock::to_ms;
 use serde::Deserialize;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -53,7 +54,7 @@ fn accounts(call: &Call) -> Result<Accounts, ApiError> {
 /// The usage status after a change: Mimic read under one lock, so the answer cannot predate the change.
 async fn fresh_usage(call: &Call) -> Result<UsageStatus, ApiError> {
     let reader = status_reader(&call.deps);
-    Ok(reader.read_fresh(call.deps.now() * 1000.0).await)
+    Ok(reader.read_fresh(to_ms(call.deps.now())).await)
 }
 
 /// Start adding an account to Mimic: Anthropic's authorization page to open in a browser, which ends on a page showing a code to paste back (`POST /mimic/accounts/sign-in/finish`). A new start replaces a sign-in Mimic still waits on

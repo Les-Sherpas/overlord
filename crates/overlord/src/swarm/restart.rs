@@ -10,10 +10,10 @@ use rusqlite::OptionalExtension as _;
 use serde_json::{Map, Value, json};
 
 use super::Swarm;
-use super::names::{is_name, reserve};
+use super::names::{SESSION_NAME_PATTERN, is_session_name, reserve};
 use super::rebrief::rebrief;
 use super::repo::workspace_cwd;
-use super::sessions_life::launch_main;
+use super::sessions_life::{MainLaunch, launch_main};
 use super::table::render_table;
 use crate::config::stored::{
     RESUME_SETTLE_POLL_MS, RESUME_SETTLE_POLL_SETTING, RESUME_SETTLE_SECONDS, RESUME_SETTLE_SETTING,
@@ -25,33 +25,22 @@ use crate::store::sessions::{self, assert_session, main_session, read_session};
 use crate::store::stored::stored_int;
 use crate::store::workspaces::read_workspace;
 
-fn recorded_main(s: &Swarm, key: &str) -> Result<Option<String>, Error> {
-    Ok(s.db()
-        .conn()
-        .query_row(
-            "SELECT name FROM sessions WHERE workspace=? AND main=1",
-            [key],
-            |r| r.get(0),
-        )
-        .optional()?)
-}
-
 /// The main session to start: `--main`, else the workspace's.
 fn pick_main(s: &Swarm, key: &str, main_session: Option<&str>) -> Result<String, Error> {
     if let Some(main_session) = main_session.filter(|l| !l.is_empty()) {
         check_main(s, key, main_session)?;
         return Ok(main_session.to_owned());
     }
-    recorded_main(s, key)?
+    sessions::recorded_main_name(&s.db(), key)?
         .ok_or_else(|| Error::needs_human("choose the main session: pass --main", Map::new()))
 }
 
 /// `--main <name>`: a valid name no session of another workspace, and no other session of this one, carries (names
 /// are unique across every workspace).
 fn check_main(s: &Swarm, key: &str, name: &str) -> Result<(), Error> {
-    if !is_name(name) {
+    if !is_session_name(name) {
         return Err(Error::refused(format!(
-            "session name must match ^[A-Za-z][A-Za-z0-9_-]{{0,63}}$: {name}"
+            "session name must match {SESSION_NAME_PATTERN}: {name}"
         )));
     }
     let holder: Option<(String, bool)> = s
@@ -114,7 +103,8 @@ pub async fn restart_main(s: &Swarm, key: &str, spec: &RestartSpec<'_>) -> Resul
     let cwd = workspace_cwd(key, recorded_cwd.as_deref(), state.path())?;
     let main_session = pick_main(s, key, spec.main)?;
     let running = runs(s, &main_session).await?;
-    let replaced = match recorded_main(s, key)? {
+    let recorded = sessions::recorded_main_name(&s.db(), key)?;
+    let replaced = match recorded {
         Some(recorded) if recorded != main_session && runs(s, &recorded).await? => Some(recorded),
         _ => None,
     };
@@ -153,12 +143,14 @@ pub async fn restart_main(s: &Swarm, key: &str, spec: &RestartSpec<'_>) -> Resul
     let home = launch_main(
         s,
         key,
-        &cwd,
-        &main_session,
-        spec.model,
-        workspace_name.as_deref(),
-        None,
-        None,
+        MainLaunch {
+            cwd: &cwd,
+            session: &main_session,
+            model: spec.model,
+            label: workspace_name.as_deref(),
+            name: None,
+            restore: None,
+        },
     )
     .await?;
     let briefed = rebrief(s, key, true).await?;
@@ -294,12 +286,14 @@ pub async fn resume_main(s: &Swarm, key: &str, how: Resume) -> Result<Value, Err
     let home = launch_main(
         s,
         key,
-        &cwd,
-        &main,
-        workspace.model.as_deref().unwrap_or_default(),
-        None,
-        None,
-        Some(&file),
+        MainLaunch {
+            cwd: &cwd,
+            session: &main,
+            model: workspace.model.as_deref().unwrap_or_default(),
+            label: None,
+            name: None,
+            restore: Some(&file),
+        },
     )
     .await?;
     tracing::info!("restart {key}: {main} resumed {file} in {}", home.pane);

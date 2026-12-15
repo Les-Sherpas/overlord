@@ -163,40 +163,58 @@ fn number(stored: &BTreeMap<String, String>, name: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// The cursors the mimic source keeps between passes.
+mod mac_cursor {
+    /// Consecutive failed reads (`Number` text, as TS wrote it).
+    pub const FAILURES: &str = "mac:failures";
+    /// Why the last read failed.
+    pub const WHY: &str = "mac:why";
+    /// When the source was last read.
+    pub const LAST_RUN: &str = "mac:last-run";
+    /// The newest sequence number read.
+    pub const SEQ: &str = "mac:seq";
+    /// Each error key's newest time read, as a JSON object.
+    pub const ERRORS: &str = "mac:errors";
+}
+
+/// The mimic source's state after `failures` failed reads in a row, the last for `why`.
+fn mac_state(failures: f64, why: String) -> MacState {
+    MacState {
+        unavailable: failures >= MAC_FAILURES,
+        why,
+    }
+}
+
 /// mimic, when on and due; updates the failure count. Returns the sightings and whether the source is unavailable.
 async fn mac_read(
     deps: &WatchDeps<'_>,
     key: &str,
     stored: &BTreeMap<String, String>,
 ) -> Result<(Vec<Sighting>, MacState), Error> {
-    let failures = number(stored, "mac:failures");
-    let why = stored.get("mac:why").cloned().unwrap_or_default();
-    let state = |n: f64, w: String| MacState {
-        unavailable: n >= MAC_FAILURES,
-        why: w,
-    };
+    let failures = number(stored, mac_cursor::FAILURES);
+    let why = stored.get(mac_cursor::WHY).cloned().unwrap_or_default();
     let on = stored_choice(&lock(deps.db), key, MAC_SETTING, &MAC_CHOICES, MAC_DEFAULT)? == "on";
     if !on {
         return Ok((Vec::new(), MacState::default()));
     }
-    if deps.now - number(stored, "mac:last-run") < MAC_EVERY_S {
-        return Ok((Vec::new(), state(failures, why)));
+    if deps.now - number(stored, mac_cursor::LAST_RUN) < MAC_EVERY_S {
+        return Ok((Vec::new(), mac_state(failures, why)));
     }
     set_cursor(
         lock(deps.db).conn(),
         key,
-        "mac:last-run",
+        mac_cursor::LAST_RUN,
         &js_number(deps.now),
     )?;
     let errors: BTreeMap<String, f64> =
-        serde_json::from_str(stored.get("mac:errors").map_or("{}", String::as_str))?;
+        serde_json::from_str(stored.get(mac_cursor::ERRORS).map_or("{}", String::as_str))?;
     let cursors = MacCursors {
         errors,
-        seq: number(stored, "mac:seq"),
+        seq: number(stored, mac_cursor::SEQ),
     };
     match mac_sightings(deps.mimic, &cursors).await? {
         MacRead::Failed { why, missing: true } => {
-            set_cursor(lock(deps.db).conn(), key, "mac:why", &why)?;
+            set_cursor(lock(deps.db).conn(), key, mac_cursor::WHY, &why)?;
             Ok((
                 Vec::new(),
                 MacState {
@@ -209,42 +227,60 @@ async fn mac_read(
             why,
             missing: false,
         } => {
-            let n = failures + 1.0;
-            {
-                let db = lock(deps.db);
-                set_cursor(db.conn(), key, "mac:failures", &js_number(n))?;
-                set_cursor(db.conn(), key, "mac:why", &why)?;
-            }
-            #[allow(
-                clippy::float_cmp,
-                reason = "a count of whole failures, compared as TS compares it"
-            )]
-            if n == 1.0 || n == MAC_FAILURES {
-                tracing::info!(
-                    "overlordd: anthropic429: mimic read failed ({}): {why}",
-                    js_number(n)
-                );
-            }
-            Ok((Vec::new(), state(n, why)))
+            let n = record_mac_failure(deps, key, failures, &why)?;
+            Ok((Vec::new(), mac_state(n, why)))
         }
         MacRead::Ok { sightings, cursors } => {
-            let db = lock(deps.db);
-            set_cursor(db.conn(), key, "mac:failures", "0")?;
-            set_cursor(db.conn(), key, "mac:seq", &js_number(cursors.seq))?;
-            let errors: Map<String, Value> = cursors
-                .errors
-                .iter()
-                .map(|(k, v)| (k.clone(), json!(v)))
-                .collect();
-            set_cursor(
-                db.conn(),
-                key,
-                "mac:errors",
-                &Value::Object(errors).to_string(),
-            )?;
-            Ok((sightings, state(0.0, String::new())))
+            record_mac_read(deps, key, &cursors)?;
+            Ok((sightings, mac_state(0.0, String::new())))
         }
     }
+}
+
+/// One more failed read after `failures`, for `why`: stored, and logged on the first and at [`MAC_FAILURES`]. Answers
+/// the new count.
+fn record_mac_failure(
+    deps: &WatchDeps<'_>,
+    key: &str,
+    failures: f64,
+    why: &str,
+) -> Result<f64, Error> {
+    let n = failures + 1.0;
+    {
+        let db = lock(deps.db);
+        set_cursor(db.conn(), key, mac_cursor::FAILURES, &js_number(n))?;
+        set_cursor(db.conn(), key, mac_cursor::WHY, why)?;
+    }
+    #[allow(
+        clippy::float_cmp,
+        reason = "a count of whole failures, compared as TS compares it"
+    )]
+    if n == 1.0 || n == MAC_FAILURES {
+        tracing::info!(
+            "overlordd: anthropic429: mimic read failed ({}): {why}",
+            js_number(n)
+        );
+    }
+    Ok(n)
+}
+
+/// A read that succeeded: the failures reset and the read's cursors kept for the next one.
+fn record_mac_read(deps: &WatchDeps<'_>, key: &str, cursors: &MacCursors) -> Result<(), Error> {
+    let db = lock(deps.db);
+    set_cursor(db.conn(), key, mac_cursor::FAILURES, "0")?;
+    set_cursor(db.conn(), key, mac_cursor::SEQ, &js_number(cursors.seq))?;
+    let errors: Map<String, Value> = cursors
+        .errors
+        .iter()
+        .map(|(k, v)| (k.clone(), json!(v)))
+        .collect();
+    set_cursor(
+        db.conn(),
+        key,
+        mac_cursor::ERRORS,
+        &Value::Object(errors).to_string(),
+    )?;
+    Ok(())
 }
 
 /// An episode while a ticket is open: settled on that ticket first, then told to its session (best effort) and logged

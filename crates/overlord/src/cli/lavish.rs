@@ -10,6 +10,7 @@ use overlord_core::exec::{Call, Exec, RealExec};
 use overlord_core::{Env, Error};
 use serde_json::{Value, json};
 
+use super::is_success;
 use crate::client::api_request;
 use crate::lavish::tools::Tools;
 use crate::lavish::wrapper::{COMMANDS, HELP_PREAMBLE, Refusal, with_block};
@@ -131,7 +132,7 @@ fn field<'a>(body: &'a Value, name: &str) -> &'a str {
 }
 
 fn checked(status: u16, body: &Value) -> Result<(), Error> {
-    if (200..300).contains(&status) {
+    if is_success(status) {
         return Ok(());
     }
     let said = field(body, "error");

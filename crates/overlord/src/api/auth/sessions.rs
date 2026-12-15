@@ -7,6 +7,7 @@ use rusqlite::{OptionalExtension as _, params};
 
 use super::{base64url, same_bytes};
 use crate::digest::{random_bytes, sha256_hex};
+pub use crate::web_sessions::{ABSOLUTE_SECONDS, live_session};
 
 /// A login's server-side record.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,8 +23,6 @@ pub struct Session {
 
 /// 12 h: a session's life, extended on use.
 pub const SESSION_SECONDS: f64 = 12.0 * 60.0 * 60.0;
-/// No session outlives this, however often it is used.
-pub const ABSOLUTE_SECONDS: f64 = 7.0 * 24.0 * 60.0 * 60.0;
 /// After a rotation the previous id keeps working this long.
 const GRACE_SECONDS: f64 = 60.0;
 
@@ -149,22 +148,6 @@ pub fn session_count(db: &Db) -> Result<i64, Error> {
     Ok(db
         .conn()
         .query_row("SELECT count(*) FROM web_sessions", [], |r| r.get(0))?)
-}
-
-/// The session a long-lived request opened with, followed through its rotations: its current id, or `None` once
-/// revoked or expired. Reads only.
-pub fn live_session(db: &Db, id: &str, now: f64) -> Result<Option<String>, Error> {
-    let found: Option<(String, f64, f64)> = db
-        .conn()
-        .query_row(
-            "SELECT id, expires_ts, created_ts FROM web_sessions WHERE id = ? OR prev_id = ?",
-            params![id, id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    Ok(found.and_then(|(id, expires, created)| {
-        (expires > now && now - created <= ABSOLUTE_SECONDS).then_some(id)
-    }))
 }
 
 /// Two secrets equal, compared in constant time over their UTF-8 bytes.

@@ -65,6 +65,11 @@ pub fn js_trim(text: &str) -> &str {
     text.trim_matches(is_js_space)
 }
 
+/// JS `\s` (`WhiteSpace` and `LineTerminator`), as the inside of a regex character class: the same set as
+/// [`is_js_space`].
+pub const SPACE: &str =
+    r"\t\n\x0B\x0C\r \xA0\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
+
 /// One JS `\s` code point (`WhiteSpace` or `LineTerminator`).
 pub fn is_js_space(ch: char) -> bool {
     matches!(
@@ -175,7 +180,7 @@ pub fn js_number(value: f64) -> String {
 /// The shortest round-trip decimal digits of a finite positive `value` and its decimal exponent: `value` =
 /// `d.ddd × 10^exponent`, read off [`js_number`]'s spelling (`0.000123`, `100`, `1.5e-7`). A tie between two shortest
 /// spellings takes the even digit (`1585801538504796.25` → `…796.2`), as ECMAScript and Python's `repr` both do.
-pub(crate) fn shortest_digits(value: f64) -> (String, i64) {
+pub fn shortest_digits(value: f64) -> (String, i64) {
     let mut buffer = ryu_js::Buffer::new();
     let text = buffer.format_finite(value);
     let (mantissa, exponent) = text.split_once('e').unwrap_or((text, "0"));
@@ -357,7 +362,7 @@ fn array_index(key: &str) -> Option<u32> {
     key.parse::<u32>().ok().filter(|index| *index != u32::MAX)
 }
 
-/// The TS suite's `dumps` cases (its float half is in `pyfloat.rs`) plus the plan's own `dumps`/`repr` cases, each
+/// The TS suite's `dumps` cases (its float half is in `overlord`'s `date_parse/pyfloat.rs`) plus the plan's own `dumps`/`repr` cases, each
 /// checked against `bun` (`JSON.stringify(v, null, 2)` and the TS `repr`).
 #[cfg(test)]
 #[allow(
@@ -368,8 +373,8 @@ fn array_index(key: &str) -> Option<u32> {
 )]
 mod tests {
     use super::{
-        dumps, js_integer, js_number, js_number_of, js_string, js_trim, repr, slice_utf16,
-        stringify,
+        SPACE, dumps, is_js_space, js_integer, js_number, js_number_of, js_string, js_trim, repr,
+        slice_utf16, stringify,
     };
     use serde_json::{Value, json};
 
@@ -452,6 +457,20 @@ mod tests {
         assert_eq!(repr("say \"hi\""), "'say \"hi\"'");
         assert_eq!(repr("both ' \""), "'both \\' \"'");
         assert_eq!(repr("a\nb\u{1}\u{7f}\t\\"), "'a\\nb\\x01\\x7f\\t\\\\'");
+    }
+
+    #[test]
+    fn the_space_class_and_is_js_space_name_one_set() {
+        let class = regex::Regex::new(&format!("^[{SPACE}]$")).unwrap();
+        for code in 0..=0x10_FFFF_u32 {
+            if let Some(ch) = char::from_u32(code) {
+                assert_eq!(
+                    class.is_match(&ch.to_string()),
+                    is_js_space(ch),
+                    "U+{code:04X}"
+                );
+            }
+        }
     }
 
     #[test]

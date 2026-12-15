@@ -2,18 +2,29 @@
 //! repository it works on ([`workspace_repo`]), and the local clone a `--repo` names ([`clone_of`]).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use overlord_core::exec::{Call, Exec};
+use overlord_core::exec::{Call, Exec, RUN_TIMEOUT, Ran};
 use overlord_core::github::{origin_repo_of, repo_name};
 use overlord_core::json::js_trim;
 use overlord_core::{Env, Error};
 
 use super::panes::workspace_dir;
 
-fn git(exec: &dyn Exec, dir: &str, args: &[&str]) -> Option<String> {
+/// Ceiling on a `git` call over a ticket's worktree or clone, a fetch included: an unreachable remote costs its caller
+/// this, never a hang.
+pub(super) const GIT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// `git -C <dir> <args>`, bounded by `timeout`: what git answered, untrimmed.
+pub(super) fn run_git(exec: &dyn Exec, dir: &str, args: &[&str], timeout: Duration) -> Ran {
     let mut call = vec!["git", "-C", dir];
     call.extend_from_slice(args);
-    let ran = exec.run(&Call::new(call));
+    exec.run(&Call::new(call).timeout(timeout))
+}
+
+/// What a successful `git -C <dir> <args>` printed, trimmed; `None` when it failed.
+fn git(exec: &dyn Exec, dir: &str, args: &[&str]) -> Option<String> {
+    let ran = run_git(exec, dir, args, RUN_TIMEOUT);
     (ran.code == 0).then(|| js_trim(&ran.out).to_owned())
 }
 

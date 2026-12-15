@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use overlord_core::Error;
 use overlord_core::http::{HttpClient, HttpFailure, JSON_HEADERS};
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use percent_encoding::utf8_percent_encode;
 use serde_json::{Value, json};
+
+use crate::capability::frame::STRICT;
 
 /// What `/health` names itself.
 pub const APP: &str = "lavish-axi";
@@ -374,13 +376,6 @@ pub fn query_key(query: Option<&str>) -> Option<String> {
         .find(|(name, _)| name == "key")
         .map(|(_, value)| value.into_owned())
 }
-
-/// What a forwarded path segment or query value is encoded with: everything but ALPHA, DIGIT and `-._~`.
-pub const STRICT: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~');
 
 /// The query parameters lavish reads of a page, an asset or its SDK; nothing else of the browser's query goes through.
 const FORWARDED_PARAMS: [&str; 3] = ["key", "artifact_load_token", "artifact_revision"];

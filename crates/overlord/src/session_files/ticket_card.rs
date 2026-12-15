@@ -1,5 +1,6 @@
-//! The one rule for a ticket card, shared by the `ticket_card` tool (which
-//! refuses a bad call) and both transcript mappings (which draw only what it accepts).
+//! The one rule for a ticket card, as the transcript mapping (`session_files::transcript`) reads it: a `ticket_card`
+//! call is drawn as a card only when the rule accepts its arguments. The tool and the web client hold their own copies,
+//! kept in step by `overlord-core/tests/fixtures/lead-rules.json`.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -9,12 +10,12 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
-use crate::json::stringify;
+use overlord_core::json::stringify;
 
 pub const TICKET_CARD: &str = "ticket_card";
 
 /// What the main session reports: a pull request ready, merged or live, or merged tickets waiting for an upgrade.
-pub(crate) const CARD_KINDS: [&str; 4] = ["ready", "merged", "live", "upgrade"];
+const CARD_KINDS: [&str; 4] = ["ready", "merged", "live", "upgrade"];
 
 /// What a card reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]

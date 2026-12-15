@@ -1983,7 +1983,7 @@ fn daemon_timeout_readings(env: &Env) -> Vec<(&'static str, f64)> {
             whole(crate::secrets::self_service::authorization_ttl(env)),
         ),
         (INBOX_KEEP, crate::vigie::events::inbox_keep(env) / 86_400.0),
-        (CAPABILITY_TTL, crate::lavish::capability::ttl(env)),
+        (CAPABILITY_TTL, crate::capability::ttl(env)),
     ]
 }
 

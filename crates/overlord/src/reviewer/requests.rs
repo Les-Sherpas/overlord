@@ -17,6 +17,15 @@ pub enum RequestKind {
     Merge,
 }
 
+impl RequestKind {
+    /// The word `review_requests.kind` stores.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            RequestKind::Merge => "merge",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestState {
     Waiting,
@@ -25,11 +34,20 @@ pub enum RequestState {
 }
 
 impl RequestState {
+    /// The word `review_requests.state` stores.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            RequestState::Waiting => "waiting",
+            RequestState::Assigned => "assigned",
+            RequestState::Closed => "closed",
+        }
+    }
+
     fn from_db(s: &str) -> Result<RequestState, Error> {
         match s {
-            "waiting" => Ok(RequestState::Waiting),
-            "assigned" => Ok(RequestState::Assigned),
-            "closed" => Ok(RequestState::Closed),
+            WAITING => Ok(RequestState::Waiting),
+            ASSIGNED => Ok(RequestState::Assigned),
+            CLOSED => Ok(RequestState::Closed),
             other => Err(Error::internal(format!(
                 "unknown review_requests.state: {other}"
             ))),
@@ -79,13 +97,21 @@ pub struct Ask {
     pub body: String,
 }
 
+/// The stored words, for the SQL below.
+const MERGE: &str = RequestKind::Merge.as_str();
+const WAITING: &str = RequestState::Waiting.as_str();
+const ASSIGNED: &str = RequestState::Assigned.as_str();
+const CLOSED: &str = RequestState::Closed.as_str();
+/// A request still open: waiting or assigned (any state but [`CLOSED`]).
+const OPEN_SQL: &str = "state != 'closed'";
+
 const COLUMNS: &str = "id, workspace, kind, slug, repo, pr, sha, author, pinned, reviewer, seq, state, subject, body, created_ts, assigned_ts, closed_ts, note, escalated_ts, requeued_ts, nudged_ts, passed_over, delta_from, fell_back, drop_due";
 
 fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewRequest> {
     let kind_s: String = r.get(2)?;
     let state_s: String = r.get(11)?;
     let kind = match kind_s.as_str() {
-        "merge" => RequestKind::Merge,
+        MERGE => RequestKind::Merge,
         other => {
             return Err(rusqlite::Error::FromSqlConversionFailure(
                 2,
@@ -155,7 +181,7 @@ pub fn open_merge_request(
 ) -> Result<Option<ReviewRequest>, Error> {
     let sql = format!(
         "SELECT {COLUMNS} FROM review_requests
-        WHERE workspace=?1 AND kind='merge' AND repo=lower(?2) AND pr=?3 AND sha=?4 AND state != 'closed'
+        WHERE workspace=?1 AND kind='{MERGE}' AND repo=lower(?2) AND pr=?3 AND sha=?4 AND {OPEN_SQL}
         ORDER BY id LIMIT 1"
     );
     Ok(db
@@ -240,9 +266,11 @@ pub fn pin_for(
     let last: Option<LastRequest> = db
         .conn()
         .query_row(
-            "SELECT reviewer, pinned, assigned_ts FROM review_requests
-             WHERE workspace=?1 AND kind='merge' AND repo=lower(?2) AND pr=?3
-             ORDER BY id DESC LIMIT 1",
+            &format!(
+                "SELECT reviewer, pinned, assigned_ts FROM review_requests
+             WHERE workspace=?1 AND kind='{MERGE}' AND repo=lower(?2) AND pr=?3
+             ORDER BY id DESC LIMIT 1"
+            ),
             params![key, repo, pr],
             |r| {
                 Ok(LastRequest {
@@ -314,9 +342,11 @@ pub fn request_merge(
         )?;
         let seq = max_seq.unwrap_or(0.0) + 1.0;
         db.conn().execute(
-            "INSERT INTO review_requests
+            &format!(
+                "INSERT INTO review_requests
              (workspace, kind, slug, repo, pr, sha, author, pinned, seq, subject, body, created_ts, delta_from)
-             VALUES (?1, 'merge', ?2, lower(?3), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             VALUES (?1, '{MERGE}', ?2, lower(?3), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+            ),
             params![
                 key,
                 r.slug,
@@ -363,7 +393,7 @@ fn open_requests_of_pr(
 ) -> Result<Vec<ReviewRequest>, Error> {
     let sql = format!(
         "SELECT {COLUMNS} FROM review_requests
-         WHERE workspace=?1 AND kind='merge' AND repo=lower(?2) AND pr=?3 AND state != 'closed'
+         WHERE workspace=?1 AND kind='{MERGE}' AND repo=lower(?2) AND pr=?3 AND {OPEN_SQL}
          ORDER BY seq, id"
     );
     let mut stmt = db.conn().prepare(&sql)?;
@@ -376,7 +406,7 @@ fn open_requests_of_pr(
 /// The workspace's open requests in FIFO order: assigned and waiting alike.
 pub fn open_requests(db: &Db, key: &str) -> Result<Vec<ReviewRequest>, Error> {
     let sql = format!(
-        "SELECT {COLUMNS} FROM review_requests WHERE workspace=?1 AND state != 'closed' ORDER BY seq, id"
+        "SELECT {COLUMNS} FROM review_requests WHERE workspace=?1 AND {OPEN_SQL} ORDER BY seq, id"
     );
     let mut stmt = db.conn().prepare(&sql)?;
     let rows = stmt
@@ -389,7 +419,7 @@ pub fn open_requests(db: &Db, key: &str) -> Result<Vec<ReviewRequest>, Error> {
 /// while it is still on another, and its omp reads it after its turn.
 pub fn held_requests(db: &Db, key: &str, reviewer: &str) -> Result<Vec<ReviewRequest>, Error> {
     let sql = format!(
-        "SELECT {COLUMNS} FROM review_requests WHERE workspace=?1 AND state='assigned' AND reviewer=?2
+        "SELECT {COLUMNS} FROM review_requests WHERE workspace=?1 AND state='{ASSIGNED}' AND reviewer=?2
          ORDER BY assigned_ts, id"
     );
     let mut stmt = db.conn().prepare(&sql)?;
@@ -412,7 +442,9 @@ pub fn first_held(
     };
     let assigned = first.assigned_ts.unwrap_or(first.created_ts);
     let last_closed: Option<f64> = db.conn().query_row(
-        "SELECT MAX(closed_ts) FROM review_requests WHERE workspace=?1 AND reviewer=?2 AND state='closed'",
+        &format!(
+            "SELECT MAX(closed_ts) FROM review_requests WHERE workspace=?1 AND reviewer=?2 AND state='{CLOSED}'"
+        ),
         params![key, reviewer],
         |row| row.get(0),
     )?;
@@ -500,7 +532,7 @@ pub fn queue_is_starved(db: &Db, key: &str, queue_minutes: i64, now: f64) -> Res
 /// Record that the main session was told `request_id` waited too long.
 pub fn mark_escalated(db: &Db, request_id: i64, now: f64) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE review_requests SET escalated_ts=?1 WHERE id=?2 AND state='waiting'",
+        &format!("UPDATE review_requests SET escalated_ts=?1 WHERE id=?2 AND state='{WAITING}'"),
         params![now, request_id],
     )?;
     Ok(())
@@ -540,7 +572,9 @@ fn close_request(
 ) -> Result<(), Error> {
     let drop_due = drop == Drop::Tell && r.state == RequestState::Assigned && r.reviewer.is_some();
     db.conn().execute(
-        "UPDATE review_requests SET state='closed', closed_ts=?1, note=?2, drop_due=?3 WHERE id=?4",
+        &format!(
+            "UPDATE review_requests SET state='{CLOSED}', closed_ts=?1, note=?2, drop_due=?3 WHERE id=?4"
+        ),
         params![now, note, drop_due, r.id],
     )?;
     if r.state == RequestState::Assigned
@@ -662,7 +696,7 @@ pub fn fall_back_to_full(
 /// The closed requests whose reviewer is still to be told to drop them (`drop_due`), oldest first.
 pub fn drops_due(db: &Db, key: &str) -> Result<Vec<ReviewRequest>, Error> {
     let sql = format!(
-        "SELECT {COLUMNS} FROM review_requests WHERE workspace=?1 AND state='closed' AND drop_due=1 ORDER BY id"
+        "SELECT {COLUMNS} FROM review_requests WHERE workspace=?1 AND state='{CLOSED}' AND drop_due=1 ORDER BY id"
     );
     let mut stmt = db.conn().prepare(&sql)?;
     let rows = stmt
@@ -708,14 +742,14 @@ pub struct IdleReviewer {
 
 /// The pool's live reviewers holding no request, longest idle first (then the lower slot).
 pub fn idle_reviewers(db: &Db, key: &str) -> Result<Vec<IdleReviewer>, Error> {
-    let mut stmt = db.conn().prepare(
+    let mut stmt = db.conn().prepare(&format!(
         "SELECT name, instance, idle_ts FROM sessions r
          WHERE workspace=?1 AND profile='reviewer' AND pane IS NOT NULL
            AND NOT EXISTS (
                SELECT 1 FROM review_requests q
-               WHERE q.workspace=r.workspace AND q.state='assigned' AND q.reviewer=r.name
-           )",
-    )?;
+               WHERE q.workspace=r.workspace AND q.state='{ASSIGNED}' AND q.reviewer=r.name
+           )"
+    ))?;
     let mut rows: Vec<(String, String, f64)> = stmt
         .query_map([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -829,7 +863,9 @@ fn take_idle_for(
 /// `review-asked` event; `r` is updated to match.
 fn hand_to(db: &Db, key: &str, r: &mut ReviewRequest, chosen: &str, now: f64) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE review_requests SET state='assigned', reviewer=?1, assigned_ts=?2, nudged_ts=NULL, note='' WHERE id=?3",
+        &format!(
+            "UPDATE review_requests SET state='{ASSIGNED}', reviewer=?1, assigned_ts=?2, nudged_ts=NULL, note='' WHERE id=?3"
+        ),
         params![chosen, now, r.id],
     )?;
     if let (Some(repo), Some(pr)) = (r.repo.as_deref(), r.pr) {
@@ -861,17 +897,19 @@ pub fn take_back(db: &Db, key: &str, id: i64, now: f64, why: &str) -> Result<(),
             return Ok(());
         }
         let min_seq: Option<f64> = db.conn().query_row(
-            "SELECT MIN(seq) FROM review_requests WHERE workspace=?1 AND state != 'closed'",
+            &format!("SELECT MIN(seq) FROM review_requests WHERE workspace=?1 AND {OPEN_SQL}"),
             [key],
             |row| row.get(0),
         )?;
         let head = min_seq.unwrap_or(1.0) - 1.0;
         db.conn().execute(
-            "UPDATE review_requests
-             SET state='waiting', reviewer=NULL, assigned_ts=NULL, nudged_ts=NULL, seq=?1, note=?2,
+            &format!(
+                "UPDATE review_requests
+             SET state='{WAITING}', reviewer=NULL, assigned_ts=NULL, nudged_ts=NULL, seq=?1, note=?2,
                  requeued_ts=?5, escalated_ts=NULL,
                  pinned=CASE WHEN pinned=?3 THEN NULL ELSE pinned END
-             WHERE id=?4",
+             WHERE id=?4"
+            ),
             params![head, why, r.reviewer, r.id, now],
         )?;
         if let (Some(repo), Some(pr), Some(reviewer)) =
@@ -944,7 +982,7 @@ pub fn take_back_silent(
 /// another reviewer since it was read.
 pub fn mark_nudged(db: &Db, request_id: i64, reviewer: &str, now: f64) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE review_requests SET nudged_ts=?1 WHERE id=?2 AND state='assigned' AND reviewer=?3",
+        &format!("UPDATE review_requests SET nudged_ts=?1 WHERE id=?2 AND state='{ASSIGNED}' AND reviewer=?3"),
         params![now, request_id, reviewer],
     )?;
     Ok(())

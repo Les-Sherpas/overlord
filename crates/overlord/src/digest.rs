@@ -1,4 +1,5 @@
-//! Random bytes, SHA-256 and lowercase hex: the one copy every secret, fingerprint and content hash of overlord uses.
+//! Random bytes, SHA-256, lowercase hex, unpadded base64url and a constant-time compare: the one copy every secret,
+//! fingerprint and content hash of overlord uses.
 
 use std::fmt::Write as _;
 
@@ -19,6 +20,17 @@ pub fn hex(bytes: &[u8]) -> String {
         let _ = write!(out, "{b:02x}");
     }
     out
+}
+
+/// Unpadded base64url (`Buffer#toString("base64url")`).
+pub fn base64url(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Two byte strings equal, in time that depends on their length only.
+pub fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0_u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// SHA-256 of `data`.

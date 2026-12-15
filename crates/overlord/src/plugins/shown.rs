@@ -5,8 +5,8 @@
 use overlord_core::Error;
 use overlord_db::Db;
 
-use crate::config::stored::PLUGINS_ENABLED;
-use crate::store::stored::{forget_value, store_value, stored_choice, stored_text};
+use crate::config::stored::{PLUGINS_ENABLED, stored_value};
+use crate::store::stored::{forget_value, store_value, stored_text};
 
 /// The ids hidden in a workspace, as a JSON array of strings in its `settings` row. Settings → Plugins writes it through
 /// `POST /api/plugins/{id}/shown`; it is no row of the page.
@@ -14,7 +14,7 @@ pub const PLUGINS_HIDDEN: &str = "plugins.hidden";
 
 /// Whether plugin screens load in workspace `key`.
 pub fn plugins_on(db: &Db, key: &str) -> Result<bool, Error> {
-    Ok(stored_choice(db, key, PLUGINS_ENABLED, &["on", "off"], "on")? == "on")
+    Ok(stored_value(db, key, PLUGINS_ENABLED)? == "on")
 }
 
 /// The ids hidden in workspace `key`, sorted.
