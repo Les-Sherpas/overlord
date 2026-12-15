@@ -141,8 +141,16 @@ fi
 marks="$(mktemp -d)"
 chmod 1777 "$marks"
 as_user overlord-s01 "$H/code/wt" "${gitenv[@]}" git config core.fsmonitor "id -un >$marks/whoran; false #" || bad "planting the fsmonitor"
-(cd "$H/code/wt" && as_me env OVERLORD_SESSION_USERS="$OVERLORD_SESSION_USERS" OVERLORD_CODE_USER=overlord-code \
-  OVERLORD_STATE_DIR="$S" HOME="$H" PATH="$PATH" "$bin" __code-git status --short >/dev/null) || true
+code_git() {
+  (cd "$H/code/wt" && as_me env OVERLORD_SESSION_USERS="$OVERLORD_SESSION_USERS" OVERLORD_CODE_USER=overlord-code \
+    OVERLORD_STATE_DIR="$S" HOME="$H" PATH="$PATH" "$bin" __code-git "$@")
+}
+echo "--- diagnostics: who the code user's git is, and the config it reads"
+code_git --version || echo "__code-git --version exit $?"
+code_git config --show-origin --show-scope --get-all core.fsmonitor || echo "config exit $?"
+code_git config --show-origin --show-scope --get-all safe.directory || echo "config exit $?"
+ls -la "$H/code/work/.git/config" "$marks"
+code_git status --short || echo "status exit $?"
 ran="$(cat "$marks/whoran" 2>/dev/null || true)"
 [ "$ran" = overlord-code ] && ok "a planted hook ran as overlord-code under overlordd's git" || bad "the planted hook ran as '${ran:-nobody}'"
 as_user overlord-s01 "$H/code/wt" "${gitenv[@]}" git config --unset core.fsmonitor || true
