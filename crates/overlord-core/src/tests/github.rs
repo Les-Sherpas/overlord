@@ -12,8 +12,8 @@ use std::path::Path;
 
 use crate::exec::{CallEnv, Ran};
 use crate::github::{
-    CheckState, GithubRepo, PrChecks, PrState, RollupItem, branch_pr, check_reads, logins,
-    origin_repo_of, repo_name, repo_of, url_pr,
+    CheckState, Ci, GithubRepo, PrChecks, PrState, RollupItem, branch_pr, check_reads, checks_of,
+    ci_of, logins, origin_repo_of, repo_name, repo_of, url_pr,
 };
 use crate::{Error, FakeExec};
 use serde_json::{Value, json};
@@ -279,6 +279,57 @@ fn a_malformed_reply_is_an_internal_error_and_url_pr_reads_one() {
     );
     let pr = url_pr(&one, "https://github.com/Les-Sherpas/overlord/pull/215").unwrap();
     assert_eq!((pr.number, pr.checks), (215, PrChecks::Pass));
+}
+
+#[test]
+fn a_cancelled_run_is_no_verdict_and_its_replacement_on_the_head_answers_for_it() {
+    let item = |name: &str, conclusion: &str| RollupItem {
+        name: Some(name.to_owned()),
+        status: Some("COMPLETED".to_owned()),
+        conclusion: Some(conclusion.to_owned()),
+        ..RollupItem::default()
+    };
+    let replaced = [
+        item("pr / rust", "CANCELLED"),
+        item("pr / leaks", "CANCELLED"),
+        item("pr / rust", "SUCCESS"),
+        item("pr / leaks", "SUCCESS"),
+    ];
+    assert_eq!(checks_of(&replaced), PrChecks::Pass);
+    assert_eq!(
+        ci_of(&replaced),
+        Ci {
+            total: 2,
+            ..Ci::default()
+        }
+    );
+
+    let only_cancelled = [
+        RollupItem {
+            started_at: Some("2026-12-14T10:00:00Z".to_owned()),
+            completed_at: Some("2026-12-14T10:05:00Z".to_owned()),
+            ..item("pr / rust", "CANCELLED")
+        },
+        item("pr / web", "SUCCESS"),
+    ];
+    assert_eq!(checks_of(&only_cancelled), PrChecks::Pending);
+    let reads = check_reads(&only_cancelled);
+    assert_eq!(
+        (
+            reads[0].state,
+            reads[0].queued,
+            reads[0].started,
+            reads[0].finished
+        ),
+        (CheckState::Pending, false, Some(1_797_242_400.0), None),
+        "running since its start, waiting for a run that answers"
+    );
+
+    for failed in ["FAILURE", "TIMED_OUT", "STARTUP_FAILURE"] {
+        let rollup = [item("pr / rust", "CANCELLED"), item("pr / rust", failed)];
+        assert_eq!(checks_of(&rollup), PrChecks::Fail, "{failed}");
+        assert_eq!(ci_of(&rollup).red.len(), 1, "{failed}");
+    }
 }
 
 /// What a test reads of a `CheckRead`: its name, state, whether queued, its start and its finish.
