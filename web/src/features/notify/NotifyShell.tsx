@@ -7,6 +7,7 @@ import { useEffect, useEffectEvent, useRef } from "react";
 import { useDock } from "@/features/dock/DockProvider";
 import { notifications } from "@/lib/notify";
 import { toggleCentre } from "./Bell";
+import { useApprovalOutcomes } from "./useApprovalOutcomes";
 
 /**
  * A session's question as it arrives pops up as a decision: who asks and what; Answer opens the centre, whose Needs
@@ -79,6 +80,7 @@ export function NotifyShell({ project }: { readonly project: string }) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+  useApprovalOutcomes();
   const read = useNeeds(project);
   useAsksPopUp(read?.needs.asks ?? null, () => latest.current.openNotifications());
   return null;

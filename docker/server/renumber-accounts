@@ -1,9 +1,10 @@
 #!/bin/bash
 # renumber-accounts [--apply]: gives the host's accounts the numbers the server image fixes (spec §3), once, before the
 # stack first starts on a host the ansible roles set up. Every file a renumbered account or group owns, on the local
-# filesystems under / (not /proc, /sys, /dev, /run, nor other mounts' insides when they are network filesystems), is
-# re-owned to the new number. Without --apply it prints what it would do and changes nothing. Root only; every service
-# using those accounts must be stopped (overlord, mimic-hub, vigied, caddy).
+# filesystems under / (not /proc, /sys, /dev, /run/user, nor network filesystems), is re-owned to the new number,
+# except under Docker's and containerd's storage: an image layer's file whose number equals an old one belongs to the
+# image, and re-owning it would corrupt the image. Without --apply it prints what it would do and changes nothing.
+# Root only; every service using those accounts must be stopped (overlord, mimic-hub, vigied, caddy).
 #
 # An account the host lacks is left alone (the image has it; the stack's setup makes its directories). An account at a
 # number another host account already holds stops the run: that collision needs a person.
@@ -55,16 +56,19 @@ for m in "${gid_moves[@]}"; do IFS=: read -r n a b <<<"$m"; echo "group $n: $a -
 [ "$apply" = 1 ] || { echo "renumber-accounts: dry run; --apply to do it"; exit 0; }
 
 # The groups first (usermod -u re-owns only the home), then every file on the local filesystems: find -xdev per mount.
-mounts=$(findmnt -rn -o TARGET -t ext4,xfs,btrfs,zfs,tmpfs | grep -v -E '^/(proc|sys|dev|run/user)(/|$)')
+# Container storage is skipped twice: as a mount of its own (the mount list) and as a directory of a mount (-prune).
+mounts=$(findmnt -rn -o TARGET -t ext4,xfs,btrfs,zfs,tmpfs \
+  | grep -v -E '^/(proc|sys|dev|run/user)(/|$)|^/var/lib/(docker|containerd)(/|$)')
+skip=(\( -path /var/lib/docker -o -path /var/lib/containerd \) -prune -o)
 for m in "${gid_moves[@]}"; do
   IFS=: read -r n a b <<<"$m"
   groupmod -g "$b" "$n"
-  for mp in $mounts; do find "$mp" -xdev -group "$a" -exec chgrp -h "$b" {} + 2>/dev/null || true; done
+  for mp in $mounts; do find "$mp" -xdev "${skip[@]}" -group "$a" -exec chgrp -h "$b" {} + 2>/dev/null || true; done
   echo "group $n is $b"
 done
 for m in "${uid_moves[@]}"; do
   IFS=: read -r n a b <<<"$m"
   usermod -u "$b" "$n"
-  for mp in $mounts; do find "$mp" -xdev -user "$a" -exec chown -h "$b" {} + 2>/dev/null || true; done
+  for mp in $mounts; do find "$mp" -xdev "${skip[@]}" -user "$a" -exec chown -h "$b" {} + 2>/dev/null || true; done
   echo "user $n is $b"
 done

@@ -224,6 +224,12 @@
   }
 }
 
+/* What the screen shows (`lib/visualViewport`): the shell is fixed to it, so an iOS keyboard never covers the composer. */
+:root {
+  --viewport-height: 100svh;
+  --viewport-top: 0px;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring;

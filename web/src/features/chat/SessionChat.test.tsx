@@ -8,11 +8,12 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SidebarProvider } from "@/components/ui/sidebar";
+import { DockProvider } from "@/features/dock/DockProvider";
 import { FakeEventSource } from "@/test/fakeEventSource";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { SessionChat } from "./SessionChat";
@@ -410,4 +411,44 @@ describe("a node session's chat", () => {
     expect(line.closest("[data-slot=popover-content]")).not.toBeNull();
     expect(line.closest("[data-slot=ticket-node]")?.textContent).toMatch(/asleep/u);
   });
+});
+
+/** The main session's own chat (`/sessions/Lead`): the dock names Lead the main session, as the shell does. */
+function renderMainChat() {
+  const root = createRootRoute({
+    component: () => (
+      <SidebarProvider>
+        <DockProvider main="Lead" project={PROJECT}>
+          <SessionChat project={PROJECT} session="Lead" />
+        </DockProvider>
+      </SidebarProvider>
+    ),
+  });
+  const router = createRouter({
+    history: createMemoryHistory({ initialEntries: ["/sessions/Lead"] }),
+    routeTree: root,
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+}
+
+describe("the main session's own chat", () => {
+  for (const phone of [true, false]) {
+    it(`${phone ? "on a phone" : "at the desk"} opens its "Needs you" bar onto every item the bar counts`, async () => {
+      stubMatchMedia(phone);
+      renderMainChat();
+      // The fixture holds one open ask, Ann's: the bar says so, and what it opens draws it.
+      const bar = await screen.findByRole("button", { name: /^Needs you: 1 ask\./u });
+      expect(bar.textContent).toContain("1");
+      await userEvent.click(bar);
+      const opened = phone
+        ? await screen.findByRole("dialog", { name: "Needs you" })
+        : screen.getByRole("region", { name: "What needs you" });
+      expect(within(opened).getByText("Ship it?")).toBeTruthy();
+    });
+  }
 });

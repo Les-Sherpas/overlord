@@ -7,12 +7,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it } from "vitest";
-import { approvalCards, cardView, SETTLED_SHOWN_MS, useNodeApprovalCards } from "./approval";
+import { approvalCards, cardView, useNodeApprovalCards } from "./approval";
 
 const INSTALL = '/bin/bash -c "$(curl -fsSL https://brew.example/install.sh)"';
 const DIGEST = "3f2a9c41d7e05b6a8c1f4e2d9b7a6c5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a";
 const SCRIPT = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
-const NOW = Date.parse("2026-12-13T09:00:00Z");
 
 function approval(over: Partial<NodeApproval> = {}): NodeApproval {
   return {
@@ -71,20 +70,15 @@ describe("an approval card", () => {
     expect(cardView(approval()).deniable).toBe(true);
   });
 
-  it("lists one session's open requests, and a decided one for five minutes after its decision", () => {
-    const decidedAt = (ms: number) => new Date(NOW - ms).toISOString();
+  it("lists one session's undecided requests; a decided one has left its chat", () => {
     const all = [
       approval({ request: "ap_1" }),
       approval({ request: "ap_2", session: "Other" }),
-      approval({ decided: decidedAt(SETTLED_SHOWN_MS - 1_000), request: "ap_3", state: "denied" }),
-      approval({
-        decided: decidedAt(SETTLED_SHOWN_MS + 1_000),
-        request: "ap_4",
-        state: "approved",
-      }),
-      approval({ decided: decidedAt(10_000), request: "ap_5", state: "approving" }),
+      approval({ decided: "2026-12-13T08:59:30Z", request: "ap_3", state: "denied" }),
+      approval({ decided: "2026-12-13T08:59:30Z", request: "ap_4", state: "approved" }),
+      approval({ decided: "2026-12-13T08:59:50Z", request: "ap_5", state: "approving" }),
     ];
-    expect(approvalCards(all, "Wren", NOW).map((c) => c.request)).toEqual(["ap_1", "ap_3", "ap_5"]);
+    expect(approvalCards(all, "Wren").map((c) => c.request)).toEqual(["ap_1", "ap_5"]);
   });
 });
 
@@ -139,7 +133,8 @@ describe("useNodeApprovalCards", () => {
     const post = calls.find((c) => c.method === "POST");
     expect(post?.path).toBe("/api/node-approvals/nd_7f3a/ap_1");
     expect(post?.body).toEqual({ command_sha256: DIGEST, decision: "approve" });
-    await waitFor(() => expect(hook.result.current.cards[0]?.state).toBe("approved"));
+    // Decided, it leaves the chat: what came of it goes to the notifications.
+    await waitFor(() => expect(hook.result.current.cards).toHaveLength(0));
     expect(hook.result.current.failure).toBeNull();
     expect(hook.result.current.deciding).toBeNull();
   });

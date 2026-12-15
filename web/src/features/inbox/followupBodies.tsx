@@ -20,17 +20,18 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import { copyText } from "@/lib/copy";
 import { isSendChord, SEND_SHORTCUT } from "@/lib/keys";
 import { postNotice } from "@/lib/notify";
 
 /** What the owner is told once an answer went out: said as sent, or copied where overlord can't send. */
-function tellSent(sent: AnswerSent): void {
+export function tellSent(sent: AnswerSent): void {
   if ("sent" in sent) {
     postNotice({ area: "Follow-ups", kind: "success", ...titleAndBody(sent.sent) });
     return;
   }
   const { text, done, failed } = sent.copy;
-  void navigator.clipboard.writeText(text).then(
+  void copyText(text).then(
     () => postNotice({ area: "Follow-ups", kind: "success", ...titleAndBody(done) }),
     () => postNotice({ area: "Follow-ups", kind: "warning", ...titleAndBody(failed) }),
   );

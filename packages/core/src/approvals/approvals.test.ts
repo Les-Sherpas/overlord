@@ -1,8 +1,6 @@
 import type { UserApproval } from "@overlord/api/client/types.gen";
 import { describe, expect, it } from "vitest";
-import { SETTLED_SHOWN_MS, userApprovalCards, userApprovalCardView } from "./approvals";
-
-const NOW = Date.parse("2026-12-15T10:00:00Z");
+import { userApprovalCards, userApprovalCardView } from "./approvals";
 
 function approval(over: Partial<UserApproval> = {}): UserApproval {
   return {
@@ -56,18 +54,22 @@ describe("userApprovalCards", () => {
       approval({ id: 4, requester: "the user", requester_kind: "user", workspace: "/other" }),
     ];
     expect(
-      userApprovalCards(all, { main: true, project: "/w", session: "Lead" }, NOW).map((c) => c.id),
+      userApprovalCards(all, { main: true, project: "/w", session: "Lead" }).map((c) => c.id),
     ).toEqual([1, 3]);
     expect(
-      userApprovalCards(all, { main: false, project: "/w", session: "Ann" }, NOW).map((c) => c.id),
+      userApprovalCards(all, { main: false, project: "/w", session: "Ann" }).map((c) => c.id),
     ).toEqual([2]);
   });
 
-  it("drops an answered card once it has shown for a while", () => {
-    const decided = new Date(NOW - SETTLED_SHOWN_MS - 1).toISOString();
-    const old = approval({ decided, state: "used" });
-    expect(userApprovalCards([old], { main: true, project: "/w", session: "Lead" }, NOW)).toEqual(
-      [],
-    );
+  it("shows only what still waits: an answered approval leaves the chat", () => {
+    const chat = { main: true, project: "/w", session: "Lead" };
+    const all = [
+      approval({ id: 1 }),
+      approval({ decided: "2026-12-15T10:00:00Z", id: 2, state: "used" }),
+      approval({ id: 3, state: "approved" }),
+      approval({ id: 4, state: "denied" }),
+      approval({ id: 5, state: "expired" }),
+    ];
+    expect(userApprovalCards(all, chat).map((c) => c.id)).toEqual([1]);
   });
 });

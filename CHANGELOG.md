@@ -2,6 +2,34 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [10.22.0](https://github.com/Les-Sherpas/overlord/compare/v10.21.0...v10.22.0) (2026-12-15)
+
+
+### Features
+
+* **browser:** server Chrome that sessions drive, with a live view and takeover ([#168](https://github.com/Les-Sherpas/overlord/issues/168)) ([f713d0c](https://github.com/Les-Sherpas/overlord/commit/f713d0c7c3423cfee7560afca2facc3f0e9723fa))
+* **github:** overlordd calls GitHub as its own App ([#164](https://github.com/Les-Sherpas/overlord/issues/164)) ([ed0b51c](https://github.com/Les-Sherpas/overlord/commit/ed0b51cee810f5cd9bde67f90acf2fda66408ae4))
+* **guard:** secret scan lets values already in the base file through ([#167](https://github.com/Les-Sherpas/overlord/issues/167)) ([866ab99](https://github.com/Les-Sherpas/overlord/commit/866ab99adf757e713f2f4ed696a0ce19a9d9e5d3))
+* **release:** apt.sherpas.com published from GitHub Actions ([#180](https://github.com/Les-Sherpas/overlord/issues/180)) ([6c1618f](https://github.com/Les-Sherpas/overlord/commit/6c1618fd46cfa5659e18ba39e954e3ecf45d23fe))
+* **release:** server images built, pushed and signed on GitHub Actions ([#177](https://github.com/Les-Sherpas/overlord/issues/177)) ([57255ba](https://github.com/Les-Sherpas/overlord/commit/57255bab15cefc5b2fea0e38989ac16d2500ebfc))
+* **vault:** short, plain Touch ID prompt for a vault grant ([#162](https://github.com/Les-Sherpas/overlord/issues/162)) ([970146b](https://github.com/Les-Sherpas/overlord/commit/970146b099c87fea3f3135490548e931bd65b8df))
+* **web:** the main session's chat is never covered (rule one) ([#179](https://github.com/Les-Sherpas/overlord/issues/179)) ([32eea94](https://github.com/Les-Sherpas/overlord/commit/32eea94226bb250bce53e066a1b1affdab215b11))
+
+
+### Bug Fixes
+
+* **ci-main:** ticket a red restart whose checks name no attempt ([#184](https://github.com/Les-Sherpas/overlord/issues/184)) ([5f95596](https://github.com/Les-Sherpas/overlord/commit/5f955966e80d356c57fe4c8a1ff5b20c154d87d7))
+* **ci:** a STALE check reads pending in the main-CI watch too ([#178](https://github.com/Les-Sherpas/overlord/issues/178)) ([2a50bcd](https://github.com/Les-Sherpas/overlord/commit/2a50bcd1c86cbc875d0667f295cb0d7d820b4732))
+* **guard:** a repeated or glued `-c`/`--run` given to su, runuser, script, mise or nix-shell is read as the one they run ([#166](https://github.com/Les-Sherpas/overlord/issues/166)) ([a38bc06](https://github.com/Les-Sherpas/overlord/commit/a38bc06119710a23971afd886db4614526af005f))
+* **guard:** alias definitions spend no push yes; wrappers read their last -c ([#166](https://github.com/Les-Sherpas/overlord/issues/166)) ([a38bc06](https://github.com/Les-Sherpas/overlord/commit/a38bc06119710a23971afd886db4614526af005f))
+* **macos:** first install refuses a release whose signature does not verify ([#182](https://github.com/Les-Sherpas/overlord/issues/182)) ([dee4704](https://github.com/Les-Sherpas/overlord/commit/dee47040d892e48b3f5283c682f711fe0c5b201a))
+* **merge:** a cancelled CI run is no check failure ([#174](https://github.com/Les-Sherpas/overlord/issues/174)) ([644787a](https://github.com/Les-Sherpas/overlord/commit/644787aad79ed370b1a4a4c27fb479f36cee4908))
+* **release:** notarise Overlord.app on every release, no skip path ([#172](https://github.com/Les-Sherpas/overlord/issues/172)) ([b3fc1b4](https://github.com/Les-Sherpas/overlord/commit/b3fc1b444bcded130c672a08af0c6c8e06f89315))
+* **stack:** renumber-accounts skips container storage; migration plan fixes ([#185](https://github.com/Les-Sherpas/overlord/issues/185)) ([f4c8aa4](https://github.com/Les-Sherpas/overlord/commit/f4c8aa445bb60dc269b0b3c6222cf12901a8c649))
+* **upgrade:** verify the release signature on Mac upgrades and fence CI logs as untrusted ([#181](https://github.com/Les-Sherpas/overlord/issues/181)) ([b93b042](https://github.com/Les-Sherpas/overlord/commit/b93b0421fc91e52690dd16b5e855e04388439bbc))
+* **vault:** a grant whose 1Password session expired is never handed back ([#173](https://github.com/Les-Sherpas/overlord/issues/173)) ([9cf2ff5](https://github.com/Les-Sherpas/overlord/commit/9cf2ff54ec93fa90988f7b8e1f5f9c931aebe0ed))
+* **web,processes:** clipboard failure notice, runner output after done, settings prefetch ([#187](https://github.com/Les-Sherpas/overlord/issues/187)) ([8d34de4](https://github.com/Les-Sherpas/overlord/commit/8d34de40c78895767aac0389a6881cf0b2945cda))
+
 ## [10.21.0](https://github.com/Les-Sherpas/overlord/compare/v10.20.0...v10.21.0) (2026-12-15)
 
 
