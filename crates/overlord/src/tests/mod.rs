@@ -139,7 +139,6 @@ mod stagnation;
 mod store;
 mod supervisor;
 mod swarm_status;
-mod sweeper;
 mod telemetry;
 mod telemetry_pass;
 mod terminals;

@@ -52,14 +52,10 @@ export function untilLabel(until: NonNullable<PinView["until"]>, vocab: Vocab): 
   }
 }
 
-/** Why a pin left Keep in mind, as its Done row says it: `Ticket fix-login closed`, `#687 merged or closed`, the sweeper's evidence. */
+/** Why a pin left Keep in mind, as its Done row says it: `Ticket fix-login closed`, `#687 merged or closed`, `Marked done`. */
 export function endedLabel(pin: EndedPin, vocab: Vocab): string {
   const ref = pin.until?.ref ?? "";
   switch (pin.ended) {
-    case "swept":
-      return pin.evidence === null
-        ? "Closed by the sweeper"
-        : `Closed by the sweeper: ${pin.evidence}`;
     case "expired":
       return "Expired";
     case "ticket":
@@ -81,11 +77,11 @@ export function endedLabel(pin: EndedPin, vocab: Vocab): string {
 }
 
 /**
- * Whether Undo can bring an ended pin back: one marked done, closed by the sweeper or answered, before its expiry. One
- * whose ticket, pull request or file ended it would leave again at once.
+ * Whether Undo can bring an ended pin back: one marked done or answered, before its expiry. One whose ticket, pull
+ * request or file ended it would leave again at once.
  */
 export function undoable(pin: EndedPin, now: number): boolean {
-  const reopens = pin.ended === "done" || pin.ended === "swept" || pin.ended === "artifact";
+  const reopens = pin.ended === "done" || pin.ended === "artifact";
   return reopens && (pin.expires === null || Date.parse(pin.expires) > now);
 }
 

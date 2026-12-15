@@ -387,15 +387,15 @@ async fn an_edit_of_the_common_prompt_reaches_every_live_session_with_one_versio
     assert!(!brief_drift(&f.swarm, KEY).unwrap());
 }
 
-/// The Merge procedure reaches the sessions whose prompt file holds it (workers, reviewers, the orchestrator, the
-/// sweeper) and leaves the main session and a documentalist, who never read it, untold.
+/// The Merge procedure reaches the sessions whose prompt file holds it (workers, reviewers, the orchestrator) and leaves
+/// the main session and a documentalist, who never read it, untold.
 #[tokio::test]
 async fn an_edit_of_the_merge_procedure_tells_its_readers_and_no_one_else() {
     let f = Fixture::new();
     session(&f, "Ann", false, true);
     session_as(&f, "Dee", Profile::Documentalist, false, true);
     standing(&f, "Owl", Profile::Reviewer, Some("1"));
-    standing(&f, "Sid", Profile::Sweeper, None);
+    standing(&f, "Sid", Profile::Orchestrator, None);
     main_running(&f);
 
     let edited = with_rule_text(MERGE_TEMPLATE, "slot-roles", "Edited merge procedure.");

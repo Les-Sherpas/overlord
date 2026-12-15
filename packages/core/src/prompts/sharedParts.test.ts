@@ -67,7 +67,7 @@ describe("a stack a role's include or exclude writes", () => {
 
 describe("the Used by overview", () => {
   it("lists the shared parts then the roles' own, each with its place in every role's stack", () => {
-    const rows = usedByMatrix(PARTS, ["lead", "worker", "sweeper"]);
+    const rows = usedByMatrix(PARTS, ["lead", "worker", "orchestrator"]);
     expect(rows.map((r) => r.part.id).slice(0, 5)).toEqual([
       "common",
       "merge",

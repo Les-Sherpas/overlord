@@ -748,17 +748,15 @@ fn layer_11_s_job_tables_pass_the_startup_check() {
         "hindsight.retain",
         "memory.index",
         "artifacts.clean",
-        "sweeper.pass",
     ] {
         assert!(tables.get(kind).is_some(), "{kind}");
     }
     // The processing queue's admission loop, the self-close loop, the watchers' loop and the Vigie outbox's sender.
     assert_eq!(composed.loops.len(), 4);
     assert!(composed.footprint_running.is_some());
-    // The supervisor's and the sweeper's rows, which the `jobs` pass gives a workspace created since the start.
-    assert_eq!(composed.seeds.0.len(), 2);
+    // The supervisor's row, which the `jobs` pass gives a workspace created since the start.
+    assert_eq!(composed.seeds.0.len(), 1);
     assert_eq!(composed.seeds.0[0].name, "supervisor-pass");
-    assert_eq!(composed.seeds.0[1].name, "sweeper-pass");
 }
 
 // ── the reviewers pass ──
@@ -918,7 +916,6 @@ async fn a_published_event_runs_the_passes_it_made_due_without_the_clock_moving(
         PassName::Prs,
         PassName::Reviewers,
         PassName::Orchestrator,
-        PassName::Sweeper,
         PassName::Tickets,
     ];
     until(|| ran(&slot_passes)).await;

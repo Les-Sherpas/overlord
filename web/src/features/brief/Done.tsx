@@ -50,8 +50,8 @@ function DoneRow({ pin, now }: { readonly pin: EndedPin; readonly now: number })
 
 /**
  * The notes and documents that ended in the last week, folded under Keep in mind so the list above holds only what is
- * left to do: each with why it ended (the sweeper's evidence, its ticket or pull request, its expiry, marked done) and
- * when. Undo opens one again while that makes sense.
+ * left to do: each with why it ended (its ticket or pull request, its expiry, marked done) and when. Undo opens one
+ * again while that makes sense.
  */
 export function DonePins({
   pins,

@@ -17,7 +17,6 @@ import { DonePins } from "./Done";
 import { EMPTY } from "./MarkDone";
 import { Pinned } from "./Pinned";
 import { QuestionBand } from "./QuestionBand";
-import { SweeperFace } from "./SweeperFace";
 
 /**
  * What the Brief shows, in the dock's Brief tab: the main session's open questions first, then what else waits on the
@@ -51,7 +50,7 @@ function BriefBody({
       </p>
     );
   }
-  const { asks, done, panel, pins, pinsOn, sweeping } = brief;
+  const { asks, done, panel, pins, pinsOn } = brief;
   const sessions = workspaceSessions(panel);
   return (
     <WorkspacePage
@@ -69,15 +68,11 @@ function BriefBody({
         <NodeApprovals sessions={sessions} />
       </div>
       {pinsOn ? (
-        <Section
-          action={<SweeperFace sweeping={sweeping} />}
-          count={pins?.length}
-          title="Keep in mind"
-        >
+        <Section count={pins?.length} title="Keep in mind">
           {pins === null ? (
             <p className={EMPTY}>Can't read Keep in mind right now.</p>
           ) : (
-            <Pinned now={now} onFile={onFile} pins={pins} sweeping={sweeping} />
+            <Pinned now={now} onFile={onFile} pins={pins} />
           )}
           <DonePins now={now} pins={done} />
         </Section>

@@ -229,7 +229,6 @@ const PROFILES: readonly Profile[] = [
   "documentalist",
   "reviewer",
   "orchestrator",
-  "sweeper",
 ];
 
 /** The role and the tab a Roles row belongs to: `sessions.mcp.worker` is the worker's access. Null for another row. */

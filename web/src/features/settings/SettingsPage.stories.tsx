@@ -258,14 +258,6 @@ const ROLE_ACCESS: RoleAccess = {
         ...MERGE_READS,
       ],
     },
-    {
-      role: "sweeper",
-      verbs: [
-        verb("pin_list", "Read the Keep in mind notes."),
-        verb("pin_resolve", "Close a note whose end condition you verified."),
-        ...MERGE_READS,
-      ],
-    },
   ],
   verbsError: null,
 };
@@ -437,7 +429,7 @@ export const RolesSharedConfirm: Story = {
     await userEvent.click(await screen.findByRole("button", { name: "Edit rule voice" }));
     await userEvent.type(screen.getByRole("textbox", { name: "Rule voice: text" }), " Always.");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByRole("dialog", { name: "Change “Common prompt” for 6 roles?" });
+    await screen.findByRole("dialog", { name: "Change “Common prompt” for 5 roles?" });
   },
 };
 

@@ -1,8 +1,7 @@
 //! The profiles: what a session's prompt after the common one is. The main session runs `lead`; a ticket session
 //! runs `worker` (it delivers code through pull requests) or `documentalist` (it produces reports, documents and
-//! artifacts, and never opens the delivery cycle); the standing profiles (reviewer, orchestrator, sweeper) are the sessions overlord keeps by itself:
-//! the reviewers (one per pool slot), the orchestrator (one per workspace, told of merge slots by notice) and the
-//! sweeper (one per workspace, told of the Keep in mind notes to check by its `sweeper-pass` schedule). A bare
+//! artifacts, and never opens the delivery cycle); the standing profiles (reviewer, orchestrator) are the sessions overlord keeps by itself:
+//! the reviewers (one per pool slot) and the orchestrator (one per workspace, told of merge slots by notice). A bare
 //! session has no profile.
 
 use std::fmt;
@@ -30,7 +29,6 @@ pub enum Profile {
     Documentalist,
     Reviewer,
     Orchestrator,
-    Sweeper,
 }
 
 /// A session's role: what it may do, and the tools it sees. The main session is `Main` whatever its profile.
@@ -41,17 +39,15 @@ pub enum Role {
     Documentalist,
     Reviewer,
     Orchestrator,
-    Sweeper,
 }
 
 impl Role {
-    pub const ALL: [Role; 6] = [
+    pub const ALL: [Role; 5] = [
         Role::Main,
         Role::Builder,
         Role::Documentalist,
         Role::Reviewer,
         Role::Orchestrator,
-        Role::Sweeper,
     ];
 
     /// A session's profile as `caller::profile_in` reads it (and whether it is the main session); a session with no
@@ -61,7 +57,6 @@ impl Role {
             Some((_, true)) => Role::Main,
             Some((Profile::Reviewer, _)) => Role::Reviewer,
             Some((Profile::Orchestrator, _)) => Role::Orchestrator,
-            Some((Profile::Sweeper, _)) => Role::Sweeper,
             Some((Profile::Documentalist, _)) => Role::Documentalist,
             Some((Profile::Lead | Profile::Worker, false)) | None => Role::Builder,
         }
@@ -74,7 +69,6 @@ impl Role {
             Role::Documentalist => "documentalist",
             Role::Reviewer => "reviewer",
             Role::Orchestrator => "orchestrator",
-            Role::Sweeper => "sweeper",
         }
     }
 }
@@ -83,18 +77,17 @@ impl Role {
 pub const LEAD_PERSONALITY_PROMPT_ID: &str = "lead-personality";
 
 impl Profile {
-    pub const ALL: [Profile; 6] = [
+    pub const ALL: [Profile; 5] = [
         Profile::Lead,
         Profile::Worker,
         Profile::Documentalist,
         Profile::Reviewer,
         Profile::Orchestrator,
-        Profile::Sweeper,
     ];
 
     /// The profiles overlord keeps one or more of by itself, in panel order: every place that lists the standing
     /// sessions reads them in it.
-    pub const STANDING: [Profile; 3] = [Profile::Reviewer, Profile::Orchestrator, Profile::Sweeper];
+    pub const STANDING: [Profile; 2] = [Profile::Reviewer, Profile::Orchestrator];
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -103,7 +96,6 @@ impl Profile {
             Profile::Documentalist => "documentalist",
             Profile::Reviewer => "reviewer",
             Profile::Orchestrator => "orchestrator",
-            Profile::Sweeper => "sweeper",
         }
     }
 
@@ -119,8 +111,7 @@ impl Profile {
             Profile::Worker
             | Profile::Documentalist
             | Profile::Reviewer
-            | Profile::Orchestrator
-            | Profile::Sweeper => self.name(),
+            | Profile::Orchestrator => self.name(),
         }
     }
 
@@ -132,7 +123,6 @@ impl Profile {
             Profile::Documentalist => TermId::Documentalist,
             Profile::Reviewer => TermId::Reviewer,
             Profile::Orchestrator => TermId::Orchestrator,
-            Profile::Sweeper => TermId::Sweeper,
         }
     }
 
@@ -143,7 +133,6 @@ impl Profile {
             Profile::Documentalist => "📝",
             Profile::Reviewer => "🔍",
             Profile::Orchestrator => "🚦",
-            Profile::Sweeper => "🧹",
         }
     }
 
@@ -151,11 +140,9 @@ impl Profile {
     pub const fn instance(self) -> Option<&'static str> {
         match self {
             Profile::Reviewer => Some("slot"),
-            Profile::Lead
-            | Profile::Worker
-            | Profile::Documentalist
-            | Profile::Orchestrator
-            | Profile::Sweeper => None,
+            Profile::Lead | Profile::Worker | Profile::Documentalist | Profile::Orchestrator => {
+                None
+            }
         }
     }
 
@@ -173,10 +160,7 @@ impl Profile {
 
     /// Whether overlord keeps sessions of it by itself (`STANDING`).
     pub const fn is_standing(self) -> bool {
-        matches!(
-            self,
-            Profile::Reviewer | Profile::Orchestrator | Profile::Sweeper
-        )
+        matches!(self, Profile::Reviewer | Profile::Orchestrator)
     }
 }
 

@@ -32,22 +32,6 @@
   --animate-notify-nudge: notify-nudge var(--motion-slow) var(--ease-out);
   --animate-notify-drain: notify-drain linear forwards;
   --animate-notify-tilt: notify-tilt var(--motion-slow) var(--ease-out);
-  --animate-sweeper-bob: sweeper-bob 1.2s ease-in-out infinite;
-  @keyframes sweeper-bob {
-    50% {
-      translate: 0 -2px;
-    }
-  }
-  @keyframes sweep-card {
-    0%,
-    60%,
-    100% {
-      box-shadow: 0 0 0 0 transparent;
-    }
-    30% {
-      box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-primary) 55%, transparent);
-    }
-  }
   @keyframes notify-nudge {
     30% {
       translate: 0 2px;
@@ -314,25 +298,4 @@
 /* The cats' name tags follow the theme (`@spare-cycles/cats` reads this variable). */
 [data-cats-strip] {
   --cats-tag-color: var(--muted-foreground);
-}
-
-/* While the sweeper is in a turn, each Keep in mind card takes its turn lighting up, top to bottom. Reduced motion
-   keeps the ring: it moves nothing. */
-[data-sweeping="true"] > li > * {
-  animation: sweep-card 2.4s ease-in-out infinite;
-}
-[data-sweeping="true"] > li:nth-child(2) > * {
-  animation-delay: 0.2s;
-}
-[data-sweeping="true"] > li:nth-child(3) > * {
-  animation-delay: 0.4s;
-}
-[data-sweeping="true"] > li:nth-child(4) > * {
-  animation-delay: 0.6s;
-}
-[data-sweeping="true"] > li:nth-child(5) > * {
-  animation-delay: 0.8s;
-}
-[data-sweeping="true"] > li:nth-child(n + 6) > * {
-  animation-delay: 1s;
 }

@@ -42,9 +42,6 @@ impl Role {
             Role::Orchestrator => {
                 "These tools are your overlord verbs, the merge orchestrator's: the merge slots (`merge_plan`, `merge_status`, `merge_call`, `merge_extend`, `merge_revoke`, `merge_waive`, `merge_train_declare`, `merge_train_add`, `merge_train_drop`, `merge_train_end`), the reviews and the board's reads. Call them; never run `overlord` in a shell, never merge, push or edit code. A refusal's text says why."
             }
-            Role::Sweeper => {
-                "These tools are your overlord verbs, the sweeper's: `pin_list` to read the Keep in mind notes, `pin_resolve` to close one whose end condition you verified (with the evidence), and the ticket, merge and board reads to verify one. Call them; never run `overlord` in a shell, never act on a note, never close one you could not verify. A refusal's text says why."
-            }
         }
     }
 }
@@ -60,12 +57,9 @@ const REVIEW_READS: &[Role] = &[
     Role::Reviewer,
     Role::Main,
     Role::Orchestrator,
-    Role::Sweeper,
 ];
-const BOARD_READS: &[Role] = &[Role::Main, Role::Orchestrator, Role::Sweeper];
+const BOARD_READS: &[Role] = &[Role::Main, Role::Orchestrator];
 const ORCHESTRATOR: &[Role] = &[Role::Orchestrator];
-const SWEEPER: &[Role] = &[Role::Sweeper];
-const PIN_READERS: &[Role] = &[Role::Main, Role::Sweeper];
 const REVOKERS: &[Role] = &[Role::Orchestrator, Role::Main];
 const TRAIN_EDITORS: &[Role] = &[Role::Builder, Role::Orchestrator, Role::Main];
 
@@ -242,8 +236,7 @@ const TABLE: &[Entry] = &[
     entry("pin edit", MAIN),
     shaped("pin done", MAIN, &["panel"], &[]),
     shaped("pin undone", MAIN, &["panel"], &[]),
-    entry("pin list", PIN_READERS),
-    entry("pin resolve", SWEEPER),
+    entry("pin list", MAIN),
     // The board.
     entry("dispatch", MAIN),
     entry("table", BOARD_READS),

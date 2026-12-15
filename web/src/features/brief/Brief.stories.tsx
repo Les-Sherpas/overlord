@@ -221,14 +221,13 @@ const MANY = Array.from({ length: 12 }, (_, i) =>
       },
 );
 
-/** What ended in the last week, each with why: the sweeper's evidence, a pull request, a ticket, marked done. */
+/** What ended in the last week, each with why: its expiry, a pull request, a ticket, marked done. */
 const ENDED = [
   {
     ...NOTE,
     done: ago(35),
-    ended: "swept",
-    evidence: "`overlord mcp-auth status` lists no expired login for Slack",
-    expires: null,
+    ended: "expired",
+    expires: ago(35),
     id: "S1",
     title: "Sign in to Slack again",
   },
@@ -236,7 +235,6 @@ const ENDED = [
     ...NOTE,
     done: ago(120),
     ended: "pr",
-    evidence: null,
     id: "S2",
     title: "Don't merge #691 by hand",
     until: { kind: "pr", ref: "Les-Sherpas/overlord#691" },
@@ -245,7 +243,6 @@ const ENDED = [
     ...NOTE,
     done: ago(600),
     ended: "ticket",
-    evidence: null,
     id: "S3",
     title: "Pick the calendar wording",
     until: { kind: "ticket", ref: "questions-calendrier-5528" },
@@ -254,7 +251,6 @@ const ENDED = [
     ...NOTE,
     done: ago(1500),
     ended: "done",
-    evidence: null,
     expires: null,
     id: "S4",
     title: "Restart Docker once the disk has room",
@@ -493,32 +489,4 @@ export const ButtonQuiet: Story = {
     api: { "GET /api/snapshot": withPins([...NOTES, ...DOCS]) },
     dock: { folded: true },
   },
-};
-
-/** The snapshot with the workspace's sweeper session, in the given state. */
-function withSweeper(status: "idle" | "working") {
-  const base = withPins([...NOTES, ...DOCS]);
-  return {
-    ...base,
-    status: {
-      ...base.status,
-      sessions: [
-        ...fixture.status.sessions,
-        { ...fixture.status.sessions[0], name: "Sweep", profile: "sweeper", status },
-      ],
-    },
-  };
-}
-
-/** The sweeper is going through the notes: its face is awake at the end of the title and the cards light up in turn. */
-export const Sweeping: Story = {
-  parameters: { api: { "GET /api/snapshot": withSweeper("working") }, dock: { folded: true } },
-};
-
-/** The same in the dark. */
-export const SweepingDark: Story = { ...Sweeping, globals: { theme: "dark" } };
-
-/** Between runs: the face rests and nothing moves. */
-export const SweeperResting: Story = {
-  parameters: { api: { "GET /api/snapshot": withSweeper("idle") }, dock: { folded: true } },
 };

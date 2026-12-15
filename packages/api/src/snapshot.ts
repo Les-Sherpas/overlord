@@ -26,9 +26,9 @@ export function snapshotQuery(project: string) {
   return queryOptions({ ...readSnapshot({ query: { project } }), staleTime: LOADER_FRESH_MS });
 }
 
-/** Whether a profile is a standing role's (a reviewer, the orchestrator, the sweeper), which no ticket is dispatched to. */
+/** Whether a profile is a standing role's (a reviewer or the orchestrator), which no ticket is dispatched to. */
 function standing(profile: StatusSession["profile"]): boolean {
-  return profile === "reviewer" || profile === "orchestrator" || profile === "sweeper";
+  return profile === "reviewer" || profile === "orchestrator";
 }
 
 /** The sessions of `status` that tickets go to: every one but the standing roles' (reviewers, the orchestrator). */

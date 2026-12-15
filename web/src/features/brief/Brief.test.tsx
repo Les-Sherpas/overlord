@@ -740,40 +740,10 @@ describe("the main session's Brief", () => {
     expect(within(section).queryByRole("button", { name: /^Show \d+ more/u })).toBeNull();
   });
 
-  const withSweeper = (status: string) => ({
-    ...fixture,
-    status: {
-      ...fixture.status,
-      sessions: [
-        ...fixture.status.sessions,
-        { ...fixture.status.sessions[0], name: "Sweep", profile: "sweeper", status },
-      ],
-    },
-  });
-
-  it("shows the sweeper's face at the end of the Keep in mind title, resting while it is idle", async () => {
-    snapshot = withSweeper("idle");
-    renderBrief();
-    const section = await screen.findByRole("region", { name: "Keep in mind" });
-    const face = await within(section).findByRole("img", { name: /resting/u });
-    expect(face.getAttribute("data-sweeping")).toBe("false");
-    expect(section.querySelector('[data-sweeping="true"]')).toBeNull();
-  });
-
-  it("wakes the sweeper's face and lights the cards while it is in a turn", async () => {
-    snapshot = withSweeper("working");
-    renderBrief();
-    const section = await screen.findByRole("region", { name: "Keep in mind" });
-    const face = await within(section).findByRole("img", { name: /going through your notes/u });
-    expect(face.getAttribute("data-sweeping")).toBe("true");
-    expect(section.querySelector('ul[data-sweeping="true"]')).not.toBeNull();
-  });
-
-  const SWEPT = {
+  const MARKED = {
     ...NOTE,
     done: new Date(Date.now() - 2 * 3_600_000).toISOString(),
-    ended: "swept",
-    evidence: "`overlord mcp-auth status` lists no expired login",
+    ended: "done",
     expires: null,
     id: "H",
     title: "Sign in to Slack again",
@@ -783,14 +753,13 @@ describe("the main session's Brief", () => {
     ...NOTE,
     done: new Date(Date.now() - 3_600_000).toISOString(),
     ended: "pr",
-    evidence: null,
     id: "M",
     title: "Merge the billing fix",
     until: { kind: "pr", ref: "Les-Sherpas/overlord#687" },
   };
 
   it("keeps what ended out of Keep in mind, folded under Done with why and when", async () => {
-    snapshot = { ...fixture, status: { ...fixture.status, pins_done: [SWEPT, MERGED] } };
+    snapshot = { ...fixture, status: { ...fixture.status, pins_done: [MARKED, MERGED] } };
     renderBrief();
     const aside = await brief();
     const section = await within(aside).findByRole("region", { name: "Keep in mind" });
@@ -799,7 +768,7 @@ describe("the main session's Brief", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     await userEvent.click(toggle);
     expect(await within(aside).findByText("Sign in to Slack again")).toBeTruthy();
-    expect(within(aside).getByText(`Closed by the sweeper: ${SWEPT.evidence}`)).toBeTruthy();
+    expect(within(aside).getByText("Marked done")).toBeTruthy();
     expect(within(aside).getByText(/ended 2h ago/u)).toBeTruthy();
     expect(within(aside).getByText("#687 merged or closed")).toBeTruthy();
     expect(
@@ -815,8 +784,8 @@ describe("the main session's Brief", () => {
     expect(within(aside).queryByRole("button", { name: /^Done/u })).toBeNull();
   });
 
-  it("reopens a note the sweeper closed on Undo", async () => {
-    snapshot = { ...fixture, status: { ...fixture.status, pins_done: [SWEPT] } };
+  it("reopens a note marked done on Undo from Done", async () => {
+    snapshot = { ...fixture, status: { ...fixture.status, pins_done: [MARKED] } };
     renderBrief();
     const aside = await brief();
     await userEvent.click(await within(aside).findByRole("button", { name: /^Done 1$/u }));
@@ -825,7 +794,7 @@ describe("the main session's Brief", () => {
     );
     await waitFor(() =>
       expect(
-        calls.find((c) => c.method === "POST" && c.path === `/api/pins/${SWEPT.id}/undone`),
+        calls.find((c) => c.method === "POST" && c.path === `/api/pins/${MARKED.id}/undone`),
       ).toMatchObject({ query: { project: PROJECT } }),
     );
     await waitFor(() => expect(lastNotice()).toMatchObject({ kind: "success", title: "Reopened" }));

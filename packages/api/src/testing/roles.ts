@@ -56,7 +56,6 @@ const SEEDS: readonly PartSeed[] = [
     scope: "local",
     title: "Orchestrator",
   },
-  { id: "sweeper", kind: "ruled", role: "sweeper", scope: "local", title: "Sweeper" },
 ];
 
 /** Each role's stack in the order `shipped_stack` (crates/overlord/src/swarm/stack.rs) ships it. */
@@ -65,7 +64,6 @@ const STACKS: Readonly<Record<Profile, readonly string[]>> = {
   lead: ["common", "delegate-to-omp", "lead-system", "lead-personality"],
   orchestrator: ["common", "merge", "peers", "delivery-basics", "orchestrator"],
   reviewer: ["common", "merge", "peers", "delivery-basics", "reviewer"],
-  sweeper: ["common", "merge", "peers", "sweeper"],
   worker: ["common", "merge", "peers", "delivery-basics", "delegate-to-omp", "worker"],
 };
 
@@ -74,7 +72,6 @@ const WORDS: Readonly<Record<Profile, string>> = {
   lead: "main session",
   orchestrator: "orchestrator",
   reviewer: "reviewer",
-  sweeper: "sweeper",
   worker: "worker",
 };
 
@@ -83,7 +80,6 @@ const SESSIONS: Readonly<Record<Profile, readonly string[]>> = {
   lead: ["Ada"],
   orchestrator: ["Otto"],
   reviewer: ["Rex-1", "Rex-2"],
-  sweeper: [],
   worker: ["Ann", "Bob", "Cy"],
 };
 
@@ -93,7 +89,6 @@ const PROFILES: readonly Profile[] = [
   "documentalist",
   "reviewer",
   "orchestrator",
-  "sweeper",
 ];
 
 const rule = (o: Partial<RuleV1> & Pick<RuleV1, "id" | "part" | "template">): RuleV1 => ({
@@ -376,7 +371,7 @@ function generatedOf(role: Profile): GeneratedLayerV1[] {
 
 /**
  * Each role's model and effort: the main session on Claude Opus 5.5 at medium, the reviewers on their own model at
- * high, the sweeper on its cheap default, every other role following the main session's.
+ * high, every other role following the main session's.
  */
 const MODELS: Readonly<Record<Profile, RoleModelV1>> = {
   documentalist: { effort: null, model: null, startsOn: "mimic/claude-opus-5-5:medium" },
@@ -390,11 +385,6 @@ const MODELS: Readonly<Record<Profile, RoleModelV1>> = {
     effort: "high",
     model: "mimic/claude-sonnet-5-5",
     startsOn: "mimic/claude-sonnet-5-5:high",
-  },
-  sweeper: {
-    effort: null,
-    model: "mimic/claude-haiku-5-5",
-    startsOn: "mimic/claude-haiku-5-5:medium",
   },
   worker: { effort: null, model: null, startsOn: "mimic/claude-opus-5-5:medium" },
 };

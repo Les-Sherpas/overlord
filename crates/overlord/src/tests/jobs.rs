@@ -736,7 +736,7 @@ fn refuses_to_enqueue_a_type_the_registry_does_not_have() {
     assert_eq!(
         enqueue(&db, "nope.run", &Map::new(), T0).unwrap_err(),
         Error::refused(
-            "unknown job type 'nope.run': one of artifacts.clean, backup.run, hindsight.retain, memory.index, supervisor.pass, sweeper.pass, upgrade.advise"
+            "unknown job type 'nope.run': one of artifacts.clean, backup.run, hindsight.retain, memory.index, supervisor.pass, upgrade.advise"
         )
     );
 }
@@ -774,7 +774,7 @@ fn compose_holds_for_the_layers_tables_and_refuses_a_table_out_of_step() {
         Error::internal(
             "job actions out of step with the registry:\n  \
              registered: backup.run,hindsight.retain,nope\n  \
-             declared:   artifacts.clean,backup.run,hindsight.retain,memory.index,supervisor.pass,sweeper.pass,upgrade.advise"
+             declared:   artifacts.clean,backup.run,hindsight.retain,memory.index,supervisor.pass,upgrade.advise"
         )
     );
 }

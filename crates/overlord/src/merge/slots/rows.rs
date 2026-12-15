@@ -488,8 +488,8 @@ pub fn event(
         }
         Ok(())
     })?;
-    // A merge, a push, a call, a close, a ready: each moves what the `prs`, `reviewers`, `orchestrator`, `sweeper`
-    // and `tickets` passes compute, so they run now instead of at the round's own wait. The event a round writes
+    // A merge, a push, a call, a close, a ready: each moves what the `prs`, `reviewers`, `orchestrator` and
+    // `tickets` passes compute, so they run now instead of at the round's own wait. The event a round writes
     // while it runs is dropped there, not here (`daemon::events::publish`).
     crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::SlotMoved);
     Ok(())

@@ -17,10 +17,9 @@ import { stateWord, word } from "../vocab";
  * Which standing role a row is: the orchestrator and the review pool (sessions that stay up), a source's scans, the
  * ticket watchers, or a job the overlord runs on a timer; in the order the table groups them.
  */
-export type RoleKind = "orchestrator" | "sweeper" | "reviewer" | "scout" | "watcher" | "job";
+export type RoleKind = "orchestrator" | "reviewer" | "scout" | "watcher" | "job";
 export const ROLE_KINDS: readonly RoleKind[] = [
   "orchestrator",
-  "sweeper",
   "reviewer",
   "scout",
   "watcher",
@@ -263,18 +262,11 @@ export function roleRows(panel: Snapshot): RoleRow[] {
   };
   return [
     ...standingSessions(status).map((s): RoleRow => {
-      const kind: RoleKind =
-        s.profile === "orchestrator" || s.profile === "sweeper" ? s.profile : "reviewer";
+      const kind: RoleKind = s.profile === "orchestrator" ? "orchestrator" : "reviewer";
       const own = s.model ?? null;
       const live = sessionState(panel, s.name).status;
-      let doing: string;
-      if (kind === "orchestrator") {
-        doing = orchestratorDoing(slots, trains, idle);
-      } else if (kind === "sweeper") {
-        doing = live === "working" ? "going through Keep in mind" : `${idle}, runs on its schedule`;
-      } else {
-        doing = reviewerDoing(s, idle);
-      }
+      const doing =
+        kind === "orchestrator" ? orchestratorDoing(slots, trains, idle) : reviewerDoing(s, idle);
       return {
         detail: "",
         id: `${kind}:${s.name}`,
@@ -283,7 +275,7 @@ export function roleRows(panel: Snapshot): RoleRow[] {
         next: null,
         run: null,
         running:
-          kind === "orchestrator" || kind === "sweeper"
+          kind === "orchestrator"
             ? live === "working"
             : live !== "stopped" && isReviewer(s) && s.state === "reviewing",
         session: {

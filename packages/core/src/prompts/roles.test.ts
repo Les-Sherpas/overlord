@@ -277,7 +277,9 @@ describe("what a save reaches", () => {
     expect(sessionsText(blast)).toBe(
       "2 told now · 4 at their next dispatch · all 6 at their next start",
     );
-    expect(sessionsText(blastOf("sweeper", "x"))).toBe("No session runs one of these roles now.");
+    expect(sessionsText(blastOf("retired-part", "x"))).toBe(
+      "No session runs one of these roles now.",
+    );
   });
 });
 

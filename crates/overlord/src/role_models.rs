@@ -13,9 +13,6 @@ use crate::model::thinking::ThinkingLevel;
 use crate::profile::Profile;
 use crate::store::sessions::main_model;
 
-/// The sweeper's model while its workspace sets none: its checks are short, so a cheap one.
-pub const SWEEPER_MODEL_DEFAULT: &str = "mimic/claude-haiku-5-5";
-
 /// A role's setting: its `provider/id` and its effort, each `None` for the main session's (the main session's own
 /// `None`s: the main session's recorded model, else the agent's default).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -25,18 +22,6 @@ pub struct RoleModel {
 }
 
 impl RoleModel {
-    /// What a role runs on while its workspace stores no row for it: the sweeper a cheap model, every other role the
-    /// main session's.
-    pub fn default_for(role: Profile) -> RoleModel {
-        match role {
-            Profile::Sweeper => RoleModel {
-                model: Some(SWEEPER_MODEL_DEFAULT.to_owned()),
-                effort: None,
-            },
-            _ => RoleModel::default(),
-        }
-    }
-
     /// Refused unless the model is a spaceless `provider/id` with no `:level` suffix (the effort is its own field) and
     /// the effort is a level omp runs (`inherit` is no level of its own).
     pub fn check(&self) -> Result<(), Error> {
@@ -116,9 +101,9 @@ fn stored(db: &Db, key: &str, role: Profile) -> Result<Option<RoleModel>, Error>
     .transpose()
 }
 
-/// `role`'s setting in `key`: its row, else [`RoleModel::default_for`].
+/// `role`'s setting in `key`: its row, else the main session's (`RoleModel::default`).
 pub fn read_role_model(db: &Db, key: &str, role: Profile) -> Result<RoleModel, Error> {
-    Ok(stored(db, key, role)?.unwrap_or_else(|| RoleModel::default_for(role)))
+    Ok(stored(db, key, role)?.unwrap_or_default())
 }
 
 /// Store `role`'s setting in `key`, checked ([`RoleModel::check`]), the model trimmed. New sessions of the role start
@@ -315,21 +300,6 @@ mod tests {
         let db = workspace(None);
         set(&db, Profile::Worker, None, Some(ThinkingLevel::High));
         assert_eq!(launch_model(&db, KEY, Profile::Worker).unwrap(), None);
-    }
-
-    #[test]
-    fn the_sweeper_defaults_to_a_cheap_model_and_the_main_session_s_effort() {
-        let db = workspace(Some("mimic/claude-opus-5-5:medium"));
-        assert_eq!(
-            launch_model(&db, KEY, Profile::Sweeper).unwrap().as_deref(),
-            Some("mimic/claude-haiku-5-5:medium")
-        );
-        set(&db, Profile::Sweeper, None, None);
-        assert_eq!(
-            launch_model(&db, KEY, Profile::Sweeper).unwrap().as_deref(),
-            Some("mimic/claude-opus-5-5:medium"),
-            "a stored row naming no model follows the main session's"
-        );
     }
 
     #[test]

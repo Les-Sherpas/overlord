@@ -22,19 +22,18 @@ use super::secret_rows::secret_rows;
 use super::stored::{
     CALLABLE_NUDGE_SETTING, CALLABLE_PIN_SETTING, CAPACITY_SCALE_IN, CHAT_NOTICES, CI_RED_SETTING,
     CI_STALE_AFTER_SETTING, DOC_TTL_SETTING, DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING,
-    FAILURE_PIN_EVERY_SETTING, FALLBACK_SETTING, FOOTPRINT_MODEL, IDLE_HELD_SETTING,
-    IDLE_NUDGE_SETTING, INCIDENT_WINDOW_SETTING, LAVISH_KEEP_SETTING, MAIN_WAIT_REMIND_SETTING,
-    MEMORY_API_MODEL, MEMORY_BACKEND, MEMORY_EMBEDDER, MEMORY_RERANK, MEMORY_SESSIONS,
-    NO_TURN_RED_SETTING, NO_TURN_SETTING, NOTE_TTL_SETTING, NUDGE_WINDOW_SETTING, PANEL_INTERVAL,
+    FALLBACK_SETTING, FOOTPRINT_MODEL, IDLE_HELD_SETTING, IDLE_NUDGE_SETTING,
+    INCIDENT_WINDOW_SETTING, LAVISH_KEEP_SETTING, MAIN_WAIT_REMIND_SETTING, MEMORY_API_MODEL,
+    MEMORY_BACKEND, MEMORY_EMBEDDER, MEMORY_RERANK, MEMORY_SESSIONS, NO_TURN_RED_SETTING,
+    NO_TURN_SETTING, NOTE_TTL_SETTING, NUDGE_WINDOW_SETTING, PANEL_INTERVAL,
     PLACEMENT_LONG_TASK_SETTING, PLACEMENT_MIN_DISK_SETTING, POOL_SIZE, PR_TTL_SETTING,
     RESUME_SETTLE_POLL_SETTING, RESUME_SETTLE_SETTING, SPAWN_BACKOFF_SETTING,
     STALL_ESCALATE_SETTING, STALL_HELD_SETTING, STALL_HUNG_SESSION_SETTING, STALL_HUNG_SETTING,
-    STALL_PROGRESS_SETTING, STARVED_BACKOFF_SETTING, STUCK_SETTING, SWEEPER_ENABLED,
-    SWEEPER_RECHECK_SETTING, SWEEPER_TURN_SETTING, StoredSpec, TICKET_NUDGE_SETTING,
-    TICKET_TTL_SETTING, TITLES_ENABLED, TITLES_MODEL, TOOL_CALL_GRACE_SETTING, UPGRADE_AUTO,
-    UPGRADE_CHANNEL, USAGE_RESET, WAIT_STALL_SETTING, WATCHER_HISTORY_SETTING, WATCHERS_ENABLED,
-    WATCHERS_INTERVAL, WATCHERS_MODEL, WORKING_HELD_SETTING, forget_stored, stored_row,
-    stored_spec, write_stored,
+    STALL_PROGRESS_SETTING, STARVED_BACKOFF_SETTING, STUCK_SETTING, StoredSpec,
+    TICKET_NUDGE_SETTING, TICKET_TTL_SETTING, TITLES_ENABLED, TITLES_MODEL,
+    TOOL_CALL_GRACE_SETTING, UPGRADE_AUTO, UPGRADE_CHANNEL, USAGE_RESET, WAIT_STALL_SETTING,
+    WATCHER_HISTORY_SETTING, WATCHERS_ENABLED, WATCHERS_INTERVAL, WATCHERS_MODEL,
+    WORKING_HELD_SETTING, forget_stored, stored_row, stored_spec, write_stored,
 };
 use super::vocab_rows::{vocab_rows, vocab_term, write_vocab};
 use crate::cron::settings::cron_rows;
@@ -81,9 +80,6 @@ fn model_rows(db: &Db, key: &str, v: &Vocabulary) -> Result<Vec<Setting>, Error>
         IDLE_HELD_SETTING,
         WORKING_HELD_SETTING,
         FOOTPRINT_MODEL,
-        SWEEPER_ENABLED,
-        SWEEPER_RECHECK_SETTING,
-        SWEEPER_TURN_SETTING,
         WATCHERS_ENABLED,
         WATCHERS_INTERVAL,
         WATCHERS_MODEL,
@@ -93,9 +89,6 @@ fn model_rows(db: &Db, key: &str, v: &Vocabulary) -> Result<Vec<Setting>, Error>
         crate::session_access::mcp_setting_id(Profile::Orchestrator),
         crate::session_access::skills_setting_id(Profile::Orchestrator),
         crate::browser::setting_id(Profile::Orchestrator),
-        crate::session_access::mcp_setting_id(Profile::Sweeper),
-        crate::session_access::skills_setting_id(Profile::Sweeper),
-        crate::browser::setting_id(Profile::Sweeper),
         crate::session_access::mcp_setting_id(Profile::Reviewer),
         crate::session_access::skills_setting_id(Profile::Reviewer),
         crate::browser::setting_id(Profile::Reviewer),
@@ -112,10 +105,9 @@ fn model_rows(db: &Db, key: &str, v: &Vocabulary) -> Result<Vec<Setting>, Error>
         MEMORY_EMBEDDER,
         MEMORY_API_MODEL,
         MEMORY_RERANK,
-        // The timeout policy's Sessions rows: the sweeper's failure pin, the reviewer pool's two backoffs, and the
-        // watcher history. A `run_process` run's own timeouts are host-wide (the processing queue serves every
-        // workspace) and sit under Capacity below.
-        FAILURE_PIN_EVERY_SETTING,
+        // The timeout policy's Sessions rows: the reviewer pool's two backoffs and the watcher history. A
+        // `run_process` run's own timeouts are host-wide (the processing queue serves every workspace) and sit under
+        // Capacity below.
         SPAWN_BACKOFF_SETTING,
         STARVED_BACKOFF_SETTING,
         WATCHER_HISTORY_SETTING,

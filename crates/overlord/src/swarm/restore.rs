@@ -637,8 +637,8 @@ pub async fn restore_workspace(s: &Swarm, key: &str) -> Result<WorkspaceOutcome,
             Profile::Reviewer => {
                 reviewers.get_or_insert_default().insert(instance, out);
             }
-            // The sweeper's outcome is in `outcomes` alone; a standing list never holds the others.
-            Profile::Sweeper | Profile::Lead | Profile::Worker | Profile::Documentalist => {}
+            // A standing list never holds the others.
+            Profile::Lead | Profile::Worker | Profile::Documentalist => {}
         }
     }
     let main_out = run_session(s, key, &cwd, &main_session).await?;

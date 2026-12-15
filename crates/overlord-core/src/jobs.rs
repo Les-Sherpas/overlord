@@ -13,7 +13,6 @@ pub const USER_PRINCIPAL: &str = "user";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum JobName {
     Supervisor,
-    Sweeper,
 }
 
 impl JobName {
@@ -21,7 +20,6 @@ impl JobName {
     pub const fn name(self) -> &'static str {
         match self {
             JobName::Supervisor => "supervisor",
-            JobName::Sweeper => "sweeper",
         }
     }
 }
@@ -48,26 +46,13 @@ const SUPERVISOR: JobSpec = JobSpec {
     schedule: "* * * * *",
 };
 
-/// The sweeper's pass: every five minutes, the Keep in mind notes handed to the sweeper session.
-const SWEEPER: JobSpec = JobSpec {
-    icon: "🧹",
-    run: "pass",
-    cron: "sweeper-pass",
-    action: "sweeper.pass",
-    schedule: "*/5 * * * *",
-};
-
 /// Every job and its spec, in `JobName` order.
-pub const JOBS: [(JobName, JobSpec); 2] = [
-    (JobName::Supervisor, SUPERVISOR),
-    (JobName::Sweeper, SWEEPER),
-];
+pub const JOBS: [(JobName, JobSpec); 1] = [(JobName::Supervisor, SUPERVISOR)];
 
 /// `JOBS[name]`.
 pub fn job_spec(name: JobName) -> &'static JobSpec {
     match name {
         JobName::Supervisor => &SUPERVISOR,
-        JobName::Sweeper => &SWEEPER,
     }
 }
 
@@ -76,7 +61,7 @@ mod tests {
     use super::{JOBS, JobName, job_spec};
 
     #[test]
-    fn the_supervisor_and_the_sweeper_are_the_jobs() {
+    fn the_supervisor_is_the_job() {
         let spec = job_spec(JobName::Supervisor);
         assert_eq!(JobName::Supervisor.name(), "supervisor");
         assert_eq!(
@@ -89,11 +74,6 @@ mod tests {
                 "* * * * *"
             )
         );
-        let sweeper = job_spec(JobName::Sweeper);
-        assert_eq!(
-            (sweeper.cron, sweeper.action, sweeper.schedule),
-            ("sweeper-pass", "sweeper.pass", "*/5 * * * *")
-        );
-        assert_eq!(JOBS.len(), 2);
+        assert_eq!(JOBS.len(), 1);
     }
 }

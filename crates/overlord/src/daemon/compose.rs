@@ -220,7 +220,6 @@ pub fn job_tables() -> Vec<Vec<(&'static str, JobHandler)>> {
         crate::memory::index::memory_handlers(),
         crate::upgrade::handlers::upgrade_handlers(),
         crate::lavish::clean::lavish_handlers(),
-        crate::sweeper::pass::sweeper_handlers(),
     ]
 }
 
@@ -245,13 +244,13 @@ pub fn parts(rt: &Runtime) -> Parts {
 /// The passes a boot round runs, by name.
 fn boot_passes(rt: &Runtime) -> BootPasses {
     use super::boot::PassName as P;
-    use crate::orchestrator::keep::{ORCHESTRATOR, SWEEPER, StandingPass};
+    use crate::orchestrator::keep::{ORCHESTRATOR, StandingPass};
     let exec: Arc<dyn overlord_core::exec::Exec> =
         Arc::new(overlord_core::exec::RealExec::new(rt.env.clone()));
     let ex = || Arc::clone(&exec);
     let mut passes = BootPasses::new();
     passes.set_restore(Box::new(crate::swarm::restore::BootRestore));
-    let all: [(P, Box<dyn Pass>); 22] = [
+    let all: [(P, Box<dyn Pass>); 21] = [
         (P::Snapshot, Box::new(crate::swarm::snapshot::SnapshotPass)),
         (P::Rules, Box::new(crate::swarm::rules_pass::RulesPass)),
         (P::Prs, Box::new(crate::swarm::pr_facts::PrsPass::new(ex()))),
@@ -297,7 +296,6 @@ fn boot_passes(rt: &Runtime) -> BootPasses {
             Box::new(crate::reviewer::pool::ReviewersPass::default()),
         ),
         (P::Orchestrator, Box::new(StandingPass::new(ORCHESTRATOR))),
-        (P::Sweeper, Box::new(StandingPass::new(SWEEPER))),
         (
             P::Tickets,
             Box::new(crate::merge::pass::SlotsPass::new(ex())),
@@ -328,7 +326,6 @@ fn boot_passes(rt: &Runtime) -> BootPasses {
 fn new_workspace_seeds() -> NewWorkspaceSeeds {
     let mut seeds = NewWorkspaceSeeds::default();
     seeds.0.push(crate::supervisor::handlers::supervisor_seed());
-    seeds.0.push(crate::sweeper::pass::sweeper_seed());
     seeds
 }
 
