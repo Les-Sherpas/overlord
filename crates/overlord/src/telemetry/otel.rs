@@ -38,7 +38,9 @@ use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 use tracing_subscriber::Layer;
 use tracing_subscriber::registry::LookupSpan;
 
+use super::attributes::{ERROR_TYPE, EXCEPTION_TYPE};
 use super::config::TelemetryConfig;
+use crate::locks::lock;
 
 /// The instrumentation scope of everything overlord records.
 pub const SCOPE: &str = "overlord";
@@ -116,10 +118,7 @@ pub fn telemetry_on() -> bool {
 pub(crate) fn with_meter(f: impl FnOnce(&Meter) -> Vec<Box<dyn std::any::Any + Send + Sync>>) {
     if let Some(live) = live() {
         let kept = f(&live.meter);
-        live.gauges
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(kept);
+        lock(&live.gauges).extend(kept);
     }
 }
 
@@ -685,10 +684,10 @@ pub fn fail_span(span: &Span, error_type: &str) {
     if let Some(s) = &span.0 {
         s.add_event(
             "exception",
-            vec![KeyValue::new("exception.type", error_type.to_owned())],
+            vec![KeyValue::new(EXCEPTION_TYPE, error_type.to_owned())],
         );
         s.set_status(Status::error(error_type.to_owned()));
-        s.set_attribute("error.type", error_type.to_owned());
+        s.set_attribute(ERROR_TYPE, error_type.to_owned());
     }
 }
 

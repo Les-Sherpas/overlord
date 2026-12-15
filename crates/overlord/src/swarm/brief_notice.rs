@@ -12,26 +12,12 @@ use rusqlite::OptionalExtension as _;
 
 use crate::swarm::rules::{RuleDiff, RuleMap, diff_rules, rule_map, untagged};
 
-/// The two files a session reads: its brief, and a role session's procedure (none under the light ticket model, kept for
-/// the notice's shape).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BriefFiles {
-    pub brief: String,
-    pub profile: Option<String>,
-}
-
-/// What it read before: either may be gone (a session with no brief yet).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PreviousFiles<'a> {
-    pub brief: Option<&'a str>,
-    pub profile: Option<&'a str>,
-}
-
 /// The `changed` of a notice that replaces the whole brief: a pre-id brief, or one whose previous file is gone.
 const WHOLE: &str = "\"*\"";
 
 #[derive(Debug)]
 struct NoticeRow {
+    /// The role file a row from an older release names next to the brief; none on rows written now.
     profile: Option<String>,
     read_rules: Option<String>,
     changed: String,
@@ -90,17 +76,9 @@ pub fn content_of(path: Option<&str>) -> Result<Option<String>, Error> {
     }
 }
 
-/// The rules of a brief and a role file as one map, each frame under its own id; `None` when neither is there.
-pub fn map_of(brief: Option<&str>, profile: Option<&str>) -> Result<Option<RuleMap>, Error> {
-    let mut out = RuleMap::new();
-    let mut any = false;
-    for (text, frame) in [(brief, "brief"), (profile, "role")] {
-        if let Some(text) = text {
-            out.extend(rule_map(text, frame)?);
-            any = true;
-        }
-    }
-    Ok(any.then_some(out))
+/// The rules of a brief as a map, its frame under the id `brief`; `None` when there is no brief.
+pub fn map_of(brief: Option<&str>) -> Result<Option<RuleMap>, Error> {
+    brief.map(|text| rule_map(text, "brief")).transpose()
 }
 
 /// The map a row says the session read; `None` for a row from before rule ids.
@@ -112,28 +90,24 @@ fn read_of(json: Option<&str>) -> Result<Option<RuleMap>, Error> {
     .transpose()
 }
 
-/// Rewrite `agent`'s brief through `write` and record what it now owes: the whole text, or the rules that changed.
+/// Rewrite `agent`'s brief through `write`, which answers the path of the brief it wrote, and record what it now owes:
+/// the whole text, or the rules that changed. `previous`: the path of the brief it read before, none or gone for a
+/// session with no brief yet. The path written.
 pub fn rewrite_noticed(
     db: &Db,
     key: &str,
     session: &str,
-    previous: PreviousFiles<'_>,
-    write: impl FnOnce() -> Result<BriefFiles, Error>,
+    previous: Option<&str>,
+    write: impl FnOnce() -> Result<String, Error>,
     now: f64,
-) -> Result<BriefFiles, Error> {
+) -> Result<String, Error> {
     let row = notice_row(db, key, session)?;
     let read = match &row {
-        None => map_of(
-            content_of(previous.brief)?.as_deref(),
-            content_of(previous.profile)?.as_deref(),
-        )?,
+        None => map_of(content_of(previous)?.as_deref())?,
         Some(row) => read_of(row.read_rules.as_deref())?,
     };
-    let files = write()?;
-    let after = map_of(
-        content_of(Some(&files.brief))?.as_deref(),
-        content_of(files.profile.as_deref())?.as_deref(),
-    )?;
+    let brief = write()?;
+    let after = map_of(content_of(Some(&brief))?.as_deref())?;
     let version = brief_version(db, key)?;
     let changed = match (&read, &after) {
         (Some(read), Some(after)) if untagged(read) == untagged(after) => {
@@ -149,7 +123,7 @@ pub fn rewrite_noticed(
     };
     let Some(changed) = changed else {
         notice_delivered(db, key, session, None)?;
-        return Ok(files);
+        return Ok(brief);
     };
     let read_rules = read
         .as_ref()
@@ -158,22 +132,13 @@ pub fn rewrite_noticed(
         .map_err(Error::internal)?;
     db.conn().execute(
         "INSERT INTO brief_notices (workspace, session, brief, profile, read_rules, changed, version, changed_ts)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, NULL, ?, ?, ?, ?)
          ON CONFLICT (workspace, session) DO UPDATE SET
            brief=excluded.brief, profile=excluded.profile, changed=excluded.changed,
            version=excluded.version, changed_ts=excluded.changed_ts",
-        rusqlite::params![
-            key,
-            session,
-            files.brief,
-            files.profile,
-            read_rules,
-            changed,
-            version,
-            now
-        ],
+        rusqlite::params![key, session, brief, read_rules, changed, version, now],
     )?;
-    Ok(files)
+    Ok(brief)
 }
 
 /// A re-read a session owes: the line its next mail opens with, and which rewrite it announces.
@@ -273,8 +238,9 @@ mod tests {
 
     use overlord_db::{Db, testdb};
 
-    use super::{BriefFiles, PreviousFiles, brief_notice, notice_delivered, rewrite_noticed};
+    use super::{brief_notice, notice_delivered, rewrite_noticed};
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
+    use crate::swarm::rules::RuleDiff;
 
     const KEY: &str = "/test/notice";
     const T0: f64 = 1_800_000_000.0;
@@ -289,11 +255,10 @@ mod tests {
     struct World {
         db: Db,
         brief: PathBuf,
-        profile: PathBuf,
         _dir: tempfile::TempDir,
     }
 
-    fn world(read: Option<(&str, Option<&str>)>) -> World {
+    fn world(read: Option<&str>) -> World {
         let db = testdb();
         init_workspace(
             &db,
@@ -307,43 +272,27 @@ mod tests {
         .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let brief = dir.path().join("ann.md");
-        let profile = dir.path().join("ann.role.md");
-        if let Some((b, r)) = read {
+        if let Some(b) = read {
             std::fs::write(&brief, b).unwrap();
-            if let Some(r) = r {
-                std::fs::write(&profile, r).unwrap();
-            }
         }
         World {
             db,
             brief,
-            profile,
             _dir: dir,
         }
     }
 
-    /// Write both files and let the notice module compare them with what was there. `role`: `None` for no role file
-    /// at all, `Some(text)` to write one.
-    fn rewrite(w: &World, next: &str, profile: Option<&str>, now: f64) {
+    /// Write the brief and let the notice module compare it with what was there.
+    fn rewrite(w: &World, next: &str, now: f64) {
         let brief = w.brief.to_str().unwrap();
-        let profile_path = w.profile.to_str().unwrap();
         rewrite_noticed(
             &w.db,
             KEY,
             "Ann",
-            PreviousFiles {
-                brief: Some(brief),
-                profile: profile.map(|_| profile_path),
-            },
+            Some(brief),
             || {
                 std::fs::write(&w.brief, next)?;
-                if let Some(r) = profile {
-                    std::fs::write(&w.profile, r)?;
-                }
-                Ok(BriefFiles {
-                    brief: brief.to_owned(),
-                    profile: profile.map(|_| profile_path.to_owned()),
-                })
+                Ok(brief.to_owned())
             },
             now,
         )
@@ -356,10 +305,10 @@ mod tests {
 
     #[test]
     fn name_the_rule_that_changed_and_nothing_when_unchanged() {
-        let w = world(Some((&brief("A", "B", 1), None)));
-        rewrite(&w, &brief("A", "B", 1), None, T0);
+        let w = world(Some(&*brief("A", "B", 1)));
+        rewrite(&w, &brief("A", "B", 1), T0);
         assert!(brief_notice(&w.db, KEY, "Ann").unwrap().is_none());
-        rewrite(&w, &brief("A", "B2", 1), None, T0);
+        rewrite(&w, &brief("A", "B2", 1), T0);
         let t = text(&w);
         assert!(t.contains("`b`"));
         assert!(!t.contains("`a`"));
@@ -371,20 +320,20 @@ mod tests {
 
     #[test]
     fn drop_when_a_later_rewrite_goes_back() {
-        let w = world(Some((&brief("A", "B", 1), None)));
-        rewrite(&w, &brief("A", "B2", 1), None, T0);
-        rewrite(&w, &brief("A", "B3", 1), None, T0);
+        let w = world(Some(&*brief("A", "B", 1)));
+        rewrite(&w, &brief("A", "B2", 1), T0);
+        rewrite(&w, &brief("A", "B3", 1), T0);
         assert!(brief_notice(&w.db, KEY, "Ann").unwrap().is_some());
-        rewrite(&w, &brief("A", "B", 1), None, T0);
+        rewrite(&w, &brief("A", "B", 1), T0);
         assert!(brief_notice(&w.db, KEY, "Ann").unwrap().is_none());
     }
 
     #[test]
     fn keep_a_newer_notice_while_the_older_mail_was_out() {
-        let w = world(Some((&brief("A", "B", 1), None)));
-        rewrite(&w, &brief("A", "B2", 1), None, T0);
+        let w = world(Some(&*brief("A", "B", 1)));
+        rewrite(&w, &brief("A", "B2", 1), T0);
         let carried = brief_notice(&w.db, KEY, "Ann").unwrap();
-        rewrite(&w, &brief("A", "B3", 1), None, T0 + 60.0);
+        rewrite(&w, &brief("A", "B3", 1), T0 + 60.0);
         notice_delivered(&w.db, KEY, "Ann", carried.as_ref()).unwrap();
         let n = brief_notice(&w.db, KEY, "Ann").unwrap().unwrap();
         assert!((n.changed - (T0 + 60.0)).abs() < f64::EPSILON);
@@ -392,51 +341,61 @@ mod tests {
     }
 
     #[test]
-    fn point_at_the_role_file_too() {
-        let profile = "<rule id=\"builder.designing\">\nDesign it.\n</rule>";
-        let w = world(Some((&brief("A", "B", 1), Some(profile))));
-        rewrite(
-            &w,
-            &brief("A", "B", 1),
-            Some("<rule id=\"builder.designing\">\nDesign it well.\n</rule>"),
-            T0,
-        );
+    fn point_at_the_role_file_of_a_row_from_an_older_release() {
+        let w = world(Some(&*brief("A", "B", 1)));
+        let changed = serde_json::to_string(&RuleDiff {
+            changed: vec!["builder.designing".to_owned()],
+            ..RuleDiff::default()
+        })
+        .unwrap();
+        w.db.conn()
+            .execute(
+                "INSERT INTO brief_notices (workspace, session, brief, profile, read_rules, changed, version, changed_ts)
+                 VALUES (?, 'Ann', ?, '/state/ann.role.md', NULL, ?, 1, ?)",
+                rusqlite::params![KEY, w.brief.to_str().unwrap(), changed, T0],
+            )
+            .unwrap();
         let t = text(&w);
-        assert!(t.contains(&format!(
-            "your brief (`overlord brief`) and @{}",
-            w.profile.display()
-        )));
+        assert!(t.contains("your brief (`overlord brief`) and @/state/ann.role.md"));
         assert!(t.contains("`builder.designing`"));
     }
 
     #[test]
+    fn write_no_role_file_on_a_new_row() {
+        let w = world(Some(&*brief("A", "B", 1)));
+        rewrite(&w, &brief("A", "B2", 1), T0);
+        let profile: Option<String> =
+            w.db.conn()
+                .query_row(
+                    "SELECT profile FROM brief_notices WHERE workspace=? AND session='Ann'",
+                    [KEY],
+                    |r| r.get(0),
+                )
+                .unwrap();
+        assert_eq!(profile, None);
+        assert!(text(&w).starts_with("Re-read your brief: `overlord brief` "));
+    }
+
+    #[test]
     fn notice_a_frame_change_outside_the_rules() {
-        let profile = "<rule id=\"builder.designing\">\nDesign it.\n</rule>";
-        let w = world(Some((
-            &format!("{}Frame one.\n", brief("A", "B", 1)),
-            Some(profile),
-        )));
-        rewrite(
-            &w,
-            &format!("{}Frame two.\n", brief("A", "B", 1)),
-            Some(profile),
-            T0,
-        );
+        let w = world(Some(&*format!("{}Frame one.\n", brief("A", "B", 1))));
+        rewrite(&w, &format!("{}Frame two.\n", brief("A", "B", 1)), T0);
         let t = text(&w);
         assert!(t.contains("`brief`"));
-        assert!(!t.contains("`builder.designing`"));
+        assert!(!t.contains("`a`"));
+        assert!(!t.contains("`b`"));
     }
 
     #[test]
     fn replace_the_whole_brief_when_the_previous_file_is_gone() {
         let w = world(None);
-        rewrite(&w, &brief("A", "B", 1), None, T0);
+        rewrite(&w, &brief("A", "B", 1), T0);
         assert!(text(&w).contains("it replaces the brief you read"));
     }
 
     #[test]
     fn replace_the_whole_brief_for_a_row_from_before_rule_ids() {
-        let w = world(Some((&brief("A", "B", 1), None)));
+        let w = world(Some(&*brief("A", "B", 1)));
         w.db.conn()
             .execute(
                 "INSERT INTO brief_notices (workspace, session, brief, profile, read_rules, changed, version, changed_ts)
@@ -449,8 +408,8 @@ mod tests {
 
     #[test]
     fn owe_nothing_for_a_version_bump_alone() {
-        let w = world(Some((&brief("A", "B", 1), None)));
-        rewrite(&w, &brief("A", "B", 2), None, T0);
+        let w = world(Some(&*brief("A", "B", 1)));
+        rewrite(&w, &brief("A", "B", 2), T0);
         assert!(brief_notice(&w.db, KEY, "Ann").unwrap().is_none());
     }
 }

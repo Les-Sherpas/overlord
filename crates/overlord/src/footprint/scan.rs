@@ -145,11 +145,6 @@ pub fn fingerprint(files: &[File], prompt: &str) -> String {
     hex
 }
 
-/// [`fingerprint`] under the current [`PROMPT`].
-pub fn fingerprint_now(files: &[File]) -> String {
-    fingerprint(files, PROMPT)
-}
-
 /// The files whose content is read: oversized ones skipped, none once the total would pass [`READ_BYTES`]. With the
 /// number of listed files not kept.
 pub fn readable(files: &[File]) -> (Vec<File>, usize) {
@@ -391,8 +386,8 @@ mod tests {
     fn fingerprint_is_stable_on_the_same_files_and_moves_with_a_blob() {
         let a = [file("justfile", "1", 1), file("x/Makefile", "2", 1)];
         let b = [file("justfile", "1", 1), file("x/Makefile", "2", 1)];
-        assert_eq!(fingerprint_now(&a), fingerprint_now(&b));
-        let fp = fingerprint_now(&a);
+        assert_eq!(fingerprint(&a, PROMPT), fingerprint(&b, PROMPT));
+        let fp = fingerprint(&a, PROMPT);
         assert!(
             fp.len() == 64
                 && fp
@@ -400,7 +395,10 @@ mod tests {
                     .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
         );
         assert_ne!(
-            fingerprint_now(&[file("justfile", "1", 1), file("x/Makefile", "3", 1)]),
+            fingerprint(
+                &[file("justfile", "1", 1), file("x/Makefile", "3", 1)],
+                PROMPT
+            ),
             fp
         );
     }

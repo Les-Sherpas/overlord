@@ -29,8 +29,11 @@ use crate::config::stored::{
     IDLE_NUDGE_MINUTES, IDLE_NUDGE_SETTING, MAIN_WAIT_REMIND_MINUTES, MAIN_WAIT_REMIND_SETTING,
     NUDGE_WINDOW_MINUTES, NUDGE_WINDOW_SETTING,
 };
+use crate::locks::lock;
 use crate::merge::ci::slot_ci;
-use crate::merge::slots::{SlotState, ready_held_by_policy};
+use crate::merge::slots::{
+    self, MERGED_TS_SQL, NEWEST_LINK_MERGED_BY_SLOT_SQL, ready_held_by_policy,
+};
 use crate::rpc::Backend;
 use crate::rpc::busy::{SessionState, session_state};
 use crate::rpc::live::live_sessions;
@@ -39,7 +42,7 @@ use crate::session_files::entry::newest_turn;
 use crate::store::sessions::live_session_file_of;
 use crate::store::stored::stored_int;
 use crate::store::task_links::HAS_OPEN_PR_SQL;
-use crate::store::tickets::MERGED_TS_SQL;
+use crate::store::tickets::HELD_OPEN_TICKET_SQL;
 
 /// Nudges a session ignored (no turn since) before the main session is told instead.
 pub const IGNORED_MAX: usize = 2;
@@ -107,18 +110,20 @@ pub async fn observe(
     let say: LogFn = std::sync::Arc::new(|line: &str| tracing::info!("{line}"));
     let sessions = live_sessions(rpc, &say).await?;
     let panes: Vec<(String, Option<String>)> = {
-        let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut stmt = db.conn().prepare(
+        let db = lock(db);
+        let mut stmt = db.conn().prepare(concat!(
             "SELECT session, pane FROM (
                 SELECT s.session AS session, a.pane AS pane FROM subjects s
                   LEFT JOIN sessions a ON a.workspace=s.workspace AND a.name=s.session
-                 WHERE s.workspace=?1 AND s.session IS NOT NULL AND s.closed_ts IS NULL
+                 WHERE s.workspace=?1 AND ",
+            crate::store::tickets::held_open_ticket_sql!(),
+            "
                 UNION
                 SELECT q.reviewer, a.pane FROM review_requests q
                   LEFT JOIN sessions a ON a.workspace=q.workspace AND a.name=q.reviewer
                  WHERE q.workspace=?1 AND q.state='assigned' AND q.reviewer IS NOT NULL)
-              ORDER BY session",
-        )?;
+              ORDER BY session"
+        ))?;
         stmt.query_map([key], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
@@ -373,17 +378,17 @@ fn told(pushes: &[PushRow], kind: DueKind, mark: &str) -> bool {
         .any(|p| p.kind == kind.pushed_kind() && p.mark == mark)
 }
 
-fn derive(r: &Row, reading: &Reading<'_>) -> Derived {
+fn derive(row: &Row, reading: &Reading<'_>) -> Derived {
     let nudges: Vec<&PushRow> = reading
         .pushes
         .iter()
-        .filter(|p| p.kind == NUDGE_KIND && p.session.as_deref() == Some(r.session.as_str()))
+        .filter(|p| p.kind == NUDGE_KIND && p.session.as_deref() == Some(row.session.as_str()))
         .collect();
     Derived {
         idle: if reading.live == Some(LiveState::Idle) {
             age(
                 reading.now,
-                latest(&[reading.activity, Some(r.created_ts), r.wait_released_ts]),
+                latest(&[reading.activity, Some(row.created_ts), row.wait_released_ts]),
             )
         } else {
             None
@@ -393,14 +398,16 @@ fn derive(r: &Row, reading: &Reading<'_>) -> Derived {
             .filter(|p| reading.activity.is_none_or(|a| p.ts > a))
             .count(),
         last_nudge: latest(&nudges.iter().map(|p| Some(p.ts)).collect::<Vec<_>>()),
-        ready: match r.ready_ts {
-            Some(ts) if r.merged == Merged::No => Some(Ready {
+        ready: match row.ready_ts {
+            Some(ts) if row.merged == Merged::No => Some(Ready {
                 age_s: js_round(reading.now - ts),
-                sha: r.ready_sha.clone(),
+                sha: row.ready_sha.clone(),
             }),
             _ => None,
         },
-        ready_held_by_policy: r.merge_slot_no.is_some_and(|no| reading.held.contains(&no)),
+        ready_held_by_policy: row
+            .merge_slot_no
+            .is_some_and(|no| reading.held.contains(&no)),
     }
 }
 
@@ -413,25 +420,25 @@ fn nudge_window_open(derived: &Derived, reading: &Reading<'_>) -> bool {
 /// The idle nudge due on a ticket, if any: an open wait or a waiting READY silences it; a merged pull request does not,
 /// the ticket being its session's to close. A documentalist's ticket has no pull request to nudge it toward: it idles
 /// while the user reads and answers.
-fn nudge_wanted(r: &Row, derived: &Derived, reading: &Reading<'_>) -> bool {
-    !r.documentalist
-        && !r.waiting
+fn nudge_wanted(row: &Row, derived: &Derived, reading: &Reading<'_>) -> bool {
+    !row.documentalist
+        && !row.waiting
         && reading.live == Some(LiveState::Idle)
         && derived
             .idle
             .is_some_and(|i| i >= js_round(reading.idle_nudge))
-        && r.ready_ts.is_none()
+        && row.ready_ts.is_none()
 }
 
 /// The wanted nudge, or once the session ignored enough of them, a word to the main session instead.
-fn nudge_due(r: &Row, derived: &Derived, reading: &Reading<'_>) -> Option<Due> {
-    if !nudge_wanted(r, derived, reading) {
+fn nudge_due(row: &Row, derived: &Derived, reading: &Reading<'_>) -> Option<Due> {
+    if !nudge_wanted(row, derived, reading) {
         return None;
     }
     if derived.ignored >= IGNORED_MAX {
         let mark = format!(
             "{}@{}",
-            r.session,
+            row.session,
             iso(reading.activity).unwrap_or_else(|| "never".to_owned())
         );
         return (!told(reading.pushes, DueKind::Escalate, &mark)).then_some(Due {
@@ -441,13 +448,13 @@ fn nudge_due(r: &Row, derived: &Derived, reading: &Reading<'_>) -> Option<Due> {
     }
     nudge_window_open(derived, reading).then(|| Due {
         kind: DueKind::NudgeIdle,
-        mark: r.session.clone(),
+        mark: row.session.clone(),
     })
 }
 
-fn stuck_due(r: &Row, derived: &Derived, reading: &Reading<'_>) -> Option<Due> {
+fn stuck_due(row: &Row, derived: &Derived, reading: &Reading<'_>) -> Option<Due> {
     // A review takes as long as it takes (reviews are exempt from the supervisor's waits); its verdict is progress.
-    if r.reviewing {
+    if row.reviewing {
         return None;
     }
     // A ready slot `merge.auto-merge` holds by policy (`no`, or `ask` without the user's approval) is blocked by
@@ -460,9 +467,9 @@ fn stuck_due(r: &Row, derived: &Derived, reading: &Reading<'_>) -> Option<Due> {
     // never stuck.
     let mark = format!(
         "{}@{}@{}",
-        r.slug,
-        r.ready_sha.as_deref().unwrap_or("?"),
-        iso(r.ready_ts).unwrap_or_else(|| "?".to_owned())
+        row.slug,
+        row.ready_sha.as_deref().unwrap_or("?"),
+        iso(row.ready_ts).unwrap_or_else(|| "?".to_owned())
     );
     let ready = derived.ready.as_ref()?;
     (ready.age_s >= js_round(reading.stuck) && !told(reading.pushes, DueKind::Stuck, &mark))
@@ -474,11 +481,11 @@ fn stuck_due(r: &Row, derived: &Derived, reading: &Reading<'_>) -> Option<Due> {
 
 /// One reminder to the main session of a wait on its answer held past `supervisor.main-wait-remind-minutes`, once per
 /// declared wait.
-fn blocked_due(r: &Row, reading: &Reading<'_>) -> Option<Due> {
-    let since = r.main_wait_ts?;
+fn blocked_due(row: &Row, reading: &Reading<'_>) -> Option<Due> {
+    let since = row.main_wait_ts?;
     let mark = format!(
         "{}@{}",
-        r.slug,
+        row.slug,
         iso(Some(since)).unwrap_or_else(|| "?".to_owned())
     );
     (reading.now - since >= reading.main_wait_remind
@@ -491,15 +498,15 @@ fn blocked_due(r: &Row, reading: &Reading<'_>) -> Option<Due> {
 
 /// The ci-red nudge, then its one escalation. Due only while the session is idle or waiting: a session that works on a
 /// red head is left alone.
-fn ci_red_due(r: &Row, reading: &Reading<'_>) -> Option<Due> {
-    let ci = r.ci_red.as_ref()?;
-    let unattended = r.waiting || reading.live == Some(LiveState::Idle);
-    if r.merged != Merged::No || !unattended || reading.now - ci.since < reading.ci_red {
+fn ci_red_due(row: &Row, reading: &Reading<'_>) -> Option<Due> {
+    let ci = row.ci_red.as_ref()?;
+    let unattended = row.waiting || reading.live == Some(LiveState::Idle);
+    if row.merged != Merged::No || !unattended || reading.now - ci.since < reading.ci_red {
         return None;
     }
     let mark = format!(
         "{}@{}@{}",
-        r.slug,
+        row.slug,
         ci.head,
         iso(Some(ci.since)).unwrap_or_else(|| "?".to_owned())
     );
@@ -522,13 +529,13 @@ fn ci_red_due(r: &Row, reading: &Reading<'_>) -> Option<Due> {
     })
 }
 
-fn ticket(r: Row, reading: &Reading<'_>) -> Ticket {
-    let derived = derive(&r, reading);
+fn ticket(row: Row, reading: &Reading<'_>) -> Ticket {
+    let derived = derive(&row, reading);
     let due: Vec<Due> = [
-        ci_red_due(&r, reading),
-        nudge_due(&r, &derived, reading),
-        stuck_due(&r, &derived, reading),
-        blocked_due(&r, reading),
+        ci_red_due(&row, reading),
+        nudge_due(&row, &derived, reading),
+        stuck_due(&row, &derived, reading),
+        blocked_due(&row, reading),
     ]
     .into_iter()
     .flatten()
@@ -541,20 +548,20 @@ fn ticket(r: Row, reading: &Reading<'_>) -> Ticket {
             ignored: derived.ignored,
             last_s: age(reading.now, derived.last_nudge),
         },
-        pr: r.pr.map(|number| Pr { number }),
-        merge: r.merge_state.map(|state| MergeSlot {
-            note: r.merge_note.unwrap_or_default(),
+        pr: row.pr.map(|number| Pr { number }),
+        merge: row.merge_state.map(|state| MergeSlot {
+            note: row.merge_note.unwrap_or_default(),
             state,
         }),
         ready: derived.ready,
-        id: r.id,
-        slug: r.slug,
-        title: r.title,
-        waiting: r.waiting,
-        main_wait_s: age(reading.now, r.main_wait_ts),
-        session: r.session,
-        all_merged: r.merged == Merged::Every,
-        ci_red: r.ci_red.map(|c| CiRedFact {
+        id: row.id,
+        slug: row.slug,
+        title: row.title,
+        waiting: row.waiting,
+        main_wait_s: age(reading.now, row.main_wait_ts),
+        session: row.session,
+        all_merged: row.merged == Merged::Every,
+        ci_red: row.ci_red.map(|c| CiRedFact {
             red_s: js_round(reading.now - c.since),
             head: c.head,
             checks: c.checks,
@@ -566,18 +573,10 @@ fn ticket(r: Row, reading: &Reading<'_>) -> Ticket {
 /// new head) or its order. With one MAX, SQLite takes the bare columns from the row holding it: a slug's newest
 /// slot.
 fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
-    let called_or_ready = SlotState::sql_list(&[SlotState::Ready, SlotState::Called]);
-    let live = SlotState::LIVE_SQL;
+    let ready_slots = slots::ready_slot_progress_sql();
+    let live_slot = slots::ticket_live_slot_sql();
     let mut stmt = db.conn().prepare(&format!(
-        "WITH q AS (
-           SELECT m.slug, MAX(m.updated_ts) AS updated_ts, m.head_sha, m.state, m.note, m.slot_no,
-                  MAX(m.ordered_ts, COALESCE((SELECT MAX(e.ts) FROM merge_event e
-                    WHERE e.workspace=m.workspace AND e.slot_no=m.slot_no), 0),
-                    COALESCE((SELECT MAX(v.closed_ts) FROM review_requests v
-                      WHERE v.workspace=m.workspace AND v.slug=m.slug AND v.state='closed'), 0)) AS progress_ts
-             FROM merge_slot m
-            WHERE m.workspace=?1 AND m.state IN {called_or_ready}
-            GROUP BY m.slug)
+        "WITH q AS ({ready_slots})
          SELECT s.id AS id, s.slug AS slug, s.title AS title, s.session AS session, s.created_ts AS created_ts,
                 (SELECT l.pr FROM task_links l WHERE l.workspace=s.workspace AND l.slug=s.slug AND l.pr IS NOT NULL
                   ORDER BY l.link_id DESC LIMIT 1) AS pr,
@@ -588,20 +587,15 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
                 (SELECT w.declared_ts FROM waits w WHERE w.workspace=s.workspace AND w.slug=s.slug
                         AND w.session=s.session AND w.kind='main' AND w.held_ts IS NULL) AS main_wait_ts,
                 q.state AS merge_state, q.note AS merge_note, q.head_sha AS ready_sha, q.progress_ts AS ready_ts,
-                EXISTS (SELECT 1 FROM task_links p JOIN merge_slot d ON d.workspace=p.workspace AND d.slug=p.slug
-                          AND d.pr=p.pr AND d.repo=p.repo AND d.state='merged'
-                        WHERE p.link_id=(SELECT MAX(l.link_id) FROM task_links l WHERE l.workspace=s.workspace
-                          AND l.slug=s.slug AND l.pr IS NOT NULL)) AS pr_merged,
+                {NEWEST_LINK_MERGED_BY_SLOT_SQL} AS pr_merged,
                 EXISTS (SELECT 1 FROM sessions a WHERE a.workspace=s.workspace AND a.name=s.session
                         AND a.profile='documentalist') AS documentalist,
-                {MERGED_TS_SQL} IS NOT NULL AND NOT {HAS_OPEN_PR_SQL} AND NOT EXISTS (SELECT 1 FROM merge_slot o
-                        WHERE o.workspace=s.workspace AND o.slug=s.slug
-                          AND o.state IN {live}) AS every_merged,
+                {MERGED_TS_SQL} IS NOT NULL AND NOT {HAS_OPEN_PR_SQL} AND NOT {live_slot} AS every_merged,
                 EXISTS (SELECT 1 FROM review_requests v WHERE v.workspace=s.workspace AND v.slug=s.slug
                         AND v.state IN ('waiting','assigned')) AS reviewing,
                 q.slot_no AS merge_slot_no
            FROM subjects s LEFT JOIN q ON q.slug = s.slug
-          WHERE s.workspace=?1 AND s.session IS NOT NULL AND s.closed_ts IS NULL
+          WHERE s.workspace=?1 AND {HELD_OPEN_TICKET_SQL}
           ORDER BY s.created_ts, s.slug"
     ))?;
     let rows = stmt
@@ -641,21 +635,7 @@ fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
 /// Each ticket's newest live slot whose head the passes read red (`store::task_link_checks`) with no check still
 /// running.
 fn ci_red_rows(db: &Db, key: &str) -> Result<BTreeMap<String, CiRedRow>, Error> {
-    let mut stmt = db.conn().prepare(&format!(
-        "SELECT slug, head_sha, slot_no FROM merge_slot
-          WHERE workspace=?1 AND state IN {}
-          ORDER BY slot_no",
-        SlotState::sql_list(&[SlotState::Preparing, SlotState::Ready, SlotState::Expired])
-    ))?;
-    let rows = stmt
-        .query_map([key], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows = slots::attached_uncalled_slots(db, key)?;
     let mut out = BTreeMap::new();
     for (slug, head, slot_no) in rows {
         let Some(ci) = slot_ci(db, key, slot_no)? else {

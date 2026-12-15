@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use overlord_core::clock::Clock;
@@ -21,6 +21,7 @@ use overlord_core::http::HttpClient;
 use overlord_core::{Env, Error};
 use url::Url;
 
+use crate::locks::lock;
 use crate::rpc::backend::BoxFuture;
 
 /// How long omp's listener may take to answer a relayed redirect (its own answer comes before the token exchange).
@@ -203,7 +204,7 @@ impl McpLogins {
     }
 
     fn slots(&self) -> MutexGuard<'_, HashMap<String, Slot>> {
-        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.slots)
     }
 
     /// Moves each time a login starts, fails or completes: the `mcp-auth` topic's print includes it.

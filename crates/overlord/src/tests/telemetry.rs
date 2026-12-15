@@ -9,8 +9,9 @@
 //! all: `otel::start_with` is private to `telemetry::otel`.
 #![allow(clippy::assert_is_empty)]
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use crate::locks::lock;
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::telemetry::attributes::ATTR_KEYS;
 use crate::telemetry::config::TelemetryConfig;
@@ -151,7 +152,7 @@ fn fixed_clock() -> Arc<dyn Clock> {
 
 fn reader(db: &Arc<Mutex<Db>>) -> DbReader {
     let db = Arc::clone(db);
-    Arc::new(move |f| f(&db.lock().unwrap_or_else(PoisonError::into_inner)))
+    Arc::new(move |f| f(&lock(&db)))
 }
 
 fn attr<'a>(s: &'a SpanData, key: &str) -> Option<&'a Value> {

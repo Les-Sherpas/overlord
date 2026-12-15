@@ -9,7 +9,7 @@ use overlord_db::Db;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::refs::{Via, read_refs};
+use super::refs::{Ref, Via, read_refs};
 use super::store::{EventKind, SecretStore, StoredRow};
 use super::{OVERLORD_SECRETS, SCOUT_SOURCES, Scope, SecretRef, age};
 use crate::config::daemon::daemon_setting;
@@ -148,11 +148,12 @@ fn reader_active(env: &Env) -> impl Fn(&SecretRef) -> bool {
     }
 }
 
-/// Every stored or referenced secret, `perso` before `work`, by name.
-pub fn inventory(db: &Db, env: &Env) -> Result<Inventory, Error> {
-    let refs = read_refs(env);
-    let mut used: BTreeMap<(Scope, String), Vec<UsedBy>> = BTreeMap::new();
-    for r in refs.iter().flatten().filter(|r| r.name != "*") {
+/// Who uses each secret, by scope and name.
+type Uses = BTreeMap<(Scope, String), Vec<UsedBy>>;
+
+/// The MCP servers' uses: each reference to one named secret (a scope-wide `*` reference is [`scope_wide`]'s).
+fn mcp_uses(used: &mut Uses, refs: &[Ref]) {
+    for r in refs.iter().filter(|r| r.name != "*") {
         let (applies, note) = mcp_applies(r.via);
         used.entry((r.scope, r.name.clone()))
             .or_default()
@@ -168,6 +169,10 @@ pub fn inventory(db: &Db, env: &Env) -> Result<Inventory, Error> {
                 },
             });
     }
+}
+
+/// Overlord's own readers of its secrets ([`OVERLORD_SECRETS`]), active as [`reader_active`] says.
+fn overlord_uses(used: &mut Uses, env: &Env) {
     let active = reader_active(env);
     for secret in OVERLORD_SECRETS.all() {
         for consumer in secret.consumers {
@@ -182,6 +187,10 @@ pub fn inventory(db: &Db, env: &Env) -> Result<Inventory, Error> {
                 });
         }
     }
+}
+
+/// The plugin marketplaces' git tokens.
+fn marketplace_uses(used: &mut Uses, db: &Db) -> Result<(), Error> {
     for (marketplace, secret) in crate::plugins::marketplace_token::all(db)? {
         used.entry((secret.scope, secret.name))
             .or_default()
@@ -195,21 +204,43 @@ pub fn inventory(db: &Db, env: &Env) -> Result<Inventory, Error> {
                 via: UsedVia::Overlord,
             });
     }
+    Ok(())
+}
+
+/// The MCP servers that reference every secret of a scope (`*`), each once, in reference order.
+fn scope_wide(refs: &[Ref]) -> BTreeMap<Scope, Vec<String>> {
     let mut wide: BTreeMap<Scope, Vec<String>> = BTreeMap::new();
-    for r in refs.iter().flatten().filter(|r| r.name == "*") {
+    for r in refs.iter().filter(|r| r.name == "*") {
         let servers = wide.entry(r.scope).or_default();
         if !servers.contains(&r.server) {
             servers.push(r.server.clone());
         }
     }
-    let store = SecretStore::new(db, env);
-    // Who last gave each stored value: the newest set, import or rotate event.
+    wide
+}
+
+/// Who last gave each stored value, by scope and name: the newest set, import or rotate event.
+fn rotated_by(store: &SecretStore<'_>) -> Result<BTreeMap<(String, String), String>, Error> {
     let mut rotated_by: BTreeMap<(String, String), String> = BTreeMap::new();
     for e in store.events(None, None)? {
         if e.kind != EventKind::Delete {
             rotated_by.entry((e.scope, e.name)).or_insert(e.by);
         }
     }
+    Ok(rotated_by)
+}
+
+/// Every stored or referenced secret, `perso` before `work`, by name.
+pub fn inventory(db: &Db, env: &Env) -> Result<Inventory, Error> {
+    let refs = read_refs(env);
+    let listed = refs.as_deref().unwrap_or_default();
+    let mut used = Uses::new();
+    mcp_uses(&mut used, listed);
+    overlord_uses(&mut used, env);
+    marketplace_uses(&mut used, db)?;
+    let wide = scope_wide(listed);
+    let store = SecretStore::new(db, env);
+    let rotated_by = rotated_by(&store)?;
     let rows: BTreeMap<(Scope, String), _> = store
         .stored(None)?
         .into_iter()

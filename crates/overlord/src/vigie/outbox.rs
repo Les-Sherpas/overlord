@@ -5,7 +5,7 @@
 //! One sender, the oldest `next_ts` first; nothing relies on the order.
 
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use overlord_core::{Clock, Env, Error};
@@ -18,6 +18,7 @@ use super::config;
 use super::sign::{EVENT_ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, WebhookKey};
 use crate::daemon::{Loop, Stop};
 use crate::digest::random_bytes;
+use crate::locks::lock;
 
 /// The wait after a first failed send, in seconds; each failure doubles it.
 pub const FIRST_DELAY: f64 = 1.0;
@@ -379,7 +380,7 @@ impl OutboxLoop {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Db> {
-        self.db.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.db)
     }
 
     fn stopped(&self) -> bool {

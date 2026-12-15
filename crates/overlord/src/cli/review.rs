@@ -56,51 +56,98 @@ fn reviewer_for(
     Ok((None, None))
 }
 
+/// The flags of `review verdict` that say what it does, as given.
+#[derive(Debug, Clone, Copy)]
+struct VerdictFlags<'a> {
+    approve: bool,
+    changes: bool,
+    severe: bool,
+    sha: &'a str,
+    note: &'a str,
+    /// `--full-review`, trimmed.
+    full_review: Option<&'a str>,
+}
+
+/// What `review verdict` was asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Choice {
+    /// Turn the delta review of the head into a full one, for this reason.
+    FullReview { why: String },
+    /// Record this verdict on the head; `severe` only with `changes`.
+    Record { verdict: Verdict, severe: bool },
+}
+
+impl VerdictFlags<'_> {
+    /// The one thing these flags ask for, refused naming the first combination that asks for none: `--full-review`
+    /// with a verdict flag or without a reason, neither or both of `--approve` and `--changes`, `--severe` without
+    /// `--changes`, a head that is no full sha, `--changes` without a note.
+    fn choice(&self) -> Result<Choice, Error> {
+        if let Some(why) = self.full_review {
+            if self.approve || self.changes || self.severe {
+                return Err(Error::refused(
+                    "--full-review goes alone: it turns the delta review into a full one; record the verdict after it",
+                ));
+            }
+            if why.is_empty() {
+                return Err(Error::refused(
+                    "--full-review names why the change goes beyond the approved intent",
+                ));
+            }
+            return Ok(Choice::FullReview {
+                why: why.to_owned(),
+            });
+        }
+        if self.approve == self.changes {
+            return Err(Error::refused("one of --approve or --changes"));
+        }
+        if self.severe && !self.changes {
+            return Err(Error::refused(
+                "--severe goes with --changes: it marks findings a revert must undo",
+            ));
+        }
+        if !is_full_sha(self.sha) {
+            return Err(Error::refused(format!(
+                "--sha takes the full 40-hex head, not {}",
+                repr(self.sha)
+            )));
+        }
+        if self.changes && js_trim(self.note).is_empty() {
+            return Err(Error::refused(
+                "--changes needs --note: the findings the session will fix",
+            ));
+        }
+        Ok(Choice::Record {
+            verdict: if self.approve {
+                Verdict::Approved
+            } else {
+                Verdict::Changes
+            },
+            severe: self.severe,
+        })
+    }
+}
+
 async fn verdict(mut ctx: Ctx) -> Result<Output, Error> {
     let k = Keyed::of(&mut ctx)?;
     let notify = RpcNotify::new(ctx.rpc()?);
     let repo = ctx.required("repo")?.to_owned();
     let pr = ctx.required_int("pr")?;
     let sha = ctx.required("sha")?.to_owned();
-    let approve = ctx.args.flag("approve");
-    let changes = ctx.args.flag("changes");
-    let severe = ctx.args.flag("severe");
     let note = ctx.args.str("note").unwrap_or("").to_owned();
     let id = ctx.args.str("id").map(str::to_owned);
-    let full_review = ctx.args.str("full-review").map(|w| js_trim(w).to_owned());
-
-    if let Some(why) = full_review {
-        if approve || changes || severe {
-            return Err(Error::refused(
-                "--full-review goes alone: it turns the delta review into a full one; record the verdict after it",
-            ));
-        }
-        if why.is_empty() {
-            return Err(Error::refused(
-                "--full-review names why the change goes beyond the approved intent",
-            ));
-        }
-        return fall_back(&k, &repo, pr, &sha, &why, ctx.now);
-    }
-    if approve == changes {
-        return Err(Error::refused("one of --approve or --changes"));
-    }
-    if severe && !changes {
-        return Err(Error::refused(
-            "--severe goes with --changes: it marks findings a revert must undo",
-        ));
-    }
-    if !is_full_sha(&sha) {
-        return Err(Error::refused(format!(
-            "--sha takes the full 40-hex head, not {}",
-            repr(&sha)
-        )));
-    }
-    if changes && js_trim(&note).is_empty() {
-        return Err(Error::refused(
-            "--changes needs --note: the findings the session will fix",
-        ));
-    }
+    let full_review = ctx.args.str("full-review").map(js_trim);
+    let flags = VerdictFlags {
+        approve: ctx.args.flag("approve"),
+        changes: ctx.args.flag("changes"),
+        severe: ctx.args.flag("severe"),
+        sha: &sha,
+        note: &note,
+        full_review,
+    };
+    let (verdict, severe) = match flags.choice()? {
+        Choice::FullReview { why } => return fall_back(&k, &repo, pr, &sha, &why, ctx.now),
+        Choice::Record { verdict, severe } => (verdict, severe),
+    };
 
     let (main_session, reviewer, slug) = {
         let db = k.db();
@@ -144,11 +191,7 @@ async fn verdict(mut ctx: Ctx) -> Result<Output, Error> {
                 pr,
                 sha: &sha,
                 reviewer: &caller,
-                verdict: if approve {
-                    Verdict::Approved
-                } else {
-                    Verdict::Changes
-                },
+                verdict,
                 note: &note,
                 severe,
             },
@@ -224,4 +267,87 @@ fn fall_back(
 pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("review verdict", Handler::async_fn(verdict))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn flags(approve: bool, changes: bool, severe: bool, note: &str) -> VerdictFlags<'_> {
+        VerdictFlags {
+            approve,
+            changes,
+            severe,
+            sha: SHA,
+            note,
+            full_review: None,
+        }
+    }
+
+    fn refusal(f: VerdictFlags<'_>) -> String {
+        f.choice().unwrap_err().message().to_owned()
+    }
+
+    #[test]
+    fn the_flags_choose_one_verdict_or_a_full_review() {
+        assert_eq!(
+            flags(true, false, false, "").choice().unwrap(),
+            Choice::Record {
+                verdict: Verdict::Approved,
+                severe: false
+            }
+        );
+        assert_eq!(
+            flags(false, true, true, "a finding").choice().unwrap(),
+            Choice::Record {
+                verdict: Verdict::Changes,
+                severe: true
+            }
+        );
+        // A full review asks for no full sha: it names the head the delta review was held for.
+        let full = VerdictFlags {
+            sha: "abc",
+            full_review: Some("it rewrites the intent"),
+            ..flags(false, false, false, "")
+        };
+        assert_eq!(
+            full.choice().unwrap(),
+            Choice::FullReview {
+                why: "it rewrites the intent".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn each_combination_that_asks_for_nothing_is_refused_by_the_first_rule_it_breaks() {
+        let alone = VerdictFlags {
+            full_review: Some("why"),
+            ..flags(true, false, false, "")
+        };
+        assert!(refusal(alone).starts_with("--full-review goes alone"));
+        let silent = VerdictFlags {
+            full_review: Some(""),
+            ..flags(false, false, false, "")
+        };
+        assert!(refusal(silent).starts_with("--full-review names why"));
+        assert_eq!(
+            refusal(flags(true, true, false, "n")),
+            "one of --approve or --changes"
+        );
+        assert_eq!(
+            refusal(flags(false, false, false, "")),
+            "one of --approve or --changes"
+        );
+        assert!(refusal(flags(true, false, true, "")).starts_with("--severe goes with --changes"));
+        let short = VerdictFlags {
+            sha: "abc1234",
+            ..flags(true, false, false, "")
+        };
+        assert!(refusal(short).starts_with("--sha takes the full 40-hex head"));
+        assert!(refusal(flags(false, true, false, "  ")).starts_with("--changes needs --note"));
+    }
 }

@@ -4,11 +4,13 @@
 //! does. Every request must carry the pool's key; a hub refuses another with `401` and `x-mimic-hub-refused: 1`.
 //! Answered in process on its own origin of a test's network.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use overlord_core::Env;
 use overlord_core::http::HttpRoute;
 use serde_json::{Value, json};
+
+use crate::locks::lock;
 
 /// The fake hub's instance key, overlordd's `mimic-key`.
 pub const POOL_KEY: &str = "sk-hub-pool-key";
@@ -72,7 +74,7 @@ impl FakePool {
     }
 
     fn state(&self) -> MutexGuard<'_, PoolState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     pub fn url(&self) -> String {
@@ -172,7 +174,7 @@ fn answer(
     let method = head.method.as_str().to_owned();
     let path = head.uri.path().to_owned();
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut st = lock(state);
     st.requests.push(PoolRequest {
         method: method.clone(),
         path: path.clone(),

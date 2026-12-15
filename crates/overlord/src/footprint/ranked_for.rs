@@ -3,7 +3,7 @@
 //! it never fails, so pricing never fails a pass (no ranks: the launcher's class prices the request).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use overlord_core::Exec;
 use overlord_db::Db;
@@ -11,6 +11,7 @@ use overlord_db::Db;
 use super::git::repo_root_of;
 use super::status::{FootprintStatus, footprint_status};
 use super::store::{due, ranked_of, repo_row};
+use crate::locks::lock;
 use crate::processes::load::Ranked;
 use crate::processes::pass::RankRequest;
 
@@ -63,7 +64,7 @@ impl FootprintDoor {
     }
 
     fn root(&self, cwd: &str) -> Option<String> {
-        let mut roots = self.roots.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut roots = lock(&self.roots);
         if let Some(found) = roots.get(cwd) {
             return found.clone();
         }

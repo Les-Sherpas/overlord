@@ -11,7 +11,7 @@ use overlord_core::Error;
 use serde_json::{Value, json};
 
 use super::Swarm;
-use super::set_model::{StopFn, stop_and_wait};
+use super::set_model::stop_agent::{StopFn, stop_and_wait};
 use super::start::{clear_starting, mark_starting, set_pending, start_prompt};
 use crate::merge::slots::{MovedSlot, tell_slots_moved};
 use crate::session_host::agent_pid;

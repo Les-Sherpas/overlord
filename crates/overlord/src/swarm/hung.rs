@@ -30,11 +30,11 @@ use crate::notice::{Notice, OVERLORD};
 use crate::profile::Profile;
 use crate::reviewer::requests::take_back_from;
 use crate::rpc::backend::BoxFuture;
-use crate::session_files::entry::{Entry, as_entry, entry_ts, fields, object_of, tail_lines};
+use crate::session_files::entry::{Entry, as_entry, entry_ts, message_of, object_of, tail_lines};
 use crate::session_host::{PROGRAM, SessionPane, pane_session};
 use crate::store::sessions::session_file_of;
-use crate::store::sessions::standing_sessions;
 use crate::store::sessions::{ListOptions, list_sessions};
+use crate::store::sessions::{Session, standing_sessions};
 use crate::store::stored::stored_int;
 use crate::store::workspaces::workspace_keys;
 
@@ -143,7 +143,7 @@ struct Call {
 }
 
 fn calls_of(e: &Entry) -> Vec<Call> {
-    let Some(content) = fields(e).get("content").and_then(Value::as_array) else {
+    let Some(content) = message_of(e).get("content").and_then(Value::as_array) else {
         return Vec::new();
     };
     content
@@ -170,7 +170,7 @@ fn calls_of(e: &Entry) -> Vec<Call> {
 /// Whether a `toolResult` after index `from` answered `id`.
 fn answered(entries: &[Entry], from: usize, id: &str) -> bool {
     entries.iter().skip(from + 1).any(|e| {
-        let f = fields(e);
+        let f = message_of(e);
         f.get("role").and_then(Value::as_str) == Some("toolResult")
             && f.get("toolCallId").and_then(Value::as_str) == Some(id)
     })
@@ -188,7 +188,7 @@ pub fn session_state(path: &Path, now: f64, clocks: HungClocks) -> SessionState 
     let newest = entries.iter().rev().find_map(entry_ts);
     for (i, e) in entries.iter().enumerate().rev() {
         if e.get("type").and_then(Value::as_str) != Some("message")
-            || fields(e).get("role").and_then(Value::as_str) != Some("assistant")
+            || message_of(e).get("role").and_then(Value::as_str) != Some("assistant")
         {
             continue;
         }
@@ -327,6 +327,65 @@ struct Watched {
     home: Option<String>,
 }
 
+impl From<Session> for Watched {
+    fn from(a: Session) -> Self {
+        Watched {
+            name: a.name,
+            pane: a.pane,
+            home: a.home,
+        }
+    }
+}
+
+/// What a pass does with one session its pane shows running the agent in its own home.
+#[derive(Debug, Clone, PartialEq)]
+enum Step {
+    /// Nothing: not hung and not recovered, or its episode already told (or not yet due).
+    Leave,
+    /// Its episode ends: the session moved on after the relaunch.
+    Recover,
+    /// A hang with no episode: relaunch it, once.
+    Relaunch(Hung),
+    /// Still hung after its relaunch, or its relaunch failed: tell the main session, once.
+    Tell(Hung, HungEpisode),
+}
+
+/// The step for one session: its `episode`, its pane's `status`, and what its session file says (`state`). A hang
+/// counts only while the pane is `working`; recovery is moving for [`STALL_SECONDS`] after the relaunch, or idle after
+/// work of its own.
+fn decide(
+    episode: Option<HungEpisode>,
+    status: Option<&str>,
+    state: SessionState,
+    clocks: HungClocks,
+    now: f64,
+) -> Step {
+    let hung = if status == Some("working") {
+        state.hung
+    } else {
+        None
+    };
+    let Some(hung) = hung else {
+        let newest = state.newest.unwrap_or(0.0);
+        let healthy = episode.as_ref().is_some_and(|ep| {
+            newest > ep.restarted_at + clocks.stall
+                || (status == Some("idle") && newest > ep.restarted_at)
+        });
+        return if healthy { Step::Recover } else { Step::Leave };
+    };
+    let Some(episode) = episode else {
+        return Step::Relaunch(hung);
+    };
+    let again = episode.failure.is_some()
+        || hung.since >= episode.restarted_at
+        || now - episode.restarted_at >= clocks.stall;
+    if !episode.told && again {
+        Step::Tell(hung, episode)
+    } else {
+        Step::Leave
+    }
+}
+
 /// One pass over one workspace. A session with no episode and a hang is relaunched. The episode ends on recovery: the
 /// session healthy and moving for [`STALL_SECONDS`] after the relaunch, or idle after work of its own. A relaunched
 /// the agent that hangs again inside that window, or a relaunch that failed, is logged once for the main session instead
@@ -345,22 +404,12 @@ pub async fn hung_idle(
         let db = lock(db);
         let sessions = list_sessions(&db, key, now, ListOptions::default())?
             .into_iter()
-            .map(|a| a.session)
-            .map(|a| Watched {
-                name: a.name,
-                pane: a.pane,
-                home: a.home,
-            });
+            .map(|a| a.session);
         // The pool's reviewers too: a hung one is relaunched like a session, and its relaunch takes its review back.
         let reviewers = standing_sessions(&db, key)?
             .into_iter()
-            .filter(|a| a.profile == Some(Profile::Reviewer))
-            .map(|a| Watched {
-                name: a.name,
-                pane: a.pane,
-                home: a.home,
-            });
-        sessions.chain(reviewers).collect()
+            .filter(|a| a.profile == Some(Profile::Reviewer));
+        sessions.chain(reviewers).map(Watched::from).collect()
     };
     for w in watched {
         let Some(pane_id) = w.pane.filter(|p| !p.is_empty()) else {
@@ -379,25 +428,12 @@ pub async fn hung_idle(
         let state = path.map_or_else(SessionState::default, |p| {
             session_state(Path::new(&p), now, clocks)
         });
-        let status = pane.status.as_deref();
-        let hung = if status == Some("working") {
-            state.hung
-        } else {
-            None
-        };
-        let Some(hung) = hung else {
-            let newest = state.newest.unwrap_or(0.0);
-            let healthy = episode.as_ref().is_some_and(|ep| {
-                newest > ep.restarted_at + clocks.stall
-                    || (status == Some("idle") && newest > ep.restarted_at)
-            });
-            if healthy {
+        match decide(episode, pane.status.as_deref(), state, clocks, now) {
+            Step::Leave => {}
+            Step::Recover => {
                 episodes.remove(&id);
             }
-            continue;
-        };
-        let Some(episode) = episode else {
-            match ops.restart(key, &w.name).await {
+            Step::Relaunch(hung) => match ops.restart(key, &w.name).await {
                 Ok(()) => {
                     episodes.insert(
                         id,
@@ -420,14 +456,10 @@ pub async fn hung_idle(
                     };
                     run.notify(&w.name, &pane_id, &hung, ep, episodes, &mut out.told)?;
                 }
+            },
+            Step::Tell(hung, episode) => {
+                run.notify(&w.name, &pane_id, &hung, episode, episodes, &mut out.told)?;
             }
-            continue;
-        };
-        let again = episode.failure.is_some()
-            || hung.since >= episode.restarted_at
-            || now - episode.restarted_at >= clocks.stall;
-        if !episode.told && again {
-            run.notify(&w.name, &pane_id, &hung, episode, episodes, &mut out.told)?;
         }
     }
     Ok(out)
@@ -512,13 +544,152 @@ impl Pass for HungPass {
 }
 
 #[cfg(test)]
+#[allow(clippy::panic, reason = "a test fails by panicking")]
 mod tests {
-    use super::default_timeout;
+    use super::{
+        Hung, HungClocks, HungEpisode, HungKind, SessionState, Step, decide, default_timeout,
+    };
 
     #[test]
     fn bounds_a_bash_and_an_eval_call_that_name_no_timeout() {
         assert_eq!(default_timeout("bash"), Some(3600.0));
         assert_eq!(default_timeout("eval"), Some(30.0));
         assert_eq!(default_timeout("task"), None);
+    }
+
+    const T0: f64 = 1_000_000.0;
+
+    fn clocks() -> HungClocks {
+        HungClocks {
+            tool_call_grace: 60.0,
+            stall: 300.0,
+        }
+    }
+
+    fn hung_since(since: f64) -> SessionState {
+        SessionState {
+            hung: Some(Hung {
+                kind: HungKind::Stalled,
+                timeout: None,
+                since,
+            }),
+            newest: Some(since),
+        }
+    }
+
+    fn episode(told: bool, failure: Option<&str>) -> HungEpisode {
+        HungEpisode {
+            restarted_at: T0,
+            failure: failure.map(str::to_owned),
+            told,
+        }
+    }
+
+    #[test]
+    fn relaunch_a_working_hang_with_no_episode_and_ignore_one_not_working() {
+        let state = hung_since(T0 - 400.0);
+        let Step::Relaunch(hung) = decide(None, Some("working"), state, clocks(), T0) else {
+            panic!("a first hang relaunches");
+        };
+        assert_eq!(Some(hung), state.hung);
+        assert_eq!(decide(None, Some("idle"), state, clocks(), T0), Step::Leave);
+    }
+
+    #[test]
+    fn tell_once_a_hang_after_the_relaunch_or_its_failure() {
+        let again = hung_since(T0 + 10.0);
+        assert!(matches!(
+            decide(
+                Some(episode(false, None)),
+                Some("working"),
+                again,
+                clocks(),
+                T0 + 20.0
+            ),
+            Step::Tell(_, _)
+        ));
+        assert_eq!(
+            decide(
+                Some(episode(true, None)),
+                Some("working"),
+                again,
+                clocks(),
+                T0 + 20.0
+            ),
+            Step::Leave
+        );
+        // An older hang, inside the stall window after the relaunch: not yet due, unless the relaunch failed.
+        let older = hung_since(T0 - 10.0);
+        assert_eq!(
+            decide(
+                Some(episode(false, None)),
+                Some("working"),
+                older,
+                clocks(),
+                T0 + 20.0
+            ),
+            Step::Leave
+        );
+        assert!(matches!(
+            decide(
+                Some(episode(false, Some("no pane"))),
+                Some("working"),
+                older,
+                clocks(),
+                T0 + 20.0
+            ),
+            Step::Tell(_, _)
+        ));
+        assert!(matches!(
+            decide(
+                Some(episode(false, None)),
+                Some("working"),
+                older,
+                clocks(),
+                T0 + 300.0
+            ),
+            Step::Tell(_, _)
+        ));
+    }
+
+    #[test]
+    fn recover_when_moving_past_the_stall_window_or_idle_after_new_work() {
+        let moved = |newest: f64| SessionState {
+            hung: None,
+            newest: Some(newest),
+        };
+        let ep = || Some(episode(true, None));
+        assert_eq!(
+            decide(
+                ep(),
+                Some("working"),
+                moved(T0 + 301.0),
+                clocks(),
+                T0 + 400.0
+            ),
+            Step::Recover
+        );
+        assert_eq!(
+            decide(
+                ep(),
+                Some("working"),
+                moved(T0 + 10.0),
+                clocks(),
+                T0 + 400.0
+            ),
+            Step::Leave
+        );
+        assert_eq!(
+            decide(ep(), Some("idle"), moved(T0 + 10.0), clocks(), T0 + 400.0),
+            Step::Recover
+        );
+        assert_eq!(
+            decide(ep(), Some("idle"), moved(T0), clocks(), T0 + 400.0),
+            Step::Leave
+        );
+        assert_eq!(
+            decide(None, Some("idle"), moved(T0 + 10.0), clocks(), T0 + 400.0),
+            Step::Leave
+        );
     }
 }
